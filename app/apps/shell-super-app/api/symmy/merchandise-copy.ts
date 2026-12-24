@@ -45,7 +45,7 @@ import {
 import { HttpClientError } from 'effect/http';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { LiveChangeHub } from '../live-changes/hub.ts';
-import { asSymmyAdmissionUnit } from './admission-unit.ts';
+import { asSymmyBackgroundRun } from './admission-unit.ts';
 import { symmyUnavailableProblem } from './contract.ts';
 import { symmyDemoCatalogDigest, symmyDemoCatalogScopeIdentity } from './demo-catalog-identity.ts';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
@@ -757,6 +757,21 @@ const readInventorySource = Effect.fn('SymmyMerchandiseCopy.inventorySource')(fu
   return source;
 });
 
+/** What Merchandise answers when it read a write and this very write is what it cannot take. */
+const PRODUCT_REFUSAL_STATUSES: ReadonlySet<unknown> = new Set([400, 409, 413, 422, 500]);
+
+/**
+ * Whether a failed write says something about its product: a command its own contract refuses, or Merchandise's answer
+ * to it. Refused credentials, another release or an owner out of reach fail every product alike and say nothing.
+ */
+const failsForItsProduct = (error: Effect.Error<ReturnType<typeof upsert>>): boolean => {
+  if (Schema.isSchemaError(error)) {
+    return true;
+  }
+  const answer = HttpClientError.isHttpClientError(error) ? error.response : error;
+  return Predicate.hasProperty(answer, 'status') && PRODUCT_REFUSAL_STATUSES.has(answer.status);
+};
+
 const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
   scope: SymmySourceReadScope & { readonly legalEntityId: string },
   admission: SymmyIngressAdmission,
@@ -771,7 +786,7 @@ const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
     command,
     expectedRevision: 0,
     sourceRequestDigest,
-  }).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)));
+  });
   const assertion = yield* admission.acquireOwnerAssertion({
     audience: 'merchandise',
     legalEntityId: scope.legalEntityId,
@@ -966,8 +981,10 @@ const codesNaming = (item: SourceProduct, only: ReadonlySet<string> = new Set())
 const TARGETED_WRITES = 4;
 
 /**
- * One copy run; `failed` names the codes of a targeted run whose products did not reach the shop whole. It selects its
- * routes as a unit of its own: the request whose admission it uses can still be admitting other units.
+ * One copy run; `failed` names the codes of a targeted run whose products did not reach the shop whole, and
+ * `failedForThemselves` counts the writes that failed for their product and not for the run. It selects its
+ * routes as a run of its own: the request whose admission it uses can still be admitting other units. Every call,
+ * and so every write, is proved with the route its owner holds then: a retired route or import stops the run's writes.
  */
 const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
   admission: SymmyIngressAdmission,
@@ -976,14 +993,14 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
   const startedAt = yield* Clock.currentTimeMillis;
   const plan = yield* readCopyPlan(admission, only);
   if (plan === null) {
-    return { failed: [], result: { skipped: 'not_enrolled' } } as const;
+    return { failed: [], failedForThemselves: 0, result: { skipped: 'not_enrolled' } } as const;
   }
   const { figures, figuresAt, incomplete, legalEntityId, priced, products, skipped, stocked, tenantId } = plan;
   const readMs = (yield* Clock.currentTimeMillis) - startedAt;
   // The writes are proved with the products import route, selected now: still enrolled, still the same company.
   const write = yield* selectRoute(admission, 'productsBatch');
   if (write.tenantId !== tenantId || write.legalEntityId !== legalEntityId || !enrolledForImport(write)) {
-    return { failed: [], result: { skipped: 'not_enrolled' } } as const;
+    return { failed: [], failedForThemselves: 0, result: { skipped: 'not_enrolled' } } as const;
   }
   const { targetedFiguresAt } = yield* copyProcessState;
   const outcomes = new Map<string, number>([
@@ -993,6 +1010,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
     ['REFUSED', 0],
   ]);
   const failed: string[] = [];
+  let failedForThemselves = 0;
   const refused: string[] = [];
   const identityRefusals: { readonly reason: SourceSkuRefusal; readonly sourceRecordId: string }[] = [];
   const unpriced: string[] = [];
@@ -1031,6 +1049,11 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
         command === undefined
           ? { outcome: 'SKIPPED', reason: null }
           : yield* upsert({ ...write, legalEntityId }, admission, command, runId).pipe(
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  failedForThemselves += failsForItsProduct(error) ? 1 : 0;
+                }),
+              ),
               orLogged(`${item.source_record_id} failed`, { outcome: 'FAILED', reason: null }),
             );
       outcomes.set(result.outcome, (outcomes.get(result.outcome) ?? 0) + 1);
@@ -1056,8 +1079,12 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
       ` refused=[${refused.join(', ')}] withoutPrice=[${unpriced.join(', ')}]`,
   );
   const result = { outcomes: Object.fromEntries(outcomes) } as const;
-  return { failed, result: identityRefusals.length === 0 ? result : { ...result, identityRefusals } };
-}, asSymmyAdmissionUnit);
+  return {
+    failed,
+    failedForThemselves,
+    result: identityRefusals.length === 0 ? result : { ...result, identityRefusals },
+  };
+}, asSymmyBackgroundRun);
 
 /**
  * Copies the source-correlated Catalog products of the admitted Symmy route into the route's company's
@@ -1081,7 +1108,8 @@ export const copySymmyProductsToMerchandise = (admission: SymmyIngressAdmission,
  * fails as a whole (a revoked key, another release, an owner out of reach) keeps its products queued and runs again
  * after a growing pause, or at once with the next request of the company; a product that fails alone, or misses a
  * figure an owner did not answer, is copied again the same way, MAX_TRIES times in all (about ten minutes), and is then
- * named in the log for the next full sweep.
+ * named in the log for the next full sweep. A run Merchandise answered did not fail as a whole, even when it took none
+ * of the products: each of them failed alone, and none of them holds back the company's other products.
  */
 const RUN_CODES = CODES_PER_READ;
 const MAX_TRIES = 8;
@@ -1138,12 +1166,12 @@ const copyQueued = Effect.fn('SymmyMerchandiseCopy.copyQueued')(function* copyQu
   const taken = takeProducts(company, startedAt);
   const only = new Set(taken.flatMap(({ codes }) => [...codes]));
   const exit = yield* copyProducts(credentials.admission, only).pipe(
-    Effect.flatMap(({ failed, result }) => {
+    Effect.flatMap(({ failed, failedForThemselves, result }) => {
       if ('skipped' in result) {
         return Effect.die('the products import route is no longer enrolled for the shop');
       }
       const { FAILED = 0, ...others } = result.outcomes;
-      return FAILED > 1 && Object.values(others).every((count) => count === 0)
+      return FAILED > 1 && failedForThemselves === 0 && Object.values(others).every((count) => count === 0)
         ? Effect.die('Merchandise took none of its products')
         : Effect.succeed(new Set(failed));
     }),
@@ -1259,7 +1287,7 @@ const companyOf = Effect.fn('SymmyMerchandiseCopy.company')(function* companyOfR
   }
   const write = yield* selectRoute(admission, 'productsBatch').pipe(
     Effect.retry({ schedule: Schedule.exponential('1 second'), times: 7 }),
-    asSymmyAdmissionUnit,
+    asSymmyBackgroundRun,
   );
   if (write.legalEntityId === undefined || !enrolledForImport(write)) {
     return Option.none<Company>();

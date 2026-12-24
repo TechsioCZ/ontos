@@ -9,6 +9,7 @@ import type {
   SourceProfileExportOfficialIdentifier,
   SourceProfileExportSetRequest,
 } from '../../shared/apis/source-profile-export.ts';
+import { SOURCE_PROFILE_EXPORT_IDENTIFIER_MAX } from '../../shared/apis/source-profile-export.ts';
 import { PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import type { PartyPersistenceUnavailableError } from '../../shared/domain/identity-contracts.ts';
 import {
@@ -38,9 +39,6 @@ const unavailable = (cause?: unknown) =>
 
 type ExportTransaction = Pick<PartyTransaction, 'select'>;
 type SourceProfileExportItem = Exclude<SourceProfileExportResponse, { readonly outcome: 'SET' }>;
-/** The most current company identifiers one organization exports; more is refused, never a partial list. */
-const OFFICIAL_IDENTIFIER_MAX = 16;
-
 /**
  * The current IČO and DIČ of the organization Parties among `partyIds`, keyed by Party. Only organizations export
  * their company identifiers: a person's Party gets none, whatever it holds.
@@ -58,7 +56,7 @@ const loadOrganizationIdentifiers = Effect.fn('SourceProfileExport.organizationI
   if (organizationPartyIds.length === 0) {
     return byParty;
   }
-  const rowLimit = (OFFICIAL_IDENTIFIER_MAX + 1) * organizationPartyIds.length;
+  const rowLimit = (SOURCE_PROFILE_EXPORT_IDENTIFIER_MAX + 1) * organizationPartyIds.length;
   const rows = yield* transaction
     .select({
       partyId: partyOfficialIdentifiers.partyId,
@@ -88,7 +86,7 @@ const loadOrganizationIdentifiers = Effect.fn('SourceProfileExport.organizationI
     }
     const list = byParty.get(row.partyId) ?? [];
     list.push({ type: row.identifierTypeKey, normalizedValue: row.normalizedValue });
-    if (list.length > OFFICIAL_IDENTIFIER_MAX) {
+    if (list.length > SOURCE_PROFILE_EXPORT_IDENTIFIER_MAX) {
       return yield* unavailable();
     }
     byParty.set(row.partyId, list);

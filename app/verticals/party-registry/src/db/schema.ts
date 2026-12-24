@@ -1068,6 +1068,13 @@ export const duplicateCandidateCaseParties = enableGovernedRls(
   ),
 );
 
+/**
+ * The record a client source named in a match decision. Row security lets only a leakproof comparison reach an index,
+ * which reading the evidence document is not; this owner function is, and the index is on it.
+ */
+export const decisionSourceRecordId = ({ evidenceEvaluation }: { readonly evidenceEvaluation: AnyPgColumn }) =>
+  sql<string | null>`party.decision_source_record_id_v1(${evidenceEvaluation})`;
+
 export const partyMatchDecisions = enableGovernedRls(
   partySchema.table(
     'party_match_decisions',
@@ -1085,16 +1092,11 @@ export const partyMatchDecisions = enableGovernedRls(
       candidateCaseId: uuid('candidate_case_id'),
       evidenceExplanation: jsonb('evidence_explanation').$type<readonly PartyEvidenceExplanation[]>().notNull(),
       decidedAt: timestamp('decided_at', { withTimezone: true }).defaultNow().notNull(),
-      // The record a client source named. Row security only lets a leakproof comparison of a stored column reach an
-      // index, so neither an index on the evidence document nor one on an expression over it can serve this lookup.
-      sourceRecordId: text('source_record_id').generatedAlwaysAs(
-        sql`jsonb_path_query_first("evidence_evaluation", '$.evidence[*] ? (@.kind == "CLIENT_SOURCE_ASSERTION").recordId') #>> '{}'`,
-      ),
     },
     (table) => [
       index('party_match_decisions_source_record_idx')
-        .on(table.tenantId, table.sourceRecordId)
-        .where(sql`${table.sourceRecordId} is not null`),
+        .on(table.tenantId, decisionSourceRecordId(table))
+        .where(sql`${decisionSourceRecordId(table)} is not null`),
       unique('party_match_decisions_tenant_id_uk').on(table.tenantId, table.matchDecisionId),
       unique('party_match_decisions_action_invocation_uk').on(table.tenantId, table.actionInvocationId),
       foreignKey({
@@ -1177,6 +1179,10 @@ export const partyLegacyIcoAuthorityFences = enableGovernedRls(
   ),
 );
 
+/** The source record of a receipt, by a leakproof function for the same reason as that of a match decision. */
+export const receiptSourceRecordId = ({ sourceReference }: { readonly sourceReference: AnyPgColumn }) =>
+  sql<string>`party.receipt_source_record_id_v1(${sourceReference})`;
+
 /** Bounded owner effect receipts contain only the result projection, never the source payload. */
 export const partySourceEffectReceipts = enableGovernedRls(
   partySchema.table(
@@ -1195,12 +1201,10 @@ export const partySourceEffectReceipts = enableGovernedRls(
       actionInvocationId: uuid('action_invocation_id').notNull(),
       result: jsonb('result').$type<Schema.Json>().notNull(),
       recordedAt: recordedAt(),
-      // Stored for the same reason as the record of a match decision: row security keeps an expression off the index.
-      sourceRecordId: text('source_record_id').generatedAlwaysAs(sql`"source_reference" ->> 'recordId'`),
     },
     (table) => [
       primaryKey({ columns: [table.tenantId, table.sourceOccurrenceHash] }),
-      index('party_source_effect_receipts_source_record_idx').on(table.tenantId, table.sourceRecordId),
+      index('party_source_effect_receipts_source_record_idx').on(table.tenantId, receiptSourceRecordId(table)),
       unique('party_source_effect_receipts_invocation_uk').on(table.tenantId, table.actionInvocationId),
       foreignKey({
         columns: [table.tenantId, table.partyId],

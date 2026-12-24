@@ -32,3 +32,27 @@ export const SymmyAdmissionUnavailableRefusalSchema = Schema.Literal('privacy_au
 
 /** Which field of a stock row names something the route's source policy does not enroll. */
 export const SymmyStockInputRefusalSchema = Schema.Literals(['LOCATION_NOT_ENROLLED', 'UNIT_NOT_ENROLLED']);
+
+/**
+ * Why one row of a synchronous batch was not applied while the other rows of its request were. Nothing is saved for
+ * such a row, so the same request with the same key applies it once the reason is gone.
+ *
+ * - `ITEM_NOT_PROVISIONED`: no stock item has the row's item key yet. Send the product first, then this row again.
+ * - `POSITION_NOT_FOUND`: the stock item has no position in the row's warehouse yet.
+ * - `ITEM_CORRELATION_AMBIGUOUS`: the item key names more than one stock item.
+ * - `STOCK_ITEM_RETIRED`: the item key names a retired stock item.
+ * - `POSITION_NOT_CURRENT`: the position of the item in the row's warehouse has ended.
+ * - `POSITION_CONFIGURATION_MISMATCH`: the item or its position is not kept in the unit or configuration of the source.
+ * - `LOCATION_NOT_ALLOWED`: Inventory does not take stock of this source in the row's warehouse.
+ * - `GROUP_OF_ANOTHER_ROUTE`: the customer group code was stored through another route, which alone may change it.
+ */
+export const SymmyRowRefusalReasonSchema = Schema.Literals([
+  'GROUP_OF_ANOTHER_ROUTE',
+  'ITEM_CORRELATION_AMBIGUOUS',
+  'ITEM_NOT_PROVISIONED',
+  'LOCATION_NOT_ALLOWED',
+  'POSITION_CONFIGURATION_MISMATCH',
+  'POSITION_NOT_CURRENT',
+  'POSITION_NOT_FOUND',
+  'STOCK_ITEM_RETIRED',
+]);

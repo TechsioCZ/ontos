@@ -16,7 +16,7 @@ import { SymmyRouteContextRequestSchema } from '@app/symmy-integration/api/symmy
 import { SymmyGroupCustomerRowsSchema, SymmyStockRowsSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { SourceStockPositionResolutionRequestSchema } from '@app/inventory/api/source-stock-position-resolution';
 import { NodeCrypto } from '@effect/platform-node';
-import { Array as EffectArray, ConfigProvider, Deferred, Effect, Layer, Match, Schema } from 'effect';
+import { Array as EffectArray, Clock, ConfigProvider, Deferred, Effect, Fiber, Layer, Match, Schema } from 'effect';
 import { FetchHttpClient, HttpServerRequest } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
@@ -31,11 +31,16 @@ import { PlatformWorkloadKeyAdmission } from '../../api/auth/platform-workload-k
 import { StorefrontClientAdmission } from '../../api/auth/storefront-client/admission.ts';
 import { admitSymmyIngress } from '../../api/index.ts';
 import { ShellInstalledModuleCatalog } from '../../api/modules/installed-module-catalog.ts';
-import { asSymmyAdmissionUnit } from '../../api/symmy/admission-unit.ts';
+import { asSymmyAdmissionUnit, asSymmyBackgroundRun } from '../../api/symmy/admission-unit.ts';
 import { SymmyClientIdempotencyKeySchema } from '../../api/symmy/contract.ts';
 import { mapSymmyCustomersBatchRequest } from '../../api/symmy/customers-batch-public-contract.ts';
 import { SymmyCustomersBatchRequestSchema } from '../../api/symmy/customers-batch-request-contract.ts';
 import { makeSymmyGovernedDispatch } from '../../api/symmy/governed-dispatch.ts';
+import {
+  copySymmyProductsToMerchandise,
+  makeSymmyCopyProcess,
+  SymmyCopyProcess,
+} from '../../api/symmy/merchandise-copy.ts';
 import { symmyNativeRoutePolicy } from '../../api/symmy/native-evidence-policy.ts';
 import { mapSymmyPriceListPricesBatchRequest } from '../../api/symmy/price-lists-prices-batch-public-contract.ts';
 import { SymmyPriceListPricesBatchRequestSchema } from '../../api/symmy/price-lists-prices-batch-request-contract.ts';
@@ -90,14 +95,17 @@ const stockRead = operation('commerce.inventory', 'api.source-stock-position-res
 const scheduleRead = operation('commerce.pricing', 'api.price-schedule');
 const sourcePricesRead = operation('commerce.pricing', 'api.price-group-source-prices');
 const profileRead = operation('commerce.customer-context', 'api.customer-profile-source');
+const productPageRead = operation('commerce.catalog', 'api.catalog-source-product-page');
+const shopImport = operation('demo.merchandise', 'import-source-catalog');
 /** What each route enrolls, as the route-context owner answers it. */
 const routeOperations = new Map([
+  ['adminProducts', [productPageRead]],
   ['customerGroupCustomersBatch', [profileRead]],
   ['customersBatch', [operation('party.registry', 'create-party')]],
   ['inventoryStockBatch', [stockRead]],
   ['priceListPricesBatch', [associationRead]],
   ['priceLists', [associationRead, scheduleRead, sourcePricesRead]],
-  ['productsBatch', [associationRead]],
+  ['productsBatch', [associationRead, shopImport]],
 ]);
 
 const publishing = (appId: string, moduleId: string, reads: readonly string[], actions: readonly string[] = []) => {
@@ -109,7 +117,12 @@ const publishing = (appId: string, moduleId: string, reads: readonly string[], a
       publicSurface: {
         ...contract.manifest.publicSurface,
         actions: actions.map((actionKey) => ({
-          accessWorkload: { reason: 'Exact integration admission', workloads: ['integration.symmy-admit'] },
+          accessWorkload: {
+            reason: 'Exact integration admission',
+            workloads: [
+              moduleId === shopImport.moduleId ? `${moduleId}.symmy-catalog-import` : 'integration.symmy-admit',
+            ],
+          },
           actionKey,
           auditProfile: 'standard',
           entrypoint: defineTenantModuleEntrypoint({
@@ -124,7 +137,10 @@ const publishing = (appId: string, moduleId: string, reads: readonly string[], a
           owningModuleId: moduleId,
           schemaVersion: '1',
         })),
-        api: [{ key: `${moduleId}.api.unit`, operationKeys: reads.map((_, index) => `read${index}.execute`) }],
+        api:
+          reads.length === 0
+            ? []
+            : [{ key: `${moduleId}.api.unit`, operationKeys: reads.map((_, index) => `read${index}.execute`) }],
         operationContracts: reads.map((entrypointKey, index) => ({
           apiKey: `${moduleId}.api.unit`,
           entrypoint: defineTenantModuleEntrypoint({
@@ -192,15 +208,57 @@ const associationPage = ({ limit, offset }: OwnerRequest) =>
     offset,
   });
 
+/** The products Catalog holds of the route's source, each with one Variant. */
+const SHOP_PRODUCTS = 3;
+const catalogProducts = ({ offset = 0 }: OwnerRequest) => {
+  const at = '2026-11-20T10:00:00.000Z';
+  const source = { issuerId: 'erp', mappingRevision: 'v1', recordNamespace: 'erp', routeScope: routeId };
+  const items = EffectArray.makeBy(SHOP_PRODUCTS, (index) => {
+    const productRef = ref('commerce.catalog', 'product', `33333333-3333-4333-8333-00000000000${index}`);
+    const variantId = `44444444-4444-4444-8444-00000000000${index}`;
+    const variantRef = ref('commerce.catalog', 'variant', variantId);
+    return {
+      entityKind: 'PRODUCT',
+      localizedDescriptions: [],
+      localizedNames: [],
+      originalActionInvocationId: `99999999-9999-4999-8999-00000000000${index}`,
+      product: {
+        catalogReady: true,
+        createdAt: at,
+        lifecycle: 'ACTIVE',
+        name: `Product ${index}`,
+        productRef,
+        revision: 1,
+        updatedAt: at,
+        variants: [{ lifecycle: 'ACTIVE', productRef, variantId, variantRef }],
+      },
+      source: { ...source, recordId: `product:erpId:P-${index}` },
+      variantId,
+      variantSources: [
+        { sku: `SKU-${index}`, source: { ...source, recordId: `variant:variantId:P-${index}-V` }, variantId },
+      ],
+    };
+  });
+  return Response.json({ count: SHOP_PRODUCTS, items: items.slice(offset) });
+};
+
 interface WorldState {
   /** The owner answers a saved key's route context only after the first stock position another unit read. */
   answerSavedKeysLate: boolean;
+  /** The owner answers no route context before the test releases them. */
+  holdRouteContexts: boolean;
   /** Core's reads of the verified key's principal answer only once this many of them wait at the same time. */
   identityReadsAtOnce: number;
+  /** The products import route still names the shop's import. */
+  importEnrolled: boolean;
   /** The API key the auth store holds is still accepted. */
   keyActive: boolean;
-  /** The route is still enrolled; a retired one is answered only for a key with a saved admission. */
-  routeEnrolled: boolean;
+  /** When that key ends (epoch ms), or null when it has no end. */
+  keyExpiresAt: number | null;
+  /** Runs when the shop took a write. */
+  onShopWrite: () => void;
+  /** The routes no longer enrolled; a retired one is answered only for a key with a saved admission. */
+  readonly retiredRoutes: Set<string>;
   /** The unit keys the admission owner holds a saved admission of. */
   readonly savedKeys: Set<string>;
   scopeUnavailable: boolean;
@@ -215,12 +273,14 @@ const answerRouteContext = (
 ) => {
   const savedFirst = routeKey === 'inventoryStockBatch' || routeKey === 'customerGroupCustomersBatch';
   // A job route answers its enrollment for every key while it is enrolled; the others answer a saved key first.
-  const replayed = key !== undefined && state.savedKeys.has(key) && (savedFirst || !state.routeEnrolled) ? key : null;
-  if (!state.routeEnrolled && replayed === null) {
+  const retired = state.retiredRoutes.has(routeKey);
+  const replayed = key !== undefined && state.savedKeys.has(key) && (savedFirst || retired) ? key : null;
+  if (retired && replayed === null) {
     return problem('SymmyRouteContextForbiddenProblem', 403);
   }
+  const enrolled = (routeOperations.get(routeKey) ?? []).filter((name) => state.importEnrolled || name !== shopImport);
   const route = {
-    allowedOwnerOperations: replayed === null ? routeOperations.get(routeKey) : [],
+    allowedOwnerOperations: replayed === null ? enrolled : [],
     issuerId: 'erp',
     legalEntityId,
     mappingVersion: 'v1',
@@ -249,7 +309,12 @@ const answerOwner = (state: WorldState, name: string, request: OwnerRequest): Re
       const effects = [{ effectId, owner: 'commerce.inventory', status: 'accepted_change' }];
       return Response.json({ items: [{ effects, itemId: '99999999-9999-4999-8999-999999999998' }] });
     }),
+    Match.when('catalog-source-product-page', () => catalogProducts(request)),
     Match.when('customer-profile-source', () => Response.json({ _tag: 'ABSENT' })),
+    Match.when('import-source-catalog', () => {
+      state.onShopWrite();
+      return Response.json({ entityIds: ['native'], revision: 1 });
+    }),
     Match.when('price-group-source-associations', () => associationPage(request)),
     Match.when('price-schedule', () => problem('PriceScheduleNotFoundProblem', 404)),
     Match.when('source-stock-position-resolution', () => stockPositions(request)),
@@ -265,18 +330,27 @@ const answerOwner = (state: WorldState, name: string, request: OwnerRequest): Re
 const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
   const state: WorldState = {
     answerSavedKeysLate: false,
+    holdRouteContexts: false,
     identityReadsAtOnce: 1,
+    importEnrolled: true,
     keyActive: true,
-    routeEnrolled: true,
+    keyExpiresAt: null,
+    onShopWrite: () => {},
+    retiredRoutes: new Set(),
     savedKeys: new Set(),
     scopeUnavailable: false,
     storefrontClient: false,
     workloadActive: true,
   };
-  const calls: { readonly claims: ReturnType<typeof decodeJwt>; readonly operation: string }[] = [];
+  const calls: {
+    readonly claims: ReturnType<typeof decodeJwt>;
+    readonly operation: string;
+    readonly routeKey: string | undefined;
+  }[] = [];
   const redeemed = new Set<string>();
   const counted = { companyChecks: 0, keyVerifications: 0, nativeTransactions: 0 };
   const firstStockRead = Promise.withResolvers<true>();
+  const routesReleased = Promise.withResolvers<true>();
   const ownerFetch: typeof fetch = async (input, init) => {
     const incoming = new Request(input, init);
     const name = new URL(incoming.url).pathname.split('/').at(-1) ?? '';
@@ -286,8 +360,11 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
       return problem('SymmyRouteContextAuthenticationProblem', 401);
     }
     redeemed.add(nonce);
-    calls.push({ claims, operation: name });
     const request = Schema.decodeUnknownSync(OwnerRequestSchema)(await incoming.json());
+    calls.push({ claims, operation: name, routeKey: request.routeKey });
+    if (state.holdRouteContexts && name === 'symmy-route-context') {
+      await routesReleased.promise;
+    }
     if (name === 'source-stock-position-resolution') {
       firstStockRead.resolve(true);
     }
@@ -306,8 +383,10 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
       ['integration.symmy.api.symmy-sync-admission', 'integration.symmy.api.symmy-route-context'],
       ['integration.symmy.admit-symmy-job', 'integration.symmy.admit-symmy-sync'],
     ),
+    publishing('catalog', productPageRead.moduleId, [productPageRead.entrypointKey]),
     publishing('commerce-customer-context', profileRead.moduleId, [profileRead.entrypointKey]),
     publishing('inventory', stockRead.moduleId, [stockRead.entrypointKey]),
+    publishing('merchandise', shopImport.moduleId, [], [shopImport.entrypointKey]),
     publishing('price-group-catalog', associationRead.moduleId, [associationRead.entrypointKey]),
     publishing('pricing', scheduleRead.moduleId, [scheduleRead.entrypointKey, sourcePricesRead.entrypointKey]),
   ]);
@@ -408,16 +487,18 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
       ApiKeyService,
       makeApiKeyServiceDouble({
         verify: () =>
-          Effect.suspend(() => {
-            counted.keyVerifications += 1;
-            return state.keyActive
-              ? Effect.succeed({ providerKeyId: 'unit-cost-key' })
-              : Effect.fail({
-                  _tag: 'ApiKeyCredentialInvalidError' as const,
-                  code: 'api_key_invalid' as const,
-                  reason: 'The key is revoked',
-                });
-          }),
+          Clock.currentTimeMillis.pipe(
+            Effect.flatMap((now) => {
+              counted.keyVerifications += 1;
+              return state.keyActive && (state.keyExpiresAt === null || state.keyExpiresAt > now)
+                ? Effect.succeed({ expiresAt: state.keyExpiresAt, providerKeyId: 'unit-cost-key' })
+                : Effect.fail({
+                    _tag: 'ApiKeyCredentialInvalidError' as const,
+                    code: 'api_key_invalid' as const,
+                    reason: 'The key is revoked or has ended',
+                  });
+            }),
+          ),
       }),
     ),
     Layer.succeed(
@@ -463,6 +544,9 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
       nativeTransactions: counted.nativeTransactions,
     }),
     layer,
+    releaseRouteContexts: () => {
+      routesReleased.resolve(true);
+    },
     state,
   };
 });
@@ -476,7 +560,7 @@ const requestKey = Schema.decodeUnknownSync(SymmyClientIdempotencyKeySchema)('un
 const unitKey = (index: number) => Schema.decodeUnknownSync(SymmyClientIdempotencyKeySchema)(`unit-${index}`);
 const part = (index: number) => ({
   idempotencyKey: unitKey(index),
-  requestPart: { index, of: UNITS, requestKey },
+  requestPart: { bodyDigest: keyDigest('unit-cost-body'), index, of: UNITS, requestKey },
 });
 type Submitted = Parameters<SymmyIngressDispatch['submit']>[0]['request'];
 type Applied = Parameters<SymmyIngressDispatch['apply']>[0]['request'];
@@ -535,10 +619,13 @@ const define = (suffix: number) => ({
     resourceType: 'commerce.catalog.variant',
   },
 });
-const pricesUnit = (index: number, price: (suffix: number) => object): Submitted => ({
+const pricesUnit = (index: number, price: (suffix: number) => object, prices = 1): Submitted => ({
   ...part(index),
   priceBatch: mapSymmyPriceListPricesBatchRequest(
-    Schema.decodeUnknownSync(SymmyPriceListPricesBatchRequestSchema)({ priceGroupRef, prices: [price(index + 1)] }),
+    Schema.decodeUnknownSync(SymmyPriceListPricesBatchRequestSchema)({
+      priceGroupRef,
+      prices: EffectArray.makeBy(prices, (row) => price(index * prices + row + 1)),
+    }),
   ),
   route: 'priceListPricesBatch',
 });
@@ -611,7 +698,8 @@ const BEFORE_PER_UNIT = {
 const AFTER_PER_UNIT = {
   customers: { companyChecks: 1, httpRequests: 1, keyVerifications: 1, mints: 1, nativeTransactions: 1 },
   priceDefine: { companyChecks: 2, httpRequests: 2, keyVerifications: 2, mints: 2, nativeTransactions: 3 },
-  priceRevise: { companyChecks: 4, httpRequests: 3, keyVerifications: 4, mints: 4, nativeTransactions: 6 },
+  // A REVISE is read under the price list read route, which no admission checks again: every unit proves it itself.
+  priceRevise: { companyChecks: 5, httpRequests: 4, keyVerifications: 4, mints: 5, nativeTransactions: 7 },
   products: { companyChecks: 1, httpRequests: 1, keyVerifications: 1, mints: 1, nativeTransactions: 1 },
   productsNamingOneList: { companyChecks: 2, httpRequests: 2, keyVerifications: 2, mints: 2, nativeTransactions: 3 },
   // The context of a stock key is its own, so every stock unit proves its route once, and Inventory resolves all of
@@ -650,8 +738,7 @@ it.effect('proves the route of a request once for its units and mints every unit
     expect(counted).toEqual({
       customers: requestCost(AFTER_PER_UNIT.customers, 1),
       priceDefine: requestCost(AFTER_PER_UNIT.priceDefine, 1),
-      // A REVISE is read under the price list read route, which is proven once too.
-      priceRevise: requestCost(AFTER_PER_UNIT.priceRevise, 2),
+      priceRevise: requestCost(AFTER_PER_UNIT.priceRevise, 1),
       products: requestCost(AFTER_PER_UNIT.products, 1),
       productsNamingOneList: requestCost(AFTER_PER_UNIT.productsNamingOneList, 1),
       stockOf8Rows: requestCost(AFTER_PER_UNIT.stockOf8Rows, 0),
@@ -668,7 +755,7 @@ it.effect('proves the route of a request once for its units and mints every unit
     expect(Object.entries(AFTER_PER_UNIT).map(([name, after]) => [name, sqlStatements(after)])).toEqual([
       ['customers', 11],
       ['priceDefine', 24],
-      ['priceRevise', 48],
+      ['priceRevise', 51],
       ['products', 11],
       ['productsNamingOneList', 24],
       ['stockOf8Rows', 27],
@@ -679,7 +766,7 @@ it.effect('proves the route of a request once for its units and mints every unit
 it.effect('resolves every key of a retired route to its own saved admission, and refuses a key without one', () =>
   Effect.gen(function* retiredRoute() {
     const world = yield* makeWorld();
-    world.state.routeEnrolled = false;
+    world.state.retiredRoutes.add('customersBatch');
     for (const index of indexes) {
       world.state.savedKeys.add(unitKey(index));
     }
@@ -774,13 +861,121 @@ it.effect('proves a route again after the budget of its request, and for every c
       expect(
         yield* asSymmyAdmissionUnit(acquireOwnerAssertion({ audience: 'inventory' })).pipe(Effect.flip),
       ).toMatchObject({ status: 403 });
-      // A background copy holds the admission after the request, outside any unit: each of its calls proves its route.
-      const before = proofs();
-      yield* select;
-      yield* read;
-      yield* read;
-      expect(proofs()).toBe(before + 3);
+      // Neither a call outside any unit nor a background copy, which keeps its own selection, reuses a proof.
+      const threeCalls = select.pipe(Effect.andThen(read), Effect.andThen(read));
+      for (const run of [threeCalls, asSymmyBackgroundRun(threeCalls)]) {
+        const before = proofs();
+        yield* run;
+        expect(proofs()).toBe(before + 3);
+      }
     }).pipe(Effect.provide(world.layer));
+  }),
+);
+
+/** The copy logs each refused call with its stack; the first one loads the source map of the bundle, for seconds. */
+const LOGGING_TEST_MS = 60_000;
+
+it.effect(
+  'proves every shop write of a copy anew, and writes nothing more once its route or import is retired',
+  () =>
+    Effect.gen(function* retiredDuringCopy() {
+      const copyIn = Effect.fn('SymmyUnitCostTest.copy')(function* copyIn(world: World) {
+        const admission = yield* world.admit('productsBatch');
+        const result = yield* copySymmyProductsToMerchandise(admission);
+        const from = world.calls.findIndex(({ operation: name }) => name === 'import-source-catalog') - 1;
+        return { result, writing: world.calls.slice(from).map(({ operation: name, routeKey }) => routeKey ?? name) };
+      });
+      const run = (world: World) =>
+        copyIn(world).pipe(
+          Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()),
+          Effect.provide(world.layer),
+        );
+      const proofAndWrite = ['productsBatch', 'import-source-catalog'];
+      const enrolled = yield* run(yield* makeWorld());
+      expect(enrolled.result).toMatchObject({ outcomes: { APPLIED: SHOP_PRODUCTS } });
+      expect(enrolled.writing).toEqual(EffectArray.makeBy(SHOP_PRODUCTS, () => proofAndWrite).flat());
+      // The operator acts right after the first write, with the clock standing still: every proof is still young.
+      const retire = [
+        (state: WorldState) => state.retiredRoutes.add('productsBatch'),
+        (state: WorldState) => Object.assign(state, { importEnrolled: false }),
+      ];
+      for (const act of retire) {
+        const world = yield* makeWorld();
+        world.state.onShopWrite = () => {
+          act(world.state);
+        };
+        const { result, writing } = yield* run(world);
+        expect(result).toMatchObject({ outcomes: { APPLIED: 1, FAILED: SHOP_PRODUCTS - 1 } });
+        expect(writing).toEqual([...proofAndWrite, 'productsBatch', 'productsBatch']);
+      }
+    }),
+  LOGGING_TEST_MS,
+);
+
+it.effect('proves the price list read route once per price unit, so a retired one serves no later unit', () =>
+  Effect.gen(function* borrowedReadRoute() {
+    const world = yield* makeWorld();
+    const proofsOf = (key: string) => world.calls.filter(({ routeKey }) => routeKey === key).length;
+    yield* submitAll(
+      world,
+      indexes.map((index) => pricesUnit(index, revise, 3)),
+    );
+    expect(world.calls.filter(({ operation: name }) => name === 'price-schedule')).toHaveLength(3 * UNITS);
+    expect(proofsOf('priceLists')).toBe(UNITS);
+    yield* Effect.gen(function* retireBetweenUnits() {
+      const admission = yield* world.admit('priceListPricesBatch');
+      yield* dispatch.submit({ admission, request: pricesUnit(0, revise) });
+      world.state.retiredRoutes.add('priceLists');
+      expect(yield* dispatch.submit({ admission, request: pricesUnit(1, revise) }).pipe(Effect.flip)).toMatchObject({
+        status: 403,
+      });
+    }).pipe(Effect.provide(world.layer));
+    expect(world.calls.filter(({ operation: name }) => name === 'price-schedule')).toHaveLength(1);
+  }),
+);
+
+/** Submits two units at once and moves the clock while the owner still holds the route answer both wait for. */
+const submitAcross = Effect.fn('SymmyUnitCostTest.submitAcross')(function* submitAcross(world: World, wait: number) {
+  world.state.holdRouteContexts = true;
+  const admission = yield* world.admit('customersBatch');
+  const units = yield* Effect.forEach(
+    [0, 1],
+    (index) => dispatch.submit({ admission, request: customersUnit(index) }).pipe(Effect.result),
+    { concurrency: 2 },
+  ).pipe(Effect.forkChild);
+  yield* Effect.yieldNow.pipe(
+    Effect.repeat({ until: () => world.cost().keyVerifications === 2 && world.calls.length === 1 }),
+  );
+  yield* TestClock.adjust(wait);
+  world.releaseRouteContexts();
+  return yield* Fiber.join(units);
+});
+
+it.effect('mints nothing for a key that ended while its unit waited, and verifies that key only once', () =>
+  Effect.gen(function* endedWhileWaiting() {
+    const KEY_ENDS_AT = 10_000;
+    const ended = { _tag: 'Failure', failure: { status: 401 } };
+    const scenarios = [
+      // One millisecond before its end the key still serves both units.
+      { calls: ['symmy-route-context', 'admit-symmy-job', 'admit-symmy-job'], retired: false, wait: KEY_ENDS_AT - 1 },
+      { calls: ['symmy-route-context'], retired: false, wait: KEY_ENDS_AT },
+      // The second unit learns that it must ask for its own key: it asks nothing with a key that ended.
+      { calls: ['symmy-route-context'], retired: true, wait: KEY_ENDS_AT },
+    ];
+    for (const { calls, retired, wait } of scenarios) {
+      const world = yield* makeWorld();
+      world.state.keyExpiresAt = (yield* Clock.currentTimeMillis) + KEY_ENDS_AT;
+      if (retired) {
+        world.state.retiredRoutes.add('customersBatch');
+        world.state.savedKeys.add(unitKey(0)).add(unitKey(1));
+      }
+      const results = yield* submitAcross(world, wait).pipe(Effect.provide(world.layer));
+      expect(world.calls.map(({ operation: name }) => name)).toEqual(calls);
+      expect(world.cost().keyVerifications).toBe(2);
+      if (wait >= KEY_ENDS_AT) {
+        expect(results).toMatchObject([ended, ended]);
+      }
+    }
   }),
 );
 

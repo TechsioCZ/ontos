@@ -1,5 +1,4 @@
 import { executeAssignCatalogMediaWithAuthorization } from '@app/catalog/api/assign-catalog-media-action-client';
-import type { CatalogMediaCurrentResponse } from '@app/catalog/api/catalog-media-current';
 import { executeCatalogMediaCurrentWithAuthorization } from '@app/catalog/api/catalog-media-current-client';
 import { executeRemoveCatalogMediaWithAuthorization } from '@app/catalog/api/remove-catalog-media-action-client';
 import { executeReorderCatalogMediaWithAuthorization } from '@app/catalog/api/reorder-catalog-media-action-client';
@@ -57,7 +56,15 @@ const publicationConcurrency = 4;
 
 const [assignOperation, reorderOperation, removeOperation] = catalogMediaOperations;
 
-type CurrentItem = CatalogMediaCurrentResponse['ordered'][number];
+/** What Catalog holds in one place of the Product's images: every purpose shares one order without gaps. */
+interface HeldMedia {
+  readonly assignment: {
+    readonly assignmentId: string;
+    readonly order: number;
+    readonly purpose: string;
+    readonly resourceRef: { readonly moduleId: string; readonly resourceId: string };
+  };
+}
 
 /** What one gallery command changes: the next one is decided from what Catalog holds after it. */
 export type SymmyGalleryCommand = Data.TaggedEnum<{
@@ -67,8 +74,8 @@ export type SymmyGalleryCommand = Data.TaggedEnum<{
 }>;
 const galleryCommand = Data.taggedEnum<SymmyGalleryCommand>();
 
-const galleryOf = (ordered: CatalogMediaCurrentResponse['ordered']) =>
-  ordered.flatMap(({ assignment }: CurrentItem) =>
+const galleryOf = (ordered: readonly HeldMedia[]) =>
+  ordered.flatMap(({ assignment }) =>
     assignment.purpose === galleryPurpose && assignment.resourceRef.moduleId === mediaModule ? [assignment] : [],
   );
 
@@ -78,7 +85,7 @@ const galleryOf = (ordered: CatalogMediaCurrentResponse['ordered']) =>
  * gallery, then one image at a time is moved to the place of the first one that is out of order.
  */
 export const nextSymmyGalleryCommand = (
-  ordered: CatalogMediaCurrentResponse['ordered'],
+  ordered: readonly HeldMedia[],
   wanted: readonly string[],
 ): Option.Option<SymmyGalleryCommand> => {
   const gallery = galleryOf(ordered);
@@ -101,6 +108,29 @@ export const nextSymmyGalleryCommand = (
   return place === undefined || moved === undefined
     ? Option.none()
     : Option.some(galleryCommand.Reorder({ assignmentId: moved.assignmentId, order: place.order }));
+};
+
+/** The images as Catalog holds them once it accepted a command, the way its own assign, remove and reorder place them. */
+const afterCommand = (
+  ordered: readonly HeldMedia[],
+  command: SymmyGalleryCommand,
+  assignmentId: string,
+): readonly HeldMedia[] => {
+  const others = ordered.filter(({ assignment }) => assignment.assignmentId !== assignmentId);
+  const placed = Match.value(command).pipe(
+    Match.tag('Assign', ({ assetId, order }) => {
+      const resourceRef = { moduleId: mediaModule, resourceId: assetId };
+      return others.toSpliced(order - 1, 0, {
+        assignment: { assignmentId, order, purpose: galleryPurpose, resourceRef },
+      });
+    }),
+    Match.tag('Remove', () => others),
+    Match.tag('Reorder', ({ order }) =>
+      others.toSpliced(order - 1, 0, ...ordered.filter(({ assignment }) => assignment.assignmentId === assignmentId)),
+    ),
+    Match.exhaustive,
+  );
+  return placed.map(({ assignment }, index) => ({ assignment: { ...assignment, order: index + 1 } }));
 };
 
 const digestOf = (value: string) => Hex.encode(sha256(utf8ToBytes(value)));
@@ -507,9 +537,11 @@ const readGallery = Effect.fn('SymmyMediaAdapters.read')(function* readGallery(
 interface Convergence {
   readonly commands: number;
   readonly done: boolean;
+  readonly ordered: readonly HeldMedia[];
+  readonly setRevision: number;
 }
 
-/** One read of the gallery and, unless it already is the wanted one, the next command towards it. */
+/** Unless the gallery already is the wanted one, the next command towards it and the gallery after that command. */
 const convergeStep = Effect.fn('SymmyMediaAdapters.convergeStep')(function* convergeStep(
   input: SymmyEffectAdapterInput,
   { productRef, wanted }: { readonly productRef: ProductRef; readonly wanted: readonly string[] },
@@ -519,8 +551,7 @@ const convergeStep = Effect.fn('SymmyMediaAdapters.convergeStep')(function* conv
   if (soFar.done) {
     return soFar;
   }
-  const current = yield* readGallery(input, productRef, crypto);
-  const next = nextSymmyGalleryCommand(current.ordered, wanted);
+  const next = nextSymmyGalleryCommand(soFar.ordered, wanted);
   if (Option.isNone(next)) {
     return { ...soFar, done: true };
   }
@@ -533,21 +564,34 @@ const convergeStep = Effect.fn('SymmyMediaAdapters.convergeStep')(function* conv
   ) {
     return yield* symmyJobWorkerContinued();
   }
-  const result = yield* send(input, next.value, productRef, current.setRevision, crypto);
+  const result = yield* send(input, next.value, productRef, soFar.setRevision, crypto);
   // A parked proposal wrote nothing; a command that asks for no proposal never gets one.
-  return 'proposalId' in result ? yield* symmyJobWorkerUnavailable() : { commands: soFar.commands + 1, done: false };
+  if (!('setRevision' in result)) {
+    return yield* symmyJobWorkerUnavailable();
+  }
+  return {
+    commands: soFar.commands + 1,
+    done: false,
+    ordered: afterCommand(soFar.ordered, next.value, result.assignmentId),
+    setRevision: result.setRevision,
+  };
 });
 
-/** Reads and commands until the gallery is the wanted one, and answers whether it had to write anything. */
+/**
+ * Commands until the gallery is the wanted one, and answers whether it had to write anything. The gallery is read once:
+ * Catalog accepts a command only at the revision it names, so each answer proves the gallery is the read one with the
+ * commands of this delivery applied. A change somebody else made in between is refused, and the retry reads again.
+ */
 const converge = Effect.fn('SymmyMediaAdapters.converge')(function* converge(
   input: SymmyEffectAdapterInput,
   productRef: ProductRef,
   wanted: readonly string[],
   crypto: SecureRandom.SecureRandom['Service'],
 ) {
+  const { ordered, setRevision } = yield* readGallery(input, productRef, crypto);
   const { commands, done } = yield* Effect.reduce(
     Array.from({ length: maximumCommands + 1 }, (_, index) => index),
-    (): Convergence => ({ commands: 0, done: false }),
+    (): Convergence => ({ commands: 0, done: false, ordered, setRevision }),
     (soFar) => convergeStep(input, { productRef, wanted }, soFar, crypto),
   );
   return done ? commands > 0 : yield* symmyJobWorkerUnavailable();

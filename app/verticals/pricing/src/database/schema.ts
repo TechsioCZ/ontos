@@ -71,6 +71,7 @@ export const PRICING_TABLE_INVENTORY = [
   'gateway_assertion_redemptions',
   'material_evidence_proof_receipts',
   'price_current_revisions',
+  'price_definition_refusal_receipts',
   'price_fee_action_invocation_claims',
   'price_fee_action_result_receipts',
   'price_candidate_set_heads',
@@ -1917,6 +1918,37 @@ export const priceFeeActionResultReceipts = pricingSchema.table.withRLS(
   ],
 );
 
+/**
+ * The answer of a Price definition that wrote no Price because its assertion is invalid or held, by the invocation that
+ * got it. A caller that lost the answer recovers it here; the owner results above hold only what the owner stored.
+ */
+export const priceDefinitionRefusalReceipts = pricingSchema.table.withRLS(
+  'price_definition_refusal_receipts',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    legalEntityId: uuid('legal_entity_id').notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    assessment: jsonb('assessment').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.actionInvocationId],
+      name: 'pricing_price_definition_refusals_pk',
+    }),
+    check(
+      'pricing_price_definition_refusals_assessment_ck',
+      sql`jsonb_typeof(${table.assessment}) = 'object' and ${table.assessment}->>'outcome' in ('PRICE_SOURCE_ASSERTION_KNOWN_INVALID', 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD')`,
+    ),
+    ...appendOnlyTenantLegalEntityRlsPolicies(
+      'pricing_price_definition_refusal_receipts_scope',
+      table.tenantId,
+      table.legalEntityId,
+    ),
+  ],
+);
+
 /** Stable owner-private identity for one exact Variant-scoped Pricing Commercial Fee meaning. */
 export const fees = pricingSchema.table.withRLS(
   'fees',
@@ -3638,6 +3670,7 @@ export const PRICING_TABLES = [
   externalPriceSourcePolicies,
   externalPriceSourcePolicyEnds,
   priceReductionDeclarations,
+  priceDefinitionRefusalReceipts,
   feeActionInvocationReceipts,
   feeSetHeads,
   feeSetRevisions,

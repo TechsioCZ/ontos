@@ -2,7 +2,7 @@ import { Schema } from 'effect';
 import { SyncAdmissionIdSchema } from '../resources/sync-admission.ts';
 import { TenantIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
-import { AdmitSymmyJobPayloadSchema } from '../domain/symmy-job-admission.ts';
+import { AdmitSymmyJobPayloadSchema, SymmyJobRequestPartSchema } from '../domain/symmy-job-admission.ts';
 import {
   SymmyCustomerGroupDefinitionFactsSchema,
   SymmyCustomerGroupRowsSchema,
@@ -19,11 +19,24 @@ export const AdmitSymmySyncPayloadSchema = Schema.Struct({
    */
   groupFacts: Schema.optionalKey(SymmyCustomerGroupDefinitionFactsSchema),
   idempotencyKey: AdmitSymmyJobPayloadSchema.fields.idempotencyKey,
+  /**
+   * The part of the caller's request this admission is, as a durable one names it, so that the caller's key stays
+   * bound to one body. A request that is one admission names no part.
+   */
+  requestPart: Schema.optionalKey(SymmyJobRequestPartSchema),
   routeKey: Schema.Literals(['customerGroupsBatch', 'inventoryStockBatch']),
   /** The public stock rows. The route enrollment, not the caller, supplies every other stock fact. */
   stock: Schema.optionalKey(SymmyStockRowsSchema),
   /** Current public Inventory resolution answers. Omitted on replay, like groupFacts. */
   stockFacts: Schema.optionalKey(SymmyStockPositionFactsSchema),
+  /**
+   * The rows, by index, that their owner could not resolve when they were read. A new admission holds them without an
+   * effect and answers them as unsupported. The rows stay caller intent and this list never is, so a repeat of the
+   * request replays this admission whatever its owner resolves by then, and admits these rows under a key of their own.
+   */
+  unresolvedRows: Schema.optionalKey(
+    Schema.NonEmptyArray(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))).check(Schema.isUnique()),
+  ),
 }).check(
   Schema.makeFilter(
     ({ customerGroups, groupFacts, routeKey, stock, stockFacts }) =>
@@ -32,6 +45,14 @@ export const AdmitSymmySyncPayloadSchema = Schema.Struct({
         : stock === undefined && stockFacts === undefined && customerGroups !== undefined) ||
       'Send stock rows only to the stock route, and customer groups with any definition facts only to the group route',
   ),
+  Schema.makeFilter(({ customerGroups, stock, unresolvedRows }) => {
+    const rows = (stock ?? customerGroups ?? []).length;
+    return (
+      unresolvedRows === undefined ||
+      (unresolvedRows.length < rows && unresolvedRows.every((index) => index < rows)) ||
+      'Unresolved rows are rows of the admission, and at least one other row is resolved'
+    );
+  }),
 );
 export type AdmitSymmySyncPayload = typeof AdmitSymmySyncPayloadSchema.Type;
 export const AdmitSymmySyncResultSchema = Schema.Struct({

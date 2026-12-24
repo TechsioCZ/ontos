@@ -50,9 +50,11 @@ describe('Symmy price list prices batch request', () => {
     expect(accepts(body([define, revise]))).toBe(true);
   });
 
-  it('limits the request to one to sixteen items', () => {
-    expect(accepts(body(Array.from({ length: 16 }, (_, index) => distinctDefine(index))))).toBe(true);
-    expect(accepts(body(Array.from({ length: 17 }, (_, index) => distinctDefine(index))))).toBe(false);
+  // No route limits its rows any more: OntOS cuts a large request into jobs itself (symmyAdmissionUnits).
+  it('accepts any number of items from one up, each writing another price', () => {
+    const many = Array.from({ length: 500 }, (_, index) => distinctDefine(index));
+    expect(accepts(body(many))).toBe(true);
+    expect(accepts(body([...many, distinctDefine(0)]))).toBe(false);
     expect(accepts(body([]))).toBe(false);
     expect(accepts({ priceGroupRef })).toBe(false);
   });

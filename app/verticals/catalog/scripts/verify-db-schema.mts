@@ -363,8 +363,9 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
   // guards (name and tax category), two commit-coupled inventory triggers and, for each of the three
   // discovery authority families: append-only and ordered decisions, immutable head identity and the
   // two commit-time head-names-latest-decision guards.
-  // Supplementary facts add identity and append-only guards; Category source correlations add one more.
-  const expectedTriggerCount = 105 + sourceTriggers.length + publicationFenceTriggerCount;
+  // Supplementary facts add identity and append-only guards; Category source correlations add one more,
+  // and so do the source fact heads.
+  const expectedTriggerCount = 106 + sourceTriggers.length + publicationFenceTriggerCount;
   const tenantFreeTables = new Set(['gateway_assertion_redemptions', 'standard_symbol_conversions']);
   const expectedInfrastructure = [
     CATALOG_TABLES.filter((table) => !tenantFreeTables.has(getTableConfig(table).name)).length,

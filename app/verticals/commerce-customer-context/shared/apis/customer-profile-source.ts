@@ -29,9 +29,18 @@ const ActionInvocationIdSchema = Schema.toEncoded(
   Schema.String.check(Schema.isUUID()).pipe(Schema.brand('ActionInvocationId')),
 );
 const ActorPrincipalIdSchema = Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('PrincipalId')));
+/** Records one CURRENT request may add to its own: 128 in all, the rows of one Symmy admission unit. */
+const MAX_FURTHER_RECORDS = 127;
 export const CustomerProfileSourceRequestSchema = Schema.Union([
+  /**
+   * `furtherRecordIds` are more records of the same source and route: the owner reads all of them together, in the one
+   * statement of a single record, so a batch sends one request and never one per record.
+   */
   Schema.Struct({
     ...CustomerProfileSourceAuthoritySchema.fields,
+    furtherRecordIds: Schema.optionalKey(
+      Schema.Array(CustomerProfileSourceAssertionSchema.fields.recordId).check(Schema.isMaxLength(MAX_FURTHER_RECORDS)),
+    ),
     mode: Schema.Literal('CURRENT'),
     recordId: CustomerProfileSourceAssertionSchema.fields.recordId,
   }),
@@ -83,9 +92,22 @@ export const CustomerProfileSourceReceiptSchema = Schema.Union([
     result: CreateCounterpartyPurchasingProfileResultSchema,
   }),
 ]);
-export const CustomerProfileSourceResponseSchema = Schema.Union([
+/**
+ * What the owner answers for one further record. UNAVAILABLE is the record whose current evidence cannot be proved:
+ * asked for as the request's own record, it is this read's unavailable problem.
+ */
+export const CustomerProfileSourceFurtherResultSchema = Schema.Union([
   Schema.TaggedStruct('ABSENT', {}),
   Schema.TaggedStruct('CURRENT', { item: CustomerProfileSourceItemSchema }),
+  Schema.TaggedStruct('REFUSED', {}),
+  Schema.TaggedStruct('UNAVAILABLE', {}),
+]);
+export type CustomerProfileSourceFurtherResult = typeof CustomerProfileSourceFurtherResultSchema.Type;
+/** One answer per `furtherRecordIds` entry, in their order; absent when the request had none. */
+const furtherResults = Schema.optionalKey(Schema.Array(CustomerProfileSourceFurtherResultSchema));
+export const CustomerProfileSourceResponseSchema = Schema.Union([
+  Schema.TaggedStruct('ABSENT', { furtherResults }),
+  Schema.TaggedStruct('CURRENT', { furtherResults, item: CustomerProfileSourceItemSchema }),
   Schema.TaggedStruct('PAGE', {
     items: Schema.Array(CustomerProfileSourceItemSchema),
     nextCursor: Schema.toEncoded(Schema.OptionFromNullOr(CustomerProfileSourceAssertionSchema.fields.recordId)),
@@ -105,7 +127,7 @@ export const CustomerProfileSourceResponseSchema = Schema.Union([
    * only customer-specific refusal: a missing permission, module, operation context or source route authority stays
    * the endpoint's forbidden problem, and evidence that cannot be read stays unavailable.
    */
-  Schema.TaggedStruct('REFUSED', {}),
+  Schema.TaggedStruct('REFUSED', { furtherResults }),
 ]);
 export type CustomerProfileSourceResponse = typeof CustomerProfileSourceResponseSchema.Type;
 

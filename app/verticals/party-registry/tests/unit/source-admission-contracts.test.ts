@@ -4,6 +4,7 @@ import {
   SourcePersonAdmissionRequestSchema,
   SourcePersonAdmissionResponseSchema,
 } from '../../shared/apis/source-person-admission.ts';
+import { PartyCandidateSchema } from '../../shared/domain/identity-contracts.ts';
 import { SourceProfileExportResponseSchema } from '../../shared/apis/source-profile-export.ts';
 import { SourceCounterpartyAdmissionResponseSchema } from '../../shared/apis/source-counterparty-admission.ts';
 
@@ -62,6 +63,31 @@ it('profile exports preserve unknown structured values and expose unsupported ad
   expect(Schema.decodeUnknownSync(SourceProfileExportResponseSchema)({ outcome: 'NOT_AVAILABLE' })).toEqual({
     outcome: 'NOT_AVAILABLE',
   });
+});
+
+const czDics = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({ type: 'CZ_DIC', normalizedValue: `CZ${30_000_000 + index}` }));
+const exportsIdentifiers = (count: number) =>
+  Schema.is(SourceProfileExportResponseSchema)({
+    businessName: 'Many Identifiers s.r.o.',
+    contactPoints: [],
+    firstName: null,
+    lastName: null,
+    officialIdentifiers: czDics(count),
+    outcome: 'AVAILABLE',
+    partyRef,
+    partyType: 'ORGANIZATION',
+    revision: 1,
+    unsupported: ['ADDRESSES'],
+  });
+const importsIdentifiers = (count: number) =>
+  Schema.is(PartyCandidateSchema.fields.officialIdentifiers)(
+    czDics(count).map(({ normalizedValue }) => ({ identifierType: 'CZ_DIC', value: normalizedValue })),
+  );
+
+it('a profile export carries every identifier a customer import states', () => {
+  expect([16, 17, 20, 21].map(importsIdentifiers)).toEqual([true, true, true, false]);
+  expect([16, 17, 20, 256, 257].map(exportsIdentifiers)).toEqual([true, true, true, true, false]);
 });
 
 it('Counterparty customer admission requires actual managed scope, role identity and honest hash revisions', () => {

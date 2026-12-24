@@ -20,7 +20,7 @@ import type {
   PartyPersistenceUnavailableError,
   PartySubjectEvidence,
 } from '../../shared/domain/identity-contracts.ts';
-import { partyMatchDecisions } from '../db/schema.ts';
+import { decisionSourceRecordId, partyMatchDecisions } from '../db/schema.ts';
 import type { PartyTransaction } from '../db/types.ts';
 
 const binding = Schema.Struct({
@@ -298,7 +298,7 @@ export const sourceDecisionEvidence = (assertion: PartyClientSourceReference, ex
   const occurrence = exactOccurrence
     ? sql` || jsonb_build_object('occurrenceId', ${assertion.occurrenceId}::text)`
     : sql``;
-  return sql`(${partyMatchDecisions.sourceRecordId} = ${assertion.recordId}::text and ${partyMatchDecisions.evidenceEvaluation}->'evidence' @> jsonb_build_array(jsonb_build_object('kind', 'CLIENT_SOURCE_ASSERTION', 'source', ${source}, 'recordId', ${assertion.recordId}::text)${occurrence}))`;
+  return sql`(${decisionSourceRecordId(partyMatchDecisions)} = ${assertion.recordId}::text and ${partyMatchDecisions.evidenceEvaluation}->'evidence' @> jsonb_build_array(jsonb_build_object('kind', 'CLIENT_SOURCE_ASSERTION', 'source', ${source}, 'recordId', ${assertion.recordId}::text)${occurrence}))`;
 };
 
 /** Bounded target metadata for governed organization processing; stored source evidence is only a SQL predicate. */

@@ -14,6 +14,7 @@ import {
   products,
 } from '../database/schema.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
+import { lockProductOfVariant } from './variant-product-lock.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 type SubjectRef = ProductRef | VariantRef;
@@ -114,6 +115,7 @@ export const catalogMediaPersistenceForScope = (
   scope: OperationalScope,
 ): CatalogMediaPersistence => {
   const { tenantId } = scope;
+  // The first set of a Variant references its Product, so that row is locked before the Variant's.
   const getSubject = (ref: SubjectRef) =>
     ref.resourceType === PRODUCT_RESOURCE
       ? transaction
@@ -123,13 +125,17 @@ export const catalogMediaPersistenceForScope = (
           .for('update')
           .limit(1)
           .pipe(Effect.mapError(unavailable))
-      : transaction
-          .select({ productId: productVariants.productId })
-          .from(productVariants)
-          .where(and(eq(productVariants.tenantId, tenantId), eq(productVariants.variantId, ref.resourceId)))
-          .for('update')
-          .limit(1)
-          .pipe(Effect.mapError(unavailable));
+      : lockProductOfVariant(transaction, tenantId, ref.resourceId).pipe(
+          Effect.andThen(
+            transaction
+              .select({ productId: productVariants.productId })
+              .from(productVariants)
+              .where(and(eq(productVariants.tenantId, tenantId), eq(productVariants.variantId, ref.resourceId)))
+              .for('update')
+              .limit(1),
+          ),
+          Effect.mapError(unavailable),
+        );
   const getSet = (productId: string, ref: SubjectRef) =>
     transaction
       .select()

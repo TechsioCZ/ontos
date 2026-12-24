@@ -28,6 +28,7 @@ import { correctPartyFactRecord } from '../../src/services/party-correction.serv
 import { updatePartyIdentityRecord } from '../../src/services/party-identity-persistence.service.ts';
 import { addOfficialIdentifierRecord } from '../../src/services/party-official-identifier-persistence.service.ts';
 import { normalizeOfficialIdentifier } from '../../shared/domain/identifier-contracts.ts';
+import { readSourceProfileExport } from '../../src/services/source-profile-export.service.ts';
 import { PartyClientSourcePrivacy } from '../../src/services/party-client-source-evidence.service.ts';
 import { updateContactPointRecord } from '../../src/services/party-contact-point-persistence.service.ts';
 import {
@@ -177,6 +178,12 @@ interface Harness {
   >;
   /** A staff member adds a tax identifier to the Party. */
   readonly staffDic: (partyId: string, value: string) => Effect.Effect<void>;
+  /** The profile the source reads back for one of its own records. */
+  readonly exported: (
+    partyRef: typeof PartyRefSchema.Type,
+    recordId: string,
+    occurrenceId: string,
+  ) => ReturnType<typeof readSourceProfileExport>;
   /** The source contacts read, named by one record of the source. */
   readonly contacts: (
     partyRef: typeof PartyRefSchema.Type,
@@ -205,6 +212,7 @@ interface Harness {
     recordId: string,
     value: string,
     occurrenceId?: string,
+    preferred?: boolean,
   ) => Effect.Effect<Effect.Success<AddedContact>, Effect.Error<AddedContact> | Schema.SchemaError>;
   /** A correction of an e-mail: by the named source record, or by staff when no record is named. */
   readonly correctEmail: (
@@ -365,12 +373,19 @@ const inRolledBackTransaction = <Failure>(
                 target: { type: 'WHOLE_CONTACT_POINT' },
               });
             });
-          const addEmail: Harness['addEmail'] = (partyRef, chosen, recordId, value, occurrenceId = `${recordId}-add`) =>
+          const addEmail: Harness['addEmail'] = (
+            partyRef,
+            chosen,
+            recordId,
+            value,
+            occurrenceId = `${recordId}-add`,
+            preferred = false,
+          ) =>
             Effect.gen(function* addSourceEmail() {
               const add = yield* Schema.decodeUnknownEffect(AddContactPointPayloadSchema)({
                 sourceReference: { source: chosen, recordId, occurrenceId },
                 partyRef,
-                contactPoint: { type: 'EMAIL', value, preferred: false },
+                contactPoint: { type: 'EMAIL', value, preferred },
                 privacyClassification: 'PERSONAL',
                 provenance: { authoritative: false, method: 'DECLARED_BY_PARTY', source: 'PARTY_DECLARATION' },
                 validFrom: instant,
@@ -417,6 +432,11 @@ const inRolledBackTransaction = <Failure>(
                 },
               );
             }).pipe(Effect.orDie);
+          const exported: Harness['exported'] = (partyRef, recordId, occurrenceId) =>
+            readSourceProfileExport(transaction, scope, {
+              partyRef,
+              sourceReference: { source, recordId, occurrenceId },
+            });
           const contacts: Harness['contacts'] = (partyRef, chosen, recordId) =>
             readSourceContactPoints(transaction, scope, {
               partyRef,
@@ -499,6 +519,7 @@ const inRolledBackTransaction = <Failure>(
             contacts,
             replaceDic,
             staffDic,
+            exported,
             resolveCreate,
             resolveMatch,
             addEmail,
@@ -946,6 +967,29 @@ it.layer(services, { excludeTestServices: true })((suite) => {
       }),
     ),
   );
+  suite.effect('exports every identifier an organization has when it has as many as an import states, and more', () =>
+    inRolledBackTransaction('ALLOWED', ({ create, exported, identifiers, staffDic }) =>
+      Effect.gen(function* manyIdentifiers() {
+        const created = yield* create(
+          yield* organization(source, 'Many Identifiers s.r.o.', 'x-1', 'x-1-a', dic('CZ30000000')),
+        );
+        assert.isOk(created.outcome === 'CREATED');
+        const { resourceId: partyId } = created.partyRef;
+        const stated = ['CZ30000000'];
+        for (const count of [16, 17, 20, 21]) {
+          while (stated.length < count) {
+            const value = `CZ${30_000_000 + stated.length}`;
+            yield* staffDic(partyId, value);
+            stated.push(value);
+          }
+          expect(yield* identifiers(partyId)).toHaveLength(count);
+          const profile = yield* exported(created.partyRef, 'x-1', 'x-1-a');
+          assert.isOk(profile.outcome === 'AVAILABLE');
+          expect(profile.officialIdentifiers.map(({ normalizedValue }) => normalizedValue)).toEqual(stated);
+        }
+      }),
+    ),
+  );
   suite.effect('lists only the current contacts that records of the source added, with their phone usage', () =>
     inRolledBackTransaction('ALLOWED', ({ addEmail, contacts, create }) =>
       Effect.gen(function* sourceContacts() {
@@ -1004,6 +1048,38 @@ it.layer(services, { excludeTestServices: true })((suite) => {
         // A second correction by hand can be ended by the source as well.
         const again = yield* correctEmail(overwritten, 'hand-again@example.invalid');
         expect(yield* endContact(again, 'mail-h', 'mail-h-c')).toMatchObject({ changed: true });
+      }),
+    ),
+  );
+  suite.effect('acknowledges an unchanged contact after another one of its type became preferred', () =>
+    inRolledBackTransaction('ALLOWED', ({ addEmail, create }) =>
+      Effect.gen(function* preferredMoved() {
+        const created = yield* create(yield* person(source, { firstName: 'Ada', lastName: 'Twice' }, 'p-1', 'p-1-a'));
+        assert.isOk(created.outcome === 'CREATED');
+        const add = (recordId: string, value: string, occurrenceId: string, preferred = true) =>
+          addEmail(created.partyRef, contactSource, recordId, value, occurrenceId, preferred);
+        const first = yield* add('mail-p1', 'one@example.invalid', 'p1-a');
+        const second = yield* add('mail-p2', 'two@example.invalid', 'p2-a');
+        expect(yield* add('mail-p1', 'one@example.invalid', 'p1-b')).toMatchObject({
+          contactPointRef: first.contactPointRef,
+          sourceChanged: false,
+        });
+        // The acknowledgement writes nothing: the later contact stays the preferred one.
+        expect(yield* add('mail-p2', 'two@example.invalid', 'p2-b')).toMatchObject({
+          contactPointRef: second.contactPointRef,
+          revision: second.revision,
+          sourceChanged: false,
+        });
+        // Another value, or another preference, of the same record is a change and still needs its own command.
+        const changed = yield* Effect.forEach(
+          [add('mail-p1', 'other@example.invalid', 'p1-c'), add('mail-p1', 'one@example.invalid', 'p1-d', false)],
+          Effect.flip,
+          { concurrency: 1 },
+        );
+        expect(changed).toMatchObject([
+          { reason: 'client_source_contact_record_already_bound' },
+          { reason: 'client_source_contact_record_already_bound' },
+        ]);
       }),
     ),
   );

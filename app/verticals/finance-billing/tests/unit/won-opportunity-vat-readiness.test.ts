@@ -207,6 +207,7 @@ const settleFirstAttempt = (
     // The repository's own rule: dead only once the retry policy has no attempt left.
     fail: (claim) => Effect.succeed(claim.attemptNumber >= claim.retryPolicy.maxAttempts ? 'dead' : 'pending'),
     matchUnmatched: () => Effect.succeed({ deliveriesCreated: 0, messagesMatched: 0 }),
+    renew: () => Effect.void,
   };
   return makeOutboxRuntime(outbox)
     .runCycle({

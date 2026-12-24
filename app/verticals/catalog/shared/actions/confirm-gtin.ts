@@ -29,4 +29,12 @@ export const ConfirmGtinPayloadSchema = Schema.Struct({
   target: GtinTargetSchema,
 });
 export type ConfirmGtinPayload = typeof ConfirmGtinPayloadSchema.Type;
+export const GtinStateSchema = Schema.Literals(['CONFIRMED', 'UNRESOLVED', 'RETIRED']);
+/** Who holds a code whose confirmation expected another revision of it, as the refusal found it. */
+export const GtinHolderSchema = Schema.Struct({
+  state: GtinStateSchema,
+  target: GtinTargetSchema,
+  targetEligible: Schema.Boolean,
+});
+export type GtinHolder = typeof GtinHolderSchema.Type;
 export const ConfirmGtinResultSchema = Schema.Struct({ revision: Schema.Int });

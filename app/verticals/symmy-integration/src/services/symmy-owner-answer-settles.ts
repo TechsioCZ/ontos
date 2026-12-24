@@ -1,8 +1,8 @@
 import { Schema } from 'effect';
 
-/** What an owner answered before its write already settles the effect: every retry would read the same answer. */
+/** What the owners already answered settles the effect before its own write: every retry would read the same answer. */
 export class SymmyOwnerAnswerSettles extends Schema.TaggedError<SymmyOwnerAnswerSettles>()('SymmyOwnerAnswerSettles', {
-  status: Schema.Literals(['conflict', 'denied']),
+  status: Schema.Literals(['accepted_no_change', 'conflict', 'denied']),
 }) {}
 
 /**

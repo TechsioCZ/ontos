@@ -61,6 +61,11 @@ describe('Symmy stock batch response', () => {
     locationKey: 'warehouse-1',
     outcome: 'accepted',
   };
+  const refusedFor = (reason: string) => ({
+    ...item,
+    effects: [{ owner: 'integration.symmy', reason, status: 'unresolved' }],
+    outcome: 'not_accepted',
+  });
   const decode = Schema.decodeUnknownResult(SymmyStockBatchResponseSchema, { onExcessProperty: 'error' });
 
   it('requires the keys of the submitted row on every item', () => {
@@ -70,6 +75,11 @@ describe('Symmy stock batch response', () => {
     expect(Result.isFailure(decode({ items: [withoutItemKey] }))).toBe(true);
     expect(Result.isFailure(decode({ items: [withoutLocationKey] }))).toBe(true);
     expect(Result.isFailure(decode({ items: [] }))).toBe(true);
+  });
+
+  it('names why a row was not applied with a fixed code and never with text', () => {
+    expect(Result.isSuccess(decode({ items: [refusedFor('ITEM_NOT_PROVISIONED')] }))).toBe(true);
+    expect(Result.isFailure(decode({ items: [refusedFor('No stock item has the key item-1.')] }))).toBe(true);
   });
 
   it('carries no contract version', () => {

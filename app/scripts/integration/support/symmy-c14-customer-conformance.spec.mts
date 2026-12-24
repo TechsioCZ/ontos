@@ -1329,7 +1329,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     const resendStatusResponse = yield* client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${resend.jobId}`, { headers });
     expect(resendStatusResponse.status).toBe(200);
     const resendStatus = yield* resendStatusResponse.json.pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureJobStatusSchema.members[1])),
+      Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureJobStatusSchema.members[2])),
     );
     expect(resendStatus).toMatchObject({ status: 'completed_all' });
     expect(resendStatus.items.flatMap(({ effects }) => effects).at(-1)?.status).toBe('accepted_no_change');

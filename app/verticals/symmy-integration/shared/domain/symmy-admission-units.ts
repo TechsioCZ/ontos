@@ -1,3 +1,4 @@
+import { Schema } from 'effect';
 import type { Array as EffectArray } from 'effect';
 
 import { symmyCustomerPlanSize } from './symmy-customer-batch.ts';
@@ -14,16 +15,18 @@ import type { SymmyProductRow } from './symmy-product-batch.ts';
  */
 export const SYMMY_ADMISSION_UNIT_ITEMS = 128;
 
+type SymmyAdmissionUnitCut = <Row>(
+  rows: EffectArray.NonEmptyReadonlyArray<Row>,
+  planItems: (row: Row) => number,
+) => EffectArray.NonEmptyReadonlyArray<EffectArray.NonEmptyReadonlyArray<Row>>;
+
 /**
  * Cuts the rows of one request into the units OntOS admits separately, in request order. The cut depends only on
  * the rows, so a repeated request is cut the same way and every unit replays under its own key.
  */
-export const symmyAdmissionUnits = <Row>(
-  rows: EffectArray.NonEmptyReadonlyArray<Row>,
-  planItems: (row: Row) => number,
-): EffectArray.NonEmptyReadonlyArray<EffectArray.NonEmptyReadonlyArray<Row>> => {
+export const symmyAdmissionUnits: SymmyAdmissionUnitCut = (rows, planItems) => {
   const [first, ...rest] = rows;
-  const units: EffectArray.NonEmptyArray<EffectArray.NonEmptyArray<Row>> = [[first]];
+  const units: EffectArray.NonEmptyArray<EffectArray.NonEmptyArray<typeof first>> = [[first]];
   let held = planItems(first);
   for (const row of rest) {
     const needed = planItems(row);
@@ -47,9 +50,18 @@ export const symmyPriceListRowPlanItems = (row: SymmyPriceListRow): number => sy
 export const symmySinglePlanItem = (): number => 1;
 
 /**
- * The key one unit of a cut request is admitted under. A request that is one unit keeps the caller's key. The
- * count is part of the key, so a unit never replays one of another cut: the admission refuses a request key that
- * already names a request cut differently.
+ * The key one unit of a cut request is admitted under: its index, the number of units and the digest of the caller's
+ * key. The names of this shape are OntOS's own, so no caller key may have it.
  */
-export const symmyAdmissionUnitKey = (requestKeyDigest: string, index: number, units: number): string =>
-  `u${index}-${units}-${requestKeyDigest}`;
+export const SymmyAdmissionUnitKeySchema = Schema.String.check(Schema.isPattern(/^u\d+-\d+-[0-9a-f]{64}$/u)).pipe(
+  Schema.brand('SymmyAdmissionUnitKey'),
+);
+export const isSymmyAdmissionUnitKey = Schema.is(SymmyAdmissionUnitKeySchema);
+
+/**
+ * Names one unit of a cut request. A request that is one unit keeps the caller's key. The count is part of the key,
+ * so a unit never replays one of another cut: the admission refuses a request key that already names a request cut
+ * differently.
+ */
+export const symmyAdmissionUnitKey = (requestKeyDigest: string, index: number, units: number) =>
+  SymmyAdmissionUnitKeySchema.make(`u${index}-${units}-${requestKeyDigest}`);

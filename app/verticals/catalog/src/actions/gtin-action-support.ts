@@ -1,6 +1,7 @@
 // oxlint-disable-next-line eslint/max-classes-per-file -- One owner-local Action error union keeps its tagged errors together; remove-when: tagged-error union is split into generated error modules.
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { DateTime, Effect, Match, Schema } from 'effect';
+import { GtinHolderSchema } from '../../shared/actions/confirm-gtin.ts';
 import { GtinPersistenceUnavailable, gtinPersistenceForScope } from '../persistence/gtin-persistence.ts';
 import type { GtinPersistenceOutcome } from '../persistence/gtin-persistence.ts';
 
@@ -15,6 +16,8 @@ class GtinActionConflict extends Schema.TaggedError<GtinActionConflict>()('GtinA
 export class GtinActionStale extends Schema.TaggedError<GtinActionStale>()('GtinActionStale', {
   actualRevision: Schema.Int,
   code: Schema.Literal('gtin_action_stale'),
+  /** Read in the refused transaction; only a confirmation, which names no holder itself, states it. */
+  holder: Schema.optionalKey(GtinHolderSchema),
 }) {}
 export class GtinActionInvalid extends Schema.TaggedError<GtinActionInvalid>()('GtinActionInvalid', {
   code: Schema.Literal('gtin_action_invalid'),

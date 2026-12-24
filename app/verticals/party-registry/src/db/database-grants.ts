@@ -239,6 +239,9 @@ export const PARTY_REGISTRY_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
     SWEEP_EXPIRED_GATEWAY_ASSERTION_REDEMPTIONS_SIGNATURE,
     'party.issue_ico_correlation_witness(uuid)',
     'party.observe_ico_correlation_coverage(uuid[],jsonb)',
+    // The indexes of match decisions and source receipts by source record: an insert or a lookup evaluates them.
+    'party.decision_source_record_id_v1(jsonb)',
+    'party.receipt_source_record_id_v1(jsonb)',
     ...STRUCTURED_SEARCH_STAFF_ROUTINES,
   ],
   acceptedFindings: [],

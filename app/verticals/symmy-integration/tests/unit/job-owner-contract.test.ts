@@ -101,7 +101,7 @@ describe('Symmy internal job owner contracts', () => {
       customers: [customer],
       idempotencyKey: 'unit-key',
       refusal: { reason: 'privacy_use_refused', status: 'denied' },
-      requestPart: { index: 1, of: 2, requestKey: 'customers-key' },
+      requestPart: { bodyDigest: 'b'.repeat(64), index: 1, of: 2, requestKey: 'customers-key' },
       routeKey: 'customersBatch',
     };
     expect(Result.isSuccess(parseAdmission(refused))).toBe(true);

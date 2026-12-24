@@ -1,7 +1,7 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { and, eq } from 'drizzle-orm';
-import { DateTime, Effect, Equal, Schema } from 'effect';
+import { and, desc, eq, or } from 'drizzle-orm';
+import { DateTime, Effect, Equal, Match, Option, Schema, Struct } from 'effect';
 
 /* oxlint-disable perfectionist/sort-objects, anti-slop/no-conditional-empty-object-spread -- Typed Drizzle insert order follows relational keys; optional result fields are omitted to preserve absence. expires: 2027-03-31. */
 
@@ -9,6 +9,9 @@ import type { ProductRef } from '@app/catalog-selection-contracts/resources/prod
 import type { VariantRef } from '@app/catalog-selection-contracts/resources/variant';
 import type { CreateProductPayload } from '../../shared/actions/create-product.ts';
 import { StoredCatalogLocaleSchema, CatalogLocaleSchema } from '../../shared/domain/product-descriptive-facts.ts';
+import { isCatalogSourceRevision } from '../../shared/domain/catalog-source-correlation.ts';
+import type { CatalogSourceRevision } from '../../shared/domain/catalog-source-correlation.ts';
+import { decideSourceFact } from './catalog-source-fact-heads.ts';
 import { catalogSourceProductIntentMatches } from './catalog-source-product-intent.ts';
 import { writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import { writeStoredProductStaffEntry } from '../services/catalog-staff-index.service.ts';
@@ -32,7 +35,8 @@ interface Facts {
 interface Change {
   readonly actionInvocationId: string;
   readonly evidenceRefs: readonly string[];
-  readonly expectedRevision: number;
+  /** The revision the caller read, or a source's claim that the text is as its own record left it. */
+  readonly expectedRevision: CatalogSourceRevision | number;
   readonly locale: string;
   readonly principalId: string;
   readonly reason: string;
@@ -44,7 +48,7 @@ export type ProductLocalizedChange = Change & {
 };
 export type VariantLocalizedChange = Change & { readonly productRef: ProductRef; readonly variantRef: VariantRef };
 export type LocalizedFactOutcome =
-  | { readonly kind: 'CHANGED' | 'REPLAYED'; readonly revision: number }
+  | { readonly kind: 'CHANGED' | 'REPLAYED' | 'UNCHANGED'; readonly revision: number }
   | { readonly kind: 'NOT_FOUND' | 'INVALID' | 'TEXT_MINIMUM_CONFLICT' }
   | { readonly actualRevision: number; readonly kind: 'STALE' };
 export type LocalizedFactLookup =
@@ -82,8 +86,8 @@ const validChange = (input: Change) => {
   return (
     uuid(input.actionInvocationId) &&
     uuid(input.principalId) &&
-    Number.isSafeInteger(input.expectedRevision) &&
-    input.expectedRevision >= 0 &&
+    (isCatalogSourceRevision(input.expectedRevision) ||
+      (Number.isSafeInteger(input.expectedRevision) && input.expectedRevision >= 0)) &&
     canonicalLocale(input.locale) &&
     input.reason.length > 0 &&
     validText(input.reason, 1000) &&
@@ -95,6 +99,9 @@ const validChange = (input: Change) => {
         validText(facts.shortDescription, 1000)))
   );
 };
+/** Whether a recorded revision is the one the command writes. A source names none, so any it wrote is. */
+const wroteRevision = ({ expectedRevision }: Change, revision: number) =>
+  isCatalogSourceRevision(expectedRevision) || revision === expectedRevision + 1;
 const validProduct = (ref: ProductRef, tenantId: string) =>
   ref.tenantId === tenantId &&
   ref.moduleId === 'commerce.catalog' &&
@@ -110,6 +117,22 @@ const rowValue = (input: Change) => ({
   name: input.value.kind === 'SET' ? (input.value.facts.name ?? null) : null,
   state: input.value.kind === 'SET' ? 'SET' : 'REMOVED',
 });
+interface Stored {
+  readonly description: string | null;
+  readonly name: string | null;
+  readonly shortDescription?: string | null;
+  readonly state: string;
+}
+/** Whether a stored text is exactly the one a command writes. */
+const holdsText = (row: Stored | undefined, value: Stored): boolean =>
+  row !== undefined && Struct.keys(value).every((key) => row[key] === value[key]);
+/** The newest text a source wrote or confirmed, compared with the one it states now. */
+const statedText =
+  (value: Stored) =>
+  ([row]: readonly (Stored & { readonly revision: number })[]) =>
+    Option.fromUndefinedOr(row).pipe(
+      Option.map((stated) => ({ restated: holdsText(stated, value), revision: stated.revision })),
+    );
 const productRowValue = (input: Change) => ({
   ...rowValue(input),
   shortDescription: input.value.kind === 'SET' ? (input.value.facts.shortDescription ?? null) : null,
@@ -204,6 +227,41 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
       .limit(1);
     return lookup(row, locale);
   }, Effect.mapError(unavailable));
+  /**
+   * Whether the change may write the next revision: the caller read the current one, or it is a source whose record
+   * last left the text as it is. Otherwise the outcome that ends the command.
+   */
+  const admitChange = Effect.fn('LocalizedFacts.admitChange')(function* admitChange(
+    input: Change,
+    target: { readonly productId: string; readonly variantId?: string },
+    current: Parameters<typeof decideSourceFact<LocalizedFactsPersistenceUnavailable>>[4],
+  ): Effect.fn.Return<
+    | { readonly record: (revision: number) => Effect.Effect<void, LocalizedFactsPersistenceUnavailable> }
+    | { readonly settled: LocalizedFactOutcome },
+    LocalizedFactsPersistenceUnavailable
+  > {
+    if (!isCatalogSourceRevision(input.expectedRevision)) {
+      return current.revision === input.expectedRevision
+        ? { record: () => Effect.void }
+        : { settled: { kind: 'STALE', actualRevision: current.revision } };
+    }
+    const decision = yield* decideSourceFact(
+      transaction,
+      scope,
+      input.expectedRevision,
+      { ...target, fact: `TEXT:${input.locale}` },
+      current,
+      unavailable,
+    );
+    return Match.value(decision).pipe(
+      Match.discriminatorsExhaustive('kind')({
+        APPLY: ({ record }) => ({ record }),
+        UNBOUND: () => ({ settled: { kind: 'INVALID' as const } }),
+        UNCHANGED: () => ({ settled: { kind: 'UNCHANGED' as const, revision: current.revision } }),
+        UNSEEN_CHANGE: () => ({ settled: { kind: 'STALE' as const, actualRevision: current.revision } }),
+      }),
+    );
+  });
   /* oxlint-disable eslint/complexity -- One transactional CAS includes owner lock, invocation replay, ACTIVE-name invariant and append-only evidence; one point over advisory threshold. expires: 2027-03-31. */
   const changeProduct = Effect.fn('LocalizedFacts.changeProduct')(function* changeProduct(
     input: ProductLocalizedChange,
@@ -249,7 +307,7 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
         prior.description === value.description &&
         prior.shortDescription === value.shortDescription &&
         prior.actingPrincipalId === input.principalId &&
-        prior.revision === input.expectedRevision + 1 &&
+        wroteRevision(input, prior.revision) &&
         prior.reason === input.reason &&
         Equal.equals(prior.evidenceRefs, input.evidenceRefs)
         ? { kind: 'REPLAYED', revision: prior.revision }
@@ -264,19 +322,38 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
       .pipe(Effect.mapError(unavailable));
     const current = held.find(({ locale }) => locale === input.locale);
     const actualRevision = current?.currentRevision ?? 0;
-    if (
-      sourceMatches &&
-      input.expectedRevision === 0 &&
-      actualRevision === 1 &&
-      current?.state === value.state &&
-      current.name === value.name &&
-      current.description === value.description &&
-      current.shortDescription === value.shortDescription
-    ) {
+    const same = holdsText(current, value);
+    if (sourceMatches && input.expectedRevision === 0 && actualRevision === 1 && same) {
       return { kind: 'REPLAYED', revision: actualRevision };
     }
-    if (actualRevision !== input.expectedRevision) {
-      return { kind: 'STALE', actualRevision };
+    const admitted = yield* admitChange(
+      input,
+      { productId },
+      {
+        revision: actualRevision,
+        same,
+        stated: (principalId, confirmedRevision) =>
+          transaction
+            .select()
+            .from(productLocalizedFactRevisions)
+            .where(
+              and(
+                eq(productLocalizedFactRevisions.tenantId, tenantId),
+                eq(productLocalizedFactRevisions.productId, productId),
+                eq(productLocalizedFactRevisions.locale, input.locale),
+                or(
+                  eq(productLocalizedFactRevisions.actingPrincipalId, principalId),
+                  eq(productLocalizedFactRevisions.revision, confirmedRevision),
+                ),
+              ),
+            )
+            .orderBy(desc(productLocalizedFactRevisions.revision))
+            .limit(1)
+            .pipe(Effect.mapError(unavailable), Effect.map(statedText(value))),
+      },
+    );
+    if ('settled' in admitted) {
+      return admitted.settled;
     }
     if (owner.lifecycleState === 'ACTIVE' && value.name === null && !hasOtherName(held, input.locale)) {
       return { kind: 'TEXT_MINIMUM_CONFLICT' };
@@ -309,6 +386,7 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
         reason: input.reason,
       })
       .pipe(Effect.mapError(unavailable));
+    yield* admitted.record(revision);
     // The changed localized name or description reaches the Product's staff search entry in this same transaction.
     const stored = [
       ...held.flatMap(({ currentRevision, description, locale, name, state }) =>
@@ -364,7 +442,7 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
         prior.name === value.name &&
         prior.description === value.description &&
         prior.actingPrincipalId === input.principalId &&
-        prior.revision === input.expectedRevision + 1 &&
+        wroteRevision(input, prior.revision) &&
         prior.reason === input.reason &&
         Equal.equals(prior.evidenceRefs, input.evidenceRefs)
         ? { kind: 'REPLAYED', revision: prior.revision }
@@ -378,8 +456,35 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
       .limit(1)
       .pipe(Effect.mapError(unavailable));
     const actualRevision = current?.currentRevision ?? 0;
-    if (actualRevision !== input.expectedRevision) {
-      return { kind: 'STALE', actualRevision };
+    const admitted = yield* admitChange(
+      input,
+      { productId, variantId },
+      {
+        revision: actualRevision,
+        same: holdsText(current, value),
+        stated: (principalId, confirmedRevision) =>
+          transaction
+            .select()
+            .from(variantLocalizedFactRevisions)
+            .where(
+              and(
+                eq(variantLocalizedFactRevisions.tenantId, tenantId),
+                eq(variantLocalizedFactRevisions.productId, productId),
+                eq(variantLocalizedFactRevisions.variantId, variantId),
+                eq(variantLocalizedFactRevisions.locale, input.locale),
+                or(
+                  eq(variantLocalizedFactRevisions.actingPrincipalId, principalId),
+                  eq(variantLocalizedFactRevisions.revision, confirmedRevision),
+                ),
+              ),
+            )
+            .orderBy(desc(variantLocalizedFactRevisions.revision))
+            .limit(1)
+            .pipe(Effect.mapError(unavailable), Effect.map(statedText(value))),
+      },
+    );
+    if ('settled' in admitted) {
+      return admitted.settled;
     }
     const revision = actualRevision + 1;
     if (current === undefined) {
@@ -410,6 +515,7 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
         reason: input.reason,
       })
       .pipe(Effect.mapError(unavailable));
+    yield* admitted.record(revision);
     // The changed localized name reaches the Variant's staff search entry in this same transaction.
     yield* writeSellableStaffEntries(transaction, scope, { variantIds: [variantId] }, unavailable);
     return { kind: 'CHANGED', revision };

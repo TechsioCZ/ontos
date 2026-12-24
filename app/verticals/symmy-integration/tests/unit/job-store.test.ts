@@ -103,7 +103,7 @@ const isDigest = Schema.is(Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u
 /** What `pin_symmy_fixture_plan` returns: the plan with an identity for every item and effect. */
 const pinPlan = (plan: SymmyFixtureExecutionPlan) => ({
   inventoryBackendId: plan.inventoryBackendId,
-  items: plan.items.map(({ effects, itemKey, source, sourceOccurrenceId }, item) => ({
+  items: plan.items.map(({ effects, itemKey, source, sourceOccurrenceId, unsupportedBranches = [] }, item) => ({
     effects: effects.map(({ effectKey, intent, operation, originalTarget }) => ({
       effectKey,
       intent,
@@ -122,6 +122,7 @@ const pinPlan = (plan: SymmyFixtureExecutionPlan) => ({
     })),
     itemId: id(1000 + item),
     itemKey,
+    unsupportedBranches: unsupportedBranches.map((branch) => ({ ...branch, branchId: id(4000 + item) })),
   })),
 });
 
@@ -168,6 +169,10 @@ const savedAdmission = (params: readonly unknown[]) => {
     lifecyclePolicy,
     mappingVersion: 'mapping-1',
     principalId,
+    requestBodyDigest: null,
+    requestDigest: null,
+    requestPart: null,
+    requestParts: null,
     retentionReceipt: null,
     routeId,
     routeKey: 'inventoryStockBatch',
@@ -191,7 +196,6 @@ const statementKinds = [
   ['admission-insert', 'insert into "symmy_integration"."sync_admissions"'],
   ['admission-read', 'from "symmy_integration"."sync_admissions"'],
   ['retention', 'from "symmy_integration"."route_retention_policies"'],
-  ['refusal-read', 'select "refusal", "refused_items" from "symmy_integration"."import_jobs"'],
   ['job-read', 'from "symmy_integration"."import_jobs"'],
   ['route', 'from "symmy_integration"."job_routes"'],
 ] as const;
@@ -251,7 +255,6 @@ const makeStore = (state: DatabaseState = {}) => {
       'job-read': () => [{ jobId, phase: 'admitted', ready: false }],
       original: () => [{ actionInvocationId: id(3000), status: 'succeeded' }],
       pin: () => pinnedRows(params),
-      'refusal-read': () => [{ refusal: null, refusedItems: null }],
       retention: () => [retentionRow],
       route: () => [routeRow],
       'route-lock': () => [{ allowed: true }],
@@ -292,7 +295,7 @@ const makeStore = (state: DatabaseState = {}) => {
 };
 
 describe('database work of the Symmy job store', () => {
-  it.effect('admits a stock batch of any size in ten statements, none of them repeated per row', () =>
+  it.effect('admits a stock batch of any size in thirteen statements, none of them repeated per row', () =>
     Effect.gen(function* freshAdmission() {
       const database = makeStore();
       const receipt = yield* database.run((store) => store.admitSync(input, admissionId));
@@ -300,9 +303,13 @@ describe('database work of the Symmy job store', () => {
         'route',
         'route-lock',
         'admission-read',
+        // The caller's key: looked up, and before the insert locked and looked up again.
+        'admission-read',
         'retention',
         'pin',
         'enrollment',
+        'route',
+        'admission-read',
         'admission-insert',
         'fence-open',
         'fence-lock',
@@ -346,6 +353,60 @@ describe('database work of the Symmy job store', () => {
     }),
   );
 
+  it.effect(
+    'holds the rows its owner could not resolve in place without an effect, and replays for the whole request',
+    () =>
+      Effect.gen(function* unresolvedRows() {
+        const { stock, stockFacts = [] } = input;
+        const partly = Schema.decodeUnknownSync(Schema.toType(AdmitSymmySyncPayloadSchema))({
+          ...input,
+          stockFacts: stockFacts.filter((_fact, index) => index !== 0 && index !== 7),
+          unresolvedRows: [7, 0],
+        });
+        const database = makeStore();
+        const { plan } = yield* database.run((store) => store.admitSync(partly, admissionId));
+        expect(plan.items).toHaveLength(batchSize);
+        expect(plan.items.flatMap(({ effects }, index) => (effects.length === 0 ? [index] : []))).toEqual([0, 7]);
+        expect(plan.items[7]?.unsupportedBranches).toMatchObject([{ kind: 'StockProvisioningHint' }]);
+        // Every other item is the row at its place.
+        for (const [index, { effects }] of plan.items.entries()) {
+          for (const { intent } of effects) {
+            expect(intent).toMatchObject({
+              payload: { items: [{ itemExternalKey: { externalValue: `SKU-${index}` } }] },
+            });
+          }
+        }
+        // A repeat sends the same rows and no facts: the rows are the intent, and which of them were resolved is not.
+        const saved = database.saved();
+        if (saved === undefined || stock === undefined) {
+          return yield* Effect.die('The first admission was not saved');
+        }
+        const repeat = { idempotencyKey: input.idempotencyKey, routeKey: input.routeKey, stock };
+        const replay = yield* makeStore({ saved }).run((store) => store.admitSync(repeat, id(20)), id(20));
+        expect(replay).toMatchObject({ admissionId, replayed: true });
+        expect(replay.plan.items.map(({ effects }) => effects.length)).toEqual(
+          plan.items.map(({ effects }) => effects.length),
+        );
+        return yield* Effect.void;
+      }),
+  );
+
+  it.effect('refuses an unresolved row it was not told of, and an admission without a resolved row', () =>
+    Effect.gen(function* undeclaredRow() {
+      const undeclared = { ...input, stockFacts: (input.stockFacts ?? []).slice(1) };
+      const database = makeStore();
+      expect(yield* database.run((store) => store.admitSync(undeclared, admissionId)).pipe(Effect.flip)).toMatchObject({
+        code: 'stock_assertion_denied',
+      });
+      expect(database.count('admission-insert')).toBe(0);
+      const isPayload = Schema.is(Schema.toType(AdmitSymmySyncPayloadSchema));
+      expect(isPayload({ ...input, unresolvedRows: [0] })).toBe(true);
+      for (const unresolvedRows of [[], [0, 0], [batchSize], [-1], rows]) {
+        expect(isPayload({ ...input, unresolvedRows })).toBe(false);
+      }
+    }),
+  );
+
   it.effect('saves nothing when the receiver is not enrolled', () =>
     Effect.gen(function* unenrolledReceiver() {
       const database = makeStore({ enrolled: false });
@@ -371,8 +432,8 @@ describe('database work of the Symmy job store', () => {
       const database = makeStore();
       const projection = Option.getOrThrow(yield* database.run((store) => store.poll(jobId)));
       expect(projection).toEqual({ items: [], jobId, phase: 'blocked' });
-      expect(database.kinds()).toEqual(['job-read', 'refusal-read']);
-      const selected = database.statements.at(-2)?.sql.split(' from ')[0];
+      expect(database.kinds()).toEqual(['job-read']);
+      const selected = database.statements.at(-1)?.sql.split(' from ')[0];
       expect(selected).toContain('"execution_plan" is not null');
     }),
   );

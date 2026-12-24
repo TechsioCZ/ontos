@@ -21,11 +21,13 @@ const group = (code: string) => ({
 });
 
 describe('Symmy customer groups batch request', () => {
-  it('accepts one to sixteen groups, each with a distinct stable code', () => {
+  // No route limits its rows any more: OntOS cuts a large request into jobs itself (symmyAdmissionUnits).
+  it('accepts any number of groups from one up, each with a distinct stable code', () => {
     expect(accepts({ customerGroups: [group('symmy-wholesale')] })).toBe(true);
-    expect(accepts({ customerGroups: Array.from({ length: 16 }, (_, index) => group(`g-${index}`)) })).toBe(true);
+    const many = Array.from({ length: 500 }, (_, index) => group(`g-${index}`));
+    expect(accepts({ customerGroups: many })).toBe(true);
     expect(accepts({ customerGroups: [] })).toBe(false);
-    expect(accepts({ customerGroups: Array.from({ length: 17 }, (_, index) => group(`g-${index}`)) })).toBe(false);
+    expect(accepts({ customerGroups: [...many, group('g-0')] })).toBe(false);
     expect(accepts({ customerGroups: [group('same'), group('same')] })).toBe(false);
   });
 

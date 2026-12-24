@@ -8,6 +8,7 @@ import type { SkuTarget } from '../../shared/domain/commercial-code.ts';
 import type { CatalogSourceCorrelation } from '../../shared/domain/catalog-source-correlation.ts';
 import { SkuTargetSchema } from '../../shared/actions/assign-sku.ts';
 import { resolveEffectiveRevision } from './package-persistence.ts';
+import { lockProductOfVariant } from './variant-product-lock.ts';
 import {
   catalogSourceCorrelations,
   commercialSkuAssignmentRevisions,
@@ -449,7 +450,7 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
         return { _tag: 'INVALID_CURRENT', reason: 'PACKAGE_OPTION_NOT_ACTIVE' } as const;
       }
       const now = DateTime.toDateUtc(yield* DateTime.now);
-      const [contents, [role], [variant], [product]] = yield* Effect.all(
+      const [contents, [role], [product], [variant]] = yield* Effect.all(
         [
           transaction
             .select()
@@ -473,6 +474,8 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
             )
             .for('update')
             .limit(1),
+          // The Product before its Variant, as every write that needs both rows locks them.
+          lockProductOfVariant(transaction, tenantId, definition.variantId),
           transaction
             .select()
             .from(productVariants)
@@ -483,12 +486,6 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
                 eq(productVariants.variantId, definition.variantId),
               ),
             )
-            .for('update')
-            .limit(1),
-          transaction
-            .select()
-            .from(products)
-            .where(and(eq(products.tenantId, tenantId), eq(products.productId, definition.productId)))
             .for('update')
             .limit(1),
         ] as const,

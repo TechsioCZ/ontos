@@ -59,6 +59,7 @@ const privateInvokerSearchPaths = {
   project_organization_membership_result: 'search_path=pg_catalog, pg_temp',
   project_organization_profile_ico: securityDefinerSearchPath,
   project_organization_profile_ico_receipt: securityDefinerSearchPath,
+  resource_uuid: securityDefinerSearchPath,
   retail_portal_self_service_codes: 'search_path=pg_catalog, pg_temp',
 } as const;
 

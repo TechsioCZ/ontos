@@ -19,7 +19,12 @@ import {
   SymmyJobCompletionNotificationSchema,
   SymmyJobNotificationPolicySchema,
 } from '../../shared/domain/symmy-job-notification.ts';
-import { projectSymmyRequest, symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
+import type { SymmyJobCompletionNotification } from '../../shared/domain/symmy-job-notification.ts';
+import {
+  projectSymmyRequest,
+  SYMMY_REQUEST_PAGE_PARTS,
+  symmyJobExecutionStore,
+} from '../../src/persistence/symmy-job-execution-store.ts';
 import {
   makeSymmyJobNotificationService,
   SymmyJobNotification,
@@ -31,6 +36,7 @@ import {
   SymmyJobExecutionPersistence,
   SymmyWorkerIdentity,
 } from '../../src/services/symmy-job-worker.service.ts';
+import { symmyJobRetryPolicy } from '../../src/services/symmy-worker-identity.service.ts';
 
 const id = (suffix: number) => `10000000-0000-4000-8000-${String(suffix).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -80,12 +86,12 @@ const pinned = (part: number, item: number) => ({
   },
 });
 
-const VerdictSchema = Schema.Literals(['accepted_change', 'denied']);
+const VerdictSchema = Schema.Literals(['accepted_change', 'denied', 'unavailable']);
 type Verdict = typeof VerdictSchema.Type;
 interface StoredEffect {
   readonly effect: ReturnType<typeof pinned>;
   outcome: SymmyExecutionOutcome | null;
-  state: 'attempting' | 'blocked' | 'planned' | 'settled';
+  state: 'attempting' | 'blocked' | 'indeterminate' | 'planned' | 'settled';
   version: number;
 }
 interface StoredPart {
@@ -149,6 +155,9 @@ const makeRequest = (verdicts: readonly (readonly Verdict[])[]) => {
     };
   };
   const requestState = () => {
+    if (verdicts.length === 1) {
+      return { state: 'SINGLE' };
+    }
     const stored = [...parts.values()];
     if (stored.some(({ effects }) => effects.some(({ state }) => state !== 'settled'))) {
       return { state: 'OPEN' };
@@ -178,6 +187,13 @@ const makeRequest = (verdicts: readonly (readonly Verdict[])[]) => {
       ledger.attempt += 1;
       return [{ attempt: ledger.attempt, mode: 'CLAIMED', version: 1 }];
     },
+    'symmy-job.mark-unavailable': (jobId: string, effectId: string) => {
+      const stored = effectOf(jobId, effectId);
+      stored.state = 'indeterminate';
+      stored.outcome = outcomeOf({ effectId, owner: operation.moduleId, status: 'unavailable' });
+      stored.version += 1;
+      return [{ applied: true }];
+    },
     'symmy-job.read-effect-states': (jobId: string) => [
       {
         effects: (parts.get(partOf(jobId))?.effects ?? []).map(({ effect, outcome, state, version }) => ({
@@ -189,7 +205,10 @@ const makeRequest = (verdicts: readonly (readonly Verdict[])[]) => {
         state: 'FOUND',
       },
     ],
-    'symmy-job.read-execution': (jobId: string) => [{ job: jobOf(partOf(jobId), lifecyclePolicy), state: 'FOUND' }],
+    'symmy-job.read-execution': (jobId: string) =>
+      (parts.get(partOf(jobId))?.refusal ?? null) === null
+        ? [{ job: jobOf(partOf(jobId), lifecyclePolicy), state: 'FOUND' }]
+        : [{ job: null, state: 'UNAVAILABLE' }],
     'symmy-job.read-notification-wake': () => [{ wake_at_ms: 60_000 }],
     'symmy-job.read-outcomes': (jobId: string) => {
       const refused = parts.get(partOf(jobId))?.refusal ?? null;
@@ -252,10 +271,10 @@ const makeRequest = (verdicts: readonly (readonly Verdict[])[]) => {
     }),
   );
   /** One Outbox delivery of one part, on a worker process of its own. */
-  const deliver = (part: number) => {
+  const deliver = (part: number, attemptNumber = 1) => {
     const context: OutboxWorkerHandlerContext = attestOutboxWorkerHandlerContext({
       actorPrincipalId: principalId,
-      attemptNumber: 1,
+      attemptNumber,
       claimId: `owner:claim-${part}`,
       compositionRevision: 'a'.repeat(64),
       consumerModuleKey: 'integration.symmy',
@@ -345,6 +364,9 @@ const makeRequest = (verdicts: readonly (readonly Verdict[])[]) => {
 };
 const deferredTo = (exit: Exit.Exit<void, unknown>) =>
   Exit.findErrorOption(exit).pipe(Option.filter(Schema.is(OutboxWorkerDeferred)), Option.getOrUndefined)?.wakeAtMs;
+/** The items a callback lists; one that only counts them lists none. */
+const itemsOf = (sent: SymmyJobCompletionNotification | undefined) =>
+  sent !== undefined && 'items' in sent.job ? sent.job.items : [];
 /** Every order the numbers can come in. */
 const orders = (parts: readonly number[]): readonly (readonly number[])[] =>
   parts.length < 2
@@ -368,7 +390,7 @@ describe('the callback of a request cut into jobs', () => {
         }
         const [callback] = request.callbacks();
         expect(callback?.job).toMatchObject({ id: partId(0), status: 'completed_partial' });
-        expect(callback?.job.items.map(({ itemId }) => itemId)).toEqual(itemsInOrder);
+        expect(itemsOf(callback).map(({ itemId }) => itemId)).toEqual(itemsInOrder);
         // What it reports is what the parts themselves answer, combined as the status read combines them.
         const parts = yield* Effect.forEach(
           [0, 1, 2],
@@ -452,10 +474,111 @@ describe('the callback of a request cut into jobs', () => {
         const [callback, second] = request.callbacks();
         expect(second).toBeUndefined();
         expect(callback?.job).toMatchObject({ id: partId(0), status: 'completed_partial' });
-        const rows = (refused === 0 ? callback?.job.items.slice(0, 2) : callback?.job.items.slice(-2)) ?? [];
+        const rows = refused === 0 ? itemsOf(callback).slice(0, 2) : itemsOf(callback).slice(-2);
         expect(rows.map(({ effects }) => effects)).toEqual(
           [0, 1].map(() => [{ owner: 'integration.symmy', reason: 'route_not_enrolled', status: 'denied' }]),
         );
+      }
+    }),
+  );
+
+  it.effect('is sent by the delivery of a part recorded as refused after every other part settled', () =>
+    Effect.gen(function* refusedLastWakes() {
+      const request = makeRequest(verdicts);
+      request.record(0);
+      request.record(2);
+      yield* request.deliver(0);
+      expect(deferredTo(yield* Effect.exit(request.deliver(2)))).toBe(12_000);
+      request.refuse(1, 2, { reason: 'route_not_enrolled', status: 'denied' });
+      yield* request.deliver(1);
+      expect(request.callbacks()).toHaveLength(1);
+      expect(request.callbacks()[0]?.job).toMatchObject({ id: partId(0), status: 'completed_partial' });
+      expect(itemsOf(request.callbacks()[0])).toHaveLength(5);
+      // The part that waited wakes to a callback already sent.
+      yield* request.deliver(2);
+      expect(request.callbacks()).toHaveLength(1);
+    }),
+  );
+
+  it.effect('leaves an unfinished request to its open parts when a part is recorded as refused', () =>
+    Effect.gen(function* refusedEarly() {
+      const request = makeRequest(verdicts);
+      request.record(0);
+      request.refuse(1, 1, { reason: 'route_not_enrolled', status: 'denied' });
+      yield* request.deliver(1);
+      yield* request.deliver(0).pipe(Effect.exit);
+      yield* request.deliver(1);
+      expect(request.callbacks()).toEqual([]);
+      request.record(2);
+      yield* request.deliver(1);
+      expect(request.callbacks()).toEqual([]);
+      yield* request.deliver(2);
+      expect(request.callbacks()).toHaveLength(1);
+    }),
+  );
+
+  it.effect('counts the items of a request above one page instead of listing them', () =>
+    Effect.gen(function* largeRequest() {
+      const count = SYMMY_REQUEST_PAGE_PARTS + 4;
+      const request = makeRequest(
+        Array.from({ length: count }, (_, part): readonly Verdict[] =>
+          part % 2 === 0 ? ['accepted_change', 'accepted_change'] : ['denied'],
+        ),
+      );
+      for (let part = 0; part < count - 1; part += 1) {
+        request.record(part);
+        yield* request.deliver(part).pipe(Effect.exit);
+      }
+      request.refuse(count - 1, 3, { reason: 'route_not_enrolled', status: 'denied' });
+      yield* request.deliver(count - 1);
+      expect(request.callbacks()).toEqual([
+        {
+          contract: 'INTERNAL_C14_NOTIFICATION_V1',
+          event: 'symmy.import_job.completed',
+          job: {
+            id: partId(0),
+            itemCounts: { accepted: count, not_accepted: count / 2 + 2, partial: 0 },
+            status: 'completed_partial',
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect('reports the steps that ended unavailable once the retries are over, and nothing before', () =>
+    Effect.gen(function* exhausted() {
+      const cases = [
+        { event: 'symmy.import_job.failed', sent: [['unavailable']], status: 'completed_none' },
+        {
+          event: 'symmy.import_job.completed',
+          sent: [['accepted_change', 'unavailable']],
+          status: 'completed_partial',
+        },
+        {
+          event: 'symmy.import_job.completed',
+          sent: [['accepted_change'], ['unavailable']],
+          status: 'completed_partial',
+        },
+      ] as const;
+      for (const { event, sent, status } of cases) {
+        const request = makeRequest(sent);
+        for (const part of sent.keys()) {
+          request.record(part);
+        }
+        for (const part of sent.keys()) {
+          yield* request.deliver(part).pipe(Effect.exit);
+        }
+        expect(request.callbacks()).toEqual([]);
+        const last = sent.length - 1;
+        expect(Exit.isFailure(yield* Effect.exit(request.deliver(last, symmyJobRetryPolicy.maxAttempts - 1)))).toBe(
+          true,
+        );
+        expect(request.callbacks()).toEqual([]);
+        yield* request.deliver(last, symmyJobRetryPolicy.maxAttempts);
+        expect(request.callbacks()).toHaveLength(1);
+        const [callback] = request.callbacks();
+        expect(callback).toMatchObject({ event, job: { id: partId(0), status } });
+        expect(itemsOf(callback).flatMap(({ effects }) => effects.map((effect) => effect.status))).toEqual(sent.flat());
       }
     }),
   );

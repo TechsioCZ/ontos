@@ -825,7 +825,7 @@ describe('Inventory owner contract acceptance', () => {
             impacts: { evaluate: () => Effect.die('must not run') },
             positions: { read: () => Ref.get(current).pipe(Effect.map(Option.some)) },
             sourceEvidence: { findCurrentById: () => Effect.succeed(Option.some(sourceEvidence)) },
-            sourceImports: { lockAndReadAcceptedHistory: () => Effect.succeed([]) },
+            sourceImports: { lockAndReadSettledHistory: () => Effect.succeed([]) },
           }).correct(correctionPayload, context),
       });
 

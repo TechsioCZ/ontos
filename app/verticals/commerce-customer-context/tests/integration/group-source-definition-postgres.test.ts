@@ -215,6 +215,18 @@ it.live('commits and recovers source Group definitions through the registered ow
         group: renamed.group,
         source: { order: 2, recordId: source.recordId, revision: '2' },
       });
+      // Further records are answered in one statement and in their order, each as a read of it alone is.
+      expect(
+        yield* readSource({
+          furtherRecordIds: ['never-bound', source.recordId],
+          issuer: source.issuer,
+          mappingRevision: source.mappingRevision,
+          mode: 'CURRENT',
+          namespace: source.namespace,
+          recordId: source.recordId,
+          route: source.route,
+        }),
+      ).toEqual({ ...current, furtherResults: [{ _tag: 'ABSENT' }, current] });
       const receipt = yield* readSource({
         effectId: source.effectId,
         expectedIntent: payload,

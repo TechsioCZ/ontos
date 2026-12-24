@@ -2,18 +2,17 @@
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-import { GtinCodeSchema, GtinTargetSchema } from '../actions/confirm-gtin.ts';
+import { GtinCodeSchema, GtinHolderSchema } from '../actions/confirm-gtin.ts';
+
+export { GtinStateSchema } from '../actions/confirm-gtin.ts';
 
 export const GtinCurrentRequestSchema = Schema.Struct({ code: GtinCodeSchema });
 export type GtinCurrentRequest = typeof GtinCurrentRequestSchema.Type;
-export const GtinStateSchema = Schema.Literals(['CONFIRMED', 'UNRESOLVED', 'RETIRED']);
 export const GtinCurrentResponseSchema = Schema.Struct({
+  ...GtinHolderSchema.fields,
   attributionEvidenceRef: Schema.NonEmptyString,
   code: GtinCodeSchema,
   revision: Schema.Int.check(Schema.isGreaterThan(0)),
-  state: GtinStateSchema,
-  target: GtinTargetSchema,
-  targetEligible: Schema.Boolean,
 });
 
 export const GtinCurrentAuthenticationProblemSchema = makeProblemDetailsSchema('GtinCurrentAuthenticationProblem', 401);

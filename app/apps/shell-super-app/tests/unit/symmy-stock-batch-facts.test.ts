@@ -13,7 +13,6 @@ import { assert, describe, expect, it } from 'effect-rstest';
 
 import {
   SymmyClientIdempotencyKeySchema,
-  SymmyStockDependencyNotReadyProblemSchema,
   SymmyStockInputProblemSchema,
   SymmyStockSourceUnavailableProblemSchema,
 } from '../../api/symmy/contract.ts';
@@ -91,24 +90,54 @@ const resolved = (itemKey: string) =>
     ),
     stockLocationRef: source.locations[0]?.stockLocationRef,
   });
+const [, unresolvedResponse] = SourceStockPositionResolutionResponseSchema.members;
 const syncPayloadSchema = Schema.Struct({
   stock: SymmyStockRowsSchema,
   stockFacts: Schema.optionalKey(SymmyStockPositionFactsSchema),
+  unresolvedRows: Schema.optionalKey(Schema.Array(Schema.Int)),
 });
 const assertion = (audience: string) => ({
   apiBaseUrl: `/shell-super-app-api/module-api/${audience}/release/${audience}-api`,
   assertion: Redacted.make('test-assertion'),
   compositionRevision: revision,
 });
+const acceptedItem = {
+  effects: [
+    { effectId: '99999999-9999-4999-8999-999999999999', owner: 'commerce.inventory', status: 'accepted_change' },
+  ],
+  itemId: '99999999-9999-4999-8999-999999999998',
+};
+/** What the owner admission answers for a row it holds without an effect. */
+const unresolvedItem = {
+  effects: [
+    {
+      branchId: '99999999-9999-4999-8999-999999999997',
+      branchKind: 'StockProvisioningHint',
+      owner: 'commerce.inventory',
+      reason: 'missing_context',
+      status: 'unsupported',
+    },
+  ],
+  itemId: '99999999-9999-4999-8999-999999999996',
+};
+type UnresolvedReason = Extract<SourceStockPositionResolutionResponse, { readonly _tag: 'UNRESOLVED' }>['reason'];
 const harness = (
   options: {
     readonly admissionConflict?: boolean;
+    /** The outcomes the owner admission answers; one accepted row without it. */
+    readonly items?: readonly Schema.Json[];
     readonly ownerStatus?: 403 | 503;
     readonly response?: SourceStockPositionResolutionResponse;
     readonly route?: typeof route;
+    /** The reason Inventory gives for the row of an item key; every other row is answered by `response`. */
+    readonly unresolved?: Readonly<Record<string, UnresolvedReason>>;
   } = {},
 ) => {
   const requests: Request[] = [];
+  const answerOf = (itemKey: string): SourceStockPositionResolutionResponse => {
+    const reason = options.unresolved?.[itemKey];
+    return reason === undefined ? (options.response ?? resolved(itemKey)) : { _tag: 'UNRESOLVED', reason };
+  };
   const acquisitions: { readonly audience: string; readonly legalEntityId?: string }[] = [];
   const admission: SymmyIngressAdmission = {
     ...assertion('symmy-integration'),
@@ -142,12 +171,12 @@ const harness = (
         await request.clone().json(),
       );
       // Inventory answers the first row and, in `furtherResolutions`, every further row of the same read.
-      const { furtherResolutions: _ignored, ...first } = options.response ?? resolved(payload.itemKey);
+      const { furtherResolutions: _ignored, ...first } = answerOf(payload.itemKey);
       return Response.json(
         Schema.encodeSync(SourceStockPositionResolutionResponseSchema)({
           ...first,
           furtherResolutions: (payload.furtherRows ?? []).map(({ itemKey }) => {
-            const { furtherResolutions: _nested, ...further } = options.response ?? resolved(itemKey);
+            const { furtherResolutions: _nested, ...further } = answerOf(itemKey);
             return further;
           }),
         }),
@@ -166,20 +195,7 @@ const harness = (
         { headers: { 'content-type': 'application/problem+json' }, status: 409 },
       );
     }
-    return Response.json({
-      items: [
-        {
-          effects: [
-            {
-              effectId: '99999999-9999-4999-8999-999999999999',
-              owner: 'commerce.inventory',
-              status: 'accepted_change',
-            },
-          ],
-          itemId: '99999999-9999-4999-8999-999999999998',
-        },
-      ],
-    });
+    return Response.json({ items: options.items ?? [acceptedItem] });
   };
   const dispatch = makeSymmyGovernedDispatch(Effect.succeed('transport-id'));
   const apply = (stock = rows) =>
@@ -315,13 +331,48 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
     }),
   );
 
-  it.effect('unprovisioned stock remains retryable and causes no admission', () =>
+  it.effect('answers every row and makes no admission when no row can be taken', () =>
     Effect.gen(function* test() {
       const h = harness({ response: { _tag: 'UNRESOLVED', reason: 'ITEM_NOT_PROVISIONED' } });
-      const failure = yield* h.apply().pipe(Effect.flip);
-      expect(Schema.is(SymmyStockDependencyNotReadyProblemSchema)(failure)).toBe(true);
-      expect(failure).toMatchObject({ reason: 'ITEM_NOT_PROVISIONED', retryable: true, status: 503 });
+      const items = yield* h.apply();
+      expect(items.map(({ effects }) => effects)).toEqual(
+        rows.map(() => [{ owner: 'integration.symmy', reason: 'ITEM_NOT_PROVISIONED', status: 'unresolved' }]),
+      );
+      expect(new Set(items.map(({ itemId }) => itemId)).size).toBe(rows.length);
       expect(h.requests.every((request) => request.url.includes('/reads/'))).toBe(true);
+      // A repeat names the rows as before.
+      expect(yield* h.apply()).toEqual(items);
+    }),
+  );
+
+  it.effect('admits the rows of a unit whole and names the one Inventory cannot take', () =>
+    Effect.gen(function* test() {
+      const h = harness({ items: [acceptedItem, unresolvedItem], unresolved: { 'new-B': 'ITEM_NOT_PROVISIONED' } });
+      expect(yield* h.apply()).toEqual([
+        acceptedItem,
+        {
+          effects: [{ owner: 'integration.symmy', reason: 'ITEM_NOT_PROVISIONED', status: 'unresolved' }],
+          itemId: unresolvedItem.itemId,
+        },
+      ]);
+      const request = h.requests.at(-1);
+      assert.isDefined(request);
+      const payload = yield* Effect.promise(() => request.clone().json()).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(syncPayloadSchema)),
+      );
+      expect(payload.stock).toEqual(rows);
+      expect(payload.stockFacts?.map(({ request: { itemKey } }) => itemKey)).toEqual(['new-A']);
+      expect(payload.unresolvedRows).toEqual([1]);
+    }),
+  );
+
+  it.effect('leaves the rows open when another attempt won the admission without a row this one resolved', () =>
+    Effect.gen(function* test() {
+      const h = harness({
+        items: [unresolvedItem, { ...unresolvedItem, itemId: acceptedItem.itemId }],
+        unresolved: { 'new-B': 'ITEM_NOT_PROVISIONED' },
+      });
+      expect((yield* h.apply()).map(({ effects: [effect] }) => effect.status)).toEqual(['unsupported', 'unsupported']);
     }),
   );
 
@@ -415,22 +466,32 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
     }),
   );
 
-  it.effect('preserves owner authority and readiness reasons without blaming the caller', () =>
+  it.effect('gives each reason of Inventory to its row, except a missing policy', () =>
     Effect.gen(function* test() {
-      for (const reason of [
-        'POLICY_NOT_FOUND',
-        'LOCATION_NOT_ALLOWED',
-        'ITEM_CORRELATION_AMBIGUOUS',
-        'POSITION_NOT_FOUND',
-      ] as const) {
-        const h = harness({ response: { _tag: 'UNRESOLVED', reason } });
-        const failure = yield* h.apply().pipe(Effect.flip);
-        expect(failure).toMatchObject({ reason, retryable: true, status: 503 });
-        expect(Schema.is(SymmyStockInputProblemSchema)(failure)).toBe(false);
-        // Facts are read with a bounded pool: one or both rows may already be in flight when the first fails.
-        expect(h.requests.length).toBeGreaterThanOrEqual(1);
-        expect(h.requests.length).toBeLessThanOrEqual(2);
+      const statuses = {
+        ITEM_CORRELATION_AMBIGUOUS: 'ambiguous',
+        ITEM_NOT_PROVISIONED: 'unresolved',
+        LOCATION_NOT_ALLOWED: 'denied',
+        POSITION_CONFIGURATION_MISMATCH: 'denied',
+        POSITION_NOT_CURRENT: 'denied',
+        POSITION_NOT_FOUND: 'unresolved',
+        STOCK_ITEM_RETIRED: 'denied',
+      } as const;
+      for (const [reason, status] of Object.entries(statuses)) {
+        const h = harness({ response: Schema.decodeUnknownSync(unresolvedResponse)({ _tag: 'UNRESOLVED', reason }) });
+        const [first] = yield* h.apply();
+        expect(first.effects).toEqual([{ owner: 'integration.symmy', reason, status }]);
       }
+    }),
+  );
+
+  it.effect('fails the request for an owner that is away, refuses the read, or has no policy or tenant for it', () =>
+    Effect.gen(function* test() {
+      expect(
+        yield* harness({ unresolved: { 'new-B': 'POLICY_NOT_FOUND' } })
+          .apply()
+          .pipe(Effect.flip),
+      ).toMatchObject({ reason: 'POLICY_NOT_FOUND', retryable: true, status: 503 });
       const outage = yield* harness({ ownerStatus: 503 }).apply().pipe(Effect.flip);
       expect(Schema.is(SymmyStockSourceUnavailableProblemSchema)(outage)).toBe(true);
       expect(outage).toMatchObject({ reason: 'OWNER_UNAVAILABLE', status: 503 });

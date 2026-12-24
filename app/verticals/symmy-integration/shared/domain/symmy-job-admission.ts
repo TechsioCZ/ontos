@@ -23,8 +23,13 @@ const SymmyClientIdempotencyKeySchema = Schema.String.check(Schema.isPattern(/^[
   Schema.brand('SymmyClientIdempotencyKey'),
 );
 
-/** Which part of how many, and the caller's own key for the whole request. */
+/**
+ * Which part of how many, the caller's own key for the whole request and the SHA-256 of its whole body. The digest is
+ * the same in every part, so a key that comes back with another body is refused in each of them, whichever part holds
+ * the rows that changed.
+ */
 export const SymmyJobRequestPartSchema = Schema.Struct({
+  bodyDigest: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
   index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   of: Schema.Int.check(Schema.isGreaterThanOrEqualTo(2)),
   requestKey: SymmyClientIdempotencyKeySchema,

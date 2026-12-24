@@ -1,3 +1,9 @@
+-- Fail rather than queue in front of live work: a lock not granted in 5 seconds, or a statement that outlasts 30,
+-- rolls the whole migration back.
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
+SET LOCAL statement_timeout = '30s';
+--> statement-breakpoint
 -- The Price tables force row-level security and jsonb/numeric equality is not leakproof, so PostgreSQL may not use
 -- the exact-identity unique index for a routine that runs under those policies: every exact-key lookup filtered all
 -- Prices of the Tenant. This hash of the exact key is one leakproof bigint comparison, which it may use. It narrows
@@ -24,7 +30,9 @@ GRANT EXECUTE ON FUNCTION pricing.price_identity_hash_v1(jsonb, text, text, text
   TO pricing_management_routine_writer;
 --> statement-breakpoint
 -- Each build holds a SHARE lock on its table until the migration commits: reads go on, Price writes wait. It reads the
--- table once and rewrites no row; 21 000 Prices took 17 ms and 48 ms.
+-- table once and rewrites no row; 21 000 Prices took 17 ms and 48 ms. Both locks are taken here, in the order a live
+-- write takes them: a trigger writes the candidate-set root of a Price after the Price itself.
+LOCK TABLE "pricing"."prices", "pricing"."price_candidate_set_roots" IN SHARE MODE;--> statement-breakpoint
 CREATE INDEX "pricing_price_candidate_set_roots_origin_idx" ON "pricing"."price_candidate_set_roots" ("tenant_id","legal_entity_id","created_by_action_invocation_id");--> statement-breakpoint
 CREATE INDEX "pricing_prices_identity_lookup_idx" ON "pricing"."prices" ("tenant_id","legal_entity_id",pricing.price_identity_hash_v1("catalog_selection", "channel_id", "market_id", "currency_code", "unit_ref", "basis_quantity", "price_group_selector"));--> statement-breakpoint
 -- Patch the deployed routines without rewriting the historical migrations that own them.
@@ -160,3 +168,7 @@ BEGIN
       'prices',coalesce((SELECT jsonb_agg(jsonb_build_object('price',definition) ||
         CASE WHEN provenance IS NOT NULL THEN jsonb_build_object('provenance',provenance) ELSE '{}'::jsonb END ORDER BY price_id) FROM documents),'[]'::jsonb));
 END $function$;
+--> statement-breakpoint
+SET LOCAL statement_timeout TO DEFAULT;
+--> statement-breakpoint
+SET LOCAL lock_timeout TO DEFAULT;

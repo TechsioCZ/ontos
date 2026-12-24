@@ -166,8 +166,16 @@ const makeLedger = (seed: readonly InventorySourceImportLedgerEntry[] = []) =>
         Ref.get(entries).pipe(
           Effect.map((current) => current.filter((entry) => entry.outcome.status === 'INDETERMINATE')),
         ),
-      lockAndReadAcceptedHistory: () =>
-        Ref.get(entries).pipe(Effect.map((current) => current.filter((entry) => entry.outcome.status === 'ACCEPTED'))),
+      lockAndReadSettledHistory: () =>
+        Ref.get(entries).pipe(
+          Effect.map((current) =>
+            current.filter(
+              ({ outcome }) =>
+                outcome.status === 'ACCEPTED' ||
+                (outcome.status === 'DUPLICATE' && outcome.reason === 'UNCHANGED_QUANTITY'),
+            ),
+          ),
+        ),
       readUnresolvedHistory: () =>
         Ref.get(entries).pipe(
           Effect.map((current) => current.filter((entry) => entry.outcome.status === 'INDETERMINATE')),
@@ -286,9 +294,9 @@ describe('Inventory source import service', () => {
         finalizeOutcome: () => Effect.die(new Error('must not change the source conflict')),
         ledger: {
           ...ledger,
-          lockAndReadAcceptedHistory: (candidate) =>
+          lockAndReadSettledHistory: (candidate) =>
             ledger
-              .lockAndReadAcceptedHistory(candidate)
+              .lockAndReadSettledHistory(candidate)
               .pipe(Effect.tap(() => Effect.sync(() => operations.push('lock')))),
         },
         overwriteOnHand: () => Effect.die('Conflicted edit must not overwrite stock'),
@@ -588,6 +596,39 @@ describe('Inventory source import service', () => {
     }),
   );
 
+  it.effect('refuses a late observation older than one it skipped as unchanged', () =>
+    Effect.gen(function* lateAfterUnchanged() {
+      const { entries, ledger } = yield* makeLedger();
+      const service = makeInventorySourceImportService({
+        configurations: { findCurrent: () => Effect.succeed(Option.some(configuration)) },
+        evaluator: { evaluate: (input) => Effect.succeed(determinate(input.proposal)) },
+        ledger,
+        overwriteOnHand: () => Effect.void,
+        readOnHand: () => Effect.succeedSome(neverStated),
+      });
+      const send = (invocation: number, revision: number, amount: string) =>
+        service
+          .importBatch({
+            actionInvocationId: actionIdFor(invocation),
+            payload: {
+              authorizationTargetRef: positionRef,
+              items: [proposal(revision, { quantity: { amount, unitRef } })],
+              skipUnchangedQuantity: true,
+            },
+          })
+          .pipe(Effect.map(({ items: [item] }) => item));
+
+      expect(yield* send(630, 10, '5')).toMatchObject({ status: 'ACCEPTED' });
+      expect(yield* send(631, 12, '5')).toMatchObject({ reason: 'UNCHANGED_QUANTITY', status: 'DUPLICATE' });
+      expect(yield* send(632, 11, '9')).toMatchObject({ currentAssertionId: uuidFor(10), status: 'STALE' });
+      // The skipped observation sent again is skipped again, and one that contradicts it is left to reconcile.
+      expect(yield* send(633, 12, '5')).toMatchObject({ reason: 'UNCHANGED_QUANTITY', status: 'DUPLICATE' });
+      expect(yield* send(634, 12, '9')).toMatchObject({ reconciliationRequired: true, status: 'INDETERMINATE' });
+      expect(yield* send(635, 13, '9')).toMatchObject({ status: 'ACCEPTED' });
+      expect((yield* Ref.get(entries)).filter(({ outcome }) => outcome.status === 'ACCEPTED')).toHaveLength(2);
+    }),
+  );
+
   it.effect('writes an unchanged quantity when a newer observation of the source was left unresolved', () =>
     Effect.gen(function* unresolvedSinceAccepted() {
       const accepted = proposal(1, { quantity: { amount: '5', unitRef } });
@@ -871,10 +912,10 @@ describe('Inventory source import service', () => {
               Effect.sync(() => {
                 ordering.push('persisted');
               }).pipe(Effect.andThen(ledger.findPersistedSourceHistory(candidate))),
-            lockAndReadAcceptedHistory: (candidate) =>
+            lockAndReadSettledHistory: (candidate) =>
               Effect.sync(() => {
                 ordering.push('locked');
-              }).pipe(Effect.andThen(ledger.lockAndReadAcceptedHistory(candidate))),
+              }).pipe(Effect.andThen(ledger.lockAndReadSettledHistory(candidate))),
           },
           overwriteOnHand: () => Effect.void,
           readOnHand: () => Effect.succeedSome(neverStated),

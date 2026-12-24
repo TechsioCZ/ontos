@@ -1641,6 +1641,36 @@ const nameInput = (): SymmyEffectAdapterInput => ({
   effect: pendingNameEffect,
   legalEntityId: sellingLegalEntityId,
 });
+/** The name step of a first import: the create of the same row gave the new Party the very name the step states. */
+const firstImportNameInput = (): SymmyEffectAdapterInput => {
+  const parent = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...nameParentEffect,
+    intent: {
+      _tag: 'PartyCreate',
+      payload: {
+        candidate: {
+          businessName: 'Renamed company',
+          evidenceRefs: [],
+          officialIdentifiers: [],
+          partyType: 'ORGANIZATION',
+          provenance: { method: 'CLIENT_SOURCE_ASSERTION', source: routeId },
+          subjectEvidence: [{ ...nameAssertion, occurrenceId: 'occurrence-1' }],
+          validFrom: '2026-11-07T00:00:00.000Z',
+        },
+      },
+    },
+  });
+  return {
+    ...nameInput(),
+    acceptedPlan: Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
+      items: [
+        { effects: [parent], itemId: parent.itemId, itemKey: 'customer-1' },
+        { effects: [pendingNameEffect], itemId: pendingNameEffect.itemId, itemKey: 'customer-name-1' },
+      ],
+    }),
+    dependencies: [{ ...retailParent(), effect: parent }],
+  };
+};
 const nameFacts = (ownership: typeof OrganizationSourceNameOwnershipSchema.Type = ownedName) =>
   Schema.decodeUnknownSync(OrganizationRecordFactsResponseSchema)({
     outcome: 'CURRENT_ORGANIZATION',
@@ -1748,6 +1778,56 @@ describe('source-owned organization name dependency', () => {
       expect(recovered).toMatchObject({ outcome: { status: 'accepted_change' }, status: 'settled' });
       expect(peer.organizationFacts.sent).toHaveLength(1);
       expect(peer.updateParty.sent).toHaveLength(1);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('asks no owner about the name its own create has just given the Party', () =>
+    Effect.gen(function* firstImportName() {
+      reset();
+      const adapter = yield* nameAdapter;
+      const fresh = firstImportNameInput();
+      expect(yield* adapter.execute(fresh)).toEqual({
+        effectId: pendingNameEffect.ref.effectId,
+        owner: 'party.registry',
+        status: 'accepted_no_change',
+      });
+      // A delivery that ended before it stored the outcome settles the same way, and still asks nobody.
+      peer.factReads = 0;
+      expect(yield* adapter.recover(fresh)).toEqual({ status: 'not_committed' });
+      expect(peer.gateway).toHaveLength(0);
+      expect(peer.organizationFacts.sent).toHaveLength(0);
+      expect(peer.updateParty.sent).toHaveLength(0);
+      // Revoked authority settles nothing, not even a step that would call no owner.
+      const revoked = yield* adapter.execute({ ...fresh, canExecuteNewEffects: false }).pipe(Effect.result);
+      expect(Result.isFailure(revoked)).toBe(true);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('still asks Party about the name of a customer its create only matched', () =>
+    Effect.gen(function* reimportedName() {
+      const adapter = yield* nameAdapter;
+      const matched = {
+        ...firstImportNameInput(),
+        dependencies: firstImportNameInput().dependencies.map((parent) => ({
+          ...parent,
+          outcome: Option.some({
+            effectId: effect.ref.effectId,
+            owner: 'party.registry' as const,
+            status: 'accepted_no_change' as const,
+          }),
+          ownerReceipt: Option.some({ _tag: 'PartyMatched' as const, partyRef: canonicalPartyRef }),
+        })),
+      };
+      reset();
+      peer.organizationFacts.succeed(nameFacts());
+      peer.updateParty.succeed(nameResult(8));
+      expect(yield* adapter.execute(matched)).toMatchObject({ status: 'accepted_change' });
+      expect(peer.updateParty.bodies[0]?.expectedSourceNameAssertion).toEqual(nameSelector);
+      // Staff renamed the company since: Party refuses the old value, and the resend does not overwrite it.
+      reset();
+      peer.organizationFacts.succeed(nameFacts({ currentAssertion: nameSelector, outcome: unprovenNameOutcome }));
+      nameConflict('Current name cannot be changed by this source');
+      expect(yield* adapter.execute(matched)).toMatchObject({ status: 'conflict' });
     }).pipe(asSymmyWorker),
   );
 
@@ -2927,10 +3007,10 @@ const customerOnboardEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)(
     },
   },
 });
-it.effect('one company with two contacts and two addresses costs its owners eighteen requests, not twenty-two', () =>
+it.effect('one new company with two contacts and two addresses costs its owners fourteen requests, not eighteen', () =>
   Effect.gen(function* customerRequests() {
     const adapters = yield* makeSymmyPartyCommerceAdapters;
-    const requests = (effectInput: SymmyEffectAdapterInput) =>
+    const requests = (effectInput: SymmyEffectAdapterInput, status = 'accepted_change') =>
       Effect.gen(function* effectRequests() {
         reset();
         peer.create.succeed(created);
@@ -3006,9 +3086,7 @@ it.effect('one company with two contacts and two addresses costs its owners eigh
             (candidate) => candidate.operation.entrypointKey === effectInput.effect.ref.operation.entrypointKey,
           ),
         );
-        expect(yield* adapter.execute(effectInput), effectInput.effect.effectKey).toMatchObject({
-          status: 'accepted_change',
-        });
+        expect(yield* adapter.execute(effectInput), effectInput.effect.effectKey).toMatchObject({ status });
         return peer.gateway.length + routedOwners.reduce((total, owner) => total + owner.sent.length, 0);
       });
     const customer = { ...input(), dependencies: [retailParent()], legalEntityId: sellingLegalEntityId };
@@ -3016,16 +3094,20 @@ it.effect('one company with two contacts and two addresses costs its owners eigh
       address: yield* requests({ ...customer, dependencies: [], effect: savedAddressEffect }),
       contact: yield* requests({ ...input(), effect: addContactEffect }),
       create: yield* requests(input()),
+      firstName: yield* requests(firstImportNameInput(), 'accepted_no_change'),
       name: yield* requests(nameInput()),
       onboard: yield* requests({ ...customer, effect: customerOnboardEffect }),
       profile: yield* requests({ ...customer, effect: retailDependencyEffect }),
     };
-    // Every effect is one Gateway credential and one owner write; the name first reads the revision it corrects.
-    // Before, each contact also took a credential and a read to fetch the receipt of the write it had just made.
-    expect(cost).toEqual({ address: 2, contact: 2, create: 2, name: 4, onboard: 2, profile: 2 });
-    const company = (contact: number) =>
-      cost.create + cost.name + cost.onboard + cost.profile + 2 * contact + 2 * cost.address;
-    expect([company(4), company(cost.contact)]).toEqual([22, 18]);
+    // Every effect is one Gateway credential and one owner write; a corrected name first reads the revision it
+    // corrects. The name of a company this job has just created is the name it was created with, so it costs nothing.
+    expect(cost).toEqual({ address: 2, contact: 2, create: 2, firstName: 0, name: 4, onboard: 2, profile: 2 });
+    const company = (name: number) =>
+      cost.create + name + cost.onboard + cost.profile + 2 * cost.contact + 2 * cost.address;
+    expect({ firstImport: company(cost.firstName), reimport: company(cost.name) }).toEqual({
+      firstImport: 14,
+      reimport: 18,
+    });
   }).pipe(asSymmyWorker),
 );
 

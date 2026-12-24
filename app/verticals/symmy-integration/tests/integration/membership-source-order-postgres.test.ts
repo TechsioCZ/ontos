@@ -84,6 +84,23 @@ const inScope = <A, E>(
 
 // The exact routines the admission and the worker invoke.
 const reserve = defineScopedRoutine({
+  name: 'reserve_symmy_membership_orders',
+  ownerModuleKey: 'integration.symmy',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'uuid[]' },
+  ],
+  resultSchema: Schema.Struct({ effective_at: Schema.String, profile_position: Schema.Int, source_order: Schema.Int }),
+  routineKey: 'symmy-membership.reserve-orders',
+  schema: 'symmy_integration',
+});
+/** The reservation of one customer, as the release before the set-based one still calls it during a rollout. */
+const reserveOne = defineScopedRoutine({
   name: 'reserve_symmy_membership_order',
   ownerModuleKey: 'integration.symmy',
   parameters: [
@@ -139,7 +156,7 @@ const claim = defineScopedRoutine({
 });
 /** The reservation routine called with a company of the caller's choosing instead of the scope's own. */
 const reserveForCompany = defineScopedRoutine({
-  name: 'reserve_symmy_membership_order',
+  name: 'reserve_symmy_membership_orders',
   ownerModuleKey: 'integration.symmy',
   parameters: [
     { source: 'tenantId', type: 'uuid' },
@@ -148,10 +165,10 @@ const reserveForCompany = defineScopedRoutine({
     { source: 'input', type: 'text' },
     { source: 'input', type: 'text' },
     { source: 'input', type: 'text' },
-    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid[]' },
   ],
-  resultSchema: Schema.Struct({ effective_at: Schema.String, source_order: Schema.Int }),
-  routineKey: 'symmy-membership.reserve-order-for-company',
+  resultSchema: reserve.resultSchema,
+  routineKey: 'symmy-membership.reserve-orders-for-company',
   schema: 'symmy_integration',
 });
 
@@ -170,6 +187,33 @@ const sqlStateOf = <Failure>(failure: Failure) =>
   Schema.is(ScopedRoutineInvocationError)(failure) ? Option.getOrUndefined(failure.postgresCode) : undefined;
 /** The SQLSTATE a statement or a commit failed with. */
 const postgresCodeOf = <Failure>(failure: Failure) => Option.getOrUndefined(findPostgresFailure(failure))?.code;
+
+/** Most of the shared customers, in an order of its own for every admission; every other one names a customer twice. */
+const customersOf = (shared: readonly string[], index: number): readonly string[] => {
+  const named = shared.filter((_, position) => position % 4 !== index % 4);
+  const first = index % named.length;
+  const turned = [...named.slice(first), ...named.slice(0, first)];
+  return index % 2 === 0 ? [...turned, ...turned.slice(0, 1)] : turned;
+};
+/** The orders of the named profiles as this release reserves them, or one by one as the release before it does. */
+const reserveAs = Effect.fn('MembershipOrderFixture.reserveAs')(function* reserveAs(
+  release: 'the release before' | 'this release',
+  transaction: ScopedTransactionExecutor,
+  named: readonly string[],
+  admission: readonly [routeId: string, idempotencyDigest: string, issuer: string, namespace: string],
+) {
+  const profiles = release === 'this release' ? named : named.toSorted();
+  const reserved =
+    release === 'this release'
+      ? yield* transaction.invoke(reserve, [...admission, profiles])
+      : (yield* Effect.forEach(profiles, (profile) => transaction.invoke(reserveOne, [...admission, profile]), {
+          concurrency: 1,
+        })).flat();
+  return reserved.flatMap((order, index) => {
+    const profile = profiles[index];
+    return profile === undefined ? [] : [{ ...order, profile }];
+  });
+});
 
 class FixtureRollback extends Schema.TaggedError<FixtureRollback>()('FixtureRollback', {}) {}
 
@@ -372,12 +416,12 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
         });
         return { effect, effectId, itemId };
       };
-      /** Inserts one admitted job with its one effect, as the admission does after it pinned the plan. */
+      /** Inserts one admitted job with its effects, as the admission does after it pinned the plan. */
       const insertJob = (
         writer: Pick<FixtureTransaction, 'insert' | 'execute'>,
         routeCode: keyof typeof routeIds,
         idempotencyDigest: string,
-        pinned: ReturnType<typeof membershipEffect>,
+        pins: readonly ReturnType<typeof membershipEffect>[],
         fixtureId = erpContract,
       ) =>
         Effect.gen(function* insertAdmittedJob() {
@@ -400,7 +444,11 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
           // The columns the table has on both sides of the upgrade: the Drizzle insert names every current one.
           const executionPlan = Schema.encodeSync(Schema.fromJsonString(SymmyPinnedJobPlanSchema))(
             Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
-              items: [{ effects: [pinned.effect], itemId: pinned.itemId, itemKey: 'membership-0' }],
+              items: pins.map(({ effect, itemId }, index) => ({
+                effects: [effect],
+                itemId,
+                itemKey: `membership-${index}`,
+              })),
             }),
           );
           yield* writer.execute(sql`insert into symmy_integration.import_jobs
@@ -409,16 +457,18 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
             values(${admissionInvocationId}::uuid,${executionPlan}::jsonb,${fixtureId},${idempotencyDigest},
               ${idempotencyDigest},${jobId}::uuid,${legalEntityId}::uuid,'mapping-1','admitted',${principalId}::uuid,
               ${routeCode},${routeIds[routeCode]}::uuid,'customerGroupCustomersBatch','route-1',${tenantId}::uuid)`);
-          yield* writer.insert(symmyJobEffects).values({
-            effect: pinned.effect,
-            effectId: pinned.effectId,
-            effectKey: pinned.effect.effectKey,
-            itemId: pinned.itemId,
-            jobId,
-            state: 'planned',
-            tenantId,
-            version: 0,
-          });
+          yield* writer.insert(symmyJobEffects).values(
+            pins.map(({ effect, effectId, itemId }) => ({
+              effect,
+              effectId,
+              effectKey: effect.effectKey,
+              itemId,
+              jobId,
+              state: 'planned' as const,
+              tenantId,
+              version: 0,
+            })),
+          );
           return jobId;
         });
       /**
@@ -439,7 +489,7 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
               digest(seed),
               issuer,
               namespace,
-              profile,
+              [profile],
             ]);
             if (reserved === undefined) {
               return yield* Effect.die('A reservation returns one order');
@@ -451,7 +501,7 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
               options.statedAt === undefined ? reserved.effective_at : DateTime.formatIso(options.statedAt),
               reserved.source_order,
             );
-            const jobId = yield* insertJob(native, routeCode, options.jobDigest ?? digest(seed), pinned);
+            const jobId = yield* insertJob(native, routeCode, options.jobDigest ?? digest(seed), [pinned]);
             const [recorded] = yield* transaction.invoke(record, [jobId]);
             return {
               effectId: pinned.effectId,
@@ -517,7 +567,7 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
       ] as const) {
         const pinned = membershipEffect('internal', profileId, seed, effectiveAt, 900, internalNamespace);
         const jobId = yield* scoped((_transaction, native) =>
-          insertJob(native, 'internal', digest(seed), pinned, internalContract),
+          insertJob(native, 'internal', digest(seed), [pinned], internalContract),
         );
         yield* admin
           .update(symmyJobEffects)
@@ -578,7 +628,7 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
         internalNamespace,
       );
       const legacyJobId = yield* scoped((_transaction, native) =>
-        insertJob(native, 'internal', legacyKeyDigest, legacyEffect, internalContract),
+        insertJob(native, 'internal', legacyKeyDigest, [legacyEffect], internalContract),
       );
       yield* admin
         .update(symmyImportJobs)
@@ -589,18 +639,18 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
         .from(symmyJobEffects)
         .where(eq(symmyJobEffects.tenantId, tenantId))
         .orderBy(symmyJobEffects.effectId);
-      // A job admitted before requests had parts is no part of one; every other column stays as it was.
+      // Every stored value stays as it was, and a column the upgrade adds is empty: the job is no part of a request,
+      // refused nothing and names no request body. The empty columns are left out, so both sides compare.
       const retainedJobs = admin
         .select({
-          facts: sql`to_jsonb(import_jobs) || '{"request_digest":null,"request_part":null,"request_parts":null}'::jsonb`,
-          isPart: sql<boolean>`coalesce(to_jsonb(import_jobs)->>'request_digest',
-            to_jsonb(import_jobs)->>'request_part', to_jsonb(import_jobs)->>'request_parts') is not null`,
+          facts: sql`(select jsonb_object_agg(field.key, field.value) from jsonb_each(to_jsonb(import_jobs)) as field
+            where field.value <> 'null'::jsonb)`,
         })
         .from(symmyImportJobs)
         .where(eq(symmyImportJobs.tenantId, tenantId))
         .orderBy(symmyImportJobs.jobId);
       const beforeJobs = yield* retainedJobs;
-      expect(beforeJobs.every(({ isPart }) => !isPart)).toBe(true);
+      expect(beforeJobs).toHaveLength(5);
       const beforeUpgrade = yield* retainedRows;
       expect(beforeUpgrade).toHaveLength(5);
       yield* migrateOwner('@app/symmy-integration');
@@ -678,12 +728,12 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
       // no job of its admission takes cannot commit at all: the ledger holds no order without its effect.
       const lost = yield* scoped((transaction) =>
         transaction
-          .invoke(reserve, [routeIds.wholesale, digest('c'), issuer, namespace, profileId])
+          .invoke(reserve, [routeIds.wholesale, digest('c'), issuer, namespace, [profileId]])
           .pipe(Effect.andThen(Effect.fail(new FixtureRollback()))),
       ).pipe(Effect.flip);
       expect(Schema.is(FixtureRollback)(lost)).toBe(true);
       const unbound = yield* scoped((transaction) =>
-        transaction.invoke(reserve, [routeIds.wholesale, digest('c'), issuer, namespace, profileId]),
+        transaction.invoke(reserve, [routeIds.wholesale, digest('c'), issuer, namespace, [profileId]]),
       ).pipe(Effect.flip);
       expect(postgresCodeOf(unbound)).toBe('55000');
       // The upper-case spelling of the profile is the same lineage: its order follows the two recorded ones.
@@ -711,7 +761,7 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
         [routeIds.internal, internalNamespace],
       ] as const) {
         const refused = yield* scoped((transaction) =>
-          transaction.invoke(reserve, [routeId, digest('5'), issuer, sourceNamespace, profileId]),
+          transaction.invoke(reserve, [routeId, digest('5'), issuer, sourceNamespace, [profileId]]),
         ).pipe(Effect.flip);
         expect(sqlStateOf(refused), sourceNamespace).toBe('42501');
       }
@@ -787,6 +837,50 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
       expect(other.order).toBe(1);
       expect(yield* claimMode(other)).toBe('execute');
 
+      // Admissions of overlapping customers, eight at once, each naming them in another order and every other one made by
+      // the release before the set-based reservation: none deadlocks, and the orders of each customer have no gap.
+      const shared = Array.from({ length: 12 }, () => crypto.randomUUID());
+      const admitOverlapping = Effect.fn('MembershipOrderFixture.admitOverlapping')(function* overlapping(
+        index: number,
+      ) {
+        const seed = (0xf_00 + index).toString(16);
+        const named = customersOf(shared, index);
+        yield* scoped((transaction, native) =>
+          Effect.gen(function* admitNamed() {
+            const orders = yield* reserveAs(
+              index % 2 === 0 ? 'this release' : 'the release before',
+              transaction,
+              named,
+              [routeIds.retail, digest(seed), issuer, namespace],
+            );
+            const pins: ReturnType<typeof membershipEffect>[] = [];
+            for (const { effective_at: at, profile, source_order: order } of orders) {
+              pins.push(membershipEffect('retail', profile, seed, at, order));
+            }
+            const jobId = yield* insertJob(native, 'retail', digest(seed), pins);
+            expect(yield* transaction.invoke(record, [jobId])).toEqual([{ recorded: named.length }]);
+          }),
+        );
+        return named;
+      });
+      const admitted = (yield* Effect.forEach(Array.from({ length: 24 }).keys(), admitOverlapping, {
+        concurrency: 8,
+      })).flat();
+      const ledger = yield* admin.execute<{ readonly orders: readonly number[]; readonly profile: string }>(
+        sql`select e.effect #>> '{intent,payload,profile,profileRef,resourceId}' as profile,
+            array_agg(o.source_order order by o.effective_at, o.source_order) as orders
+          from symmy_integration.membership_source_orders o
+          join symmy_integration.job_effects e on e.tenant_id = o.tenant_id and e.effect_id = o.effect_id
+          where e.tenant_id = ${tenantId}::uuid group by 1`,
+        'objects',
+      );
+      for (const profile of shared) {
+        const count = admitted.filter((named) => named === profile).length;
+        expect(ledger.find((lineage) => lineage.profile === profile)?.orders).toEqual(
+          Array.from({ length: count }, (_, index) => index + 1),
+        );
+      }
+
       // Publishing a changed route permanently fences and settles its unsent predecessor immediately,
       // releasing the later order without requiring a worker to claim the refused predecessor first.
       const wholesaleRevision = (routeRevision: string) =>
@@ -857,7 +951,7 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
           digest('16'),
           issuer,
           namespace,
-          heldProfile,
+          [heldProfile],
         ]),
       ).pipe(Effect.flip);
       expect(sqlStateOf(foreignReservation)).toBe('42501');
@@ -876,7 +970,7 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
       ] as const) {
         const unordered = membershipEffect('retail', crypto.randomUUID(), seed, '2026-11-20T00:00:00.000Z', 1);
         const rejected = yield* scoped((_transaction, native) =>
-          insertJob(native, 'retail', digest(seed), unordered, fixtureId),
+          insertJob(native, 'retail', digest(seed), [unordered], fixtureId),
         ).pipe(Effect.flip);
         expect(postgresCodeOf(rejected), fixtureId).toBe('55000');
         expect(
@@ -898,7 +992,7 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
         internalNamespace,
       );
       const callerJob = yield* scoped((_transaction, native) =>
-        insertJob(native, 'internal', digest('19'), callerOrdered, internalContract),
+        insertJob(native, 'internal', digest('19'), [callerOrdered], internalContract),
       );
       expect(
         yield* admin

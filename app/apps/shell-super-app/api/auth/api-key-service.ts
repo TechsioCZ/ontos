@@ -84,6 +84,8 @@ export interface IssuedApiKey extends ProviderApiKeyMetadata {
   readonly secret: Redacted.Redacted;
 }
 export interface VerifiedApiKey {
+  /** When the key ends (epoch ms), for a caller that acts on this verification later; none for a key without an end. */
+  readonly expiresAt?: number | null;
   readonly providerKeyId: string;
 }
 interface PendingApiKeyCleanupBatch {
@@ -504,7 +506,7 @@ export const makeApiKeyService = Effect.fn('ApiKeyService.make')(function* makeS
       if (record.expiresAt !== null && record.expiresAt.getTime() <= now) {
         return yield* invalid();
       }
-      return { providerKeyId: record.id };
+      return { expiresAt: record.expiresAt?.getTime() ?? null, providerKeyId: record.id };
     }),
   };
   return Object.freeze(service);

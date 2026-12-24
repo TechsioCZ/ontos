@@ -83,6 +83,12 @@ export interface OutboxRepositoryService {
     compositionRevision: string,
     now: Date,
   ) => Effect.Effect<OutboxMatchResult, ApplicationCompositionAuthorityError | PersistenceFailure>;
+  /** Extends the lease to `now + leaseDurationMs`, only while the delivery is still processing under this claim. */
+  readonly renew: (
+    claim: OutboxClaim,
+    leaseDurationMs: number,
+    now: Date,
+  ) => Effect.Effect<void, OutboxClaimLostError | PersistenceFailure>;
 }
 export class OutboxRepository extends Context.Service<OutboxRepository, OutboxRepositoryService>()(
   '@app/core-runtime/outbox/repository/OutboxRepository',
@@ -661,6 +667,25 @@ export const makeOutboxRepository = (
           pending ? matchUnmatchedMessages(compositionRevision, now) : Effect.succeed(NO_MATCH),
         ),
       ),
+    // One statement on the claim's own row: a reclaim holds that row's lock, so the later of the two sees the other's
+    // claim. It takes no composition fence, because a claimed delivery finishes on its release while that one drains.
+    renew: (claim, leaseDurationMs, now) =>
+      executor
+        .update(outboxDeliveries)
+        .set({ claimExpiresAt: addMilliseconds(now, leaseDurationMs), updatedAt: now })
+        .where(
+          and(
+            eq(outboxDeliveries.outboxDeliveryId, claim.deliveryId),
+            eq(outboxDeliveries.status, 'processing'),
+            eq(outboxDeliveries.claimedBy, claim.claimId),
+          ),
+        )
+        .returning({ deliveryId: outboxDeliveries.outboxDeliveryId })
+        .pipe(
+          Effect.flatMap((renewed) => (renewed.length === 1 ? Effect.void : Effect.fail(claimLost()))),
+          Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
+          Effect.mapError(claimLostOrPersistenceError),
+        ),
   };
 };
 /** A claimed delivery's due time is later than its claim instant only when a wake was requested during the claim. */

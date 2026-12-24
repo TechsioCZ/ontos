@@ -19,6 +19,7 @@ import {
   ConfirmGtinActionUnavailableProblemSchema,
 } from '../shared/apis/confirm-gtin-action.ts';
 import type { ConfirmGtinActionProblem } from '../shared/apis/confirm-gtin-action.ts';
+import type { GtinHolder } from '../shared/actions/confirm-gtin.ts';
 import { confirmGtinAction } from '../src/actions/confirm-gtin.action.ts';
 
 type DomainError = typeof confirmGtinAction.descriptor.domainErrorSchema.Type;
@@ -51,14 +52,17 @@ export const confirmGtinActionProblem = {
     }),
   conflict: (
     code: ProblemOf<'ConfirmGtinActionConflictProblem'>['code'],
-  ): ProblemOf<'ConfirmGtinActionConflictProblem'> =>
-    ConfirmGtinActionConflictProblemSchema.make({
+    holder?: GtinHolder,
+  ): ProblemOf<'ConfirmGtinActionConflictProblem'> => {
+    const problem = {
       code,
       detail: 'The Action conflicts with current state.',
       status: problemStatus.conflict,
       title: 'Action conflict',
       type: 'https://ontos.dev/problems/action-conflict',
-    }),
+    } as const;
+    return ConfirmGtinActionConflictProblemSchema.make(holder === undefined ? problem : { ...problem, holder });
+  },
   forbidden: (
     code: ProblemOf<'ConfirmGtinActionForbiddenProblem'>['code'],
     reasons: readonly string[] = [],
@@ -131,7 +135,7 @@ const mapDomainProblem = (error: DomainError): ConfirmGtinActionProblem =>
       GtinActionConflict: () => confirmGtinActionProblem.conflict('gtin_action_conflict'),
       GtinActionInvalid: () => confirmGtinActionProblem.ineligible('gtin_action_invalid'),
       GtinActionNotFound: () => confirmGtinActionProblem.notFound('gtin_action_not_found'),
-      GtinActionStale: () => confirmGtinActionProblem.conflict('gtin_action_stale'),
+      GtinActionStale: ({ holder }) => confirmGtinActionProblem.conflict('gtin_action_stale', holder),
       GtinPersistenceUnavailable: () => confirmGtinActionProblem.unavailable('gtin_persistence_unavailable'),
     }),
     Match.exhaustive,

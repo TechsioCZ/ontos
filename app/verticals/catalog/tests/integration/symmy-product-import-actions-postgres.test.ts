@@ -5,7 +5,7 @@ import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resou
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { NodeCrypto } from '@effect/platform-node';
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Effect, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
@@ -32,6 +32,7 @@ import {
   makeTestDatabaseFromClient,
   testDatabaseClients,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { confirmGtinAction } from '../../src/actions/confirm-gtin.action.ts';
 import { confirmVariantCombinationAction } from '../../src/actions/confirm-variant-combination.action.ts';
 import { correctProductAction } from '../../src/actions/correct-product.action.ts';
 import { createProductAction } from '../../src/actions/create-product.action.ts';
@@ -53,7 +54,13 @@ import { setProductLocalizedFactsAction } from '../../src/actions/set-product-lo
 import { setProductUnitTargetDivisibilityAction } from '../../src/actions/set-product-unit-target-divisibility.action.ts';
 import { setVariantLocalizedFactsAction } from '../../src/actions/set-variant-localized-facts.action.ts';
 import { updateProductAction } from '../../src/actions/update-product.action.ts';
-import { catalogRelations, productCategories, products } from '../../src/database/schema.ts';
+import {
+  catalogRelations,
+  catalogSourceFactHeads,
+  productCategories,
+  productLocalizedFacts,
+  products,
+} from '../../src/database/schema.ts';
 import { CartOpenSelectionPopulationService } from '../../shared/domain/cart-open-selection-population-service.ts';
 import { productImportStateReadsForScope } from '../../src/persistence/product-import-state-reads.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
@@ -81,29 +88,32 @@ const importWorkload = Effect.fnUntraced(function* importWorkload() {
   yield* core
     .insert(tenants)
     .values({ defaultLocale: 'cs', name: 'Import', slug: `import-${tenantId}`, status: 'active', tenantId });
-  yield* core
-    .insert(principals)
-    .values({ displayName: 'Symmy', kind: 'integration', principalId, status: 'active', tenantId });
+  const enroll = Effect.fnUntraced(function* enrollPrincipal(displayName: string, enrolledId: string) {
+    yield* core
+      .insert(principals)
+      .values({ displayName, kind: 'integration', principalId: enrolledId, status: 'active', tenantId });
+    const authBindingId = randomUUID();
+    yield* core.insert(principalAuthBindings).values({
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      principalAuthBindingId: authBindingId,
+      principalId: enrolledId,
+      provider: 'better_auth',
+      providerSubjectId: authBindingId,
+      status: 'active',
+      subjectType: 'api_key',
+      tenantId,
+    });
+    return Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      authBindingId,
+      authContextRef: `better-auth-api-key:${enrolledId}`,
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      authMethod: 'api_key',
+      principalId: enrolledId,
+      tenantId,
+    });
+  });
   // The integration principal. Its workload branch is what the gate below seals on each decision.
-  const authBindingId = randomUUID();
-  yield* core.insert(principalAuthBindings).values({
-    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-    principalAuthBindingId: authBindingId,
-    principalId,
-    provider: 'better_auth',
-    providerSubjectId: authBindingId,
-    status: 'active',
-    subjectType: 'api_key',
-    tenantId,
-  });
-  const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-    authBindingId,
-    authContextRef: `better-auth-api-key:${tenantId}`,
-    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-    authMethod: 'api_key',
-    principalId,
-    tenantId,
-  });
+  const principal = yield* enroll('Symmy', principalId);
   const scripted = makeScriptedBoundAccessGate('allowed').bound;
   // The live gate seals the Action's registered import workload on an allowed decision.
   const accessDecision: BoundAccessGate = {
@@ -145,11 +155,12 @@ const importWorkload = Effect.fnUntraced(function* importWorkload() {
   >(
     registration: ActionRegistration<Payload, Value, DomainError, Events, Owner, Services, Requirements>,
     payload: typeof Schema.Json.Type,
+    actor = principal,
   ) =>
     runtime
       .runAction({
         payload,
-        principal,
+        principal: actor,
         registration,
         transport: { correlationId: randomUUID(), idempotencyKey: randomUUID() },
       })
@@ -167,7 +178,7 @@ const importWorkload = Effect.fnUntraced(function* importWorkload() {
             }),
         }),
       );
-  return { admin, executor, principal, run, tenantId };
+  return { admin, enroll, executor, principal, run, tenantId };
 });
 
 /** What the import reads of a Product before each write it fences. */
@@ -528,6 +539,24 @@ it.live('makes all three Variants of a source Product ACTIVE, then retires one a
       const lifecycles = readState.pipe(Effect.map(({ variants }) => variants.map(({ lifecycle }) => lifecycle)));
       expect(yield* lifecycles).toEqual(['ACTIVE', 'ACTIVE', 'ACTIVE']);
 
+      // A code confirmed as new again is refused with the Variant that holds it, whichever Variant asks.
+      const confirmGtin = (variantId: string) =>
+        run(confirmGtinAction, {
+          attributionEvidenceRef: 'fixture:erp',
+          code: '4006381333931',
+          effectiveAt: '2026-01-01T00:00:00.000Z',
+          expectedRevision: 0,
+          reason,
+          target: { kind: 'VARIANT', tenantId: workload.tenantId, variantId },
+        });
+      expect(yield* confirmGtin(initialId)).toEqual({ revision: 1 });
+      for (const variantRef of variantRefs) {
+        expect(yield* confirmGtin(variantRef.resourceId).pipe(Effect.flip)).toMatchObject({
+          code: 'gtin_action_stale',
+          holder: { state: 'CONFIRMED', target: { kind: 'VARIANT', variantId: initialId }, targetEligible: true },
+        });
+      }
+
       // A card the ERP stops sending is retired, and the decision is stated again for what is left.
       const omitted = yield* Effect.fromNullishOr(variantRefs[1]);
       yield* run(retireVariantAction, {
@@ -541,4 +570,160 @@ it.live('makes all three Variants of a source Product ACTIVE, then retires one a
       expect((yield* readState).lifecycle).toBe('RETIRED');
     }).pipe(Effect.provide(NodeCrypto.layer)),
   ),
+);
+
+const productTextOf = Effect.fnUntraced(function* textOf(
+  { admin, tenantId }: Pick<Effect.Success<ReturnType<typeof importWorkload>>, 'admin' | 'tenantId'>,
+  productId: string,
+) {
+  const [row] = yield* admin
+    .select({ name: productLocalizedFacts.name, revision: productLocalizedFacts.currentRevision })
+    .from(productLocalizedFacts)
+    .where(and(eq(productLocalizedFacts.tenantId, tenantId), eq(productLocalizedFacts.productId, productId)));
+  return row;
+});
+
+it.live(
+  'takes what a source states as current unless somebody else changed the fact or a later import came first',
+  () =>
+    Effect.scoped(
+      Effect.gen(function* sourceCurrent() {
+        const workload = yield* importWorkload();
+        const { admin, enroll, run, tenantId } = workload;
+        const staff = yield* enroll('Staff', randomUUID());
+        const foreign = yield* enroll('Another integration', randomUUID());
+        const source = {
+          issuerId: 'fixture-erp',
+          mappingRevision: 'fixture-mapping',
+          recordId: 'card-1',
+          recordNamespace: 'cards',
+          routeScope: 'fixture-route',
+        };
+        const variantSource = { ...source, recordId: 'card-1-variant' };
+        const { product, variantId } = yield* run(createProductAction, {
+          name: 'Hammer',
+          sourceCorrelation: { ...source, initialVariantRecordId: variantSource.recordId },
+        });
+        const productRef = yield* Schema.decodeUnknownEffect(ProductRefSchema)(product.productRef);
+        const current = (order: number, record = source) => ({
+          kind: 'CURRENT_OF_SOURCE',
+          order: String(order),
+          source: record,
+        });
+        const text = (name: string, expectedRevision: typeof Schema.Json.Type, actor?: typeof staff) =>
+          run(
+            setProductLocalizedFactsAction,
+            { evidenceRefs, expectedRevision, facts: { name }, locale: 'cs-CZ', productRef, reason },
+            actor,
+          );
+        const held = productTextOf(workload, productRef.resourceId);
+
+        // The first text and a changed one need no read, and an unchanged one writes nothing.
+        expect(yield* text('A', current(10))).toEqual({ changed: true, revision: 1 });
+        expect(yield* text('B', current(30))).toEqual({ changed: true, revision: 2 });
+        expect(yield* text('B', current(40))).toEqual({ changed: false, revision: 2 });
+        // The import admitted before the one that confirmed B runs late: its older value is not written.
+        expect(yield* text('C', current(35))).toEqual({ changed: false, revision: 2 });
+        expect(yield* held).toEqual({ name: 'B', revision: 2 });
+
+        // A staff edit stays: the unchanged source value says nothing new, a changed one is the conflict of a stale one.
+        yield* text('Staff', 2, staff);
+        expect(yield* text('B', current(50))).toEqual({ changed: false, revision: 3 });
+        expect(yield* refused(text('D', current(60)))).toBe(true);
+        expect(yield* held).toEqual({ name: 'Staff', revision: 3 });
+        // Once the source states the staff value itself, it has seen the edit and may change it again.
+        expect(yield* text('Staff', current(70))).toEqual({ changed: false, revision: 3 });
+        expect(yield* text('D', current(80))).toEqual({ changed: true, revision: 4 });
+
+        // Only the caller that bound the record may claim it, and only for the Product it is bound to.
+        expect(yield* refused(text('E', current(90), foreign))).toBe(true);
+        expect(yield* refused(text('E', current(90, { ...source, recordId: 'card-2' })))).toBe(true);
+        expect(yield* refused(text('E', current(90, { ...source, mappingRevision: 'other' })))).toBe(true);
+        const other = yield* run(createProductAction, { name: 'Other' });
+        expect(
+          yield* refused(
+            run(setProductLocalizedFactsAction, {
+              evidenceRefs,
+              expectedRevision: current(90),
+              facts: { name: 'E' },
+              locale: 'cs-CZ',
+              productRef: other.product.productRef,
+              reason,
+            }),
+          ),
+        ).toBe(true);
+        expect(yield* held).toEqual({ name: 'D', revision: 4 });
+
+        // Text written by the source before its statements were ordered has no head: the source goes on from it.
+        const forgetHeads = admin.transaction((transaction) =>
+          transaction
+            .execute(sql`set local session_replication_role = replica`)
+            .pipe(
+              Effect.andThen(
+                transaction.delete(catalogSourceFactHeads).where(eq(catalogSourceFactHeads.tenantId, tenantId)),
+              ),
+            ),
+        );
+        yield* forgetHeads;
+        expect(yield* text('E', current(5))).toEqual({ changed: true, revision: 5 });
+        yield* text('Staff again', 5, staff);
+        yield* forgetHeads;
+        expect(yield* refused(text('F', current(6)))).toBe(true);
+        expect(yield* text('E', current(6))).toEqual({ changed: false, revision: 6 });
+
+        const variantRef = { ...productRef, resourceId: variantId, resourceType: 'commerce.catalog.variant' };
+        const variantText = (name: string, expectedRevision: typeof Schema.Json.Type, actor?: typeof staff) =>
+          run(
+            setVariantLocalizedFactsAction,
+            { evidenceRefs, expectedRevision, facts: { name }, locale: 'cs-CZ', productRef, reason, variantRef },
+            actor,
+          );
+        expect(yield* variantText('Red', current(10, variantSource))).toEqual({ changed: true, revision: 1 });
+        expect(yield* variantText('Blue', current(20, variantSource))).toEqual({ changed: true, revision: 2 });
+        expect(yield* variantText('Red', current(15, variantSource))).toEqual({ changed: false, revision: 2 });
+        yield* variantText('Staff red', 2, staff);
+        expect(yield* refused(variantText('Green', current(30, variantSource)))).toBe(true);
+        // The Product's own record is not the Variant's.
+        expect(yield* refused(variantText('Green', current(30)))).toBe(true);
+
+        const lifecycle = (targetLifecycle: 'ACTIVE' | 'RETIRED', order: number, actor?: typeof staff) =>
+          run(
+            updateProductAction,
+            { expectedRevision: current(order), productRef, reason, targetLifecycle },
+            actor,
+          ).pipe(Effect.map(({ changed, product: { lifecycle: state, revision } }) => ({ changed, revision, state })));
+        // A staff correction of another field is not a change of the lifecycle.
+        yield* run(
+          correctProductAction,
+          {
+            classification: {
+              affectsOpenSelection: true,
+              evidenceRefs,
+              kind: 'COSMETIC_CORRECTION',
+              productRef,
+              reason,
+            },
+            description: 'Staff description',
+            expectedRevision: 1,
+            productRef,
+            reason,
+          },
+          staff,
+        );
+        expect(yield* refused(lifecycle('RETIRED', 20, foreign))).toBe(true);
+        expect(yield* lifecycle('RETIRED', 20)).toEqual({ changed: true, revision: 3, state: 'RETIRED' });
+        expect(yield* lifecycle('RETIRED', 30)).toEqual({ changed: false, revision: 3, state: 'RETIRED' });
+        expect(yield* refused(lifecycle('ACTIVE', 40))).toBe(true);
+        const heads = yield* admin
+          .select({ fact: catalogSourceFactHeads.fact, order: catalogSourceFactHeads.sourceOrder })
+          .from(catalogSourceFactHeads)
+          .where(eq(catalogSourceFactHeads.tenantId, tenantId))
+          .orderBy(catalogSourceFactHeads.fact, catalogSourceFactHeads.entityKind);
+        expect(heads).toEqual([
+          { fact: 'LIFECYCLE', order: 30n },
+          { fact: 'TEXT:cs-CZ', order: 6n },
+          { fact: 'TEXT:cs-CZ', order: 20n },
+        ]);
+      }).pipe(Effect.provide(NodeCrypto.layer)),
+    ),
 );

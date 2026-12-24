@@ -14,6 +14,7 @@ import {
   PriceActionResultLookupOutcomeSchema,
   PricePersistenceUnavailable,
 } from '../services/price-persistence.service.ts';
+import { withPriceDefinitionRefusals } from './price-definition-refusal-receipts.ts';
 
 type Transaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 const originalPriceAction = (actionKey: string) =>
@@ -62,6 +63,7 @@ export const assertPriceSourceRecovery = (
 export const registeredPriceRecoveryServices = (
   transaction: Transaction,
   recovery: RegisteredGatewayRecovery,
+  scope: Pick<OperationalScope, 'tenantId'>,
 ): PriceActionResultRecoveryServices => {
   const exactInput = (actionInvocationId: string) =>
     actionInvocationId === recovery.originalActionInvocationId && originalPriceAction(recovery.originalActionKey);
@@ -84,35 +86,41 @@ export const registeredPriceRecoveryServices = (
       original.value.status === 'succeeded'
     );
   });
+  const storedResult = Effect.fn('RegisteredPriceRecovery.lookupResult')(function* lookupResult(
+    input: PriceResultLookupRequest,
+  ) {
+    const verified = yield* verifyOriginal(input.actionInvocationId).pipe(Effect.mapError(persistenceUnavailable));
+    if (!verified) {
+      return yield* persistenceUnavailable();
+    }
+    const rows = yield* transaction
+      .invoke(lookupPriceActionResultRoutine, [
+        {
+          actingPrincipalId: recovery.originalPrincipalId,
+          actionInvocationId: recovery.originalActionInvocationId,
+          expectedActionKind:
+            recovery.originalActionKey === 'commerce.pricing.define-price' ? 'DEFINE_PRICE' : 'REVISE_PRICE',
+        },
+      ])
+      .pipe(Effect.mapError(persistenceUnavailable));
+    if (rows.length !== 1) {
+      return yield* persistenceUnavailable();
+    }
+    const result = yield* Schema.decodeUnknownEffect(PriceActionResultLookupOutcomeSchema)(rows[0]?.payload).pipe(
+      Effect.mapError(persistenceUnavailable),
+    );
+    if (result.actionInvocationId !== recovery.originalActionInvocationId) {
+      return yield* persistenceUnavailable();
+    }
+    return result;
+  });
   return {
-    lookupResult: Effect.fn('RegisteredPriceRecovery.lookupResult')(function* lookupResult(
-      input: PriceResultLookupRequest,
-    ) {
-      const verified = yield* verifyOriginal(input.actionInvocationId).pipe(Effect.mapError(persistenceUnavailable));
-      if (!verified) {
-        return yield* persistenceUnavailable();
-      }
-      const rows = yield* transaction
-        .invoke(lookupPriceActionResultRoutine, [
-          {
-            actingPrincipalId: recovery.originalPrincipalId,
-            actionInvocationId: recovery.originalActionInvocationId,
-            expectedActionKind:
-              recovery.originalActionKey === 'commerce.pricing.define-price' ? 'DEFINE_PRICE' : 'REVISE_PRICE',
-          },
-        ])
-        .pipe(Effect.mapError(persistenceUnavailable));
-      if (rows.length !== 1) {
-        return yield* persistenceUnavailable();
-      }
-      const result = yield* Schema.decodeUnknownEffect(PriceActionResultLookupOutcomeSchema)(rows[0]?.payload).pipe(
-        Effect.mapError(persistenceUnavailable),
-      );
-      if (result.actionInvocationId !== recovery.originalActionInvocationId) {
-        return yield* persistenceUnavailable();
-      }
-      return result;
-    }),
+    // The stored result proves the original invocation first; its refusal is read only after that.
+    lookupResult: withPriceDefinitionRefusals(
+      transaction,
+      { actingPrincipalId: recovery.originalPrincipalId, tenantId: scope.tenantId },
+      storedResult,
+    ),
     resolveCommit: Effect.fn('RegisteredPriceRecovery.resolveCommit')(function* resolveCommit(
       actionInvocationId: string,
     ) {

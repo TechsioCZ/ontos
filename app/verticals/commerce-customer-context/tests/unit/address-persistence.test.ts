@@ -32,6 +32,7 @@ import {
   AddressBookUnavailable,
   SavedAddressConflictSchema,
 } from '../../shared/domain/address-errors.ts';
+import { SavedAddressSchema } from '../../shared/domain/address-book.ts';
 import type { PostalAddress, SavedAddress, SavedAddressDefaults } from '../../shared/domain/address-book.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -177,39 +178,15 @@ it.effect('maps an added Commerce-only address and passes no caller-controlled o
   }),
 );
 
-it.effect('stores the lines of an address without the whitespace a client pads them with', () =>
-  Effect.gen(function* paddedAddress() {
-    const sent: unknown[] = [];
-    const transaction: CustomerContextAddressRoutineInvoker = {
-      invoke: (routine, input) => {
-        sent.push(input.find((value) => Schema.is(Schema.Struct({ city: Schema.String }))(value)));
-        return Effect.succeed(
-          Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([addressRow({ outcome: 'ADDED' })]),
-        );
-      },
-    };
-    const padded = {
-      addressLine1: ' 1 Main Street',
-      addressLine2: ' ',
-      city: 'Prague  ',
-      countryCode: 'CZ',
-      postalCode: '11000\t',
-      region: ' Bohemia ',
-    };
-    yield* addSavedAddress(
-      transaction,
-      { ...commerceOnlyAddPayload, origin: { kind: 'COMMERCE_ONLY', postalAddress: padded } },
+it.effect('reads a line saved with a trailing tab, which the CHECK constraints let through, as a valid address', () =>
+  Effect.gen(function* storedPaddedLine() {
+    const result = yield* addSavedAddress(
+      transactionReturning([addressRow({ city: 'Prague\t', outcome: 'REUSED', postal_code: '11000\u00A0' })]),
+      commerceOnlyAddPayload,
       { actionInvocationId, principalId },
     );
-    yield* addSavedAddress(
-      transaction,
-      { ...commerceOnlyAddPayload, origin: { kind: 'COMMERCE_ONLY', postalAddress: { ...postal, city: ' ' } } },
-      { actionInvocationId, principalId },
-    );
-    expect(sent).toEqual([
-      { ...postal, region: 'Bohemia' },
-      { ...postal, city: '' },
-    ]);
+    const { origin } = Schema.encodeSync(SavedAddressSchema)(result.address);
+    expect(origin).toEqual({ kind: 'COMMERCE_ONLY', postalAddress: postal });
   }),
 );
 

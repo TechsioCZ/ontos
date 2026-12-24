@@ -3,19 +3,27 @@
 // @ontos-action-slug confirm-gtin
 import type { ActionHandlerContext, ActionRegistration } from '@app/core-runtime';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Predicate, Schema } from 'effect';
 import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { ConfirmGtinPayloadSchema, ConfirmGtinResultSchema } from '../../shared/actions/confirm-gtin.ts';
+import {
+  ConfirmGtinPayloadSchema,
+  ConfirmGtinResultSchema,
+  GtinStateSchema,
+} from '../../shared/actions/confirm-gtin.ts';
 import type { ConfirmGtinPayload } from '../../shared/actions/confirm-gtin.ts';
 import { ProductAuditEvidenceSchema } from '../../shared/domain/product.ts';
 import { captureCatalogActionResult } from '../persistence/catalog-action-result-snapshot.ts';
 import {
   completeGtinChange,
   GtinActionErrorSchema,
+  GtinActionStale,
   gtinEffectiveAt,
   gtinServicesForScope,
 } from './gtin-action-support.ts';
 import type { GtinServices } from './gtin-action-support.ts';
+import { GtinPersistenceUnavailable } from '../persistence/gtin-persistence.ts';
+import { gtinReadsForScope, gtinTargetFromRow } from '../persistence/gtin-reads.ts';
+import type { GtinReads } from '../persistence/gtin-reads.ts';
 
 const ACTION_KEY = 'commerce.catalog.confirm-gtin' as const;
 
@@ -24,6 +32,7 @@ type ConfirmGtinServices = GtinServices & {
     actionInvocationId: string,
     result: typeof ConfirmGtinResultSchema.Type,
   ) => Effect.Effect<void, ActionTransactionError>;
+  readonly holderOf: GtinReads['current'];
 };
 
 export { ConfirmGtinPayloadSchema, ConfirmGtinResultSchema } from '../../shared/actions/confirm-gtin.ts';
@@ -38,6 +47,33 @@ const handleConfirmGtin = Effect.fn('ConfirmGtinAction.handle')(function* handle
     effectiveAt: gtinEffectiveAt(payload.effectiveAt),
     principalId: context.scope.principalId,
   });
+  if (Predicate.isTagged(outcome, 'stale')) {
+    // A source that states a code as new learns here who holds it, instead of asking in a second read.
+    const held = yield* context.services.holderOf(payload.code);
+    if (Option.isSome(held)) {
+      const { assignment, targetEligible } = held.value;
+      return yield* new GtinActionStale({
+        actualRevision: assignment.currentRevision,
+        code: 'gtin_action_stale',
+        holder: {
+          state: yield* Schema.decodeUnknownEffect(GtinStateSchema)(assignment.state).pipe(
+            Effect.mapError((cause) =>
+              Object.defineProperty(
+                new GtinPersistenceUnavailable({
+                  code: 'gtin_persistence_unavailable',
+                  reason: 'The state of the held GTIN is unavailable',
+                }),
+                'cause',
+                { value: cause },
+              ),
+            ),
+          ),
+          target: gtinTargetFromRow(assignment, context.scope.tenantId),
+          targetEligible,
+        },
+      });
+    }
+  }
   return yield* completeGtinChange(outcome, payload, context);
 });
 
@@ -113,6 +149,7 @@ export const confirmGtinAction: ActionRegistration<
               ),
             ),
           ),
+        holderOf: gtinReadsForScope(transaction, scope).current,
       })),
     ),
   ({ actionInvocationId, result, services }) => services.captureResult(actionInvocationId, result),

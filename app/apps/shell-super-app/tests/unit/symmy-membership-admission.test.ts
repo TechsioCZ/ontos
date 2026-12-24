@@ -128,6 +128,8 @@ const fixture = (
   options: {
     /** A customer whose current profile read Commerce refuses under Privacy, as it does once Privacy erased it. */
     readonly erased?: string;
+    /** An owner release that does not know further records: it answers the request's own record alone. */
+    readonly olderOwner?: boolean;
     /** A customer record Privacy itself currently refuses, as the owner's own REFUSED result says. */
     readonly refused?: string;
     readonly replay?: boolean;
@@ -135,6 +137,8 @@ const fixture = (
     readonly route?: typeof SymmyRouteContextResponseSchema.Encoded;
     readonly selected?: ReturnType<typeof membershipRoute>;
     readonly unavailable?: boolean;
+    /** A further customer record whose current evidence the owner cannot prove. */
+    readonly unproven?: string;
   } = {},
 ) => {
   const calls: { readonly authorization: string | null; readonly body: Schema.Json; readonly path: string }[] = [];
@@ -167,7 +171,8 @@ const fixture = (
       if (query.mode !== 'CURRENT') {
         return Response.json({}, { status: 500 });
       }
-      if (query.recordId === options.erased) {
+      const { furtherRecordIds } = query;
+      if ([query.recordId, ...(furtherRecordIds ?? [])].includes(options.erased ?? '')) {
         return Response.json(
           Schema.encodeSync(CustomerProfileSourceForbiddenProblemSchema)(
             CustomerProfileSourceForbiddenProblemSchema.make({
@@ -180,14 +185,23 @@ const fixture = (
           { headers: { 'content-type': 'application/problem+json' }, status: 403 },
         );
       }
-      if (query.recordId === options.refused) {
-        return Response.json({ _tag: 'REFUSED' });
-      }
+      const answer = (recordId: string) => {
+        if (recordId === options.refused) {
+          return { _tag: 'REFUSED' };
+        }
+        if (recordId === options.unproven) {
+          return { _tag: 'UNAVAILABLE' };
+        }
+        return (
+          options.response ??
+          (recordId === 'unknown' ? { _tag: 'ABSENT' } : customer(recordId, recordId === 'organization'))
+        );
+      };
+      const own = answer(query.recordId);
       return Response.json(
-        options.response ??
-          (query.recordId === 'unknown'
-            ? { _tag: 'ABSENT' }
-            : customer(query.recordId, query.recordId === 'organization')),
+        furtherRecordIds === undefined || options.olderOwner === true
+          ? own
+          : { ...own, furtherResults: furtherRecordIds.map(answer) },
       );
     }
     if (path.endsWith('/actions/admit-symmy-job')) {
@@ -246,8 +260,6 @@ describe('membership fresh admission owner reads', () => {
         expect(current.calls.map(({ path }) => path.split('/').at(-1))).toEqual([
           'symmy-route-context',
           'customer-profile-source',
-          'customer-profile-source',
-          'customer-profile-source',
           'admit-symmy-job',
         ]);
         expect(current.routeSelections).toEqual([
@@ -257,10 +269,11 @@ describe('membership fresh admission owner reads', () => {
           authorization: 'Bearer tenant-context-credential',
           body: { routeKey: 'customersBatch' },
         });
+        // One read names every customer, in the order of the request.
         const reads = current.calls.slice(1, -1).map(({ body }) => body);
-        expect(reads).toEqual(
-          ['person', 'unknown', 'organization'].map((recordId) => ({ ...customerSource, mode: 'CURRENT', recordId })),
-        );
+        expect(reads).toEqual([
+          { ...customerSource, furtherRecordIds: ['unknown', 'organization'], mode: 'CURRENT', recordId: 'person' },
+        ]);
         const admitted = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(current.calls.at(-1)?.body);
         expect(
           admitted.groupCustomerFacts?.profiles.map(({ customerSource: source, processingKind }) => [
@@ -277,11 +290,7 @@ describe('membership fresh admission owner reads', () => {
           'organization',
         ]);
         expect(current.calls.at(-1)?.authorization).toBe('Bearer membership-scoped-credential');
-        expect(current.acquisitions).toEqual([
-          'commerce-customer-context',
-          'commerce-customer-context',
-          'commerce-customer-context',
-        ]);
+        expect(current.acquisitions).toEqual(['commerce-customer-context']);
       }),
   );
   it.effect('retains the exact queried authority when every current customer is ABSENT', () =>
@@ -339,11 +348,8 @@ describe('membership fresh admission owner reads', () => {
       const reads = current.calls
         .slice(1, -1)
         .map(({ body }) => Schema.decodeUnknownSync(CustomerProfileSourceRequestSchema)(body));
-      // The reads overlap, so they reach the owner in any order; the facts below keep the order of the request.
-      expect(reads).toHaveLength(canonicalIds.length);
-      expect(reads).toEqual(
-        expect.arrayContaining(canonicalIds.map((recordId) => ({ ...customerSource, mode: 'CURRENT', recordId }))),
-      );
+      const [recordId, ...furtherRecordIds] = canonicalIds;
+      expect(reads).toEqual([{ ...customerSource, furtherRecordIds, mode: 'CURRENT', recordId }]);
       const admitted = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(current.calls.at(-1)?.body);
       const roundtrip = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(
         Schema.encodeSync(AdmitSymmyJobPayloadSchema)(admitted),
@@ -361,7 +367,6 @@ describe('membership fresh admission owner reads', () => {
       expect(current.calls.map(({ path }) => path.split('/').at(-1))).toEqual([
         'symmy-route-context',
         'customer-profile-source',
-        'customer-profile-source',
       ]);
     }),
   );
@@ -372,6 +377,16 @@ describe('membership fresh admission owner reads', () => {
       // Nothing is admitted, so nothing of that customer is planned, pinned or kept.
       expect(current.calls.some(({ path }) => path.endsWith('/actions/admit-symmy-job'))).toBe(false);
     }),
+  );
+  it.effect(
+    'fails before admission when the owner cannot prove one of the customers or answers for fewer of them',
+    () =>
+      Effect.gen(function* incompleteAnswer() {
+        for (const current of [fixture({ unproven: 'unproven' }), fixture({ olderOwner: true })]) {
+          expect(yield* current.submit('person', 'unproven').pipe(Effect.flip)).toEqual(symmyUnavailableProblem);
+          expect(current.calls.some(({ path }) => path.endsWith('/actions/admit-symmy-job'))).toBe(false);
+        }
+      }),
   );
   it.effect('fails before admission when the authoritative owner is unavailable', () =>
     Effect.gen(function* ownerUnavailable() {

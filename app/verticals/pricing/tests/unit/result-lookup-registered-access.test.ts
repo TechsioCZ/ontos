@@ -164,7 +164,7 @@ const makeHarness = Effect.fn('test.makePricingResultHarness')(function* makeHar
       Match.orElse(() => ({ defaultAnswer: { outcome: 'ALLOWED' as const } })),
     ),
   );
-  const queries: ('commit-proof' | 'receipt')[] = [];
+  const queries: ('commit-proof' | 'receipt' | 'refusal')[] = [];
   const harness = yield* makeReadTestHarness({
     accessDecision: gate.bound,
     applicationComposition: composition.applicationComposition,
@@ -206,6 +206,17 @@ const makeHarness = Effect.fn('test.makePricingResultHarness')(function* makeHar
                 ]),
               ],
         );
+      }
+      if (query.params[1] === actionInvocationId) {
+        // Only a Price without a stored result asks for the refusal its own caller was answered.
+        queries.push('refusal');
+        expect(family.name).toBe('price');
+        expect(query.params).toEqual([operationalScope.tenantId, actionInvocationId, operationalScope.principalId, 1]);
+        expect(query.scope).toEqual({
+          legalEntityId: operationalScope.legalEntityId,
+          tenantId: operationalScope.tenantId,
+        });
+        return Effect.succeed([]);
       }
       queries.push('receipt');
       const actorParams =
@@ -271,7 +282,9 @@ it.layer(Layer.merge(NodeCrypto.layer, TestClock.layer()))('original Pricing rec
             Effect.provideService(ActionRuntime, fixture.actionRuntime),
           );
           expect(result).toEqual({ actionInvocationId, outcome: family.outcome });
-          expect(fixture.queries.filter((query) => query === 'receipt')).toHaveLength(1);
+          expect(fixture.queries).toEqual(
+            family.name === 'price' ? ['commit-proof', 'receipt', 'refusal'] : ['receipt'],
+          );
           expect(fixture.gate.accessDecision.askedDecisions).not.toHaveLength(0);
           for (const question of fixture.gate.accessDecision.askedDecisions) {
             expect(question.carrier.accessDeclaration?.key).toBe(`commerce.pricing.${family.name}.read-result`);

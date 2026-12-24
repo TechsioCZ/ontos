@@ -49,6 +49,7 @@ import {
   partyMatchDecisions,
   partyOfficialIdentifiers,
   partySourceEffectReceipts,
+  receiptSourceRecordId,
 } from '../db/schema.ts';
 import type { PartyTransaction } from '../db/types.ts';
 import { partyIsCanonical, provenPartyAliases } from '../merge/party-alias-resolution.service.ts';
@@ -102,7 +103,7 @@ const denied = (reason: string) => new PartyEvidenceInsufficient({ code: 'party_
 const sourceRecordPredicate = (reference: SourceReference) => {
   const { issuer, namespace, recordType, routeRef } = reference.source;
   // The stored record id finds the few receipts of one source record; the reference document proves the source.
-  return sql`(${partySourceEffectReceipts.sourceRecordId} = ${reference.recordId}::text and ${partySourceEffectReceipts.sourceReference} @> jsonb_build_object('source', jsonb_build_object('issuer', ${issuer}::text, 'namespace', ${namespace}::text, 'recordType', ${recordType}::text, 'routeRef', ${routeRef}::text), 'recordId', ${reference.recordId}::text))`;
+  return sql`(${receiptSourceRecordId(partySourceEffectReceipts)} = ${reference.recordId}::text and ${partySourceEffectReceipts.sourceReference} @> jsonb_build_object('source', jsonb_build_object('issuer', ${issuer}::text, 'namespace', ${namespace}::text, 'recordType', ${recordType}::text, 'routeRef', ${routeRef}::text), 'recordId', ${reference.recordId}::text))`;
 };
 
 const lifecyclePartyId = Effect.fn('PartySourceLifecycle.partyTarget')(function* partyTarget(
@@ -213,7 +214,6 @@ const requireContactCorrelation = Effect.fn('PartySourceLifecycle.contactCorrela
       legalEntityId: partySourceEffectReceipts.legalEntityId,
       requestHash: partySourceEffectReceipts.requestHash,
       occurrenceId: sql<string>`${partySourceEffectReceipts.sourceReference}->>'occurrenceId'`,
-      revision: sql<number>`(${partySourceEffectReceipts.result}->>'revision')::int`,
       changed: sql<boolean>`(${partySourceEffectReceipts.result}->>'changed')::boolean`,
       partyId: partySourceEffectReceipts.partyId,
     })
@@ -247,14 +247,20 @@ const requireContactCorrelation = Effect.fn('PartySourceLifecycle.contactCorrela
     if (point === undefined) {
       return;
     }
-    // Only the original, unchanged binding can acknowledge another observation. A correction,
-    // transfer, planned end or changed assertion still requires an explicit lifecycle command.
+    // Only the original binding can acknowledge another observation. A correction, transfer, planned end or changed
+    // assertion still requires an explicit lifecycle command, and so does a contact its own record changed later. The
+    // revision proves nothing here: another contact of the type becoming preferred moves it without changing the value.
+    const changedByRecord = receipts.some(
+      (receipt) =>
+        receipt.operation !== 'ADD_CONTACT_POINT' &&
+        receipt.changed &&
+        receipt.contactPointId === point.contactPointRef.resourceId,
+    );
     const original = receipts.find(
       (receipt) =>
         receipt.operation === 'ADD_CONTACT_POINT' &&
         receipt.changed &&
         receipt.contactPointId === point.contactPointRef.resourceId &&
-        receipt.revision === point.revision &&
         receipt.partyId === partyId &&
         receipt.principalId === scope.principalId &&
         receipt.legalEntityId === (scope.legalEntityId ?? null),
@@ -262,6 +268,7 @@ const requireContactCorrelation = Effect.fn('PartySourceLifecycle.contactCorrela
     if (
       held.length === 1 &&
       original !== undefined &&
+      !changedByRecord &&
       point.current &&
       point.validTo === null &&
       point.partyRef.resourceId === partyId &&

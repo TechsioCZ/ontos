@@ -30,7 +30,7 @@ import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-ex
 import { buildSymmyGroupMembershipPlan } from '../../src/persistence/symmy-customer-group-membership-plan.ts';
 import type {
   SymmyGroupMembershipCustomerSource,
-  SymmyGroupMembershipLineage,
+  SymmyGroupMembershipLineages,
   SymmyGroupMembershipOrder,
   SymmyGroupMembershipPlanInput,
 } from '../../src/persistence/symmy-customer-group-membership-plan.ts';
@@ -127,16 +127,19 @@ const later = 'ffffffff-6666-4666-8666-666666666666';
  */
 const firstCustomerSent = { 'customer-1': lower };
 const ledger = (sent: Readonly<Record<string, string>> = firstCustomerSent) => {
-  const reserved: SymmyGroupMembershipLineage[] = [];
+  /** The lineages of each reservation call. */
+  const reserved: SymmyGroupMembershipLineages[] = [];
   const resolved: { readonly recordIds: readonly string[]; readonly source: SymmyGroupMembershipCustomerSource }[] = [];
   const last = new Map<string, number>();
-  const reserve = (lineage: SymmyGroupMembershipLineage) =>
-    Effect.sync((): SymmyGroupMembershipOrder => {
-      reserved.push(lineage);
-      const key = JSON.stringify([lineage.issuer, lineage.namespace, lineage.profileId]);
-      const order = (last.get(key) ?? 0) + 1;
-      last.set(key, order);
-      return { effectiveAt: DateTime.makeUnsafe(`2026-11-20T10:00:0${order}.000Z`), order };
+  const reserve = (lineages: SymmyGroupMembershipLineages) =>
+    Effect.sync((): readonly SymmyGroupMembershipOrder[] => {
+      reserved.push(lineages);
+      return lineages.profileIds.map((profileId) => {
+        const key = JSON.stringify([lineages.issuer, lineages.namespace, profileId]);
+        const order = (last.get(key) ?? 0) + 1;
+        last.set(key, order);
+        return { effectiveAt: DateTime.makeUnsafe(`2026-11-20T10:00:0${order}.000Z`), order };
+      });
     });
   const resolveProfiles = (source: SymmyGroupMembershipCustomerSource, recordIds: readonly string[]) =>
     Effect.sync(() => {
@@ -260,7 +263,7 @@ describe('Symmy group membership plan from the public customers', () => {
         source: { effectId: 'SYMMY_ASSIGNED_AT_ADMISSION', order: 1, sourceRecordId: item?.source.sourceRecordId },
       });
       expect(assignment.source.assertionId).toBe(item?.sourceOccurrenceId);
-      expect(book.reserved).toEqual([{ issuer: 'route-issuer', namespace: membershipNamespace, profileId: lower }]);
+      expect(book.reserved).toEqual([{ issuer: 'route-issuer', namespace: membershipNamespace, profileIds: [lower] }]);
     }),
   );
 
@@ -285,7 +288,7 @@ describe('Symmy group membership plan from the public customers', () => {
       expect(JSON.stringify(unknown)).not.toContain('customer-unknown');
       expect(known?.unsupportedBranches).toBeUndefined();
       expect(assignmentOf(plan, 1)).toMatchObject({ profile: profile(lower).profile, source: { order: 1 } });
-      expect(book.reserved.map(({ profileId }) => profileId)).toEqual([lower]);
+      expect(book.reserved.map(({ profileIds }) => profileIds)).toEqual([[lower]]);
       // A request of unknown customers only is still admitted: every item is its own refusal.
       const none = Option.getOrThrow(
         yield* build(book, rowsOf('customer-unknown'), undefined, { idempotencyKey: 'k2' }),
@@ -419,7 +422,8 @@ describe('Symmy group membership plan from the public customers', () => {
     Effect.gen(function* canonicalReservationOrder() {
       const book = ledger({ 'customer-1': lower, 'customer-2': later });
       const plan = Option.getOrThrow(yield* build(book, rowsOf('customer-2', 'customer-1')));
-      expect(book.reserved.map(({ profileId }) => profileId)).toEqual([lower, later]);
+      // One call for the whole request, however many customers it names.
+      expect(book.reserved.map(({ profileIds }) => profileIds)).toEqual([[lower, later]]);
       expect(plan.items.map(({ itemKey }) => itemKey)).toEqual(['membership-0', 'membership-1']);
       expect(assignmentOf(plan, 0).profile.profileRef.resourceId).toBe(later);
       expect(assignmentOf(plan, 1).profile.profileRef.resourceId).toBe(lower);

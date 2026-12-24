@@ -53,9 +53,10 @@ describe('Symmy products batch request: products', () => {
     ).toBe(true);
   });
 
-  it('limits the request to one to sixteen products', () => {
-    expect(accepts({ products: products(16) })).toBe(true);
-    expect(accepts({ products: products(17) })).toBe(false);
+  // No route limits its rows any more: OntOS cuts a large request into jobs itself (symmyAdmissionUnits).
+  it('accepts any number of products from one up', () => {
+    expect(accepts({ products: products(500) })).toBe(true);
+    expect(accepts({ products: [...products(500), ...products(1)] })).toBe(false);
     expect(accepts({ products: [] })).toBe(false);
     expect(accepts({})).toBe(false);
   });
@@ -78,12 +79,10 @@ describe('Symmy products batch request: products', () => {
     expect(accepts(withVariant({ localized: [{ description: '', locale: 'cs' }] }))).toBe(false);
   });
 
-  it('limits a product to thirty-two owner effects and a request to sixteen plan items', () => {
-    expect(accepts(withVariant({ localized: texts(31) }))).toBe(true);
-    expect(accepts(withVariant({ localized: texts(32) }))).toBe(false);
+  it('refuses no product and no request for the plan items or owner effects it needs', () => {
+    expect(accepts(withVariant({ localized: texts(200) }))).toBe(true);
     const priced = { name: 'P', variants: [{ ...variant, prices: [price] }] };
-    expect(accepts({ products: products(8, priced) })).toBe(true);
-    expect(accepts({ products: products(9, priced) })).toBe(false);
+    expect(accepts({ products: products(500, priced) })).toBe(true);
   });
 
   it('requires an identifier on every product and variant, each named once', () => {

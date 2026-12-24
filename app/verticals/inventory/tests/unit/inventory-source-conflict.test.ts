@@ -343,7 +343,7 @@ const makeConflictAwareImportHarness = (
             ),
           ),
         findPersistedSourceHistory: () => Effect.succeed([]),
-        lockAndReadAcceptedHistory: () =>
+        lockAndReadSettledHistory: () =>
           Ref.get(entries).pipe(
             Effect.map((current) => current.filter((entry) => entry.outcome.status === 'ACCEPTED')),
           ),

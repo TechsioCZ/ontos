@@ -1,6 +1,7 @@
 export {
   SymmyAdmissionRefusalSchema,
   SymmyAdmissionUnavailableRefusalSchema,
+  SymmyRowRefusalReasonSchema,
   SymmyStockInputRefusalSchema,
 } from './admission-refusal.ts';
 export type { SymmyAdmissionRefusal } from './admission-refusal.ts';

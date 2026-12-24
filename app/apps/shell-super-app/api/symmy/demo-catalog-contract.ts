@@ -4,8 +4,8 @@ import { MediaImageUploadSchema } from '@app/core-runtime/media/image-contract';
 import {
   ImportImageUrlSchema,
   NativeNewVariantsSchema,
+  NativeProductContentSchema,
   UpdateNativeProductCommandSchema,
-  nativeContentFields,
 } from '@app/merchandise/contracts/import-source-catalog';
 import {
   ApplyCommandPayloadSchema,
@@ -48,7 +48,7 @@ export const SymmyDemoProductsBatchRequestSchema = Schema.Struct({
   expectedRevision: revision,
   products: Schema.NonEmptyArray(
     Schema.Struct({
-      ...nativeContentFields,
+      ...NativeProductContentSchema.fields,
       active: Schema.Boolean,
       category: product.category,
       categoryCode: Schema.optionalKey(text(100)),

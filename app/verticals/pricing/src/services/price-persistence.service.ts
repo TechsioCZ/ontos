@@ -19,7 +19,11 @@ import {
   priceDecimalValuesEqual,
 } from '@app/pricing-contracts/domain/price-definition';
 import type { PriceDefinition, PriceIdentityKey } from '@app/pricing-contracts/domain/price-definition';
-import { PriceSourceProvenanceSchema } from '@app/pricing-contracts/domain/price-source-provenance';
+import {
+  PriceSourceAssertionHeldSchema,
+  PriceSourceAssertionInvalidSchema,
+  PriceSourceProvenanceSchema,
+} from '@app/pricing-contracts/domain/price-source-provenance';
 import type { PriceSourceEvidence } from '@app/pricing-contracts/domain/price-source-provenance';
 import {
   PriceScheduleAcknowledgementSchema,
@@ -183,7 +187,13 @@ export const PriceActionResultLookupOutcomeSchema = Schema.Union([
   Schema.Struct({
     actionInvocationId: PriceActionInvocationIdSchema,
     outcome: Schema.Literal('PRICE_ACTION_RESULT_FOUND'),
-    result: Schema.Union([DefinePricePersistenceOutcomeSchema, RevisePricePersistenceOutcomeSchema]),
+    result: Schema.Union([
+      DefinePricePersistenceOutcomeSchema,
+      RevisePricePersistenceOutcomeSchema,
+      // The answer of a definition that stored no Price.
+      PriceSourceAssertionInvalidSchema,
+      PriceSourceAssertionHeldSchema,
+    ]),
   }),
   Schema.Struct({
     actionInvocationId: PriceActionInvocationIdSchema,

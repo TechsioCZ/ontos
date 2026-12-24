@@ -33,6 +33,7 @@ import {
   CustomerProfileSourceItemSchema,
 } from '../../shared/apis/customer-profile-source.ts';
 import type {
+  CustomerProfileSourceFurtherResult,
   CustomerProfileSourceRequest,
   CustomerProfileSourceResponse,
   CustomerProfileSourceItem,
@@ -799,6 +800,19 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
     projectCurrentItem(item, includeSourceAddresses).pipe(
       Effect.mapError((failure) => (Schema.is(CustomerProfileSourceRefused)(failure) ? unavailable(failure) : failure)),
     );
+  /** Evidence that cannot be proved leaves its own further record UNAVAILABLE and no other. */
+  const projectFurtherItem = (item: CustomerProfileSourceItem) =>
+    customerProfileSourceCurrentResult(projectCurrentItem(item, false)).pipe(
+      Effect.catchTag('ReadHandlerUnavailable', () => Effect.succeed({ _tag: 'UNAVAILABLE' as const })),
+    );
+  const projectFurtherResult = (stored: CustomerProfileSourceFurtherResult) =>
+    Match.value(stored).pipe(
+      Match.tag('CURRENT', ({ item }) => projectFurtherItem(item)),
+      Match.orElse((answer) => Effect.succeed(answer)),
+    );
+  /** Each further record of a CURRENT request, in their order and each judged as the request's own record is. */
+  const projectFurtherResults = (stored: readonly CustomerProfileSourceFurtherResult[]) =>
+    Effect.forEach(stored, projectFurtherResult, { concurrency: SOURCE_PAGE_ITEM_CONCURRENCY });
   const organizationRecoveryIdentity = Effect.fn('CustomerProfileSourceRead.organizationRecoveryIdentity')(
     function* organizationRecoveryIdentity() {
       const admitted = yield* readScopedAdmittedWorkload(
@@ -1069,7 +1083,7 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
       if (input.mode === 'MINIMAL_RECEIPT') {
         return yield* recoverMinimalReceipt(result);
       }
-      return yield* Match.value(result).pipe(
+      const answer = yield* Match.value(result).pipe(
         Match.tagsExhaustive({
           ABSENT: (value) =>
             requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable), Effect.as(value)),
@@ -1113,6 +1127,15 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
           }),
         }),
       );
+      if (input.mode !== 'CURRENT' || input.furtherRecordIds === undefined) {
+        return answer;
+      }
+      // The request's own record was judged first: it alone can fail the read, as it does without further records.
+      const further = 'furtherResults' in result ? result.furtherResults : undefined;
+      if (further?.length !== input.furtherRecordIds.length) {
+        return yield* unavailable();
+      }
+      return { ...answer, furtherResults: yield* projectFurtherResults(further) };
     }),
   };
 });

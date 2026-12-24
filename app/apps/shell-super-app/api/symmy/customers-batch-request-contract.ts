@@ -5,11 +5,19 @@ import { CreatePartyPayloadSchema } from '@app/party-registry/actions/create-par
 import { OfficialIdentifierInputSchema } from '@app/party-registry/domain/identifier-contracts';
 import { Result, Schema } from 'effect';
 
-const boundedText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
+/** PostgreSQL stores no NUL and no unpaired surrogate, so a customer with one could never be saved, however often. */
+const isStorable = (text: string) => text.isWellFormed() && !text.includes('\u0000');
+const storable = Schema.makeFilter(
+  (text: string) => isStorable(text) || 'Text must contain only Unicode scalar values and no NUL',
+);
+const boundedText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), storable);
 /** The names and the label are the owners' own, so what Party or Commerce cannot store is refused here with 400. */
 const candidate = CreatePartyPayloadSchema.fields.candidate.fields;
-const personName = candidate.firstName.schema;
-const addressLabel = AddSavedAddressPayloadSchema.fields.label.schema;
+const firstName = candidate.firstName.schema.check(storable);
+const lastName = candidate.lastName.schema.check(storable);
+const businessName = candidate.businessName.schema.check(storable);
+const [ownerAddressLabel] = AddSavedAddressPayloadSchema.fields.label.schema.members;
+const addressLabel = ownerAddressLabel.check(storable);
 const SymmyCustomerIdSchema = boundedText.pipe(Schema.brand('SymmyCustomerId'));
 
 /** ICO and CZ_DIC are checked by the Party Registry owner schema itself, so the rules cannot drift. */
@@ -31,7 +39,13 @@ const [PostalAddressSchema] = AddSavedAddressPayloadSchema.fields.origin.members
 /** A Commerce-only saved address. Name, company and phone per address do not exist. */
 const SymmyAddressSchema = Schema.Struct({
   label: Schema.optionalKey(addressLabel),
-  postalAddress: PostalAddressSchema,
+  postalAddress: PostalAddressSchema.check(
+    Schema.makeFilter(
+      (address) =>
+        Object.values(address).every((line) => line === undefined || isStorable(line)) ||
+        'Address lines must contain only Unicode scalar values and no NUL',
+    ),
+  ),
   purposes: Schema.Array(Schema.Literals(['BILLING', 'DELIVERY'])).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(2),
@@ -55,11 +69,11 @@ const shared = {
 const SymmyCustomerSchema = Schema.Union([
   Schema.Struct({
     ...shared,
-    firstName: personName,
+    firstName,
     kind: Schema.Literal('PERSON'),
-    lastName: candidate.lastName.schema,
+    lastName,
   }),
-  Schema.Struct({ ...shared, businessName: candidate.businessName.schema, kind: Schema.Literal('ORGANIZATION') }),
+  Schema.Struct({ ...shared, businessName, kind: Schema.Literal('ORGANIZATION') }),
 ]);
 
 /** The public body of `POST /customers/batch`: any number of customers. OntOS cuts a large request into jobs itself. */

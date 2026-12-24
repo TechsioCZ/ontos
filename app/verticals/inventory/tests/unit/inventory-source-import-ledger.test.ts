@@ -210,7 +210,7 @@ describe('Inventory source import ledger', () => {
       // @ts-expect-error Mock implements only the exercised query chains.
       const persistence = inventorySourceImportLedgerPersistenceForScope(transaction, { tenantId });
 
-      const history = yield* persistence.lockAndReadAcceptedHistory(proposal);
+      const history = yield* persistence.lockAndReadSettledHistory(proposal);
 
       expect(history).toEqual([entry]);
       expect(selectedTables).toEqual([inventoryStockPositions, inventorySourceImportLedger]);

@@ -82,7 +82,9 @@ const handleAdmitSymmyJob = Effect.fn('SymmyJobAdmission.handle')(function* admi
       ),
     );
   }
-  if (admitted.inserted && admitted.executionReady) {
+  // A job with a plan is executed by its delivery. A part recorded as refused has nothing to execute, but it may be
+  // the last part its request was waiting for: its delivery looks at the request at once and sends the callback.
+  if (admitted.inserted && (admitted.executionReady || payload.refusal !== undefined)) {
     const work = yield* Schema.decodeEffect(OutboxPayloadSchema)({ jobId: admitted.jobId }).pipe(
       Effect.catchTag('SchemaError', () => new AdmitSymmyJobRejected(unavailable)),
     );

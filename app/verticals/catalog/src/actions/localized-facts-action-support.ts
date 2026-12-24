@@ -42,7 +42,7 @@ export const localizedOutcome = (
   { readonly changed: boolean; readonly revision: number },
   LocalizedFactsConflict | LocalizedFactsNotFound
 > => {
-  if (outcome.kind === 'CHANGED' || outcome.kind === 'REPLAYED') {
+  if (outcome.kind === 'CHANGED' || outcome.kind === 'REPLAYED' || outcome.kind === 'UNCHANGED') {
     return Effect.succeed({ changed: outcome.kind === 'CHANGED', revision: outcome.revision });
   }
   if (outcome.kind === 'NOT_FOUND') {

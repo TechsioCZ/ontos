@@ -84,6 +84,7 @@ for (const mutateCallerInput of [false, true]) {
           complete: (claim) => Effect.sync(() => completed.push(claim)).pipe(Effect.asVoid),
           fail: () => Effect.die('A valid native worker must complete its claimed delivery'),
           matchUnmatched: () => Effect.die('Owner polling must not perform global matching'),
+          renew: () => Effect.die('A handler shorter than a third of its lease needs no renewal'),
         };
         const callerSubscriptions = subscriptions.map((subscription) => ({ ...subscription }));
         const entry = defineOutboxWorkerEntry({

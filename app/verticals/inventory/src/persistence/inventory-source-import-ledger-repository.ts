@@ -1,10 +1,11 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, eq, or } from 'drizzle-orm';
+import { and, eq, or, sql } from 'drizzle-orm';
 import { Effect, Match, Option, Schema } from 'effect';
 
 import {
   InventorySourceImportLedgerEntrySchema,
   InventorySourceImportUnavailable,
+  UNCHANGED_QUANTITY_DUPLICATE_REASON,
 } from '../../shared/domain/inventory-source-import-outcome.ts';
 import type {
   InventorySourceImportLedgerEntry,
@@ -89,9 +90,9 @@ export const inventorySourceImportLedgerPersistenceForScope = (
     return row === undefined ? Option.none() : Option.some(yield* decodeEntry(row));
   });
 
-  const lockAndReadAcceptedHistory: InventorySourceImportLedgerPersistence['lockAndReadAcceptedHistory'] = Effect.fn(
-    'InventorySourceImportLedger.lockAndReadAcceptedHistory',
-  )(function* lockAndReadAcceptedHistory(proposal) {
+  const lockAndReadSettledHistory: InventorySourceImportLedgerPersistence['lockAndReadSettledHistory'] = Effect.fn(
+    'InventorySourceImportLedger.lockAndReadSettledHistory',
+  )(function* lockAndReadSettledHistory(proposal) {
     if (proposal.positionRef.tenantId !== scope.tenantId) {
       return [];
     }
@@ -117,7 +118,13 @@ export const inventorySourceImportLedgerPersistenceForScope = (
           eq(inventorySourceImportLedger.issuerBackendId, proposal.issuer.backendId),
           eq(inventorySourceImportLedger.factMeaning, proposal.factMeaning),
           eq(inventorySourceImportLedger.positionId, proposal.positionRef.resourceId),
-          eq(inventorySourceImportLedger.status, 'ACCEPTED'),
+          or(
+            eq(inventorySourceImportLedger.status, 'ACCEPTED'),
+            and(
+              eq(inventorySourceImportLedger.status, 'DUPLICATE'),
+              sql`${inventorySourceImportLedger.outcomeJson}->>'reason' = ${UNCHANGED_QUANTITY_DUPLICATE_REASON}`,
+            ),
+          ),
         ),
       )
       .pipe(Effect.mapError(unavailable));
@@ -224,7 +231,7 @@ export const inventorySourceImportLedgerPersistenceForScope = (
     append,
     findByInvocationItem,
     findPersistedSourceHistory,
-    lockAndReadAcceptedHistory,
+    lockAndReadSettledHistory,
     readUnresolvedHistory,
   });
 };

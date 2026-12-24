@@ -6,16 +6,14 @@ import type { SourceStockPositionRowResolution } from '@app/inventory/api/source
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import type { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import type { SymmyStockPositionFacts, SymmyStockRows } from '@app/symmy-integration/symmy-internal-contracts';
-import { Array as EffectArray, Effect, Match, Redacted, Schema } from 'effect';
+import { symmyStockScopeKey } from '@app/symmy-integration/symmy-stock-batch';
+import { Array as EffectArray, Effect, Match, Redacted, Result, Schema } from 'effect';
 
-import {
-  SymmyStockDependencyNotReadyProblemSchema,
-  SymmyStockInputProblemSchema,
-  SymmyStockSourceUnavailableProblemSchema,
-} from './contract.ts';
+import { SymmyStockInputProblemSchema, SymmyStockSourceUnavailableProblemSchema } from './contract.ts';
 import type { SymmyIngressProblem, symmyUnavailableProblem } from './contract.ts';
 import { acquireSymmyReadAssertion, mapSymmyOwnerReadProblem, requireRouteRead } from './source-read-projections.ts';
 import type { SymmyIngressAdmission } from './transport.ts';
+import type { SymmyRefusedRows, SymmyRowRefusal } from './unit-rows.ts';
 
 const sourceUnavailable = (
   reason: typeof SymmyStockSourceUnavailableProblemSchema.Type.reason,
@@ -50,7 +48,33 @@ const decodeResolutionRequest = Schema.decodeUnknownEffect(SourceStockPositionRe
 /** How many rows one resolution read carries: the first row and Inventory's `furtherRows` beside it. */
 const ROWS_PER_RESOLUTION = 500;
 
-/** Fresh stock admission resolves Inventory's current position; replays never enter this reader. */
+type UnresolvedReason = Extract<SourceStockPositionRowResolution, { readonly _tag: 'UNRESOLVED' }>['reason'];
+/**
+ * What each reason of Inventory means for the one row it answers. `unresolved`: the row names nothing Inventory holds
+ * yet, and the same row applies once the product is provisioned. `ambiguous`: it names more than one item. `denied`:
+ * Inventory knows what the row names and takes no stock for it. A missing policy is no row's: it is the request's.
+ */
+const rowRefusalStatus = {
+  ITEM_CORRELATION_AMBIGUOUS: 'ambiguous',
+  ITEM_NOT_PROVISIONED: 'unresolved',
+  LOCATION_NOT_ALLOWED: 'denied',
+  POSITION_CONFIGURATION_MISMATCH: 'denied',
+  POSITION_NOT_CURRENT: 'denied',
+  POSITION_NOT_FOUND: 'unresolved',
+  STOCK_ITEM_RETIRED: 'denied',
+} as const satisfies Record<Exclude<UnresolvedReason, 'POLICY_NOT_FOUND'>, SymmyRowRefusal['status']>;
+
+/** What Inventory holds for the rows of a unit, and the rows it cannot take, each with its reason. */
+export interface SymmyStockBatchFacts {
+  readonly facts: SymmyStockPositionFacts;
+  readonly refused: SymmyRefusedRows;
+}
+
+/**
+ * Fresh stock admission resolves Inventory's current position; replays never enter this reader. A row Inventory cannot
+ * take is refused alone. It fails for the whole request only: input its route does not enroll, before any owner call,
+ * and an owner that is away, refuses the read, has no policy for the source or answers something else than was asked.
+ */
 export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts')(function* facts(
   input: {
     readonly admission: SymmyIngressAdmission;
@@ -58,7 +82,7 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
     readonly rows: SymmyStockRows;
   },
   newRequestIdentifier: Effect.Effect<string, typeof symmyUnavailableProblem>,
-): Effect.fn.Return<SymmyStockPositionFacts, SymmyIngressProblem> {
+): Effect.fn.Return<SymmyStockBatchFacts, SymmyIngressProblem> {
   const { admission, routeScope, rows } = input;
   yield* requireRouteRead(routeScope, 'commerce.inventory', 'commerce.inventory.api.source-stock-position-resolution');
   const source = routeScope.inventorySource;
@@ -81,9 +105,7 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
       return yield* Effect.fail(invalidRow('LOCATION_NOT_ENROLLED', row));
     }
   }
-  const unique = new Map(
-    rows.map((row) => [`${row.itemKey.length}:${row.itemKey}${row.locationKey.length}:${row.locationKey}`, row]),
-  );
+  const unique = new Map(rows.map((row) => [symmyStockScopeKey(row), row]));
   const qualification = {
     customerConfigurationId: source.customerConfigurationId,
     externalScope: source.externalScope,
@@ -101,33 +123,12 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
       locationKey: row.locationKey,
     }).pipe(Effect.catchTag('SchemaError', () => Effect.fail(sourceUnavailable('OWNER_RESOLUTION_MISMATCH', row))));
     return yield* Match.value(resolution).pipe(
-      Match.tag('UNRESOLVED', ({ reason }) => {
-        if (reason === 'ITEM_NOT_PROVISIONED' || reason === 'POSITION_NOT_FOUND') {
-          return Effect.fail(
-            SymmyStockDependencyNotReadyProblemSchema.make({
-              detail:
-                reason === 'ITEM_NOT_PROVISIONED'
-                  ? `No stock item has the key ${row.itemKey}. itemKey is the variant identifier (type variantId) sent in POST /products/batch: send that product first, wait until its job completes, then retry this row.`
-                  : 'Wait for product stock provisioning to complete before retrying this row.',
-              itemKey: row.itemKey,
-              locationKey: row.locationKey,
-              reason,
-              retryable: true,
-              status: SymmyStockDependencyNotReadyProblemSchema.fields.status.literal,
-              title: 'Stock dependency not ready',
-              type: 'https://ontos.dev/problems/symmy-stock-dependency-not-ready',
-            }),
-          );
-        }
-        if (
-          reason === 'STOCK_ITEM_RETIRED' ||
-          reason === 'POSITION_NOT_CURRENT' ||
-          reason === 'POSITION_CONFIGURATION_MISMATCH'
-        ) {
-          return Effect.fail(sourceUnavailable('OWNER_RESOLUTION_MISMATCH', row));
-        }
-        return Effect.fail(sourceUnavailable(reason, row));
-      }),
+      Match.tag('UNRESOLVED', ({ reason }) =>
+        reason === 'POLICY_NOT_FOUND'
+          ? Effect.fail(sourceUnavailable(reason, row))
+          : Effect.succeed(Result.fail<SymmyRowRefusal>({ reason, status: rowRefusalStatus[reason] })),
+      ),
+      // An answer under another policy, tenant or location contradicts the enrolled source: none of it is taken.
       Match.tag('RESOLVED', (resolved) => {
         const location = locations.get(row.locationKey);
         return resolved.policyRef.resourceId === source.policyRef.resourceId &&
@@ -135,7 +136,7 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
             ({ tenantId }) => tenantId === source.policyRef.tenantId,
           ) &&
           resolved.stockLocationRef.resourceId === location?.stockLocationRef.resourceId
-          ? Effect.succeed({ request, resolution: resolved })
+          ? Effect.succeed(Result.succeed({ request, resolution: resolved }))
           : Effect.fail(sourceUnavailable('OWNER_RESOLUTION_MISMATCH', row));
       }),
       Match.exhaustive,
@@ -191,5 +192,14 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
     }),
     { concurrency: 4 },
   );
-  return resolved.flat();
+  const settled = new Map(EffectArray.zip([...unique.keys()], resolved.flat()));
+  return {
+    facts: resolved.flat().flatMap((answer) => (Result.isSuccess(answer) ? [answer.success] : [])),
+    refused: new Map(
+      rows.flatMap((row, index) => {
+        const answer = settled.get(symmyStockScopeKey(row));
+        return answer !== undefined && Result.isFailure(answer) ? [[index, answer.failure] as const] : [];
+      }),
+    ),
+  };
 });

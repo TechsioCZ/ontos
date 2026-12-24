@@ -239,7 +239,9 @@ const query = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, CategoryPers
  * Core has already opened and scoped this transaction. The revision row serializes this tenant's category writes and is
  * held until the commit, so a write takes it only once it has something to write. Two writes never wait for each other
  * in a circle because every one of them locks in the same order: the Category row, then the revision row, then the rows
- * it writes. An assignment shares the Category row, which keeps the Category from being retired under it.
+ * it writes. An assignment takes the revision row alone and reads the Category again under it, which keeps the Category
+ * from being retired under it. It never locks the Category row: PostgreSQL grants a shared row lock past a waiting
+ * exclusive one, so overlapping assignments would keep a change of that Category waiting for as long as they came.
  */
 export const categoryPersistenceForScope = (
   transaction: ScopedTransaction,
@@ -713,7 +715,7 @@ export const categoryPersistenceForScope = (
     } as const;
   });
 
-  /** Everything an assignment decides from, in one statement that also keeps the Category as it is until the commit. */
+  /** Everything an assignment decides from before it takes the revision row, in one statement that locks nothing. */
   const findAssignmentTarget = Effect.fn('CategoryPersistence.findAssignmentTarget')(function* findAssignmentTarget({
     categoryId,
     productId,
@@ -741,7 +743,6 @@ export const categoryPersistenceForScope = (
           eq(productCategoryHierarchyRevisions.tenantId, productCategories.tenantId),
         )
         .where(and(eq(productCategories.tenantId, tenantId), eq(productCategories.categoryId, categoryId)))
-        .for('share', { of: productCategories })
         .limit(1),
     );
     return target;
@@ -757,8 +758,8 @@ export const categoryPersistenceForScope = (
     if (target === undefined) {
       return { _tag: 'not_found', reason: assignmentTargetNotFoundReason } as const;
     }
-    const { assigned, category, product, revisions } = target;
-    if (category.lifecycleState !== 'ACTIVE') {
+    const { assigned, product, revisions } = target;
+    if (target.category.lifecycleState !== 'ACTIVE') {
       return { _tag: 'lifecycle_conflict', reason: categoryRetiredReason } as const;
     }
     if (product === null) {
@@ -775,6 +776,14 @@ export const categoryPersistenceForScope = (
       return unchanged(revisions?.assignmentRevision ?? 0);
     }
     const revision = yield* lock();
+    // Another write may have changed the Category while this one waited; from here on none can.
+    const category = yield* find(input.categoryId);
+    if (category === undefined) {
+      return { _tag: 'not_found', reason: assignmentTargetNotFoundReason } as const;
+    }
+    if (category.lifecycleState !== 'ACTIVE') {
+      return { _tag: 'lifecycle_conflict', reason: categoryRetiredReason } as const;
+    }
     const assignmentKey = { productId: productCategoryAssignments.productId };
     const written = yield* query(
       kind === 'add'

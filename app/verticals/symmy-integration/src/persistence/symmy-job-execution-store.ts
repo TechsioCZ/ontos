@@ -357,6 +357,12 @@ export const projectSymmyExecutionJob: (
 );
 
 /**
+ * How many parts of a finished request one page of its results holds, and the most a callback carries the items of. A
+ * tuning value of OntOS: a part is up to 128 plan items, some fifty kilobytes of results.
+ */
+export const SYMMY_REQUEST_PAGE_PARTS = 16;
+
+/**
  * The one phase of a request OntOS cut into several jobs. It is still open while a part is missing or not yet
  * finished. Once every part ended the request reads as one job holding all their effects would: an unknown outcome
  * outranks a blocked part, and a blocked part any completion.
@@ -392,6 +398,11 @@ export const projectSymmyRequest = (
     parts.length,
   ),
 });
+
+/** One part of a request as its status shows it, and the job it ran as: none for a part recorded as refused. */
+export interface SymmyPartOutcomes extends SymmyJobExecutionProjection {
+  readonly origin: Option.Option<Pick<SymmyExecutionJob, 'originalPrincipalId' | 'routeId'>>;
+}
 
 interface SymmyJobExecutionStore {
   readonly canExecute: (
@@ -431,7 +442,7 @@ interface SymmyJobExecutionStore {
   /** One part of a request as its status shows it, without the owner commands of its plan. */
   readonly readOutcomes: (
     jobId: SymmyJobExecutionProjection['jobId'],
-  ) => Effect.Effect<SymmyJobExecutionProjection, SymmyJobExecutionStoreError>;
+  ) => Effect.Effect<SymmyPartOutcomes, SymmyJobExecutionStoreError>;
   /** The request the job is one part of, as its committed parts stand now. */
   readonly readRequest: (jobId: string) => Effect.Effect<SymmyJobRequest, SymmyJobExecutionStoreError>;
   readonly readStaffFacts: (
@@ -577,12 +588,15 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       const refusal = yield* Schema.decodeUnknownEffect(SymmyPartRefusalSchema)(row.refusal).pipe(
         Effect.mapError(unavailable),
       );
-      return { items: symmyRefusedItems(jobId, row.refused_items ?? 0, refusal), jobId, phase: 'completed_none' };
+      return {
+        items: symmyRefusedItems(jobId, row.refused_items ?? 0, refusal),
+        jobId,
+        origin: Option.none(),
+        phase: 'completed_none',
+      };
     }
-    return yield* Schema.decodeUnknownEffect(SymmyExecutionJobSchema)(row.job).pipe(
-      Effect.mapError(unavailable),
-      Effect.flatMap(projectSymmyExecutionJob),
-    );
+    const job = yield* Schema.decodeUnknownEffect(SymmyExecutionJobSchema)(row.job).pipe(Effect.mapError(unavailable));
+    return { ...(yield* projectSymmyExecutionJob(job)), origin: Option.some(job) };
   }),
   readRequest: Effect.fn('SymmyJobExecution.readRequest')(function* readRequestOf(jobId: string) {
     const [row] = yield* transaction.invoke(readRequest, [jobId]).pipe(Effect.mapError(unavailable));

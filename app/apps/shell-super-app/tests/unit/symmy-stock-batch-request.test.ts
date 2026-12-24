@@ -24,9 +24,10 @@ const decode = (body: Body) =>
 const accepts = (body: Body) => Result.isSuccess(decode(body));
 
 describe('Symmy stock batch request', () => {
-  it('accepts one to sixteen rows', () => {
+  // No route limits its rows any more: OntOS cuts a large request into units itself (symmyAdmissionUnits).
+  it('accepts any number of rows from one up', () => {
     expect(accepts({ stock: [row] })).toBe(true);
-    expect(accepts({ stock: Array.from({ length: 16 }, () => row) })).toBe(true);
+    expect(accepts({ stock: Array.from({ length: 500 }, () => row) })).toBe(true);
   });
 
   it('accepts canonical amounts', () => {
@@ -35,10 +36,10 @@ describe('Symmy stock batch request', () => {
     }
   });
 
-  it('rejects a missing, empty, oversized or wrongly typed stock list', () => {
+  it('rejects a missing, empty or wrongly typed stock list, and a wrong row after many good ones', () => {
     expect(accepts({})).toBe(false);
     expect(accepts({ stock: [] })).toBe(false);
-    expect(accepts({ stock: Array.from({ length: 17 }, () => row) })).toBe(false);
+    expect(accepts({ stock: [...Array.from({ length: 500 }, () => row), { ...row, itemKey: '' }] })).toBe(false);
     expect(accepts({ stock: row })).toBe(false);
     expect(accepts({ stock: null })).toBe(false);
   });

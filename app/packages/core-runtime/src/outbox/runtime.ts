@@ -2,7 +2,7 @@ import { withoutModuleOperationExecution } from '../modules/module-operation-exe
 import { nativeOutboxClaimRevision, withNativeOutboxClaimExecution } from './worker-runtime-binding.ts';
 /* eslint-disable unicorn/no-array-method-this-argument -- Effect's dual flatMap API is intentional. expires: 2026-12-31. */
 // @effect-diagnostics effectFnOpportunity:off globalDateInEffect:off instanceOfSchema:off -- Existing compatibility boundary; expires: 2026-12-31.
-import { Context, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
+import { Clock, Context, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
 
 import type {
   AnyOutboxWorkerRegistration,
@@ -24,6 +24,7 @@ import {
 } from './errors.ts';
 import type { PersistenceFailure } from '../database/persistence-failure.ts';
 import type { OutboxClaimLostError } from './errors.ts';
+import { withRenewedClaim } from './claim-renewal.ts';
 import { OUTBOX_DEFERRED_ATTEMPT_MESSAGE } from './outbox-worker-deferred.ts';
 import { OutboxRepository } from './repository.ts';
 import {
@@ -331,6 +332,7 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
     // Read the claim clock per delivery. Reusing one cycle-start timestamp wrote leases that had already
     // expired by the time the claim reached the handler, so a second runtime could reclaim and execute the
     // same delivery concurrently.
+    const claimedAtMs = yield* Clock.currentTimeMillis;
     const deliveryNow = execution.clockOverride ?? (yield* DateTime.nowAsDate);
     const claimOption = yield* repository
       .claimNext(execution.registrations, execution.claimOwner, deliveryNow, execution.compositionRevision)
@@ -370,7 +372,8 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
       nativeOutboxClaimRevision(claim, registration) ?? execution.compositionRevision,
     );
     const handler = getOutboxWorkerHandler(registration);
-    const handlerExit = yield* Effect.exit(
+    const { leaseDurationMs } = registration.descriptor;
+    const handlerExit = yield* withRenewedClaim(
       withNativeOutboxClaimExecution(
         claim,
         registration,
@@ -393,6 +396,21 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
           attributes: claimAnnotations(claim),
         }),
       ),
+      {
+        annotations: claimAnnotations(claim, 'claim_renewal_unconfirmed'),
+        claimedAtMs,
+        leaseDurationMs,
+        renew: DateTime.nowAsDate.pipe(
+          Effect.flatMap((now) => repository.renew(claim, leaseDurationMs, execution.clockOverride ?? now)),
+        ),
+      },
+    ).pipe(
+      Effect.tapErrorTag('OutboxClaimLostError', () =>
+        Effect.annotateLogs(
+          Effect.logWarning('Outbox Worker handler was stopped because its claim is lost'),
+          claimAnnotations(claim, 'claim_lost'),
+        ),
+      ),
     );
     if (Exit.isFailure(handlerExit)) {
       yield* Effect.annotateLogs(
@@ -400,7 +418,7 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
         claimAnnotations(claim, 'handler_defect'),
       );
     }
-    // Read settlement time again. A handler may have used most of its lease.
+    // Read settlement time again. A handler may have run for longer than its first lease.
     const settledAt = execution.clockOverride ?? (yield* DateTime.nowAsDate);
     if (Exit.isSuccess(handlerExit) && Schema.is(OutboxWorkerDeferred)(handlerExit.value)) {
       const delay = handlerExit.value.wakeAtMs - settledAt.getTime();

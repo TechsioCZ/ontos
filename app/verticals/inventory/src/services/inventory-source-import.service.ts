@@ -180,7 +180,8 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
     if (Option.isSome(replay)) {
       return replay.value.outcome;
     }
-    const acceptedHistory = yield* dependencies.ledger.lockAndReadAcceptedHistory(input.proposal);
+    const settledHistory = yield* dependencies.ledger.lockAndReadSettledHistory(input.proposal);
+    const acceptedHistory = settledHistory.filter((entry) => entry.outcome.status === 'ACCEPTED');
     if (input.expectedCurrentAssertionId !== undefined) {
       // The ledger holds this Position's row lock through commit. A conflict can have changed
       // the Position without advancing accepted history, so the accepted base alone is not enough.
@@ -210,7 +211,7 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
         return stale.outcome;
       }
     }
-    const preflight = classifyInventorySourceImport({ acceptedHistory, proposal: input.proposal });
+    const preflight = classifyInventorySourceImport({ proposal: input.proposal, settledHistory });
     if (preflight.status !== 'CANDIDATE') {
       const finalized = yield* dependencies.finalizeOutcome === undefined
         ? Effect.succeed(preflight)

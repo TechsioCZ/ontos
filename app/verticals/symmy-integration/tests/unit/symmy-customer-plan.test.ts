@@ -413,6 +413,19 @@ describe('Symmy customer plan from the public rows', () => {
     }),
   );
 
+  it.effect('gives a padded address the source record and the payload of the same address without padding', () =>
+    Effect.gen(function* plansPaddedAddress() {
+      const planned = (address: typeof postalAddress) =>
+        build(rowsOf(person({ addresses: [{ postalAddress: address, purposes: ['DELIVERY'] }] }))).pipe(
+          Effect.map((plan) => Option.getOrThrow(plan).items.find(({ itemKey }) => itemKey === 'address-0-0')),
+        );
+      const plain = yield* planned(postalAddress);
+      const padded = yield* planned({ ...postalAddress, addressLine1: ' 17 Street ', city: 'Prague\t' });
+      expect(plain).toBeDefined();
+      expect(padded).toEqual(plain);
+    }),
+  );
+
   it.effect('saves an organization address after both the counterparty role and the counterparty profile', () =>
     Effect.gen(function* plansOrganizationAddress() {
       const plan = Option.getOrThrow(yield* build(rowsOf(organization({ addresses: addressesOf(1) }))));

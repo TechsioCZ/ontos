@@ -33,7 +33,8 @@ const variantEdit = Schema.Struct({
   name: Schema.optionalKey(variant.name),
 }).check(Schema.makeFilter((edit) => Object.keys(edit).length > 1 || 'Supply a variant change'));
 
-export const nativeContentFields = {
+/** The storefront content a native import may create, edit and read back. */
+export const NativeProductContentSchema = Schema.Struct({
   brand: product.brand,
   description: product.description,
   imageAlt: product.imageAlt,
@@ -48,9 +49,9 @@ export const nativeContentFields = {
   shortDescription: product.shortDescription,
   slug: product.slug,
   stockTracked: product.stockTracked,
-};
+});
 export const NativeProductPatchSchema = Schema.Struct({
-  ...nativeContentFields,
+  ...NativeProductContentSchema.fields,
   active: Schema.optionalKey(product.active),
   addVariants: Schema.optionalKey(NativeNewVariantsSchema),
   category: Schema.optionalKey(product.category),
@@ -77,7 +78,7 @@ export const NativeProductLookupSchema = Schema.Struct({
   ),
 );
 export const NativeProductViewSchema = Schema.Struct({
-  ...nativeContentFields,
+  ...NativeProductContentSchema.fields,
   active: product.active,
   archived: Schema.Boolean,
   category: product.category,

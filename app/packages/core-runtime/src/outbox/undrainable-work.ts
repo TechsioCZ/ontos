@@ -76,7 +76,8 @@ export const UNDRAINABLE_REPORT_LIMIT = 20;
  * Age is measured by `available_at`, never `created_at`: a redrive resets a row to pending and due now while
  * keeping its original `created_at`, and a deploy straight after a documented redrive must not be refused for a
  * row that has been claimable for seconds. A `processing` row counts once its claim lease has been expired for a
- * whole budget — the claim path would hand it to a live host at once, so only a row no host takes stays stuck.
+ * whole budget — the claim path would hand it to a live host at once, so only a row no host takes stays stuck. A
+ * running handler renews its lease (`claim-renewal.ts`), so a live job is never counted however long it runs.
  */
 export const stalledLongerThanBudget = (budgetAgo: SQL) =>
   or(

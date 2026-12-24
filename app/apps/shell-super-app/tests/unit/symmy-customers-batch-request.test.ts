@@ -12,7 +12,6 @@ const organization = { businessName: 'Firma s.r.o.', customerId: 'c-2', kind: 'O
 const postalAddress = { addressLine1: 'Ulice 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
 const emailContacts = (count: number) =>
   Array.from({ length: count }, () => ({ preferred: false, type: 'EMAIL', value: 'a@b.cz' }));
-const withCustomerContacts = (count: number) => ({ ...person, contacts: emailContacts(count) });
 const withCustomer = (customer: Body) => ({ customers: [customer] });
 const withIdentifiers = (officialIdentifiers: Body) => withCustomer({ ...organization, officialIdentifiers });
 const withContacts = (contacts: Body) => withCustomer({ ...person, contacts });
@@ -30,19 +29,20 @@ describe('Symmy customers batch request: customers', () => {
     }
   });
 
-  it('accepts people and organizations within the sixteen-item plan budget', () => {
+  // No route limits its rows any more: OntOS cuts a large request into jobs itself (symmyAdmissionUnits).
+  it('accepts any number of people and organizations', () => {
     expect(accepts(withCustomer(person))).toBe(true);
     expect(accepts(withCustomer(organization))).toBe(true);
     expect(accepts({ customers: [person, organization] })).toBe(true);
-    expect(accepts({ customers: Array.from({ length: 16 }, () => person) })).toBe(true);
-    expect(accepts({ customers: Array.from({ length: 8 }, () => organization) })).toBe(true);
-    expect(accepts({ customers: Array.from({ length: 9 }, () => organization) })).toBe(false);
+    expect(accepts({ customers: Array.from({ length: 500 }, () => person) })).toBe(true);
+    expect(accepts({ customers: Array.from({ length: 500 }, () => organization) })).toBe(true);
   });
 
-  it('rejects a missing, empty, oversized or wrongly typed list', () => {
+  it('rejects a missing, empty or wrongly typed list, and a wrong customer after many good ones', () => {
     expect(accepts({})).toBe(false);
     expect(accepts({ customers: [] })).toBe(false);
-    expect(accepts({ customers: Array.from({ length: 17 }, () => person) })).toBe(false);
+    const many = Array.from({ length: 500 }, () => person);
+    expect(accepts({ customers: [...many, { ...person, customerId: '' }] })).toBe(false);
     expect(accepts({ customers: person })).toBe(false);
   });
 
@@ -83,7 +83,7 @@ describe('Symmy customers batch request: customers', () => {
   });
 });
 
-describe('Symmy customers batch request: what one plan holds', () => {
+describe('Symmy customers batch request: what the owners can store', () => {
   const address = { postalAddress, purposes: ['BILLING'] };
   const withAddressCount = (count: number) => ({ ...person, addresses: Array.from({ length: count }, () => address) });
 
@@ -94,26 +94,19 @@ describe('Symmy customers batch request: what one plan holds', () => {
     expect(accepts(withAddresses([{ ...address, label: '   ' }]))).toBe(false);
   });
 
-  it('counts each address as a plan item of its own, next to the customers', () => {
-    // 16 plan items: five customers with two addresses (15 items) and one more customer.
-    expect(accepts({ customers: [...Array.from({ length: 5 }, () => withAddressCount(2)), person] })).toBe(true);
-    expect(accepts({ customers: [...Array.from({ length: 5 }, () => withAddressCount(2)), withAddressCount(1)] })).toBe(
-      false,
-    );
-    expect(accepts({ customers: Array.from({ length: 16 }, () => withAddressCount(1)) })).toBe(false);
-    expect(accepts({ customers: [withAddressCount(10), withAddressCount(4)] })).toBe(true);
-    expect(accepts({ customers: [withAddressCount(10), withAddressCount(5)] })).toBe(false);
+  it('takes a full customer, all ten addresses and all ten contacts, any number of times', () => {
+    const { addresses } = withAddressCount(10);
+    for (const customer of [person, organization]) {
+      const full = { ...customer, addresses, contacts: emailContacts(10) };
+      expect(accepts(withCustomer(full))).toBe(true);
+      expect(accepts({ customers: Array.from({ length: 100 }, () => full) })).toBe(true);
+    }
   });
 
-  it('counts contacts beside the organization and its separate governed name-update item', () => {
-    expect(
-      accepts(withCustomer({ ...organization, addresses: withAddressCount(10).addresses, contacts: emailContacts(4) })),
-    ).toBe(true);
-    expect(
-      accepts(withCustomer({ ...organization, addresses: withAddressCount(10).addresses, contacts: emailContacts(5) })),
-    ).toBe(false);
-    expect(accepts(withCustomer({ ...organization, contacts: emailContacts(10) }))).toBe(true);
-    expect(accepts({ customers: [withCustomerContacts(10), withCustomerContacts(6)] })).toBe(false);
+  it('keeps the limit of ten addresses and ten contacts on each customer of a large request', () => {
+    const many = Array.from({ length: 100 }, () => person);
+    expect(accepts({ customers: [...many, withAddressCount(11)] })).toBe(false);
+    expect(accepts({ customers: [...many, { ...person, contacts: emailContacts(11) }] })).toBe(false);
   });
 });
 

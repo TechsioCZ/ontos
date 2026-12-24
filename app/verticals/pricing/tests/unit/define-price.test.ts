@@ -253,6 +253,10 @@ const servicesFor = (
   loadCurrencySupport: () => Effect.succeed({ _tag: 'current', current: currentCurrencySupport }),
 });
 
+const neverDefines = () => Effect.die('must not persist');
+const outcomeOf = (result: Effect.Success<ReturnType<typeof applyPriceDefinition>>) =>
+  'reason' in result ? result.reason : result.outcome;
+
 describe('Define Price Action', () => {
   it.effect('creates and idempotently reuses one explicit zero Price fact', () =>
     Effect.gen(function* defineZeroPrice() {
@@ -266,8 +270,8 @@ describe('Define Price Action', () => {
         trusted,
         servicesFor(() => Effect.succeed(persistenceSuccess('REUSED'))),
       );
-      expect(created).toEqual({ outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED', provenance });
-      expect(reused).toEqual({ outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED', provenance });
+      expect(created).toEqual({ change: 'CREATED', outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED', provenance });
+      expect(reused).toEqual({ change: 'REUSED', outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED', provenance });
     }),
   );
 
@@ -304,7 +308,7 @@ describe('Define Price Action', () => {
         }),
       );
 
-      expect(result).toEqual({ outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED', provenance });
+      expect(result).toEqual({ change: 'REUSED', outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED', provenance });
       expect(commands).toHaveLength(1);
       expect(commands[0]).toMatchObject({
         actingPrincipalId: trusted.actingPrincipalId,
@@ -447,6 +451,7 @@ describe('Define Price Action', () => {
           if (requestedSelector === returnedSelector) {
             const result = yield* applyPriceDefinition(requested, trusted, services);
             expect(result).toEqual({
+              change: 'REUSED',
               outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED',
               provenance: returnedProvenance,
             });
@@ -480,7 +485,11 @@ describe('Define Price Action', () => {
           }),
         ),
       );
-      expect(result).toEqual({ outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED', provenance: storedProvenance });
+      expect(result).toEqual({
+        change: 'CREATED',
+        outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED',
+        provenance: storedProvenance,
+      });
     }),
   );
 
@@ -592,10 +601,42 @@ describe('Define Price Action', () => {
         reason: 'VARIANT_AMBIGUOUS',
       });
       expect(indeterminateFailure).toMatchObject({
-        dependency: 'CATALOG',
-        outcome: 'PRICE_SOURCE_ASSERTION_DEPENDENCY_UNAVAILABLE',
+        outcome: 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD',
+        reason: 'TARGET_UNRESOLVED',
       });
       expect(persistenceCalls).toBe(0);
+    }),
+  );
+
+  it.effect('answers an outage only when an owner is down, and holds what asking again cannot change', () =>
+    Effect.gen(function* separateOutages() {
+      const answers = [
+        { kind: 'NOT_FOUND', requested: payload.identityKey.catalogSelection },
+        { kind: 'PERMISSION_DENIED' },
+        { kind: 'CONFLICT', reason: 'Two Current rows answer for one selection' },
+        { kind: 'UNAVAILABLE', reason: 'Catalog Current basis is temporarily unavailable' },
+      ] as const;
+      const outcomes = yield* Effect.forEach(
+        answers,
+        (answer) => applyPriceDefinition(payload, trusted, servicesFor(neverDefines, answer)),
+        { concurrency: 1 },
+      );
+      expect(outcomes.map(outcomeOf)).toEqual([
+        'TARGET_UNRESOLVED',
+        'TARGET_UNRESOLVED',
+        'TARGET_UNRESOLVED',
+        'PRICE_SOURCE_ASSERTION_DEPENDENCY_UNAVAILABLE',
+      ]);
+
+      const overlapping = yield* applyPriceDefinition(payload, trusted, {
+        ...servicesFor(neverDefines),
+        loadCurrencySupport: () => Effect.succeed({ _tag: 'conflict', observedAt: payload.effectiveFrom }),
+      });
+      expect(overlapping).toEqual({
+        outcome: 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD',
+        reason: 'CURRENCY_NOT_SUPPORTED_FOR_TENANT',
+        sourceAssertionId: payload.sourceAssertion.sourceAssertionId,
+      });
     }),
   );
 
@@ -835,6 +876,7 @@ describe('Define Price Action', () => {
       );
 
       expect(result).toEqual({
+        change: 'REVISED',
         outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED',
         provenance: supersedingProvenance,
       });
@@ -856,7 +898,7 @@ describe('Define Price Action', () => {
         servicesFor(() => Effect.succeed(persistenceSuccess('REUSED'))),
       );
 
-      expect(result).toEqual({ outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED', provenance });
+      expect(result).toEqual({ change: 'REUSED', outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED', provenance });
     }),
   );
 
@@ -914,6 +956,7 @@ describe('Define Price Action', () => {
         );
 
         expect(result).toEqual({
+          change: 'REVISED',
           outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED',
           provenance: takeoverProvenance,
         });

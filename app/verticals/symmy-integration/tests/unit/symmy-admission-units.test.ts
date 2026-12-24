@@ -3,6 +3,7 @@ import type { Array as EffectArray } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  isSymmyAdmissionUnitKey,
   SYMMY_ADMISSION_UNIT_ITEMS,
   symmyAdmissionUnitKey,
   symmyAdmissionUnits,
@@ -26,7 +27,7 @@ const full = SYMMY_ADMISSION_UNIT_ITEMS;
 
 const decodePart = Schema.decodeUnknownOption(SymmyJobRequestPartSchema);
 const acceptsPart = (index: number, of: number, requestKey = 'caller-key') =>
-  Option.isSome(decodePart({ index, of, requestKey }));
+  Option.isSome(decodePart({ bodyDigest: 'b'.repeat(64), index, of, requestKey }));
 
 describe('Symmy admission units', () => {
   it('keeps a request that fits one unit whole, up to exactly its size', () => {
@@ -85,8 +86,30 @@ describe('Symmy admission units', () => {
       Array.from({ length: units }, (_, index) => symmyAdmissionUnitKey(digest, index, units)),
     );
     expect(new Set(keys).size).toBe(keys.length);
-
+    expect(keys.every((key) => isSymmyAdmissionUnitKey(key))).toBe(true);
     expect(keys.every((requestKey) => acceptsPart(0, 2, requestKey))).toBe(true);
+  });
+
+  it('tells the key of a unit from every other key', () => {
+    const digest = 'a'.repeat(64);
+    for (const key of [
+      'u0-2',
+      `u0-2-${digest.slice(1)}`,
+      `u0-2-${digest}0`,
+      `u0-2-${digest.toUpperCase()}`,
+      `u-2-${digest}`,
+      `U0-2-${digest}`,
+      `x-u0-2-${digest}`,
+      digest,
+    ]) {
+      expect(isSymmyAdmissionUnitKey(key), key).toBe(false);
+    }
+    expect(isSymmyAdmissionUnitKey(`u12-345-${digest}`)).toBe(true);
+  });
+
+  it('accepts a part only with the digest of its whole body', () => {
+    expect(Option.isNone(decodePart({ index: 0, of: 2, requestKey: 'caller-key' }))).toBe(true);
+    expect(Option.isNone(decodePart({ bodyDigest: 'body', index: 0, of: 2, requestKey: 'caller-key' }))).toBe(true);
   });
 
   it('accepts only a part that lies inside a request of at least two', () => {

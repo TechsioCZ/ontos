@@ -597,6 +597,19 @@ it.live(
           },
         });
         const sourceKeys = ['customer-001', 'customer-002', 'customer-003'];
+        // Further records are answered in one statement and in their order, each as a read of it alone is.
+        const [firstCustomer, thirdCustomer] = yield* Effect.all([
+          read({ ...authority, mode: 'CURRENT', recordId: 'customer-001' }),
+          read({ ...authority, mode: 'CURRENT', recordId: 'customer-003' }),
+        ]);
+        expect(
+          yield* read({
+            ...authority,
+            furtherRecordIds: ['never-bound', 'customer-003'],
+            mode: 'CURRENT',
+            recordId: 'customer-001',
+          }),
+        ).toEqual({ ...firstCustomer, furtherResults: [{ _tag: 'ABSENT' }, thirdCustomer] });
         const firstPage = yield* readPage({ ...authority, limit: 2, offset: 0 });
         expect(firstPage.count).toBe(3);
         expect(recordIds(firstPage.items)).toEqual(sourceKeys.slice(0, 2));

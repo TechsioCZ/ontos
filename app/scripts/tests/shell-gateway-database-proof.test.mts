@@ -525,7 +525,8 @@ export const requireSymmyRouteWorkload = Effect.fn('SymmyRouteScope.requireWorkl
         },
         {
           file: transport,
-          from: ".handle('job', ({ params }) => handlePoll({ id: params.id, route: 'job' }))",
+          // The job handler also passes its paging query, so the replaced text names it.
+          from: ".handle('job', ({ params, query }) => handlePoll({ ...query, id: params.id, route: 'job' }))",
           to: ".handle('job', ({ params }) => requireSymmyRouteWorkload(params.id, 'job'))",
         },
       ],

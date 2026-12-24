@@ -25,6 +25,8 @@ import {
 } from './contract.ts';
 import type { SymmyIngressDispatch, SymmyIngressAdmission, SymmyOwnerAssertion } from './transport.ts';
 import { readSymmyStockBatchFacts } from './stock-batch-facts.ts';
+import { nameSymmyRefusedRows, symmyRefusedUnitItems } from './unit-rows.ts';
+import type { SymmyRefusedRows } from './unit-rows.ts';
 import { readSymmyCustomerGroupDefinitionFacts } from './customer-group-batch-facts.ts';
 import { readSymmyPriceBatchFacts } from './price-batch-facts.ts';
 import { readSymmyProductPriceGroupFacts } from './product-batch-facts.ts';
@@ -166,12 +168,14 @@ const acquireScopedRouteContext = Effect.fn('SymmyGovernedDispatch.acquireScoped
   return { route, scoped: Option.none<SymmyOwnerAssertion>() };
 });
 
+const noRefusedRows: SymmyRefusedRows = new Map();
 /**
  * What a synchronous admission carries besides its key and route. Stock and group routes send their rows and fresh public owner facts. The group route
  * sends its groups and, for a new admission, what the owner holds for each code, which the owner admission fences its
  * plan on. The owner resolves a key that already has a saved group admission to that admission first, even on a route
  * still configured, and such a context enrolls no read: the groups go alone, and the owner answers from that admission
- * or refuses a different body as a conflict.
+ * or refuses a different body as a conflict. The rows an owner cannot take are named beside the source: the admission
+ * holds them without an effect.
  */
 const syncAdmissionSource = Effect.fn('SymmyGovernedDispatch.syncAdmissionSource')(function* syncAdmissionSource(
   request: Parameters<SymmyIngressDispatch['apply']>[0]['request'],
@@ -181,26 +185,22 @@ const syncAdmissionSource = Effect.fn('SymmyGovernedDispatch.syncAdmissionSource
 ) {
   if ('stock' in request) {
     if (route.replayIdempotencyDigest !== undefined) {
-      return { stock: request.stock };
+      return { refused: noRefusedRows, source: { stock: request.stock } };
     }
-    return {
-      stock: request.stock,
-      stockFacts: yield* readSymmyStockBatchFacts(
-        { admission, routeScope: route, rows: request.stock },
-        newRequestIdentifier,
-      ),
-    };
+    const { facts, refused } = yield* readSymmyStockBatchFacts(
+      { admission, routeScope: route, rows: request.stock },
+      newRequestIdentifier,
+    );
+    return { refused, source: { stock: request.stock, stockFacts: facts } };
   }
   if (route.replayIdempotencyDigest !== undefined) {
-    return { customerGroups: request.customerGroups };
+    return { refused: noRefusedRows, source: { customerGroups: request.customerGroups } };
   }
-  return {
-    customerGroups: request.customerGroups,
-    groupFacts: yield* readSymmyCustomerGroupDefinitionFacts(
-      { admission, groups: request.customerGroups, routeScope: route },
-      newRequestIdentifier,
-    ),
-  };
+  const { facts, refused } = yield* readSymmyCustomerGroupDefinitionFacts(
+    { admission, groups: request.customerGroups, routeScope: route },
+    newRequestIdentifier,
+  );
+  return { refused, source: { customerGroups: request.customerGroups, groupFacts: facts } };
 });
 
 /**
@@ -334,12 +334,26 @@ export const makeSymmyGovernedDispatch = (
     const scoped = Option.isSome(prepared.scoped)
       ? prepared.scoped.value
       : yield* acquireSymmyReadAssertion(admission, symmyAudience, prepared.route.legalEntityId);
-    const source = yield* syncAdmissionSource(request, prepared.route, admission, newRequestIdentifier);
-    const payload = yield* Schema.decodeUnknownEffect(AdmitSymmySyncPayloadSchema)({
-      ...source,
-      idempotencyKey: request.idempotencyKey ?? (yield* newRequestIdentifier),
-      routeKey: request.route,
-    }).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+    const { refused, source } = yield* syncAdmissionSource(request, prepared.route, admission, newRequestIdentifier);
+    const idempotencyKey = request.idempotencyKey ?? (yield* newRequestIdentifier);
+    const rows = 'stock' in request ? request.stock.length : request.customerGroups.length;
+    // The rows are in request order, so when all of them are refused so are the refusals.
+    const refusals = [...refused.values()];
+    if (EffectArray.isReadonlyArrayNonEmpty(refusals) && refusals.length === rows) {
+      // No row is left to admit: the unit is answered without an admission, and a repeat admits it whole.
+      return symmyRefusedUnitItems(idempotencyKey, refusals);
+    }
+    const admitted = { ...source, idempotencyKey, routeKey: request.route };
+    if (refusals.length > 0) {
+      Object.assign(admitted, { unresolvedRows: [...refused.keys()] });
+    }
+    if (request.requestPart !== undefined) {
+      // A unit of a larger request names its part, so the caller's key stays bound to the whole body.
+      Object.assign(admitted, { requestPart: request.requestPart });
+    }
+    const payload = yield* Schema.decodeUnknownEffect(AdmitSymmySyncPayloadSchema)(admitted).pipe(
+      Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
+    );
     const response = yield* executeAdmitSymmySyncWithAuthorization(
       payload,
       `Bearer ${Redacted.value(scoped.assertion)}`,
@@ -360,7 +374,7 @@ export const makeSymmyGovernedDispatch = (
         ),
       ),
     );
-    return response.items;
+    return nameSymmyRefusedRows(response.items, refused);
   }, asSymmyAdmissionUnit),
   poll: Effect.fn('SymmyGovernedDispatch.poll')(function* poll({
     admission,
@@ -368,8 +382,9 @@ export const makeSymmyGovernedDispatch = (
   }: Parameters<SymmyIngressDispatch['poll']>[0]) {
     const baseUrl = yield* resolveRelayBase(admission.apiBaseUrl);
     const requestIdentifier = yield* newRequestIdentifier;
+    const { cursor } = request;
     const result = yield* executeSymmyJobStatusWithAuthorization(
-      { jobId: request.id },
+      cursor === undefined ? { jobId: request.id } : { cursor, jobId: request.id },
       `Bearer ${Redacted.value(admission.assertion)}`,
       requestIdentifier,
       { baseUrl, compositionRevision: admission.compositionRevision },
@@ -379,6 +394,7 @@ export const makeSymmyGovernedDispatch = (
           Match.when('SymmyJobStatusAuthenticationProblem', () => authenticationRequired),
           Match.when('SymmyJobStatusForbiddenProblem', () => forbidden),
           Match.when('SymmyJobStatusNotFoundProblem', () => symmyFixtureJobNotFoundProblem),
+          Match.when('SymmyJobStatusInvalidProblem', () => symmyInvalidProblem),
           Match.orElse(() => symmyUnavailableProblem),
         ),
       ),
@@ -389,13 +405,18 @@ export const makeSymmyGovernedDispatch = (
     if (result.phase === 'admitted' || result.phase === 'running') {
       return 'items' in result ? { items: result.items, phase: result.phase } : { phase: result.phase };
     }
-    if (result.phase === 'blocked') {
-      return { items: result.items, phase: result.phase };
+    const { items, nextCursor, phase } = result;
+    if (phase === 'blocked') {
+      return { items, nextCursor, phase };
     }
-    if (!EffectArray.isReadonlyArrayNonEmpty(result.items)) {
+    if (!EffectArray.isReadonlyArrayNonEmpty(items)) {
       return yield* unavailable();
     }
-    return { items: result.items, phase: result.phase === 'indeterminate' ? 'indeterminate' : 'completed' };
+    if (phase === 'indeterminate') {
+      return { items, nextCursor, phase };
+    }
+    const paged = cursor !== undefined || nextCursor !== undefined;
+    return { items, nextCursor, pagedStatus: paged ? phase : undefined, phase: 'completed' };
   }),
   read: Effect.fn('SymmyGovernedDispatch.read')(function* read({
     admission,

@@ -15,6 +15,8 @@ import {
   SymmyStockInputRefusalSchema,
 } from '@app/shared-contracts/symmy';
 import type { SymmyAdmissionRefusal } from '@app/shared-contracts/symmy';
+import { SymmyJobCursorSchema } from '@app/symmy-integration/api/symmy-job-status';
+import { isSymmyAdmissionUnitKey } from '@app/symmy-integration/symmy-admission-units';
 import { SymmyInternalExecutionPlanSchema, SymmyStockRowSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { HttpApiSchema } from '@modern-js/bff-effect/effect-client';
 import { Schema, SchemaTransformation } from 'effect';
@@ -54,11 +56,7 @@ export const SymmyStockInputProblemSchema = makeProblemDetailsSchema('SymmyStock
   ...stockRowProblemFields,
   reason: SymmyStockInputRefusalSchema,
 });
-export const SymmyStockDependencyNotReadyProblemSchema = makeRetryableProblemDetailsSchema(
-  'SymmyStockDependencyNotReadyProblem',
-  503,
-  { ...stockRowProblemFields, reason: Schema.Literals(['ITEM_NOT_PROVISIONED', 'POSITION_NOT_FOUND']) },
-);
+/** What is wrong with the source of a whole stock request. A problem of one row is that row's own outcome. */
 export const SymmyStockSourceUnavailableProblemSchema = makeRetryableProblemDetailsSchema(
   'SymmyStockSourceUnavailableProblem',
   503,
@@ -66,8 +64,6 @@ export const SymmyStockSourceUnavailableProblemSchema = makeRetryableProblemDeta
     ...stockRowProblemFields,
     reason: Schema.Literals([
       'POLICY_NOT_FOUND',
-      'LOCATION_NOT_ALLOWED',
-      'ITEM_CORRELATION_AMBIGUOUS',
       'OWNER_RESOLUTION_MISMATCH',
       'TENANT_SCOPE_MISMATCH',
       'OWNER_UNAVAILABLE',
@@ -166,7 +162,6 @@ export const ingressProblems = [
   SymmyRouteDeniedProblemSchema,
   SymmyUnavailableProblemSchema,
   SymmyStockInputProblemSchema,
-  SymmyStockDependencyNotReadyProblemSchema,
   SymmyStockSourceUnavailableProblemSchema,
   SymmyInvalidProblemSchema,
   SymmyUnsupportedProblemSchema,
@@ -175,6 +170,10 @@ export type SymmyIngressProblem = (typeof ingressProblems)[number]['Type'] | typ
 
 export const SymmyClientIdempotencyKeySchema = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9._-]{1,200}$/u)).pipe(
   Schema.brand('SymmyClientIdempotencyKey'),
+);
+/** The key a caller may send with a write: any but one of the shape OntOS names the units of a cut request by. */
+const symmyCallerIdempotencyKeySchema = SymmyClientIdempotencyKeySchema.check(
+  Schema.makeFilter((key) => !isSymmyAdmissionUnitKey(key) || 'This key has the shape of a key OntOS derives'),
 );
 const query = Schema.Struct({}).check(Schema.isMaxProperties(0));
 /** Paging fields shared by every read route, so each route's own query schema pages the same way. */
@@ -319,15 +318,24 @@ export const SymmyFixtureAdmissionSchema = Schema.Struct({
   jobId: SymmyFixtureJobIdSchema,
   status: Schema.Literal('queued'),
 });
+/** Present when the items are one page and more follow: the `cursor` of the read that answers the next page. */
+const nextCursor = Schema.optionalKey(SymmyJobCursorSchema);
 export const SymmyFixtureJobStatusSchema = Schema.Union([
   Schema.Struct({
     items: Schema.optionalKey(Schema.Array(fixtureItemResult)),
     jobId: SymmyFixtureJobIdSchema,
-    status: Schema.Literals(['queued', 'running', 'blocked']),
+    status: Schema.Literals(['queued', 'running']),
+  }),
+  Schema.Struct({
+    items: Schema.optionalKey(Schema.Array(fixtureItemResult)),
+    jobId: SymmyFixtureJobIdSchema,
+    nextCursor,
+    status: Schema.Literal('blocked'),
   }),
   Schema.Struct({
     items: fixtureItems,
     jobId: SymmyFixtureJobIdSchema,
+    nextCursor,
     status: Schema.Literals(['completed_all', 'completed_partial', 'completed_none', 'indeterminate']),
   }),
 ]);
@@ -342,12 +350,12 @@ export const symmyCustomerExportReadOptions = {
 export const symmyWriteOptions = {
   ...base,
   error: [...ingressProblems, SymmyIdempotencyRequiredProblemSchema, SymmyFixtureIntentConflictProblemSchema],
-  headers: Schema.Struct({ 'idempotency-key': Schema.optionalKey(SymmyClientIdempotencyKeySchema) }),
+  headers: Schema.Struct({ 'idempotency-key': Schema.optionalKey(symmyCallerIdempotencyKeySchema) }),
 };
 export const symmySubmitOptions = {
   ...base,
   error: [...ingressProblems, SymmyFixtureIntentConflictProblemSchema],
-  headers: Schema.Struct({ 'idempotency-key': SymmyClientIdempotencyKeySchema }),
+  headers: Schema.Struct({ 'idempotency-key': symmyCallerIdempotencyKeySchema }),
   payload: SymmyInternalWritePayloadSchema,
   success: SymmyFixtureAdmissionSchema.pipe(HttpApiSchema.status(202)),
 };
@@ -361,5 +369,6 @@ export const symmyJobOptions = {
   ...base,
   error: [...ingressProblems, SymmyFixtureJobNotFoundProblemSchema],
   params: jobParams,
+  query: Schema.Struct({ cursor: Schema.optionalKey(SymmyJobCursorSchema) }),
   success: SymmyFixtureJobStatusSchema,
 };

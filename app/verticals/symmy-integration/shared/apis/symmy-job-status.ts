@@ -6,14 +6,26 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { AdmitSymmyJobResultSchema, SymmyJobIdSchema } from '../domain/symmy-job-admission.ts';
 import { SymmyJobExecutionProjectionSchema } from '../domain/symmy-job-execution.ts';
 
-export const SymmyJobStatusRequestSchema = Schema.Struct({ jobId: SymmyJobIdSchema });
+/** Where the next page of a finished request starts. Only OntOS reads what it holds, and only for the job it was given for. */
+export const SymmyJobCursorSchema = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,400}$/u)).pipe(
+  Schema.brand('SymmyJobCursor'),
+);
+export type SymmyJobCursor = typeof SymmyJobCursorSchema.Type;
+export const SymmyJobStatusRequestSchema = Schema.Struct({
+  cursor: Schema.optionalKey(SymmyJobCursorSchema),
+  jobId: SymmyJobIdSchema,
+});
 export type SymmyJobStatusRequest = typeof SymmyJobStatusRequestSchema.Type;
 export const SymmyJobStatusResponseSchema = Schema.Union([
   Schema.Struct({
     ...AdmitSymmyJobResultSchema.fields,
     items: Schema.optionalKey(SymmyJobExecutionProjectionSchema.fields.items),
   }),
-  SymmyJobExecutionProjectionSchema,
+  Schema.Struct({
+    ...SymmyJobExecutionProjectionSchema.fields,
+    /** Set when more items follow the ones of this page. */
+    nextCursor: Schema.optionalKey(SymmyJobCursorSchema),
+  }),
 ]);
 
 export const SymmyJobStatusAuthenticationProblemSchema = makeProblemDetailsSchema(

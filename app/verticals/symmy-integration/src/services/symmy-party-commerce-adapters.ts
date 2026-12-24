@@ -1365,6 +1365,32 @@ const canResolvePendingEffect = (input: SymmyEffectAdapterInput) =>
   input.originalRequestHash === undefined &&
   input.effect.ref.originalTarget === undefined;
 
+/**
+ * Whether the acknowledged create of this job made the Party, and made it with this very name. A Party the create only
+ * matched was named by an earlier import or by staff, so its name still has to be compared with its owner.
+ */
+const createdWithName = (
+  parent: Effect.Success<ReturnType<typeof partyDependencyReceipt>>,
+  acceptedParent: typeof SymmyPinnedEffectSchema.Type,
+  businessName: string,
+) =>
+  Match.value(parent).pipe(
+    Match.tag('PartyCreated', () =>
+      Schema.decodeUnknownOption(SymmyPartyCommerceIntentSchema, { onExcessProperty: 'error' })(
+        acceptedParent.intent,
+      ).pipe(
+        Option.exists((intent) =>
+          Match.value(intent).pipe(
+            Match.tag('PartyCreate', ({ payload }) => payload.candidate.businessName === businessName),
+            Match.orElse(() => false),
+          ),
+        ),
+      ),
+    ),
+    Match.tag('PartyMatched', () => false),
+    Match.exhaustive,
+  );
+
 /** Resolve once from the exact accepted company-name DAG and acknowledged Party, never from names or email. */
 const resolveOrganizationName = Effect.fn('SymmyPartyCommerceAdapters.resolveOrganizationName')(function* resolveName(
   crypto: SecureRandom.SecureRandom['Service'],
@@ -1401,6 +1427,9 @@ const resolveOrganizationName = Effect.fn('SymmyPartyCommerceAdapters.resolveOrg
     return yield* symmyJobWorkerUnavailable();
   }
   const parent = yield* partyDependencyReceipt(input, pending.fromPartyEffect);
+  if (createdWithName(parent, acceptedParent, pending.payload.businessName)) {
+    return yield* new SymmyOwnerAnswerSettles({ status: 'accepted_no_change' });
+  }
   const [assertion] = pending.payload.subjectEvidence;
   const sourceRecord = { recordId: assertion.recordId, source: assertion.source };
   const request = yield* Schema.decodeUnknownEffect(OrganizationRecordFactsRequestSchema)({

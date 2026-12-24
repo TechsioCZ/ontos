@@ -4,9 +4,9 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core-runtime';
 import { trustResolvedSystemPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Option, Ref, Result, Schema } from 'effect';
+import { Clock, DateTime, Deferred, Duration, Effect, Fiber, Layer, Option, Ref, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
-import { FetchHttpClient } from 'effect/http';
+import { FetchHttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import { SymmyJobNotification, SymmyJobNotificationError } from '../../src/services/symmy-job-notification.service.ts';
 import { SymmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
@@ -33,6 +33,7 @@ import {
   projectSymmyExecutionJob,
 } from '../../src/persistence/symmy-job-execution-store.ts';
 import { symmyJobStaffIndexEntry } from '../../src/services/symmy-staff-index.service.ts';
+import { isRetryableOwnerFailure, symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
 import { symmyJobRetryPolicy } from '../../src/services/symmy-worker-identity.service.ts';
 import {
   collectSymmyWorkerDefectFrames,
@@ -1689,6 +1690,187 @@ describe('Symmy durable execution and original-effect recovery', () => {
     ...pinned(`10000000-0000-4000-8000-00000000020${index}`, `child-${index}`),
     dependsOn: [parent.effectKey],
   }));
+
+  /** What an owner answers when its request pool is exhausted, and when it cannot tell whether it committed. */
+  const ownerOverloaded = { _tag: 'FixtureUnavailableProblem', retryable: true, status: 503 };
+  const commitIndeterminate = { _tag: 'FixtureCommitIndeterminateProblem', retryCommand: false, status: 503 };
+  const [refusedEffect, ...siblingEffects] = eightEffects;
+  const refusedId = refusedEffect?.ref.effectId ?? '';
+  /**
+   * An owner that refuses the calls of one effect as `answers` says, in order, and accepts every other call. It keeps
+   * each call with its idempotency key and its instant, and signals once every other effect was accepted.
+   */
+  const refusingOwner = Effect.fnUntraced(function* refusingOwner(
+    fixture: ReturnType<typeof harness>,
+    answers: readonly unknown[],
+    others: number,
+  ) {
+    const calls: { readonly at: number; readonly key: string }[] = [];
+    const othersDone = yield* Deferred.make<null>();
+    fixture.execute((effect, pin) =>
+      Effect.gen(function* answerCall() {
+        yield* pinOriginalRequest(pin);
+        const key = effect.ref.effectId;
+        const refusal = key === refusedId ? answers[calls.filter((call) => call.key === key).length] : undefined;
+        calls.push({ at: yield* Clock.currentTimeMillis, key });
+        if (calls.filter((call) => call.key !== refusedId).length === others) {
+          yield* Deferred.succeed(othersDone, null);
+        }
+        return refusal === undefined ? yield* defaultExecute(effect) : yield* symmyJobWorkerUnavailable(refusal);
+      }),
+    );
+    fixture.recover(() => Effect.succeed({ status: 'retry_original_key' }));
+    return {
+      callsOf: (id: string) => calls.filter(({ key }) => key === id),
+      othersDone: Deferred.await(othersDone),
+    };
+  });
+  const refusals = (count: number) => Array.from({ length: count }, () => ownerOverloaded);
+
+  it.effect('sends an effect its owner refused for load again within the delivery, without delaying the others', () =>
+    Effect.gen(function* transientRefusals() {
+      const fixture = harness();
+      const children = siblingEffects.map((parent, index) => ({
+        ...pinned(`10000000-0000-4000-8000-00000000030${index}`, `after-${index}`),
+        dependsOn: [parent.effectKey],
+      }));
+      fixture.replaceJob(plannedJob([...eightEffects, ...children]));
+      const owner = yield* refusingOwner(fixture, refusals(3), siblingEffects.length + children.length);
+      const start = yield* Clock.currentTimeMillis;
+      const delivery = yield* Effect.forkChild((yield* fixture.makeWorker()).execute({ jobId }, context));
+      // The siblings and what depends on them finish while the clock stands still: nothing waits for the retry.
+      yield* owner.othersDone;
+      for (const { ref } of [...siblingEffects, ...children]) {
+        expect(owner.callsOf(ref.effectId)).toEqual([{ at: start, key: ref.effectId }]);
+      }
+      yield* TestClock.adjust('12 seconds');
+      yield* Fiber.join(delivery);
+
+      const calls = owner.callsOf(refusedId);
+      expect(calls).toHaveLength(4);
+      const pauses = calls.slice(1).map(({ at }, index) => at - (calls[index]?.at ?? 0));
+      for (const [index, pause] of pauses.entries()) {
+        expect(pause).toBeGreaterThanOrEqual(250 * 2 ** index);
+        expect(pause).toBeLessThanOrEqual(750 * 2 ** index);
+      }
+      // Every call after the first went through the recovery of the original request.
+      expect(fixture.recovered.map(({ ref }) => ref.effectId)).toEqual([refusedId, refusedId, refusedId]);
+      expect(fixture.job().effects.every(({ state }) => state === 'settled')).toBe(true);
+      expect((yield* projectSymmyExecutionJob(fixture.job())).phase).toBe('completed_all');
+      expect(fixture.fullLoads()).toBe(1);
+    }),
+  );
+
+  it.effect('leaves an effect to the next delivery once its owner refused every retry of this one', () =>
+    Effect.gen(function* lastingRefusal() {
+      const fixture = harness();
+      fixture.replaceJob(plannedJob(eightEffects));
+      const owner = yield* refusingOwner(fixture, refusals(5), siblingEffects.length);
+      const worker = yield* fixture.makeWorker();
+      const delivery = yield* Effect.forkChild(Effect.flip(worker.execute({ jobId }, context)));
+      yield* owner.othersDone;
+      yield* TestClock.adjust('12 seconds');
+      expect(yield* Fiber.join(delivery)).toMatchObject({ code: 'symmy_job_worker_unavailable' });
+      expect(owner.callsOf(refusedId)).toHaveLength(5);
+      expect(fixture.job().effects[0]?.state).toBe('indeterminate');
+      yield* worker.execute({ jobId }, context);
+      expect(owner.callsOf(refusedId)).toHaveLength(6);
+      expect(fixture.executed).toHaveLength(6 + siblingEffects.length);
+      expect(fixture.job().effects.every(({ state }) => state === 'settled')).toBe(true);
+    }),
+  );
+
+  it.effect('calls the owner once in a delivery when it cannot tell what became of the call', () =>
+    Effect.gen(function* undecidable() {
+      for (const answer of [commitIndeterminate, unavailable()]) {
+        const fixture = harness();
+        fixture.replaceJob(plannedJob(eightEffects));
+        const owner = yield* refusingOwner(fixture, [answer], siblingEffects.length);
+        yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
+        expect(owner.callsOf(refusedId)).toHaveLength(1);
+        expect(fixture.job().effects[0]?.state).toBe('indeterminate');
+      }
+    }),
+  );
+
+  it.effect('settles a retry from the original call when the owner had committed it, without calling it again', () =>
+    Effect.gen(function* committedWithoutReply() {
+      const fixture = harness();
+      fixture.replaceJob(plannedJob(eightEffects));
+      const owner = yield* refusingOwner(fixture, refusals(1), siblingEffects.length);
+      fixture.recover(defaultRecover);
+      const delivery = yield* Effect.forkChild((yield* fixture.makeWorker()).execute({ jobId }, context));
+      yield* owner.othersDone;
+      yield* TestClock.adjust('1 second');
+      yield* Fiber.join(delivery);
+      expect(owner.callsOf(refusedId)).toHaveLength(1);
+      expect(fixture.recovered).toHaveLength(1);
+      expect(fixture.job().effects[0]?.state).toBe('settled');
+    }),
+  );
+
+  it.effect('checks the original principal before each retry, so a revocation during the pause stops the call', () =>
+    Effect.gen(function* revokedDuringPause() {
+      const fixture = harness();
+      fixture.replaceJob(plannedJob(eightEffects));
+      const owner = yield* refusingOwner(fixture, refusals(1), siblingEffects.length);
+      const delivery = yield* Effect.forkChild(Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context)));
+      yield* owner.othersDone;
+      fixture.originalEligible(false);
+      yield* TestClock.adjust('1 second');
+      yield* Fiber.join(delivery);
+      expect(fixture.recovered).toHaveLength(1);
+      expect(owner.callsOf(refusedId)).toHaveLength(1);
+    }),
+  );
+
+  it.effect('starts no retry late in a delivery, and none on its last attempt', () =>
+    Effect.gen(function* boundedRetries() {
+      const late = harness();
+      late.replaceJob(plannedJob(eightEffects.slice(0, 1)));
+      const called = yield* Deferred.make<null>();
+      late.execute(() =>
+        Deferred.succeed(called, null).pipe(
+          Effect.andThen(Effect.sleep('120 seconds')),
+          Effect.andThen(Effect.fail(symmyJobWorkerUnavailable(ownerOverloaded))),
+        ),
+      );
+      const delivery = yield* Effect.forkChild(Effect.flip((yield* late.makeWorker()).execute({ jobId }, context)));
+      yield* Deferred.await(called);
+      yield* TestClock.adjust('120 seconds');
+      yield* Fiber.join(delivery);
+      expect(late.executed).toHaveLength(1);
+
+      const ending = harness();
+      ending.replaceJob(plannedJob(eightEffects.slice(0, 1)));
+      ending.execute(() => Effect.fail(symmyJobWorkerUnavailable(ownerOverloaded)));
+      const last = attestOutboxWorkerHandlerContext({ ...rawContext, attemptNumber: symmyJobRetryPolicy.maxAttempts });
+      yield* (yield* ending.makeWorker()).execute({ jobId }, last);
+      expect(ending.executed).toHaveLength(1);
+      expect((yield* projectSymmyExecutionJob(ending.job())).phase).toBe('completed_none');
+    }),
+  );
+
+  it('tells an owner that asks for a retry from one whose answer decides nothing', () => {
+    const request = HttpClientRequest.post('https://owner.invalid/action');
+    const answered = (status: number) =>
+      new HttpClientError.HttpClientError({
+        reason: new HttpClientError.DecodeError({
+          request,
+          response: HttpClientResponse.fromWeb(request, new Response('proxy', { status })),
+        }),
+      });
+    const transport = new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request }) });
+    for (const cause of [ownerOverloaded, { retryable: true, status: 409 }, transport, answered(502), answered(503)]) {
+      expect(isRetryableOwnerFailure(symmyJobWorkerUnavailable(cause))).toBe(true);
+      expect(isRetryableOwnerFailure(symmyJobWorkerUnavailable(symmyJobWorkerUnavailable(cause)))).toBe(true);
+    }
+    // This module's own database outage is marked retryable for Core, but no owner answered it.
+    const ownOutage = { _tag: 'OutboxWorkerTenantScopeError', retryable: true };
+    for (const cause of [undefined, commitIndeterminate, { status: 500 }, { status: 409 }, answered(200), ownOutage]) {
+      expect(isRetryableOwnerFailure(symmyJobWorkerUnavailable(cause))).toBe(false);
+    }
+  });
 
   it.effect('refreshes a wave with one statement however many parents it changed', () =>
     Effect.gen(function* waveRefreshWork() {

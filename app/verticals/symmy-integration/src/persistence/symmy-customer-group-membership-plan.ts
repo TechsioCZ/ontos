@@ -1,4 +1,4 @@
-import { DateTime, Effect, Option, Order, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Option, Order, Schema } from 'effect';
 
 import { SYMMY_EFFECT_ASSIGNED_AT_ADMISSION } from '../../shared/domain/symmy-customer-batch.ts';
 import {
@@ -38,15 +38,16 @@ const isMembershipWrite = ({ operation }: Pick<PlanEffect, 'operation'>) =>
 const canonicalProfileId = (resourceId: string): string => resourceId.toLowerCase();
 
 /**
- * One lineage of the owner's membership order: every membership of one canonical profile managed by one source
- * issuer and namespace, whichever group it names. The owner refuses an older order of a lineage, so each lineage
+ * Lineages of the owner's membership order, one per canonical profile: every membership of the profile managed by one
+ * source issuer and namespace, whichever group it names. The owner refuses an older order of a lineage, so each lineage
  * needs its own increasing order. The ERP states none, so the ledger issues it, and only for a namespace reserved
  * for ERP memberships: no membership a caller orders itself ever shares a lineage with one the ledger orders.
  */
-export interface SymmyGroupMembershipLineage {
+export interface SymmyGroupMembershipLineages {
   readonly issuer: string;
   readonly namespace: string;
-  readonly profileId: string;
+  /** Ascending. A profile two customers of one request resolve to is named for each of them. */
+  readonly profileIds: readonly string[];
 }
 
 /** The order reserved for one lineage and the effective instant that goes with it. */
@@ -54,18 +55,6 @@ export interface SymmyGroupMembershipOrder {
   readonly effectiveAt: DateTime.Utc;
   readonly order: number;
 }
-
-/**
- * The one order in which every admission reserves its lineages: by canonical profile, then issuer, then namespace.
- * Two admissions that share lineages take their locks in the same order, so they never deadlock.
- */
-const lineageOrder: Order.Order<SymmyGroupMembershipLineage> = Order.combine(
-  Order.mapInput(Order.String, ({ profileId }: SymmyGroupMembershipLineage) => profileId),
-  Order.combine(
-    Order.mapInput(Order.String, ({ issuer }: SymmyGroupMembershipLineage) => issuer),
-    Order.mapInput(Order.String, ({ namespace }: SymmyGroupMembershipLineage) => namespace),
-  ),
-);
 
 /** The source whose customers a membership names: the issuer and namespace the route enrolls the membership write for. */
 export interface SymmyGroupMembershipCustomerSource {
@@ -87,10 +76,13 @@ export interface SymmyGroupMembershipPlanInput<Failure, ResolveFailure, ReserveF
   /** The legal entity of the membership owner. It comes from the route scope, never from the body. */
   readonly legalEntityId: string | undefined;
   /**
-   * Reserves the next order of one lineage inside the admission transaction. It is called once per resolved
-   * customer, in canonical lineage order, and only on the first admission: a replay reads the saved plan instead.
+   * Reserves the next order of each lineage inside the admission transaction and answers one per profile, in the order
+   * named. It is called once, and only on the first admission of a request with a resolved customer: a replay reads the
+   * saved plan instead.
    */
-  readonly reserve: (lineage: SymmyGroupMembershipLineage) => Effect.Effect<SymmyGroupMembershipOrder, ReserveFailure>;
+  readonly reserve: (
+    lineages: SymmyGroupMembershipLineages,
+  ) => Effect.Effect<readonly SymmyGroupMembershipOrder[], ReserveFailure>;
   /**
    * Current Commerce source profiles read before admission, fenced against the actual customers source route.
    * A record the owner names no current profile for, or an inactive one, is a missing entry and its item alone is
@@ -239,34 +231,30 @@ export const buildSymmyGroupMembershipPlan = Effect.fn('SymmyGroupMembershipPlan
       source: itemSource(customer),
       sourceOccurrenceId: customer.occurrenceId,
     });
-    // Lineages are reserved in the one canonical order, so two admissions that share lineages never deadlock.
+    // Lineages are reserved by ascending canonical profile, so two admissions that share lineages never deadlock.
     const resolved = customers
       .flatMap((customer) =>
         Option.match(customer.profile, {
           onNone: () => [],
           onSome: (profile) => [
-            {
-              customer,
-              lineage: {
-                issuer: source.issuerId,
-                namespace: source.sourceNamespace,
-                profileId: canonicalProfileId(profile.profile.profileRef.resourceId),
-              },
-              profile,
-            },
+            { customer, profile, profileId: canonicalProfileId(profile.profile.profileRef.resourceId) },
           ],
         }),
       )
-      .toSorted((left, right) => lineageOrder(left.lineage, right.lineage));
-    const assigned = yield* Effect.forEach(
-      resolved,
-      ({ customer, lineage, profile }) =>
-        reserve(lineage).pipe(
-          Effect.map((order) => [customer.index, membershipItem(customer, profile, order)] as const),
-        ),
-      { concurrency: 1 },
+      .toSorted((left, right) => Order.String(left.profileId, right.profileId));
+    const orders =
+      resolved.length === 0
+        ? []
+        : yield* reserve({
+            issuer: source.issuerId,
+            namespace: source.sourceNamespace,
+            profileIds: resolved.map(({ profileId }) => profileId),
+          });
+    const assignedItems = new Map(
+      EffectArray.zip(resolved, orders).map(
+        ([{ customer, profile }, order]) => [customer.index, membershipItem(customer, profile, order)] as const,
+      ),
     );
-    const assignedItems = new Map<number, ReturnType<typeof membershipItem>>(assigned);
     const items = customers.map(
       (customer) =>
         assignedItems.get(customer.index) ?? {

@@ -797,7 +797,9 @@ const ownedProducts = (count: number): OwnedProduct[] =>
 interface OwnerHooks {
   /** Runs before each call to an owner (its audience). */
   asked: (audience: string) => Effect.Effect<unknown>;
-  /** Whether the owner answers 503 to a read (the last segment of its path) or to the write of a product. */
+  /** The answer of a refused read or write. */
+  refusal: () => Response;
+  /** Whether the owner refuses a read (the last segment of its path) or the write of a product. */
   refusesRead: (name: string) => boolean;
   refusesWrite: (code: string) => boolean;
   statusOf: (jobId: string) => typeof SymmyJobStatusResponseSchema.Encoded;
@@ -853,6 +855,7 @@ const ownersOf = (
   const called = (name: string) => calls.get(name) ?? 0;
   const hooks: OwnerHooks = {
     asked: Effect.succeed,
+    refusal: () => Response.json({ detail: 'Refused by the test' }, { status: 503 }),
     refusesRead: () => false,
     refusesWrite: () => false,
     statusOf: (jobId) => ({ jobId, phase: 'admitted' }),
@@ -1003,9 +1006,7 @@ const ownersOf = (
     return { entityIds: ['native'], revision: 1 };
   };
   const fakeFetch: typeof fetch = (input, init) =>
-    answer(new Request(input, init)).then((body) =>
-      body === null ? Response.json({ detail: 'Refused by the test' }, { status: 503 }) : Response.json(body),
-    );
+    answer(new Request(input, init)).then((body) => (body === null ? hooks.refusal() : Response.json(body)));
   let identifiers = 0;
   const admission: SymmyIngressAdmission = {
     ...assertion('symmy-integration'),
@@ -1602,6 +1603,45 @@ it.effect(
         expect(errors.at(-1)).toContain(
           'not copied whole after 8 tries, left to the next import or full sweep: [P-0001]',
         );
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'gives up on products Merchandise refuses for good even when they run alone, without holding back the others',
+  () => {
+    const owners = ownersOf(ownedProducts(3), 21);
+    owners.hooks.refusesWrite = (code) => code !== 'P-0002';
+    owners.hooks.refusal = () =>
+      Response.json(
+        {
+          _tag: 'ImportSourceCatalogActionIneligibleProblem',
+          code: 'merchandise_reference_ineligible',
+          detail: 'Refused by the test',
+          status: 422,
+          title: 'Refused',
+          type: 'https://ontos.dev/problems/test',
+        },
+        { headers: { 'content-type': 'application/problem+json' }, status: 422 },
+      );
+    return shellProcess(owners, ({ errors }) =>
+      Effect.gen(function* abandonRefusedPair() {
+        yield* copySymmyStockToMerchandise(owners.admission, ['P-0000', 'P-0001']);
+        yield* seconds(200);
+        expect(errors.some((line) => line.includes('in a row'))).toBe(false);
+        // The refused products are between two of their tries; another product of the company does not wait for them.
+        yield* copySymmyStockToMerchandise(owners.admission, ['P-0002']);
+        yield* settle;
+        expect(codesOf(owners.writes)).toEqual(['P-0002']);
+        yield* seconds(500);
+        expect(owners.called('import-source-catalog')).toBe(1 + 2 * 8);
+        expect(errors.at(-1)).toContain(
+          'not copied whole after 8 tries, left to the next import or full sweep: [P-0000, P-0001]',
+        );
+        yield* seconds(1200);
+        expect(owners.called('import-source-catalog')).toBe(1 + 2 * 8);
       }),
     );
   },

@@ -3386,22 +3386,6 @@
       "table": "party_match_decisions"
     },
     {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": {
-        "as": "jsonb_path_query_first(\"evidence_evaluation\", '$.evidence[*] ? (@.kind == \"CLIENT_SOURCE_ASSERTION\").recordId') #>> '{}'",
-        "type": "stored"
-      },
-      "identity": null,
-      "name": "source_record_id",
-      "entityType": "columns",
-      "schema": "party",
-      "table": "party_match_decisions"
-    },
-    {
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -4229,22 +4213,6 @@
       "generated": null,
       "identity": null,
       "name": "recorded_at",
-      "entityType": "columns",
-      "schema": "party",
-      "table": "party_source_effect_receipts"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": {
-        "as": "\"source_reference\" ->> 'recordId'",
-        "type": "stored"
-      },
-      "identity": null,
-      "name": "source_record_id",
       "entityType": "columns",
       "schema": "party",
       "table": "party_source_effect_receipts"
@@ -5161,15 +5129,15 @@
           "opclass": null
         },
         {
-          "value": "source_record_id",
-          "isExpression": false,
+          "value": "party.decision_source_record_id_v1(\"evidence_evaluation\")",
+          "isExpression": true,
           "asc": true,
           "nullsFirst": false,
           "opclass": null
         }
       ],
       "isUnique": false,
-      "where": "\"source_record_id\" is not null",
+      "where": "party.decision_source_record_id_v1(\"evidence_evaluation\") is not null",
       "with": "",
       "method": "btree",
       "concurrently": false,
@@ -5336,8 +5304,8 @@
           "opclass": null
         },
         {
-          "value": "source_record_id",
-          "isExpression": false,
+          "value": "party.receipt_source_record_id_v1(\"source_reference\")",
+          "isExpression": true,
           "asc": true,
           "nullsFirst": false,
           "opclass": null

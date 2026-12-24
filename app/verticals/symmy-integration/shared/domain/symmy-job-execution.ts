@@ -34,7 +34,16 @@ export const SymmyOwnerIntentSchema = Schema.Union([
   SymmyPartyCommerceIntentSchema,
   SymmyProductMediaIntentSchema,
 ]);
-const fixtureOwnerIntent = Schema.Union([SymmyOwnerIntentSchema, SymmyPolicyFixtureIntentSchema]);
+const fixtureOwnerIntentDefinition = Schema.Union([SymmyOwnerIntentSchema, SymmyPolicyFixtureIntentSchema]);
+type FixtureOwnerIntentDefinition = typeof fixtureOwnerIntentDefinition;
+/**
+ * The name every owner command is printed by. Each schema below holds the commands of all owners, and declaration
+ * emit serializes an anonymous union again in each of them, past the compiler's serialization limit (TS7056).
+ */
+export interface SymmyFixtureOwnerIntentSchema extends FixtureOwnerIntentDefinition {
+  readonly members: FixtureOwnerIntentDefinition['members'];
+}
+const fixtureOwnerIntent: SymmyFixtureOwnerIntentSchema = fixtureOwnerIntentDefinition;
 export const SymmyOwnerReceiptSchema = Schema.Union([
   SymmyCatalogPricingInventoryReceiptSchema,
   SymmyPartyCommerceOwnerReceiptSchema,

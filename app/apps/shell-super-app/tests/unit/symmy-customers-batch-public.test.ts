@@ -7,6 +7,17 @@ import { SymmyCustomersBatchRequestSchema } from '../../api/symmy/customers-batc
 const decode = Schema.decodeUnknownSync(SymmyCustomersBatchRequestSchema, { onExcessProperty: 'error' });
 const postalAddress = { addressLine1: 'Ulice 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
 
+const companyAt = (address: Readonly<Record<string, string>>) => ({
+  customers: [
+    {
+      addresses: [{ postalAddress: address, purposes: ['BILLING'] }],
+      businessName: 'Firma',
+      customerId: 'c-1',
+      kind: 'ORGANIZATION',
+    },
+  ],
+});
+
 describe('Symmy customers batch public mapping', () => {
   it('names every optional list and the owner name of an identifier', () => {
     const rows = mapSymmyCustomersBatchRequest(
@@ -49,6 +60,44 @@ describe('Symmy customers batch public mapping', () => {
         ],
       },
     ]);
+  });
+
+  it('reads a padded address as the address it is, and refuses a line that is only whitespace', () => {
+    const full = { ...postalAddress, addressLine2: 'Patro 2', region: 'Praha' };
+    const padded = {
+      addressLine1: ' Ulice 1',
+      addressLine2: 'Patro 2 ',
+      city: 'Praha  ',
+      countryCode: 'CZ',
+      postalCode: '11000\t',
+      region: ' Praha ',
+    };
+    expect(mapSymmyCustomersBatchRequest(decode(companyAt(padded)))).toEqual(
+      mapSymmyCustomersBatchRequest(decode(companyAt(full))),
+    );
+    for (const line of ['addressLine1', 'addressLine2', 'city', 'postalCode', 'region']) {
+      expect(() => decode(companyAt({ ...full, [line]: ' ' }))).toThrow();
+    }
+  });
+
+  it('refuses text PostgreSQL cannot store, which every retry would fail on', () => {
+    const company = { businessName: 'Firma', customerId: 'c-1', kind: 'ORGANIZATION' };
+    const person = { customerId: 'c-1', firstName: 'Jana', kind: 'PERSON', lastName: 'Nováková' };
+    const address = { label: 'Sídlo', postalAddress, purposes: ['BILLING'] };
+    const customers = (text: string) => [
+      { ...company, customerId: text },
+      { ...company, businessName: text },
+      { ...person, firstName: text },
+      { ...person, lastName: text },
+      { ...company, addresses: [{ ...address, label: text }] },
+      { ...company, addresses: [{ ...address, postalAddress: { ...postalAddress, city: text } }] },
+    ];
+    for (const customer of customers('Žluťoučký 🐎')) {
+      expect(() => decode({ customers: [customer] })).not.toThrow();
+    }
+    for (const customer of [...customers('a\u0000b'), ...customers('a\uD83D')]) {
+      expect(() => decode({ customers: [customer] })).toThrow();
+    }
   });
 
   it('never carries a contract version, a plan or an owner fact the body does not state', () => {

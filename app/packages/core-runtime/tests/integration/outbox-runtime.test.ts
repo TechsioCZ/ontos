@@ -278,6 +278,10 @@ const observeClaims = (
       .pipe(Effect.tap((option) => (Option.isSome(option) ? Deferred.succeed(entered, option.value) : Effect.void))),
 });
 
+/** Whether this renewal is refused because its claim no longer owns the delivery. */
+const refusesRenewal = (renewal: ReturnType<OutboxRepositoryService['renew']>) =>
+  Effect.flip(renewal).pipe(Effect.map(Schema.is(OutboxClaimLostError)));
+
 /** The SQL text of every statement `effect` runs. */
 const statementsOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
   Effect.gen(function* traceStatements() {
@@ -771,7 +775,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         .from(outboxDeliveries)
         .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
         .where(eq(outboxMessages.tenantId, tenantId));
-      expect(deliveries.length).toBe(2);
+      expect(deliveries).toHaveLength(2);
       expect(deliveries.map((row) => row.outbox_deliveries.workerKey).toSorted()).toEqual([
         'consumer.fixture.alpha',
         'consumer.fixture.beta',
@@ -895,7 +899,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
           .select({ matchedAt: outboxMessages.matchedAt })
           .from(outboxMessages)
           .where(eq(outboxMessages.outboxMessageId, messageId));
-        expect(message?.matchedAt).toBe(null);
+        expect(message?.matchedAt).toBeNull();
         const deliveries = yield* database
           .select()
           .from(outboxDeliveries)
@@ -1074,7 +1078,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         .select({ matchedAt: outboxMessages.matchedAt })
         .from(outboxMessages)
         .where(eq(outboxMessages.outboxMessageId, messageId));
-      expect(message?.matchedAt).toBe(null);
+      expect(message?.matchedAt).toBeNull();
       const deliveries = yield* database
         .select()
         .from(outboxDeliveries)
@@ -1151,7 +1155,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         .select({ matchedAt: outboxMessages.matchedAt })
         .from(outboxMessages)
         .where(eq(outboxMessages.outboxMessageId, messageId));
-      expect(message?.matchedAt).toBe(null);
+      expect(message?.matchedAt).toBeNull();
       const deliveries = yield* database
         .select()
         .from(outboxDeliveries)
@@ -1186,7 +1190,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       const claimAt = advanceDate(yield* DateTime.nowAsDate, 1000);
       expect(
         Option.getOrNull(yield* repository.claimNext([registration], 'runtime-a', claimAt, compositionRevision)),
-      ).toBe(null);
+      ).toBeNull();
       yield* activateConsumer(database, tenantId, 'inactive');
       yield* pipe(
         ['inactive', 'read_only', 'suspended', 'quarantined', 'deprecated', 'archived'] as const,
@@ -1202,7 +1206,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
               Option.getOrNull(
                 yield* repository.claimNext([registration], `runtime-${state}`, claimAt, compositionRevision),
               ),
-            ).toBe(null);
+            ).toBeNull();
           }),
         ),
       );
@@ -1218,7 +1222,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         { concurrency: 'unbounded' },
       );
       const claims = claimOptions.map(Option.getOrNull);
-      expect(claims.filter((candidate) => candidate !== null).length).toBe(1);
+      expect(claims.filter((candidate) => candidate !== null)).toHaveLength(1);
       const claimed = Option.getOrThrow(Option.fromNullishOr(claims.find((candidate) => candidate !== null)));
       expect(claimed).toBeDefined();
       const attempt = Option.getOrThrow(
@@ -1230,7 +1234,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         ),
       );
       expect(attempt).toBeDefined();
-      expect(attempt.finishedAt).toBe(null);
+      expect(attempt.finishedAt).toBeNull();
     }),
   );
   suite.effect('reclaims only expired leases, abandons the old attempt, and rejects stale finalization', () =>
@@ -1250,7 +1254,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         Option.getOrNull(
           yield* repository.claimNext([registration], 'runtime-b', advanceDate(started, 999), compositionRevision),
         ),
-      ).toBe(null);
+      ).toBeNull();
       const second = Option.getOrThrow(
         yield* repository.claimNext([registration], 'runtime-b', advanceDate(started, 1001), compositionRevision),
       );
@@ -1264,11 +1268,47 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         .from(outboxAttempts)
         .where(eq(outboxAttempts.outboxDeliveryId, first.deliveryId))
         .orderBy(asc(outboxAttempts.startedAt));
-      expect(attempts.length).toBe(2);
+      expect(attempts).toHaveLength(2);
       expect(attempts[0]?.errorMessage).toMatch(/\S/u);
       expect(Option.isSome(Option.fromNullishOr(attempts[0]?.finishedAt))).toBe(true);
-      expect(attempts[1]?.finishedAt).toBe(null);
+      expect(attempts[1]?.finishedAt).toBeNull();
     }),
+  );
+  suite.effect(
+    'renews only the current claim, so a renewed delivery is reclaimed one lease after its last renewal',
+    () =>
+      Effect.gen(function* renewsOnlyTheCurrentClaim() {
+        const { adminDatabase, database, tenantId } = yield* tenantFixture;
+        const {
+          compositionRevision,
+          now: started,
+          registration,
+          repository,
+        } = yield* matchedWorker(adminDatabase, database, tenantId, 'consumer.fixture.lease-renewal');
+        const claimAt = (owner: string, offsetMs: number) =>
+          repository.claimNext([registration], owner, advanceDate(started, offsetMs), compositionRevision);
+        const first = Option.getOrThrow(yield* claimAt('runtime-a', 0));
+        yield* repository.renew(first, 1000, advanceDate(started, 900));
+        expect(Option.isNone(yield* claimAt('runtime-b', 1899))).toBe(true);
+        const [renewed] = yield* database
+          .select()
+          .from(outboxDeliveries)
+          .where(eq(outboxDeliveries.outboxDeliveryId, first.deliveryId));
+        expect(renewed?.claimedAt).toEqual(started);
+        expect(renewed?.claimExpiresAt).toEqual(advanceDate(started, 1900));
+        expect(renewed?.attemptsCount).toBe(1);
+
+        const second = Option.getOrThrow(yield* claimAt('runtime-b', 1900));
+        expect(yield* refusesRenewal(repository.renew(first, 1000, advanceDate(started, 1901)))).toBe(true);
+        yield* repository.complete(second, advanceDate(started, 1902));
+        expect(yield* refusesRenewal(repository.renew(second, 1000, advanceDate(started, 1903)))).toBe(true);
+        const [settled] = yield* database
+          .select()
+          .from(outboxDeliveries)
+          .where(eq(outboxDeliveries.outboxDeliveryId, first.deliveryId));
+        expect(settled?.status).toBe('done');
+        expect(settled?.claimExpiresAt).toBeNull();
+      }),
   );
   suite.effect('finishes an abandoned final attempt before dead-lettering its expired delivery', () =>
     Effect.gen(function* finishesAnAbandonedFinalAttempt() {
@@ -1289,7 +1329,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         Option.getOrNull(
           yield* repository.claimNext([registration], 'runtime-b', advanceDate(started, 1001), compositionRevision),
         ),
-      ).toBe(null);
+      ).toBeNull();
       const [delivery] = yield* database
         .select()
         .from(outboxDeliveries)
@@ -1376,7 +1416,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
           Option.getOrNull(
             yield* repository.claimNext([registration], 'runtime-b', advanceDate(now, 999), compositionRevision),
           ),
-        ).toBe(null);
+        ).toBeNull();
         const second = Option.getOrThrow(
           yield* repository.claimNext([registration], 'runtime-b', advanceDate(now, 1001), compositionRevision),
         );

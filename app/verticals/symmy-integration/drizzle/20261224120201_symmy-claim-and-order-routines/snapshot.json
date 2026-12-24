@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "4099db15-1e25-4b1d-874b-2a7d0ca13c9d",
+  "id": "e575277d-7f24-4d18-b382-bfbbad6a028f",
   "prevIds": [
     "2ab939a9-a257-468b-837d-d1b04dfcf8de"
   ],
@@ -479,71 +479,6 @@
       "generated": null,
       "identity": null,
       "name": "principal_id",
-      "entityType": "columns",
-      "schema": "symmy_integration",
-      "table": "import_jobs"
-    },
-    {
-      "type": "jsonb",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "refusal",
-      "entityType": "columns",
-      "schema": "symmy_integration",
-      "table": "import_jobs"
-    },
-    {
-      "type": "integer",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "refused_items",
-      "entityType": "columns",
-      "schema": "symmy_integration",
-      "table": "import_jobs"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "request_digest",
-      "entityType": "columns",
-      "schema": "symmy_integration",
-      "table": "import_jobs"
-    },
-    {
-      "type": "integer",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "request_part",
-      "entityType": "columns",
-      "schema": "symmy_integration",
-      "table": "import_jobs"
-    },
-    {
-      "type": "integer",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "request_parts",
       "entityType": "columns",
       "schema": "symmy_integration",
       "table": "import_jobs"
@@ -2805,18 +2740,6 @@
     {
       "columns": [
         "tenant_id",
-        "route_id",
-        "url_digest"
-      ],
-      "nameExplicit": true,
-      "name": "symmy_media_assets_pk",
-      "entityType": "pks",
-      "schema": "symmy_integration",
-      "table": "media_assets"
-    },
-    {
-      "columns": [
-        "tenant_id",
         "lineage_digest",
         "source_order"
       ],
@@ -2876,6 +2799,18 @@
       "schema": "symmy_integration",
       "table": "job_routes",
       "entityType": "pks"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "route_id",
+        "url_digest"
+      ],
+      "nameExplicit": true,
+      "name": "symmy_media_assets_pk",
+      "entityType": "pks",
+      "schema": "symmy_integration",
+      "table": "media_assets"
     },
     {
       "columns": [
@@ -2942,22 +2877,6 @@
       ],
       "nullsNotDistinct": false,
       "name": "symmy_import_jobs_admission_uq",
-      "entityType": "uniques",
-      "schema": "symmy_integration",
-      "table": "import_jobs"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "tenant_id",
-        "route_id",
-        "route_key",
-        "request_digest",
-        "request_parts",
-        "request_part"
-      ],
-      "nullsNotDistinct": false,
-      "name": "symmy_import_jobs_request_part_uq",
       "entityType": "uniques",
       "schema": "symmy_integration",
       "table": "import_jobs"
@@ -3090,20 +3009,6 @@
       "entityType": "checks",
       "schema": "symmy_integration",
       "table": "executor_workload_grants"
-    },
-    {
-      "value": "(\"request_digest\" is null and \"request_part\" is null and \"request_parts\" is null)\n        or (\"request_digest\" is not null and \"request_part\" is not null and \"request_parts\" is not null\n          and \"request_digest\" ~ '^[0-9a-f]{64}$' and \"request_parts\" >= 2\n          and \"request_part\" between 0 and \"request_parts\" - 1)",
-      "name": "symmy_import_jobs_request_part_ck",
-      "entityType": "checks",
-      "schema": "symmy_integration",
-      "table": "import_jobs"
-    },
-    {
-      "value": "(\"refusal\" is null and \"refused_items\" is null)\n        or (\"refusal\" is not null and \"refused_items\" is not null and \"refused_items\" >= 1\n          and \"request_part\" is not null and \"execution_plan\" is null\n          and jsonb_typeof(\"refusal\") = 'object'\n          and \"refusal\" - array['reason', 'status'] = '{}'::jsonb\n          and coalesce(\"refusal\"->>'status', '') in ('conflict', 'denied', 'invalid')\n          and coalesce(\"refusal\"->>'reason', case when \"refusal\"->>'status' = 'denied' then '' else 'none' end)\n            ~ '^[A-Za-z_]{1,64}$')",
-      "name": "symmy_import_jobs_refusal_ck",
-      "entityType": "checks",
-      "schema": "symmy_integration",
-      "table": "import_jobs"
     },
     {
       "value": "\"idempotency_digest\" ~ '^[0-9a-f]{64}$' and \"intent_digest\" ~ '^[0-9a-f]{64}$'",

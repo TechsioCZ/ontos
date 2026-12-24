@@ -7,6 +7,7 @@ import { Effect, Match, Schema } from 'effect';
 
 import { UpdateProductPayloadSchema, UpdateProductResultSchema } from '../../shared/actions/update-product.ts';
 import type { UpdateProductPayload, UpdateProductResult } from '../../shared/actions/update-product.ts';
+import { isCatalogSourceRevision } from '../../shared/domain/catalog-source-correlation.ts';
 import { ProductAuditEvidenceSchema } from '../../shared/domain/product.ts';
 import { OutboxPayloadSchema } from '../../shared/outbox/commerce-catalog-product-lifecycle-changed-v1.ts';
 import {
@@ -70,8 +71,14 @@ export const handleUpdateProduct = Effect.fn('UpdateProductAction.execute')(func
       Effect.fail(productNotCatalogReady(product.productRef, reasons)),
     ),
     Match.tag('not_found', () => Effect.fail(productNotFound(payload.productRef))),
-    Match.tag('revision_conflict', ({ actualRevision }) =>
-      Effect.fail(productRevisionConflict(payload.productRef, payload.expectedRevision, actualRevision)),
+    Match.tag('revision_conflict', ({ actualRevision, statedRevision }) =>
+      Effect.fail(
+        productRevisionConflict(
+          payload.productRef,
+          isCatalogSourceRevision(payload.expectedRevision) ? (statedRevision ?? 0) : payload.expectedRevision,
+          actualRevision,
+        ),
+      ),
     ),
     Match.tag('updated', ({ changed, product }) => Effect.succeed({ changed, product })),
     Match.tag('variant_conflict', ({ product }) =>

@@ -40,6 +40,7 @@ export const CATALOG_TABLE_INVENTORY = [
   'catalog_media_assignments',
   'catalog_result_snapshots',
   'catalog_source_correlations',
+  'catalog_source_fact_heads',
   'commercial_gtin_assignment_revisions',
   'commercial_gtin_assignments',
   'commercial_sku_assignment_revisions',
@@ -1061,6 +1062,67 @@ export const catalogSourceCorrelations = catalogSchema.table.withRLS(
       sql`${table.issuerId} = btrim(${table.issuerId}) and length(${table.issuerId}) between 1 and 300 and ${table.routeScope} = btrim(${table.routeScope}) and length(${table.routeScope}) between 1 and 300 and ${table.recordNamespace} = btrim(${table.recordNamespace}) and length(${table.recordNamespace}) between 1 and 300 and ${table.recordId} = btrim(${table.recordId}) and length(${table.recordId}) between 1 and 300 and ${table.mappingRevision} = btrim(${table.mappingRevision}) and length(${table.mappingRevision}) between 1 and 300`,
     ),
     ...tenantRlsPolicies('catalog_source_correlations_tenant', table.tenantId),
+  ],
+);
+
+/**
+ * How far one source record has stated one fact of its Product or Variant: the place of its newest statement among the
+ * source's own, and the revision of the fact that statement wrote or confirmed. A later revision by anyone else is a
+ * change the source has not seen. `fact` is the lifecycle or the text of one locale.
+ */
+export const catalogSourceFactHeads = catalogSchema.table.withRLS(
+  'catalog_source_fact_heads',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    issuerId: text('issuer_id').notNull(),
+    routeScope: text('route_scope').notNull(),
+    recordNamespace: text('record_namespace').notNull(),
+    entityKind: text('entity_kind').notNull(),
+    recordId: text('record_id').notNull(),
+    fact: text('fact').notNull(),
+    sourceOrder: bigint('source_order', { mode: 'bigint' }).notNull(),
+    factRevision: integer('fact_revision').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [
+        table.tenantId,
+        table.issuerId,
+        table.routeScope,
+        table.recordNamespace,
+        table.entityKind,
+        table.recordId,
+        table.fact,
+      ],
+      name: 'catalog_source_fact_heads_pk',
+    }),
+    foreignKey({
+      columns: [
+        table.tenantId,
+        table.issuerId,
+        table.routeScope,
+        table.recordNamespace,
+        table.entityKind,
+        table.recordId,
+      ],
+      foreignColumns: [
+        catalogSourceCorrelations.tenantId,
+        catalogSourceCorrelations.issuerId,
+        catalogSourceCorrelations.routeScope,
+        catalogSourceCorrelations.recordNamespace,
+        catalogSourceCorrelations.entityKind,
+        catalogSourceCorrelations.recordId,
+      ],
+      name: 'catalog_source_fact_heads_correlation_fk',
+    }).onDelete('restrict'),
+    check('catalog_source_fact_heads_order_ck', sql`${table.sourceOrder} > 0`),
+    check('catalog_source_fact_heads_revision_ck', sql`${table.factRevision} > 0`),
+    check(
+      'catalog_source_fact_heads_fact_ck',
+      sql`${table.fact} = 'LIFECYCLE' or ${table.fact} ~ '^TEXT:[^[:space:]]{2,64}$'`,
+    ),
+    ...tenantRlsPolicies('catalog_source_fact_heads_tenant', table.tenantId),
   ],
 );
 
@@ -4771,6 +4833,7 @@ const catalogDatabaseSchema = {
   publicationSourceEpochs,
   catalogCategorySourceCorrelations,
   catalogSourceCorrelations,
+  catalogSourceFactHeads,
   gatewayAssertionRedemptions,
   catalogAcceptedSourceAssertions,
   catalogLocalOverrideHeads,
@@ -4873,6 +4936,7 @@ export const CATALOG_TABLES = [
   publicationSourceEpochs,
   catalogCategorySourceCorrelations,
   catalogSourceCorrelations,
+  catalogSourceFactHeads,
   gatewayAssertionRedemptions,
   catalogAcceptedSourceAssertions,
   catalogLocalOverrideHeads,

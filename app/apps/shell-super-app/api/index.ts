@@ -3186,7 +3186,7 @@ const resolveApiKeyGatewayPrincipal = Effect.fn('ShellGateway.resolveApiKeyPrinc
       ),
     );
   }
-  return { principal, principalKind: identity.principalKind };
+  return { keyExpiresAt: verified.expiresAt ?? null, principal, principalKind: identity.principalKind };
 });
 
 const LIVE_LEGAL_ENTITY_HEADER = 'x-ontos-legal-entity-id';
@@ -3466,23 +3466,39 @@ const resolveSymmyCaller = Effect.fn('ShellGateway.resolveSymmyCaller')(function
   rawKey: string,
   legalEntityId?: string,
 ) {
-  const { principal, principalKind } = yield* resolveApiKeyGatewayPrincipal(rawKey, legalEntityId);
-  return principalKind === 'integration' ? { principal, principalKind } : yield* Effect.fail(gatewayForbiddenProblem());
+  const { keyExpiresAt, principal, principalKind } = yield* resolveApiKeyGatewayPrincipal(rawKey, legalEntityId);
+  return principalKind === 'integration'
+    ? { keyExpiresAt, principal, principalKind }
+    : yield* Effect.fail(gatewayForbiddenProblem());
 });
 type SymmyCaller = Effect.Success<ReturnType<typeof resolveSymmyCaller>>;
 
+/**
+ * Refuses a verified key that ended since. Between its verification and a mint a caller may wait for another unit's
+ * proof and for an owner; the mint itself reads the key's binding, principal and workload again, but not its end.
+ */
+const requireUnexpiredSymmyKey = Effect.fn('ShellGateway.requireUnexpiredSymmyKey')(function* requireUnexpiredKey({
+  keyExpiresAt,
+}: SymmyCaller) {
+  return keyExpiresAt !== null && keyExpiresAt <= (yield* Clock.currentTimeMillis)
+    ? yield* failApiKeyGatewayProblem(gatewayAuthenticationRequiredProblem())
+    : yield* Effect.void;
+});
+
 const mintSymmyOwnerAssertion = Effect.fn('ShellGateway.mintSymmyOwnerAssertion')(function* mintSymmyOwner(
-  { principal, principalKind }: SymmyCaller,
+  caller: SymmyCaller,
   input: { readonly audience: string; readonly legalEntityId?: string },
   compositionRevision?: string,
   routeProof?: SymmyRouteScopeProof,
 ) {
+  const { principal, principalKind } = caller;
   const revision = yield* requireGatewayRelease(compositionRevision).pipe(
     Effect.catchTags({
       GatewayReloadRequiredProblem: () => Effect.fail(symmyUnavailableProblem),
       GatewayUnavailableProblem: () => Effect.fail(symmyUnavailableProblem),
     }),
   );
+  yield* requireUnexpiredSymmyKey(caller);
   let assertion: Effect.Success<ReturnType<typeof issueGatewayContextAssertion>>;
   if (routeProof === undefined) {
     const issue =
@@ -3513,9 +3529,9 @@ const mintSymmyOwnerAssertion = Effect.fn('ShellGateway.mintSymmyOwnerAssertion'
   };
 });
 
-/** Resolves a route with its owner for a caller whose key was just verified. */
+/** Resolves a route with its owner for a caller whose key was verified before it waited for its turn to ask. */
 const proveSymmyIngressRoute = Effect.fn('ShellGateway.proveSymmyIngressRoute')(function* proveSymmyRoute(
-  { principal }: SymmyCaller,
+  caller: SymmyCaller,
   request: HttpServerRequest.HttpServerRequest,
   compositionRevision: string,
   routeRequest: typeof SymmyRouteContextRequestSchema.Encoded,
@@ -3526,9 +3542,10 @@ const proveSymmyIngressRoute = Effect.fn('ShellGateway.proveSymmyIngressRoute')(
       GatewayUnavailableProblem: () => Effect.fail(symmyUnavailableProblem),
     }),
   );
+  yield* requireUnexpiredSymmyKey(caller);
   const proof = yield* acquireSymmyRouteScopeProof({
     compositionRevision,
-    principal,
+    principal: caller.principal,
     requestCorrelation: (yield* symmyCorrelationId(request, 'owner')) ?? 'missing',
     routeRequest,
   }).pipe(

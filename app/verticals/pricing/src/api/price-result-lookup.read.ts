@@ -10,6 +10,7 @@ import type { PriceResultLookupRequest, PriceResultLookupResponse } from '../../
 import type { PriceActionResultLookupPersistence } from '../services/price-persistence.service.ts';
 import { pricePersistenceForScope } from '../services/price-persistence.service.ts';
 import { readVerifiedGatewayRecovery } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { withPriceDefinitionRefusals } from '../persistence/price-definition-refusal-receipts.ts';
 import { registeredPriceRecoveryServices } from '../persistence/registered-price-recovery.ts';
 
 const MODULE_KEY = 'commerce.pricing' as const;
@@ -112,7 +113,7 @@ export const priceActionResultRecoveryServicesForScope = Effect.fn('PriceResultL
   ) {
     const recovery = readVerifiedGatewayRecovery(scope);
     if (recovery !== undefined) {
-      return registeredPriceRecoveryServices(transaction, recovery);
+      return registeredPriceRecoveryServices(transaction, recovery, scope);
     }
     const { persistence, resolveCommit } = yield* Effect.all(
       {
@@ -122,7 +123,11 @@ export const priceActionResultRecoveryServicesForScope = Effect.fn('PriceResultL
       { concurrency: 2 },
     );
     const services: PriceActionResultRecoveryServices = {
-      lookupResult: (lookup) => persistence.lookupResult(lookup),
+      lookupResult: withPriceDefinitionRefusals(
+        transaction,
+        { actingPrincipalId: scope.principalId, tenantId: scope.tenantId },
+        persistence.lookupResult,
+      ),
       resolveCommit,
     };
     return services;
@@ -150,10 +155,19 @@ const priceResultLookupServicesForScope = Effect.fn('PriceResultLookupRead.servi
 ) {
   const recovery = readVerifiedGatewayRecovery(scope);
   if (recovery !== undefined) {
-    const recovered = registeredPriceRecoveryServices(transaction, recovery);
+    const recovered = registeredPriceRecoveryServices(transaction, recovery, scope);
     return { persistence: recovered, recovery: recovered } satisfies PriceResultLookupServices;
   }
-  return { persistence: yield* pricePersistenceForScope(transaction, scope) } satisfies PriceResultLookupServices;
+  const { lookupResult } = yield* pricePersistenceForScope(transaction, scope);
+  return {
+    persistence: {
+      lookupResult: withPriceDefinitionRefusals(
+        transaction,
+        { actingPrincipalId: scope.principalId, tenantId: scope.tenantId },
+        lookupResult,
+      ),
+    },
+  } satisfies PriceResultLookupServices;
 });
 
 /** A registered recovery reads the original's exact result through owner-local evidence in the transaction. */

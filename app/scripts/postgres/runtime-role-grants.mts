@@ -417,6 +417,7 @@ export const PRICING_RUNTIME_TABLE_GRANTS = [
     table: 'external_price_source_policy_ends',
   },
   { privileges: ['select', 'insert'], table: 'price_reduction_declarations' },
+  { privileges: ['select', 'insert'], table: 'price_definition_refusal_receipts' },
   { privileges: ['select'], table: 'fee_set_heads' },
   { privileges: ['select'], table: 'fee_set_revisions' },
   { privileges: ['select'], table: 'fee_set_roots' },

@@ -24,7 +24,10 @@ import type {
   ProductPriceBulkCommandOptions,
   ProductPriceBulkCommandPort,
 } from '../../src/services/product-price-bulk.service.ts';
-import { PriceActionResultLookupOutcomeSchema } from '../../src/services/price-persistence.service.ts';
+import {
+  PriceActionResultLookupOutcomeSchema,
+  PriceOriginalResultLookupOutcomeSchema,
+} from '../../src/services/price-persistence.service.ts';
 import { priceSourceFactFingerprint } from '../../src/services/price-source-provenance.service.ts';
 import { executeManageProductPricesBulkWithAuthorization } from '../../src/api/manage-product-prices-bulk-action-client.ts';
 import { pricingManifest } from '../../vertical.manifest.ts';
@@ -338,14 +341,19 @@ describe('Product Price bulk management acceptance', () => {
           },
           provenanceRef: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
         });
-        const mismatchedResult = yield* Schema.decodeEffect(PriceActionResultLookupOutcomeSchema)({
+        const storedResult = {
           actionInvocationId: 'dddddddd-dddd-5ddd-8ddd-dddddddddddd',
-          outcome: 'PRICE_ACTION_RESULT_FOUND',
+          outcome: 'PRICE_ACTION_RESULT_FOUND' as const,
           result: {
-            outcome: 'REVISED',
+            outcome: 'REVISED' as const,
             provenance: mismatchedProvenance,
             revision: mismatchedRevision,
           },
+        };
+        const mismatchedResult = yield* Schema.decodeEffect(PriceActionResultLookupOutcomeSchema)(storedResult);
+        const originalResult = yield* Schema.decodeEffect(PriceOriginalResultLookupOutcomeSchema)({
+          ...storedResult,
+          originalIntentMatches,
         });
         const dependencies = {
           defineServices: {
@@ -357,7 +365,7 @@ describe('Product Price bulk management acceptance', () => {
           },
           persistence: {
             define: () => Effect.die('unused Price definition'),
-            lookupOriginalResult: () => Effect.succeed({ ...mismatchedResult, originalIntentMatches }),
+            lookupOriginalResult: () => Effect.succeed(originalResult),
             lookupResult: () => Effect.succeed(mismatchedResult),
             readCurrent: () => Effect.die('unused Current Price read'),
             readSchedule: () => Effect.die('unused Price schedule read'),

@@ -254,7 +254,7 @@ const makeHarness = (
       impacts,
       positions: { read: () => Ref.get(position).pipe(Effect.map(Option.some)) },
       sourceEvidence: { findCurrentById: () => Effect.succeed(Option.fromNullishOr(wmsEvidence)) },
-      sourceImports: { lockAndReadAcceptedHistory: () => Effect.succeed(acceptedHistory) },
+      sourceImports: { lockAndReadSettledHistory: () => Effect.succeed(acceptedHistory) },
     });
     return { applyCount, corrections, position, records, service };
   });
@@ -314,7 +314,7 @@ const openingHarness = (external = false, effects: (typeof effect)[] = []) =>
         findCurrentById: (id) =>
           Ref.get(evidence).pipe(Effect.map((rows) => Option.fromNullishOr(rows.find((row) => row.evidenceId === id)))),
       },
-      sourceImports: { lockAndReadAcceptedHistory: () => Effect.die('Unexpected import') },
+      sourceImports: { lockAndReadSettledHistory: () => Effect.die('Unexpected import') },
     };
     const owner = { ...ports, ...makeStockCorrectionService(ports) };
     const record = (input: typeof count, context: typeof actor) => recordOpeningCount(input, context, owner);

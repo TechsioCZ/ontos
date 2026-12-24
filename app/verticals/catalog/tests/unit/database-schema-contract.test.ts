@@ -159,6 +159,7 @@ it('owns tenant-scoped Catalog tables plus the global gateway replay table, with
     'catalog_media_assignments',
     'catalog_result_snapshots',
     'catalog_source_correlations',
+    'catalog_source_fact_heads',
     'commercial_gtin_assignment_revisions',
     'commercial_gtin_assignments',
     'commercial_sku_assignment_revisions',
@@ -1098,11 +1099,20 @@ it('indexes the reads every imported Product repeats, in a migration that only b
     new URL('20261224122158_catalog-import-read-indexes/migration.sql', MIGRATION_ROOT),
     'utf-8',
   );
-  // A plain build takes a SHARE lock on its own table: reads go on, writes wait for the build.
-  expect(migration.split('--> statement-breakpoint\n').map((statement) => statement.trim())).toEqual([
+  // A plain build takes a SHARE lock on its own table: reads go on, writes wait for the build, and only for so long.
+  expect(
+    migration
+      .replaceAll(/^-- .*\n/gmu, '')
+      .split('--> statement-breakpoint\n')
+      .map((statement) => statement.trim()),
+  ).toEqual([
+    "SET LOCAL lock_timeout = '5s';",
+    "SET LOCAL statement_timeout = '30s';",
     'CREATE INDEX "catalog_source_correlations_product_idx" ON "catalog"."catalog_source_correlations" ("tenant_id","product_id");',
     'CREATE INDEX "catalog_gtin_assignments_variant_idx" ON "catalog"."commercial_gtin_assignments" ("tenant_id","variant_id");',
     'CREATE INDEX "catalog_sku_assignment_revisions_invocation_idx" ON "catalog"."commercial_sku_assignment_revisions" ("tenant_id","action_invocation_id");',
+    'SET LOCAL statement_timeout TO DEFAULT;',
+    'SET LOCAL lock_timeout TO DEFAULT;',
   ]);
 });
 

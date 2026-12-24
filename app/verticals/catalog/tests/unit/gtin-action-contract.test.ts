@@ -12,6 +12,7 @@ import { mapCorrectGtinActionProblem } from '../../api/correct-gtin-action-probl
 import { mapMarkGtinUnresolvedActionProblem } from '../../api/mark-gtin-unresolved-action-problems.ts';
 import { mapRetireGtinActionProblem } from '../../api/retire-gtin-action-problems.ts';
 import { ConfirmGtinPayloadSchema } from '../../shared/actions/confirm-gtin.ts';
+import { ConfirmGtinActionConflictProblemSchema } from '../../shared/apis/confirm-gtin-action.ts';
 import { CorrectGtinPayloadSchema } from '../../shared/actions/correct-gtin.ts';
 import { MarkGtinUnresolvedPayloadSchema } from '../../shared/actions/mark-gtin-unresolved.ts';
 import { RetireGtinPayloadSchema } from '../../shared/actions/retire-gtin.ts';
@@ -209,6 +210,15 @@ describe('governed GTIN Action contracts', () => {
       new GtinPersistenceUnavailable({ code: 'gtin_persistence_unavailable', reason: 'Unavailable' }),
     );
     expect(stale.status).toBe(409);
+    const holder = { state: 'CONFIRMED', target, targetEligible: true } as const;
+    const held = mapConfirmGtinActionProblem(
+      new GtinActionStale({ actualRevision: 2, code: 'gtin_action_stale', holder }),
+    );
+    expect(Schema.encodeUnknownSync(ConfirmGtinActionConflictProblemSchema)(held)).toMatchObject({
+      code: 'gtin_action_stale',
+      holder,
+      status: 409,
+    });
     expect(invalid.status).toBe(422);
     expect(unavailable.status).toBe(503);
     expect(

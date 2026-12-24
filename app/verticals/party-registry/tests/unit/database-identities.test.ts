@@ -105,6 +105,8 @@ it('grants request-scope trust routines, and both logins only the staff search w
     'contacts.sweep_expired_gateway_assertion_redemptions(double precision,integer)',
     'party.issue_ico_correlation_witness(uuid)',
     'party.observe_ico_correlation_coverage(uuid[],jsonb)',
+    'party.decision_source_record_id_v1(jsonb)',
+    'party.receipt_source_record_id_v1(jsonb)',
     // Party Actions write their OntOS Search staff entries in their own transactions; the worker builds the unit.
     ...STRUCTURED_SEARCH_STAFF_ROUTINES,
   ]);

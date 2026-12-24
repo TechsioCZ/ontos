@@ -15,6 +15,7 @@ const privateRoutines = new Set([
   'publish_route_execution_gate',
   'require_membership_order_binding',
   'require_membership_order_reservation',
+  'require_symmy_effect_pins',
   'restore_symmy_job_plan',
   'restrict_membership_pin_retirement',
   'settle_fenced_membership_orders',
@@ -52,7 +53,7 @@ record_symmy_owner_executor record_symmy_owner_invocation record_symmy_owner_rec
 record_symmy_privacy_execution record_symmy_resolved_effect settle_symmy_job_effect settle_symmy_job_notification
 symmy_original_route_active symmy_source_selector_code guard_symmy_membership_route lock_membership_pin_authority
 record_symmy_membership_orders require_membership_order_binding require_membership_order_reservation
-reserve_symmy_membership_order restrict_membership_pin_retirement settle_fenced_membership_orders
+require_symmy_effect_pins reserve_symmy_membership_order reserve_symmy_membership_orders restrict_membership_pin_retirement settle_fenced_membership_orders
 symmy_membership_ledger_namespace symmy_membership_lineage
 compact_symmy_job_plan restore_symmy_job_plan symmy_job_effect_pin read_symmy_job_effect
 find_symmy_media_asset record_symmy_media_asset replace_symmy_media_asset
@@ -70,7 +71,7 @@ find_symmy_media_asset record_symmy_media_asset replace_symmy_media_asset
   }));
 
 it('accepts the joined migration inventory including the private definer materialization trigger', () => {
-  expect(routines).toHaveLength(54);
+  expect(routines).toHaveLength(56);
   expect(symmyExecutionRoutineMismatches(routines)).toEqual([]);
 });
 

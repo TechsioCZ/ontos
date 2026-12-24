@@ -1,9 +1,9 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "80c3ffa6-ea51-4677-9d92-f7188cc204be",
+  "id": "b75602fe-a6fa-4f1f-88bb-8366a92c7724",
   "prevIds": [
-    "4099db15-1e25-4b1d-874b-2a7d0ca13c9d"
+    "e575277d-7f24-4d18-b382-bfbbad6a028f"
   ],
   "ddl": [
     {
@@ -505,6 +505,19 @@
       "generated": null,
       "identity": null,
       "name": "refused_items",
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "request_body_digest",
       "entityType": "columns",
       "schema": "symmy_integration",
       "table": "import_jobs"
@@ -2226,6 +2239,58 @@
       "table": "sync_admissions"
     },
     {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "request_body_digest",
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "request_digest",
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "request_part",
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "request_parts",
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
+    },
+    {
       "type": "jsonb",
       "typeSchema": null,
       "notNull": false,
@@ -2375,6 +2440,34 @@
       "entityType": "indexes",
       "schema": "symmy_integration",
       "table": "gateway_assertion_redemptions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "job_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"state\" <> 'settled'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "symmy_job_effects_unsettled_ix",
+      "entityType": "indexes",
+      "schema": "symmy_integration",
+      "table": "job_effects"
     },
     {
       "nameExplicit": true,
@@ -3069,6 +3162,21 @@
       "nameExplicit": true,
       "columns": [
         "tenant_id",
+        "route_id",
+        "request_digest",
+        "request_parts",
+        "request_part"
+      ],
+      "nullsNotDistinct": false,
+      "name": "symmy_sync_admissions_request_part_uq",
+      "entityType": "uniques",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
         "admission_id"
       ],
       "nullsNotDistinct": false,
@@ -3094,6 +3202,13 @@
     {
       "value": "(\"request_digest\" is null and \"request_part\" is null and \"request_parts\" is null)\n        or (\"request_digest\" is not null and \"request_part\" is not null and \"request_parts\" is not null\n          and \"request_digest\" ~ '^[0-9a-f]{64}$' and \"request_parts\" >= 2\n          and \"request_part\" between 0 and \"request_parts\" - 1)",
       "name": "symmy_import_jobs_request_part_ck",
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "import_jobs"
+    },
+    {
+      "value": "\"request_body_digest\" is null\n        or (\"request_digest\" is not null and \"request_body_digest\" ~ '^[0-9a-f]{64}$')",
+      "name": "symmy_import_jobs_request_body_ck",
       "entityType": "checks",
       "schema": "symmy_integration",
       "table": "import_jobs"
@@ -3342,6 +3457,13 @@
       "entityType": "checks",
       "schema": "symmy_integration",
       "table": "route_retention_policies"
+    },
+    {
+      "value": "(\"request_digest\" is null and \"request_part\" is null and \"request_parts\" is null\n          and \"request_body_digest\" is null)\n        or (\"request_digest\" is not null and \"request_part\" is not null and \"request_parts\" is not null\n          and \"request_body_digest\" is not null\n          and \"request_digest\" ~ '^[0-9a-f]{64}$' and \"request_body_digest\" ~ '^[0-9a-f]{64}$'\n          and \"request_parts\" >= 2 and \"request_part\" between 0 and \"request_parts\" - 1)",
+      "name": "symmy_sync_admissions_request_part_ck",
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "sync_admissions"
     },
     {
       "value": "\"route_key\" in ('customerGroupsBatch', 'inventoryStockBatch', 'invoicesBatch', 'priceListCustomersBatch')",

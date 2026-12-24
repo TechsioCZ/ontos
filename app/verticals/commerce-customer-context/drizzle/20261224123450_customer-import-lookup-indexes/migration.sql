@@ -3,6 +3,12 @@
 -- CREATE INDEX takes a SHARE lock on saved_addresses: address writes wait until this migration commits, reads do not.
 -- It runs in the migration transaction, so it cannot be concurrent; a hundred thousand addresses take well under a
 -- second. Replacing a routine locks no table.
+-- Fail rather than queue in front of live work: a lock not granted in 5 seconds, or a statement that outlasts 30,
+-- rolls the whole migration back.
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
+SET LOCAL statement_timeout = '30s';
+--> statement-breakpoint
 CREATE INDEX "ccc_saved_addresses_profile_idx" ON "commerce_customer_context"."saved_addresses" ("tenant_id","legal_entity_id","customer_profile_id");
 --> statement-breakpoint
 -- A resource reference is text and a stored identity is a uuid. Comparing the stored uuid as text cannot use its index,
@@ -67,3 +73,7 @@ BEGIN
   END LOOP;
 END;
 $migration$;
+--> statement-breakpoint
+SET LOCAL statement_timeout TO DEFAULT;
+--> statement-breakpoint
+SET LOCAL lock_timeout TO DEFAULT;

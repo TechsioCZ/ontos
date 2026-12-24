@@ -19,6 +19,7 @@ import {
   SymmyDemoOrderErpDocumentRequestSchema,
   SymmyDemoOrderErpDocumentResponseSchema,
 } from '../../api/symmy/demo-order-erp-documents-contract.ts';
+import { SymmyFixtureJobStatusSchema } from '../../api/symmy/contract.ts';
 import { symmyDocumentedRoutes, symmyOpenApiDocument } from '../../api/symmy/docs.ts';
 import { SymmyGroupCustomersBatchRequestSchema } from '../../api/symmy/group-customers-batch-request-contract.ts';
 import { SymmyPriceListsBatchRequestSchema } from '../../api/symmy/price-lists-batch-upsert-request-contract.ts';
@@ -156,6 +157,20 @@ describe('Symmy API documentation', () => {
     expect(JSON.stringify(spec.paths['/api/symmy/v1/orders']?.get?.parameters)).toContain('limit');
     expect(spec.paths['/api/symmy/v1/orders/{id}']?.get?.responses).toHaveProperty('404');
     expect(JSON.stringify(spec.paths['/api/symmy/v1/catalog/revision']?.get?.responses)).toContain('revision');
+  });
+
+  it('documents the pages of a finished job: the cursor to send, the one to look for and no page size', () => {
+    const read = symmyOpenApiDocument.paths[SYMMY_ROUTES.job.path]?.get;
+    expect(read?.parameters.map(({ in: place, name, required }) => ({ name, place, required }))).toEqual([
+      { name: 'id', place: 'path', required: true },
+      { name: 'cursor', place: 'query', required: false },
+    ]);
+    expect(JSON.stringify(read?.responses['200'])).toContain('nextCursor');
+    expect(accepted(SymmyFixtureJobStatusSchema, symmyDocumentedRoutes.job.responseExample)).toBe(true);
+    const guide = symmyOpenApiDocument.info.description ?? '';
+    for (const told of ['?cursor=', '`nextCursor`', '`job.items`', '`job.itemCounts`', '`not_accepted`']) {
+      expect(guide).toContain(told);
+    }
   });
 
   it('documents every batch array without a limit on its rows', () => {

@@ -15,6 +15,7 @@ import {
   SYMMY_FIXTURE_ROUTES,
   SYMMY_REST_PREFIX,
   SYMMY_ROUTES,
+  SymmyItemOutcomeSchema,
   symmyRefusedItems,
 } from '@app/shared-contracts/symmy';
 import type { SymmyItemOutcome, SymmyPartRefusal } from '@app/shared-contracts/symmy';
@@ -22,7 +23,7 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { DEFAULT_DATA_BATCH_ENDPOINT } from '@modern-js/bff-effect/data-platform';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { dispatchEffectBffRequest, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Array as EffectArray, Cause, Deferred, Effect, Layer, Logger, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Cause, Deferred, Effect, Layer, Logger, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import {
   PriceGroupDefinitionRequestSchema,
@@ -34,6 +35,9 @@ import {
   SymmyRouteContextResponseSchema,
 } from '@app/symmy-integration/api/symmy-route-context';
 import { AdmitSymmyJobPayloadSchema } from '@app/symmy-integration/api/admit-symmy-job-action';
+import { AdmitSymmySyncPayloadSchema } from '@app/symmy-integration/api/admit-symmy-sync-action';
+import { CustomerGroupDefinitionSourceRequestSchema } from '@app/commerce-customer-context/api/customer-group-definition-source';
+import { SourceStockPositionResolutionRequestSchema } from '@app/inventory/api/source-stock-position-resolution';
 import { assert, expect, it } from 'effect-rstest';
 
 import { SymmyIngressAuthenticationLive, SymmyIngressDefectLive } from '../../api/index.ts';
@@ -924,11 +928,22 @@ const unitIndexOf = (request: SymmyIngressRequest): number =>
   'idempotencyKey' in request
     ? Number(/^u(?<index>\d+)-/u.exec(String(request.idempotencyKey))?.groups?.['index'] ?? 0)
     : 0;
+type UnitPart = NonNullable<Extract<SymmyIngressRequest, { readonly requestPart?: unknown }>['requestPart']>;
+/** A part without the digest of its body, which a test of its own covers. */
+const namedPart = ({ index, of, requestKey }: UnitPart) => ({ index, of, requestKey });
+/** The digests of the body the units of one request name: a single one, however the request is cut. */
+const bodyDigests = (requests: readonly SymmyIngressRequest[]) => [
+  ...new Set(
+    requests.flatMap((request) =>
+      'requestPart' in request && request.requestPart !== undefined ? [request.requestPart.bodyDigest] : [],
+    ),
+  ),
+];
 /** The key and the request part of every admission, in the order they were dispatched. */
 const admittedUnits = (requests: readonly SymmyIngressRequest[]) =>
   requests.map((request) => ({
     key: 'idempotencyKey' in request ? request.idempotencyKey : null,
-    part: 'requestPart' in request ? request.requestPart : null,
+    part: 'requestPart' in request && request.requestPart !== undefined ? namedPart(request.requestPart) : null,
   }));
 const expectedUnits = (count: number, requestKey = idempotencyKey, digest = idempotencyKeyDigest) =>
   Array.from({ length: count }, (_, index) => ({
@@ -1218,28 +1233,6 @@ it.effect('admits the customers of a group one unit after another, in request or
   }),
 );
 
-it.effect('fails the whole request with the problem of the unit that failed', () =>
-  Effect.gen(function* failsWithUnit() {
-    // The key of the unit already names other rows, so its owner cannot record a refusal under it either.
-    const conflicting = yield* unitServer(
-      (index) => (index === 2 ? Effect.fail(symmyFixtureIntentConflictProblem) : Effect.void),
-      undefined,
-      () => Effect.fail(symmyFixtureIntentConflictProblem),
-    );
-    const conflict = yield* conflicting.post(SYMMY_ROUTES.productsBatch.path, manyProducts(500));
-    expect(conflict.status).toBe(409);
-    expect(yield* Effect.promise(() => conflict.text())).not.toContain('jobId');
-
-    const unavailable = yield* unitServer((index) =>
-      index === 1 ? Effect.fail(symmyUnavailableProblem) : Effect.void,
-    );
-    const stock = Array.from({ length: 200 }, (_, index) => stockRow(`item-${index}`));
-    const response = yield* unavailable.post(SYMMY_ROUTES.inventoryStockBatch.path, { stock });
-    expect(response.status).toBe(503);
-    expect(yield* Effect.promise(() => response.json())).not.toHaveProperty('items');
-  }),
-);
-
 const privacyRefusedProblem = symmyRouteDeniedProblem('privacy_use_refused');
 const privacyRefused: SymmyPartRefusal = { reason: 'privacy_use_refused', status: 'denied' };
 const forbiddenUnit = GatewayForbiddenProblemSchema.make({
@@ -1249,6 +1242,141 @@ const forbiddenUnit = GatewayForbiddenProblemSchema.make({
   type: 'https://ontos.dev/problems/gateway-forbidden',
 });
 const isRecord = (request: SymmyIngressRequest) => refusalOf(request) !== undefined;
+
+it.effect('names the whole body in every part, so that any change of it reaches every unit', () =>
+  Effect.gen(function* digestsBody() {
+    const { dispatched, post } = yield* unitServer();
+    const digestsOf = Effect.fnUntraced(function* digestsOf(path: string, payload: Schema.Json) {
+      dispatched.length = 0;
+      yield* post(path, payload);
+      expect(dispatched.length).toBeGreaterThan(1);
+      return bodyDigests(dispatched);
+    });
+    const products = SYMMY_ROUTES.productsBatch.path;
+    const sent = yield* digestsOf(products, manyProducts(300));
+    expect(sent).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/u)]);
+    expect(yield* digestsOf(products, manyProducts(300))).toEqual(sent);
+    // Only the last of three units has another row, and only one more row makes no other unit: both are other bodies.
+    const lastRow = [...manyProducts(299).products, namedProduct(299, 'Another name')];
+    expect(yield* digestsOf(products, { products: lastRow })).not.toEqual(sent);
+    expect(yield* digestsOf(products, manyProducts(301))).not.toEqual(sent);
+
+    const stock = SYMMY_ROUTES.inventoryStockBatch.path;
+    const rows = Array.from({ length: 200 }, (_, index) => stockRow(`item-${index}`));
+    const counted = yield* digestsOf(stock, { stock: rows });
+    expect(counted).toHaveLength(1);
+    expect(yield* digestsOf(stock, { stock: rows })).toEqual(counted);
+    expect(yield* digestsOf(stock, { stock: [...rows.slice(0, -1), stockRow('item-other')] })).not.toEqual(counted);
+  }),
+);
+
+it.effect('answers 409 when every unit of a request conflicts, on a durable and on a synchronous route', () =>
+  Effect.gen(function* conflictsWhole() {
+    const { dispatched, post } = yield* unitServer(() => Effect.fail(symmyFixtureIntentConflictProblem));
+    const stock = Array.from({ length: 200 }, (_, index) => stockRow(`item-${index}`));
+    for (const [path, payload] of [
+      [SYMMY_ROUTES.productsBatch.path, manyProducts(200)],
+      [SYMMY_ROUTES.inventoryStockBatch.path, { stock }],
+    ] as const) {
+      dispatched.length = 0;
+      const response = yield* post(path, payload);
+      expect(response.status).toBe(409);
+      expect(yield* Effect.promise(() => response.json())).toEqual(symmyFixtureIntentConflictProblem);
+      expect(dispatched).toHaveLength(2);
+    }
+  }),
+);
+
+it.effect('answers the handle of an admitted first unit although a later refusal could not be recorded', () =>
+  Effect.gen(function* answersHandle() {
+    // The route is retired between the units, or the key of the unit already names other rows.
+    for (const problem of [symmyRouteDeniedProblem('route_not_enrolled'), symmyFixtureIntentConflictProblem]) {
+      const { dispatched, post } = yield* unitServer(
+        (index) => (index === 2 ? Effect.fail(problem) : Effect.void),
+        undefined,
+        () => Effect.fail(problem),
+      );
+      const response = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(500));
+      expect(response.status).toBe(202);
+      expect(yield* Effect.promise(() => response.json())).toEqual({ jobId: unitJobId(0), status: 'queued' });
+      expect(admittedUnits(dispatched.filter(isRecord))).toEqual(expectedUnits(4).slice(2, 3));
+    }
+  }),
+);
+
+it.effect('answers why the first unit was refused when its refusal could not be recorded', () =>
+  Effect.gen(function* answersRefusal() {
+    const { post } = yield* unitServer(
+      (index) => (index === 0 ? Effect.fail(privacyRefusedProblem) : Effect.void),
+      undefined,
+      () => Effect.fail(symmyRouteDeniedProblem('route_not_enrolled')),
+    );
+    const response = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(500));
+    expect(response.status).toBe(403);
+    expect(yield* Effect.promise(() => response.json())).toEqual(privacyRefusedProblem);
+  }),
+);
+
+it.effect('fails with the retryable problem of a record, so that a repeat records the refusal', () =>
+  Effect.gen(function* retriesRecord() {
+    let reachable = false;
+    const { post } = yield* unitServer(
+      (index) => (index === 1 ? Effect.fail(privacyRefusedProblem) : Effect.void),
+      undefined,
+      () => (reachable ? Effect.void : Effect.fail(symmyUnavailableProblem)),
+    );
+    expect((yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(500))).status).toBe(503);
+    reachable = true;
+    expect((yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(500))).status).toBe(202);
+  }),
+);
+
+it.effect('refuses a caller key of the shape OntOS names its units by, on every write route', () =>
+  Effect.gen(function* refusesDerivedKeys() {
+    const { dispatched, post } = yield* unitServer();
+    const derived = `u0-2-${idempotencyKeyDigest}`;
+    const writes = Object.values({ ...SYMMY_ROUTES, ...SYMMY_FIXTURE_ROUTES }).filter(
+      ({ method }) => method === 'POST',
+    );
+    expect(writes).toHaveLength(9);
+    for (const definition of writes) {
+      const path = definition.path.replace('{code}', groupCode);
+      const payload = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(routeBody(path).body);
+      const refused = yield* post(path, payload, derived);
+      expect(refused.status, path).toBe(400);
+      expect(yield* Effect.promise(() => refused.json()), path).toEqual(symmyInvalidProblem);
+      expect(dispatched, path).toEqual([]);
+      // The same body reaches its owner under a key that only resembles it.
+      yield* post(path, payload, `${derived}0`);
+      expect(admittedUnits(dispatched), path).toEqual([{ key: `${derived}0`, part: null }]);
+      dispatched.length = 0;
+    }
+    // Every other write endpoint, the demo exchanges included, declares the same header.
+    const endpoints = Object.values(ShellAuthenticationApi.groups.symmy.endpoints).filter(
+      ({ method }) => method === 'POST',
+    );
+    expect(endpoints.length).toBeGreaterThan(writes.length);
+    for (const { headers, name } of endpoints) {
+      assert.isDefined(headers);
+      const accepts = (key: string) =>
+        Option.isSome(Schema.decodeUnknownOption(Schema.toEncoded(headers))({ 'idempotency-key': key })) &&
+        Schema.is(headers)({ 'idempotency-key': key });
+      expect([accepts(derived), accepts(idempotencyKey)], name).toEqual([false, true]);
+    }
+  }),
+);
+
+it.effect('fails the whole request with the retryable problem of the unit that failed', () =>
+  Effect.gen(function* failsWithUnit() {
+    const unavailable = yield* unitServer((index) =>
+      index === 1 ? Effect.fail(symmyUnavailableProblem) : Effect.void,
+    );
+    const stock = Array.from({ length: 200 }, (_, index) => stockRow(`item-${index}`));
+    const response = yield* unavailable.post(SYMMY_ROUTES.inventoryStockBatch.path, { stock });
+    expect(response.status).toBe(503);
+    expect(yield* Effect.promise(() => response.json())).not.toHaveProperty('items');
+  }),
+);
 
 it.effect('accepts a request some units of which are refused, and records each refusal under its unit', () =>
   Effect.gen(function* acceptsMixed() {
@@ -1464,8 +1592,8 @@ it.effect('answers a 500-row stock request with one result per row in request or
         outcome: 'accepted',
       })),
     });
-    // A synchronous unit is answered in the same call, so it names no part of a polled request.
-    expect(admittedUnits(dispatched)).toEqual(expectedUnits(4).map(({ key }) => ({ key, part: null })));
+    // A synchronous unit names its part too: its owner keeps the caller's key to one body.
+    expect(admittedUnits(dispatched)).toEqual(expectedUnits(4));
     expect(flight.peak).toBeGreaterThan(1);
   }),
 );
@@ -2205,7 +2333,7 @@ it.effect('admits every unit of a large request through the governed route with 
         [rows.slice(0, 128), rows.slice(128)].map((unit, index) => ({
           customers: unit,
           idempotencyKey: units[index]?.key,
-          requestPart: units[index]?.part,
+          requestPart: { bodyDigest: expect.stringMatching(/^[0-9a-f]{64}$/u), ...units[index]?.part },
           routeKey: 'customersBatch',
         })),
       ),
@@ -2231,7 +2359,7 @@ it.effect('admits every unit of a large request through the governed route with 
       customers: rows.slice(128),
       idempotencyKey: units[1]?.key,
       refusal: privacyRefused,
-      requestPart: units[1]?.part,
+      requestPart: { bodyDigest: expect.stringMatching(/^[0-9a-f]{64}$/u), ...units[1]?.part },
       routeKey: 'customersBatch',
     });
   }),
@@ -2378,7 +2506,7 @@ it.effect('fences the public customer groups on the owner definitions and return
         return Response.json(groupRoute(definitionRead));
       }
       if (path.endsWith('/reads/customer-group-definition-source')) {
-        return Response.json(JSON.stringify(body).includes('"bound-group"') ? boundGroup : { _tag: 'ABSENT' });
+        return Response.json({ ...boundGroup, furtherResults: [{ _tag: 'ABSENT' }] });
       }
       return Response.json({ items: results });
     };
@@ -2419,7 +2547,6 @@ it.effect('fences the public customer groups on the owner definitions and return
     expect(paths).toEqual([
       `${releasePath}/reads/symmy-route-context`,
       definitionPath,
-      definitionPath,
       `${releasePath}/symmy-integration/actions/admit-symmy-sync`,
     ]);
     const authority = {
@@ -2430,8 +2557,7 @@ it.effect('fences the public customer groups on the owner definitions and return
       route: { id: internalRoute.sourceRouteId, revision: internalRoute.sourceRouteRevision },
     };
     expect(bodies.slice(1)).toEqual([
-      { ...authority, recordId: 'bound-group' },
-      { ...authority, recordId: 'new-group' },
+      { ...authority, furtherRecordIds: ['new-group'], recordId: 'bound-group' },
       {
         customerGroups: [customerGroupRow('bound-group'), customerGroupRow('new-group')],
         groupFacts: [
@@ -2463,6 +2589,438 @@ it.effect('fences the public customer groups on the owner definitions and return
     expect((yield* post()).status).toBe(403);
     expect(paths).toEqual([`${releasePath}/reads/symmy-route-context`]);
     expect(audiences).not.toContain('commerce-customer-context');
+  }),
+);
+
+it.effect('admits every unit of a synchronous request through the governed route with its part of the request', () =>
+  Effect.gen(function* governedSynchronousUnits() {
+    const admitted: Schema.Json[] = [];
+    const codes = Array.from({ length: 129 }, (_, index) => `group-${index}`);
+    const outcomes = yield* Effect.forEach(
+      codes,
+      (code) => stockOutcome({ itemKey: code.replace('group-', 'item-') }).pipe(Effect.map((item) => ({ code, item }))),
+      { concurrency: 1 },
+    );
+    const ownerFetch: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const body = Schema.decodeUnknownSync(Schema.Json)(await request.json());
+      if (new URL(request.url).pathname.endsWith('/reads/symmy-route-context')) {
+        // The receipt of a saved admission: the owner facts of a new one are another test's.
+        return Response.json({
+          ...internalRoute,
+          allowedOwnerOperations: [],
+          replayIdempotencyDigest: 'c'.repeat(64),
+          sourceEntityKind: 'CUSTOMER_GROUP',
+          sourceNamespace: 'internal-groups',
+        });
+      }
+      admitted.push(body);
+      const { customerGroups = [] } = Schema.decodeUnknownSync(AdmitSymmySyncPayloadSchema, {
+        onExcessProperty: 'error',
+      })(body);
+      const unitCodes = new Set(customerGroups.map(({ code }) => code));
+      return Response.json({ items: outcomes.flatMap(({ code, item }) => (unitCodes.has(code) ? [item] : [])) });
+    };
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        start({
+          acquireOwnerAssertion: () =>
+            Effect.succeed({
+              apiBaseUrl,
+              assertion: Redacted.make('fresh-scoped-sync-assertion'),
+              compositionRevision: revision,
+            }),
+          dispatch: makeSymmyGovernedDispatch(Effect.succeed('internal-sync-correlation')),
+          ownerFetch,
+        }),
+      ),
+      (fixture) => Effect.promise(fixture.dispose),
+    );
+    const response = yield* Effect.promise(() =>
+      server.request(SYMMY_ROUTES.customerGroupsBatch.path, {
+        body: customerGroupsJson(codes).body,
+        headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-api-key': validKey },
+        method: 'POST',
+      }),
+    );
+    expect(response.status).toBe(200);
+    const units = expectedUnits(2);
+    expect(admitted).toHaveLength(2);
+    expect(admitted).toEqual(
+      expect.arrayContaining(
+        [codes.slice(0, 128), codes.slice(128)].map((unit, index) => ({
+          customerGroups: unit.map(customerGroupRow),
+          idempotencyKey: units[index]?.key,
+          requestPart: { bodyDigest: expect.stringMatching(/^[0-9a-f]{64}$/u), ...units[index]?.part },
+          routeKey: 'customerGroupsBatch',
+        })),
+      ),
+    );
+  }),
+);
+
+const inventoryRef = (kind: string, resourceId: string) => ({
+  moduleId: 'commerce.inventory',
+  resourceId,
+  resourceType: `commerce.inventory.${kind}`,
+  tenantId: regionsMarketRef.tenantId,
+});
+const inventorySource = {
+  customerConfigurationId: 'configuration',
+  externalScope: 'erp-stock',
+  issuer: { backendId: 'erp-backend', backendKind: 'external_business_system' },
+  locations: [
+    {
+      locationKey: 'warehouse-1',
+      stockLocationRef: inventoryRef('stock-location', '55555555-5555-4555-8555-555555555555'),
+    },
+  ],
+  namespace: 'erp-items',
+  policyRef: inventoryRef('source-provisioning-policy', '44444444-4444-4444-8444-444444444444'),
+  unitRef: stockUnitRef,
+};
+const rowOwnerRoute = {
+  ...internalRoute,
+  allowedOwnerOperations: [
+    {
+      entrypointKey: 'commerce.inventory.api.source-stock-position-resolution',
+      moduleId: 'commerce.inventory',
+      schemaVersion: '1',
+    },
+    groupOperation('commerce.customer-context.api.customer-group-definition-source'),
+  ],
+  inventorySource,
+  tenantId: regionsMarketRef.tenantId,
+};
+const ownerProblem = (tag: string, status: number, fields: Readonly<Record<string, boolean | string>> = {}) =>
+  Response.json(
+    {
+      ...fields,
+      _tag: tag,
+      detail: 'Refused',
+      status,
+      title: 'Refused',
+      type: 'https://ontos.dev/problems/test-owner',
+    },
+    { headers: { 'content-type': 'application/problem+json' }, status },
+  );
+const SyncAnswersSchema = Schema.Struct({
+  items: Schema.Array(
+    Schema.Struct({
+      effects: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
+      itemId: SymmyItemOutcomeSchema.fields.itemId,
+      outcome: Schema.String,
+    }),
+  ),
+});
+/** What a test changes between two requests: how Inventory answers, and whether the route takes new admissions. */
+interface RowOwnersMode {
+  inventory: 'answers' | 'away' | 'short';
+  retired: boolean;
+}
+/**
+ * The owners of a synchronous request, as they keep it: the integration saves an admission per key with the rows it was
+ * sent and the ones it was told are unresolved, replays it for the same rows and refuses others. `held` are the item
+ * keys Inventory cannot take and the group codes another route stored, each with the reason Inventory gives.
+ */
+const rowOwners = Effect.fn('SymmyIngressTest.rowOwners')(function* rowOwnersFixture() {
+  const held = new Map<string, string>();
+  const mode: RowOwnersMode = { inventory: 'answers', retired: false };
+  const saved = new Map<string, { readonly intent: string; readonly unresolved: ReadonlySet<number> }>();
+  const admissions: (typeof AdmitSymmySyncPayloadSchema.Type)[] = [];
+  let applied = 0;
+  const resolutionOf = (itemKey: string) => {
+    const reason = held.get(itemKey);
+    return reason === undefined
+      ? {
+          _tag: 'RESOLVED',
+          policyRef: inventorySource.policyRef,
+          positionRef: inventoryRef('stock-position', '88888888-8888-4888-8888-888888888888'),
+          stockItemRef: inventoryRef('stock-item', '77777777-7777-4777-8777-777777777777'),
+          stockLocationRef: inventorySource.locations[0]?.stockLocationRef,
+        }
+      : { _tag: 'UNRESOLVED', reason };
+  };
+  const resolve = (body: Schema.Json) => {
+    if (mode.inventory === 'away') {
+      return ownerProblem('SourceStockPositionResolutionUnavailableProblem', 503, { retryable: true });
+    }
+    const { furtherRows = [], itemKey } = Schema.decodeUnknownSync(SourceStockPositionResolutionRequestSchema)(body);
+    return Response.json(
+      mode.inventory === 'short'
+        ? resolutionOf(itemKey)
+        : { ...resolutionOf(itemKey), furtherResolutions: furtherRows.map((row) => resolutionOf(row.itemKey)) },
+    );
+  };
+  const define = (body: Schema.Json) => {
+    const { furtherRecordIds = [], recordId } = Schema.decodeUnknownSync(
+      CustomerGroupDefinitionSourceRequestSchema.members[0],
+    )(body);
+    return held.has(recordId)
+      ? ownerProblem('CustomerGroupDefinitionSourceForbiddenProblem', 403)
+      : Response.json({
+          _tag: 'ABSENT',
+          furtherResults: furtherRecordIds.map((code) => ({ _tag: held.has(code) ? 'DENIED' : 'ABSENT' })),
+        });
+  };
+  const admit = (body: Schema.Json) => {
+    const payload = Schema.decodeUnknownSync(AdmitSymmySyncPayloadSchema, { onExcessProperty: 'error' })(body);
+    admissions.push(payload);
+    const rows = payload.stock ?? payload.customerGroups ?? [];
+    const intent = JSON.stringify([rows, payload.requestPart ?? null]);
+    const known = saved.get(payload.idempotencyKey);
+    if (known !== undefined && known.intent !== intent) {
+      return ownerProblem('AdmitSymmySyncActionConflictProblem', 409, { code: 'symmy_sync_intent_conflict' });
+    }
+    const admission = known ?? { intent, unresolved: new Set<number>(payload.unresolvedRows) };
+    saved.set(payload.idempotencyKey, admission);
+    applied += known === undefined ? rows.length - admission.unresolved.size : 0;
+    const [owner, branchKind] =
+      payload.stock === undefined
+        ? ['commerce.customer-context', 'CustomerHint']
+        : ['commerce.inventory', 'StockProvisioningHint'];
+    const idOf = (family: string, index: number) =>
+      `${family.repeat(8)}-0000-4000-8000-${[...saved.keys()].indexOf(payload.idempotencyKey).toString(16).padStart(4, '0')}${index.toString(16).padStart(8, '0')}`;
+    return Response.json({
+      items: rows.map((_row, index) => ({
+        effects: [
+          admission.unresolved.has(index)
+            ? { branchId: idOf('4', index), branchKind, owner, reason: 'missing_context', status: 'unsupported' }
+            : {
+                effectId: idOf('2', index),
+                owner,
+                ...(known === undefined
+                  ? { status: 'accepted_change' }
+                  : { originalStatus: 'accepted_change', status: 'duplicate' }),
+              },
+        ],
+        itemId: idOf('3', index),
+      })),
+    });
+  };
+  const ownerFetch: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    const body = Schema.decodeUnknownSync(Schema.Json)(await request.json());
+    if (path.endsWith('/reads/symmy-route-context')) {
+      const { replayIdempotencyKey = '', routeKey } = Schema.decodeUnknownSync(SymmyRouteContextRequestSchema)(body);
+      const route = {
+        ...rowOwnerRoute,
+        sourceEntityKind: routeKey === 'customerGroupsBatch' ? 'CUSTOMER_GROUP' : 'STOCK',
+      };
+      if (saved.has(replayIdempotencyKey)) {
+        return Response.json({ ...route, allowedOwnerOperations: [], replayIdempotencyDigest: 'c'.repeat(64) });
+      }
+      return mode.retired ? ownerProblem('SymmyRouteContextForbiddenProblem', 403) : Response.json(route);
+    }
+    if (path.endsWith('/reads/source-stock-position-resolution')) {
+      return resolve(body);
+    }
+    return path.endsWith('/reads/customer-group-definition-source') ? define(body) : admit(body);
+  };
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      start({
+        acquireOwnerAssertion: ({ audience }) =>
+          Effect.succeed({
+            apiBaseUrl: moduleReleaseApiBaseUrl(audience, 'fixture-build'),
+            assertion: Redacted.make(`fresh-${audience}-assertion`),
+            compositionRevision: revision,
+          }),
+        dispatch: makeSymmyGovernedDispatch(Effect.succeed('internal-sync-correlation')),
+        ownerFetch,
+      }),
+    ),
+    (fixture) => Effect.promise(fixture.dispose),
+  );
+  const post = (path: string, payload: Schema.Json) =>
+    Effect.promise(() =>
+      server.request(path, {
+        body: JSON.stringify(payload),
+        headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-api-key': validKey },
+        method: 'POST',
+      }),
+    );
+  /** The items of a request that is answered, by their row. */
+  const answer = (path: string, payload: Schema.Json) =>
+    post(path, payload).pipe(
+      Effect.tap(({ status }) => Effect.sync(() => expect(status).toBe(200))),
+      Effect.flatMap((response) => Effect.promise(() => response.json())),
+      Effect.flatMap(Schema.decodeUnknownEffect(SyncAnswersSchema)),
+      Effect.map(({ items }) => items),
+    );
+  return { admissions, answer, applied: () => applied, held, mode, post };
+});
+const stockPath = SYMMY_ROUTES.inventoryStockBatch.path;
+const stockRows = (count: number) => Array.from({ length: count }, (_, index) => stockRow(`item-${index}`));
+const refusedRow = (reason: string, status: string) => ({
+  effects: [{ owner: 'integration.symmy', reason, status }],
+  outcome: 'not_accepted',
+});
+const withoutIndex = <Item>(items: readonly Item[], left: number) => items.filter((_item, index) => index !== left);
+
+it.effect('applies 499 of 500 stock rows, names the unprovisioned one, and applies it once its product exists', () =>
+  Effect.gen(function* oneUnprovisionedRow() {
+    const { admissions, answer, applied, held, post } = yield* rowOwners();
+    held.set('item-300', 'ITEM_NOT_PROVISIONED');
+    const request = { stock: stockRows(500) };
+    const first = yield* answer(stockPath, request);
+    expect(first).toHaveLength(500);
+    expect(first[300]).toMatchObject(refusedRow('ITEM_NOT_PROVISIONED', 'unresolved'));
+    expect(withoutIndex(first, 300).every(({ outcome }) => outcome === 'accepted')).toBe(true);
+    expect(applied()).toBe(499);
+    // The unit keeps all its rows as the caller's intent and names the one it holds without an effect.
+    expect(admissions.map(({ stock = [], unresolvedRows }) => [stock.length, unresolvedRows])).toEqual(
+      expect.arrayContaining([
+        [128, undefined],
+        [128, [44]],
+        [116, undefined],
+      ]),
+    );
+
+    // Nothing changed: the row is refused again under the same item id, and no admission is added.
+    admissions.length = 0;
+    const waiting = yield* answer(stockPath, request);
+    expect(waiting[300]).toEqual(first[300]);
+    expect(admissions).toHaveLength(4);
+    expect(applied()).toBe(499);
+
+    held.clear();
+    admissions.length = 0;
+    const retried = yield* answer(stockPath, request);
+    expect(retried[300]).toMatchObject({ effects: [{ status: 'accepted_change' }], outcome: 'accepted' });
+    expect(withoutIndex(retried, 300).every(({ effects }) => effects[0]?.['status'] === 'duplicate')).toBe(true);
+    expect(withoutIndex(retried, 300).map(({ itemId }) => itemId)).toEqual(
+      withoutIndex(first, 300).map(({ itemId }) => itemId),
+    );
+    expect(applied()).toBe(500);
+    // Four units replay without owner facts, and the row left is admitted alone under a key of its own.
+    expect(admissions).toHaveLength(5);
+    const added = admissions.filter(({ stockFacts }) => stockFacts !== undefined);
+    expect(added.map(({ requestPart, stock = [] }) => [requestPart, stock.map(({ itemKey }) => itemKey)])).toEqual([
+      [undefined, ['item-300']],
+    ]);
+    expect(added[0]?.idempotencyKey).toMatch(/^u0-1-[0-9a-f]{64}$/u);
+
+    // Every later repeat is a replay of all of it.
+    const replayed = yield* answer(stockPath, request);
+    expect(replayed.every(({ effects }) => effects[0]?.['status'] === 'duplicate')).toBe(true);
+    expect(replayed.map(({ itemId }) => itemId)).toEqual(retried.map(({ itemId }) => itemId));
+    expect(applied()).toBe(500);
+
+    // The key stays the one body's.
+    const changed = { stock: [...stockRows(499), { ...stockRow('item-499'), revision: 'r2' }] };
+    expect((yield* post(stockPath, changed)).status).toBe(409);
+    expect(applied()).toBe(500);
+  }),
+);
+
+it.effect('applies the rows of a small stock request as their products appear, one repeat after another', () =>
+  Effect.gen(function* rowsAppear() {
+    const { answer, applied, held } = yield* rowOwners();
+    const request = { stock: stockRows(4) };
+    for (const itemKey of ['item-0', 'item-2', 'item-3']) {
+      held.set(itemKey, 'ITEM_NOT_PROVISIONED');
+    }
+    const outcomes = answer(stockPath, request).pipe(
+      Effect.map((items) => items.map(({ effects }) => effects[0]?.['status'])),
+    );
+    expect(yield* outcomes).toEqual(['unresolved', 'accepted_change', 'unresolved', 'unresolved']);
+    held.delete('item-2');
+    expect(yield* outcomes).toEqual(['unresolved', 'duplicate', 'accepted_change', 'unresolved']);
+    held.set('item-0', 'STOCK_ITEM_RETIRED');
+    held.delete('item-3');
+    expect(yield* outcomes).toEqual(['denied', 'duplicate', 'duplicate', 'accepted_change']);
+    held.clear();
+    expect(yield* outcomes).toEqual(['accepted_change', 'duplicate', 'duplicate', 'duplicate']);
+    expect(yield* outcomes).toEqual(['duplicate', 'duplicate', 'duplicate', 'duplicate']);
+    expect(applied()).toBe(4);
+  }),
+);
+
+it.effect('makes no admission for a unit of only unprovisioned stock rows', () =>
+  Effect.gen(function* onlyUnprovisioned() {
+    const { admissions, answer, applied, held } = yield* rowOwners();
+    const stock = stockRows(130);
+    for (const { itemKey } of stock.slice(0, 128)) {
+      held.set(itemKey, 'ITEM_NOT_PROVISIONED');
+    }
+    const first = yield* answer(stockPath, { stock });
+    expect(first.map(({ outcome }) => outcome)).toEqual(
+      stock.map((_row, index) => (index < 128 ? 'not_accepted' : 'accepted')),
+    );
+    expect(admissions.map((admission) => admission.stock?.length)).toEqual([2]);
+    // Only the unprovisioned rows: the request is answered row by row and nothing is saved under its key.
+    const small = yield* rowOwners();
+    small.held.set('item-0', 'ITEM_NOT_PROVISIONED');
+    small.held.set('item-1', 'POSITION_NOT_FOUND');
+    const refused = yield* small.answer(stockPath, { stock: stockRows(2) });
+    expect(refused).toMatchObject([
+      refusedRow('ITEM_NOT_PROVISIONED', 'unresolved'),
+      refusedRow('POSITION_NOT_FOUND', 'unresolved'),
+    ]);
+    expect(yield* small.answer(stockPath, { stock: stockRows(2) })).toEqual(refused);
+    expect(small.admissions).toEqual([]);
+
+    held.clear();
+    const retried = yield* answer(stockPath, { stock });
+    expect(retried.every(({ outcome }) => outcome === 'accepted')).toBe(true);
+    expect(applied()).toBe(130);
+  }),
+);
+
+it.effect('fails the whole stock request when Inventory is away, answers short or has no policy for the source', () =>
+  Effect.gen(function* requestProblems() {
+    const { admissions, held, mode, post } = yield* rowOwners();
+    const failure = post(stockPath, { stock: stockRows(130) }).pipe(
+      Effect.flatMap((response) =>
+        Effect.promise(() => response.json()).pipe(Effect.map((body) => ({ body, status: response.status }))),
+      ),
+    );
+    mode.inventory = 'away';
+    expect(yield* failure).toMatchObject({ body: { reason: 'OWNER_UNAVAILABLE', retryable: true }, status: 503 });
+    mode.inventory = 'short';
+    expect(yield* failure).toMatchObject({ body: { reason: 'OWNER_RESOLUTION_MISMATCH' }, status: 503 });
+    mode.inventory = 'answers';
+    held.set('item-0', 'POLICY_NOT_FOUND');
+    expect(yield* failure).toMatchObject({ body: { reason: 'POLICY_NOT_FOUND' }, status: 503 });
+    expect(admissions.every(({ stock = [] }) => stock.length === 2)).toBe(true);
+  }),
+);
+
+it.effect('keeps the answer of the applied rows when the rows left are refused for good', () =>
+  Effect.gen(function* restRefused() {
+    const { answer, held, mode } = yield* rowOwners();
+    held.set('item-1', 'ITEM_NOT_PROVISIONED');
+    yield* answer(stockPath, { stock: stockRows(3) });
+    // The route is retired: its saved admission still answers, and nothing new is admitted on it.
+    mode.retired = true;
+    expect((yield* answer(stockPath, { stock: stockRows(3) })).map(({ effects }) => effects)).toMatchObject([
+      [{ status: 'duplicate' }],
+      [{ reason: 'principal_not_allowed', status: 'denied' }],
+      [{ status: 'duplicate' }],
+    ]);
+  }),
+);
+
+it.effect('refuses only the customer groups another route stored, wherever they stand in the request', () =>
+  Effect.gen(function* foreignGroups() {
+    const { path } = SYMMY_ROUTES.customerGroupsBatch;
+    for (const foreign of [0, 1]) {
+      const { admissions, answer, applied, held, post } = yield* rowOwners();
+      const customerGroups = Array.from({ length: 128 }, (_, index) => customerGroupRow(`group-${index}`));
+      held.set(`group-${foreign}`, 'DENIED');
+      const first = yield* answer(path, { customerGroups });
+      expect(first[foreign]).toMatchObject(refusedRow('GROUP_OF_ANOTHER_ROUTE', 'denied'));
+      expect(withoutIndex(first, foreign).every(({ outcome }) => outcome === 'accepted')).toBe(true);
+      expect(admissions.map(({ unresolvedRows }) => unresolvedRows)).toEqual([[foreign]]);
+      expect((yield* answer(path, { customerGroups }))[foreign]).toEqual(first[foreign]);
+      expect(applied()).toBe(127);
+      held.clear();
+      expect((yield* answer(path, { customerGroups }))[foreign]).toMatchObject({ outcome: 'accepted' });
+      expect(applied()).toBe(128);
+      expect((yield* post(path, { customerGroups: customerGroups.slice(1) })).status).toBe(409);
+    }
   }),
 );
 

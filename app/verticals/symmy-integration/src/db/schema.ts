@@ -406,7 +406,9 @@ export const symmyImportJobs = symmyIntegrationSchema.table.withRLS(
     /**
      * The caller's request this job is one part of. A request of any size is cut into jobs by OntOS; the job of part 0
      * is the one the caller polls, and its status is read from every part. Null for a request that is one job.
+     * `requestBodyDigest` is the digest of the whole request body; null too for a part saved before the column was.
      */
+    requestBodyDigest: text('request_body_digest'),
     requestDigest: text('request_digest'),
     requestPart: integer('request_part'),
     requestParts: integer('request_parts'),
@@ -433,6 +435,11 @@ export const symmyImportJobs = symmyIntegrationSchema.table.withRLS(
         or (${table.requestDigest} is not null and ${table.requestPart} is not null and ${table.requestParts} is not null
           and ${table.requestDigest} ~ '^[0-9a-f]{64}$' and ${table.requestParts} >= 2
           and ${table.requestPart} between 0 and ${table.requestParts} - 1)`,
+    ),
+    check(
+      'symmy_import_jobs_request_body_ck',
+      sql`${table.requestBodyDigest} is null
+        or (${table.requestDigest} is not null and ${table.requestBodyDigest} ~ '^[0-9a-f]{64}$')`,
     ),
     check(
       'symmy_import_jobs_refusal_ck',
@@ -477,6 +484,11 @@ export const symmySyncAdmissions = symmyIntegrationSchema.table.withRLS(
     }>(),
     mappingVersion: text('mapping_version').notNull(),
     principalId: uuid('principal_id').notNull(),
+    /** The caller's request this admission is one part of, as `import_jobs` names it; null for a whole request. */
+    requestBodyDigest: text('request_body_digest'),
+    requestDigest: text('request_digest'),
+    requestPart: integer('request_part'),
+    requestParts: integer('request_parts'),
     retentionReceipt: jsonb('retention_receipt').$type<typeof SyncRetentionReceiptSchema.Encoded>(),
     routeId: uuid('route_id').notNull(),
     routeKey: text('route_key', {
@@ -487,6 +499,22 @@ export const symmySyncAdmissions = symmyIntegrationSchema.table.withRLS(
   },
   (table) => [
     unique('symmy_sync_admissions_request_uq').on(table.tenantId, table.routeId, table.idempotencyDigest),
+    unique('symmy_sync_admissions_request_part_uq').on(
+      table.tenantId,
+      table.routeId,
+      table.requestDigest,
+      table.requestParts,
+      table.requestPart,
+    ),
+    check(
+      'symmy_sync_admissions_request_part_ck',
+      sql`(${table.requestDigest} is null and ${table.requestPart} is null and ${table.requestParts} is null
+          and ${table.requestBodyDigest} is null)
+        or (${table.requestDigest} is not null and ${table.requestPart} is not null and ${table.requestParts} is not null
+          and ${table.requestBodyDigest} is not null
+          and ${table.requestDigest} ~ '^[0-9a-f]{64}$' and ${table.requestBodyDigest} ~ '^[0-9a-f]{64}$'
+          and ${table.requestParts} >= 2 and ${table.requestPart} between 0 and ${table.requestParts} - 1)`,
+    ),
     check(
       'symmy_sync_admissions_route_key_ck',
       sql`${table.routeKey} in ('customerGroupsBatch', 'inventoryStockBatch', 'invoicesBatch', 'priceListCustomersBatch')`,

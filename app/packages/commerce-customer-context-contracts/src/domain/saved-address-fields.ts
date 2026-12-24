@@ -4,7 +4,11 @@ import { Schema } from 'effect';
 import { CounterpartyPurchasingProfileViewRefSchema } from '../counterparty-refs.ts';
 import { RetailCustomerProfileViewRefSchema } from './customer-profile-ref.ts';
 
-const NonEmptyText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
+/**
+ * A line of an address, without the whitespace a client pads it with: padded or not it is one address, and storage
+ * refuses a padded line. A line that is only whitespace is refused like an empty one.
+ */
+const AddressLine = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 const CountryCode = Schema.String.check(Schema.isPattern(/^[A-Z]{2}$/u));
 
 export const AddressBookProfileSchema = Schema.Union([
@@ -24,12 +28,12 @@ export const AddressBookProfileSchema = Schema.Union([
 export type AddressBookProfile = typeof AddressBookProfileSchema.Type;
 
 export const PostalAddressSchema = Schema.Struct({
-  addressLine1: NonEmptyText,
-  addressLine2: Schema.optional(NonEmptyText),
-  city: NonEmptyText,
+  addressLine1: AddressLine,
+  addressLine2: Schema.optional(AddressLine),
+  city: AddressLine,
   countryCode: CountryCode,
-  postalCode: NonEmptyText,
-  region: Schema.optional(NonEmptyText),
+  postalCode: AddressLine,
+  region: Schema.optional(AddressLine),
 });
 export type PostalAddress = typeof PostalAddressSchema.Type;
 

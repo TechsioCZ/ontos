@@ -1,9 +1,9 @@
 import type { ActionRuntime, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { findPostgresFailure } from '@app/core-runtime';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 
 /* oxlint-disable anti-slop/no-conditional-empty-object-spread, effect-native/no-sequential-independent-yields, eslint/no-negated-condition, eslint/prefer-destructuring, perfectionist/sort-object-types, perfectionist/sort-objects, typescript/consistent-type-specifier-style -- Drizzle rows and optional SQL columns are decoded at this tenant-scoped persistence boundary; generated insert key order and transactional read ordering are intentional. expires: 2027-03-31. */
 import {
@@ -23,6 +23,8 @@ import {
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import { CreateProductResultSchema } from '../../shared/actions/create-product.ts';
 import type { CreateProductPayload, CreateProductResult } from '../../shared/actions/create-product.ts';
+import { isCatalogSourceRevision } from '../../shared/domain/catalog-source-correlation.ts';
+import type { CatalogSourceRevision } from '../../shared/domain/catalog-source-correlation.ts';
 import { UpdateProductResultSchema } from '../../shared/actions/update-product.ts';
 import type { UpdateProductResult } from '../../shared/actions/update-product.ts';
 import { ProductRevisionReferenceSchema } from '@app/catalog-selection-contracts/catalog-revision-reference';
@@ -35,6 +37,7 @@ import type { CatalogActionRecovery } from '../api/catalog-action-result-recover
 import { CatalogPersistenceConflict, CatalogPersistenceUnavailable } from './errors.ts';
 import { catalogSelectionEvidenceForScope } from './catalog-selection-evidence-service.ts';
 import type { CatalogSelectionEvidenceRequest } from './catalog-selection-evidence-service.ts';
+import { decideSourceFact } from './catalog-source-fact-heads.ts';
 import { catalogSourceProductIntentMatches } from './catalog-source-product-intent.ts';
 import { writeProductStaffEntry, writeStoredProductStaffEntry } from '../services/catalog-staff-index.service.ts';
 import {
@@ -75,7 +78,8 @@ export interface UpdateProductPersistenceInput {
   readonly actionInvocationId: string;
   readonly activateVariantId: string | undefined;
   readonly description?: string;
-  readonly expectedRevision: number;
+  /** The revision the caller read, or a source's claim that the lifecycle is as its own record left it. */
+  readonly expectedRevision: CatalogSourceRevision | number;
   readonly name?: string;
   readonly principalId: string;
   readonly productId: string;
@@ -134,7 +138,11 @@ const UpdateProductPersistenceOutcomeSchema = Schema.Union([
     product: ProductSchema,
   }),
   Schema.TaggedStruct('not_found', {}),
-  Schema.TaggedStruct('revision_conflict', { actualRevision: Schema.Finite }),
+  Schema.TaggedStruct('revision_conflict', {
+    actualRevision: Schema.Finite,
+    /** The revision at which the source that claimed the lifecycle as its own last stated it. */
+    statedRevision: Schema.optionalKey(Schema.Finite),
+  }),
   Schema.TaggedStruct('lifecycle_conflict', { product: ProductSchema }),
   Schema.TaggedStruct('variant_conflict', { product: ProductSchema }),
   Schema.TaggedStruct('not_catalog_ready', {
@@ -176,6 +184,8 @@ const CorrectProductPersistenceOutcomeSchema = Schema.Union([
 ]);
 type CorrectProductPersistenceOutcome = typeof CorrectProductPersistenceOutcomeSchema.Type;
 
+/** A caller that read the Product states no source fact, so its write moves no head. */
+const keepsNoHead = (_revision: number): Effect.Effect<void, CatalogPersistenceUnavailable> => Effect.void;
 const unavailable = (cause?: unknown): CatalogPersistenceUnavailable => {
   const failure = new CatalogPersistenceUnavailable({
     code: 'catalog_persistence_unavailable',
@@ -816,9 +826,97 @@ export const catalogPersistenceForScope = (
     return { _tag: 'retired' as const, product };
   });
 
+  /**
+   * The Product revision a lifecycle change is written against. A source that has not read the Product claims that its
+   * own record last set the lifecycle; the claim is decided on the newest lifecycle revision, because staff may have
+   * corrected other fields of the Product since.
+   */
+  const claimLifecycle = Effect.fn('CatalogPersistence.claimLifecycle')(function* claimLifecycle(
+    input: UpdateProductPersistenceInput,
+    existing: Pick<ProductFacts, 'lifecycle' | 'revision'>,
+  ) {
+    if (!isCatalogSourceRevision(input.expectedRevision)) {
+      return {
+        kind: 'WRITE' as const,
+        boundSource: false,
+        expectedRevision: input.expectedRevision,
+        record: keepsNoHead,
+      };
+    }
+    if (
+      input.targetLifecycle === undefined ||
+      input.activateVariantId !== undefined ||
+      input.sourceProduct !== undefined ||
+      input.name !== undefined ||
+      input.description !== undefined
+    ) {
+      return { kind: 'CONFLICT' as const, statedRevision: 0 };
+    }
+    // No update restores a retired Product, whoever retired it: the state machine below refuses it.
+    if (existing.lifecycle === 'RETIRED' && input.targetLifecycle !== 'RETIRED') {
+      return {
+        kind: 'WRITE' as const,
+        boundSource: false,
+        expectedRevision: existing.revision,
+        record: keepsNoHead,
+      };
+    }
+    const lifecycleRevisions = yield* transaction
+      .select({
+        actingPrincipalId: productRevisions.actingPrincipalId,
+        lifecycle: productRevisions.lifecycleState,
+        revision: productRevisions.revision,
+      })
+      .from(productRevisions)
+      .where(
+        and(
+          eq(productRevisions.tenantId, tenantId),
+          eq(productRevisions.productId, input.productId),
+          inArray(productRevisions.changeKind, ['CREATED', 'LIFECYCLE']),
+        ),
+      )
+      .orderBy(desc(productRevisions.revision))
+      .pipe(Effect.mapError(unavailable));
+    const decision = yield* decideSourceFact(
+      transaction,
+      scope,
+      input.expectedRevision,
+      { fact: 'LIFECYCLE', productId: input.productId },
+      {
+        revision: lifecycleRevisions[0]?.revision ?? 0,
+        same: existing.lifecycle === input.targetLifecycle,
+        stated: (principalId, confirmedRevision) => {
+          const row = lifecycleRevisions.find(
+            ({ actingPrincipalId, revision }) => actingPrincipalId === principalId || revision === confirmedRevision,
+          );
+          return Effect.succeed(
+            Option.fromUndefinedOr(row).pipe(
+              Option.map(({ lifecycle, revision }) => ({ restated: lifecycle === input.targetLifecycle, revision })),
+            ),
+          );
+        },
+      },
+      unavailable,
+    );
+    if (decision.kind === 'APPLY') {
+      return {
+        kind: 'WRITE' as const,
+        boundSource: true,
+        expectedRevision: existing.revision,
+        record: decision.record,
+      };
+    }
+    return decision.kind === 'UNCHANGED'
+      ? { kind: 'UNCHANGED' as const }
+      : {
+          kind: 'CONFLICT' as const,
+          statedRevision: decision.kind === 'UNSEEN_CHANGE' ? decision.statedRevision : 0,
+        };
+  });
+
   // oxlint-disable-next-line complexity -- Lifecycle and optimistic-concurrency branches are the complete Product update state machine. expires: 2027-03-31.
   const update: CatalogPersistence['update'] = Effect.fn('CatalogPersistence.update')(function* update(input) {
-    if (input.sourceProduct !== undefined) {
+    if (input.sourceProduct !== undefined || isCatalogSourceRevision(input.expectedRevision)) {
       yield* transaction
         .select({ productId: products.productId })
         .from(products)
@@ -835,6 +933,18 @@ export const catalogPersistenceForScope = (
     // Assessed only for an answer that states the Product as it was found; a changed Product is assessed once, after.
     const found = assessedProduct(current.value, selectionEvidence);
     const [initialVariant] = existing.variants;
+    const claim = yield* claimLifecycle(input, existing);
+    if (claim.kind === 'UNCHANGED') {
+      return { _tag: 'updated' as const, changed: false, product: yield* found };
+    }
+    if (claim.kind === 'CONFLICT') {
+      return {
+        _tag: 'revision_conflict' as const,
+        actualRevision: existing.revision,
+        statedRevision: claim.statedRevision,
+      };
+    }
+    const { expectedRevision } = claim;
     const sourceMatches = yield* catalogSourceProductIntentMatches(transaction, scope, {
       productRef: existing.productRef,
       sourceProduct: input.sourceProduct,
@@ -845,7 +955,7 @@ export const catalogPersistenceForScope = (
     }
     const adoptingSourceActivation =
       sourceMatches &&
-      input.expectedRevision === 1 &&
+      expectedRevision === 1 &&
       existing.revision === 2 &&
       input.targetLifecycle === 'ACTIVE' &&
       existing.lifecycle === 'ACTIVE' &&
@@ -856,13 +966,13 @@ export const catalogPersistenceForScope = (
       existing.description === input.sourceProduct?.description &&
       existing.variants.length === 1 &&
       initialVariant?.lifecycle === 'ACTIVE';
-    if (existing.revision !== input.expectedRevision && !adoptingSourceActivation) {
+    if (existing.revision !== expectedRevision && !adoptingSourceActivation) {
       return { _tag: 'revision_conflict' as const, actualRevision: existing.revision };
     }
     // The source that imported a Product may retire it, exactly as a retirement does, and may say so again.
     // Everyone else retires a Product only through RetireProduct.
     const sourceRetirement =
-      sourceMatches &&
+      (sourceMatches || claim.boundSource) &&
       input.targetLifecycle === 'RETIRED' &&
       input.activateVariantId === undefined &&
       input.name === undefined &&
@@ -880,12 +990,15 @@ export const catalogPersistenceForScope = (
       const retired = yield* retire({
         actionInvocationId: input.actionInvocationId,
         effectiveAt: DateTime.toDateUtc(yield* DateTime.now),
-        expectedRevision: input.expectedRevision,
+        expectedRevision,
         principalId: input.principalId,
         productId: input.productId,
         reason: input.reason,
         tenantId,
       });
+      if (Predicate.isTagged(retired, 'retired')) {
+        yield* claim.record(retired.product.revision);
+      }
       return Match.value(retired).pipe(
         Match.tag('retired', ({ product }) => ({ _tag: 'updated' as const, changed: true, product })),
         Match.tag('already_retired', ({ product }) => ({ _tag: 'updated' as const, changed: false, product })),
@@ -938,7 +1051,7 @@ export const catalogPersistenceForScope = (
         and(
           eq(products.productId, input.productId),
           eq(products.tenantId, tenantId),
-          eq(products.currentRevision, input.expectedRevision),
+          eq(products.currentRevision, expectedRevision),
         ),
       )
       .returning()
@@ -947,7 +1060,7 @@ export const catalogPersistenceForScope = (
       const [latest] = yield* getProductRow(transaction, tenantId, input.productId);
       return {
         _tag: 'revision_conflict' as const,
-        actualRevision: latest?.currentRevision ?? input.expectedRevision,
+        actualRevision: latest?.currentRevision ?? expectedRevision,
       };
     }
     yield* insertRevision(transaction, {
@@ -963,6 +1076,7 @@ export const catalogPersistenceForScope = (
       revision,
       tenantId,
     });
+    yield* claim.record(revision);
     if (lifecycle === 'ACTIVE' && existing.lifecycle !== 'ACTIVE') {
       yield* insertLifecycleEvent(transaction, {
         actionInvocationId: input.actionInvocationId,

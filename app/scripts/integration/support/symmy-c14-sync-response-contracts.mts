@@ -3,7 +3,6 @@ import { AdmitSymmySyncActionUnavailableProblemSchema } from '@app/symmy-integra
 import { Effect, Option, Schema } from 'effect';
 
 import {
-  SymmyStockDependencyNotReadyProblemSchema,
   SymmyStockInputProblemSchema,
   SymmyStockSourceUnavailableProblemSchema,
   SymmyUnavailableProblemSchema,
@@ -11,7 +10,6 @@ import {
 
 const unavailable = Schema.Union([GatewayUnavailableProblemSchema, SymmyUnavailableProblemSchema]);
 export const syncNegativeResponseSchemas = {
-  stockDependency: SymmyStockDependencyNotReadyProblemSchema,
   stockInput: SymmyStockInputProblemSchema,
   stockSourceUnavailable: SymmyStockSourceUnavailableProblemSchema,
   unavailable,
@@ -19,8 +17,6 @@ export const syncNegativeResponseSchemas = {
 
 const phaseSchema = Schema.Literals([
   'group-revoked-writer',
-  'stock-before-provisioning',
-  'stock-unprovisioned-row',
   'stock-unenrolled-location',
   'stock-unenrolled-unit',
   'stock-foreign-unit-tenant',
@@ -38,7 +34,6 @@ const tagSchema = Schema.Union([
   GatewayInternalProblemSchema.fields._tag,
   GatewayUnavailableProblemSchema.fields._tag,
   SymmyUnavailableProblemSchema.fields._tag,
-  SymmyStockDependencyNotReadyProblemSchema.fields._tag,
   SymmyStockInputProblemSchema.fields._tag,
   SymmyStockSourceUnavailableProblemSchema.fields._tag,
   AdmitSymmySyncActionUnavailableProblemSchema.fields._tag,

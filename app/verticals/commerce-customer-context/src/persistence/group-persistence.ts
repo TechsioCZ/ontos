@@ -192,6 +192,10 @@ const definitionSourceReadUnavailable = (cause?: unknown): ReadHandlerUnavailabl
   return failure;
 };
 
+/** How many further records the owner answered; undefined when the answer is of its own record alone. */
+const furtherAnswers = (result: CustomerGroupDefinitionSourceResponse): number | undefined =>
+  'furtherResults' in result ? result.furtherResults?.length : undefined;
+
 export const customerGroupDefinitionSourceServiceFactory: ReadServiceFactory<
   CustomerGroupDefinitionSourceReadServices
 > = (transaction, scope) =>
@@ -238,9 +242,13 @@ export const customerGroupDefinitionSourceServiceFactory: ReadServiceFactory<
           reason: 'The original source effect has a different immutable native intent',
         });
       }
-      return yield* Schema.decodeUnknownEffect(CustomerGroupDefinitionSourceResponseSchema, {
+      const result = yield* Schema.decodeUnknownEffect(CustomerGroupDefinitionSourceResponseSchema, {
         onExcessProperty: 'error',
       })(row.result).pipe(Effect.mapError(definitionSourceReadUnavailable));
+      if (input.mode === 'CURRENT' && furtherAnswers(result) !== input.furtherRecordIds?.length) {
+        return yield* definitionSourceReadUnavailable();
+      }
+      return result;
     }),
   });
 

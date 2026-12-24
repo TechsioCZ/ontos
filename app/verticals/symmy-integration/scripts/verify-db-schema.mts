@@ -200,6 +200,32 @@ const verifyUnsettledEffectIndex = Effect.fn('SymmySchema.verifyUnsettledEffectI
   }
 });
 
+/**
+ * The constraints that bind a caller's key to one request, in the durable jobs and in the synchronous admissions: the
+ * unique parts, which also serve the lookup of a key, and what a row may say of its request.
+ */
+const verifyRequestKeyBinding = Effect.fn('SymmySchema.verifyRequestKeyBinding')(function* verifyBinding(
+  client: PgClient.PgClient,
+) {
+  const [binding] = yield* client<{ readonly bound: boolean }>`
+    select (select count(*) from pg_catalog.pg_constraint c
+        where c.convalidated and (c.conrelid, c.conname, c.contype) in (
+          ('symmy_integration.import_jobs'::regclass, 'symmy_import_jobs_request_part_ck', 'c'),
+          ('symmy_integration.import_jobs'::regclass, 'symmy_import_jobs_request_body_ck', 'c'),
+          ('symmy_integration.sync_admissions'::regclass, 'symmy_sync_admissions_request_part_ck', 'c'))) = 3
+      and (select count(*) from (values
+          ('symmy_integration.import_jobs'::regclass, 'symmy_import_jobs_request_part_uq',
+            'UNIQUE (tenant_id, route_id, route_key, request_digest, request_parts, request_part)'),
+          ('symmy_integration.sync_admissions'::regclass, 'symmy_sync_admissions_request_part_uq',
+            'UNIQUE (tenant_id, route_id, request_digest, request_parts, request_part)')) expected(relation, name, definition)
+        join pg_catalog.pg_constraint c on c.conrelid = expected.relation and c.conname = expected.name
+          and pg_catalog.pg_get_constraintdef(c.oid) = expected.definition) = 2 as bound
+  `;
+  if (binding?.bound !== true) {
+    yield* new SymmySchemaVerificationError({ reason: 'Symmy request key constraints are absent or mismatched' });
+  }
+});
+
 export interface SymmyExecutionRoutineFacts {
   readonly definer: boolean;
   readonly name: string;
@@ -255,7 +281,9 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'replace_symmy_media_asset',
     'require_membership_order_binding',
     'require_membership_order_reservation',
+    'require_symmy_effect_pins',
     'reserve_symmy_membership_order',
+    'reserve_symmy_membership_orders',
     'restore_symmy_job_plan',
     'restrict_membership_pin_retirement',
     'settle_fenced_membership_orders',
@@ -279,6 +307,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'publish_route_execution_gate',
     'require_membership_order_binding',
     'require_membership_order_reservation',
+    'require_symmy_effect_pins',
     'restore_symmy_job_plan',
     'restrict_membership_pin_retirement',
     'settle_fenced_membership_orders',
@@ -451,7 +480,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
   }
   yield* verifyDemoMembershipTrigger(client);
   // The reservation, scoped dispatch pin and its non-removable authorities must all be enforced.
-  const [membershipLedger] = yield* client<{ enabled: boolean }>`
+  const [ledgerTriggers] = yield* client<{ enabled: boolean }>`
     select (select count(*) from pg_catalog.pg_trigger t where t.tgenabled = 'O' and (
         (t.tgrelid = 'symmy_integration.job_effects'::regclass
           and t.tgname = 'symmy_membership_reservation_at_commit' and t.tgdeferrable and t.tginitdeferred
@@ -468,17 +497,22 @@ const verification = Effect.gen(function* verifySymmySchema() {
           and t.tgname = 'symmy_job_routes_membership_contract'
           and t.tgqual is null and cardinality(t.tgattr::smallint[])=0 and t.tgtype = 23 -- row-level BEFORE INSERT and UPDATE
           and t.tgfoid = to_regprocedure('symmy_integration.guard_symmy_membership_route()'))
+        -- A claim trusts an effect row to be the one its plan pins, because every insert is checked.
+        or (t.tgtype=4 and t.tgqual is null and t.tgnewtable = 'planned' -- statement-level AFTER INSERT
+          and t.tgrelid='symmy_integration.job_effects'::regclass and t.tgname='symmy_job_effects_pinned'
+          and t.tgfoid=to_regprocedure('symmy_integration.require_symmy_effect_pins()'))
         or (t.tgtype=19 and t.tgrelid='symmy_integration.job_effects'::regclass and t.tgname='membership_pin_authority'
           and t.tgfoid=to_regprocedure('symmy_integration.lock_membership_pin_authority()'))
         or (t.tgtype=17 and t.tgfoid=to_regprocedure('symmy_integration.restrict_membership_pin_retirement()')
           and (t.tgrelid,t.tgname) in (('core.access_workload_bindings'::regclass,'membership_pin_workload_retirement'),
              ('core.principals'::regclass,'membership_pin_executor_retirement'),('core.outbox_deliveries'::regclass,'membership_pin_delivery_retirement')))
-      )) = 7 as enabled`;
-  if (!(membershipLedger?.enabled ?? false)) {
-    yield* new SymmySchemaVerificationError({ reason: 'Membership ledger triggers mismatch' });
+      )) = 8 as enabled`;
+  if (!(ledgerTriggers?.enabled ?? false)) {
+    yield* new SymmySchemaVerificationError({ reason: 'Membership ledger or effect pin triggers mismatch' });
   }
   yield* verifyRouteEnrollmentRecords(client);
   yield* verifyUnsettledEffectIndex(client);
+  yield* verifyRequestKeyBinding(client);
   const routines = yield* client<SymmyExecutionRoutineFacts>`
     select p.proname as name, p.prosecdef as definer, pg_catalog.pg_get_function_result(p.oid) as result_type,
       exists(select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a

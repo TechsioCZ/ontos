@@ -40,18 +40,19 @@ describe('Symmy price lists batch upsert request', () => {
     expect(decoded.priceLists[0].effectiveFrom).toBe('2026-01-01T00:00:00.000Z');
   });
 
-  it('limits the request to sixteen price lists', () => {
-    expect(accepts({ priceLists: Array.from({ length: 16 }, () => list) })).toBe(true);
-    expect(accepts({ priceLists: Array.from({ length: 17 }, () => list) })).toBe(false);
+  // No route limits its rows any more: OntOS cuts a large request into jobs itself (symmyAdmissionUnits).
+  it('accepts any number of price lists from one up', () => {
+    expect(accepts({ priceLists: Array.from({ length: 500 }, () => list) })).toBe(true);
     expect(accepts({ priceLists: [] })).toBe(false);
     expect(accepts({})).toBe(false);
   });
 
-  it('limits price lists and prices together to sixteen', () => {
-    expect(accepts({ priceLists: [{ ...list, prices: Array.from({ length: 15 }, () => price) }] })).toBe(true);
-    expect(accepts({ priceLists: [{ ...list, prices: Array.from({ length: 16 }, () => price) }] })).toBe(false);
+  it('accepts any number of prices on a list, and checks each of them', () => {
+    const many = Array.from({ length: 500 }, () => price);
+    expect(accepts(withPrices(many))).toBe(true);
+    expect(accepts(withPrices([...many, { ...price, amount: '-1' }]))).toBe(false);
     const tenEach = Array.from({ length: 10 }, () => ({ ...list, prices: Array.from({ length: 10 }, () => price) }));
-    expect(accepts({ priceLists: tenEach })).toBe(false);
+    expect(accepts({ priceLists: tenEach })).toBe(true);
   });
 
   it('requires code, businessCode, name, description, purpose and effectiveFrom', () => {

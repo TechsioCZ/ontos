@@ -12,11 +12,12 @@ const accepts = (body: Body) => Result.isSuccess(decode(body));
 const many = (count: number) => Array.from({ length: count }, (_, index) => ({ customerId: `AKROS-${index}` }));
 
 describe('Symmy customers of a selected customer group', () => {
-  it('accepts one to sixteen customers, each named by the ERP customer id it sent to POST /customers/batch', () => {
+  // No route limits its rows any more: OntOS cuts a large request into jobs itself (symmyAdmissionUnits).
+  it('accepts any number of customers, each named by the ERP customer id it sent to POST /customers/batch', () => {
     expect(accepts({ customers: [{ customerId: 'AKROS-0001' }] })).toBe(true);
     expect(accepts({ customers: [{ customerId: 'Zákazník Žluťoučký / 42' }] })).toBe(true);
-    expect(accepts({ customers: many(16) })).toBe(true);
-    expect(accepts({ customers: many(17) })).toBe(false);
+    expect(accepts({ customers: many(500) })).toBe(true);
+    expect(accepts({ customers: [...many(500), { customerId: 'AKROS-0' }] })).toBe(false);
     expect(accepts({ customers: [] })).toBe(false);
     expect(accepts({})).toBe(false);
   });

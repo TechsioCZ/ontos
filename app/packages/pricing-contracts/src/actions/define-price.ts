@@ -2,8 +2,11 @@ import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-
 import { PricingCurrencyCodeSchema, PricingInstantSchema } from '../apis/current-supported-currencies.ts';
 import { PriceIdentityKeySchema, PriceNonNegativeDecimalSchema } from '../domain/price-definition.ts';
 import {
-  PriceSourceAssertionAssessmentSchema,
+  PriceSourceAssertionAcceptedSchema,
+  PriceSourceAssertionDependencyFailureSchema,
+  PriceSourceAssertionHeldSchema,
   PriceSourceAssertionInputSchema,
+  PriceSourceAssertionInvalidSchema,
 } from '../domain/price-source-provenance.ts';
 import { PriceRefSchema } from '../resources/price.ts';
 import { Schema } from 'effect';
@@ -34,5 +37,17 @@ export const DefinePricePayloadSchema = Schema.Struct({
 );
 export type DefinePricePayload = typeof DefinePricePayloadSchema.Type;
 
-export const DefinePriceResultSchema = PriceSourceAssertionAssessmentSchema;
+export const DefinePriceResultSchema = Schema.Union([
+  Schema.Struct({
+    ...PriceSourceAssertionAcceptedSchema.fields,
+    /**
+     * What the definition did: a first revision of a new Price, the next revision of an existing one, or nothing because
+     * the amount already stands. A reply Pricing saved before it stated this has none.
+     */
+    change: Schema.optionalKey(Schema.Literals(['CREATED', 'REUSED', 'REVISED'])),
+  }),
+  PriceSourceAssertionInvalidSchema,
+  PriceSourceAssertionHeldSchema,
+  PriceSourceAssertionDependencyFailureSchema,
+]);
 export type DefinePriceResult = typeof DefinePriceResultSchema.Type;

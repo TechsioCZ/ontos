@@ -59,11 +59,14 @@ import type {
 import { ProfileReconciliationOwnerVerificationFailure } from '../profile-reconciliation-owner-verifier-error.ts';
 import type { SavedAddressStaffFacts } from './saved-address-staff-search.ts';
 
+/** A stored address line. The CHECK constraints refuse surrounding spaces only: a line saved earlier may end in a tab. */
+const StoredAddressLine = Schema.OptionFromNullOr(Schema.Trim);
+
 export const AddressRowSchema = Schema.Struct({
-  address_line_1: Schema.OptionFromNullOr(Schema.String),
-  address_line_2: Schema.OptionFromNullOr(Schema.String),
-  administrative_area: Schema.OptionFromNullOr(Schema.String),
-  city: Schema.OptionFromNullOr(Schema.String),
+  address_line_1: StoredAddressLine,
+  address_line_2: StoredAddressLine,
+  administrative_area: StoredAddressLine,
+  city: StoredAddressLine,
   cleared_purposes: Schema.Array(SavedAddressPurposeSchema),
   country_code: Schema.OptionFromNullOr(Schema.String),
   label: Schema.OptionFromNullOr(Schema.String),
@@ -89,7 +92,7 @@ export const AddressRowSchema = Schema.Struct({
   party_contact_point_revision: Schema.OptionFromNullOr(Schema.Int),
   party_resource_id: Schema.OptionFromNullOr(Schema.String),
   phone_number: Schema.OptionFromNullOr(Schema.String),
-  postal_code: Schema.OptionFromNullOr(Schema.String),
+  postal_code: StoredAddressLine,
   purposes: Schema.Array(SavedAddressPurposeSchema),
   recipient_name: Schema.OptionFromNullOr(Schema.String),
   revision: Schema.Int,
@@ -383,33 +386,8 @@ const profileValues = (profile: AddressBookProfile) =>
     profile.kind === 'COUNTERPARTY' ? profile.counterpartyRef.resourceId : null,
   ] as const;
 
-/**
- * A stored address line carries no surrounding whitespace and an empty one is none, as its CHECK constraints require.
- * A client's address book often pads its lines; sent as they are, they broke a constraint and the write answered
- * "unavailable" on every retry. A required line that is only whitespace stays empty: the routine refuses it as invalid.
- */
-const storedPostalAddress = (address: PostalAddress): PostalAddress => {
-  const stored = {
-    addressLine1: address.addressLine1.trim(),
-    city: address.city.trim(),
-    countryCode: address.countryCode,
-    postalCode: address.postalCode.trim(),
-  };
-  const addressLine2 = address.addressLine2?.trim() ?? '';
-  if (addressLine2 !== '') {
-    Object.assign(stored, { addressLine2 });
-  }
-  const region = address.region?.trim() ?? '';
-  if (region !== '') {
-    Object.assign(stored, { region });
-  }
-  return stored;
-};
-
 const postalJson = (origin: SavedAddressOrigin | undefined): PostalAddress | null =>
-  origin?.kind === 'COMMERCE_ONLY' && origin.postalAddress !== undefined
-    ? storedPostalAddress(origin.postalAddress)
-    : null;
+  origin?.kind === 'COMMERCE_ONLY' && origin.postalAddress !== undefined ? origin.postalAddress : null;
 
 const sourceFields = (origin: SavedAddressOrigin | undefined) => ({
   contactPointResourceId: origin?.kind === 'PARTY_BACKED' ? origin.contactPointRef.resourceId : null,

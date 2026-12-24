@@ -27,9 +27,10 @@ export const executeSymmyJobWorker = defineOutboxWorker(
       moduleKey: 'integration.symmy',
       role: 'worker',
     }),
-    // A job holds up to 128 plan items since requests are cut by OntOS. Twelve minutes covers it and stays below
-    // the 15 minute membership wait, which a crashed job blocks until its lease ends.
-    leaseDurationMs: 720_000,
+    // How long a crashed worker's job waits, not how long a job may run: Core renews it every third of the lease.
+    // An effect claimed just before the crash holds its own 2 minute lease, so 3 minutes is the shortest lease whose
+    // next attempt finds every effect free, and it leaves 2 of the 5 minutes a release drain waits.
+    leaseDurationMs: 180_000,
     legalEntityScope: 'forbidden',
     // The pinned notification policy permits up to 24 hours, with one minute for clock skew.
     maxDeferralMs: 86_460_000,

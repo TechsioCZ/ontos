@@ -114,6 +114,11 @@ const groupOperation = (entrypointKey: string) => ({
   schemaVersion: '1',
 });
 const inventoryOwner = 'commerce.inventory';
+/** A stock row whose product Inventory does not hold yet: refused alone, before any owner is asked to write it. */
+const unprovisionedRow = {
+  effects: [{ owner: 'integration.symmy', reason: 'ITEM_NOT_PROVISIONED', status: 'unresolved' }],
+  outcome: 'not_accepted',
+};
 const groupAppId = 'commerce-customer-context';
 const symmyAppId = 'symmy-integration';
 const groupPath = 'customer-groups/batch';
@@ -743,24 +748,12 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
   yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,principal_id,legal_entity_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
           values(${productRouteId},${tenantId},${integration.principalId},${legalEntityId},true,array['INTERNAL_C14'],${yield* json(yield* Schema.decodeUnknownEffect(Schema.Json)(productEnrollment))}::jsonb,${internalSyncSource.mappingVersion},'productsBatch',${internalSyncSource.routeRevision},${yield* json(productPolicy)}::jsonb)`;
   yield* recordRetentionOf(stockRouteId, productRouteId);
-  const early = yield* postStockRaw(stockBody([stockRevision2]), 'INTERNAL_C14_EARLY_STOCK');
-  expect(early.status).toBe(503);
-  const earlyProblem = yield* early.json.pipe(
-    Effect.flatMap((body) =>
-      decodeInternalSyncProblem({
-        body,
-        phase: 'stock-before-provisioning',
-        schema: syncNegativeResponseSchemas.stockDependency,
-        status: early.status,
-      }),
-    ),
-  );
-  expect(earlyProblem).toMatchObject({
+  const early = yield* submitStock('INTERNAL_C14_EARLY_STOCK', [stockRevision2]);
+  expect(early.items).toHaveLength(1);
+  expect(early.items[0]).toMatchObject({
+    ...unprovisionedRow,
     itemKey: stockRevision2.itemKey,
     locationKey: stockRevision2.locationKey,
-    reason: 'ITEM_NOT_PROVISIONED',
-    retryable: true,
-    status: 503,
   });
   expect(yield* diagnosticJson(stockEnrollment)).not.toContain(internalStockItemKeys[0]);
   expect(yield* diagnosticJson(stockEnrollment)).not.toContain(internalStockItemKeys[1]);
@@ -1178,28 +1171,15 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(countSchema))),
     Effect.map(([calls]) => calls?.count),
   );
-  // Acceptance 4: one unenrolled row rejects the whole request and no owner call is made for either row.
-  const substituted = yield* postStockRaw(
-    stockBody([stockRevision2, { ...stockRevision2, itemKey: 'INTERNAL_C14_UNENROLLED_ITEM' }]),
-    'INTERNAL_C14_STOCK_UNENROLLED_ROW',
-  );
-  expect(substituted.status).toBe(503);
-  const substitutedProblem = yield* substituted.json.pipe(
-    Effect.flatMap((body) =>
-      decodeInternalSyncProblem({
-        body,
-        phase: 'stock-unprovisioned-row',
-        schema: syncNegativeResponseSchemas.stockDependency,
-        status: substituted.status,
-      }),
-    ),
-  );
-  expect(substitutedProblem).toMatchObject({
+  // Acceptance 4: a row no product was provisioned for is refused alone, and no owner call is made for it.
+  const substituted = yield* submitStock('INTERNAL_C14_STOCK_UNENROLLED_ROW', [
+    { ...stockRevision2, itemKey: 'INTERNAL_C14_UNENROLLED_ITEM' },
+  ]);
+  expect(substituted.items).toHaveLength(1);
+  expect(substituted.items[0]).toMatchObject({
+    ...unprovisionedRow,
     itemKey: 'INTERNAL_C14_UNENROLLED_ITEM',
     locationKey: stockRevision2.locationKey,
-    reason: 'ITEM_NOT_PROVISIONED',
-    retryable: true,
-    status: 503,
   });
   const unenrolledLocation = yield* postStockRaw(
     stockBody([{ ...stockRevision2, locationKey: 'INTERNAL_C14_UNENROLLED_LOCATION' }]),

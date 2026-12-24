@@ -1,4 +1,7 @@
-import { AssignCatalogMediaActionForbiddenProblemSchema } from '@app/catalog/api/assign-catalog-media-action';
+import {
+  AssignCatalogMediaActionConflictProblemSchema,
+  AssignCatalogMediaActionForbiddenProblemSchema,
+} from '@app/catalog/api/assign-catalog-media-action';
 import { CatalogMediaCurrentResponseSchema } from '@app/catalog/api/catalog-media-current';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import {
@@ -127,12 +130,17 @@ interface Assignment {
 interface Catalog {
   readonly commands: string[];
   forbidden: boolean;
+  /** What somebody else does to the gallery right after the first command of a delivery. */
+  meanwhile?: () => void;
+  /** How often the gallery was read. */
+  reads: number;
   revision: number;
   rows: Assignment[];
 }
 const catalogOf = (rows: readonly (readonly [assetId: string, purpose?: string])[] = []): Catalog => ({
   commands: [],
   forbidden: false,
+  reads: 0,
   revision: rows.length,
   rows: rows.map(([assetId, purpose = 'GALLERY'], index) => ({
     assetId,
@@ -179,9 +187,21 @@ const commandBody = Schema.decodeUnknownSync(
     }),
   ),
 );
-const applyCommand = (catalog: Catalog, path: string, text: string) => {
+const applyCommand = (catalog: Catalog, path: string, text: string): Response => {
   const { assignmentId = '', expectedSetRevision, order = 0, resourceRef: asset } = commandBody(text);
-  expect(expectedSetRevision).toBe(catalog.revision);
+  if (expectedSetRevision !== catalog.revision) {
+    const problem = AssignCatalogMediaActionConflictProblemSchema.make({
+      code: 'catalog_media_conflict',
+      detail: 'The gallery changed',
+      status: 409,
+      title: 'Conflict',
+      type: 'https://ontos.dev/problems/action-conflict',
+    });
+    return Response.json(Schema.encodeSync(AssignCatalogMediaActionConflictProblemSchema)(problem), {
+      headers: { 'content-type': 'application/problem+json' },
+      status: 409,
+    });
+  }
   if (path.endsWith('/assign-catalog-media')) {
     catalog.commands.push(`assign ${asset?.resourceId ?? ''} at ${String(order)}`);
     catalog.rows.splice(order - 1, 0, { assetId: asset?.resourceId ?? '', assignmentId, purpose: 'GALLERY' });
@@ -196,7 +216,9 @@ const applyCommand = (catalog: Catalog, path: string, text: string) => {
     }
   }
   catalog.revision += 1;
-  return { assignmentId, setRevision: catalog.revision };
+  const { revision: setRevision } = catalog;
+  catalog.meanwhile?.();
+  return Response.json({ assignmentId, setRevision });
 };
 
 const gatewayRequest = Schema.decodeUnknownSync(Schema.fromJsonString(GatewayDelegatedContextRequestSchema));
@@ -218,6 +240,7 @@ const answer = (catalog: Catalog, path: string, text: string): Response => {
     );
   }
   if (path.endsWith('/catalog-media-current')) {
+    catalog.reads += 1;
     return Response.json(Schema.encodeSync(CatalogMediaCurrentResponseSchema)(currentOf(catalog)));
   }
   if (catalog.forbidden) {
@@ -233,7 +256,7 @@ const answer = (catalog: Catalog, path: string, text: string): Response => {
       status: 403,
     });
   }
-  return Response.json(applyCommand(catalog, path, text));
+  return applyCommand(catalog, path, text);
 };
 
 const configuration = ConfigProvider.fromEnvRecord({
@@ -379,6 +402,8 @@ describe('Symmy gallery adapter', () => {
         ['c.jpg', tenantId],
       ]);
       expect(h.catalog.commands).toEqual([`assign ${assetA} at 1`, `assign ${assetB} at 2`, `assign ${assetC} at 3`]);
+      // 4 reads before: the gallery was read again before every command and once more after the last one.
+      expect(h.catalog.reads).toBe(1);
     }),
   );
 
@@ -477,7 +502,30 @@ describe('Symmy gallery adapter', () => {
       expect(h.catalog.rows.filter(({ purpose }) => purpose === 'DETAIL').map(({ assetId }) => assetId)).toEqual([
         assetD,
       ]);
-      expect(h.catalog.commands[0]).toBe(`remove ${assetD}`);
+      expect(h.catalog.commands).toEqual([`remove ${assetD}`, `assign ${assetC} at 4`, `move ${assetC} to 1`]);
+      expect(h.catalog.reads).toBe(1);
+    }),
+  );
+
+  it.effect('stops at a gallery somebody else changed in between, and reads it again on the retry', () =>
+    Effect.gen(function* meetsStaffChange() {
+      const catalog = catalogOf([[assetD]]);
+      catalog.meanwhile = () => {
+        delete catalog.meanwhile;
+        catalog.rows.unshift({
+          assetId: assetB,
+          assignmentId: '40000000-0000-4000-8000-000000000009',
+          purpose: 'DETAIL',
+        });
+        catalog.revision += 1;
+      };
+      const h = harness([urlA, urlC], catalog);
+      expect(yield* h.run.pipe(Effect.flip)).toMatchObject({ code: 'symmy_job_worker_unavailable' });
+      expect(catalog.commands).toEqual([`remove ${assetD}`]);
+      expect(yield* harness([urlA, urlC], catalog, h.world).run).toEqual(outcome('accepted_change'));
+      expect(catalog.reads).toBe(2);
+      expect(catalog.rows.map(({ assetId }) => assetId).toSorted()).toEqual([assetA, assetB, assetC]);
+      expect(galleryOf(catalog)).toEqual([assetA, assetC]);
     }),
   );
 

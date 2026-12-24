@@ -1,7 +1,5 @@
-import {
-  CustomerGroupDefinitionSourceRequestSchema,
-  CustomerGroupDefinitionSourceResponseSchema,
-} from '@app/commerce-customer-context/api/customer-group-definition-source';
+import { CustomerGroupDefinitionSourceRequestSchema } from '@app/commerce-customer-context/api/customer-group-definition-source';
+import type { CustomerGroupDefinitionFurtherResultSchema } from '@app/commerce-customer-context/api/customer-group-definition-source';
 import { CustomerProfileSourceRequestSchema } from '@app/commerce-customer-context/api/customer-profile-source';
 import {
   SourceStockPositionResolutionRequestSchema,
@@ -443,7 +441,94 @@ const resolvedRow = (itemKey: string) => ({
   stockLocationRef: inventorySource.locations[0]?.stockLocationRef,
 });
 
-describe('owner reads that answer one row per request', () => {
+const groupRow = (index: number) => ({
+  businessCode: 'WHOLESALE_BUYERS',
+  code: `group-${index}`,
+  description: 'Wholesale buyers',
+  meaningKey: 'symmy.wholesale-buyers',
+  membershipCriteria: 'The source assigns each buyer',
+  name: 'Wholesale buyers',
+  purpose: 'Classification',
+});
+const groupRef = (index: number) => ({
+  moduleId: 'commerce.customer-context' as const,
+  resourceId: id(index, 'f'),
+  resourceType: 'commerce.customer-context.customer-group' as const,
+  tenantId,
+});
+const forbidden = () =>
+  Response.json(
+    {
+      _tag: 'CustomerGroupDefinitionSourceForbiddenProblem',
+      detail: 'Refused',
+      status: 403,
+      title: 'Refused',
+      type: 'https://ontos.dev/problems/test-owner-read',
+    },
+    { headers: { 'content-type': 'application/problem+json' }, status: 403 },
+  );
+type SetAnswer = (recordId: string) => typeof CustomerGroupDefinitionFurtherResultSchema.Encoded;
+/** Commerce binds every code but each fourth one, which is ABSENT. */
+const boundGroup: SetAnswer = (recordId) => {
+  const index = Number(recordId.split('-').at(-1));
+  const revision = { activeFrom: at, archivedAt: null, reason: 'Created', recordedAt: at };
+  return index % 4 === 3
+    ? { _tag: 'ABSENT' }
+    : {
+        _tag: 'CURRENT',
+        group: {
+          businessCode: 'WHOLESALE_BUYERS',
+          currentDefinition: {
+            changeKind: 'CREATED',
+            description: 'Wholesale buyers',
+            membershipCriteria: 'The source assigns each buyer',
+            name: 'Wholesale buyers',
+            purpose: 'Classification',
+            reason: 'Created',
+            recordedAt: at,
+            revision: 1,
+          },
+          currentState: 'ACTIVE',
+          definitionHistory: [],
+          groupRef: groupRef(index),
+          lifecycleHistory: [revision],
+          meaningKey: 'symmy.wholesale-buyers',
+          revision: 1,
+        },
+        source: {
+          definitionEvidence: { kind: 'SOURCE_RECORD', reference: recordId, revision: '1' },
+          effectId: `effect-${index}`,
+          issuer: 'erp',
+          mappingRevision: 'v1',
+          namespace: 'erp',
+          order: index,
+          recordId,
+          revision: '1',
+          route: { id: routeId, revision: 'r1' },
+          sourceCode: recordId,
+        },
+      };
+};
+const groupFactsOf = (indexes: readonly number[], answer: SetAnswer, answersFurther = true) => {
+  const owner = owners((_path, body) => {
+    const request = Schema.decodeUnknownSync(CustomerGroupDefinitionSourceRequestSchema.members[0])(body);
+    const furtherResults = answersFurther ? request.furtherRecordIds?.map(answer) : undefined;
+    return Response.json({ ...answer(request.recordId), furtherResults });
+  });
+  return {
+    facts: readSymmyCustomerGroupDefinitionFacts(
+      {
+        admission: owner.admission,
+        groups: Schema.decodeUnknownSync(SymmyCustomerGroupRowsSchema)(indexes.map(groupRow)),
+        routeScope: route,
+      },
+      requestIdentifier,
+    ).pipe(owner.provide),
+    owner,
+  };
+};
+
+describe('owner reads that answer a whole unit per request', () => {
   it.effect('resolves 128 stock rows with one read: before the set read it was one per row', () =>
     Effect.gen(function* stock() {
       const owner = owners((_path, body) => {
@@ -459,7 +544,7 @@ describe('owner reads that answer one row per request', () => {
           ),
         );
       });
-      const facts = yield* readSymmyStockBatchFacts(
+      const { facts, refused } = yield* readSymmyStockBatchFacts(
         {
           admission: owner.admission,
           routeScope: route,
@@ -477,6 +562,7 @@ describe('owner reads that answer one row per request', () => {
         requestIdentifier,
       ).pipe(owner.provide);
       expect(facts.map(({ request }) => request.itemKey)).toEqual(unit.map(String));
+      expect(refused.size).toBe(0);
       expect(owner.cost('source-stock-position-resolution')).toBe(1);
     }),
   );
@@ -517,37 +603,71 @@ describe('owner reads that answer one row per request', () => {
     }),
   );
 
-  it.effect('reads 128 customer group codes with one bounded read each', () =>
+  it.effect('reads 128 customer group codes with one read: before the set read it was one per code', () =>
     Effect.gen(function* groups() {
-      const owner = owners((_path, body) => {
-        Schema.decodeUnknownSync(CustomerGroupDefinitionSourceRequestSchema)(body);
-        return Response.json(Schema.encodeSync(CustomerGroupDefinitionSourceResponseSchema)({ _tag: 'ABSENT' }));
-      });
-      const facts = yield* readSymmyCustomerGroupDefinitionFacts(
-        {
-          admission: owner.admission,
-          groups: Schema.decodeUnknownSync(SymmyCustomerGroupRowsSchema)(
-            unit.map((index) => ({
-              businessCode: 'WHOLESALE_BUYERS',
-              code: `group-${index}`,
-              description: 'Wholesale buyers',
-              meaningKey: 'symmy.wholesale-buyers',
-              membershipCriteria: 'The source assigns each buyer',
-              name: 'Wholesale buyers',
-              purpose: 'Classification',
-            })),
-          ),
-          routeScope: route,
-        },
-        requestIdentifier,
-      ).pipe(owner.provide);
-      expect(facts).toEqual([]);
-      expect(owner.cost('customer-group-definition-source')).toBe(UNIT);
-      expect(owner.widest()).toBe(4);
+      const { facts, owner } = groupFactsOf(unit, boundGroup);
+      expect((yield* facts).facts).toEqual(
+        unit
+          .filter((index) => index % 4 !== 3)
+          .map((index) => ({
+            businessCode: 'WHOLESALE_BUYERS',
+            code: `group-${index}`,
+            groupRef: groupRef(index),
+            meaningKey: 'symmy.wholesale-buyers',
+            revision: 1,
+            sourceOrder: index,
+          })),
+      );
+      expect(owner.cost('customer-group-definition-source')).toBe(1);
+      expect(owner.requests).toHaveLength(1);
     }),
   );
 
-  it.effect('reads the profiles of 128 customers four at a time', () =>
+  it.effect('refuses a group code another route owns alone, and an answer for fewer codes than it asked about', () =>
+    Effect.gen(function* refusedGroups() {
+      const denied = groupFactsOf([0, 1], (code) => (code === 'group-1' ? { _tag: 'DENIED' } : boundGroup(code)));
+      const { facts, refused } = yield* denied.facts;
+      expect(facts.map(({ code }) => code)).toEqual(['group-0']);
+      expect([...refused]).toEqual([[1, { reason: 'GROUP_OF_ANOTHER_ROUTE', status: 'denied' }]]);
+      expect(denied.owner.requests).toHaveLength(1);
+      const older = groupFactsOf([0, 1], boundGroup, false);
+      expect(yield* older.facts.pipe(Effect.flip)).toMatchObject({ status: 503 });
+      // The answer of one code never passes for another's.
+      const crossed = groupFactsOf([0, 1], () => boundGroup('group-0'));
+      expect(yield* crossed.facts.pipe(Effect.flip)).toMatchObject({ status: 503 });
+    }),
+  );
+
+  it.effect('tells a first code of another route from a route that may not read, in at most two more reads', () =>
+    Effect.gen(function* forbiddenGroups() {
+      const groups = Schema.decodeUnknownSync(SymmyCustomerGroupRowsSchema)(unit.map(groupRow));
+      const factsFrom = (owner: ReturnType<typeof owners>) =>
+        readSymmyCustomerGroupDefinitionFacts(
+          { admission: owner.admission, groups, routeScope: route },
+          requestIdentifier,
+        ).pipe(owner.provide);
+      const first = owners((_path, body) => {
+        const { furtherRecordIds = [], recordId } = Schema.decodeUnknownSync(
+          CustomerGroupDefinitionSourceRequestSchema.members[0],
+        )(body);
+        return recordId === 'group-0'
+          ? forbidden()
+          : Response.json({
+              _tag: 'ABSENT',
+              furtherResults: furtherRecordIds.map((code) => ({ _tag: code === 'group-0' ? 'DENIED' : 'ABSENT' })),
+            });
+      });
+      const { facts, refused } = yield* factsFrom(first);
+      expect(facts).toEqual([]);
+      expect([...refused.keys()]).toEqual([0]);
+      expect(first.requests).toHaveLength(3);
+      const closed = owners(forbidden);
+      expect(yield* factsFrom(closed).pipe(Effect.flip)).toMatchObject({ status: 403 });
+      expect(closed.requests).toHaveLength(2);
+    }),
+  );
+
+  it.effect('reads the profiles of 128 customers with one read: before the set read it was one per customer', () =>
     Effect.gen(function* customers() {
       const asked: string[] = [];
       const owner = owners((path, body) => {
@@ -555,8 +675,9 @@ describe('owner reads that answer one row per request', () => {
           return Response.json(Schema.encodeSync(SymmyRouteContextResponseSchema)(route));
         }
         const request = Schema.decodeUnknownSync(CustomerProfileSourceRequestSchema.members[0])(body);
-        asked.push(request.recordId);
-        return Response.json({ _tag: 'ABSENT' });
+        const further = request.furtherRecordIds ?? [];
+        asked.push(request.recordId, ...further);
+        return Response.json({ _tag: 'ABSENT', furtherResults: further.map(() => ({ _tag: 'ABSENT' })) });
       });
       const facts = yield* readSymmyMembershipCustomerFacts(
         {
@@ -569,10 +690,10 @@ describe('owner reads that answer one row per request', () => {
         requestIdentifier,
       ).pipe(owner.provide);
       expect(facts.profiles).toEqual([]);
-      expect(new Set(asked).size).toBe(UNIT);
+      expect(asked).toEqual(unit.map((index) => `customer-${index}`));
       expect(owner.cost('symmy-route-context')).toBe(1);
-      expect(owner.cost('customer-profile-source')).toBe(UNIT);
-      expect(owner.widest()).toBe(4);
+      expect(owner.cost('customer-profile-source')).toBe(1);
+      expect(owner.requests).toHaveLength(2);
     }),
   );
 });

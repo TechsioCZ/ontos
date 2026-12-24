@@ -388,13 +388,15 @@ describe('what one Product card costs the Catalog', () => {
     Effect.gen(function* categories() {
       const added = yield* assignCategory({ assigned: false, revisions: true });
       expectCost(added.statements, {
-        after: { locks: ['product_categories share', TENANT_ROW], statements: 5 },
+        after: { locks: [TENANT_ROW], statements: 6 },
         before: { locks: [TENANT_ROW], statements: 8 },
       });
       expect(addedRevision(added.value)).toBe(8);
-      // Before, six more statements ran while every other category write of the Tenant waited.
+      // Before, six more statements ran while every other category write of the Tenant waited. The Category is read
+      // again under the row, never locked: overlapping assignments would keep a change of it waiting without end.
       const locked = added.statements.findIndex(({ lock }) => lock === 'update');
       expect(added.statements.slice(locked + 1).map(({ kind, table }) => `${kind} ${table}`)).toEqual([
+        'select product_categories',
         'insert product_category_assignments',
         'update product_category_hierarchy_revisions',
         'insert product_category_events',
@@ -402,14 +404,14 @@ describe('what one Product card costs the Catalog', () => {
       // A card sent again writes nothing and no longer waits for the Tenant row at all.
       const repeated = yield* assignCategory({ assigned: true, revisions: true });
       expectCost(repeated.statements, {
-        after: { locks: ['product_categories share'], statements: 1 },
+        after: { locks: [], statements: 1 },
         before: { locks: [TENANT_ROW], statements: 5 },
       });
       expect(unchangedRevision(repeated.value)).toBe(7);
       // The first category write of a Tenant creates its row.
       const first = yield* assignCategory({ assigned: false, revisions: false });
       expect(addedRevision(first.value)).toBe(1);
-      expect(lockedRowsOf(first.statements)).toEqual(['product_categories share', TENANT_ROW, TENANT_ROW]);
+      expect(lockedRowsOf(first.statements)).toEqual([TENANT_ROW, TENANT_ROW]);
     }).pipe(provided),
   );
 

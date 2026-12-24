@@ -369,6 +369,36 @@ it.effect(
       }>`select execution_plan as plan from symmy_integration.import_jobs where job_id=${unsupported}`;
       expect(erased?.plan).toMatchObject({ items: [{ effects: [], unsupportedBranches: [{ kind: 'CustomerHint' }] }] });
       expect(JSON.stringify(erased?.plan)).not.toContain('membership-0');
+      // A part of a request refused for good pins no plan. It is purged once, and keeps the refusal its status answers.
+      const refused = crypto.randomUUID();
+      const planless = crypto.randomUUID();
+      const digest = refused.replaceAll('-', '').repeat(2);
+      const refusal = JSON.stringify({ reason: 'privacy_use_refused', status: 'denied' });
+      yield* state.admin`insert into symmy_integration.import_jobs(job_id,tenant_id,route_id,route_key,route_revision,mapping_version,principal_id,fixture_id,idempotency_digest,intent_digest,phase,request_digest,request_part,request_parts,request_body_digest,refusal,refused_items)
+        values(${refused},${state.scope.tenantId},${routeId},'productsBatch','v1','v1',${state.scope.principalId},'internal-race',${digest},${digest},'admitted',${digest},1,2,${digest},${refusal}::jsonb,3)`;
+      expect(yield* purgeJob(refused)).toBe('PURGED');
+      expect(yield* purgeJob(refused)).toBe('ALREADY_PURGED');
+      const [kept] = yield* state.adminDb
+        .select({
+          executionPlan: symmyImportJobs.executionPlan,
+          refusal: symmyImportJobs.refusal,
+          refusedItems: symmyImportJobs.refusedItems,
+          retained: symmyJobRetentionTombstones.retainedEffectIds,
+        })
+        .from(symmyImportJobs)
+        .innerJoin(symmyJobRetentionTombstones, eq(symmyJobRetentionTombstones.jobId, symmyImportJobs.jobId))
+        .where(eq(symmyImportJobs.jobId, refused));
+      expect(kept).toEqual({
+        executionPlan: null,
+        refusal: { reason: 'privacy_use_refused', status: 'denied' },
+        refusedItems: 3,
+        retained: [],
+      });
+      // Any other job without a plan is still not understood.
+      const planlessDigest = planless.replaceAll('-', '').repeat(2);
+      yield* state.admin`insert into symmy_integration.import_jobs(job_id,tenant_id,route_id,route_key,route_revision,mapping_version,principal_id,fixture_id,idempotency_digest,intent_digest,phase)
+        values(${planless},${state.scope.tenantId},${routeId},'productsBatch','v1','v1',${state.scope.principalId},'internal-race',${planlessDigest},${planlessDigest},'admitted')`;
+      expect(yield* purgeJob(planless)).toBe('BLOCKED');
       // A plan that pins an effect with no effect row is inconsistent: retention refuses it rather than guess.
       const inconsistent = yield* insertJob([
         { effects: [{ effectKey: 'catalog' }], itemId: crypto.randomUUID(), itemKey: 'internal-row' },

@@ -16,9 +16,20 @@ const sourceIdentityFields = {
   namespace: CustomerGroupDefinitionSourceSchema.fields.namespace,
   route: CustomerGroupDefinitionSourceSchema.fields.route,
 };
+/** Records one CURRENT request may add to its own: 128 in all, the rows of one Symmy admission unit. */
+const MAX_FURTHER_RECORDS = 127;
 export const CustomerGroupDefinitionSourceRequestSchema = Schema.Union([
+  /**
+   * `furtherRecordIds` are more records of the same source and route: the owner reads all of them together, in the one
+   * statement of a single record, so a batch sends one request and never one per record.
+   */
   Schema.Struct({
     ...CustomerGroupDefinitionSelectorSchema.fields,
+    furtherRecordIds: Schema.optionalKey(
+      Schema.Array(CustomerGroupDefinitionSelectorSchema.fields.recordId).check(
+        Schema.isMaxLength(MAX_FURTHER_RECORDS),
+      ),
+    ),
     mode: Schema.Literal('CURRENT'),
   }),
   Schema.Struct({
@@ -37,9 +48,21 @@ export const CustomerGroupDefinitionSourceRequestSchema = Schema.Union([
   }),
 ]);
 export type CustomerGroupDefinitionSourceRequest = typeof CustomerGroupDefinitionSourceRequestSchema.Type;
-export const CustomerGroupDefinitionSourceResponseSchema = Schema.Union([
+const currentDefinition = { group: CommerceCustomerGroupSchema, source: CustomerGroupDefinitionSourceSchema } as const;
+/**
+ * What the owner answers for one further record. DENIED is the record the request's route may not read: asked for as
+ * the request's own record, it is this read's forbidden problem.
+ */
+export const CustomerGroupDefinitionFurtherResultSchema = Schema.Union([
   Schema.TaggedStruct('ABSENT', {}),
-  Schema.TaggedStruct('CURRENT', { group: CommerceCustomerGroupSchema, source: CustomerGroupDefinitionSourceSchema }),
+  Schema.TaggedStruct('CURRENT', currentDefinition),
+  Schema.TaggedStruct('DENIED', {}),
+]);
+/** One answer per `furtherRecordIds` entry, in their order; absent when the request had none. */
+const furtherResults = Schema.optionalKey(Schema.Array(CustomerGroupDefinitionFurtherResultSchema));
+export const CustomerGroupDefinitionSourceResponseSchema = Schema.Union([
+  Schema.TaggedStruct('ABSENT', { furtherResults }),
+  Schema.TaggedStruct('CURRENT', { ...currentDefinition, furtherResults }),
   Schema.TaggedStruct('RECEIPT', {
     created: Schema.Boolean,
     group: CommerceCustomerGroupSchema,

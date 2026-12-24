@@ -86,7 +86,7 @@ interface StockCorrectionDependencies {
   readonly impacts: ReservationShortageImpactService;
   readonly positions: Pick<StockPositionPersistence, 'read'>;
   readonly sourceEvidence: StockCorrectionSourceEvidencePersistence;
-  readonly sourceImports: Pick<InventorySourceImportLedgerPersistence, 'lockAndReadAcceptedHistory'>;
+  readonly sourceImports: Pick<InventorySourceImportLedgerPersistence, 'lockAndReadSettledHistory'>;
 }
 
 const conflict = (correctionId: StockCorrectionId, reason: StockCorrectionConflict['reason']) =>
@@ -362,7 +362,7 @@ export const makeStockCorrectionService = (dependencies: StockCorrectionDependen
             }),
           ),
           Effect.flatMap((assertion) =>
-            dependencies.sourceImports.lockAndReadAcceptedHistory(assertion).pipe(
+            dependencies.sourceImports.lockAndReadSettledHistory(assertion).pipe(
               Effect.mapError((cause) =>
                 unavailable(payload.correctionId, 'Source Assertion currentness is unavailable', cause),
               ),

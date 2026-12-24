@@ -21,6 +21,8 @@ import type { PricePersistence } from '../services/price-persistence.service.ts'
 import { PricePersistenceUnavailable, pricePersistenceForScope } from '../services/price-persistence.service.ts';
 import type { CurrencySupportPersistence } from '../persistence/currency-support-persistence.ts';
 import { currencySupportPersistenceForScope } from '../persistence/currency-support-persistence.ts';
+import { recordPriceDefinitionRefusal } from '../persistence/price-definition-refusal-receipts.ts';
+import type { PriceDefinitionRefusal } from '../persistence/price-definition-refusal-receipts.ts';
 import { externalPriceSourceAuthorityForScope } from '../persistence/external-price-source-authority-persistence.ts';
 import { assertPreparedPricingScope } from '../integrations/commercial-fee-catalog-target-evidence.ts';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
@@ -110,6 +112,14 @@ export interface DefinePriceActionServices {
   readonly loadCurrencySupport: CurrencySupportPersistence['loadCurrent'];
 }
 
+/** The Action's own services: an answer that wrote no Price is kept for a caller that loses it. */
+export interface DefinePriceHandlerServices extends DefinePriceActionServices {
+  readonly recordRefusal: (
+    actionInvocationId: string,
+    refusal: PriceDefinitionRefusal,
+  ) => Effect.Effect<void, PricePersistenceUnavailable>;
+}
+
 type NonAcceptedSourceAssessment = Exclude<
   PriceSourceAssertionAssessment,
   { readonly outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED' }
@@ -169,9 +179,10 @@ const requireValidCatalogSelection = Effect.fn('DefinePriceAction.requireValidCa
     if ('status' in result && result.status === 'INVALID') {
       return sourceInvalid(sourceAssertionId, 'VARIANT_AMBIGUOUS');
     }
-    return 'kind' in result && result.kind === 'NOT_FOUND'
-      ? sourceHeld(sourceAssertionId, 'TARGET_UNRESOLVED')
-      : sourceDependencyUnavailable(sourceAssertionId, 'CATALOG');
+    // Every other answer is what Catalog holds now, and asking again does not change it. Only its own outage is one.
+    return 'kind' in result && result.kind === 'UNAVAILABLE'
+      ? sourceDependencyUnavailable(sourceAssertionId, 'CATALOG')
+      : sourceHeld(sourceAssertionId, 'TARGET_UNRESOLVED');
   },
 );
 
@@ -211,21 +222,27 @@ const requireSupportedCurrency = Effect.fn('DefinePriceAction.requireSupportedCu
       return sourceDependencyUnavailable(payload.sourceAssertion.sourceAssertionId, 'CURRENCY_SUPPORT');
     }
     return Match.value(support.result).pipe(
-      Match.tag('conflict', () =>
-        sourceDependencyUnavailable(payload.sourceAssertion.sourceAssertionId, 'CURRENCY_SUPPORT'),
-      ),
       Match.tag('current', ({ current }) =>
         current.supportedCurrencies.includes(payload.identityKey.currencyCode)
           ? undefined
           : sourceHeld(payload.sourceAssertion.sourceAssertionId, 'CURRENCY_NOT_SUPPORTED_FOR_TENANT'),
       ),
-      Match.tag('absent', 'gap', () =>
+      // Two revisions in force at once support no currency until the Tenant settles its schedule.
+      Match.tag('absent', 'conflict', 'gap', () =>
         sourceHeld(payload.sourceAssertion.sourceAssertionId, 'CURRENCY_NOT_SUPPORTED_FOR_TENANT'),
       ),
       Match.exhaustive,
     );
   },
 );
+
+/** What a stored definition did. A superseding amount is stored as a created revision of the Price that holds the key. */
+const definitionChange = (outcome: 'CREATED' | 'REUSED', revision: number): 'CREATED' | 'REUSED' | 'REVISED' => {
+  if (outcome === 'REUSED') {
+    return outcome;
+  }
+  return revision > 1 ? 'REVISED' : outcome;
+};
 
 export const applyPriceDefinition = Effect.fn('DefinePriceAction.apply')(function* apply(
   payload: DefinePricePayload,
@@ -332,7 +349,11 @@ export const applyPriceDefinition = Effect.fn('DefinePriceAction.apply')(functio
       reason: 'Pricing Price storage returned unverifiable source provenance',
     });
   }
-  return { outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED' as const, provenance: outcome.provenance };
+  return {
+    change: definitionChange(outcome.outcome, outcome.provenance.canonicalLink.revision),
+    outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED' as const,
+    provenance: outcome.provenance,
+  };
 });
 
 /**
@@ -373,7 +394,7 @@ const failOnDependencyOutage = <Assessment extends PriceSourceAssertionAssessmen
 
 export const handleDefinePrice = Effect.fn('DefinePriceAction.handle')(function* handle(
   payload: DefinePricePayload,
-  context: ActionHandlerContext<typeof domainEvents, DefinePriceActionServices>,
+  context: ActionHandlerContext<typeof domainEvents, DefinePriceHandlerServices>,
 ) {
   const result = yield* applyPriceDefinition(
     payload,
@@ -387,6 +408,12 @@ export const handleDefinePrice = Effect.fn('DefinePriceAction.handle')(function*
     },
     context.services,
   ).pipe(Effect.flatMap(failOnDependencyOutage));
+  if (
+    result.outcome === 'PRICE_SOURCE_ASSERTION_KNOWN_INVALID' ||
+    result.outcome === 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD'
+  ) {
+    yield* context.services.recordRefusal(context.actionInvocationId, result);
+  }
   yield* context.recordAuditEvidence({
     currencyCode: payload.identityKey.currencyCode,
     priceRef: payload.priceRef,
@@ -549,7 +576,7 @@ export const defineSupersedingSameSource =
     define({ ...command, onExactKeyBound: 'SUPERSEDE_SAME_SOURCE' });
 
 const definePriceServicesForScope: ActionServiceFactory<
-  DefinePriceActionServices,
+  DefinePriceHandlerServices,
   SecureRandom.SecureRandom | ExternalPriceInputBoundaryFactory
 > = (transaction, scope, compositionRevision) => {
   const { legalEntityId } = scope;
@@ -593,7 +620,13 @@ const definePriceServicesForScope: ActionServiceFactory<
       assessExternalPriceInput: externalPriceInputBoundary.assess,
       define: defineSupersedingSameSource(persistence.define),
       loadCurrencySupport: currencySupport.loadCurrent,
-    } satisfies DefinePriceActionServices;
+      recordRefusal: (actionInvocationId, refusal) =>
+        recordPriceDefinitionRefusal(
+          transaction,
+          { actingPrincipalId: scope.principalId, actionInvocationId, legalEntityId, tenantId: scope.tenantId },
+          refusal,
+        ),
+    } satisfies DefinePriceHandlerServices;
   });
 };
 
@@ -627,7 +660,7 @@ const prepareDefinePriceServices = Effect.fn('DefinePriceAction.prepareServices'
     market: DEFINE_PRICE_MARKET_REQUIREMENT,
   });
   const factory: ActionServiceFactory<
-    DefinePriceActionServices,
+    DefinePriceHandlerServices,
     SecureRandom.SecureRandom | ExternalPriceInputBoundaryFactory
   > = (transaction, scope, revision) =>
     assertPreparedPricingScope(context, scope, revision).pipe(
@@ -638,7 +671,7 @@ const prepareDefinePriceServices = Effect.fn('DefinePriceAction.prepareServices'
             ...services,
             ...owners,
             define: preparedPriceWrite(services, owners),
-          }) satisfies DefinePriceActionServices,
+          }) satisfies DefinePriceHandlerServices,
       ),
     );
   return factory;

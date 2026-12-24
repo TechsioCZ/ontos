@@ -16,7 +16,7 @@ import { PriceResultLookupRequestSchema } from '../../shared/apis/price-result-l
 import { mapDefinePriceActionProblem } from '../../api/define-price-action-problems.ts';
 import { mapRevisePriceActionProblem } from '../../api/revise-price-action-problems.ts';
 import { DefinePricePayloadSchema, definePriceAction } from '../../src/actions/define-price.action.ts';
-import type { DefinePriceActionServices } from '../../src/actions/define-price.action.ts';
+import type { DefinePriceActionServices, DefinePriceHandlerServices } from '../../src/actions/define-price.action.ts';
 import {
   RevisePriceAcknowledgementRequired,
   RevisePriceConflict,
@@ -364,12 +364,13 @@ const supportServices = (onSet?: () => void) => ({
     return Effect.succeed({ outcome: 'CREATED' as const, result: supportResult });
   },
 });
-const defineServices = (define: DefinePriceActionServices['define']): DefinePriceActionServices => ({
+const defineServices = (define: DefinePriceActionServices['define']): DefinePriceHandlerServices => ({
   assessCatalogSelection: () => Effect.succeed(validCatalogAssessment),
   assessCommercialContext: () => Effect.succeed(validCommercialContextAssessment),
   assessExternalPriceInput: (request) => Effect.succeed(preparePriceSourceEvidence(request)),
   define,
   loadCurrencySupport: () => Effect.succeed({ _tag: 'current', current: defineCurrencySupport }),
+  recordRefusal: () => Effect.void,
 });
 
 const createdPrice = (command: Parameters<DefinePriceActionServices['define']>[0]): DefinePricePersistenceOutcome => {
@@ -736,7 +737,7 @@ it.layer(NodeCrypto.layer)('Pricing management Actions acceptance', (suite) => {
             return Effect.succeed(createdPrice(command));
           });
           /** The first attempt meets the outage and every later one the recovered owner. */
-          const services: DefinePriceActionServices = {
+          const services: DefinePriceHandlerServices = {
             ...available,
             assessCatalogSelection: (selection) =>
               Effect.suspend(() =>
@@ -782,6 +783,46 @@ it.layer(NodeCrypto.layer)('Pricing management Actions acceptance', (suite) => {
           expect(harness.snapshot().committed).toHaveLength(1);
         }
       }).pipe(Effect.provideService(ExternalPriceInputBoundaryFactory, { make: makeExternalPriceInputBoundary })),
+  );
+
+  suite.effect('keeps the answer of a define that wrote no Price under its invocation, and only that', () =>
+    Effect.gen(function* keepsRefusal() {
+      const refusals: Parameters<DefinePriceHandlerServices['recordRefusal']>[] = [];
+      const available = defineServices((command) => Effect.succeed(createdPrice(command)));
+      let supported = false;
+      const services: DefinePriceHandlerServices = {
+        ...available,
+        loadCurrencySupport: (scope) =>
+          supported
+            ? available.loadCurrencySupport(scope)
+            : Effect.succeed({ _tag: 'absent', observedAt: definePayload.effectiveFrom }),
+        recordRefusal: (...refusal) =>
+          Effect.sync(() => {
+            refusals.push(refusal);
+          }),
+      };
+      const harness = yield* makeActionTestHarness({
+        access: 'allowed',
+        ownerRegistration: pricingRegistration,
+        services: [bindActionTestServices(definePriceAction, services)],
+      });
+      const defineAs = (idempotencyKey: string) =>
+        harness.runtime.runAction({
+          payload: definePayload,
+          principal: priceActionPrincipal,
+          registration: definePriceAction,
+          transport: { correlationId: idempotencyKey, idempotencyKey },
+        });
+      const held = yield* defineAs('define-price:held');
+      expect(held).toMatchObject({
+        outcome: 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD',
+        reason: 'CURRENCY_NOT_SUPPORTED_FOR_TENANT',
+      });
+      expect(refusals).toEqual([[expect.any(String), held]]);
+      supported = true;
+      expect(yield* defineAs('define-price:accepted')).toMatchObject({ change: 'CREATED' });
+      expect(refusals).toHaveLength(1);
+    }).pipe(Effect.provideService(ExternalPriceInputBoundaryFactory, { make: makeExternalPriceInputBoundary })),
   );
 
   suite.effect('reconciles indeterminate Define and Revise writes before permitting any retry', () =>

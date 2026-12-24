@@ -160,7 +160,12 @@ const rowsRead = (transaction: PricingTransaction, tables: readonly string[]) =>
 
 const importTables = ['prices', 'price_candidate_set_roots', 'price_source_assertions'];
 
-/** Runs one owner routine in its own transaction and reports the rows it read. A small table never seq-scans here. */
+/**
+ * Runs one owner routine in its own transaction and reports the rows it read. A small table never seq-scans here.
+ * The counter moves with two things that are no read of the routine, so neither happens here: weighing a merge join
+ * fetches the first and last row of its index whenever a pooled connection plans anew, and an index-only scan counts a
+ * row only until a vacuum marks its page visible.
+ */
 const measured = <Value, Failure>(
   database: PricingTestDatabase,
   tables: readonly string[],
@@ -171,7 +176,9 @@ const measured = <Value, Failure>(
       yield* transaction.execute(
         sql`select set_config('ontos.tenant_id', ${tenantId}, true),
                    set_config('ontos.legal_entity_id', ${legalEntityId}, true),
-                   set_config('enable_seqscan', 'off', true)`,
+                   set_config('enable_seqscan', 'off', true),
+                   set_config('enable_mergejoin', 'off', true),
+                   set_config('enable_indexonlyscan', 'off', true)`,
         'objects',
       );
       const scoped = yield* installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([]));

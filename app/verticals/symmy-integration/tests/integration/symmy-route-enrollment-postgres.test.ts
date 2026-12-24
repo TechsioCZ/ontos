@@ -573,10 +573,12 @@ const makeFeatureFixture = Effect.fn('SymmyVariantGtinPostgres.fixture')(functio
     const jobId = crypto.randomUUID();
     const effectId = crypto.randomUUID();
     const itemId = crypto.randomUUID();
+    const pinned = { effectKey: 'product-create', itemId, ref: { effectId } };
+    const plan = JSON.stringify({ items: [{ effects: [pinned], itemId, itemKey: 'product-0' }] });
     yield* admin`insert into symmy_integration.import_jobs(job_id,tenant_id,route_id,route_key,principal_id,legal_entity_id,fixture_id,idempotency_digest,intent_digest,phase,mapping_version,route_revision,execution_plan)
-      values(${jobId},${tenantId},${routeId},'productsBatch',${integrationId},${legalEntityId},'INTERNAL_C14',${digest('c')},${digest('d')},'admitted','map-v1','v5','{"items":[]}'::jsonb)`;
+      values(${jobId},${tenantId},${routeId},'productsBatch',${integrationId},${legalEntityId},'INTERNAL_C14',${digest('c')},${digest('d')},'admitted','map-v1','v5',${plan}::jsonb)`;
     yield* admin`insert into symmy_integration.job_effects(effect_id,tenant_id,job_id,item_id,effect_key,effect,state,version)
-      values(${effectId},${tenantId},${jobId},${itemId},'product-create',${JSON.stringify({ effectKey: 'product-create', itemId, ref: { effectId } })}::jsonb,'planned',0)`;
+      values(${effectId},${tenantId},${jobId},${itemId},'product-create',${JSON.stringify(pinned)}::jsonb,'planned',0)`;
   });
   return {
     ...fixture,
@@ -590,6 +592,14 @@ const makeFeatureFixture = Effect.fn('SymmyVariantGtinPostgres.fixture')(functio
     token,
   };
 });
+
+/** A job of one effect, its plan and its effect row stating the same pin. */
+const pinnedJob = (key: string) => {
+  const itemId = crypto.randomUUID();
+  const pinned = { effectKey: 'product-create', itemId, ref: { effectId: crypto.randomUUID() } };
+  return { itemId, jobId: crypto.randomUUID(), key, pinned };
+};
+type PinnedJob = ReturnType<typeof pinnedJob>;
 
 it.effect(
   'enrolls, replays, replaces and deactivates a route at its change token, recording who did each and why',
@@ -654,25 +664,25 @@ it.effect(
       ]);
 
       // One job with planned work and one blocked job keep the route from being replaced.
-      const job = (jobId: string, key: string) =>
+      const job = ({ itemId, jobId, key, pinned }: PinnedJob) =>
         admin`insert into symmy_integration.import_jobs(job_id,tenant_id,route_id,route_key,principal_id,legal_entity_id,fixture_id,idempotency_digest,intent_digest,phase,mapping_version,route_revision,execution_plan)
-          values(${jobId},${tenantId},${routeId},'productsBatch',${integrationId},${legalEntityId},'INTERNAL_C14',${digest(key)},${digest(key)},'admitted','map-v1','route-v1','{"items":[]}'::jsonb)`;
-      const effect = (jobId: string, state: 'blocked' | 'planned', outcome: string | null) => {
-        const effectId = crypto.randomUUID();
-        const itemId = crypto.randomUUID();
-        const pinned = JSON.stringify({ effectKey: 'product-create', itemId, ref: { effectId } });
+          values(${jobId},${tenantId},${routeId},'productsBatch',${integrationId},${legalEntityId},'INTERNAL_C14',${digest(key)},${digest(key)},'admitted','map-v1','route-v1',${JSON.stringify({ items: [{ effects: [pinned], itemId, itemKey: 'product-0' }] })}::jsonb)`;
+      const effect = ({ itemId, jobId, pinned }: PinnedJob, state: 'blocked' | 'planned', outcome: string | null) => {
+        const { effectId } = pinned.ref;
         return admin`insert into symmy_integration.job_effects(effect_id,tenant_id,job_id,item_id,effect_key,effect,state,outcome,version)
-          values(${effectId},${tenantId},${jobId},${itemId},'product-create',${pinned}::jsonb,${state},${outcome}::jsonb,0)`.pipe(
+          values(${effectId},${tenantId},${jobId},${itemId},'product-create',${JSON.stringify(pinned)}::jsonb,${state},${outcome}::jsonb,0)`.pipe(
           Effect.as(effectId),
         );
       };
-      const plannedJob = crypto.randomUUID();
-      const blockedJob = crypto.randomUUID();
-      yield* job(plannedJob, 'a');
-      yield* job(blockedJob, 'b');
-      const plannedEffect = yield* effect(plannedJob, 'planned', null);
+      const planned = pinnedJob('a');
+      const blocked = pinnedJob('b');
+      const { jobId: plannedJob } = planned;
+      const { jobId: blockedJob } = blocked;
+      yield* job(planned);
+      yield* job(blocked);
+      const plannedEffect = yield* effect(planned, 'planned', null);
       yield* effect(
-        blockedJob,
+        blocked,
         'blocked',
         JSON.stringify({ effectId: crypto.randomUUID(), owner: catalogModule, status: 'denied' }),
       );

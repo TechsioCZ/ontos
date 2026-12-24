@@ -58,6 +58,15 @@ it.effect('keeps a key the store does not know invalid', () =>
   }),
 );
 
+it.effect('answers when a verified key ends, for a mint that happens later', () =>
+  Effect.gen(function* keyEnd() {
+    const ending = yield* verify([[[true, '1970-01-01 00:01:00+00', 'ending-key']]]);
+    expect(ending.result).toMatchObject({ success: { expiresAt: 60_000, providerKeyId: 'ending-key' } });
+    const endless = yield* verify([[[true, null, 'endless-key']]]);
+    expect(endless.result).toMatchObject({ success: { expiresAt: null, providerKeyId: 'endless-key' } });
+  }),
+);
+
 it.effect('reports a failed key lookup as an unavailable provider, not an invalid key', () =>
   Effect.gen(function* failedLookup() {
     const { queries, result } = yield* verify([], true);

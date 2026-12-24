@@ -69,6 +69,7 @@ instead of resubmitting. Check individual effects before sending a correction.
 
 1. \`POST /products/batch\` with one product. The answer is \`202\` with a \`jobId\`.
 2. \`GET /jobs/{id}\` until \`status\` starts with \`completed\`. A job can read \`indeterminate\` for a few seconds first.
+   When the answer has a \`nextCursor\`, more items follow: see "Large results" in section 3.
 3. Look at the result: \`GET /admin/products\`, or search the product's name or code in the shop
    [ontos-stage-akros.web-revolution.cz](https://ontos-stage-akros.web-revolution.cz/cs/vyhledavani).
 4. Send stock with \`POST /inventory/stock/batch\` and a new price by sending the product again.
@@ -84,8 +85,33 @@ Each sent item answers with an \`outcome\` (\`accepted\`, \`partial\`, \`not_acc
 | \`duplicate\` | Already accepted earlier, for example the product was created by a previous request. |
 | \`waiting\`, \`executing\`, \`indeterminate\` | Not settled yet, read the job again. |
 | \`conflict\`, \`invalid\`, \`denied\`, \`stale\`, \`unresolved\`, \`ambiguous\` | Refused. \`denied\` also ends a part OntOS is not configured to write; \`unresolved\` and \`ambiguous\` mean OntOS could not tell which record the row names. The job finishes. |
-| \`unavailable\` | While the job is running, OntOS is still retrying. Only after completion, check the current data before submitting a correction. |
+| \`unavailable\` | While the job is running, OntOS is still retrying. In a finished job the retries are over: check the current data before submitting a correction. |
 | \`unsupported\` | OntOS cannot write this part yet, the rest of the item still runs. |
+
+**Large results.** A finished job with many items answers them in pages, in the order you sent the rows. The first
+\`GET /jobs/{id}\` answers the \`status\` of the whole request and the first page. While more items follow, the answer
+has a \`nextCursor\`: read \`GET /jobs/{id}?cursor=\` with it, and go on until an answer has no \`nextCursor\`. Every
+page repeats the same \`status\`. A small result comes whole and has no \`nextCursor\`.
+
+- Send the cursor back unchanged. OntOS decides how many items a page has, and that can change.
+- A cursor works only for the job it was given for; with another job it answers \`400\`.
+- You can read a page again with the same cursor. After \`blocked\` or \`indeterminate\`, start again without a cursor.
+
+**Completion callback.** When OntOS staff set up a callback for your route, OntOS sends one \`POST\` when the whole
+request has finished. Answer it with a \`2xx\`. After \`408\`, \`429\`, \`5xx\` or no answer OntOS sends it again a limited
+number of times, with the same \`idempotency-key\` header; any other answer ends it.
+
+| Field | Value |
+| --- | --- |
+| \`contract\` | \`INTERNAL_C14_NOTIFICATION_V1\` |
+| \`event\` | \`symmy.import_job.completed\`, or \`symmy.import_job.failed\` when nothing was accepted. |
+| \`job.id\` | The \`jobId\` you hold. |
+| \`job.status\` | \`completed_all\`, \`completed_partial\` or \`completed_none\`, for the whole request. |
+| \`job.items\` | Every item with its \`itemId\` and \`effects\`, when they fit one page of the job read. |
+| \`job.itemCounts\` | Instead of \`job.items\` for a larger request: how many items ended \`accepted\`, \`partial\` and \`not_accepted\`. Read the items with \`GET /jobs/{id}\`. |
+
+A part whose owner stayed out of reach until the retries ended is reported as \`unavailable\`. A job that is still
+retrying sends no callback.
 
 ## 4. Refusals
 
@@ -93,7 +119,7 @@ Every refusal is \`application/problem+json\` with \`title\`, \`status\` and \`d
 
 | Status | Meaning |
 | --- | --- |
-| 400 | The body breaks the schema, for example a required field is missing or one product has more than 20 images. The number of rows is never the reason. |
+| 400 | The body breaks the schema, for example a required field is missing or one product has more than 20 images. The number of rows is never the reason. On \`GET /jobs/{id}\`: the \`cursor\` was not given for this job. |
 | 401 | \`x-api-key\` is missing or not valid. |
 | 403 | The key has no authority for this operation or selected company. On every route that answers with a job (\`202\`: customers, group customers, products, price lists, price list prices) a refused admission keeps the same \`status\`, \`title\` and \`detail\` and adds \`type: https://ontos.dev/problems/symmy-route-denied\` with the gate in \`reason\`; the item-result routes (groups, stock) answer the generic refusal without it. The gates: \`principal_not_allowed\`, \`route_not_enrolled\`, \`route_operation_not_enrolled\`, \`source_record_not_proven\`, \`request_outside_route\`, \`intake_plan_not_classifiable\`, \`privacy_subject_refused\` or \`privacy_use_refused\`. |
 | 409 | An idempotency key conflicts, or the native catalog revision changed. An order refusing an \`erp-import\` or \`erp-state\` report answers its rule in \`code\` and the conflicting values in \`detail\` (see those operations). |
@@ -303,20 +329,31 @@ OntOS splits a large products, customers, prices or stock request itself and wor
 You still get one answer for the whole request, with the results in the order you sent the rows: a \`202\` route
 returns one \`jobId\`, and \`GET /jobs/{id}\` answers for every row; the other routes list every row in the \`200\`.
 
-A very large request takes longer to accept. If it ends in a timeout, a lost response, \`500\` or \`503\`, a part of it
-may already be saved. Send the same body, rows in the same order, with the same \`idempotency-key\`: nothing is written
-twice, and OntOS carries on with the rest.
+A very large request takes longer to accept. OntOS answers within 25 seconds: a request it could not finish accepting
+in that time answers \`503\`, and a part of it may already be saved. After a \`503\`, a timeout, a lost response or a
+\`500\`, send the same body, rows in the same order, with the same \`idempotency-key\`: nothing is written twice, and
+OntOS carries on with the rest.
+
+A key names one request body on its route. The same key with the same body answers the saved result; the same key
+with any other body, with more, fewer or different rows, answers \`409\` and nothing of it is imported. This holds on
+every \`POST\`, stock and customer groups included, whatever the size of the request. Do not send a key of the form
+\`u<number>-<number>-<64 hex characters>\`: OntOS uses that form itself and answers \`400\`.
 
 When OntOS refuses some rows of a large request and accepts the others, the request is still accepted. The refused
-rows are in the result at their place, \`not_accepted\`, each with the \`reason\`. Only a request whose every row is
-refused answers the refusal itself. While a large job is running, \`GET /jobs/{id}\` gives its status without items;
-the items come with the finished job.
+rows are in the result at their place, \`not_accepted\`, each with the \`reason\`. When OntOS refuses the request itself and applies no
+row, it answers the refusal. While a large job is running, \`GET /jobs/{id}\` gives its status without items;
+the items come with the finished job, in pages when there are many (section 3). \`202\` means OntOS holds the request
+under \`jobId\`, not that every row was accepted. If a job stays \`queued\` or \`running\` although nothing more happens,
+a part of the request could not be saved: send the same body with the same \`idempotency-key\` again.
 
 Jobs also run side by side. Name each product, customer and price once per request, and before you send a newer value
 for one of them, wait until the earlier job has completed.
 
 Limits on a single row still apply: a native product has at most 20 image URL references and 1000 variants, a customer
 at most 10 contacts, 10 addresses and 20 official identifiers. The schemas below give the length of each text.
+OntOS removes whitespace around address lines; a line that is only whitespace answers \`400\`, and so do names, labels,
+address lines and customer IDs with a NUL character or an unpaired surrogate. Sending an unchanged contact again
+answers \`accepted_no_change\`, even after another contact became preferred.
 Source authority, company boundaries, idempotency and rate limits apply too.
 Order pages accept \`limit\` from 1 to 100 and a nonnegative \`offset\`.
 Core Media validates image signatures and decoded byte limits. A URL reference does not make Shell download remote bytes.
@@ -890,7 +927,7 @@ This is a read-only export, not invoice creation or an ABRA push.`,
   that order yet: send a new figure read after ABRA imported the order.
 - \`sourceReference\`: your reference for tracing.
 
-Rows answered \`stale\`, \`conflict\` or \`unresolved\` were not applied.
+Rows answered \`stale\`, \`conflict\`, \`unresolved\`, \`ambiguous\` or \`denied\` were not applied.
 
 In the shop, an item is out of stock when its quantity is 0 or below its first orderable quantity (the minimum rounded
 up to whole packages: 999 pieces of an item sold in packages of 1 000 are out of stock). An order above the quantity is
@@ -900,8 +937,11 @@ the next shop page view after its request completes (not yet measured); the end-
 interval.
 
 The answer is \`200\` with one result per row, in the order sent. Send any number of rows per request.
-The source policy provisions stock for new ERP item keys. A product or position that is not ready returns a retryable
-\`503\`; an unknown warehouse or unit returns \`422\`. These are source and dependency checks, not a per-SKU allowlist.`,
+The source policy provisions stock for new ERP item keys. A row whose product OntOS does not have yet answers
+\`unresolved\` with \`ITEM_NOT_PROVISIONED\`; the other rows are applied. Send the product, wait for its job, then
+repeat the same request with the same \`idempotency-key\`: only the missing rows are applied. \`503\` means the whole
+request must be repeated; an unknown warehouse or unit returns \`422\`. These are source and dependency checks, not a
+per-SKU allowlist.`,
     requestExamples: {
       stock: {
         summary: 'Stock of one item',
@@ -927,14 +967,30 @@ The source policy provisions stock for new ERP item keys. A product or position 
 \`status\` covers all of it and \`items\` follow the order you sent the rows.
 
 \`status\` is \`queued\`, \`running\` or \`blocked\` while the job runs, then \`completed_all\`, \`completed_partial\` or
-\`completed_none\`. A job can read \`indeterminate\` for a few seconds before it settles: read it again.`,
+\`completed_none\`. A job can read \`indeterminate\` for a few seconds before it settles: read it again.
+
+While the job of a large request runs, the answer is its \`status\` without items. A finished job with many items answers
+one page of them and a \`nextCursor\`: send it as \`cursor\` to read the next page, until an answer has none.`,
     responseExample: {
       items: [
         {
           effects: [
-            { originalStatus: 'accepted_change', owner: catalogModuleId, status: 'duplicate' },
-            { owner: catalogModuleId, status: 'accepted_no_change' },
-            { owner: 'commerce.pricing', status: 'accepted_change' },
+            {
+              effectId: '0b9d3c5e-6a41-4f0e-9c57-2f4f1f6f0a11',
+              originalStatus: 'accepted_change',
+              owner: catalogModuleId,
+              status: 'duplicate',
+            },
+            {
+              effectId: '5c1e7a90-3d82-4b6f-8a14-9e0d7c2b4f22',
+              owner: catalogModuleId,
+              status: 'accepted_no_change',
+            },
+            {
+              effectId: 'd2f68b17-94c3-4e5a-b7d0-61a8e3f95c33',
+              owner: 'commerce.pricing',
+              status: 'accepted_change',
+            },
           ],
           itemId: '88baf444-3439-4a78-b1b1-e9a09bef4751',
           outcome: 'accepted',

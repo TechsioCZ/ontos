@@ -103,7 +103,7 @@ const makeFixture = Effect.fn('RequestCallbackFixture.make')(function* makeFixtu
             store.admit({
               fixtureId: 'internal-callback',
               idempotencyKey: `u${index}-${of}-${requestKey}`,
-              requestPart: { index, of, requestKey },
+              requestPart: { bodyDigest: 'b'.repeat(64), index, of, requestKey },
               routeKey: 'productsBatch',
             }),
           ),

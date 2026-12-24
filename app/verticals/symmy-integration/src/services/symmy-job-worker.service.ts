@@ -5,6 +5,7 @@ import { OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import {
+  Array as EffectArray,
   Clock,
   Config,
   Context,
@@ -14,6 +15,7 @@ import {
   Layer,
   Match,
   Option,
+  Random,
   Ref,
   Result,
   Schema,
@@ -33,14 +35,34 @@ import type {
 import { SymmyEffectAdapters } from './symmy-effect-adapters.service.ts';
 import type { SymmyEffectAdapter, SymmyEffectAdapterInput } from './symmy-effect-adapters.service.ts';
 import { SymmyJobExecutionPersistence } from './symmy-job-execution-persistence.service.ts';
-import { symmyJobWorkerBlocked, symmyJobWorkerInvalid, symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
+import {
+  isRetryableOwnerFailure,
+  symmyJobWorkerBlocked,
+  symmyJobWorkerInvalid,
+  symmyJobWorkerUnavailable,
+} from './symmy-job-worker-error.ts';
 import type { SymmyJobWorkerError } from './symmy-job-worker-error.ts';
 import { SymmyWorkerIdentity, symmyJobRetryPolicy, symmyJobWorkerKey } from './symmy-worker-identity.service.ts';
 import { SymmyJobNotification } from './symmy-job-notification.service.ts';
-import { SymmyJobCompletionNotificationSchema } from '../../shared/domain/symmy-job-notification.ts';
+import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
+import {
+  countSymmyItemOutcomes,
+  noSymmyItemsCounted,
+  SymmyJobCompletionNotificationSchema,
+} from '../../shared/domain/symmy-job-notification.ts';
+import type { SymmyItemCounts } from '../../shared/domain/symmy-job-notification.ts';
 import type { SymmyJobNotificationStore } from './symmy-job-notification-store.ts';
-import { projectSymmyExecutionJob, projectSymmyRequest } from '../persistence/symmy-job-execution-store.ts';
-import type { SymmyJobExecutionStoreError } from '../persistence/symmy-job-execution-store.ts';
+import {
+  projectSymmyExecutionJob,
+  projectSymmyRequest,
+  SYMMY_REQUEST_PAGE_PARTS,
+  symmyRequestPhase,
+} from '../persistence/symmy-job-execution-store.ts';
+import type {
+  SymmyJobExecutionStoreError,
+  SymmyJobRequest,
+  SymmyPartOutcomes,
+} from '../persistence/symmy-job-execution-store.ts';
 
 export { SymmyEffectAdapters, SymmyEffectAdaptersLive } from './symmy-effect-adapters.service.ts';
 export type {
@@ -67,6 +89,14 @@ const boundary = 'symmy-job-worker';
 const membershipOrderWaitMs = 120_000;
 /** Ready effects of one dependency wave have no order between them; a small bounded pool overlaps owner HTTP calls. */
 const READY_EFFECT_CONCURRENCY = 4;
+/**
+ * How one delivery retries an effect whose owner answered that it may be sent again. An overloaded owner refuses after
+ * waiting 1 second for one of its 8 connections, so four retries after about 0.5, 1, 2 and 4 seconds outlast a burst
+ * and cost an effect some 12 seconds. No retry starts later than `windowMs` into the delivery: a round of retries
+ * repeats calls that fitted into that window, so even an owner that refuses everything keeps the delivery near 240
+ * seconds, inside a lease of 300.
+ */
+const effectRetryPolicy = { initialPauseMs: 500, maxRetries: 4, multiplier: 2, windowMs: 120_000 } as const;
 /**
  * How long one delivery trusts the system workload it read. A job of hundreds of effects runs for minutes, so a revoked
  * binding stops the effects after this bound and not only those of the next delivery.
@@ -881,38 +911,101 @@ const validDelivery = (context: OutboxWorkerHandlerContext) =>
 /** How soon a delivery looks again for the missing parts of its request at the earliest, and how long it does so. */
 const missingPartsWaitMs = 5000;
 const missingPartsMaxWaitMs = 86_400_000;
-/**
- * What the callback of a job's request reports, and under which policy. Every part reads this after its own last effect
- * was committed, so the part that settles last always finds the request settled, whatever order the parts finish in and
- * on whichever worker.
- */
-const requestCompletion = Effect.fn('SymmyJobWorker.requestCompletion')(function* requestCompletionOf(
+/** Reads parts of a finished request in one transaction. */
+const readParts = Effect.fn('SymmyJobWorker.readParts')(function* readParts(
   context: OutboxWorkerHandlerContext,
-  job: SymmyExecutionJob,
+  partJobIds: readonly SymmyPartOutcomes['jobId'][],
 ) {
   const persistence = yield* SymmyJobExecutionPersistence;
-  return yield* inScope(
-    context,
-    Effect.fnUntraced(function* readCompletion(scope) {
-      const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
-      const request = yield* store.readRequest(job.jobId);
-      if (request.state === 'SINGLE') {
-        const projection = yield* projectSymmyExecutionJob(job);
-        return { policy: job.lifecyclePolicy ?? Option.none(), projection, state: 'SETTLED' as const };
-      }
-      if (request.state !== 'SETTLED') {
-        return request;
-      }
-      const parts = yield* Effect.forEach(request.partJobIds, store.readOutcomes, { concurrency: 1 });
-      const projection = projectSymmyRequest(request.partJobIds[0], parts);
-      return { policy: request.lifecyclePolicy, projection, state: 'SETTLED' as const };
+  return yield* inScope(context, (scope) =>
+    Effect.forEach(partJobIds, persistence.storeFor(scope.routineInvoker, scope.tenantId).readOutcomes, {
+      concurrency: 1,
     }),
   );
 });
 
+/** What is kept of the parts of a request that is only counted. */
+interface CountedParts {
+  readonly itemCounts: SymmyItemCounts;
+  readonly origin: SymmyPartOutcomes['origin'];
+  readonly phases: readonly SymmyPartOutcomes['phase'][];
+}
 /**
- * A part recorded as refused runs no delivery, and it is recorded after the others were admitted: a part that settled
- * before looks again, each time after as long as the request has gone without a new part, until it is complete.
+ * What the callback of a finished request reports. Items that fit one page of the job read are in it. More of them are
+ * counted, a page at a time, and the recipient reads them with the job read: no recipient takes a body of any size.
+ */
+const reportParts = Effect.fn('SymmyJobWorker.reportParts')(function* reportParts(
+  context: OutboxWorkerHandlerContext,
+  partJobIds: Extract<SymmyJobRequest, { readonly state: 'SETTLED' }>['partJobIds'],
+) {
+  const [handle] = partJobIds;
+  if (partJobIds.length <= SYMMY_REQUEST_PAGE_PARTS) {
+    const parts = yield* readParts(context, partJobIds);
+    const { items, jobId, phase } = projectSymmyRequest(handle, parts);
+    return {
+      job: { id: jobId, items, status: phase },
+      origin: Option.firstSomeOf(parts.map(({ origin }) => origin)),
+    };
+  }
+  const { itemCounts, origin, phases } = yield* Effect.reduce(
+    EffectArray.chunksOf(partJobIds, SYMMY_REQUEST_PAGE_PARTS),
+    (): CountedParts => ({ itemCounts: noSymmyItemsCounted, origin: Option.none(), phases: [] }),
+    (counted, page) =>
+      readParts(context, page).pipe(
+        Effect.map((parts) => ({
+          itemCounts: countSymmyItemOutcomes(
+            counted.itemCounts,
+            parts.flatMap(({ items }) => items),
+          ),
+          origin: Option.firstSomeOf([counted.origin, ...parts.map((part) => part.origin)]),
+          phases: [...counted.phases, ...parts.map(({ phase }) => phase)],
+        })),
+      ),
+  );
+  return { job: { id: handle, itemCounts, status: symmyRequestPhase(phases, partJobIds.length) }, origin };
+});
+
+/**
+ * What the callback of a job's request reports, and under which policy. Every part reads this after its own last effect
+ * was committed, so the part that settles last always finds the request settled, whatever order the parts finish in and
+ * on whichever worker. A part recorded as refused has no job of its own and reads it after it was recorded.
+ */
+const requestCompletion = Effect.fn('SymmyJobWorker.requestCompletion')(function* requestCompletionOf(
+  context: OutboxWorkerHandlerContext,
+  jobId: string,
+  settled: Option.Option<SymmyExecutionJob>,
+) {
+  const persistence = yield* SymmyJobExecutionPersistence;
+  const request = yield* inScope(context, (scope) =>
+    persistence.storeFor(scope.routineInvoker, scope.tenantId).readRequest(jobId),
+  );
+  if (request.state === 'SINGLE') {
+    const job = yield* Effect.fromOption(settled).pipe(Effect.mapError(symmyJobWorkerInvalid));
+    const { items, phase } = yield* projectSymmyExecutionJob(job).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+    return {
+      job: { id: job.jobId, items, status: phase },
+      origin: job,
+      policy: job.lifecyclePolicy ?? Option.none(),
+      state: 'SETTLED' as const,
+    };
+  }
+  if (request.state !== 'SETTLED') {
+    return request;
+  }
+  const { job, origin } = yield* reportParts(context, request.partJobIds);
+  return {
+    job,
+    // A request holds a part that was admitted: one refused whole is answered so, and recorded nowhere.
+    origin: yield* Effect.fromOption(origin).pipe(Effect.mapError(symmyJobWorkerInvalid)),
+    policy: request.lifecyclePolicy,
+    state: 'SETTLED' as const,
+  };
+});
+
+/**
+ * A part is recorded as refused after the others were admitted, and its own delivery then looks at the request at once.
+ * A part that settled before looks again too, each time after as long as the request has gone without a new part, so
+ * the callback does not depend on that delivery.
  */
 const awaitMissingParts = Effect.fn('SymmyJobWorker.awaitMissingParts')(function* awaitMissing(sinceMs: number) {
   if (sinceMs >= missingPartsMaxWaitMs) {
@@ -926,18 +1019,24 @@ const awaitMissingParts = Effect.fn('SymmyJobWorker.awaitMissingParts')(function
 /**
  * Sends the one callback of the caller's request, under the job id the caller holds. Parts that settle together may
  * both find the request settled: the notification ledger of that job id lets one of them send, and defers the other.
+ * `settled` is the job of this delivery, and none for a part recorded as refused.
  */
 const notifyCompletion = Effect.fn('SymmyJobWorker.notifyCompletion')(function* notify(
   context: OutboxWorkerHandlerContext,
-  job: SymmyExecutionJob,
+  jobId: string,
+  settled: Option.Option<SymmyExecutionJob>,
   readPrincipal: CachedSystemPrincipal,
 ) {
-  if (Option.getOrUndefined(job.lifecyclePolicy ?? Option.none())?.notificationRequested !== true) {
+  if (
+    Option.isSome(settled) &&
+    Option.getOrUndefined(settled.value.lifecyclePolicy ?? Option.none())?.notificationRequested !== true
+  ) {
     return yield* Effect.void;
   }
-  const completion = yield* requestCompletion(context, job);
+  const completion = yield* requestCompletion(context, jobId, settled);
   if (completion.state === 'INCOMPLETE') {
-    return yield* awaitMissingParts(completion.sinceMs);
+    // The part still missing looks at the request itself once it is recorded; a settled part looks again meanwhile.
+    return yield* Option.isSome(settled) ? awaitMissingParts(completion.sinceMs) : Effect.void;
   }
   if (completion.state !== 'SETTLED') {
     return yield* Effect.void;
@@ -946,27 +1045,24 @@ const notifyCompletion = Effect.fn('SymmyJobWorker.notifyCompletion')(function* 
   if (policy?.notificationRequested !== true) {
     return yield* Effect.void;
   }
-  yield* readPrincipal;
-  const { projection } = completion;
-  if (
-    projection.phase !== 'completed_all' &&
-    projection.phase !== 'completed_partial' &&
-    projection.phase !== 'completed_none'
-  ) {
-    return yield* symmyJobWorkerUnavailable();
+  const { job, origin } = completion;
+  if (origin.originalPrincipalId !== context.actorPrincipalId) {
+    return yield* symmyJobWorkerInvalid();
   }
+  yield* readPrincipal;
+  // The contract takes a finished status only, so a request that is not finished after all is reported by no callback.
   const notification = yield* SymmyJobNotification;
   const payload = yield* Schema.decodeUnknownEffect(SymmyJobCompletionNotificationSchema)({
     contract: 'INTERNAL_C14_NOTIFICATION_V1',
-    event: projection.phase === 'completed_none' ? 'symmy.import_job.failed' : 'symmy.import_job.completed',
-    job: { id: projection.jobId, items: projection.items, status: projection.phase },
+    event: job.status === 'completed_none' ? 'symmy.import_job.failed' : 'symmy.import_job.completed',
+    job,
   }).pipe(Effect.mapError(symmyJobWorkerUnavailable));
   const delivery = yield* notification
     .deliver({
       context,
       notification: payload,
       policy,
-      routeId: job.routeId,
+      routeId: origin.routeId,
       tenantId: context.tenantId,
     })
     .pipe(Effect.mapError(symmyJobWorkerUnavailable));
@@ -1002,12 +1098,24 @@ const validJob = (job: SymmyExecutionJob, context: OutboxWorkerHandlerContext) =
   });
 };
 
+/** An effect this delivery sends again, through the recovery every claim of a released effect starts with. */
+interface EffectRetry {
+  readonly dueAtMs: number;
+  readonly failure: SymmyJobWorkerError;
+  /** Which retry of the effect this is, from 1. */
+  readonly retry: number;
+}
+type EffectRetries = ReadonlyMap<string, EffectRetry>;
 interface ExecutionWave {
+  /** The effects this delivery is done with; one that waits for its retry is not among them. */
   readonly attempted: ReadonlySet<string>;
   readonly current: SymmyExecutionJob;
   readonly done: boolean;
   readonly firstFailure: Option.Option<SymmyJobWorkerError>;
   readonly priceWakeAtMs: number | null;
+  readonly retries: EffectRetries;
+  /** No retry starts at or after this instant. */
+  readonly retryUntilMs: number;
   /** A membership waits for an earlier order of its lineage. */
   readonly waiting: boolean;
 }
@@ -1015,33 +1123,46 @@ type WaveProgress = Pick<ExecutionWave, 'firstFailure' | 'waiting' | 'priceWakeA
 interface ReadyEffectResult {
   readonly failure: Option.Option<SymmyJobWorkerError>;
   readonly priceWakeAtMs: number | null;
+  readonly retry: Option.Option<EffectRetry>;
   readonly waiting: boolean;
 }
+/** The next retry of an effect that failed just now, or none when its failure or its budget does not allow one. */
+const nextRetry = Effect.fn('SymmyJobWorker.nextRetry')(function* planRetry(
+  failure: SymmyJobWorkerError,
+  previous: EffectRetry | undefined,
+) {
+  const retry = (previous?.retry ?? 0) + 1;
+  if (retry > effectRetryPolicy.maxRetries || !isRetryableOwnerFailure(failure)) {
+    return Option.none<EffectRetry>();
+  }
+  // Half to one and a half times the pause, so the effects one burst refused do not return together.
+  const jitter = 0.5 + (yield* Random.next);
+  const pauseMs = effectRetryPolicy.initialPauseMs * effectRetryPolicy.multiplier ** (retry - 1) * jitter;
+  const now = yield* Clock.currentTimeMillis;
+  return Option.some<EffectRetry>({ dueAtMs: now + Math.ceil(pauseMs), failure, retry });
+});
 const executeReadyEffect = Effect.fn('SymmyJobWorker.executeReadyEffect')(function* ready(
   context: OutboxWorkerHandlerContext,
   current: SymmyExecutionJob,
   saved: SavedEffect,
   dependencies: SymmyEffectAdapterInput['dependencies'],
   readPrincipal: CachedSystemPrincipal,
-) {
-  return yield* processEffect(context, current, saved, dependencies, readPrincipal).pipe(
-    Effect.match({
-      onFailure: (error): ReadyEffectResult => ({
-        failure: Option.some(error),
-        priceWakeAtMs: null,
-        waiting: false,
-      }),
-      onSuccess: (outcome): ReadyEffectResult => {
-        if (outcome === 'waiting') {
-          return { failure: Option.none(), priceWakeAtMs: null, waiting: true };
-        }
-        if (outcome !== undefined) {
-          return { failure: Option.none(), priceWakeAtMs: outcome.wakeAtMs, waiting: false };
-        }
-        return { failure: Option.none(), priceWakeAtMs: null, waiting: false };
-      },
-    }),
-  );
+  previous: EffectRetry | undefined,
+): Effect.fn.Return<ReadyEffectResult, never, WorkerRequirements> {
+  const idle: ReadyEffectResult = {
+    failure: Option.none(),
+    priceWakeAtMs: null,
+    retry: Option.none(),
+    waiting: false,
+  };
+  const answer = yield* Effect.result(processEffect(context, current, saved, dependencies, readPrincipal));
+  if (Result.isFailure(answer)) {
+    return { ...idle, failure: Option.some(answer.failure), retry: yield* nextRetry(answer.failure, previous) };
+  }
+  if (answer.success === 'waiting') {
+    return { ...idle, waiting: true };
+  }
+  return answer.success === undefined ? idle : { ...idle, priceWakeAtMs: answer.success.wakeAtMs };
 });
 const readRefreshedWave = Effect.fn('SymmyJobWorker.readRefreshedWave')(function* refreshedWave(
   store: SymmyJobExecutionStore,
@@ -1085,46 +1206,52 @@ const readRefreshedWave = Effect.fn('SymmyJobWorker.readRefreshedWave')(function
   });
   return effects.length === current.effects.length ? Option.some({ ...current, effects }) : Option.none();
 });
-const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
-  context: OutboxWorkerHandlerContext,
-  links: DependencyLinks,
-  state: ExecutionWave,
-  readPrincipal: CachedSystemPrincipal,
-  catalogHeadTurns: Semaphore.Semaphore,
-): Effect.fn.Return<ExecutionWave, SymmyJobWorkerError, WorkerRequirements> {
-  if (state.done) {
+/**
+ * A delivery that has nothing to run now either pauses until its next retry is due or ends. The pause holds none of the
+ * concurrent effect slots, because no effect runs during it. A retry that would start too late ends as its failure.
+ */
+const pauseOrEnd = Effect.fn('SymmyJobWorker.pauseOrEnd')(function* pause(state: ExecutionWave, now: number) {
+  const [first] = [...state.retries.values()].toSorted((left, right) => left.dueAtMs - right.dueAtMs);
+  if (first !== undefined && Math.max(now, first.dueAtMs) < state.retryUntilMs) {
+    yield* Effect.sleep(Duration.millis(Math.max(0, first.dueAtMs - now)));
     return state;
   }
-  const savedEffects = savedEffectsOf(state.current);
-  const ready = state.current.effects.filter(
-    ({ effect: { ref }, state: phase }) =>
-      phase !== 'settled' &&
-      !state.attempted.has(ref.effectId) &&
-      (links.get(ref.effectId) ?? []).every(({ effectId }) => savedEffects.get(effectId)?.state === 'settled'),
-  );
-  if (ready.length === 0) {
-    return { ...state, done: true };
+  const failure = Option.fromUndefinedOr(first?.failure);
+  return { ...state, done: true, firstFailure: Option.orElse(state.firstFailure, () => failure) };
+});
+
+/**
+ * The retries that follow a wave. An effect is sent again only from the state its failed attempt released it in, so its
+ * next claim recovers it before anything else. One the ledger still holds as attempting waits for its lease and the next
+ * delivery.
+ */
+const retriesAfter = (
+  previous: EffectRetries,
+  ran: readonly { readonly effectId: string; readonly result: ReadyEffectResult }[],
+  refreshed: SavedEffects,
+): EffectRetries => {
+  const retries = new Map(previous);
+  for (const { effectId, result } of ran) {
+    retries.delete(effectId);
+    if (Option.isSome(result.retry) && refreshed.get(effectId)?.state === 'indeterminate') {
+      retries.set(effectId, result.retry.value);
+    }
   }
-  // A Price Group create fences on the tenant's current catalogue revision, read immediately before its owner call.
-  // Two such creates must not overlap, in this wave or in a job running beside this one: the worker's one lane
-  // serializes them while independent ready effects still overlap.
-  const results = yield* Effect.forEach(
-    ready,
-    (saved) => {
-      const dependencies = dependenciesFor(links, savedEffects, saved.effect);
-      const run = executeReadyEffect(context, state.current, saved, dependencies, readPrincipal);
-      return priceGroupCreateAtCatalogHead(saved.effect.intent) ? catalogHeadTurns.withPermits(1)(run) : run;
-    },
-    { concurrency: READY_EFFECT_CONCURRENCY },
-  );
-  let progress: WaveProgress = {
-    firstFailure: state.firstFailure,
-    priceWakeAtMs: state.priceWakeAtMs,
-    waiting: state.waiting,
-  };
-  for (const result of results) {
+  return retries;
+};
+
+/** What a wave adds to its delivery. The failure of an effect that is sent again is not one of the delivery's yet. */
+const waveProgress = (
+  before: WaveProgress,
+  ran: readonly { readonly effectId: string; readonly result: ReadyEffectResult }[],
+  retries: EffectRetries,
+): WaveProgress => {
+  let progress = before;
+  for (const { effectId, result } of ran) {
     progress = {
-      firstFailure: Option.orElse(progress.firstFailure, () => result.failure),
+      firstFailure: retries.has(effectId)
+        ? progress.firstFailure
+        : Option.orElse(progress.firstFailure, () => result.failure),
       priceWakeAtMs:
         result.priceWakeAtMs === null
           ? progress.priceWakeAtMs
@@ -1132,8 +1259,51 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
       waiting: progress.waiting || result.waiting,
     };
   }
+  return progress;
+};
+
+const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
+  context: OutboxWorkerHandlerContext,
+  links: DependencyLinks,
+  state: ExecutionWave,
+  readPrincipal: CachedSystemPrincipal,
+  catalogHeadTurns: Semaphore.Semaphore,
+): Effect.fn.Return<ExecutionWave, SymmyJobWorkerError, WorkerRequirements> {
+  const now = yield* Clock.currentTimeMillis;
+  const savedEffects = savedEffectsOf(state.current);
+  // A retry joins the first wave after its pause, so what became ready meanwhile never waits for it.
+  const due = ({ dueAtMs }: EffectRetry) => dueAtMs <= now && now < state.retryUntilMs;
+  const ready = state.current.effects.filter(({ effect: { ref }, state: phase }) => {
+    const retry = state.retries.get(ref.effectId);
+    return (
+      phase !== 'settled' &&
+      !state.attempted.has(ref.effectId) &&
+      (retry === undefined || due(retry)) &&
+      (links.get(ref.effectId) ?? []).every(({ effectId }) => savedEffects.get(effectId)?.state === 'settled')
+    );
+  });
+  if (ready.length === 0) {
+    return yield* pauseOrEnd(state, now);
+  }
+  // A Price Group create fences on the tenant's current catalogue revision, read immediately before its owner call.
+  // Two such creates must not overlap, in this wave or in a job running beside this one: the worker's one lane
+  // serializes them while independent ready effects still overlap.
+  const ran = yield* Effect.forEach(
+    ready,
+    (saved) => {
+      const { effectId } = saved.effect.ref;
+      const dependencies = dependenciesFor(links, savedEffects, saved.effect);
+      const previous = state.retries.get(effectId);
+      const run = executeReadyEffect(context, state.current, saved, dependencies, readPrincipal, previous).pipe(
+        Effect.map((result) => ({ effectId, result })),
+      );
+      return priceGroupCreateAtCatalogHead(saved.effect.intent) ? catalogHeadTurns.withPermits(1)(run) : run;
+    },
+    { concurrency: READY_EFFECT_CONCURRENCY },
+  );
   const persistence = yield* SymmyJobExecutionPersistence;
-  const attempted = new Set([...state.attempted, ...ready.map(({ effect }) => effect.ref.effectId)]);
+  // An effect that is sent again stays among those the refresh reads in full.
+  const finished = ran.flatMap(({ effectId, result }) => (Option.isNone(result.retry) ? [effectId] : []));
   const loaded = yield* Effect.result(
     inScope(context, (scope) =>
       readRefreshedWave(
@@ -1141,11 +1311,12 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
         state.current,
         links,
         savedEffects,
-        attempted,
+        new Set([...state.attempted, ...finished]),
       ),
     ),
   );
   if (Result.isFailure(loaded)) {
+    const progress = waveProgress(state, ran, new Map());
     // A membership waiting for an earlier order keeps its deferral even when the refresh fails: the job ends this
     // delivery on what it last read, which still holds the waiting effect, so the wake is never lost.
     if (!progress.waiting && progress.priceWakeAtMs === null) {
@@ -1154,7 +1325,6 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
     return {
       ...state,
       ...progress,
-      attempted,
       done: true,
       firstFailure: Option.orElse(progress.firstFailure, () => Option.some(loaded.failure)),
     };
@@ -1163,12 +1333,39 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   if (Option.isNone(refreshed)) {
     return yield* symmyJobWorkerInvalid();
   }
+  const retries = retriesAfter(state.retries, ran, savedEffectsOf(refreshed.value));
   return {
-    attempted,
+    ...waveProgress(state, ran, retries),
+    attempted: new Set([
+      ...state.attempted,
+      ...ran.flatMap(({ effectId }) => (retries.has(effectId) ? [] : [effectId])),
+    ]),
     current: refreshed.value,
     done: false,
-    ...progress,
+    retries,
+    retryUntilMs: state.retryUntilMs,
   };
+});
+
+/**
+ * The job of a delivery. A part recorded as refused holds no plan to load: its delivery runs nothing and only looks
+ * whether the callback of its request is due.
+ */
+const loadDelivered = Effect.fn('SymmyJobWorker.loadDelivered')(function* loadDelivered(
+  store: SymmyJobExecutionStore,
+  jobId: string,
+) {
+  const job = yield* Effect.result(store.load(jobId));
+  if (Result.isSuccess(job)) {
+    return { job: job.success, refused: false };
+  }
+  const part = yield* Schema.decodeUnknownEffect(SymmyJobIdSchema)(jobId).pipe(
+    Effect.flatMap(store.readOutcomes),
+    Effect.option,
+  );
+  return Option.isSome(part) && Option.isNone(part.value.origin)
+    ? { job: Option.none<SymmyExecutionJob>(), refused: true }
+    : yield* job.failure;
 });
 
 const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
@@ -1180,28 +1377,35 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     return yield* symmyJobWorkerInvalid();
   }
   const persistence = yield* SymmyJobExecutionPersistence;
-  const job = yield* inScope(context, (scope) =>
-    persistence.storeFor(scope.routineInvoker, scope.tenantId).load(payload.jobId),
+  const { job, refused } = yield* inScope(context, (scope) =>
+    loadDelivered(persistence.storeFor(scope.routineInvoker, scope.tenantId), payload.jobId),
   );
-  if (Option.isNone(job) || !validJob(job.value, context)) {
-    return yield* symmyJobWorkerInvalid();
-  }
   // Cached lazily: the effects of a delivery share one identity resolution and eligibility read for a bounded time,
   // while a job that needs no owner call or notification still performs none.
   const readPrincipal = yield* Effect.cachedWithTTL(systemPrincipal(context), systemPrincipalMaxAge);
+  if (refused) {
+    return yield* notifyCompletion(context, payload.jobId, Option.none(), readPrincipal);
+  }
+  if (Option.isNone(job) || !validJob(job.value, context)) {
+    return yield* symmyJobWorkerInvalid();
+  }
   const links = dependencyLinksOf(job.value);
   const runDelivery = Effect.gen(function* runDeliveryEffects() {
-    const final = yield* Effect.reduce(
-      job.value.effects,
-      (): ExecutionWave => ({
-        attempted: new Set<string>(),
-        current: job.value,
-        done: false,
-        firstFailure: Option.none<SymmyJobWorkerError>(),
-        priceWakeAtMs: null,
-        waiting: false,
-      }),
-      (state) => executeWave(context, links, state, readPrincipal, catalogHeadTurns),
+    const progress = yield* Ref.make<ExecutionWave>({
+      attempted: new Set<string>(),
+      current: job.value,
+      done: false,
+      firstFailure: Option.none<SymmyJobWorkerError>(),
+      priceWakeAtMs: null,
+      retries: new Map(),
+      retryUntilMs: (yield* Clock.currentTimeMillis) + effectRetryPolicy.windowMs,
+      waiting: false,
+    });
+    // Ends: every wave finishes an effect or spends one of its bounded retries, and a pause ends in a wave.
+    const final = yield* Ref.get(progress).pipe(
+      Effect.flatMap((state) => executeWave(context, links, state, readPrincipal, catalogHeadTurns)),
+      Effect.tap((state) => Ref.set(progress, state)),
+      Effect.repeat({ until: ({ done }) => done }),
     );
     // A scheduled price must not turn a real sibling failure into budget-free retries.
     if (!final.waiting && Option.isSome(final.firstFailure)) {
@@ -1226,7 +1430,7 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     if (final.current.effects.some(({ state }) => state !== 'settled')) {
       return yield* symmyJobWorkerUnavailable();
     }
-    yield* notifyCompletion(context, final.current, readPrincipal);
+    yield* notifyCompletion(context, final.current.jobId, Option.some(final.current), readPrincipal);
     return yield* Effect.void;
   });
   // One staff-entry write per delivery instead of one per claim/block/settle transition: the entry reflects the

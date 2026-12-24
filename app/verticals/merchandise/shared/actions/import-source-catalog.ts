@@ -51,6 +51,6 @@ export { MediaImageReferenceSchema, isMediaImageReference } from '@app/merchandi
 
 export {
   NativeNewVariantsSchema,
+  NativeProductContentSchema,
   UpdateNativeProductCommandSchema,
-  nativeContentFields,
 } from '../domain/native-product.ts';

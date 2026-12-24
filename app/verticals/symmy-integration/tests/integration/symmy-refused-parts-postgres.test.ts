@@ -60,7 +60,7 @@ const decodePayload = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema);
 
 const partOf = (requestKey: string, index: number, of: number) => ({
   idempotencyKey: `u${index}-${of}-${requestKey}`,
-  requestPart: { index, of, requestKey },
+  requestPart: { bodyDigest: 'b'.repeat(64), index, of, requestKey },
   routeKey: 'customersBatch' as const,
 });
 
@@ -271,7 +271,7 @@ it.effect('answers the enrolled group for the key of a refused membership part, 
       groupCustomers: [{ customerId: 'private-member' }],
       idempotencyKey: 'u1-2-members',
       refusal: privacyRefused,
-      requestPart: { index: 1, of: 2, requestKey: 'members' },
+      requestPart: { bodyDigest: 'b'.repeat(64), index: 1, of: 2, requestKey: 'members' },
       routeKey: 'customerGroupCustomersBatch',
     } as const;
     const recorded = yield* run((store) => store.admit(decodePayload(members)), company);

@@ -11,6 +11,11 @@ export const SourceProfileExportPartyRequestSchema = SourcePersonOccurrenceReque
 export type SourceProfileExportPartyRequest = typeof SourceProfileExportPartyRequestSchema.Type;
 /** The most Parties one export answers: a whole page of source customers. */
 export const SOURCE_PROFILE_EXPORT_SET_MAX = 100;
+/**
+ * The most current company identifiers one organization exports; more is refused, never a partial list. A customer
+ * import states up to 20 and staff add others, so the bound leaves room as the one of the contact points does.
+ */
+export const SOURCE_PROFILE_EXPORT_IDENTIFIER_MAX = 256;
 /** The profiles of a whole page of source customers in one governed read, each checked as its single export is. */
 export const SourceProfileExportSetRequestSchema = Schema.Struct({
   parties: Schema.Array(SourceProfileExportPartyRequestSchema).check(
@@ -48,7 +53,9 @@ const SourceProfileExportAvailableSchema = Schema.Struct({
   businessName: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
   contactPoints: Schema.Array(SourceProfileExportContactSchema).check(Schema.isMaxLength(256)),
   /** An organization's current IČO and DIČ; a person's are never exported, so a person's list is empty. */
-  officialIdentifiers: Schema.Array(SourceProfileExportOfficialIdentifierSchema).check(Schema.isMaxLength(16)),
+  officialIdentifiers: Schema.Array(SourceProfileExportOfficialIdentifierSchema).check(
+    Schema.isMaxLength(SOURCE_PROFILE_EXPORT_IDENTIFIER_MAX),
+  ),
   unsupported: Schema.Tuple([Schema.Literal('ADDRESSES')]),
 });
 export const SourceProfileExportResponseSchema = Schema.Union([

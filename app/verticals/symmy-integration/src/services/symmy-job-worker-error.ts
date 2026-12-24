@@ -1,6 +1,7 @@
 import { gatewayAuthorityRefusalOf } from '@app/shared-contracts/gateway-context-server';
 import type { GatewayContextFailure } from '@app/shared-contracts/gateway-context-server';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option, Predicate, Schema } from 'effect';
+import { HttpClientError } from 'effect/http';
 
 export class SymmyJobWorkerError extends Schema.TaggedError<SymmyJobWorkerError>()('SymmyJobWorkerError', {
   code: Schema.Literals([
@@ -19,6 +20,32 @@ export const symmyJobWorkerUnavailable = (cause?: unknown) => {
     reason: 'The original integration work cannot currently be completed.',
   });
   return cause === undefined ? error : Object.defineProperty(error, 'cause', { enumerable: false, value: cause });
+};
+
+/** The mark an owner's Problem carries when the same request may simply be sent again. */
+const isMarkedRetryable = Schema.is(Schema.Struct({ retryable: Schema.Literal(true), status: Schema.Number }));
+/** What a proxy answers for an owner it cannot reach, in a body no owner contract declares. */
+const isUnreachableStatus = Schema.is(Schema.Literals([502, 503, 504]));
+
+/**
+ * Whether the owner, or the way to it, answered that the same request may be sent again now. The adapters keep that
+ * answer as the cause of the error they raise. Everything else is undecidable and waits for the next delivery: an
+ * error without a cause (an unproven invocation, a missing receipt), an uncertain commit, which an owner answers as a
+ * 503 without the mark, and an outage of this module's own database.
+ */
+export const isRetryableOwnerFailure = ({ cause, code }: SymmyJobWorkerError): boolean => {
+  if (code !== 'symmy_job_worker_unavailable') {
+    return false;
+  }
+  if (Schema.is(SymmyJobWorkerError)(cause)) {
+    return isRetryableOwnerFailure(cause);
+  }
+  if (HttpClientError.isHttpClientError(cause)) {
+    return cause.response === undefined
+      ? Predicate.isTagged(cause.reason, 'TransportError')
+      : isUnreachableStatus(cause.response.status);
+  }
+  return isMarkedRetryable(cause);
 };
 export const symmyJobWorkerInvalid = () =>
   new SymmyJobWorkerError({

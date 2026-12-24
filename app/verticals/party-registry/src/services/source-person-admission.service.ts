@@ -11,6 +11,7 @@ import { PartyPersistenceUnavailable, makePartyRef } from '../../shared/domain/i
 import type { PartyPersistenceUnavailableError } from '../../shared/domain/identity-contracts.ts';
 import { makePartyMatchDecisionRef } from '../../shared/resources/party-match-decision.ts';
 import {
+  decisionSourceRecordId,
   parties,
   partyAliases,
   partyFactAssertions,
@@ -86,7 +87,7 @@ export const loadAuthorizedSourceCorrelatedParty = Effect.fn('SourcePersonAdmiss
             eq(partyMatchDecisions.operation, 'REVIEW_MATCH'),
           ),
           or(eq(partyMatchDecisions.outcome, 'CREATED'), eq(partyMatchDecisions.outcome, 'MATCHED')),
-          eq(partyMatchDecisions.sourceRecordId, recordId),
+          eq(decisionSourceRecordId(partyMatchDecisions), recordId),
           sql`${partyMatchDecisions.evidenceEvaluation}->'evidence' @> jsonb_build_array(jsonb_build_object('kind', 'CLIENT_SOURCE_ASSERTION', 'source', ${sourceJson}, 'recordId', ${recordId}::text, 'occurrenceId', ${occurrenceId}::text))`,
         ),
       )
@@ -198,7 +199,7 @@ export const loadAuthorizedSourceCorrelatedParties = Effect.fn('SourcePersonAdmi
           ),
           or(eq(partyMatchDecisions.outcome, 'CREATED'), eq(partyMatchDecisions.outcome, 'MATCHED')),
           inArray(
-            partyMatchDecisions.sourceRecordId,
+            decisionSourceRecordId(partyMatchDecisions),
             candidates.map(({ input }) => input.sourceReference.recordId),
           ),
           or(...containments),
@@ -323,7 +324,7 @@ const committedPersonReference = Effect.fn('SourcePersonAdmission.committedRefer
         eq(partyMatchDecisions.tenantId, scope.tenantId),
         eq(partyCreateSourceReceipts.legalEntityId, scope.legalEntityId),
         or(eq(partyMatchDecisions.outcome, 'CREATED'), eq(partyMatchDecisions.outcome, 'MATCHED')),
-        eq(partyMatchDecisions.sourceRecordId, recordId),
+        eq(decisionSourceRecordId(partyMatchDecisions), recordId),
         evidence,
       ),
     )

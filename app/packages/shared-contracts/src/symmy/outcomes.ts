@@ -1,7 +1,11 @@
 import { OntosModuleIdSchema } from '@app/core-runtime/modules/module-id';
 import { Schema } from 'effect';
 
-import { SymmyAdmissionRefusalSchema, SymmyStockInputRefusalSchema } from './admission-refusal.ts';
+import {
+  SymmyAdmissionRefusalSchema,
+  SymmyRowRefusalReasonSchema,
+  SymmyStockInputRefusalSchema,
+} from './admission-refusal.ts';
 import { SymmyEffectIdSchema } from './identity.ts';
 
 const acceptedStatus = Schema.Literals(['accepted_change', 'accepted_no_change']);
@@ -21,14 +25,16 @@ const duplicateEffect = Schema.Struct({
   status: Schema.Literal('duplicate'),
 });
 
+const partRefusalReason = Schema.Union([SymmyAdmissionRefusalSchema, SymmyStockInputRefusalSchema]);
+
 const rejectedEffect = Schema.Struct({
   effectId: Schema.optionalKey(SymmyEffectIdSchema),
   owner: OntosModuleIdSchema,
   /**
-   * The fixed code of the refusal, when OntOS refused the whole part of a request the item was in. An effect its own
-   * owner refused names none.
+   * The fixed code of the refusal, when OntOS refused the item before its owner was asked to write it: alone, or with
+   * the whole part of a request it was in. An effect its own owner refused names none.
    */
-  reason: Schema.optionalKey(Schema.Union([SymmyAdmissionRefusalSchema, SymmyStockInputRefusalSchema])),
+  reason: Schema.optionalKey(Schema.Union([...partRefusalReason.members, SymmyRowRefusalReasonSchema])),
   status: Schema.Literals(['stale', 'unresolved', 'ambiguous', 'denied', 'conflict', 'unavailable', 'invalid']),
 });
 
@@ -87,7 +93,7 @@ export type SymmyItemOutcome = typeof SymmyItemOutcomeSchema.Type;
  * never carries a value of the request or an owner's text.
  */
 export const SymmyPartRefusalSchema = Schema.Struct({
-  reason: rejectedEffect.fields.reason,
+  reason: Schema.optionalKey(partRefusalReason),
   status: Schema.Literals(['conflict', 'denied', 'invalid']),
 }).check(
   Schema.makeFilter(({ reason, status }) => status !== 'denied' || reason !== undefined || 'A denial names its reason'),

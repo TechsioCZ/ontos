@@ -106,7 +106,11 @@ export interface InventorySourceImportLedgerPersistence {
   readonly findPersistedSourceHistory: (
     proposal: InventorySourceAssertionProposal,
   ) => EffectType.Effect<readonly InventorySourceImportLedgerEntry[], InventorySourceImportUnavailable>;
-  readonly lockAndReadAcceptedHistory: (
+  /**
+   * The observations that say what the source last reported: the accepted ones, and the ones skipped as unchanged,
+   * whose outcome says so.
+   */
+  readonly lockAndReadSettledHistory: (
     proposal: InventorySourceAssertionProposal,
   ) => EffectType.Effect<readonly InventorySourceImportLedgerEntry[], InventorySourceImportUnavailable>;
   /** The INDETERMINATE observations of the proposal's stream. Call after the Position lock. */
@@ -123,23 +127,34 @@ export const InventorySourceImportPreflightDecisionSchema = Schema.Union([
 ]);
 export type InventorySourceImportPreflightDecision = typeof InventorySourceImportPreflightDecisionSchema.Type;
 
+/** The `reason` of the DUPLICATE that answers a skipped item; `duplicateOfAssertionId` names the holding observation. */
+export const UNCHANGED_QUANTITY_DUPLICATE_REASON = 'UNCHANGED_QUANTITY';
+
+const isSettled = ({ outcome }: InventorySourceImportLedgerEntry): boolean =>
+  outcome.status === 'ACCEPTED' ||
+  (outcome.status === 'DUPLICATE' && outcome.reason === UNCHANGED_QUANTITY_DUPLICATE_REASON);
+
 /**
- * Classifies against durable accepted evidence. Non-accepted history is explanatory evidence only
- * and never becomes the ordering head.
+ * Classifies against durable settled evidence: a later observation wins whether it was accepted or skipped as
+ * unchanged. All other history is explanatory evidence only and never becomes the ordering head.
  */
 export const classifyInventorySourceImport = (input: {
-  readonly acceptedHistory: readonly InventorySourceImportLedgerEntry[];
   readonly proposal: InventorySourceAssertionProposal;
+  readonly settledHistory: readonly InventorySourceImportLedgerEntry[];
 }): InventorySourceImportPreflightDecision => {
-  const accepted = input.acceptedHistory.filter(
-    (entry) =>
-      entry.outcome.status === 'ACCEPTED' && inventorySourceAssertionsShareStream(input.proposal, entry.proposal),
+  const settled = input.settledHistory.filter(
+    (entry) => isSettled(entry) && inventorySourceAssertionsShareStream(input.proposal, entry.proposal),
   );
-  for (const entry of accepted) {
-    if (!inventorySourceAssertionsClaimSameIdentityOrRevision(input.proposal, entry.proposal)) {
+  const claimants = settled.filter((entry) =>
+    inventorySourceAssertionsClaimSameIdentityOrRevision(input.proposal, entry.proposal),
+  );
+  for (const entry of claimants) {
+    const sameContent = inventorySourceAssertionsHaveSameMaterialContent(input.proposal, entry.proposal);
+    // A skipped observation sent again is compared with the Position again, which may hold another figure by now.
+    if (sameContent && entry.outcome.status !== 'ACCEPTED') {
       continue;
     }
-    return inventorySourceAssertionsHaveSameMaterialContent(input.proposal, entry.proposal)
+    return sameContent
       ? {
           assertionId: input.proposal.assertionId,
           duplicateOfAssertionId: entry.proposal.assertionId,
@@ -153,7 +168,7 @@ export const classifyInventorySourceImport = (input: {
           status: 'INDETERMINATE',
         };
   }
-  for (const entry of accepted) {
+  for (const entry of settled) {
     const relation = compareInventorySourceOrdering(input.proposal.orderingEvidence, entry.proposal.orderingEvidence);
     if (relation === 'INCOMPARABLE') {
       return {
@@ -166,7 +181,9 @@ export const classifyInventorySourceImport = (input: {
     if (relation === 'OLDER') {
       return {
         assertionId: input.proposal.assertionId,
-        currentAssertionId: entry.proposal.assertionId,
+        // A skipped observation stands on the accepted one that already held its quantity.
+        currentAssertionId:
+          entry.outcome.status === 'DUPLICATE' ? entry.outcome.duplicateOfAssertionId : entry.proposal.assertionId,
         reason: 'Owner ordering evidence proves that a newer source assertion is already accepted',
         status: 'STALE',
       };
@@ -174,9 +191,6 @@ export const classifyInventorySourceImport = (input: {
   }
   return { status: 'CANDIDATE' };
 };
-
-/** The `reason` of the DUPLICATE that answers a skipped item; `duplicateOfAssertionId` names the holding observation. */
-export const UNCHANGED_QUANTITY_DUPLICATE_REASON = 'UNCHANGED_QUANTITY';
 
 /**
  * The position still holds the observation: its on-hand is that very evidence, or nothing was ever stated on it, so

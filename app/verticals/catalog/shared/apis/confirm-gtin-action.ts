@@ -5,9 +5,9 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { HttpApiMiddleware } from 'effect/http-api';
-import { ConfirmGtinPayloadSchema, ConfirmGtinResultSchema } from '../actions/confirm-gtin.ts';
+import { ConfirmGtinPayloadSchema, ConfirmGtinResultSchema, GtinHolderSchema } from '../actions/confirm-gtin.ts';
 
-export { ConfirmGtinPayloadSchema, ValidGtinCodeSchema } from '../actions/confirm-gtin.ts';
+export { ConfirmGtinPayloadSchema, GtinHolderSchema, ValidGtinCodeSchema } from '../actions/confirm-gtin.ts';
 export { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 
 export const ConfirmGtinActionInvalidProblemSchema = makeProblemDetailsSchema('ConfirmGtinActionInvalidProblem', 400);
@@ -44,6 +44,8 @@ export const ConfirmGtinActionConflictProblemSchema = makeProblemDetailsSchema(
       'gtin_action_conflict',
       'gtin_action_stale',
     ]),
+    /** Only with `gtin_action_stale`: who holds the code now. */
+    holder: Schema.optionalKey(GtinHolderSchema),
   },
 );
 export const ConfirmGtinActionIneligibleProblemSchema = makeProblemDetailsSchema(

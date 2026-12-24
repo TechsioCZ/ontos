@@ -2,6 +2,7 @@
 import {
   ReadHandlerNotFound,
   ReadHandlerUnavailable,
+  ReadInputValidationError,
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
@@ -26,6 +27,8 @@ const notFound = () =>
   new ReadHandlerNotFound({ code: 'read_handler_not_found', reason: 'The integration job was not found.' });
 const unavailable = () =>
   new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'Integration job status is unavailable.' });
+const invalidCursor = () =>
+  new ReadInputValidationError({ code: 'read_input_invalid', reason: 'The cursor does not belong to this job.' });
 const denied = () =>
   new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'This integration job read is not authorized.' });
 
@@ -42,7 +45,9 @@ const handleSymmyJobStatus = Effect.fn('SymmyJobStatus.handle')(function* readSy
   if (Option.getOrUndefined(kind) !== 'integration') {
     return yield* denied();
   }
-  const result = yield* context.services.poll(input.jobId).pipe(Effect.catchTag('SymmyJobStoreError', unavailable));
+  const result = yield* context.services
+    .poll(input.jobId, input.cursor)
+    .pipe(Effect.catchTags({ SymmyJobCursorRefused: invalidCursor, SymmyJobStoreError: unavailable }));
   if (Option.isNone(result)) {
     return yield* notFound();
   }
