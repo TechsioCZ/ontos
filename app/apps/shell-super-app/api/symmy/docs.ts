@@ -59,8 +59,9 @@ This is the **Akros demo stage**. Everything on this page can be tried from the 
 
 Repeating a \`POST\` with the same \`idempotency-key\` and the same body is safe: it returns the saved result and
 writes nothing twice. A changed body needs a new key.
-For a timeout, lost response, \`429\` or \`503\`, retry the same body with the same key. Do not generate a new key
-just to retry an unfinished request.
+For a timeout, lost response, \`429\`, \`500\` or \`503\`, retry the same body with the same key. The first call may have
+committed even if its response never arrived. A new key submits a separate job. Once you have a job ID, poll it
+instead of resubmitting. Check individual effects before sending a correction.
 
 ## 2. First run
 
@@ -81,7 +82,7 @@ Each sent item answers with an \`outcome\` (\`accepted\`, \`partial\`, \`not_acc
 | \`duplicate\` | Already accepted earlier, for example the product was created by a previous request. |
 | \`waiting\`, \`executing\`, \`indeterminate\` | Not settled yet, read the job again. |
 | \`conflict\`, \`invalid\`, \`denied\`, \`stale\` | Refused. \`denied\` also ends a part OntOS is not configured to write; the job finishes. |
-| \`unavailable\` | OntOS could not reach the owner of this part within the retry window (about a day); the job finishes. Send the item again. |
+| \`unavailable\` | While the job is running, OntOS is still retrying. Only after completion, check the current data before submitting a correction. |
 | \`unsupported\` | OntOS cannot write this part yet, the rest of the item still runs. |
 
 ## 4. Refusals
@@ -97,6 +98,7 @@ Every refusal is \`application/problem+json\` with \`title\`, \`status\` and \`d
 | 422 | A warehouse, unit or requested projection has no supported source mapping. |
 | 428 | \`idempotency-key\` is missing. |
 | 429 | Too many requests, retry later. |
+| 500 | The result may be unknown. If you have a job ID, poll it. Otherwise retry the same body and key. |
 | 503 | Temporarily unavailable, retry the same body with the same \`idempotency-key\`. \`reason: privacy_authority_not_current\` means no current Privacy authorization covers this customer data yet; it needs an operator, not a retry. |
 
 ## 5. Choose the product model
@@ -110,6 +112,12 @@ New ERP SKUs do not need a manual per-SKU price or stock grant. The enrolled sou
 company, warehouse, unit and commercial dimensions, without a preseeded SKU allowlist.
 Products, prices and stock you send through Symmy appear as ordinary products in OntOS "Produkty" and on the shop,
 marked as imported through Symmy. You do not need to send them a second time.
+
+For a shop product already maintained in Merchandise, keep the same ERP and variant IDs and match the exact
+variant SKU. The link supplies commercial data (price, stock and sales terms), not the parent name or description.
+Do not create a native product per card or regroup previously imported variants. \`POST /catalog/products/batch\`
+creates products only. Edit existing native product texts in OntOS. For products created by the ERP import itself,
+send the Czech texts through \`POST /products/batch\`.
 
 For native storefront writes, read the current catalog revision with \`GET /catalog/revision\` first.
 Copy its \`revision\` into the write's \`expectedRevision\`, then use the returned \`revision\` for your next write.
@@ -447,7 +455,10 @@ v1.1: Optional \`customers[].dealerDiscountBps\` is the effective firm discount 
 quantity break or an inactive default. Zero clears the rate; omission removes this profile’s assertion. B2C uses the signed-in personal profile; B2B uses the single authorized company profile used to price the page.
 Volitelné \`dealerDiscountBps\` je účinná dealerská sleva firmy v setinách procenta (1250 = 12,50 %).
 Nula slevu ruší, vynechání odstraní údaj profilu. B2C používá osobní profil, B2B profil jediné oprávněné firmy. Nepřičítejte množstevní slevy ani rozdíl proti běžnému ceníku.
-Contacts, official identifiers and saved addresses use the owners' validated schemas.
+For a new profile correction, keep the same \`customerId\`, send the current profile (including any applicable
+\`dealerDiscountBps\`) and omit unchanged \`contacts\` and \`addresses\`. Omission does not delete them. The address
+operation adds a saved address; re-adding one already linked to the profile can return \`conflict\`.
+This is not a retry of an unknown result: for a retry, keep both the original body and key unchanged.
 Personal-data writes require real source-processing authority; the API does not invent consent or a legal basis.
 The answer is \`202\`; read \`GET /jobs/{id}\` for item outcomes.`,
     requestExamples: {
@@ -653,7 +664,7 @@ retry the same body. An order outside the credential's company answers \`404\`.`
   A report without \`lines\` works as before.
 
 Send every report with a new \`idempotency-key\`; reuse a key only to retry the same report after a timeout, lost
-response, \`429\` or \`503\`.
+response, \`429\`, \`500\` or \`503\`.
 After a lost ERP answer, look the order up in the ERP by \`externalnumber\` = the order's \`number\` before importing it
 again.
 
