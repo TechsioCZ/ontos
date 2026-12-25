@@ -1,4 +1,4 @@
-import { CurrentRelevantStockPositionSetResponseSchema } from '@app/inventory/api/current-relevant-stock-position-set';
+import { CurrentRelevantStockPositionSetAnswerSchema } from '@app/inventory/api/current-relevant-stock-position-set';
 import { Effect, Match, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import type { AvailabilityEvaluationInput } from '../../shared/domain/availability-decision.ts';
@@ -404,7 +404,7 @@ describe('Availability owner acceptance: exact subject, authority and truthful q
           Match.tag('UNPROVEN', () => {}),
           Match.exhaustive,
         );
-        const ownerResponse = Schema.decodeUnknownSync(Schema.toType(CurrentRelevantStockPositionSetResponseSchema))({
+        const ownerResponse = Schema.decodeUnknownSync(Schema.toType(CurrentRelevantStockPositionSetAnswerSchema))({
           completeness,
           outcome: 'COMPLETE',
           positionRefs: input.stockInput.positions.map((entry) => entry.position.ref),
@@ -412,8 +412,8 @@ describe('Availability owner acceptance: exact subject, authority and truthful q
           sharingEligibility: 'NOT_EVALUATED',
           verificationRule: 'OWNER_REVALIDATION_REQUIRED_AT_EACH_USE',
         });
-        const producer = Schema.decodeUnknownSync(CurrentRelevantStockPositionSetResponseSchema)(
-          Schema.encodeSync(CurrentRelevantStockPositionSetResponseSchema)(ownerResponse),
+        const producer = Schema.decodeUnknownSync(CurrentRelevantStockPositionSetAnswerSchema)(
+          Schema.encodeSync(CurrentRelevantStockPositionSetAnswerSchema)(ownerResponse),
         );
         expect(producer.outcome).toBe('COMPLETE');
         yield* Match.value(producer).pipe(

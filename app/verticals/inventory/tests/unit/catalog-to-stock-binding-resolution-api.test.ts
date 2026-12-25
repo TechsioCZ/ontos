@@ -5,12 +5,10 @@ import { expect, it } from 'effect-rstest';
 
 import { mapCatalogToStockBindingResolutionDomainError } from '../../api/catalog-to-stock-binding-resolution-read-server.ts';
 import {
-  CatalogToStockBindingResolutionDomainPolicyProblemSchema,
   CatalogToStockBindingResolutionDomainUnavailableProblemSchema,
   CatalogToStockBindingResolutionRequestSchema,
   CatalogToStockBindingResolutionResponseSchema,
 } from '../../shared/apis/catalog-to-stock-binding-resolution.ts';
-import { CatalogToStockBindingResolutionFailure } from '../../shared/domain/catalog-to-stock-binding-resolution.ts';
 import { CatalogToStockBindingUnavailable } from '../../shared/domain/catalog-to-stock-binding-unavailable.ts';
 import {
   CatalogStockDemandSchema,
@@ -61,7 +59,7 @@ const demand = Schema.decodeUnknownSync(CatalogStockDemandSchema)({
 });
 const input = Schema.decodeUnknownSync(CatalogToStockBindingResolutionRequestSchema)({
   customerConfigurationId,
-  demand,
+  demands: [demand],
 });
 const stockItem = Schema.decodeUnknownSync(StockItemSchema)({
   createdAt: '2026-09-25T10:00:00.000Z',
@@ -128,37 +126,38 @@ it.effect('decides the read through its own declaration and refuses a foreign-Te
     expect(Object.keys(catalogToStockBindingResolutionRead.descriptor)).not.toContain('permissionTarget');
     expect(getReadPermissionTargetResolver(catalogToStockBindingResolutionRead)).toBeUndefined();
 
-    // Negative control: a Selection from another Tenant never reaches the owner's configuration
-    // read, exactly what the removed target resolver refused by emptying its Tenant.
-    let configurationReads = 0;
-    const failure = yield* getReadHandler(catalogToStockBindingResolutionRead)(
+    // Negative control: a Selection from another Tenant is never resolved, and hides nothing of the Tenant's own.
+    const foreignTenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const handled = yield* getReadHandler(catalogToStockBindingResolutionRead)(
       Schema.decodeUnknownSync(CatalogToStockBindingResolutionRequestSchema)({
-        ...input,
-        demand: {
-          ...demand,
-          catalogSelection: {
-            ...selection,
-            productRef: { ...selection.productRef, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
-            variantRef: { ...selection.variantRef, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+        customerConfigurationId,
+        demands: [
+          {
+            ...demand,
+            catalogSelection: {
+              ...selection,
+              productRef: { ...selection.productRef, tenantId: foreignTenantId },
+              variantRef: { ...selection.variantRef, tenantId: foreignTenantId },
+            },
+            unitRef: { ...unitRef, tenantId: foreignTenantId },
           },
-          unitRef: { ...unitRef, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
-        },
+          demand,
+        ],
       }),
       {
         readKey: catalogToStockBindingResolutionRead.descriptor.readKey,
         scope,
         services: {
-          findCurrentConfiguration: () => {
-            configurationReads += 1;
-            return Effect.succeed(Option.some(configuration));
-          },
-          resolve: () => Effect.die('a foreign-Tenant Selection must never be resolved'),
+          findCurrentConfiguration: () => Effect.succeed(Option.some(configuration)),
+          resolve: (asked) =>
+            asked.catalogSelection.productRef.tenantId === tenantId
+              ? Effect.succeed(resolution)
+              : Effect.die('a foreign-Tenant Selection must never be resolved'),
         },
       },
-    ).pipe(Effect.flip);
+    );
 
-    expect(Schema.is(ReadHandlerNotFound)(failure)).toBe(true);
-    expect(configurationReads).toBe(0);
+    expect(handled.result.answers).toEqual([{ outcome: 'NOT_FOUND' }, { outcome: 'RESOLVED', resolution }]);
   }),
 );
 
@@ -177,63 +176,84 @@ it.effect('resolves through the trusted configuration and returns metadata evide
     expect(handled.evidence).toEqual({ resultCount: 1 });
     expect(Schema.is(CatalogToStockBindingResolutionResponseSchema)(handled.result)).toBe(true);
     expect(handled.result).toMatchObject({
+      answers: [
+        {
+          outcome: 'RESOLVED',
+          resolution: {
+            bindingRef: resolution.bindingRef,
+            purchaseDemandOccurrenceId: demand.purchaseDemandOccurrenceId,
+            quantity: demand.quantity,
+            unitRef,
+          },
+        },
+      ],
       customerConfigurationId,
-      outcome: 'RESOLVED',
-      resolution: {
-        bindingRef: resolution.bindingRef,
-        purchaseDemandOccurrenceId: demand.purchaseDemandOccurrenceId,
-        quantity: demand.quantity,
-        unitRef,
+    });
+  }),
+);
+
+it.effect('states for each demand why it is not resolved, without inventing a Stock Item', () =>
+  Effect.gen(function* rejectPerDemand() {
+    const reasons = ['MISSING_BINDING', 'MULTIPLE_CURRENT_BINDINGS', 'STOCK_UNIT_MISMATCH'] as const;
+    let asked = 0;
+    const handled = yield* getReadHandler(catalogToStockBindingResolutionRead)(
+      { ...input, demands: [demand, demand, demand, demand] },
+      {
+        readKey: catalogToStockBindingResolutionRead.descriptor.readKey,
+        scope,
+        services: {
+          findCurrentConfiguration: () => Effect.succeed(Option.some(configuration)),
+          resolve: () => {
+            const reason = reasons[asked];
+            asked += 1;
+            return reason === undefined
+              ? Effect.succeed(resolution)
+              : Effect.fail(new CatalogToStockBindingRejected({ code: 'catalog_to_stock_binding_rejected', reason }));
+          },
+        },
+      },
+    );
+
+    expect(handled).toEqual({
+      evidence: { resultCount: 1 },
+      result: {
+        answers: [
+          { outcome: 'NOT_FOUND' },
+          { outcome: 'AMBIGUOUS', reasonCode: 'MULTIPLE_CURRENT_BINDINGS' },
+          { outcome: 'UNSUPPORTED', reasonCode: 'STOCK_UNIT_MISMATCH' },
+          { outcome: 'RESOLVED', resolution },
+        ],
+        customerConfigurationId,
       },
     });
   }),
 );
 
-it.effect('turns a missing binding into the governed 404 path without inventing a Stock Item', () =>
-  Effect.gen(function* rejectMissingBinding() {
+it.effect('answers no demand without a Current backend, nor when resolution is unavailable', () =>
+  Effect.gen(function* wholeReadFailure() {
     const handler = getReadHandler(catalogToStockBindingResolutionRead);
-    const failure = yield* handler(input, {
-      readKey: catalogToStockBindingResolutionRead.descriptor.readKey,
-      scope,
+    const context = { readKey: catalogToStockBindingResolutionRead.descriptor.readKey, scope };
+    const unconfigured = yield* handler(input, {
+      ...context,
+      services: { findCurrentConfiguration: () => Effect.succeedNone, resolve: () => Effect.succeed(resolution) },
+    }).pipe(Effect.flip);
+    expect(Schema.is(ReadHandlerNotFound)(unconfigured)).toBe(true);
+    const outage = yield* handler(input, {
+      ...context,
       services: {
         findCurrentConfiguration: () => Effect.succeed(Option.some(configuration)),
         resolve: () =>
           Effect.fail(
-            new CatalogToStockBindingRejected({
-              code: 'catalog_to_stock_binding_rejected',
-              reason: 'MISSING_BINDING',
+            new CatalogToStockBindingUnavailable({
+              code: 'catalog_to_stock_binding_unavailable',
+              reason: 'controlled',
             }),
           ),
       },
     }).pipe(Effect.flip);
-
-    expect(Schema.is(ReadHandlerNotFound)(failure)).toBe(true);
+    expect(Schema.is(CatalogToStockBindingUnavailable)(outage)).toBe(true);
   }),
 );
-
-it('maps ambiguity and unsupported exact meaning to typed 422 outcomes', () => {
-  const ambiguous = mapCatalogToStockBindingResolutionDomainError(
-    new CatalogToStockBindingResolutionFailure({
-      code: 'catalog_to_stock_binding_resolution_failure',
-      outcome: 'CONFLICTING',
-      reason: 'MULTIPLE_CURRENT_BINDINGS',
-    }),
-  );
-  const unsupported = mapCatalogToStockBindingResolutionDomainError(
-    new CatalogToStockBindingResolutionFailure({
-      bindingRef: resolution.bindingRef,
-      code: 'catalog_to_stock_binding_resolution_failure',
-      outcome: 'INCOMPATIBLE',
-      reason: 'STOCK_UNIT_MISMATCH',
-      stockItemRef: stockItem.stockItemRef,
-    }),
-  );
-
-  expect(Schema.is(CatalogToStockBindingResolutionDomainPolicyProblemSchema)(ambiguous)).toBe(true);
-  expect(ambiguous).toMatchObject({ outcome: 'AMBIGUOUS', reasonCode: 'MULTIPLE_CURRENT_BINDINGS', status: 422 });
-  expect(Schema.is(CatalogToStockBindingResolutionDomainPolicyProblemSchema)(unsupported)).toBe(true);
-  expect(unsupported).toMatchObject({ outcome: 'UNSUPPORTED', reasonCode: 'STOCK_UNIT_MISMATCH', status: 422 });
-});
 
 it('maps persistence uncertainty to a sanitized typed retryable 503 outcome', () => {
   const privateReason = 'private database diagnostic';

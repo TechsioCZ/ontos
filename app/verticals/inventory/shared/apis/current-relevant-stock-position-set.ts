@@ -9,11 +9,22 @@ import {
   RelevantStockPositionSetRequestSchema,
   RelevantStockPositionSetResponseSchema,
 } from '../domain/current-relevant-stock-position-set.ts';
+import { INVENTORY_READ_ITEMS_MAXIMUM } from '../inventory-launch-scope.ts';
+import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-export const CurrentRelevantStockPositionSetRequestSchema = RelevantStockPositionSetRequestSchema;
+export const CurrentRelevantStockPositionSetRequestSchema = Schema.Struct({
+  questions: Schema.Array(RelevantStockPositionSetRequestSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(INVENTORY_READ_ITEMS_MAXIMUM),
+  ),
+});
 export type CurrentRelevantStockPositionSetRequest = typeof CurrentRelevantStockPositionSetRequestSchema.Type;
-export const CurrentRelevantStockPositionSetResponseSchema = RelevantStockPositionSetResponseSchema;
+export const CurrentRelevantStockPositionSetAnswerSchema = RelevantStockPositionSetResponseSchema;
+export const CurrentRelevantStockPositionSetResponseSchema = Schema.Struct({
+  /** One set per question, in the order asked, each observed in its own owner snapshot. */
+  answers: Schema.Array(CurrentRelevantStockPositionSetAnswerSchema),
+});
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */
 export const currentRelevantStockPositionSetOperation = moduleOperation({

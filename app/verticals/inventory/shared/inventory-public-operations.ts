@@ -719,18 +719,20 @@ export const inventoryGovernedReadContracts = [
   {
     authority: 'Inventory resolves its owner-governed Current binding under the selected Customer Configuration.',
     boundaries: ['ONE_CONFIGURATION_ONE_BACKEND', 'EXACT_BINDING'],
-    businessIntent: 'Resolve one supported exact Catalog Selection to its one Current Stock Item binding.',
+    businessIntent: 'Resolve each supported exact Catalog Selection to its one Current Stock Item binding.',
     idempotency: {
-      identity: 'The read identity is the exact Customer Configuration and Catalog Selection demand.',
+      identity:
+        'The read identity is the exact Customer Configuration and the Catalog Selection demands asked together.',
       recovery: 'Unavailable or ambiguous resolution is re-read; no guessed binding is cached as truth.',
       retry: 'Repeat the same governed read after the typed cause changes.',
     },
-    inputPrecision: 'Exact Catalog Selection, Quantity, Unit, occurrence, and Customer Configuration.',
+    inputPrecision:
+      'One Customer Configuration and, per demand, exact Catalog Selection, Quantity, Unit and occurrence.',
     key: 'commerce.inventory.api.catalog-to-stock-binding-resolution',
     kind: 'GOVERNED_READ',
     outcomes: {
       sourceSchemaName: 'CatalogToStockBindingResolutionResponseSchema',
-      vocabulary: ['RESOLVED', 'AMBIGUOUS', 'UNSUPPORTED', 'UNAVAILABLE'],
+      vocabulary: ['RESOLVED', 'NOT_FOUND', 'AMBIGUOUS', 'UNSUPPORTED', 'UNAVAILABLE'],
     },
     owner: INVENTORY_OWNER,
     safeCallerNextSteps: [
@@ -742,9 +744,10 @@ export const inventoryGovernedReadContracts = [
   {
     authority: 'Inventory evaluates Current positive relations against trusted Commerce-owner context evidence.',
     boundaries: ['POSITIVE_UNION_SHARING', 'SHARING_CHANGES_NEW_RESERVATIONS_ONLY'],
-    businessIntent: 'Resolve Current Stock Sharing Eligibility for one Position and trusted Current purchase context.',
+    businessIntent:
+      'Resolve Current Stock Sharing Eligibility of each Position for one trusted Current purchase context.',
     idempotency: {
-      identity: 'The read identity is the exact Position plus trusted Current Commerce context evidence.',
+      identity: 'The read identity is the exact Positions plus trusted Current Commerce context evidence.',
       recovery: 'Unverifiable evidence cannot fabricate eligibility; obtain fresh trusted evidence and re-read.',
       retry: 'Repeat the same governed read with Current owner evidence.',
     },
@@ -754,7 +757,7 @@ export const inventoryGovernedReadContracts = [
     kind: 'GOVERNED_READ',
     outcomes: {
       sourceSchemaName: 'StockSharingEligibilityResolutionResponseSchema',
-      vocabulary: ['ELIGIBLE', 'NO_APPLICABLE_RELATION', 'UNVERIFIABLE'],
+      vocabulary: ['ELIGIBLE', 'NOT_ESTABLISHED'],
     },
     owner: INVENTORY_OWNER,
     safeCallerNextSteps: [
@@ -766,18 +769,20 @@ export const inventoryGovernedReadContracts = [
   {
     authority: 'Inventory returns owner-governed evidence for the exact durable Stock Position identity.',
     boundaries: ['ONE_CONFIGURATION_ONE_BACKEND', 'TYPED_SOURCE_COVERAGE', 'NO_AVAILABILITY_CONTRACT'],
-    businessIntent: 'Read Current stock evidence for one exact durable Stock Position without computing Availability.',
+    businessIntent: 'Read Current stock evidence of each exact durable Stock Position without computing Availability.',
     idempotency: {
-      identity: 'The read identity is the exact Stock Position ResourceRef.',
+      identity: 'The read identity is the exact Stock Position ResourceRefs.',
       recovery: 'Missing, stale, or unverifiable evidence remains typed and is refreshed through owner contracts.',
       retry: 'Repeat the same governed read after owner evidence changes.',
     },
-    inputPrecision: 'Exact Stock Position ResourceRef; never ad-hoc (Stock Item, Stock Location) identity.',
+    inputPrecision: 'Exact Stock Position ResourceRefs; never ad-hoc (Stock Item, Stock Location) identity.',
     key: 'commerce.inventory.api.current-stock-evidence-for-availability',
     kind: 'GOVERNED_READ',
     outcomes: {
       sourceSchemaName: 'CurrentStockEvidenceForAvailabilityResponseSchema',
       vocabulary: [
+        'EVIDENCE',
+        'REJECTED',
         'STOCK_EVIDENCE_ONLY',
         'OWNER_MANAGED',
         'EXTERNAL_SOURCE_ASSERTION',

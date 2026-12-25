@@ -4,28 +4,39 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { CatalogStockDemandSchema, ResolvedCatalogStockDemandSchema } from '../domain/catalog-to-stock-binding.ts';
-import { CustomerConfigurationIdSchema } from '../inventory-launch-scope.ts';
-import { CatalogToStockBindingResolutionDomainPolicyProblemSchema } from './catalog-to-stock-binding-resolution-domain-policy-problem.ts';
+import { CatalogToStockBindingResolutionFailure } from '../domain/catalog-to-stock-binding-resolution.ts';
+import { CustomerConfigurationIdSchema, INVENTORY_READ_ITEMS_MAXIMUM } from '../inventory-launch-scope.ts';
 import { CatalogToStockBindingResolutionDomainUnavailableProblemSchema } from './catalog-to-stock-binding-resolution-domain-unavailable-problem.ts';
 
-export {
-  type CatalogToStockBindingResolutionDomainPolicyProblem,
-  CatalogToStockBindingResolutionDomainPolicyProblemSchema,
-} from './catalog-to-stock-binding-resolution-domain-policy-problem.ts';
 export {
   type CatalogToStockBindingResolutionDomainUnavailableProblem,
   CatalogToStockBindingResolutionDomainUnavailableProblemSchema,
 } from './catalog-to-stock-binding-resolution-domain-unavailable-problem.ts';
 
+export { CatalogStockDemandSchema, ResolvedCatalogStockDemandSchema } from '../domain/catalog-to-stock-binding.ts';
+
 export const CatalogToStockBindingResolutionRequestSchema = Schema.Struct({
   customerConfigurationId: CustomerConfigurationIdSchema,
-  demand: CatalogStockDemandSchema,
+  demands: Schema.Array(CatalogStockDemandSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(INVENTORY_READ_ITEMS_MAXIMUM),
+  ),
 });
 export type CatalogToStockBindingResolutionRequest = typeof CatalogToStockBindingResolutionRequestSchema.Type;
+/** What Inventory says of one demand. A demand it cannot resolve says nothing about the others. */
+export const CatalogToStockBindingAnswerSchema = Schema.Union([
+  Schema.Struct({ outcome: Schema.Literal('RESOLVED'), resolution: ResolvedCatalogStockDemandSchema }),
+  Schema.Struct({ outcome: Schema.Literal('NOT_FOUND') }),
+  Schema.Struct({
+    outcome: Schema.Literals(['AMBIGUOUS', 'UNSUPPORTED']),
+    reasonCode: CatalogToStockBindingResolutionFailure.fields.reason,
+  }),
+]);
+export type CatalogToStockBindingAnswer = typeof CatalogToStockBindingAnswerSchema.Type;
 export const CatalogToStockBindingResolutionResponseSchema = Schema.Struct({
+  /** One answer per demand, in the order asked. */
+  answers: Schema.Array(CatalogToStockBindingAnswerSchema),
   customerConfigurationId: CustomerConfigurationIdSchema,
-  outcome: Schema.Literal('RESOLVED'),
-  resolution: ResolvedCatalogStockDemandSchema,
 });
 export type CatalogToStockBindingResolutionResponse = typeof CatalogToStockBindingResolutionResponseSchema.Type;
 
@@ -85,7 +96,6 @@ export const CatalogToStockBindingResolutionApi = HttpApi.make('CatalogToStockBi
         CatalogToStockBindingResolutionNotFoundProblemSchema,
         CatalogToStockBindingResolutionPolicyConflictProblemSchema,
         CatalogToStockBindingResolutionPolicyProblemSchema,
-        CatalogToStockBindingResolutionDomainPolicyProblemSchema,
         CatalogToStockBindingResolutionDomainUnavailableProblemSchema,
         CatalogToStockBindingResolutionUnavailableProblemSchema,
         CatalogToStockBindingResolutionInternalProblemSchema,

@@ -2,10 +2,13 @@ import { selectionStockMeaningOperation } from '@app/catalog-customer-product-co
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { CustomerConfigurationIdSchema } from '@app/inventory/launch-scope';
-import { CatalogToStockBindingResolutionResponseSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
-import { CurrentStockEvidenceForAvailabilityResponseSchema } from '@app/inventory/api/current-stock-evidence-for-availability';
+import { CatalogToStockBindingAnswerSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
+import {
+  CurrentStockEvidenceForAvailabilityAnswerSchema,
+  InventoryStockEvidenceForAvailabilitySchema,
+} from '@app/inventory/api/current-stock-evidence-for-availability';
 import { InventoryBackendConfigurationCurrentResponseSchema } from '@app/inventory/api/inventory-backend-configuration-current';
-import { StockSharingEligibilityResolutionResponseSchema } from '@app/inventory/api/stock-sharing-eligibility-resolution';
+import { StockSharingEligibilityAnswerSchema } from '@app/inventory/api/stock-sharing-eligibility-resolution';
 import type { currentRelevantStockPositionSetOperation } from '@app/inventory/api/current-relevant-stock-position-set';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import { Effect, Layer, Option, Predicate, Schema } from 'effect';
@@ -21,11 +24,10 @@ import {
   availabilityConsumerContractService,
   availabilityConsumerCurrentnessLive,
 } from '../../src/services/availability-consumer-contract.service.ts';
-import {
-  availabilityConsumerOwnerService,
-  openingBackendForSet,
-} from '../../src/services/availability-consumer-owner.service.ts';
-import type { AvailabilityInventoryReads } from '../../src/services/availability-inventory-evidence.service.ts';
+import { availabilityConsumerOwnerService } from '../../src/services/availability-consumer-owner.service.ts';
+import { availabilityInventoryEvidenceService } from '../../src/services/availability-inventory-evidence.service.ts';
+import { inventoryReadsOf } from '../support/availability-inventory-reads.ts';
+import type { InventoryItemReads } from '../support/availability-inventory-reads.ts';
 import { configuration, position } from '../support/availability-decision.ts';
 import { makeCurrentnessInput } from '../support/availability-currentness.ts';
 
@@ -75,15 +77,15 @@ const request = Schema.decodeUnknownSync(AvailabilityConsumerRequestSchema)({
 const at = decidedSubject.purchasingContext.contextVerification.request.operationTime;
 
 const ok = <Value>(value: Value): CallOutcome<Value> => ({ _tag: 'Ok', value });
-type PositionSetResponse = (typeof currentRelevantStockPositionSetOperation)['response']['Type'];
+type PositionSetAnswer = (typeof currentRelevantStockPositionSetOperation)['response']['Type']['answers'][number];
 
 const otherRef = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
-const secondPosition = Schema.decodeUnknownSync(
-  CurrentStockEvidenceForAvailabilityResponseSchema.fields.evidence.fields.position.fields.ref,
-)({
-  ...position.position.ref,
-  resourceId: otherRef,
-});
+const secondPosition = Schema.decodeUnknownSync(InventoryStockEvidenceForAvailabilitySchema.fields.position.fields.ref)(
+  {
+    ...position.position.ref,
+    resourceId: otherRef,
+  },
+);
 const mismatches = [
   'occurrence',
   'quantity',
@@ -126,7 +128,7 @@ const evidenceWith = (onHandAmount: string, revision: number, second = false, mi
   const stockLocationRef = second
     ? { ...position.stockLocation.ref, resourceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }
     : position.stockLocation.ref;
-  return Schema.decodeUnknownSync(Schema.toType(CurrentStockEvidenceForAvailabilityResponseSchema))({
+  return Schema.decodeUnknownSync(Schema.toType(CurrentStockEvidenceForAvailabilityAnswerSchema))({
     evidence: {
       ...position,
       binding:
@@ -163,6 +165,7 @@ const evidenceWith = (onHandAmount: string, revision: number, second = false, mi
         ref: stockLocationRef,
       },
     },
+    outcome: 'EVIDENCE',
   });
 };
 const setCompleteness = Schema.decodeUnknownSync(OwnerVerifiableSetCompletenessEvidenceSchema)({
@@ -195,7 +198,7 @@ const proofOf = (verifying: boolean, setMoved: boolean) => {
  * Inventory as one decision sees it. The first read of the position set decides; the read that carries the retained
  * proof is the verification, and `afterDecision` is what Inventory holds by then.
  */
-const inventoryReads = (afterDecision: StockMoment, initialOnHand = '3'): AvailabilityInventoryReads => {
+const inventoryReads = (afterDecision: StockMoment, initialOnHand = '3'): InventoryItemReads => {
   // Repeat the same mixed answer on every read: comparing snapshots alone cannot detect it.
   const mismatch = afterDecision.kind === 'MIXED' ? afterDecision.mismatch : undefined;
   let verifying = false;
@@ -211,9 +214,8 @@ const inventoryReads = (afterDecision: StockMoment, initialOnHand = '3'): Availa
       ),
     binding: ({ customerConfigurationId, demand }) =>
       Effect.succeed(
-        ok(
-          Schema.decodeUnknownSync(Schema.toType(CatalogToStockBindingResolutionResponseSchema))({
-            customerConfigurationId: mismatch === 'bindingConfiguration' ? 'other' : customerConfigurationId,
+        ok({
+          answer: Schema.decodeUnknownSync(Schema.toType(CatalogToStockBindingAnswerSchema))({
             outcome: 'RESOLVED',
             resolution: {
               bindingRef: position.binding.bindingRef,
@@ -235,12 +237,14 @@ const inventoryReads = (afterDecision: StockMoment, initialOnHand = '3'): Availa
               unitRef: demand.unitRef,
             },
           }),
-        ),
+          customerConfigurationId:
+            mismatch === 'bindingConfiguration' ? CustomerConfigurationIdSchema.make('other') : customerConfigurationId,
+        }),
       ),
     positionSet: (asked) => {
       verifying = asked.previousCompleteness !== undefined;
       const added = verifying && afterDecision.kind === 'POSITION_ADDED';
-      const complete: PositionSetResponse = {
+      const complete: PositionSetAnswer = {
         completeness:
           mismatch === 'candidateScope'
             ? {
@@ -260,16 +264,14 @@ const inventoryReads = (afterDecision: StockMoment, initialOnHand = '3'): Availa
     },
     sharing: ({ scope: { positionRef } }) => {
       if (afterDecision.kind === 'NO_RELATION') {
-        return Effect.succeed({
-          _tag: 'Rejected' as const,
-          code: 'NO_APPLICABLE_CURRENT_RELATION',
-          reason: 'No relation',
-        });
+        return Effect.succeed(
+          ok({ outcome: 'NOT_ESTABLISHED' as const, reasonCode: 'NO_APPLICABLE_CURRENT_RELATION' as const }),
+        );
       }
       const second = positionRef.resourceId === otherRef;
       return Effect.succeed(
         ok(
-          Schema.decodeUnknownSync(Schema.toType(StockSharingEligibilityResolutionResponseSchema))({
+          Schema.decodeUnknownSync(Schema.toType(StockSharingEligibilityAnswerSchema))({
             decision: {
               applicableRelationRefs: [
                 {
@@ -285,6 +287,7 @@ const inventoryReads = (afterDecision: StockMoment, initialOnHand = '3'): Availa
               positionRef: second && mismatch === 'sharingPosition' ? position.position.ref : positionRef,
               rule: 'POSITIVE_CURRENT_RELATION_UNION',
             },
+            outcome: 'ELIGIBLE',
           }),
         ),
       );
@@ -339,11 +342,12 @@ const decideWith = (
   initialOnHand = '3',
   catalog: AvailabilityCatalogOwner = catalogReplies().catalog,
 ) => {
+  const inventory = inventoryReadsOf(inventoryReads(afterDecision, initialOnHand));
   const owner = availabilityConsumerOwnerService({
     assortment: { attest: () => Effect.succeed({ _tag: 'CURRENT', materialEvidence: currentEvidence('ASSORTMENT') }) },
     catalog,
     customerConfigurationId: Option.some('customer'),
-    inventory: inventoryReads(afterDecision, initialOnHand),
+    inventoryEvidence: (question) => availabilityInventoryEvidenceService(inventory, question),
     purchasingContext: {
       attest: () =>
         Effect.succeed({ _tag: 'CURRENT', materialEvidence: currentEvidence('COMMERCE_PURCHASING_CONTEXT') }),
@@ -362,68 +366,6 @@ const decideWith = (
     Effect.map(({ currentDecision }) => currentDecision),
   );
 };
-
-it.effect('shares only the opening backend of a stock set, not bindings, revalidation, retries or the next set', () =>
-  Effect.gen(function* openingBackend() {
-    const inventory = inventoryReads({ kind: 'UNCHANGED' });
-    const configurationId = CustomerConfigurationIdSchema.make('customer');
-    let configurations = 0;
-    let bindings = 0;
-    const read: AvailabilityInventoryReads['backendConfiguration'] = (input) =>
-      Effect.gen(function* select() {
-        configurations += 1;
-        yield* Effect.yieldNow;
-        return yield* inventory.backendConfiguration(input);
-      });
-    const owner = availabilityConsumerOwnerService(
-      {
-        assortment: {
-          attest: () => Effect.succeed({ _tag: 'CURRENT', materialEvidence: currentEvidence('ASSORTMENT') }),
-        },
-        catalog: catalogReplies().catalog,
-        customerConfigurationId: Option.some(configurationId),
-        inventory: {
-          ...inventory,
-          backendConfiguration: read,
-          binding: (input) => {
-            bindings += 1;
-            return inventory.binding(input);
-          },
-        },
-        purchasingContext: {
-          attest: () =>
-            Effect.succeed({ _tag: 'CURRENT', materialEvidence: currentEvidence('COMMERCE_PURCHASING_CONTEXT') }),
-          resolve: () => Effect.succeed(decidedSubject.purchasingContext),
-        },
-        scope: { ...scope, legalEntityId: seller },
-      },
-      yield* openingBackendForSet(read, configurationId),
-    );
-    const question = { subject: decidedSubject, useBoundary: { kind: 'INFORMATIONAL', requiredAt: at } } as const;
-    const candidates = yield* Effect.forEach(
-      ['1', '2', '3', '4'],
-      (amount) => {
-        const subject = Schema.decodeUnknownSync(Schema.toType(AvailabilitySubjectSchema))({
-          ...decidedSubject,
-          quantity: { ...decidedSubject.quantity, amount },
-        });
-        return owner.readCurrent({ ...question, phase: 'opening', subject });
-      },
-      { concurrency: 4 },
-    );
-    expect({ bindings, configurations }).toEqual({ bindings: 4, configurations: 1 });
-    for (const candidate of candidates) {
-      const proof = yield* owner.verify({ ...question, evidence: candidate, subject: candidate.subject });
-      expect(Predicate.isTagged(proof, 'VALID')).toBe(true);
-    }
-    expect({ bindings, configurations }).toEqual({ bindings: 8, configurations: 5 });
-    yield* owner.readCurrent({ ...question, phase: 'retry' });
-    expect({ bindings, configurations }).toEqual({ bindings: 9, configurations: 6 });
-    const nextSet = yield* openingBackendForSet(read, configurationId);
-    yield* nextSet({ customerConfigurationId: configurationId });
-    expect(configurations).toBe(7);
-  }),
-);
 
 it.effect('states AVAILABLE when the stock the decision read is the stock it verified', () =>
   Effect.gen(function* unchanged() {

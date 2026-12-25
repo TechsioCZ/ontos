@@ -161,11 +161,16 @@ const makeRegisteredPositionSetRuntime = Effect.fn('PositionSetTest.makeRegister
         return response;
       });
     return {
-      read: (payload: typeof broadRequest | typeof request) =>
-        executeCurrentRelevantStockPositionSetWithAuthorization(payload, `Bearer ${token}`, 'registered-position-set', {
-          baseUrl: 'https://inventory.example',
-          compositionRevision: composition.composition.revision,
-        }).pipe(Effect.provideService(FetchHttpClient.Fetch, routerFetch)),
+      read: (...questions: readonly (typeof broadRequest | typeof request)[]) =>
+        executeCurrentRelevantStockPositionSetWithAuthorization(
+          { questions },
+          `Bearer ${token}`,
+          'registered-position-set',
+          {
+            baseUrl: 'https://inventory.example',
+            compositionRevision: composition.composition.revision,
+          },
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, routerFetch)),
       snapshot: () => ({ ...harness.snapshot(), redemptions, statuses: [...statuses] }),
     };
   },
@@ -186,9 +191,11 @@ describe('Current relevant StockPosition set HTTP request contract', () => {
   it.live('registered runtime and published client return the real broader owner-complete candidate set', () =>
     Effect.gen(function* registeredBroaderSet() {
       const runtime = yield* makeRegisteredPositionSetRuntime({ access: 'allowed', positions: [position] });
-      const result = yield* runtime.read(broadRequest);
-      expect(result.outcome).toBe('COMPLETE');
-      if (result.outcome === 'COMPLETE') {
+      const { answers } = yield* runtime.read(broadRequest);
+      const [result] = answers;
+      expect(answers).toHaveLength(1);
+      expect(result?.outcome).toBe('COMPLETE');
+      if (result?.outcome === 'COMPLETE') {
         expect(result.positionRefs.map((ref) => ref.resourceId)).toEqual([position.stockPositionId]);
         expect(result.completeness.scope.kind).toBe('SAFELY_BROADER_SCOPE');
         expect(result.sharingEligibility).toBe('NOT_EVALUATED');
@@ -203,12 +210,25 @@ describe('Current relevant StockPosition set HTTP request contract', () => {
     }).pipe(Effect.provideServiceEffect(SecureRandom.SecureRandom, nodeCrypto)),
   );
 
+  it.live('registered runtime observes each question of a set on its own, in one Read', () =>
+    Effect.gen(function* registeredSeveralSets() {
+      const runtime = yield* makeRegisteredPositionSetRuntime({ access: 'allowed', positions: [position] });
+      const { answers } = yield* runtime.read(broadRequest, request, broadRequest);
+      expect(answers.map(({ outcome }) => outcome)).toEqual(['COMPLETE', 'UNPROVEN', 'COMPLETE']);
+      expect(runtime.snapshot().redemptions).toBe(1);
+      expect(runtime.snapshot().ownerQueries).toHaveLength(2);
+      expect(runtime.snapshot().evidenceWrites).toBe(1);
+    }).pipe(Effect.provideServiceEffect(SecureRandom.SecureRandom, nodeCrypto)),
+  );
+
   it.live('registered runtime preserves proven empty broader membership', () =>
     Effect.gen(function* registeredOwnerEmpty() {
       const runtime = yield* makeRegisteredPositionSetRuntime({ access: 'allowed', positions: [] });
-      const result = yield* runtime.read(broadRequest);
-      expect(result.outcome).toBe('COMPLETE');
-      if (result.outcome === 'COMPLETE') {
+      const { answers } = yield* runtime.read(broadRequest);
+      const [result] = answers;
+      expect(answers).toHaveLength(1);
+      expect(result?.outcome).toBe('COMPLETE');
+      if (result?.outcome === 'COMPLETE') {
         expect(result.positionRefs).toEqual([]);
         expect(result.completeness.scope.kind).toBe('SAFELY_BROADER_SCOPE');
         expect(result.sharingEligibility).toBe('NOT_EVALUATED');
@@ -256,7 +276,7 @@ describe('Current relevant StockPosition set HTTP request contract', () => {
     Effect.gen(function* registeredExactUnavailable() {
       const runtime = yield* makeRegisteredPositionSetRuntime({ access: 'allowed', positions: [position] });
       const result = yield* runtime.read(request);
-      expect(result).toEqual({ outcome: 'UNPROVEN', reason: 'COMMERCE_CONTEXT_UNVERIFIABLE' });
+      expect(result).toEqual({ answers: [{ outcome: 'UNPROVEN', reason: 'COMMERCE_CONTEXT_UNVERIFIABLE' }] });
       expect(runtime.snapshot().statuses).toEqual([200]);
       expect(runtime.snapshot().redemptions).toBe(1);
       expect(runtime.snapshot().ownerQueries).toEqual([]);
@@ -302,7 +322,7 @@ describe('Current relevant StockPosition set HTTP request contract', () => {
         ),
         (runtime) => Effect.promise(() => runtime.dispose()).pipe(Effect.orDie),
       );
-      const badPayload = { ...request, mode: 'secret-invalid-mode' };
+      const badPayload = { questions: [{ ...request, mode: 'secret-invalid-mode' }] };
       const direct = yield* Effect.promise(() =>
         server.handler(
           new Request('https://inventory.example/reads/current-relevant-stock-position-set', {
@@ -318,12 +338,12 @@ describe('Current relevant StockPosition set HTTP request contract', () => {
       const problem = yield* Effect.promise(() => direct.json()).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(RequestSchemaProblemSchema)),
       );
-      expect(problem.paths).toContain('mode');
+      expect(problem.paths.some((path) => path.endsWith('mode'))).toBe(true);
       expect(JSON.stringify(problem)).not.toContain('secret-invalid-mode');
       const routerFetch: typeof fetch = (url, init) =>
         server.handler(new Request(url, { ...init, body: JSON.stringify(badPayload) }), requestContext);
       const clientResult = yield* executeCurrentRelevantStockPositionSetWithAuthorization(
-        request,
+        { questions: [request] },
         'Bearer controlled',
         'http-test',
         { baseUrl: 'https://inventory.example' },

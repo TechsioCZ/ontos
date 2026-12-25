@@ -19,13 +19,13 @@ import type {
 import type { AvailabilityAttestationRequest } from '../../shared/domain/availability-owner-attestation.ts';
 import type { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
 import { AvailabilityOwnerEvidenceUnavailable } from '../../shared/domain/availability-owner-ports.ts';
+import type { AvailabilityOwnerFailure } from '../../shared/domain/availability-owner-ports.ts';
 import { AvailabilityStockInputSchema } from '../../shared/domain/availability-source-authority.ts';
 import { AvailabilitySubjectSchema } from '../../shared/domain/availability-subject.ts';
 import type { AvailabilitySubject, AvailabilityUseBoundary } from '../../shared/domain/availability-subject.ts';
 import { qualifyAvailabilityPositions } from '../domain/availability-reusable-quantity.ts';
-import { availabilityInventoryEvidenceService } from './availability-inventory-evidence.service.ts';
 import type {
-  AvailabilityInventoryReads,
+  AvailabilityInventoryQuestion,
   AvailabilityInventorySnapshot,
   AvailabilityPreviousCompleteness,
   AvailabilitySharingContext,
@@ -39,7 +39,10 @@ export interface AvailabilityOwnerExecution {
   readonly catalog: AvailabilityCatalogOwner;
   /** The Inventory Customer Configuration of the trusted Tenant, from deployment settings. */
   readonly customerConfigurationId: Option.Option<string>;
-  readonly inventory: AvailabilityInventoryReads;
+  /** Inventory's evidence about one item, read anew for every question. */
+  readonly inventoryEvidence: (
+    question: AvailabilityInventoryQuestion,
+  ) => Effect.Effect<AvailabilityInventorySnapshot, AvailabilityOwnerFailure>;
   readonly purchasingContext: AvailabilityPurchasingContextOwner;
   readonly scope: OperationalScope;
 }
@@ -185,38 +188,20 @@ const policyEvidence = (
   validFrom: requiredAt,
 });
 
-type BackendRead = AvailabilityInventoryReads['backendConfiguration'];
-
-/** A set opens against one backend. Only its initial candidates share the read, never verification or retries. */
-export const openingBackendForSet = Effect.fnUntraced(function* openingBackendForSet(
-  read: BackendRead,
-  customerConfigurationId: Parameters<BackendRead>[0]['customerConfigurationId'],
-) {
-  const backend = yield* Effect.cached(Effect.suspend(() => read({ customerConfigurationId })));
-  const opening: BackendRead = (request) =>
-    request.customerConfigurationId === customerConfigurationId ? backend : read(request);
-  return opening;
-});
-
 /**
  * The consumer owner of one governed execution: the trusted scope, the published owner reads and nothing retained.
  * Every use reads Current facts again, so an earlier result never authorizes a later one.
  */
-export const availabilityConsumerOwnerService = (
-  {
-    assortment,
-    catalog,
-    customerConfigurationId,
-    inventory,
-    purchasingContext: context,
-    scope,
-  }: AvailabilityOwnerExecution,
-  backendConfiguration: BackendRead = inventory.backendConfiguration,
-) => {
-  const opening = { ...inventory, backendConfiguration };
+export const availabilityConsumerOwnerService = ({
+  assortment,
+  catalog,
+  customerConfigurationId,
+  inventoryEvidence: readInventory,
+  purchasingContext: context,
+  scope,
+}: AvailabilityOwnerExecution) => {
   const collect = Effect.fn('AvailabilityConsumerOwner.collect')(function* collect(
     subject: AvailabilitySubject,
-    reads: AvailabilityInventoryReads,
     verification?: {
       readonly exactSelectionMeaning: AvailabilityExactSelectionMeaning;
       readonly previousCompleteness: AvailabilityPreviousCompleteness;
@@ -234,8 +219,7 @@ export const availabilityConsumerOwnerService = (
       sharingContext: sharingContext(subject, customerConfigurationId.value),
       subject,
     };
-    return yield* availabilityInventoryEvidenceService(
-      reads,
+    return yield* readInventory(
       verification === undefined ? question : { ...question, previousCompleteness: verification.previousCompleteness },
     );
   });
@@ -277,7 +261,7 @@ export const availabilityConsumerOwnerService = (
     exactSelectionMeaning: AvailabilityExactSelectionMeaning,
     attested: readonly AvailabilityMaterialEvidence[],
   ) {
-    const snapshot = yield* collect(subject, inventory, { exactSelectionMeaning, previousCompleteness: completeness });
+    const snapshot = yield* collect(subject, { exactSelectionMeaning, previousCompleteness: completeness });
     if (snapshot.set?.previousProof !== 'CURRENT') {
       return invalid('STOCK_POSITION_SET_CHANGED');
     }
@@ -343,10 +327,8 @@ export const availabilityConsumerOwnerService = (
     );
 
   return {
-    readCurrent: ({ phase, subject, useBoundary }) =>
-      collect(subject, phase === 'opening' ? opening : inventory).pipe(
-        Effect.map((snapshot) => evaluationInput(snapshot, subject, useBoundary)),
-      ),
+    readCurrent: ({ subject, useBoundary }) =>
+      collect(subject).pipe(Effect.map((snapshot) => evaluationInput(snapshot, subject, useBoundary))),
     resolve,
     verify,
   } satisfies ConsumerOwner;

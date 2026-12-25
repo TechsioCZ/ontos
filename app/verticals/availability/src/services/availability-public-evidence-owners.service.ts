@@ -2,7 +2,7 @@ import { CatalogPublicationSelectionSchema } from '@app/catalog-selection-contra
 import type { CatalogPublicationSelectionMeaning } from '@app/catalog-selection-contracts/catalog-publication-source';
 import type { OperationalScope } from '@app/core-runtime';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
-import { CatalogToStockBindingResolutionRequestSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
+import { CatalogStockDemandSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
 import { DateTime, Effect, Schema } from 'effect';
 
 import type { AvailabilityMaterialEvidence } from '../../shared/domain/availability-currentness.ts';
@@ -101,11 +101,10 @@ const catalogOwner = ({ catalog }: AvailabilityEvidenceExecution) => {
         return { _tag: 'NOT_CURRENT' as const, reason: `CATALOG_${offer.kind.toUpperCase()}` };
       }
       const { basis, exactSelectionMeaning, observedAt, validUntil } = offer;
-      const decodedMeaning = yield* Schema.decodeUnknownEffect(
-        CatalogToStockBindingResolutionRequestSchema.fields.demand.fields.exactSelectionMeaning,
-      )({ id: exactSelectionMeaning.id, kind: exactSelectionMeaning.kind }).pipe(
-        Effect.mapError((cause) => availabilityEvidenceUnverifiable('CATALOG', cause)),
-      );
+      const decodedMeaning = yield* Schema.decodeUnknownEffect(CatalogStockDemandSchema.fields.exactSelectionMeaning)({
+        id: exactSelectionMeaning.id,
+        kind: exactSelectionMeaning.kind,
+      }).pipe(Effect.mapError((cause) => availabilityEvidenceUnverifiable('CATALOG', cause)));
       const evidence: AvailabilityMaterialEvidence = {
         businessAt: useBoundary.requiredAt,
         contractRef: 'commerce.catalog.api.catalog-publication-source@1',
@@ -130,9 +129,10 @@ const catalogOwner = ({ catalog }: AvailabilityEvidenceExecution) => {
         return yield* availabilityEvidenceUnverifiable('CATALOG', offer.kind);
       }
       const { id, kind } = offer.exactSelectionMeaning;
-      return yield* Schema.decodeUnknownEffect(
-        CatalogToStockBindingResolutionRequestSchema.fields.demand.fields.exactSelectionMeaning,
-      )({ id, kind }).pipe(Effect.mapError((cause) => availabilityEvidenceUnverifiable('CATALOG', cause)));
+      return yield* Schema.decodeUnknownEffect(CatalogStockDemandSchema.fields.exactSelectionMeaning)({
+        id,
+        kind,
+      }).pipe(Effect.mapError((cause) => availabilityEvidenceUnverifiable('CATALOG', cause)));
     }),
   };
 };

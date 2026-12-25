@@ -10,6 +10,7 @@ import { AvailabilitySubjectSchema } from '../../shared/domain/availability-subj
 import { availabilitySetItem } from '../domain/availability-set-item.ts';
 import { availabilityPublicContext } from './availability-consumer-contract.service.ts';
 import { availabilityCurrentnessService } from './availability-currentness.service.ts';
+import type { AvailabilitySetRounds } from './availability-set-rounds.ts';
 
 const unavailable = (reason: string, cause?: unknown) => {
   const failure = new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason });
@@ -19,13 +20,19 @@ const unavailable = (reason: string, cause?: unknown) => {
   return failure;
 };
 
+interface AvailabilitySetExecution {
+  readonly purchasingContext: AvailabilityPurchasingContextOwner;
+  readonly rounds: Pick<AvailabilitySetRounds, 'forItems'>;
+}
+
 /**
  * Answers a set of exact Selection and Unit questions from live owner facts in one read. Every item is asked for one
- * unit INFORMATIONAL through the currentness pipeline; no answer is retained beyond this call.
+ * unit INFORMATIONAL through the currentness pipeline, all items step by step together; no answer is retained beyond
+ * this call.
  */
 export const availabilitySetService = Effect.fn('availabilitySetService')(function* availabilitySetService(
   request: AvailabilitySetRequest,
-  purchasingContext: AvailabilityPurchasingContextOwner,
+  { purchasingContext, rounds }: AvailabilitySetExecution,
   scope: OperationalScope,
 ) {
   const resolved = yield* purchasingContext
@@ -76,7 +83,7 @@ export const availabilitySetService = Effect.fn('availabilitySetService')(functi
     );
     return availabilitySetItem(item, current);
   });
-  const items = yield* Effect.forEach(request.items, answerItem, { concurrency: 4 });
+  const items = yield* rounds.forItems(request.items, answerItem);
   return yield* Schema.decodeEffect(Schema.toType(AvailabilitySetResponseSchema))({
     evaluatedAt: requiredAt,
     items,

@@ -2,11 +2,9 @@
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';
 import { makeGovernedReadProblems } from '@app/shared-contracts/server/effect-bff-runtime';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Schema } from 'effect';
 import { inventoryApi } from '../shared/api.ts';
 import {
   StockSharingEligibilityResolutionAuthenticationProblemSchema,
-  StockSharingEligibilityResolutionDomainPolicyProblemSchema,
   StockSharingEligibilityResolutionDomainUnavailableProblemSchema,
   StockSharingEligibilityResolutionForbiddenProblemSchema,
   StockSharingEligibilityResolutionInternalProblemSchema,
@@ -16,12 +14,7 @@ import {
   StockSharingEligibilityResolutionPolicyProblemSchema,
   StockSharingEligibilityResolutionUnavailableProblemSchema,
 } from '../shared/apis/stock-sharing-eligibility-resolution.ts';
-import type {
-  StockSharingEligibilityResolutionDomainPolicyProblem,
-  StockSharingEligibilityResolutionDomainUnavailableProblem,
-} from '../shared/apis/stock-sharing-eligibility-resolution.ts';
-import { StockSharingEligibilityRejected } from '../shared/domain/stock-sharing-eligibility.ts';
-import { StockSharingEligibilityUnavailable } from '../shared/domain/stock-sharing-eligibility-unavailable.ts';
+import type { StockSharingEligibilityResolutionDomainUnavailableProblem } from '../shared/apis/stock-sharing-eligibility-resolution.ts';
 import { stockSharingEligibilityResolutionRead } from '../src/api/stock-sharing-eligibility-resolution.read.ts';
 import type { StockSharingEligibilityResolutionDomainError } from '../src/api/stock-sharing-eligibility-resolution.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
@@ -39,30 +32,16 @@ const problems = makeGovernedReadProblems({
 
 export const mapStockSharingEligibilityResolutionDomainError = (
   error: StockSharingEligibilityResolutionDomainError,
-): StockSharingEligibilityResolutionDomainPolicyProblem | StockSharingEligibilityResolutionDomainUnavailableProblem => {
-  if (Schema.is(StockSharingEligibilityRejected)(error)) {
-    return StockSharingEligibilityResolutionDomainPolicyProblemSchema.make({
-      detail: 'Stock sharing eligibility was not established for the requested Position and Commerce context.',
-      reasonCode: error.reason,
-      // oxlint-disable-next-line effect-native/no-hand-built-problem-details -- Checked literal field of the declared status-specific problem constructor; expires: 2027-03-31.
-      status: 422,
-      title: 'Stock sharing eligibility not established',
-      type: 'https://ontos.dev/problems/stock-sharing-eligibility-not-established',
-    });
-  }
-  const reasonCode = Schema.is(StockSharingEligibilityUnavailable)(error)
-    ? error.code
-    : 'stock_sharing_eligibility_unavailable';
-  return StockSharingEligibilityResolutionDomainUnavailableProblemSchema.make({
+): StockSharingEligibilityResolutionDomainUnavailableProblem =>
+  StockSharingEligibilityResolutionDomainUnavailableProblemSchema.make({
     detail: 'Stock sharing eligibility cannot be resolved safely.',
-    reasonCode,
+    reasonCode: error.code,
     retryable: true,
     // oxlint-disable-next-line effect-native/no-hand-built-problem-details -- Checked literal field of the declared status-specific problem constructor; expires: 2027-03-31.
     status: 503,
     title: 'Stock sharing eligibility unavailable',
     type: 'https://ontos.dev/problems/stock-sharing-eligibility-unavailable',
   });
-};
 
 export const stockSharingEligibilityResolutionReadApiLive = HttpApiBuilder.group(
   inventoryApi,
