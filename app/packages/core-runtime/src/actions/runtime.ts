@@ -45,7 +45,12 @@ import {
 import type { SqlError } from 'effect/sql/SqlError';
 import { ConnectionError, UnknownError, isSqlError } from 'effect/sql/SqlError';
 
-import type { AccessDeclaration, AccessFieldGroup, AccessTarget } from '../authorization/access-declaration.ts';
+import type {
+  AccessActor,
+  AccessDeclaration,
+  AccessFieldGroup,
+  AccessTarget,
+} from '../authorization/access-declaration.ts';
 import type { AccessAmount, AccessDecision, AccessRecordTarget } from '../access/decision/contract.ts';
 import { ActionMandateDispatchBinding } from '../access/approvals/action-mandate-dispatch-binding.ts';
 import { lockActionAccessFence } from '../access/approvals/action-mandate-dispatch.ts';
@@ -1236,6 +1241,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
    */
   const fieldWriteGovernanceOf = Effect.fn('ActionRuntime.fieldWriteGovernance')(function* fieldWriteGovernanceEffect(
     carrier: {
+      readonly accessActor?: AccessActor | undefined;
       readonly accessDeclaration?: AccessDeclaration | undefined;
       readonly accessFieldGroups?: readonly AccessFieldGroup[] | undefined;
     },
@@ -1253,7 +1259,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         : yield* options.releasedFieldPaths
             .governed(declaration.key, declared, transaction)
             .pipe(Effect.mapError((cause) => preserveFailureCause(permissionUnavailable(), cause)));
-    return Option.some({ accessDecision, declaration, groups });
+    return Option.some({ accessActor: carrier.accessActor, accessDecision, declaration, groups });
   });
   const resolveServiceFactory = options.resolveServiceFactory ?? getActionServiceFactory;
   const installScope = options.installScope ?? installOperationalScope;
