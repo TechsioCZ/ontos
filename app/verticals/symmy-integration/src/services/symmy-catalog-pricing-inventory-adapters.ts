@@ -3622,14 +3622,16 @@ const recoverCommandFailure = Effect.fn('SymmyOwnerAdapters.commandFailure')(fun
 });
 
 const productDependencyStage = 'product-dependency';
+const batchPriceGroupStage = 'batch-price-group';
+const priceListDependencyStage = 'price-list-dependency';
 const targetValidationStage = 'target-validation';
 const preDispatchStage = Schema.Literals([
   productDependencyStage,
   'group-dependency',
   'provisioning-validation',
   'intent-validation',
-  'batch-price-group',
-  'price-list-dependency',
+  batchPriceGroupStage,
+  priceListDependencyStage,
   targetValidationStage,
   'fresh-gateway',
   'machine-context',
@@ -3717,17 +3719,17 @@ const makeAdapter = (contract: AdapterContract, runtime: AdapterRuntime): SymmyE
       if (Option.isSome(invalidCandidate)) {
         return invalidCandidate.value;
       }
+      const logStage = (stage: typeof preDispatchStage.Type, status: 'succeeded' | 'failed' | 'unresolved') => {
+        const log = status === 'succeeded' ? Effect.logDebug : Effect.logInfo;
+        return log('Symmy owner pre-dispatch stage', {
+          effectId: originalInput.effect.ref.effectId,
+          operation: contract.tag,
+          stage,
+          status,
+        }).pipe(Effect.ignoreCause);
+      };
       const observe = <A, E, R>(stage: typeof preDispatchStage.Type, effect: Effect.Effect<A, E, R>) =>
-        effect.pipe(
-          Effect.onExit((exit) =>
-            Effect.logInfo('Symmy owner pre-dispatch stage', {
-              effectId: originalInput.effect.ref.effectId,
-              operation: contract.tag,
-              stage,
-              status: Exit.isSuccess(exit) ? 'succeeded' : 'failed',
-            }).pipe(Effect.ignoreCause),
-          ),
-        );
+        effect.pipe(Effect.onExit((exit) => logStage(stage, Exit.isSuccess(exit) ? 'succeeded' : 'failed')));
       const settledReadiness = yield* observe(
         productDependencyStage,
         readinessOfSettledProduct(originalInput, requested),
@@ -3769,16 +3771,20 @@ const makeAdapter = (contract: AdapterContract, runtime: AdapterRuntime): SymmyE
         }
       }
       const batchGroupMatches = yield* observe(
-        'batch-price-group',
+        batchPriceGroupStage,
         verifyBatchPriceGroup(input, intent, contract, runtime),
       );
+      if (!batchGroupMatches) {
+        yield* logStage(batchPriceGroupStage, 'unresolved');
+        return safeOutcome(input, 'unresolved');
+      }
       if (
-        !batchGroupMatches ||
         !(yield* observe(
-          'price-list-dependency',
+          priceListDependencyStage,
           verifyPriceListDependency(input, originalInput.effect, intent, contract, runtime),
         ))
       ) {
+        yield* logStage(priceListDependencyStage, 'unresolved');
         return safeOutcome(input, 'unresolved');
       }
       const targetOutcome = yield* Match.value(intent).pipe(
@@ -3827,6 +3833,9 @@ const makeAdapter = (contract: AdapterContract, runtime: AdapterRuntime): SymmyE
         ),
       );
       if (targetOutcome !== undefined) {
+        if (targetOutcome.status === 'unresolved') {
+          yield* logStage(targetValidationStage, 'unresolved');
+        }
         return targetOutcome;
       }
       const wire = yield* observe('fresh-gateway', freshGateway(input, contract, false, crypto));

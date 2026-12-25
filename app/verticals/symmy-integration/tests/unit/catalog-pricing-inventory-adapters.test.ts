@@ -22,9 +22,11 @@ import {
   ConfigProvider,
   Effect,
   Exit,
+  Layer,
   Logger,
   Match,
   Option,
+  References,
   Schema,
   Struct,
 } from 'effect';
@@ -1151,7 +1153,7 @@ const harness = (
   return { adapter, events, fetch, input, provide, receipts, requests, resolvedEffects };
 };
 
-const preDispatchLogs = (entries: unknown[]) =>
+const preDispatchLogs = (entries: unknown[], minimum: 'Debug' | 'Info' = 'Debug') =>
   Logger.layer([
     Logger.make(({ message }) => {
       if (Array.isArray(message)) {
@@ -1160,7 +1162,7 @@ const preDispatchLogs = (entries: unknown[]) =>
         entries.push(message);
       }
     }),
-  ]);
+  ]).pipe(Layer.merge(Layer.succeed(References.MinimumLogLevel, minimum)));
 
 const gatewayRequestsFor = Effect.fn('CpiAdapterFixture.gatewayRequests')(function* gatewayRequests(
   requests: readonly Request[],
@@ -1984,6 +1986,7 @@ describe('Symmy native public owner adapter transport', () => {
         assessment: canonicalPriceAssessment,
         receipt: originalPriceReceipt('CREATED'),
       });
+      const entries: unknown[] = [];
       return h.provide(
         Effect.gen(function* test() {
           const adapter = yield* h.adapter;
@@ -1991,7 +1994,20 @@ describe('Symmy native public owner adapter transport', () => {
           expect(outcome.status).toBe(status);
           expect(h.events.filter((event) => event === 'owner-group-source-read')).toHaveLength(1);
           expect(h.events.filter((event) => event === 'owner-price-write')).toHaveLength(writes);
-        }),
+          expect(entries).toEqual(
+            status === 'unresolved'
+              ? [
+                  'Symmy owner pre-dispatch stage',
+                  {
+                    effectId: h.input.effect.ref.effectId,
+                    operation: 'PriceDefine',
+                    stage: 'batch-price-group',
+                    status,
+                  },
+                ]
+              : [],
+          );
+        }).pipe(Effect.provide(preDispatchLogs(entries, 'Info'))),
       );
     },
   );
