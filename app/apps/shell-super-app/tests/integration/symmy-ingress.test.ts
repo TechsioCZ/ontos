@@ -1119,14 +1119,14 @@ it.effect('admits a request of one unit under the key of the caller and names no
         },
       ],
       [
-        'seventeen customers',
+        'sixteen customers',
         SYMMY_ROUTES.customersBatch.path,
-        { customers: Array.from({ length: 17 }, (_, index) => person(index, 0)) },
+        { customers: Array.from({ length: 16 }, (_, index) => person(index, 0)) },
       ],
       [
-        'two customers of fifteen addresses',
+        'two customers of fourteen addresses',
         SYMMY_ROUTES.customersBatch.path,
-        { customers: [person(0, 10), person(1, 5)] },
+        { customers: [person(0, 10), person(1, 4)] },
       ],
       [
         'ten lists of ten prices',
@@ -1175,7 +1175,8 @@ it.effect('makes a product heavier than a whole unit a unit of its own', () =>
 it.effect('cuts customers, prices and price lists too, each unit with the fields of its request', () =>
   Effect.gen(function* cutsOtherRoutes() {
     const { dispatched, post } = yield* unitServer();
-    const people = Array.from({ length: 129 }, (_, index) => ({
+    // A customer item weighs eight, so a unit holds sixteen people.
+    const people = Array.from({ length: 17 }, (_, index) => ({
       customerId: `c-${index}`,
       firstName: 'Jana',
       kind: 'PERSON',
@@ -2310,7 +2311,7 @@ it.effect('admits every unit of a large request through the governed route with 
       ),
       (fixture) => Effect.promise(fixture.dispose),
     );
-    const customers = Array.from({ length: 129 }, (_, index) => ({
+    const customers = Array.from({ length: 17 }, (_, index) => ({
       customerId: `c-${index}`,
       firstName: 'Jana',
       kind: 'PERSON',
@@ -2330,7 +2331,7 @@ it.effect('admits every unit of a large request through the governed route with 
     expect(admitted).toHaveLength(2);
     expect(admitted).toEqual(
       expect.arrayContaining(
-        [rows.slice(0, 128), rows.slice(128)].map((unit, index) => ({
+        [rows.slice(0, 16), rows.slice(16)].map((unit, index) => ({
           customers: unit,
           idempotencyKey: units[index]?.key,
           requestPart: { bodyDigest: expect.stringMatching(/^[0-9a-f]{64}$/u), ...units[index]?.part },
@@ -2356,7 +2357,7 @@ it.effect('admits every unit of a large request through the governed route with 
     expect(mixed.status).toBe(202);
     expect(admitted).toHaveLength(3);
     expect(admitted.at(-1)).toEqual({
-      customers: rows.slice(128),
+      customers: rows.slice(16),
       idempotencyKey: units[1]?.key,
       refusal: privacyRefused,
       requestPart: { bodyDigest: expect.stringMatching(/^[0-9a-f]{64}$/u), ...units[1]?.part },

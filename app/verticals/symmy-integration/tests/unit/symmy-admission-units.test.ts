@@ -76,8 +76,23 @@ describe('Symmy admission units', () => {
         officialIdentifiers: [],
       },
     ]);
-    expect(symmyCustomerPlanItems(customer)).toBe(1);
+    expect(symmyCustomerPlanItems(customer)).toBe(8);
     expect(symmySinglePlanItem()).toBe(1);
+  });
+
+  it('holds 16 customer items in a unit, the number Privacy admits inside one request', () => {
+    const customers = Schema.decodeUnknownSync(SymmyCustomerRowsSchema)(
+      Array.from({ length: 40 }, (_, index) => ({
+        addresses: [],
+        contacts: [],
+        customerId: `customer-${String(index)}`,
+        firstName: 'Jana',
+        kind: 'PERSON',
+        lastName: 'Nováková',
+        officialIdentifiers: [],
+      })),
+    );
+    expect(symmyAdmissionUnits(customers, symmyCustomerPlanItems).map((unit) => unit.length)).toEqual([16, 16, 8]);
   });
 
   it('names each unit of each cut apart, under keys the admission accepts', () => {
