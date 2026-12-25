@@ -5,7 +5,8 @@ import {
 } from '../access/enforcement/released-field-group-paths.ts';
 import { Effect, Option, Schema } from 'effect';
 
-import type { AccessDeclaration, AccessFieldGroup } from '../authorization/access-declaration.ts';
+import { readFieldGroupActor } from '../reads/access-questions.ts';
+import type { AccessActor, AccessDeclaration, AccessFieldGroup } from '../authorization/access-declaration.ts';
 import type {
   AccessAmount,
   AccessDecision,
@@ -75,6 +76,7 @@ export interface FieldWriteAuthorization {
 }
 
 export interface FieldWriteAuthorizationInput<Payload> {
+  readonly accessActor?: AccessActor | undefined;
   /** The seam as the Action runtime holds it: one question per group, parent read included. */
   readonly accessDecision: Pick<AccessDecisionService, 'decide'>;
   /**
@@ -139,6 +141,9 @@ export const authorizeDeclaredFieldWrites = <Payload>(
   if (groups.length === 0) {
     return Effect.succeed({ outcome: 'allowed' });
   }
+  // As for field reads, relay the declared callers only. Neither identity nor a workload
+  // binding is a grant to write sensitive fields, even if it admits the parent Action.
+  const fieldActor = readFieldGroupActor(input.accessActor);
   const parentRead: ParentReadRequirement = withOptional(
     withOptional({ capability: capabilityPolicyOf(input.declaration) }, 'amount', input.amount),
     'target',
@@ -152,7 +157,7 @@ export const authorizeDeclaredFieldWrites = <Payload>(
         : input.accessDecision.decide(
             withOptional(
               {
-                carrier: { accessDeclaration: group },
+                carrier: withOptional({ accessDeclaration: group }, 'accessActor', fieldActor),
                 legalEntityScope: input.legalEntityScope,
                 now: input.now,
                 parentRead,

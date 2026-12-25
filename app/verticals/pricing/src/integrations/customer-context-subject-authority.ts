@@ -10,6 +10,7 @@ import { isOrderFinalizationPricingContext } from './order-finalization-owner-ga
 import {
   CurrentPricingDecisionCustomerContextGatewayIssuer,
   CurrentPricingDecisionSubjectAuthorityRejected,
+  CurrentPricingDecisionSubjectAuthorityStale,
   CurrentPricingDecisionSubjectAuthorityUnavailable,
   CurrentPricingDecisionSubjectAuthorityUnverifiable,
   unavailableCurrentPricingDecisionCustomerContextGatewayIssuer,
@@ -136,7 +137,15 @@ const mapOwnerResponse = (
       });
     }),
     Match.when({ outcome: 'PURCHASE_CONTEXT_MISMATCH' as const }, () => Effect.fail(rejected())),
-    Match.when({ outcome: 'PURCHASE_CONTEXT_STALE' as const }, () => Effect.fail(unavailable())),
+    Match.when({ outcome: 'PURCHASE_CONTEXT_STALE' as const }, ({ currentContextRevision }) =>
+      Effect.fail(
+        new CurrentPricingDecisionSubjectAuthorityStale({
+          currentContextRevision,
+          reason: 'PURCHASE_CONTEXT_STALE',
+          retryable: false,
+        }),
+      ),
+    ),
     Match.when({ outcome: 'PURCHASE_CONTEXT_UNAVAILABLE' as const }, () => Effect.fail(unavailable())),
     Match.when({ outcome: 'PURCHASE_CONTEXT_UNVERIFIABLE' as const }, () => Effect.fail(unverifiable())),
     Match.exhaustive,

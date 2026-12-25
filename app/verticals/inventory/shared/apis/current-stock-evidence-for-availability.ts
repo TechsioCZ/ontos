@@ -3,26 +3,40 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-import { InventoryStockEvidenceForAvailabilitySchema } from '../domain/current-stock-evidence-for-availability.ts';
+import {
+  CurrentStockEvidenceForAvailabilityRejected,
+  InventoryStockEvidenceForAvailabilitySchema,
+} from '../domain/current-stock-evidence-for-availability.ts';
+import { INVENTORY_READ_ITEMS_MAXIMUM } from '../inventory-launch-scope.ts';
 import { StockPositionRefSchema } from '../resources/stock-position.ts';
-import { CurrentStockEvidenceForAvailabilityDomainPolicyProblemSchema } from './current-stock-evidence-for-availability-domain-policy-problem.ts';
 import { CurrentStockEvidenceForAvailabilityDomainUnavailableProblemSchema } from './current-stock-evidence-for-availability-domain-unavailable-problem.ts';
 
-export {
-  type CurrentStockEvidenceForAvailabilityDomainPolicyProblem,
-  CurrentStockEvidenceForAvailabilityDomainPolicyProblemSchema,
-} from './current-stock-evidence-for-availability-domain-policy-problem.ts';
 export {
   type CurrentStockEvidenceForAvailabilityDomainUnavailableProblem,
   CurrentStockEvidenceForAvailabilityDomainUnavailableProblemSchema,
 } from './current-stock-evidence-for-availability-domain-unavailable-problem.ts';
 
+export { InventoryStockEvidenceForAvailabilitySchema } from '../domain/current-stock-evidence-for-availability.ts';
+
 export const CurrentStockEvidenceForAvailabilityRequestSchema = Schema.Struct({
-  positionRef: StockPositionRefSchema,
+  positionRefs: Schema.Array(StockPositionRefSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(INVENTORY_READ_ITEMS_MAXIMUM),
+  ),
 });
 export type CurrentStockEvidenceForAvailabilityRequest = typeof CurrentStockEvidenceForAvailabilityRequestSchema.Type;
+/** What Inventory says of one Stock Position. A rejected Position says nothing about the others. */
+export const CurrentStockEvidenceForAvailabilityAnswerSchema = Schema.Union([
+  Schema.Struct({ evidence: InventoryStockEvidenceForAvailabilitySchema, outcome: Schema.Literal('EVIDENCE') }),
+  Schema.Struct({
+    outcome: Schema.Literal('REJECTED'),
+    reasonCode: CurrentStockEvidenceForAvailabilityRejected.fields.reason,
+  }),
+]);
+export type CurrentStockEvidenceForAvailabilityAnswer = typeof CurrentStockEvidenceForAvailabilityAnswerSchema.Type;
 export const CurrentStockEvidenceForAvailabilityResponseSchema = Schema.Struct({
-  evidence: InventoryStockEvidenceForAvailabilitySchema,
+  /** One answer per Stock Position, in the order asked. */
+  answers: Schema.Array(CurrentStockEvidenceForAvailabilityAnswerSchema),
 });
 export type CurrentStockEvidenceForAvailabilityResponse = typeof CurrentStockEvidenceForAvailabilityResponseSchema.Type;
 
@@ -82,7 +96,6 @@ export const CurrentStockEvidenceForAvailabilityApi = HttpApi.make('CurrentStock
         CurrentStockEvidenceForAvailabilityNotFoundProblemSchema,
         CurrentStockEvidenceForAvailabilityPolicyConflictProblemSchema,
         CurrentStockEvidenceForAvailabilityPolicyProblemSchema,
-        CurrentStockEvidenceForAvailabilityDomainPolicyProblemSchema,
         CurrentStockEvidenceForAvailabilityDomainUnavailableProblemSchema,
         CurrentStockEvidenceForAvailabilityUnavailableProblemSchema,
         CurrentStockEvidenceForAvailabilityInternalProblemSchema,

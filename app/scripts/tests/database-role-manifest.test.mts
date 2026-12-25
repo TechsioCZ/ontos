@@ -122,6 +122,26 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
       table: 'commerce_search.gateway_assertion_redemptions',
     },
     {
+      privileges: ['select', 'insert', 'update'],
+      table: 'delivery.configurations',
+    },
+    {
+      privileges: ['insert'],
+      table: 'delivery.configuration_audit',
+    },
+    {
+      privileges: ['select', 'insert', 'delete'],
+      table: 'delivery.gateway_assertion_redemptions',
+    },
+    {
+      privileges: ['select', 'insert'],
+      table: 'delivery.health_observations',
+    },
+    {
+      privileges: ['select', 'insert'],
+      table: 'delivery.service_decisions',
+    },
+    {
       privileges: ['select', 'insert', 'delete'],
       table: 'inventory.gateway_assertion_redemptions',
     },

@@ -13,6 +13,8 @@ import {
 import { Result, Schema } from 'effect';
 import { commerceCartReadOpenSelectionPopulationPermission } from './shared/permissions/commerce-cart-read-open-selection-population.ts';
 // <generated-module-manifest-imports>
+import { CartDeliveryBasisApi } from '@app/commerce-cart-contracts/cart-delivery-basis';
+import { cartDeliveryBasisRead } from './src/api/cart-delivery-basis.read.ts';
 import { cartResourceDescriptor } from './shared/resources/cart.ts';
 import { closeCartDraftAction } from './src/actions/close-cart-draft.action.ts';
 import { createCartDraftAction } from './src/actions/create-cart-draft.action.ts';
@@ -73,6 +75,7 @@ export const commerceCartManifest = defineOntosModuleManifest({
     ],
     api: {
       // <generated-module-manifest-apis>
+      'cart-delivery-basis': CartDeliveryBasisApi,
       'final-cart-candidate': FinalCartCandidateApi,
       'market-affected-use': MarketAffectedUseApi,
       'open-selection-impact-basis': OpenSelectionImpactBasisApi,
@@ -93,6 +96,7 @@ export const commerceCartManifest = defineOntosModuleManifest({
     events: [],
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      { apiKey: 'cart-delivery-basis', operationKey: 'cartDeliveryBasis.execute', registration: cartDeliveryBasisRead },
       { apiKey: 'market-affected-use', operationKey: 'marketAffectedUse.execute', registration: marketAffectedUseRead },
       {
         apiKey: 'open-selection-population',

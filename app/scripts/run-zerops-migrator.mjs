@@ -284,6 +284,7 @@ const ownerMigrations = Effect.gen(function* ownerMigrationsEffect() {
   yield* migrate('verticals/commerce-order', 'drizzle.config.ts');
   yield* migrate('verticals/payment', 'drizzle.config.ts');
   yield* migrate('verticals/promotion', 'drizzle.config.ts');
+  yield* migrate('verticals/delivery', 'drizzle.config.ts');
   yield* migrate('verticals/symmy-integration', 'drizzle.config.ts');
   yield* migrate('verticals/communications', 'drizzle.config.ts');
   yield* migrate('verticals/content', 'drizzle.config.ts');

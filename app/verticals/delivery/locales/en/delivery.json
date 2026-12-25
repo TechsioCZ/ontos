@@ -1,0 +1,91 @@
+{
+  "delivery": {
+    "language": {
+      "cs": "Czech",
+      "en": "English",
+      "switcher": "Language"
+    },
+    "routes": {
+      "home": "Home"
+    },
+    "seo": {
+      "description": "Route-owned UltraModern surface with localized SSR and framework-owned public metadata."
+    },
+    "federatedSurface": "Federated surface owned by this vertical.",
+    "remoteUnavailable": "Remote vertical unavailable",
+    "role": "delivery",
+    "routeSurface": "Route surface owned by this vertical.",
+    "title": "Delivery Vertical",
+    "widgetBody": "Owns a vertical route surface.",
+    "pages": {
+      "diagnostics": {
+        "description": "Reported interruptions, partial results and confirmed recoveries for the selected legal entity.",
+        "title": "Delivery diagnostics"
+      },
+      "tariffs": {
+        "description": "A fixed B2B price takes priority over the common price for the same market, destination and period. Ending the override restores the applicable common price.",
+        "title": "Delivery tariffs"
+      }
+    },
+    "loading": "Loading…",
+    "refresh": "Refresh",
+    "forbidden": "You do not have access to this operation. Check your sign-in and selected legal entity.",
+    "conflict": "The revision changed. Refresh before editing again.",
+    "invalid": "Check the tariff and its scope, then refresh.",
+    "missing": "The requested record is unavailable.",
+    "unavailable": "Could not load delivery data. Try refreshing.",
+    "uncertain": "The change could not be confirmed. Refresh and check the saved price before trying again.",
+    "invalidAmount": "Enter a non-negative price with up to two decimal places.",
+    "COMMON": "Common price",
+    "B2B": "B2B price",
+    "revision": "Method revision",
+    "overlap": "A B2B price already covers all or part of this period.",
+    "amount": "B2B price in CZK on the same tax basis",
+    "uiKit": {
+      "requiredLabel": "(required)"
+    },
+    "saving": "Saving…",
+    "add": "Save B2B price",
+    "end": "End B2B price",
+    "saved": "Saved method revision",
+    "emptyTariffs": "No fixed tariffs for B2B markets.",
+    "emptyAlerts": "No alerts reported.",
+    "OUTAGE": "Outage",
+    "PARTIAL": "Partial result",
+    "RECOVERED": "Recovered",
+    "operation": {
+      "SERVICE": "Service availability",
+      "BAND": "Weight band",
+      "DIRECTORY": "Pickup directory",
+      "POINT": "Pickup point",
+      "COLLECTION": "Collection"
+    },
+    "origin": {
+      "SYMMY": "Symmy connection",
+      "SOURCE": "Provider source",
+      "UNKNOWN": "Origin unconfirmed"
+    },
+    "coverage": {
+      "FULL": "Complete coverage.",
+      "PARTIAL": "Partial coverage.",
+      "NONE": "No coverage."
+    },
+    "reason": {
+      "REGION": "Regional restriction.",
+      "TEMPORARY": "Temporary interruption.",
+      "UNSUPPORTED": "Unsupported directory."
+    },
+    "opened": "Opened",
+    "observed": "Observed",
+    "until": "Valid until",
+    "next": {
+      "RETRY": "Retry the affected operation.",
+      "CHECK_ROUTE": "Check the integration route.",
+      "NONE": "No action required."
+    },
+    "retryable": "Retry available.",
+    "noRetry": "Retry unavailable.",
+    "correlation": "Correlation ID",
+    "readOnly": "This module is read-only."
+  }
+}

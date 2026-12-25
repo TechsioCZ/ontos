@@ -7,7 +7,6 @@ import type { AvailabilityEvaluationInput } from './availability-decision.ts';
 /** Read-only owner evidence seam; no Reservation, Confirmation, Order or provider fallback method. */
 export interface AvailabilityEvidencePort<Evidence> {
   readonly readCurrent: (input: {
-    readonly phase: 'opening' | 'retry';
     readonly subject: AvailabilitySubject;
     readonly useBoundary: AvailabilityUseBoundary;
   }) => Effect.Effect<Evidence, AvailabilityOwnerFailure>;

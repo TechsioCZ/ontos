@@ -9,6 +9,10 @@ import {
   StorefrontProductVisibilityRequestSchema,
   StorefrontProductVisibilityResponseSchema,
 } from '../../src/apis/storefront-product-visibility.ts';
+import {
+  STOREFRONT_PURCHASE_ELIGIBILITY_ITEMS_MAXIMUM,
+  StorefrontPurchaseEligibilityRequestSchema,
+} from '../../src/apis/storefront-purchase-eligibility.ts';
 
 const id = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 const listing = Schema.decodeUnknownResult(StorefrontProductListingRequestSchema, { onExcessProperty: 'error' });
@@ -57,4 +61,34 @@ it('has no total, omitted identity or reason to state', () => {
       ),
     ).toBe(true);
   }
+});
+
+it('asks about one to twelve exact Selections in one Market, each within one Tenant', () => {
+  const purchase = Schema.decodeUnknownResult(StorefrontPurchaseEligibilityRequestSchema, {
+    onExcessProperty: 'error',
+  });
+  const ref = (resourceType: string, tenantId = id(1)) => ({
+    moduleId: 'commerce.catalog',
+    resourceId: id(2),
+    resourceType: `commerce.catalog.${resourceType}`,
+    tenantId,
+  });
+  const item = {
+    amount: '1',
+    selection: { productRef: ref('product'), variantRef: ref('variant') },
+    unitRef: ref('product-unit'),
+  };
+  const items = (count: number) => Array.from({ length: count }, () => item);
+  const accepted = [1, STOREFRONT_PURCHASE_ELIGIBILITY_ITEMS_MAXIMUM];
+  expect(accepted.every((count) => Result.isSuccess(purchase({ items: items(count), marketId: id(3) })))).toBe(true);
+  const refused = [
+    { items: [], marketId: id(3) },
+    { items: items(STOREFRONT_PURCHASE_ELIGIBILITY_ITEMS_MAXIMUM + 1), marketId: id(3) },
+    { items: [item, { ...item, unitRef: ref('product-unit', id(9)) }], marketId: id(3) },
+    { items: [{ ...item, storefrontAppId: 'shop' }], marketId: id(3) },
+    { items: items(1), marketId: id(3), tenantId: id(1) },
+    // The question about one Selection has no other form.
+    { ...item, marketId: id(3) },
+  ];
+  expect(refused.map((request) => Result.isFailure(purchase(request)))).toEqual(refused.map(() => true));
 });

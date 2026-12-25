@@ -1,5 +1,14 @@
-import type { OperationalScope, ReadOwnerTransaction, ReadServiceFactory } from '@app/core-runtime';
-import { OperationContextUnavailable } from '@app/core-runtime';
+import type {
+  ActiveApplicationCompositionLoad,
+  OperationalScope,
+  ReadOwnerTransaction,
+  ReadServiceFactory,
+} from '@app/core-runtime';
+import {
+  ActiveApplicationCompositionService,
+  loadActiveApplicationComposition,
+  OperationContextUnavailable,
+} from '@app/core-runtime';
 import type { CurrentSupportedCurrenciesSuccess } from '@app/pricing-contracts/current-supported-currencies';
 import { CurrentSupportedCurrenciesSuccessSchema } from '@app/pricing-contracts/current-supported-currencies';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
@@ -25,7 +34,10 @@ import {
   ExactPriceLookupUnverifiableSchema,
   redactExactPriceConflictDiagnostic,
 } from '@app/pricing-contracts/domain/exact-price-lookup';
-import type { ExactPriceResolution } from '@app/pricing-contracts/domain/exact-price-resolution';
+import type {
+  ExactPriceFoundResolution,
+  ExactPriceResolution,
+} from '@app/pricing-contracts/domain/exact-price-resolution';
 import {
   ExactPriceAbsentResolutionSchema,
   ExactPriceFoundResolutionSchema,
@@ -72,6 +84,7 @@ import {
   PricingSourceEvidenceVerifiedPresentSchema,
 } from '@app/pricing-contracts/domain/source-revision-evidence';
 import { DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { resolveCurrentSupportedCurrencies } from '../api/current-supported-currencies.read.ts';
 import type {
@@ -97,15 +110,10 @@ import type { ExactPriceResolutionService as ExactPriceResolutionPort } from '..
 import { ExactPriceResolver, makeExactPriceResolutionService } from '../services/exact-price-resolution.service.ts';
 import type { PricingDiscountApplicability } from '../services/discount-applicability.service.ts';
 import { resolveCurrentPricingDiscountRevisions } from '../services/discount-applicability.service.ts';
-import {
-  makePricingPromotionCompositionService,
-  unavailablePromotionContributionSource,
-} from '../services/promotion-contribution-composition.service.ts';
-import {
-  PricingPromotionCurrentEvaluation,
-  makePricingPromotionCurrentEvaluationService,
-} from '../services/promotion-current-evaluation.service.ts';
-import { PricingPromotionUnavailable } from '../services/pricing-promotion-unavailable.ts';
+import { evaluatePricingPromotion } from '../services/promotion-application.service.ts';
+import { installsPromotion, PROMOTION_MODULE_ID } from './promotion-owner-final-fence.ts';
+import { pricingPromotionOwnerFor } from './promotion-owner.ts';
+import type { PricingPromotionOwnerPort } from '../services/promotion-application.service.ts';
 import type { PriceGroupInterpretationService as PriceGroupInterpretationPort } from '../services/price-group-interpretation.service.ts';
 import { makePriceGroupInterpretationService } from '../services/price-group-interpretation.service.ts';
 import { unitPriceGroupAbsenceEvidence } from '../services/unit-price-material-evidence.service.ts';
@@ -117,7 +125,10 @@ import type { CatalogQuantityBasisCompatibilityPort } from './catalog-quantity-b
 import { catalogQuantityBasisCompatibilityPortFromEnvironment } from './catalog-quantity-basis-compatibility.ts';
 import type { CatalogPricingPurposeEquivalencePort } from './catalog-pricing-purpose-equivalence.ts';
 import { catalogPricingPurposeEquivalencePortFromEnvironment } from './catalog-pricing-purpose-equivalence.ts';
-import { commercePriceGroupResolutionPortFromEnvironment } from './commerce-price-group-resolution.ts';
+import {
+  commercePriceGroupResolutionPortFromEnvironment,
+  resolveAlternativeAssignments,
+} from './commerce-price-group-resolution.ts';
 import { currentPricingDecisionExternalOwnerEvidencePortFromEnvironment } from './current-pricing-decision-external-owner-evidence-live.ts';
 import type { CurrentPricingDecisionOwnerState } from './current-pricing-decision-owner-state.ts';
 import {
@@ -125,7 +136,12 @@ import {
   currentPricingDecisionOwnerStatePerRead,
 } from './current-pricing-decision-owner-state.ts';
 import { priceGroupCompatibilityPortFromEnvironment } from './price-group-compatibility.ts';
-import { requirePricingCatalogOperation, requirePricingPriceGroupOperation } from './pricing-operation-requirements.ts';
+import {
+  currentPricingAlternativesRequirements,
+  requirePricingCatalogOperation,
+  requirePricingPriceGroupOperation,
+  requirePricingPromotionOperation,
+} from './pricing-operation-requirements.ts';
 import type { PricingWholeEvaluationRequirements } from './pricing-operation-requirements.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -421,184 +437,199 @@ const priceCandidateSetAuthorities = (
 export const makeCurrentPricingDecisionAttemptSource = (
   ports: CurrentPricingDecisionAttemptSourcePorts,
 ): CurrentPricingDecisionAttemptSourcePort => ({
-  loadFresh: Effect.fn('CurrentPricingDecisionAttemptSource.loadFresh')(function* loadFresh(request, trusted, ordinal) {
-    const startedAt = DateTime.formatIso(yield* DateTime.now);
-    if (
-      request.decision.tenantId !== trusted.tenantId ||
-      request.decision.commercialScope.sellingLegalEntityId !== trusted.sellingLegalEntityId
-    ) {
-      return yield* failure(
-        'UNVERIFIABLE',
-        'pricing-current-decision:trusted-scope',
-        'Request is outside trusted Tenant or SLE',
+  loadFresh: Effect.fn('CurrentPricingDecisionAttemptSource.loadFresh')(
+    function* loadFresh(request, trusted, ordinal, onFound) {
+      const startedAt =
+        ordinal === 1 && trusted.requestedAt !== undefined
+          ? trusted.requestedAt
+          : DateTime.formatIso(yield* DateTime.now);
+      if (
+        request.decision.tenantId !== trusted.tenantId ||
+        request.decision.commercialScope.sellingLegalEntityId !== trusted.sellingLegalEntityId
+      ) {
+        return yield* failure(
+          'UNVERIFIABLE',
+          'pricing-current-decision:trusted-scope',
+          'Request is outside trusted Tenant or SLE',
+        );
+      }
+      const support = yield* resolveCurrentSupportedCurrencies(
+        { effectiveAt: request.decision.operationTime, tenantId: trusted.tenantId },
+        { tenantId: trusted.tenantId },
+        ports.loadCurrencySupport,
+      ).pipe(Effect.mapError(unavailable(CURRENCY_SUPPORT_OWNER_REF, 'Currency Support owner is unavailable')));
+      if (!Schema.is(CurrentSupportedCurrenciesSuccessSchema)(support)) {
+        return yield* failure(
+          support.outcome === 'SUPPORTED_CURRENCIES_INVALID' ? 'CONFIGURATION' : 'UNAVAILABLE',
+          CURRENCY_SUPPORT_OWNER_REF,
+          'reason' in support ? support.reason : support.outcome,
+        );
+      }
+      const currencyEvidence = Option.getOrUndefined(
+        supportEvidence(support, request.decision.currencyCode, startedAt),
       );
-    }
-    const support = yield* resolveCurrentSupportedCurrencies(
-      { effectiveAt: request.decision.operationTime, tenantId: trusted.tenantId },
-      { tenantId: trusted.tenantId },
-      ports.loadCurrencySupport,
-    ).pipe(Effect.mapError(unavailable(CURRENCY_SUPPORT_OWNER_REF, 'Currency Support owner is unavailable')));
-    if (!Schema.is(CurrentSupportedCurrenciesSuccessSchema)(support)) {
-      return yield* failure(
-        support.outcome === 'SUPPORTED_CURRENCIES_INVALID' ? 'CONFIGURATION' : 'UNAVAILABLE',
-        CURRENCY_SUPPORT_OWNER_REF,
-        'reason' in support ? support.reason : support.outcome,
-      );
-    }
-    const currencyEvidence = Option.getOrUndefined(supportEvidence(support, request.decision.currencyCode, startedAt));
-    if (currencyEvidence === undefined) {
-      return yield* failure(
-        'UNVERIFIABLE',
-        CURRENCY_SUPPORT_OWNER_REF,
-        'Currency Support owner receipt omitted its exact fact proof',
-      );
-    }
-    const trustedOperationAt = DateTime.makeUnsafe(request.decision.operationTime);
-    const buildSourceLine = Effect.fn('CurrentPricingDecisionAttemptSource.buildSourceLine')(
-      function* buildSourceLineProgram(line: (typeof request.decision.lines)[number]) {
-        const resolutionInput = yield* fallbackInput(request, line, ports.interpreter);
-        const exactPriceInput = { currencySupport: support, resolutionInput };
-        const exactPriceTrustedContext = {
-          legalEntityId: trusted.sellingLegalEntityId,
-          tenantId: trusted.tenantId,
-          trustedOperationAt,
-        };
-        const exactPrice = yield* ports.exactPrice.resolve(exactPriceInput, exactPriceTrustedContext);
-        const priceAuthorities = yield* priceCandidateSetAuthorities(exactPrice, ports.priceCandidateSets);
-        if (!Schema.is(ExactPriceFoundResolutionSchema)(exactPrice)) {
-          return {
-            exactPrice,
-            source: {
-              exactPrice,
-              exactPriceInput,
-              exactPriceTrustedContext,
-              line,
-              priceCandidateSetAuthorities: priceAuthorities,
-            },
+      if (currencyEvidence === undefined) {
+        return yield* failure(
+          'UNVERIFIABLE',
+          CURRENCY_SUPPORT_OWNER_REF,
+          'Currency Support owner receipt omitted its exact fact proof',
+        );
+      }
+      const trustedOperationAt = DateTime.makeUnsafe(request.decision.operationTime);
+      const foundPrices = new Map<number, ExactPriceFoundResolution>();
+      const buildSourceLine = Effect.fn('CurrentPricingDecisionAttemptSource.buildSourceLine')(
+        function* buildSourceLineProgram(line: (typeof request.decision.lines)[number], index: number) {
+          const resolutionInput = yield* fallbackInput(request, line, ports.interpreter);
+          const exactPriceInput = { currencySupport: support, resolutionInput };
+          const exactPriceTrustedContext = {
+            legalEntityId: trusted.sellingLegalEntityId,
+            tenantId: trusted.tenantId,
+            trustedOperationAt,
           };
-        }
-        if (!('usedPrice' in exactPrice.path)) {
-          return yield* failure('UNVERIFIABLE', EXACT_PRICE_OWNER_REF, 'PRICE_FOUND omitted its exact owner Price');
-        }
-        const { usedPrice } = exactPrice.path;
-        const targetRef = line.catalog.selection.packageOption?.optionRef ?? line.catalog.selection.variantRef;
-        const ownerDecision = yield* ports.catalogQuantity
-          .assess({
-            effectiveAt: line.catalog.evidence.assessedAt,
-            handoff: line.catalog,
-            price: {
-              quantity: line.pricingBasis.quantity,
-              quantityBasis: { ...line.catalog.quantityBasis, targetRef, unitRef: line.pricingBasis.unitRef },
-            },
-          })
-          .pipe(Effect.mapError(unavailable('', 'Catalog Quantity-basis authority is unavailable')));
-        const quantityBasis = yield* assessPricingQuantityBasis({
-          attempt: {
-            catalog: line.catalog,
-            effectiveAt: request.decision.operationTime,
-            occurrenceId: line.occurrenceId,
-            price: {
-              identityKey: usedPrice.request.exactKey,
-              priceRef: usedPrice.priceRef,
-              revision: usedPrice.priceRevision,
-            },
-          },
-          ownerDecision,
-        });
-        const source =
-          (quantityBasis.outcome === 'NO_CONVERSION_REQUIRED' || quantityBasis.outcome === 'COMPATIBLE_CONVERSION') &&
-          (ownerDecision.outcome === 'NO_CONVERSION_REQUIRED' || ownerDecision.outcome === 'COMPATIBLE_CONVERSION')
-            ? {
+          const exactPrice = yield* ports.exactPrice.resolve(exactPriceInput, exactPriceTrustedContext);
+          const priceAuthorities = yield* priceCandidateSetAuthorities(exactPrice, ports.priceCandidateSets);
+          if (!Schema.is(ExactPriceFoundResolutionSchema)(exactPrice)) {
+            return {
+              exactPrice,
+              source: {
                 exactPrice,
                 exactPriceInput,
                 exactPriceTrustedContext,
                 line,
-                lineQuantity: {
-                  quantity:
-                    ownerDecision.outcome === 'COMPATIBLE_CONVERSION'
-                      ? (ownerDecision.steps.find(({ from, to }) => from === 'PURCHASE' && to === 'PRICE')
-                          ?.toQuantity ?? quantityBasis.resultingPurchaseQuantity.amount)
-                      : quantityBasis.resultingPurchaseQuantity.amount,
-                  quantityBasis: {
-                    catalogQuantityBasis: ownerDecision.endpoints.price.quantityBasis,
-                    priceUnitBasis: usedPrice.request.exactKey.unitBasis,
+                priceCandidateSetAuthorities: priceAuthorities,
+              },
+            };
+          }
+          if (!('usedPrice' in exactPrice.path)) {
+            return yield* failure('UNVERIFIABLE', EXACT_PRICE_OWNER_REF, 'PRICE_FOUND omitted its exact owner Price');
+          }
+          const { usedPrice } = exactPrice.path;
+          foundPrices.set(index, exactPrice);
+          const exactPrices = request.decision.lines.flatMap((_, position) => foundPrices.get(position) ?? []);
+          if (onFound !== undefined && exactPrices.length === request.decision.lines.length) {
+            yield* onFound({ exactPrices, requestedAt: startedAt });
+          }
+          const targetRef = line.catalog.selection.packageOption?.optionRef ?? line.catalog.selection.variantRef;
+          const ownerDecision = yield* ports.catalogQuantity
+            .assess({
+              effectiveAt: line.catalog.evidence.assessedAt,
+              handoff: line.catalog,
+              price: {
+                quantity: line.pricingBasis.quantity,
+                quantityBasis: { ...line.catalog.quantityBasis, targetRef, unitRef: line.pricingBasis.unitRef },
+              },
+            })
+            .pipe(
+              Effect.mapError(unavailable('catalog:quantity-basis', 'Catalog Quantity-basis authority is unavailable')),
+            );
+          const quantityBasis = yield* assessPricingQuantityBasis({
+            attempt: {
+              catalog: line.catalog,
+              effectiveAt: request.decision.operationTime,
+              occurrenceId: line.occurrenceId,
+              price: {
+                identityKey: usedPrice.request.exactKey,
+                priceRef: usedPrice.priceRef,
+                revision: usedPrice.priceRevision,
+              },
+            },
+            ownerDecision,
+          });
+          const source =
+            (quantityBasis.outcome === 'NO_CONVERSION_REQUIRED' || quantityBasis.outcome === 'COMPATIBLE_CONVERSION') &&
+            (ownerDecision.outcome === 'NO_CONVERSION_REQUIRED' || ownerDecision.outcome === 'COMPATIBLE_CONVERSION')
+              ? {
+                  exactPrice,
+                  exactPriceInput,
+                  exactPriceTrustedContext,
+                  line,
+                  lineQuantity: {
+                    quantity:
+                      ownerDecision.outcome === 'COMPATIBLE_CONVERSION'
+                        ? (ownerDecision.steps.find(({ from, to }) => from === 'PURCHASE' && to === 'PRICE')
+                            ?.toQuantity ?? quantityBasis.resultingPurchaseQuantity.amount)
+                        : quantityBasis.resultingPurchaseQuantity.amount,
+                    quantityBasis: {
+                      catalogQuantityBasis: ownerDecision.endpoints.price.quantityBasis,
+                      priceUnitBasis: usedPrice.request.exactKey.unitBasis,
+                    },
                   },
-                },
-                priceCandidateSetAuthorities: priceAuthorities,
-                quantityBasis,
-              }
-            : {
-                exactPrice,
-                exactPriceInput,
-                exactPriceTrustedContext,
-                line,
-                priceCandidateSetAuthorities: priceAuthorities,
-                quantityBasis,
-              };
-        return { exactPrice, source };
-      },
-    );
-    const lines = yield* Effect.forEach(request.decision.lines, buildSourceLine, { concurrency: 16 });
-    const candidateRef = currentPricingDecisionCandidateRef(request);
-    const runId = `${candidateRef}:run:${request.decision.operationTime}`;
-    const attemptId = `${runId}:attempt:${ordinal}`;
-    const completedAt = DateTime.formatIso(yield* DateTime.now);
-    const attempt = yield* Schema.decodeEffect(PricingEvaluationAttemptSchema, { onExcessProperty: 'error' })({
-      attemptId,
-      attemptOrdinal: ordinal,
-      candidateRef,
-      completedAt,
-      maxAttempts: 2,
-      runId,
-      snapshot: {
-        attemptId,
-        calculationVersions: {
-          allocationContractVersions: [PRICING_ALLOCATION_CONTRACT_VERSION],
-          arithmeticProfileVersions: ['pricing-arithmetic:v1'],
-          publicationProfileVersions: ['pricing-publication:v1'],
+                  priceCandidateSetAuthorities: priceAuthorities,
+                  quantityBasis,
+                }
+              : {
+                  exactPrice,
+                  exactPriceInput,
+                  exactPriceTrustedContext,
+                  line,
+                  priceCandidateSetAuthorities: priceAuthorities,
+                  quantityBasis,
+                };
+          return { exactPrice, source };
         },
-        candidateRef,
-        capturedAt: completedAt,
-        decision: request.decision,
-        materialBindings: [
-          {
-            bindingRef: CURRENCY_SUPPORT_OWNER_REF,
-            kind: 'CURRENCY_SUPPORT',
-            meaningRef: support.supportRevisionRef.resourceId,
-            sourceEvidence: currencyEvidence,
-          },
-        ],
-        requestedAt: startedAt,
-        snapshotId: `${attemptId}:snapshot`,
-      },
-      startedAt,
-    }).pipe(
-      Effect.mapError((cause) =>
-        failure('UNVERIFIABLE', 'pricing-current-decision:whole-attempt-source', 'Owner snapshot is invalid', cause),
-      ),
-    );
-    const [first, ...rest] = lines;
-    if (first === undefined) {
-      return yield* failure(
-        'CONFIGURATION',
-        'pricing-current-decision:whole-attempt-source',
-        'Candidate has no stable lines',
       );
-    }
-    return {
-      attempt,
-      exactPriceLines: [first.source, ...rest.map(({ source }) => source)],
-      requiredOwnerRefs: [
-        `pricing-currency-support:${support.supportRootRef.resourceId}`,
-        ...request.decision.lines.map(({ catalog }) => `catalog:${catalog.ownerRevision}`),
-        ...lines.map(({ exactPrice }) =>
-          Schema.is(ExactPriceFoundResolutionSchema)(exactPrice) && 'usedPrice' in exactPrice.path
-            ? `pricing-price:${exactPrice.path.usedPrice.priceRef.resourceId}`
-            : EXACT_PRICE_OWNER_REF,
+      const lines = yield* Effect.forEach(request.decision.lines, buildSourceLine, { concurrency: 16 });
+      const candidateRef = trusted.candidateRef ?? currentPricingDecisionCandidateRef(request);
+      const runId = `${candidateRef}:run:${request.decision.operationTime}`;
+      const attemptId = `${runId}:attempt:${ordinal}`;
+      const completedAt = DateTime.formatIso(yield* DateTime.now);
+      const attempt = yield* Schema.decodeEffect(PricingEvaluationAttemptSchema, { onExcessProperty: 'error' })({
+        attemptId,
+        attemptOrdinal: ordinal,
+        candidateRef,
+        completedAt,
+        maxAttempts: 2,
+        runId,
+        snapshot: {
+          attemptId,
+          calculationVersions: {
+            allocationContractVersions: [PRICING_ALLOCATION_CONTRACT_VERSION],
+            arithmeticProfileVersions: ['pricing-arithmetic:v1'],
+            publicationProfileVersions: ['pricing-publication:v1'],
+          },
+          candidateRef,
+          capturedAt: completedAt,
+          decision: request.decision,
+          materialBindings: [
+            {
+              bindingRef: CURRENCY_SUPPORT_OWNER_REF,
+              kind: 'CURRENCY_SUPPORT',
+              meaningRef: support.supportRevisionRef.resourceId,
+              sourceEvidence: currencyEvidence,
+            },
+          ],
+          requestedAt: startedAt,
+          snapshotId: `${attemptId}:snapshot`,
+        },
+        startedAt,
+      }).pipe(
+        Effect.mapError((cause) =>
+          failure('UNVERIFIABLE', 'pricing-current-decision:whole-attempt-source', 'Owner snapshot is invalid', cause),
         ),
-      ],
-    };
-  }),
+      );
+      const [first, ...rest] = lines;
+      if (first === undefined) {
+        return yield* failure(
+          'CONFIGURATION',
+          'pricing-current-decision:whole-attempt-source',
+          'Candidate has no stable lines',
+        );
+      }
+      return {
+        attempt,
+        exactPriceLines: [first.source, ...rest.map(({ source }) => source)],
+        requiredOwnerRefs: [
+          `pricing-currency-support:${support.supportRootRef.resourceId}`,
+          ...request.decision.lines.map(({ catalog }) => `catalog:${catalog.ownerRevision}`),
+          ...lines.map(({ exactPrice }) =>
+            Schema.is(ExactPriceFoundResolutionSchema)(exactPrice) && 'usedPrice' in exactPrice.path
+              ? `pricing-price:${exactPrice.path.usedPrice.priceRef.resourceId}`
+              : EXACT_PRICE_OWNER_REF,
+          ),
+        ],
+      };
+    },
+  ),
 
   reassessForTier: Effect.fn('CurrentPricingDecisionAttemptSource.reassessForTier')(
     function* reassessForTier(attempt, tier) {
@@ -620,7 +651,11 @@ export const makeCurrentPricingDecisionAttemptSource = (
             quantityBasis: tier.identityKey.quantityBasis.catalogQuantityBasis,
           },
         })
-        .pipe(Effect.mapError(unavailable('', 'Catalog Tier Quantity-basis authority is unavailable')));
+        .pipe(
+          Effect.mapError(
+            unavailable('catalog:quantity-basis', 'Catalog Tier Quantity-basis authority is unavailable'),
+          ),
+        );
       return yield* assessPricingQuantityBasis({ attempt: { ...attempt, tier }, ownerDecision });
     },
   ),
@@ -724,7 +759,12 @@ const tierReaderFor = (
           participants.length === 1 && singleParticipant !== undefined
             ? singleParticipant.normalizedQuantity
             : yield* catalogEquivalence.resolve(aggregationAttempt).pipe(
-                Effect.mapError(unavailable('', 'Catalog Pricing-purpose equivalence is unavailable')),
+                Effect.mapError(
+                  unavailable(
+                    'catalog:pricing-purpose-equivalence',
+                    'Catalog Pricing-purpose equivalence is unavailable',
+                  ),
+                ),
                 Effect.flatMap((resolution) =>
                   aggregateQuantityTierLines({ attempt: aggregationAttempt, catalogEquivalence: resolution }),
                 ),
@@ -1708,7 +1748,14 @@ const requireFence = (
     Effect.mapError((cause) => failure('UNVERIFIABLE', ownerRef, reason, cause)),
   );
 
-export const makeCurrentPricingDecisionWholeComposition = (): CurrentPricingDecisionWholeCompositionPort => ({
+export interface PricingWholeCompositionPromotion {
+  readonly composition: ActiveApplicationCompositionLoad;
+  readonly owner: PricingPromotionOwnerPort;
+}
+
+export const makeCurrentPricingDecisionWholeComposition = (
+  promotion?: PricingWholeCompositionPromotion,
+): CurrentPricingDecisionWholeCompositionPort => ({
   buildAllocationInput: ({ discountComposition, feeResults, request }) =>
     Effect.succeed({
       discountComposition,
@@ -2550,21 +2597,32 @@ export const makeCurrentPricingDecisionWholeComposition = (): CurrentPricingDeci
             'Publication owner evidence differs from the retained whole-attempt snapshot',
           ),
         ),
-  resolvePromotionRequirement: () => Effect.succeed({ kind: 'PROMOTION_NOT_SELECTED' as const }),
+  resolvePromotionRequirement: ({ allocation, attempt, request }) =>
+    promotion === undefined
+      ? Effect.succeed({ kind: 'PROMOTION_NOT_SELECTED' as const })
+      : promotion.composition.pipe(
+          Effect.mapError((cause) =>
+            failure(
+              'UNAVAILABLE',
+              PROMOTION_MODULE_ID,
+              'The active Application Composition cannot say whether Promotion is installed',
+              cause,
+            ),
+          ),
+          Effect.map((snapshot) =>
+            installsPromotion(snapshot)
+              ? {
+                  evaluate: evaluatePricingPromotion({
+                    allocation,
+                    candidate: { candidateRef: attempt.candidateRef, decision: request.decision },
+                    owner: promotion.owner,
+                  }),
+                  kind: 'PROMOTION_SELECTED' as const,
+                }
+              : { kind: 'PROMOTION_NOT_SELECTED' as const },
+          ),
+        ),
 });
-
-const promotionEvaluation = makePricingPromotionCurrentEvaluationService(
-  makePricingPromotionCompositionService(unavailablePromotionContributionSource).compose,
-  {
-    revalidate: () =>
-      Effect.fail(
-        new PricingPromotionUnavailable({
-          reason: 'Promotion has no installed Current owner-evidence revalidation authority',
-          retryable: true,
-        }),
-      ),
-  },
-);
 
 /**
  * The evaluation's adapters over Pricing owner state (database only) and the remote owners' ports. Remote calls run
@@ -2593,9 +2651,11 @@ const adaptersFor = (
   };
   return Effect.all(
     {
+      applicationComposition: Effect.serviceOption(ActiveApplicationCompositionService),
       catalogEquivalence: catalogPricingPurposeEquivalencePortFromEnvironment(environment),
       catalogQuantity: catalogQuantityBasisCompatibilityPortFromEnvironment(environment),
       commercePriceGroup: commercePriceGroupResolutionPortFromEnvironment(environment),
+      crypto: SecureRandom.SecureRandom,
       externalOwnerEvidence: currentPricingDecisionExternalOwnerEvidencePortFromEnvironment(environment, requirements),
       priceGroupCompatibility: priceGroupCompatibilityPortFromEnvironment({
         compositionRevision,
@@ -2604,10 +2664,18 @@ const adaptersFor = (
         tenantId: scope.tenantId,
       }),
     },
-    { concurrency: 5 },
+    { concurrency: 7 },
   ).pipe(
     Effect.map(
-      ({ catalogEquivalence, catalogQuantity, commercePriceGroup, externalOwnerEvidence, priceGroupCompatibility }) => {
+      ({
+        applicationComposition,
+        catalogEquivalence,
+        catalogQuantity,
+        commercePriceGroup,
+        crypto,
+        externalOwnerEvidence,
+        priceGroupCompatibility,
+      }) => {
         const scopedQuantity =
           requirements === undefined
             ? catalogQuantity
@@ -2617,6 +2685,19 @@ const adaptersFor = (
                     Effect.andThen(() => catalogQuantity.assess(input)),
                   ),
               };
+        const scopedEquivalence: CatalogPricingPurposeEquivalencePort =
+          requirements === undefined
+            ? catalogEquivalence
+            : {
+                resolve: (input) =>
+                  requirePricingCatalogOperation(requirements.purposeEquivalence).pipe(
+                    Effect.andThen(() => catalogEquivalence.resolve(input)),
+                  ),
+              };
+        const assignments =
+          requirements === currentPricingAlternativesRequirements
+            ? resolveAlternativeAssignments(commercePriceGroup)
+            : commercePriceGroup;
         const interpreter = makePriceGroupInterpretationService({
           commerce:
             requirements === undefined
@@ -2624,7 +2705,7 @@ const adaptersFor = (
               : {
                   resolve: (input) =>
                     requirePricingPriceGroupOperation(requirements.profilePriceGroup, 'COMMERCE_ASSIGNMENT').pipe(
-                      Effect.andThen(() => commercePriceGroup.resolve(input)),
+                      Effect.andThen(() => assignments.resolve(input)),
                     ),
                 },
           compatibility:
@@ -2650,14 +2731,28 @@ const adaptersFor = (
             loadCurrencySupport: ownerState.currency.loadCurrent,
             priceCandidateSets: ownerState.price,
           }),
-          composition: makeCurrentPricingDecisionWholeComposition(),
+          composition: makeCurrentPricingDecisionWholeComposition(
+            Option.isSome(applicationComposition)
+              ? {
+                  composition: loadActiveApplicationComposition(applicationComposition.value),
+                  owner: {
+                    ask:
+                      requirements === undefined
+                        ? pricingPromotionOwnerFor(environment, crypto)
+                        : (question, decision) =>
+                            requirePricingPromotionOperation(requirements.promotionReplay).pipe(
+                              Effect.andThen(() => pricingPromotionOwnerFor(environment, crypto)(question, decision)),
+                            ),
+                  },
+                }
+              : undefined,
+          ),
           discountReader: makeDiscountReader(ownerState.discount),
           exactPrice,
           externalOwnerEvidence,
           feeReader: makeFeeReader(ownerState.fee),
           floorReader: makeCurrentPricingDecisionZeroFloorSetReader(ownerState.floor),
-          promotion: promotionEvaluation,
-          tierReader: tierReaderFor(ownerState.tier, ownerState.price, catalogEquivalence),
+          tierReader: tierReaderFor(ownerState.tier, ownerState.price, scopedEquivalence),
         };
       },
     ),
@@ -2682,7 +2777,6 @@ const wholeEvaluationFrom = (adapters: Effect.Success<ReturnType<typeof adapters
     externalOwnerEvidence: adapters.externalOwnerEvidence,
     feeReader: adapters.feeReader,
     floorReader: adapters.floorReader,
-    promotionEvaluation: adapters.promotion,
     tierReader: adapters.tierReader,
   });
 
@@ -2696,7 +2790,6 @@ const adaptersLayer = (adapters: Effect.Success<ReturnType<typeof adaptersFor>>)
     Layer.succeed(CurrentPricingDecisionZeroFloorSetReader, adapters.floorReader),
     Layer.succeed(CurrentPricingDecisionWholeComposition, adapters.composition),
     Layer.succeed(ExactPriceResolver, adapters.exactPrice),
-    Layer.succeed(PricingPromotionCurrentEvaluation, adapters.promotion),
   );
 
 export const currentPricingDecisionWholeEvaluationAdaptersForScope = (

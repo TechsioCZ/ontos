@@ -159,7 +159,7 @@ import { CustomerRecordVisibilityApi } from './shared/apis/customer-record-visib
 import { CustomerSourceRouteApi } from './shared/apis/customer-source-route.ts';
 import { customerSourceRouteRead } from './src/api/customer-source-route.read.ts';
 import { decidePurchaseApprovalRequestAction } from './src/actions/decide-purchase-approval-request.action.ts';
-import { DeliveryDestinationResolutionApi } from './shared/apis/delivery-destination-resolution.ts';
+import { DeliveryDestinationResolutionApi } from '@app/commerce-customer-context-contracts/delivery-destination-resolution';
 import { deliveryDestinationResolutionRead } from './src/api/delivery-destination-resolution.read.ts';
 import { EffectiveCustomerGroupMembershipsApi } from './shared/apis/effective-customer-group-memberships.ts';
 import { EffectiveCustomerGroupMembershipSetV1Api } from './shared/apis/effective-customer-group-membership-set-v1.ts';
@@ -239,7 +239,7 @@ import { purchaseLimitPolicyResourceDescriptor } from './shared/resources/purcha
 import { PurchaseProposalBasisApi } from './shared/apis/purchase-proposal-basis.ts';
 import { purchaseProposalBasisResourceDescriptor } from './shared/resources/purchase-proposal-basis.ts';
 import { purchaseProposalRevisionResourceDescriptor } from './shared/resources/purchase-proposal-revision.ts';
-import { PurchasingContextResolutionApi } from './shared/apis/purchasing-context-resolution.ts';
+import { PurchasingContextResolutionApi } from '@app/commerce-customer-context-contracts/purchasing-context-resolution';
 import { purchasingContextResolutionRead } from './src/api/purchasing-context-resolution.read.ts';
 import { reactivateCustomerGroupAction } from './src/actions/reactivate-customer-group.action.ts';
 import { reactivateCustomerProfileAction } from './src/actions/reactivate-customer-profile.action.ts';
@@ -2081,18 +2081,6 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
           moduleId: 'commerce.storefront-registry',
-          schemaVersion: '1',
-        },
-      },
-      {
-        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
-        condition: signedInDiscoveryCondition,
-        entrypointKey: signedInStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
-        evidence: ['commerce.customer-context.evidence.discovery.eligible-tuples-current'],
-        key: 'commerce.customer-context.requirement.signed-in-market-eligible',
-        provider: {
-          entrypointKey: marketEligibleTuplesEntrypoint,
-          moduleId: marketCatalogModuleId,
           schemaVersion: '1',
         },
       },

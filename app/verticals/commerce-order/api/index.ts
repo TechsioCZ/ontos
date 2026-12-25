@@ -5,6 +5,7 @@ import {
 } from '@app/core-runtime/access/approvals/owner-http';
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
+import { orderAuthorizationOverlay } from '../src/services/order-authorization-overlay.ts';
 import { commerceOrderRegistration } from '../vertical.registration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
@@ -22,6 +23,7 @@ import {
   ActionAuthorizationPreflightDatabaseLive,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
+  OwnerAuthorizationOverlay,
   ContextAccessLive as GovernedContextAccessLive,
   CoreDatabasePool,
   DATABASE_POOLS,
@@ -70,6 +72,7 @@ import {
 
 // <generated-governed-http-handler-imports>
 import { acceptedOrdersReadApiLive } from './accepted-orders-read-server.ts';
+import { orderSummariesReadApiLive } from './order-summaries-read-server.ts';
 import { buyerInvoicesReadApiLive } from './buyer-invoices-read-server.ts';
 import { cancelOrderCommitmentActionApiLive } from './cancel-order-commitment-action-server.ts';
 import { commitOrderActionApiLive } from './commit-order-action-server.ts';
@@ -194,6 +197,7 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
       governedReadRuntimeDependenciesLive,
       governedModuleStateGateLive,
       GovernedActionRepositoryLive,
+      GovernedReadLayer.succeed(OwnerAuthorizationOverlay, orderAuthorizationOverlay),
       GovernedActionPermissionLive,
       ActionAuthorizationPreflightDatabaseLive.pipe(GovernedReadLayer.provideMerge(governedCorePersistenceLive)),
       activeApplicationCompositionLive,
@@ -228,6 +232,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   ),
   // <generated-governed-http-handler-layers>
   acceptedOrdersReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  orderSummariesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   buyerInvoicesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   cancelOrderCommitmentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   commitOrderActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

@@ -1705,8 +1705,12 @@ export interface HarnessCommittedFloorReceipt {
 
 /** Read-only snapshot of the COMMITTED state of this harness's Tenant (what a failed attempt must not leave behind). */
 export interface HarnessCommittedEvidence {
-  /** Core read-evidence rows (`core.data_access_events`), in order. */
-  readonly coreReadEvents: readonly { readonly outcome: string; readonly outcomeCode: string }[];
+  /** Core read-evidence rows (`core.data_access_events`) of every module this Read reached, in order. */
+  readonly coreReadEvents: readonly {
+    readonly outcome: string;
+    readonly outcomeCode: string;
+    readonly servingModuleKey: string;
+  }[];
   /** Number of committed Pricing proof receipts per family. */
   readonly proofReceiptCounts: Readonly<Record<string, number>>;
   readonly zeroFloorHeadGeneration: Option.Option<number>;
@@ -1890,7 +1894,7 @@ const POSTGRES_IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
 
 /** Read evidence wraps the native INSERT failure; never print its query, parameters or driver message. */
 export const readEvidenceFailureMetadata = (failure: ReadEvidencePersistenceError) => {
-  const driver = Option.getOrUndefined(decodeDatabaseDriverFailure(failure));
+  const driver = failure.pipe(decodeDatabaseDriverFailure, Option.getOrUndefined);
   const socketCode = driver?.kind === 'socket' ? driver.code : undefined;
   const postgres = Option.getOrUndefined(
     findPostgresFailure(failure, ({ code }) => POSTGRES_SQLSTATE.test(code) && code !== socketCode),
@@ -2168,10 +2172,11 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
         Effect.flatMap((line) => Queue.offer(commands, new TextEncoder().encode(`${line}\n`))),
       );
     const receive = () =>
-      Effect.raceFirst(
-        Effect.raceFirst(Queue.take(protocolResponses), Deferred.await(protocolFailure)),
-        child.exitCode.pipe(Effect.flatMap(() => Effect.fail(unavailable('child-exited-before-response')))),
-      ).pipe(
+      Queue.take(protocolResponses).pipe(
+        Effect.raceFirst(Deferred.await(protocolFailure)),
+        Effect.raceFirst(
+          child.exitCode.pipe(Effect.flatMap(() => Effect.fail(unavailable('child-exited-before-response')))),
+        ),
         Effect.flatMap((response) =>
           response.type === 'failed'
             ? Effect.fail(unavailable(`catalog-child:${response.reasonCode}:${response.stage}`))
@@ -2234,8 +2239,9 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
     // The owner stamps its observation with the DATABASE clock and answers CONFLICT for a Currency support that takes
     // effect after it. The host and database container clocks can differ by milliseconds (minutes after a VM sleep),
     // so the Currency support starts safely in the past; it still covers every instant at or after `operationTime`.
-    const currencyEffectiveFrom = DateTime.formatIso(
-      DateTime.subtract(DateTime.makeUnsafe(operationTime), { seconds: HARNESS_CLOCK_SKEW_SECONDS }),
+    const currencyEffectiveFrom = DateTime.makeUnsafe(operationTime).pipe(
+      DateTime.subtract({ seconds: HARNESS_CLOCK_SKEW_SECONDS }),
+      DateTime.formatIso,
     );
     yield* fixture.prepareOwner(
       Effect.fn('WholeCandidate.establishCurrency')(function* establishCurrency(transaction, scope) {
@@ -2488,8 +2494,9 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
     /** A value-only Fee revision effective `operationTime` plus one millisecond per harness revision. */
     const reviseCommercialFee = (input: Parameters<PublicPricingReadHarness['reviseCommercialFee']>[0]) => {
       feeRevisions += 1;
-      const effectiveFrom = DateTime.formatIso(
-        DateTime.add(DateTime.makeUnsafe(operationTime), { milliseconds: feeRevisions }),
+      const effectiveFrom = DateTime.makeUnsafe(operationTime).pipe(
+        DateTime.add({ milliseconds: feeRevisions }),
+        DateTime.formatIso,
       );
       return fixture
         .prepareOwner(
@@ -2544,13 +2551,13 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
         query: Schema.fromJsonString(
           Schema.Struct({
             exactPredicateRef: Schema.optionalKey(Schema.String),
-            materialRevisionRefs: Schema.optionalKey(Schema.Array(Schema.String)),
+            materialRevisionRefs: Schema.String.pipe(Schema.Array, Schema.optionalKey),
           }),
         ),
       }),
     );
     const CommittedEventRowsSchema = Schema.Array(
-      Schema.Struct({ outcome: Schema.String, outcome_code: Schema.String }),
+      Schema.Struct({ outcome: Schema.String, outcome_code: Schema.String, serving_module_key: Schema.String }),
     );
     const CommittedHeadRowsSchema = Schema.Array(Schema.Struct({ generation: Schema.Number }));
     const committedEvidenceWith = Effect.fn('PublicPricingReadHarness.committedEvidence')(function* committedEvidence(
@@ -2571,7 +2578,7 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
         .pipe(Effect.flatMap(Schema.decodeUnknownEffect(CommittedReceiptRowsSchema)));
       const eventRows = yield* executor
         .execute(
-          sql`select outcome, outcome_code from core.data_access_events
+          sql`select outcome, outcome_code, serving_module_key from core.data_access_events
             where tenant_id = ${fixture.tenantId}::uuid order by occurred_at, data_access_event_id`,
           'objects',
         )
@@ -2587,7 +2594,11 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
         proofReceiptCounts[family] = (proofReceiptCounts[family] ?? 0) + 1;
       }
       return {
-        coreReadEvents: eventRows.map(({ outcome, outcome_code }) => ({ outcome, outcomeCode: outcome_code })),
+        coreReadEvents: eventRows.map(({ outcome, outcome_code, serving_module_key }) => ({
+          outcome,
+          outcomeCode: outcome_code,
+          servingModuleKey: serving_module_key,
+        })),
         proofReceiptCounts,
         zeroFloorHeadGeneration: Option.fromNullishOr(headRows[0]?.generation),
         zeroFloorReceipts: receiptRows

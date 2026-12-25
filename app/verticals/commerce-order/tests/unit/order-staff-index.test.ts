@@ -34,8 +34,8 @@ import { commerceOrderManifest } from '../../vertical.manifest.ts';
 
 /*
  * The Order unit of the OntOS Search staff corpus, on Core's in-memory staff corpus (the oracle of the Core page
- * routines) with the registration the deployment publishes. A staff member granted `commerce.order.order.read` in the
- * Order's selling Legal Entity finds it by a prefix of its number and by its delivery city; without that grant, or with
+ * routines) with the registration the deployment publishes. A staff member granted `commerce.order.order.summary.read` in the
+ * Order's selling Legal Entity finds it by a prefix of its number but never by its delivery city; without that grant, or with
  * another company selected, the page has no hit and a zero total. A changed Order is searched as changed by the next
  * page: its entry is written by the change itself, not caught up later.
  */
@@ -97,7 +97,7 @@ if (orderRegistration === undefined) {
   throw new Error('Commerce Order registers no staff search unit for an Order');
 }
 
-/** A staff member whose `commerce.order.order.read` decision admits every Order of `legalEntityIds`. */
+/** A staff member whose `commerce.order.order.summary.read` decision admits every Order of `legalEntityIds`. */
 const grantedIn = (...legalEntityIds: readonly string[]): CoreSearchStaffAuthorization => ({
   units: [
     {
@@ -137,6 +137,8 @@ const textQuery = (text: string): CoreSearchStructuredPageRequestInput => ({
 const orderOf = (legalEntityId: string, number: string, completed: boolean, city: string): OrderStaffRow => ({
   legalEntityId,
   record: Schema.decodeUnknownSync(OrderStaffRecordSchema)({
+    acceptedAt: '2026-12-11T10:00:00Z',
+    bundleVersion: 'order-acceptance-bundle.v1',
     committedAt: DateTime.formatIso(DateTime.makeUnsafe('2026-12-11T10:00:00Z')),
     counterpartyRef: {
       moduleId: 'party.registry',
@@ -146,6 +148,22 @@ const orderOf = (legalEntityId: string, number: string, completed: boolean, city
     },
     deliveryAddress: { addressLine1: 'Křenová 12', city, countryCode: 'CZ', postalCode: '602 00' },
     invoiceAddress: { addressLine1: 'Na Příkopě 1', city: 'Praha', countryCode: 'CZ', postalCode: '110 00' },
+    lines: [
+      {
+        configuration: {},
+        lineId: 'one',
+        lineTotal: { amount: '1210', currency: 'CZK' },
+        productRef: {
+          moduleId: 'commerce.catalog',
+          resourceId: 'p1',
+          resourceType: 'commerce.catalog.product',
+          tenantId,
+        },
+        quantity: 1,
+        tax: { amount: '210', currency: 'CZK' },
+        unitPrice: { amount: '1000', currency: 'CZK' },
+      },
+    ],
     number,
     orderRef: {
       moduleId: 'commerce.order',
@@ -153,6 +171,7 @@ const orderOf = (legalEntityId: string, number: string, completed: boolean, city
       resourceType: 'commerce.order.order',
       tenantId,
     },
+    purchaseValue: { amount: '1000', currency: 'CZK' },
     status: completed ? 'COMPLETED' : 'COMMITTED',
     storefrontId: 'akros-b2b',
     totals: {
@@ -205,19 +224,19 @@ const partySearch = (nameHidden: boolean): CoreSearchStaffAuthorization['units']
   unit: PARTY_UNIT,
 });
 
-const NUMBER_A = '7f3a91c2-5d1e-4c2b-9a0f-2b6e1d4c8a10';
-const NUMBER_B = '7f3a91c2-0000-4c2b-9a0f-2b6e1d4c8a11';
+const NUMBER_A = '1234560001';
+const NUMBER_B = '1234560002';
 
 describe('Order staff entry', () => {
-  it('carries the Order number as title and codes, its state and totals and the addresses in its company', () => {
+  it('carries the Order number as title and codes, and omits addresses and amounts', () => {
     const entry = orderStaffIndexEntry(orderOf(companyA, NUMBER_A, false, 'Brno'));
     expect(entry.title).toContain(NUMBER_A);
     expect(entry.legalEntityId).toBe(companyA);
     expect(entry.listAccess).toEqual({ recordKey: `order:${NUMBER_A}` });
     expect(entry.fields.orderId.map(({ value }) => value)).toEqual([NUMBER_A, `order:${NUMBER_A}`]);
-    expect(entry.fields.deliveryAddress?.value).toBe('Křenová 12, Brno, CZ, 602 00');
-    expect(entry.fields.total?.value).toContain('1210 CZK');
-    expect(entry.fields.total?.value).toContain('210 CZK');
+    expect(entry.fields.deliveryAddress).toBeUndefined();
+    expect(entry.fields.invoiceAddress).toBeUndefined();
+    expect(entry.fields.total).toBeUndefined();
     expect(entry.fields.status?.value).toContain('committed');
   });
 
@@ -260,25 +279,25 @@ describe('Order staff entry', () => {
       const found = { hits: [`order:${NUMBER_A}`], total: 1 };
       const nothing = { hits: [], total: 0 };
 
-      // Granted in company A: a prefix of the number and the delivery city find company A's Order only.
-      expect(yield* search('7f3a91', grantedIn(companyA))).toEqual(found);
-      expect(yield* search('Brno', grantedIn(companyA))).toEqual(found);
+      // Granted in company A: a prefix of the number finds company A's Order only.
+      expect(yield* search('123456', grantedIn(companyA))).toEqual(found);
+      expect(yield* search('Brno', grantedIn(companyA))).toEqual(nothing);
       expect(yield* search('Ostrava', grantedIn(companyA))).toEqual(nothing);
       // Without the grant nothing is found and nothing is counted, though both Orders are indexed.
-      expect(yield* search('7f3a91', ungranted)).toEqual(nothing);
+      expect(yield* search('123456', ungranted)).toEqual(nothing);
       expect(yield* search('Brno', ungranted)).toEqual(nothing);
       // A grant in company A admits nothing while company B is selected; company B's grant finds its own Order.
       expect(yield* search('Brno', grantedIn(companyA), companyB)).toEqual(nothing);
-      expect(yield* search('7f3a91', grantedIn(companyB), companyB)).toEqual({
+      expect(yield* search('123456', grantedIn(companyB), companyB)).toEqual({
         hits: [`order:${NUMBER_B}`],
         total: 1,
       });
 
-      // The approval consumption completes the Order: the next page searches its new state, not the old one.
+      // Approval consumption does not imply fulfillment.
       expect(yield* search('dokončená', grantedIn(companyA))).toEqual(nothing);
       yield* write(orderOf(companyA, NUMBER_A, true, 'Brno'));
-      expect(yield* search('dokončená', grantedIn(companyA))).toEqual(found);
-      expect(yield* search('přijatá', grantedIn(companyA))).toEqual(nothing);
+      expect(yield* search('spotřebováno', grantedIn(companyA))).toEqual(found);
+      expect(yield* search('přijatá', grantedIn(companyA))).toEqual(found);
     }),
   );
 

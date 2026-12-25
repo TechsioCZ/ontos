@@ -388,3 +388,19 @@ held the Demo units: wait for them with `mode=inspect` and run `--apply --resume
 Finally run the DEV proof (`scripts/search-dev-proof/README.md`: `cli.mts --dry-run`, then the full run) and the
 sentinel sweep (`sentinel-sweep.mts`), both from a workstation; no workflow runs them. A stocked Full Search needs
 Availability, which DEV does not deploy.
+
+### 26 December 2026: Delivery, direct Orders, Promotion proofs and the listing speed-ups into demo/sales-crm
+
+Main `99656a3056` merged into demo `2e8b1af3b7`. The next main-to-demo merge starts from these decisions.
+
+**Taken whole.** Delivery is a full demo module: its own port, release intent, migrations, navigation and CI rows. Order's
+direct purchases, retained proofs and accepted snapshots come from main. `packages/promotion-contracts`, the Promotion
+proof issue and verify operations and Pricing's Promotion owner, evidence and fence (#2239) are now on demo, because
+Order needs them; the contribution code they replace is deleted here as on main. The set reads of Catalog, Inventory,
+Assortment, Availability and Pricing (#2433) are taken in demo's prepare, load and finish shape, so no owner call runs
+inside a database transaction.
+
+**Demo's side kept.** `core-runtime` keeps demo's read admission: main's `c4e9251431` (one scope proof per admission)
+is written against main's opener and is not taken. Pricing keeps demo's API layout and does not carry main's external
+price source policy read, so its MCP contribution does not name it. Delivery's pages use demo's `FormScope` in place of
+main's `FormRegistry`. `scripts/prove-delivery.sh` starts local Search files demo deleted and is not carried.

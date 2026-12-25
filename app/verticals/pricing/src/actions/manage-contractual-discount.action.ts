@@ -275,7 +275,7 @@ export const handleManageContractualDiscount = Effect.fn('ManageContractualDisco
       context.services,
     ).pipe(
       Effect.catchTag('ManageContractualDiscountAcknowledgementRequired', (warning) =>
-        Effect.succeed(commitActionThenReject(warning)),
+        warning.pipe(commitActionThenReject, Effect.succeed),
       ),
     );
     yield* context.recordAuditEvidence({

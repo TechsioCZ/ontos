@@ -46,7 +46,7 @@ import {
   QuantityPreparationForbiddenProblemSchema,
   QuantityPreparationUnavailableProblemSchema,
 } from '../../shared/apis/quantity-preparation.ts';
-import { PricingPurposeEquivalenceRequestSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import { PricingPurposeEquivalenceQuestionSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import { PricingPurposeEquivalenceForbiddenProblemSchema } from '../../shared/apis/pricing-purpose-equivalence.ts';
 import { QuantityBasisCompatibilityForbiddenProblemSchema } from '../../shared/apis/quantity-basis-compatibility.ts';
 import { CatalogMediaCurrentForbiddenProblemSchema } from '../../shared/apis/catalog-media-current.ts';
@@ -355,22 +355,24 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       expect(serialized).not.toContain('CONFIRMED');
     }
     expect((yield* fixture.evidence(coreEvidenceExecutor)).accesses).toEqual(beforeTransportRefusal.accesses);
-    const equivalenceInput = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceRequestSchema)({
+    const equivalenceInput = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceQuestionSchema)({
       anchorSelection: p1,
       effectiveAt: handoffP1.evidence.assessedAt,
       members: [{ handoff: handoffP1, occurrenceId: 'original-P1' }],
     });
     const beforeFourReadResults = yield* fixture.evidence(coreEvidenceExecutor);
-    const equivalence = yield* executePricingPurposeEquivalenceWithAuthorization(
-      equivalenceInput,
+    const { answers: equivalences } = yield* executePricingPurposeEquivalenceWithAuthorization(
+      { questions: [equivalenceInput] },
       yield* authorization(),
       yield* nextId,
       endpoint,
     );
     // A selection with no scheduled successor is bounded by Catalog's display-price lease on a five-minute grid
     // (ADR-0036), so both modes reach the handler and receive finite Current authority from it, never a TTL fixture.
-    expect(equivalence.outcome).toBe('CATALOG_EQUIVALENCE_CONFIRMED');
+    expect(equivalences.map(({ outcome }) => outcome)).toEqual(['CATALOG_EQUIVALENCE_CONFIRMED']);
     if (mode === 'target-agreement') {
+      const [equivalence] = equivalences;
+      assert(equivalence !== undefined);
       assert(equivalence.outcome === 'CATALOG_EQUIVALENCE_CONFIRMED');
       expect(equivalence.currentness.status).toBe('CURRENT');
       const validThrough = Date.parse(equivalence.evidence.validThrough);
@@ -378,7 +380,7 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       expect(validThrough).toBeGreaterThan(Date.parse(handoffP1.evidence.assessedAt));
     }
     if (mode === 'strict-whole-candidate') {
-      const equalOccurrences = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceRequestSchema)({
+      const equalOccurrences = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceQuestionSchema)({
         anchorSelection: p1,
         effectiveAt: handoffP1.evidence.assessedAt,
         members: [
@@ -388,13 +390,13 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       });
       expect(
         (yield* executePricingPurposeEquivalenceWithAuthorization(
-          equalOccurrences,
+          { questions: [equalOccurrences] },
           yield* authorization(),
           yield* nextId,
           endpoint,
-        )).outcome,
+        )).answers[0]?.outcome,
       ).toBe('CATALOG_EQUIVALENCE_CONFIRMED');
-      const nonEquivalent = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceRequestSchema)({
+      const nonEquivalent = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceQuestionSchema)({
         anchorSelection: p1,
         effectiveAt: handoffP2.evidence.assessedAt,
         members: [
@@ -404,15 +406,15 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       });
       expect(
         (yield* executePricingPurposeEquivalenceWithAuthorization(
-          nonEquivalent,
+          { questions: [nonEquivalent] },
           yield* authorization(),
           yield* nextId,
           endpoint,
-        )).outcome,
+        )).answers[0]?.outcome,
       ).not.toBe('CATALOG_EQUIVALENCE_CONFIRMED');
       expect(
         Option.isNone(
-          Schema.decodeUnknownOption(PricingPurposeEquivalenceRequestSchema)({
+          Schema.decodeUnknownOption(PricingPurposeEquivalenceQuestionSchema)({
             anchorSelection: p1,
             effectiveAt: handoffQ1.evidence.assessedAt,
             members: [
@@ -430,11 +432,11 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
     };
     expect(
       (yield* executeQuantityBasisCompatibilityWithAuthorization(
-        compatibilityInput,
+        { questions: [compatibilityInput] },
         yield* authorization(),
         yield* nextId,
         endpoint,
-      )).outcome,
+      )).answers[0]?.outcome,
     ).toBe('NO_CONVERSION_REQUIRED');
     expect(
       yield* executeCatalogMediaCurrentWithAuthorization(
@@ -533,7 +535,7 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
     expect(
       Schema.is(PricingPurposeEquivalenceForbiddenProblemSchema)(
         yield* executePricingPurposeEquivalenceWithAuthorization(
-          equivalenceInput,
+          { questions: [equivalenceInput] },
           yield* deniedCredential(),
           yield* nextId,
           endpoint,
@@ -543,7 +545,7 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
     expect(
       Schema.is(QuantityBasisCompatibilityForbiddenProblemSchema)(
         yield* executeQuantityBasisCompatibilityWithAuthorization(
-          compatibilityInput,
+          { questions: [compatibilityInput] },
           yield* deniedCredential(),
           yield* nextId,
           endpoint,
@@ -577,7 +579,7 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       expect(
         Schema.is(PricingPurposeEquivalenceForbiddenProblemSchema)(
           yield* executePricingPurposeEquivalenceWithAuthorization(
-            equivalenceInput,
+            { questions: [equivalenceInput] },
             yield* authorization(scope),
             yield* nextId,
             endpoint,
@@ -587,7 +589,7 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       expect(
         Schema.is(QuantityBasisCompatibilityForbiddenProblemSchema)(
           yield* executeQuantityBasisCompatibilityWithAuthorization(
-            compatibilityInput,
+            { questions: [compatibilityInput] },
             yield* authorization(scope),
             yield* nextId,
             endpoint,
@@ -687,11 +689,11 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
     expect(yield* receive()).toMatchObject({ ruleRevision: 2, type: 'revised' });
     expect(
       (yield* executeQuantityBasisCompatibilityWithAuthorization(
-        compatibilityInput,
+        { questions: [compatibilityInput] },
         yield* authorization(),
         yield* nextId,
         endpoint,
-      )).outcome,
+      )).answers[0]?.outcome,
     ).not.toBe('NO_CONVERSION_REQUIRED');
     const refreshed = yield* executeQuantityPreparationWithAuthorization(
       { amount: '1', purpose: 'PRICING', selection: p1 },
@@ -705,14 +707,18 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
     expect(
       (yield* executeQuantityBasisCompatibilityWithAuthorization(
         {
-          effectiveAt: refreshed.evidence.assessedAt,
-          handoff: refreshed,
-          price: { quantity: refreshed.quantity.resulting, quantityBasis: refreshed.quantityBasis },
+          questions: [
+            {
+              effectiveAt: refreshed.evidence.assessedAt,
+              handoff: refreshed,
+              price: { quantity: refreshed.quantity.resulting, quantityBasis: refreshed.quantityBasis },
+            },
+          ],
         },
         yield* authorization(),
         yield* nextId,
         endpoint,
-      )).outcome,
+      )).answers[0]?.outcome,
     ).toBe('NO_CONVERSION_REQUIRED');
     yield* send({ type: 'stop', version });
     yield* Queue.end(commands);

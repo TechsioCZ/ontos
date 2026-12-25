@@ -484,13 +484,21 @@ it.live(
             expect(read.attempts.flatMap(({ zeroFloorReads }) => zeroFloorReads)).toEqual([]);
           };
 
-          // The tenant-wide snapshot includes both receivers: Catalog commits one Quantity Basis Compatibility
-          // audit per fresh attempt, before the ZERO_FLOOR fault. Core commits one Pricing audit after finish
-          // yields PRICING_INDETERMINATE. The sequence is Catalog, Catalog, Pricing for either request.
-          const allowedRead = { outcome: 'allowed', outcomeCode: 'read_allowed' };
-          const expectedFaultAudits = [allowedRead, allowedRead, allowedRead];
-
           expect(yield* harness.sqlFault.installed()).toBe(false);
+          /**
+           * Catalog's ALLOW decisions stay: Pricing asked it beside its calculation, and it answered in its own
+           * transactions. Pricing finishes after its admission committed, so its one decision closes the sequence.
+           */
+          const expectOnlyReadDecisions = (
+            events: Effect.Success<ReturnType<typeof harness.committedEvidence>>['coreReadEvents'],
+          ) => {
+            const allowed = { outcome: 'allowed', outcomeCode: 'read_allowed' };
+            for (const event of events.slice(0, -1)) {
+              expect(event).toEqual({ ...allowed, servingModuleKey: 'commerce.catalog' });
+            }
+            expect(events.at(-1)).toEqual({ ...allowed, servingModuleKey: 'commerce.pricing' });
+          };
+
           const baseline = yield* harness.committedEvidence();
           expect(baseline.zeroFloorReceipts).toEqual([]);
           expect(Option.isNone(baseline.zeroFloorHeadGeneration)).toBe(true);
@@ -506,7 +514,7 @@ it.live(
           yield* Effect.logInfo(
             `#1277 new Core events after the failed read: ${(yield* harness.committedEvidence()).coreReadEvents
               .slice(baseline.coreReadEvents.length)
-              .map(({ outcome, outcomeCode }) => `${outcome}/${outcomeCode}`)
+              .map(({ outcome, outcomeCode, servingModuleKey }) => `${servingModuleKey} ${outcome}/${outcomeCode}`)
               .join(' ; ')}`,
           );
           const afterPositive = yield* harness.committedEvidence();
@@ -514,7 +522,7 @@ it.live(
           // receipts may commit, but no floor receipt or published price may escape the fault.
           expect(afterPositive.zeroFloorReceipts).toEqual(baseline.zeroFloorReceipts);
           expect(afterPositive.zeroFloorHeadGeneration).toEqual(baseline.zeroFloorHeadGeneration);
-          expect(afterPositive.coreReadEvents.slice(baseline.coreReadEvents.length)).toEqual(expectedFaultAudits);
+          expectOnlyReadDecisions(afterPositive.coreReadEvents.slice(baseline.coreReadEvents.length));
 
           // NEGATIVE line with the exact approval: the same SQL abort, with the approval already committed.
           yield* harness.sqlFault.clear();
@@ -540,7 +548,7 @@ it.live(
           // The already committed approval head survives; only the failed floor receipt transaction is rolled back.
           expect(afterNegative.zeroFloorReceipts).toEqual(approved.zeroFloorReceipts);
           expect(afterNegative.zeroFloorHeadGeneration).toEqual(approved.zeroFloorHeadGeneration);
-          expect(afterNegative.coreReadEvents.slice(approved.coreReadEvents.length)).toEqual(expectedFaultAudits);
+          expectOnlyReadDecisions(afterNegative.coreReadEvents.slice(approved.coreReadEvents.length));
 
           // The fault is removed (observed in the catalog) and fresh reads succeed with the committed evidence.
           yield* harness.sqlFault.clear();

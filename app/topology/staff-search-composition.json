@@ -1188,6 +1188,103 @@
       ]
     },
     {
+      "moduleId": "commerce.delivery",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "delivery-resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.delivery",
+            "resourceType": "commerce.delivery.delivery-method",
+            "writerModuleKey": "commerce.delivery"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "delivery-resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.delivery",
+            "resourceType": "commerce.delivery.delivery-offer",
+            "writerModuleKey": "commerce.delivery"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "delivery-resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.delivery",
+            "resourceType": "commerce.delivery.pickup-destination",
+            "writerModuleKey": "commerce.delivery"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "delivery-resource-id"
+          },
+          "unit": {
+            "moduleId": "commerce.delivery",
+            "resourceType": "commerce.delivery.shipping-charge",
+            "writerModuleKey": "commerce.delivery"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "commerce.inventory",
       "staffSearch": [
         {
@@ -1762,17 +1859,20 @@
           },
           "listRead": {
             "accessDeclaration": {
-              "key": "commerce.order.order.read",
+              "meaningVersion": "scope.required",
+              "key": "commerce.order.order.summary.read",
               "kind": "read",
               "modes": [
                 "run"
               ],
               "placement": {
-                "group": "orders",
+                "group": "order-summaries",
                 "level": "basic"
               },
               "risk": "sensitive",
-              "selectors": []
+              "selectors": [
+                "all"
+              ]
             },
             "accessFieldGroups": [],
             "fieldGates": [
@@ -1805,7 +1905,7 @@
                 "gates": []
               }
             ],
-            "readKey": "commerce.order.api.order-detail"
+            "readKey": "commerce.order.api.order-summaries"
           },
           "relations": [
             {

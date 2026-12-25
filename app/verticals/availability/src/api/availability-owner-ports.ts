@@ -1,6 +1,7 @@
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { Context, Effect, Option } from 'effect';
+import { Context, Effect } from 'effect';
 
+import { availabilityInventoryEvidenceForSet } from '../services/availability-inventory-evidence.service.ts';
 import type { AvailabilityInventoryReads } from '../services/availability-inventory-evidence.service.ts';
 import type { CurrentAvailabilityCalls } from './current-availability.read.ts';
 import { AvailabilityConsumerOwner } from '../../shared/domain/availability-consumer-owner-port.ts';
@@ -8,17 +9,25 @@ import { AvailabilityCurrentnessEvaluator } from '../../shared/domain/availabili
 import { AvailabilityCurrentnessEvidence } from '../../shared/domain/availability-currentness-evidence-port.ts';
 import { AvailabilityOwnerValidityVerifier } from '../../shared/domain/availability-currentness-owner-port.ts';
 import { AvailabilityCurrentnessPolicy } from '../../shared/domain/availability-currentness-policy-port.ts';
-import { availabilityAssortmentOwnerService } from '../services/availability-assortment-owner.service.ts';
-import { availabilityCatalogOwnerService } from '../services/availability-catalog-owner.service.ts';
 import {
-  availabilityConsumerOwnerService,
-  openingBackendForSet,
-} from '../services/availability-consumer-owner.service.ts';
+  availabilityAssortmentOwnerService,
+  purchaseDecisionsForSet,
+} from '../services/availability-assortment-owner.service.ts';
+import {
+  availabilityCatalogOwnerService,
+  stockMeaningsForSet,
+} from '../services/availability-catalog-owner.service.ts';
+import { availabilityConsumerOwnerService } from '../services/availability-consumer-owner.service.ts';
 import { availabilityCustomerConfigurationFor } from '../services/availability-customer-configuration.service.ts';
 import { availabilityEvaluationService } from '../services/availability-evaluation.service.ts';
 import { availabilityPromisePolicyService } from '../services/availability-promise-policy.service.ts';
 import type { AvailabilitySelectionOwners } from '../services/availability-public-evidence-owners.service.ts';
-import { availabilityPurchasingContextOwnerService } from '../services/availability-purchasing-context-owner.service.ts';
+import {
+  availabilityPurchasingContextOwnerService,
+  purchasingContextForSet,
+} from '../services/availability-purchasing-context-owner.service.ts';
+import { openAvailabilitySetRounds } from '../services/availability-set-rounds.ts';
+import type { AvailabilitySetRounds } from '../services/availability-set-rounds.ts';
 
 /** The owner calls the shared ports relay for every read that answers current availability of a Selection. */
 type AvailabilityOwnerCalls = Pick<
@@ -41,10 +50,12 @@ type AvailabilityOwnerContext = Pick<
 
 export const availabilitySelectionOwnerPorts = Effect.fn('AvailabilitySelectionOwnerPorts.make')(function* make(
   context: AvailabilityOwnerContext,
-  owners: AvailabilitySelectionOwners,
+  /** An owner that answers several items at once puts its questions in the rounds of the execution. */
+  ownersOver: (rounds: Pick<AvailabilitySetRounds, 'askTogether'>) => AvailabilitySelectionOwners,
 ) {
+  const rounds = openAvailabilitySetRounds();
   const purchasingContext = availabilityPurchasingContextOwnerService(
-    (request) => context.call('purchasingContext', request),
+    rounds.askTogether(purchasingContextForSet((request) => context.call('purchasingContext', request))),
     context.scope,
   );
   const customerConfigurationId = yield* availabilityCustomerConfigurationFor(context.scope);
@@ -55,19 +66,14 @@ export const availabilitySelectionOwnerPorts = Effect.fn('AvailabilitySelectionO
     sharing: (request) => context.call('sharing', request),
     stockEvidence: (request) => context.call('stockEvidence', request),
   };
-  const opening = Option.isSome(customerConfigurationId)
-    ? yield* openingBackendForSet(inventory.backendConfiguration, customerConfigurationId.value)
-    : inventory.backendConfiguration;
-  const owner = availabilityConsumerOwnerService(
-    {
-      ...owners,
-      customerConfigurationId,
-      inventory,
-      purchasingContext,
-      scope: context.scope,
-    },
-    opening,
-  );
+  const owner = availabilityConsumerOwnerService({
+    ...ownersOver(rounds),
+    customerConfigurationId,
+    inventoryEvidence: rounds.askTogether((questions) => availabilityInventoryEvidenceForSet(inventory, questions)),
+    purchasingContext,
+    scope: context.scope,
+    sideBySide: rounds.sideBySide,
+  });
   // The owner and its currentness ports exist per execution: they close over this request's scope and calls.
   const ports = Context.make(AvailabilityConsumerOwner, owner).pipe(
     Context.add(AvailabilityCurrentnessEvidence, { readCurrent: owner.readCurrent }),
@@ -75,14 +81,15 @@ export const availabilitySelectionOwnerPorts = Effect.fn('AvailabilitySelectionO
     Context.add(AvailabilityCurrentnessEvaluator, { evaluate: availabilityEvaluationService }),
     Context.add(AvailabilityCurrentnessPolicy, availabilityPromisePolicyService),
   );
-  return { ports, purchasingContext };
+  return { ports, purchasingContext, rounds };
 });
 
-export const availabilityOwnerPorts = Effect.fn('AvailabilityOwnerPorts.make')(function* availabilityOwnerPorts(
-  context: AvailabilityOwnerContext,
-) {
-  return yield* availabilitySelectionOwnerPorts(context, {
-    assortment: availabilityAssortmentOwnerService((request) => context.call('assortment', request)),
-    catalog: availabilityCatalogOwnerService((request) => context.call('selectionMeaning', request)),
-  });
-});
+export const availabilityOwnerPorts = (context: AvailabilityOwnerContext) =>
+  availabilitySelectionOwnerPorts(context, ({ askTogether }) => ({
+    assortment: availabilityAssortmentOwnerService(
+      askTogether(purchaseDecisionsForSet((request) => context.call('assortment', request))),
+    ),
+    catalog: availabilityCatalogOwnerService(
+      askTogether(stockMeaningsForSet((request) => context.call('selectionMeaning', request))),
+    ),
+  }));

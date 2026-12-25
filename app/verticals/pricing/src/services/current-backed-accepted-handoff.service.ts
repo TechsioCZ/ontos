@@ -53,7 +53,7 @@ export const PricingCurrentBackedAcceptedHandoffBuiltSchema = Schema.TaggedStruc
 export const PricingCurrentBackedAcceptedHandoffInvalidSchema = Schema.TaggedStruct('HANDOFF_INVALID', {
   reason: PricingCurrentBackedAcceptedHandoffInvalidReasonSchema,
   retryable: Schema.Boolean,
-  verificationOutcome: Schema.optionalKey(Schema.toType(PricingCommitmentConfirmationVerificationOutcomeSchema)),
+  verificationOutcome: PricingCommitmentConfirmationVerificationOutcomeSchema.pipe(Schema.toType, Schema.optionalKey),
 });
 export const PricingCurrentBackedAcceptedHandoffOutcomeSchema = Schema.Union([
   PricingCurrentBackedAcceptedHandoffBuiltSchema,

@@ -50,6 +50,7 @@ import {
   variantUnitDivisibility,
 } from '../../src/database/schema.ts';
 import { allowedValueKeyHash } from '../../src/persistence/variant-axis-persistence.ts';
+import { categoryAssignmentRows } from '../support/category-assignment-rows.ts';
 import {
   hasClosedScheduledConfigurationBasis,
   catalogSelectionCurrentBasisForScope,
@@ -81,15 +82,17 @@ const selection = {
     tenantId,
   },
 } as const;
-const selected = (rows: readonly object[]) => ({
-  where: () =>
+const selected = (rows: readonly object[]) => {
+  const where = () =>
     Object.assign(Effect.succeed(rows), {
       for: () => Object.assign(Effect.succeed(rows), { limit: () => Effect.succeed(rows) }),
       limit: () => Effect.succeed(rows),
       orderBy: () => Object.assign(Effect.succeed(rows), { limit: () => Effect.succeed(rows) }),
-    }),
-});
+    });
+  return { leftJoin: () => ({ where }), where };
+};
 type BareSetTable =
+  | typeof productCategories
   | typeof products
   | typeof productVariants
   | typeof setCompositions
@@ -116,7 +119,7 @@ const readBareSet = (
   const transaction = {
     select: () => ({
       from: (table: BareSetTable) => {
-        const override = ownerRows.get(table);
+        const override = table === productCategories ? categoryAssignmentRows(ownerRows) : ownerRows.get(table);
         if (override !== undefined) {
           if (table === productConfigurationDefinitionRevisions) {
             return selectedConfigurationRevisions(override);
@@ -614,10 +617,14 @@ describe('Catalog Selection Current basis', () => {
         }
         const transaction = {
           select: () => ({
-            from: (table: typeof products | typeof productVariantAxisAllowanceEvents) =>
-              table === productVariantAxisAllowanceEvents && allowance?.unavailable === true
+            from: (table: typeof productCategories | typeof products | typeof productVariantAxisAllowanceEvents) => {
+              if (table === productCategories) {
+                return selected(categoryAssignmentRows(rows));
+              }
+              return table === productVariantAxisAllowanceEvents && allowance?.unavailable === true
                 ? unavailableAllowanceRows
-                : selected(rows.get(table) ?? []),
+                : selected(rows.get(table) ?? []);
+            },
           }),
         };
         // @ts-expect-error The mock provides the exercised owner read chains only.

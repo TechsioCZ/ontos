@@ -51,6 +51,11 @@ export {
   executeSetShippingRankingWithAuthorization,
 } from './set-shipping-ranking-action-client.ts';
 export type { SetShippingRankingActionClientOptions } from './set-shipping-ranking-action-client.ts';
+export {
+  executeIssuePromotionProof,
+  executeIssuePromotionProofWithAuthorization,
+} from './issue-promotion-proof-action-client.ts';
+export type { IssuePromotionProofActionClientOptions } from './issue-promotion-proof-action-client.ts';
 // </generated-action-http-client-exports>
 
 export class PromotionApiClient extends Context.Service<

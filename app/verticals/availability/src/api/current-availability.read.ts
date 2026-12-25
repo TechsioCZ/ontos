@@ -3,7 +3,7 @@ import { storefrontPurchaseEligibilityOperation } from '@app/assortment-storefro
 import { publicationDisclosureOperation } from '@app/assortment-contracts/publication-disclosure';
 import { selectionStockMeaningOperation } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { catalogPublicationSourceOperation } from '@app/catalog-selection-contracts/catalog-publication-source';
-import { purchasingContextResolutionOperation } from '@app/commerce-customer-context/api/purchasing-context-resolution';
+import { purchasingContextResolutionOperation } from '@app/commerce-customer-context-contracts/purchasing-context-resolution';
 import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import type { DeclaredCall } from '@app/core-runtime/sdk';
@@ -131,7 +131,7 @@ export const runCurrentAvailability = Effect.fn('CurrentAvailabilityRead.run')(f
   const { ports } =
     input.selection.packageOption === undefined
       ? yield* availabilityOwnerPorts(context)
-      : yield* availabilitySelectionOwnerPorts(context, ownersFor(context));
+      : yield* availabilitySelectionOwnerPorts(context, () => ownersFor(context));
   const result = yield* availabilityConsumerContractService(input, context.scope).pipe(Effect.provideContext(ports));
   return readAnswer(result, { resultCount: 1 });
 });

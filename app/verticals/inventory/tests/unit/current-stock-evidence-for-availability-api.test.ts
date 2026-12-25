@@ -8,7 +8,6 @@ import { expect, it } from 'effect-rstest';
 import { Effect, Schema } from 'effect';
 
 import { mapCurrentStockEvidenceForAvailabilityDomainError } from '../../api/current-stock-evidence-for-availability-read-server.ts';
-import { CurrentStockEvidenceForAvailabilityDomainPolicyProblemSchema } from '../../shared/apis/current-stock-evidence-for-availability-domain-policy-problem.ts';
 import { CurrentStockEvidenceForAvailabilityDomainUnavailableProblemSchema } from '../../shared/apis/current-stock-evidence-for-availability-domain-unavailable-problem.ts';
 import { CurrentStockEvidenceForAvailabilityRequestSchema } from '../../shared/apis/current-stock-evidence-for-availability.ts';
 import {
@@ -20,6 +19,7 @@ import { currentStockEvidenceForAvailabilityRead } from '../../src/api/current-s
 import {
   getReadPermissionTargetResolver,
   getReadResourcePermissionTargetResolver,
+  runReadOwnerSteps,
 } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/runtime.ts';
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
@@ -49,12 +49,14 @@ const principal = {
   tenantId,
 };
 const input = Schema.decodeSync(CurrentStockEvidenceForAvailabilityRequestSchema)({
-  positionRef: {
-    moduleId: 'commerce.inventory',
-    resourceId: positionId,
-    resourceType: 'commerce.inventory.stock-position',
-    tenantId,
-  },
+  positionRefs: [
+    {
+      moduleId: 'commerce.inventory',
+      resourceId: positionId,
+      resourceType: 'commerce.inventory.stock-position',
+      tenantId,
+    },
+  ],
 });
 
 it('binds the Read to the exact Stock Position contract', () => {
@@ -142,17 +144,59 @@ it.effect('denies the exact Stock Position before owner services are resolved', 
   }),
 );
 
-it('maps semantic rejection to the declared typed 422 Problem', () => {
-  const problem = mapCurrentStockEvidenceForAvailabilityDomainError(
-    new CurrentStockEvidenceForAvailabilityRejected({
-      code: 'current_stock_evidence_for_availability_rejected',
-      reason: 'BINDING_NOT_FOUND',
+it.effect(
+  'states for each Position why it has no evidence, and fails as a whole only when evidence is unavailable',
+  () =>
+    Effect.gen(function* rejectPerPosition() {
+      const [own] = input.positionRefs;
+      const foreign = Schema.decodeSync(CurrentStockEvidenceForAvailabilityRequestSchema)({
+        positionRefs: input.positionRefs.map((ref) => ({ ...ref, tenantId: '99999999-9999-4999-8999-999999999999' })),
+      });
+      const read: string[] = [];
+      const answer = (
+        failure: CurrentStockEvidenceForAvailabilityRejected | CurrentStockEvidenceForAvailabilityUnavailable,
+      ) =>
+        runReadOwnerSteps(
+          currentStockEvidenceForAvailabilityRead,
+          { positionRefs: [...foreign.positionRefs, ...input.positionRefs] },
+          {
+            readKey: currentStockEvidenceForAvailabilityRead.descriptor.readKey,
+            scope,
+            services: {
+              read: ({ tenantId: owner }) => {
+                read.push(owner);
+                return Effect.fail(failure);
+              },
+            },
+          },
+        );
+      expect(
+        yield* answer(
+          new CurrentStockEvidenceForAvailabilityRejected({
+            code: 'current_stock_evidence_for_availability_rejected',
+            reason: 'BINDING_NOT_FOUND',
+          }),
+        ),
+      ).toEqual({
+        evidence: { resultCount: 0 },
+        result: {
+          answers: [
+            { outcome: 'REJECTED', reasonCode: 'POSITION_NOT_FOUND' },
+            { outcome: 'REJECTED', reasonCode: 'BINDING_NOT_FOUND' },
+          ],
+        },
+      });
+      expect(read).toEqual([own?.tenantId]);
+      const outage = yield* answer(
+        new CurrentStockEvidenceForAvailabilityUnavailable({
+          code: 'current_stock_evidence_for_availability_unavailable',
+          reason: 'controlled',
+          retryable: true,
+        }),
+      ).pipe(Effect.flip);
+      expect(Schema.is(CurrentStockEvidenceForAvailabilityUnavailable)(outage)).toBe(true);
     }),
-  );
-
-  expect(Schema.is(CurrentStockEvidenceForAvailabilityDomainPolicyProblemSchema)(problem)).toBe(true);
-  expect(problem).toMatchObject({ reasonCode: 'BINDING_NOT_FOUND', status: 422 });
-});
+);
 
 it('maps owner unavailability to the declared sanitized typed 503 Problem', () => {
   const privateReason = 'private inventory database connection detail';

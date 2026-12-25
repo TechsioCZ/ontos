@@ -18,6 +18,7 @@ export const DECLARED_DELEGATED_CALLERS: readonly string[] = Object.freeze([
   'communications',
   'content',
   'crm',
+  'delivery',
   'finance-billing',
   'merchandise',
   'party-registry',

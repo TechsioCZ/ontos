@@ -24,16 +24,7 @@ const feeTables = [
 ] as const;
 
 describe('Pricing Commercial Fee database contract', () => {
-  it('owns append-only Fee history, exact no-op receipts, and one mutable CAS head', () => {
-    expect(feeTables.map((table) => getTableName(table))).toEqual([
-      'fees',
-      'fee_action_invocation_receipts',
-      'fee_revisions',
-      'fee_schedule_revisions',
-      'fee_schedule_entries',
-      'fee_schedule_acknowledgements',
-      'fee_schedule_heads',
-    ]);
+  it('includes all Fee tables in the inventory with Tenant and legal-entity RLS', () => {
     expect(PRICING_TABLE_INVENTORY).toEqual(expect.arrayContaining(feeTables.map((table) => getTableName(table))));
     for (const table of feeTables) {
       const config = getTableConfig(table);

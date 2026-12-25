@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { AssortmentProductClassificationBatchV1ResponseSchema } from '@app/catalog/api/assortment-product-classification-batch-v1';
 import type { AssortmentProductClassificationBatchV1Request } from '@app/catalog/api/assortment-product-classification-batch-v1';
 import { SelectionStockMeaningResponseSchema } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
-import type { SelectionStockMeaningRequest } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import type {
+  SelectionStockMeaningAnswer,
+  SelectionStockMeaningItem,
+  SelectionStockMeaningRequest,
+} from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type { ResolveCommerceMarketRequest } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { CallUnavailableSchema } from '@app/core-runtime/sdk';
@@ -40,15 +44,19 @@ export interface OwnerWorld {
   readonly marketRevision: number;
   /** What Catalog states of the asked Selection, Unit and Quantity, and the revision a stated meaning rests on. */
   readonly meaning: 'SELECTION_NOT_CURRENT' | 'STATED';
+  /** What Catalog states of one Variant of several, in place of the facts of all. */
+  readonly meaningByVariant?: ReadonlyMap<
+    string,
+    Partial<Pick<OwnerWorld, 'meaning' | 'meaningRevision' | 'meaningTimes' | 'unavailable'>>
+  >;
   readonly meaningId?: string;
   readonly meaningRevision: number;
+  /** How Catalog fails a question about more than one item; it answers one about a single item. */
+  readonly meaningSets?: 'INCOMPLETE' | 'REFUSED';
   readonly meaningSources?: readonly [string, ...string[]];
   readonly meaningTimes?: (
     now: DateTime.Utc,
-  ) => Pick<
-    Extract<typeof SelectionStockMeaningResponseSchema.Type, { outcome: 'STATED' }>,
-    'assessedAt' | 'validUntil'
-  >;
+  ) => Pick<Extract<SelectionStockMeaningAnswer, { outcome: 'STATED' }>, 'assessedAt' | 'validUntil'>;
   readonly products: ReadonlyMap<string, CatalogProductFact>;
   /** The Channels the application states as open to anyone for publication; it states none by default. */
   readonly publicChannels?: readonly ('B2B' | 'B2C')[];
@@ -69,6 +77,12 @@ export const ownerWorld = (overrides: Partial<OwnerWorld> = {}): OwnerWorld => (
   ...overrides,
 });
 
+/** What the owners' answers and the owner transaction need of a fixture, whether its database is real or scripted. */
+export type StorefrontOwnerFixture = Pick<
+  GuestVisibilityFixture,
+  'asRuntime' | 'legalEntityId' | 'marketId' | 'scope' | 'storefrontApplicationId' | 'tenantId'
+>;
+
 const down = Effect.succeed(CallUnavailableSchema.make({ reason: 'owner unavailable', retryable: true }));
 
 /** A provider answer decoded by its own public response schema, as Core's route decodes it. */
@@ -80,7 +94,7 @@ const answered = <A, I, Wire>(schema: Schema.Codec<A, I>, wire: Wire): Effect.Ef
 
 const applicationAnswer = (
   world: OwnerWorld,
-  fixture: GuestVisibilityFixture,
+  fixture: StorefrontOwnerFixture,
   request: CurrentStorefrontApplicationRequest,
 ) => {
   const identity = {
@@ -116,7 +130,7 @@ const applicationAnswer = (
 const compositionRevision = 'composition-revision-1';
 const marketIds = { association: randomUUID(), definitionRevision: randomUUID() };
 
-const marketAnswer = (world: OwnerWorld, fixture: GuestVisibilityFixture, request: ResolveCommerceMarketRequest) => {
+const marketAnswer = (world: OwnerWorld, fixture: StorefrontOwnerFixture, request: ResolveCommerceMarketRequest) => {
   const { tenantId } = fixture;
   const ref = (resourceType: string, resourceId: string) => ({
     moduleId: 'commerce.market-catalog' as const,
@@ -232,27 +246,43 @@ export const classificationAnswer = (
   });
 };
 
-const meaningAnswer = (world: OwnerWorld, { selection }: SelectionStockMeaningRequest) =>
-  DateTime.now.pipe(
+const itemMeaning = (
+  world: OwnerWorld,
+  { selection: { variantRef } }: SelectionStockMeaningItem,
+  now: DateTime.Utc,
+) => {
+  const own = { ...world, ...world.meaningByVariant?.get(variantRef.resourceId) };
+  if (own.unavailable === 'meaning') {
+    return { outcome: 'UNAVAILABLE' };
+  }
+  return own.meaning === 'STATED'
+    ? {
+        ...(own.meaningTimes?.(now) ?? { assessedAt: DateTime.formatIso(now) }),
+        exactSelectionMeaning: {
+          id: own.meaningId ?? `catalog-variant:${variantRef.resourceId}`,
+          kind: 'PRODUCT_VARIANT',
+        },
+        outcome: 'STATED',
+        sourceRevisionRefs: own.meaningSources ?? [
+          `commerce.catalog.variant:${variantRef.resourceId}@${own.meaningRevision}`,
+        ],
+      }
+    : { outcome: own.meaning };
+};
+
+const meaningAnswer = (world: OwnerWorld, { items }: SelectionStockMeaningRequest) => {
+  if (items.length > 1 && world.meaningSets === 'REFUSED') {
+    return down;
+  }
+  const answering = items.length > 1 && world.meaningSets === 'INCOMPLETE' ? items.slice(1) : items;
+  return DateTime.now.pipe(
     Effect.flatMap((now) =>
-      answered(
-        SelectionStockMeaningResponseSchema,
-        world.meaning === 'STATED'
-          ? {
-              ...(world.meaningTimes?.(now) ?? { assessedAt: DateTime.formatIso(now) }),
-              exactSelectionMeaning: {
-                id: world.meaningId ?? `catalog-variant:${selection.variantRef.resourceId}`,
-                kind: 'PRODUCT_VARIANT',
-              },
-              outcome: 'STATED',
-              sourceRevisionRefs: world.meaningSources ?? [
-                `commerce.catalog.variant:${selection.variantRef.resourceId}@${world.meaningRevision}`,
-              ],
-            }
-          : { outcome: world.meaning },
-      ),
+      answered(SelectionStockMeaningResponseSchema, {
+        answers: answering.map((item) => itemMeaning(world, item, now)),
+      }),
     ),
   );
+};
 
 export const OwnerCallSchema = Schema.Literals([
   'application',
@@ -264,15 +294,18 @@ export const OwnerCallSchema = Schema.Literals([
 type OwnerCall = typeof OwnerCallSchema.Type;
 
 export interface VisibilityContextOptions {
-  /** Called before each foreign call is answered, with the number of calls already answered for that owner. */
-  readonly onCall?: (owner: OwnerCall, previous: number) => Effect.Effect<void>;
+  /**
+   * Called before each foreign call is answered, with the number of calls already answered for that owner and what the
+   * call asks about: the Variants whose meaning is asked, or the Products to classify.
+   */
+  readonly onCall?: (owner: OwnerCall, previous: number, about: readonly string[]) => Effect.Effect<void>;
   /** The owners' facts; read again for every call so a test can change them mid-request. */
   readonly world: () => OwnerWorld;
 }
 
 /** One real transaction of the Assortment request login over the real Assortment owner services; a failed body rolls back. */
 const ownerTransaction = <Services, A, E, R>(
-  fixture: GuestVisibilityFixture,
+  fixture: StorefrontOwnerFixture,
   factory: ReadServiceFactory<Services>,
   body: (services: Services) => Effect.Effect<A, E, R>,
 ) =>
@@ -281,17 +314,18 @@ const ownerTransaction = <Services, A, E, R>(
     .pipe(Effect.catchTag(['SqlError', 'OperationContextUnavailable'], Effect.die));
 
 /** The foreign owners' answers to one request, from their facts as they are at the moment of each call. */
-const ownerAnswers = (fixture: GuestVisibilityFixture, { onCall, world }: VisibilityContextOptions) => {
+const ownerAnswers = (fixture: StorefrontOwnerFixture, { onCall, world }: VisibilityContextOptions) => {
   const counts = new Map<string, number>();
   /** Runs the test's hook, then answers from the owners' facts as they are at that moment. */
   const owner = <A>(
     name: OwnerCall,
     outage: OwnerWorld['unavailable'],
     answer: () => Effect.Effect<CallOutcome<A>>,
+    about: readonly string[] = [],
   ): Effect.Effect<CallOutcome<A>> => {
     const previous = counts.get(name) ?? 0;
     counts.set(name, previous + 1);
-    const hook = onCall === undefined ? Effect.void : onCall(name, previous);
+    const hook = onCall === undefined ? Effect.void : onCall(name, previous, about);
     return hook.pipe(Effect.andThen(Effect.suspend(() => (world().unavailable === outage ? down : answer()))));
   };
   return {
@@ -302,11 +336,19 @@ const ownerAnswers = (fixture: GuestVisibilityFixture, { onCall, world }: Visibi
         request.request.operation === 'OBSERVE' ? 'classification-observe' : 'classification-verify',
         'classification',
         () => classificationAnswer(world(), fixture.tenantId, request),
+        request.request.operation === 'OBSERVE'
+          ? request.request.productIds
+          : request.request.observation.products.map(({ productRef }) => productRef.resourceId),
       ),
     market: (request: ResolveCommerceMarketRequest) =>
       owner('market', 'market', () => marketAnswer(world(), fixture, request)),
     selectionMeaning: (request: SelectionStockMeaningRequest) =>
-      owner('meaning', 'meaning', () => meaningAnswer(world(), request)),
+      owner(
+        'meaning',
+        'meaning',
+        () => meaningAnswer(world(), request),
+        request.items.map(({ selection: { variantRef } }) => variantRef.resourceId),
+      ),
   };
 };
 
@@ -317,7 +359,7 @@ const operationAt = DateTime.makeUnsafe('2030-01-01T00:00:00.000Z');
  * transactions of the Assortment request login against the real Assortment owner services.
  */
 export const visibilityContext = (
-  fixture: GuestVisibilityFixture,
+  fixture: StorefrontOwnerFixture,
   options: VisibilityContextOptions,
 ): StorefrontVisibilityContext => {
   const { application, classification, market } = ownerAnswers(fixture, options);
@@ -338,7 +380,7 @@ export const visibilityContext = (
 
 /** The same capabilities for the purchase decision, which also asks Catalog what exactly is selected. */
 export const purchaseContext = (
-  fixture: GuestVisibilityFixture,
+  fixture: StorefrontOwnerFixture,
   options: VisibilityContextOptions,
 ): StorefrontPurchaseContext => {
   const standIn = makeExecutionStandIn(storefrontPurchaseEligibilityCalls, {

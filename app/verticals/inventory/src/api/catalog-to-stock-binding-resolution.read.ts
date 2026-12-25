@@ -6,11 +6,12 @@ import {
   CatalogToStockBindingResolutionRequestSchema,
   CatalogToStockBindingResolutionResponseSchema,
 } from '../../shared/apis/catalog-to-stock-binding-resolution.ts';
-import type { CatalogToStockBindingResolutionRequest } from '../../shared/apis/catalog-to-stock-binding-resolution.ts';
-import {
-  CatalogToStockBindingResolutionFailure,
-  failCatalogToStockBindingResolution,
-} from '../../shared/domain/catalog-to-stock-binding-resolution.ts';
+import type {
+  CatalogToStockBindingAnswer,
+  CatalogToStockBindingResolutionRequest,
+} from '../../shared/apis/catalog-to-stock-binding-resolution.ts';
+import type { CatalogToStockBindingResolutionFailure } from '../../shared/domain/catalog-to-stock-binding-resolution.ts';
+import { failCatalogToStockBindingResolution } from '../../shared/domain/catalog-to-stock-binding-resolution.ts';
 import { CatalogToStockBindingUnavailable } from '../../shared/domain/catalog-to-stock-binding-unavailable.ts';
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- Core invokes this exact resolver inside the generated transaction-scoped owner factory after the governed Read scope gate; expires: 2027-03-31.
 import { makeCatalogToStockBindingResolver } from '../../shared/domain/catalog-to-stock-binding.ts';
@@ -24,7 +25,6 @@ import { makeDrizzleStockItemRepository } from '../persistence/stock-item-reposi
 import { onlyThroughAvailability } from './availability-relayed-workload.ts';
 
 export const CatalogToStockBindingResolutionDomainErrorSchema = Schema.Union([
-  CatalogToStockBindingResolutionFailure,
   CatalogToStockBindingUnavailable,
   InventoryBackendConfigurationPersistenceUnavailable,
 ]);
@@ -55,11 +55,26 @@ const notFound = () =>
     reason: 'Catalog-to-Stock Binding was not found in the trusted Customer Configuration scope',
   });
 
-const mapResolutionFailure = (error: CatalogToStockBindingResolutionFailure) =>
-  error.outcome === 'MISSING' ? notFound() : error;
+const notResolved = ({ outcome, reason }: CatalogToStockBindingResolutionFailure): CatalogToStockBindingAnswer => {
+  if (outcome === 'MISSING') {
+    return { outcome: 'NOT_FOUND' };
+  }
+  return { outcome: outcome === 'CONFLICTING' ? 'AMBIGUOUS' : 'UNSUPPORTED', reasonCode: reason };
+};
 
-const mapResolutionError = (error: CatalogToStockBindingResolutionFailure | CatalogToStockBindingUnavailable) =>
-  Schema.is(CatalogToStockBindingResolutionFailure)(error) ? mapResolutionFailure(error) : error;
+const answerDemand = (
+  demand: CatalogToStockBindingResolutionRequest['demands'][number],
+  { scope, services }: ReadLoadContext<CatalogToStockBindingResolutionServices>,
+) =>
+  demand.catalogSelection.productRef.tenantId === scope.tenantId
+    ? services.resolve(demand).pipe(
+        Effect.catchTag('CatalogToStockBindingRejected', failCatalogToStockBindingResolution),
+        Effect.map((resolution): CatalogToStockBindingAnswer => ({ outcome: 'RESOLVED', resolution })),
+        Effect.catchTag('CatalogToStockBindingResolutionFailure', (failure) =>
+          failure.pipe(notResolved, Effect.succeed),
+        ),
+      )
+    : Effect.succeed<CatalogToStockBindingAnswer>({ outcome: 'NOT_FOUND' });
 
 /**
  * Before resolution there is no binding identity for the caller to know. The
@@ -114,34 +129,22 @@ export const catalogToStockBindingResolutionRead = defineRead(
       input: CatalogToStockBindingResolutionRequest,
       context: ReadLoadContext<CatalogToStockBindingResolutionServices>,
     ) =>
-      onlyThroughAvailability(context.scope, () => {
-        if (input.demand.catalogSelection.productRef.tenantId !== context.scope.tenantId) {
-          return Effect.fail(notFound());
-        }
-        return context.services.findCurrentConfiguration(input.customerConfigurationId).pipe(
-          Effect.flatMap(
-            Option.match({
-              onNone: () => Effect.fail(notFound()),
-              onSome: (configuration) =>
-                configuration.tenantId !== context.scope.tenantId ||
-                configuration.customerConfigurationId !== input.customerConfigurationId
-                  ? Effect.fail(notFound())
-                  : context.services.resolve(input.demand).pipe(
-                      Effect.catchTag('CatalogToStockBindingRejected', failCatalogToStockBindingResolution),
-                      Effect.mapError(mapResolutionError),
-                      Effect.map((resolution) => ({
-                        evidence: { resultCount: 1 },
-                        result: {
-                          customerConfigurationId: input.customerConfigurationId,
-                          outcome: 'RESOLVED' as const,
-                          resolution,
-                        },
-                      })),
-                    ),
-            }),
+      onlyThroughAvailability(context.scope, () =>
+        context.services.findCurrentConfiguration(input.customerConfigurationId).pipe(
+          Effect.filterOrFail(
+            (configuration) =>
+              Option.isSome(configuration) &&
+              configuration.value.tenantId === context.scope.tenantId &&
+              configuration.value.customerConfigurationId === input.customerConfigurationId,
+            notFound,
           ),
-        );
-      }),
+          Effect.andThen(Effect.forEach(input.demands, (demand) => answerDemand(demand, context), { concurrency: 1 })),
+          Effect.map((answers) => ({
+            evidence: { resultCount: answers.filter(({ outcome }) => outcome === 'RESOLVED').length },
+            result: { answers, customerConfigurationId: input.customerConfigurationId },
+          })),
+        ),
+      ),
   },
   catalogToStockBindingResolutionServices,
 );

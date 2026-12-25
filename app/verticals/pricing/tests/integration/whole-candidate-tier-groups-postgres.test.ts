@@ -25,7 +25,8 @@ import {
   pricingCommercialFeeCurrentSetPredicateRef,
 } from '@app/pricing-contracts/domain/commercial-fee';
 import { PricingZeroFloorCurrentAuthorizationSetSchema } from '@app/pricing-contracts/domain/line-composition';
-import { QuantityBasisCompatibilityResponseSchema } from '@app/catalog/api/quantity-basis-compatibility';
+import { QuantityBasisCompatibilityAnswerSchema } from '@app/catalog/api/quantity-basis-compatibility';
+import type { QuantityBasisCompatibilityQuestion } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
 import {
   makeCurrentPricingDecisionExternalOwnerEvidenceLivePort,
   executeCatalog,
@@ -117,8 +118,8 @@ import { CatalogQuantityHandoffReadySchema } from '@app/catalog-selection-contra
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
 import {
-  PricingPurposeEquivalenceRequestSchema,
-  PricingPurposeEquivalenceResponseSchema,
+  PricingPurposeEquivalenceQuestionSchema,
+  PricingPurposeEquivalenceAnswerSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import { executePricingPurposeEquivalenceWithAuthorization } from '@app/catalog/api/pricing-purpose-equivalence-client';
 import { executeQuantityPreparationWithAuthorization } from '@app/catalog/api/quantity-preparation-client';
@@ -660,7 +661,6 @@ const evaluateNativeWhole1225 = Effect.fn('WholeCandidate.joinedConsumer')(funct
           })),
         ),
     },
-    promotionEvaluation: { evaluate: () => Effect.die('No Promotion is selected by this composition') },
     tierReader: nativeTier,
   });
   const result = yield* whole.loadFresh(
@@ -953,8 +953,31 @@ const issueCatalogAuthorization = (input: CatalogSigningInput) =>
     return `Bearer ${content}.${Buffer.from(signature).toString('base64url')}`;
   });
 
+/** What Catalog says of a set of one question. */
+const OneEquivalenceAnswerSchema = Schema.Struct({ answers: Schema.Tuple([PricingPurposeEquivalenceAnswerSchema]) });
+const OneQuantityBasisAnswerSchema = Schema.Struct({ answers: Schema.Tuple([QuantityBasisCompatibilityAnswerSchema]) });
+
+type OwnerCallArguments = readonly [
+  authorization: string,
+  correlation: string,
+  endpoint: { readonly baseUrl: URL; readonly compositionRevision: string },
+];
+const askPricingPurposeEquivalence = (
+  question: typeof PricingPurposeEquivalenceQuestionSchema.Type,
+  ...call: OwnerCallArguments
+) =>
+  executePricingPurposeEquivalenceWithAuthorization({ questions: [question] }, ...call).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.toType(OneEquivalenceAnswerSchema))),
+    Effect.map(({ answers: [answer] }) => answer),
+  );
+const askQuantityBasisCompatibility = (question: QuantityBasisCompatibilityQuestion, ...call: OwnerCallArguments) =>
+  executeQuantityBasisCompatibilityWithAuthorization({ questions: [question] }, ...call).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.toType(OneQuantityBasisAnswerSchema))),
+    Effect.map(({ answers: [answer] }) => answer),
+  );
+
 interface CatalogConsumer1262Input {
-  readonly compatibility: typeof QuantityBasisCompatibilityResponseSchema.Type;
+  readonly compatibility: Effect.Success<ReturnType<typeof askQuantityBasisCompatibility>>;
   readonly composition: typeof ActiveApplicationCompositionSnapshotSchema.Type;
   readonly correlation: string;
   readonly credentials: readonly [Redacted.Redacted, Redacted.Redacted];
@@ -1243,7 +1266,7 @@ const exerciseRealCatalogConsumer1262 = Effect.fn('CatalogConsumer1262.exercise'
     const observeBody = (response: Response, url: URL, body: typeof Schema.Json.Type) => {
       responses.push({ path: url.pathname, status: response.status });
       if (url.pathname === '/reads/pricing-purpose-equivalence' && response.status === 200) {
-        const actual = Schema.decodeUnknownSync(PricingPurposeEquivalenceResponseSchema)(body);
+        const [actual] = Schema.decodeUnknownSync(OneEquivalenceAnswerSchema)(body).answers;
         assert('assessments' in actual);
         expect(actual.assessments.map(({ handoff }) => handoff.selection)).toEqual([
           input.handoff.selection,
@@ -1253,7 +1276,7 @@ const exerciseRealCatalogConsumer1262 = Effect.fn('CatalogConsumer1262.exercise'
           completeCatalog();
         }
       } else if (url.pathname === '/reads/quantity-basis-compatibility' && response.status === 200) {
-        const actual = Schema.decodeUnknownSync(QuantityBasisCompatibilityResponseSchema)(body);
+        const [actual] = Schema.decodeUnknownSync(OneQuantityBasisAnswerSchema)(body).answers;
         expect(actual).toMatchObject({ outcome: 'NO_CONVERSION_REQUIRED', selection: input.handoff.selection });
         completeCatalog();
       } else {
@@ -1336,6 +1359,7 @@ const exerciseRealCatalogConsumer1262 = Effect.fn('CatalogConsumer1262.exercise'
           execute: executeCustomer,
         },
         market: { acquire: unavailableMarketAcquire, execute: executeMarket },
+        promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
         validation,
       },
     );
@@ -1414,8 +1438,10 @@ const exerciseRealCatalogConsumer1262 = Effect.fn('CatalogConsumer1262.exercise'
           Effect.gen(function* consumeRealCatalogInput1262() {
             retainedInputs.push(retainedInput);
             expect(retainedInput.request.decision.lines.map(({ catalog }) => catalog)).toEqual([input.handoff]);
-            expect(retainedInput.commercialTotal.decision).toEqual(request.decision);
-            return yield* live.loadFresh(retainedInput).pipe(Effect.tapError(recordFailure));
+            const snapshot = yield* live.loadFresh(retainedInput).pipe(Effect.tapError(recordFailure), Effect.exit);
+            const { commercialTotal } = yield* retainedInput.calculated;
+            expect(commercialTotal.decision).toEqual(request.decision);
+            return yield* snapshot;
           }),
       },
       feeReader: {
@@ -1466,7 +1492,6 @@ const exerciseRealCatalogConsumer1262 = Effect.fn('CatalogConsumer1262.exercise'
             ];
           }).pipe(Effect.orDie),
       },
-      promotionEvaluation: { evaluate: () => Effect.die('No Promotion contribution was selected') },
       tierReader: {
         loadCurrent: () =>
           Effect.succeed({
@@ -1968,10 +1993,11 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
         Effect.flatMap((line) => Queue.offer(commands, new TextEncoder().encode(`${line}\n`))),
       );
     const receive = () =>
-      Effect.raceFirst(
-        Effect.raceFirst(Queue.take(protocolResponses), Deferred.await(protocolFailure)),
-        child.exitCode.pipe(Effect.flatMap(() => Effect.fail(unavailable('child-exited-before-response')))),
-      ).pipe(
+      Queue.take(protocolResponses).pipe(
+        Effect.raceFirst(Deferred.await(protocolFailure)),
+        Effect.raceFirst(
+          child.exitCode.pipe(Effect.flatMap(() => Effect.fail(unavailable('child-exited-before-response')))),
+        ),
         Effect.flatMap((response) =>
           response.type === 'failed'
             ? Effect.fail(unavailable(`catalog-child:${response.reasonCode}:${response.stage}`))
@@ -2104,7 +2130,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
       );
     }
     const singleton = (handoff: typeof CatalogQuantityHandoffReadySchema.Type, occurrenceId: string) =>
-      Schema.decodeUnknownEffect(PricingPurposeEquivalenceRequestSchema)({
+      Schema.decodeUnknownEffect(PricingPurposeEquivalenceQuestionSchema)({
         anchorSelection: handoff.selection,
         effectiveAt: operationTime,
         members: [{ handoff, occurrenceId }],
@@ -2128,7 +2154,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
       questions,
       (question) =>
         Effect.gen(function* askActualSingleton() {
-          return yield* executePricingPurposeEquivalenceWithAuthorization(
+          return yield* askPricingPurposeEquivalence(
             question,
             yield* authorization(yield* DateTime.now),
             yield* nextId,
@@ -2153,7 +2179,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
       expect(response.evidence.members.map(({ occurrenceId }) => occurrenceId)).toEqual(
         question.members.map(({ occurrenceId }) => occurrenceId),
       );
-      const replay = yield* executePricingPurposeEquivalenceWithAuthorization(
+      const replay = yield* askPricingPurposeEquivalence(
         question,
         yield* authorization(yield* DateTime.now),
         yield* nextId,
@@ -2172,7 +2198,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
     }
     expect(
       Option.isNone(
-        Schema.decodeUnknownOption(PricingPurposeEquivalenceRequestSchema)({
+        Schema.decodeUnknownOption(PricingPurposeEquivalenceQuestionSchema)({
           anchorSelection: p1,
           effectiveAt: operationTime,
           members: [
@@ -2187,7 +2213,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
       (handoff, index) =>
         Effect.gen(function* separateVariant() {
           const question = yield* singleton(handoff, `P-variant-${index}`);
-          return yield* executePricingPurposeEquivalenceWithAuthorization(
+          return yield* askPricingPurposeEquivalence(
             question,
             yield* authorization(yield* DateTime.now),
             yield* nextId,
@@ -2200,7 +2226,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
       'CATALOG_EQUIVALENCE_CONFIRMED',
       'CATALOG_EQUIVALENCE_CONFIRMED',
     ]);
-    const nonEquivalent = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceRequestSchema)({
+    const nonEquivalent = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceQuestionSchema)({
       anchorSelection: p1,
       effectiveAt: operationTime,
       members: [
@@ -2208,13 +2234,11 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
         { handoff: handoffP2, occurrenceId: 'P2' },
       ],
     });
-    const nonEquivalentResponse = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)(
-      yield* executePricingPurposeEquivalenceWithAuthorization(
-        nonEquivalent,
-        yield* authorization(yield* DateTime.now),
-        yield* nextId,
-        endpoint,
-      ),
+    const nonEquivalentResponse = yield* askPricingPurposeEquivalence(
+      nonEquivalent,
+      yield* authorization(yield* DateTime.now),
+      yield* nextId,
+      endpoint,
     );
     expect(nonEquivalentResponse).toMatchObject({
       currentness: { effectiveAt: nonEquivalent.effectiveAt, status: 'CURRENT' },
@@ -2241,7 +2265,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
       handoffP2.equivalentSelectionKey,
     ]);
     expect(handoffP1.equivalentSelectionKey).not.toBe(handoffP2.equivalentSelectionKey);
-    const equal = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceRequestSchema)({
+    const equal = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceQuestionSchema)({
       anchorSelection: p1,
       effectiveAt: operationTime,
       members: [
@@ -2249,7 +2273,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
         { handoff: handoffP1, occurrenceId: 'P1-second' },
       ],
     });
-    const equalProof = yield* executePricingPurposeEquivalenceWithAuthorization(
+    const equalProof = yield* askPricingPurposeEquivalence(
       equal,
       yield* authorization(yield* DateTime.now),
       yield* nextId,
@@ -2415,6 +2439,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
             }),
           execute: (payload) => declaredMarketPrerequisite1225(payload, nativeClock),
         },
+        promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
         validation: makePricingExternalOwnerEvidenceValidationService(),
       },
     );
@@ -2653,7 +2678,7 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
       ).toEqual(phaseOne.observations.map(({ currentInvalidationGenerationRef }) => currentInvalidationGenerationRef));
     }
 
-    const compatibility = yield* executeQuantityBasisCompatibilityWithAuthorization(
+    const compatibility = yield* askQuantityBasisCompatibility(
       {
         effectiveAt: handoffP1.evidence.assessedAt,
         handoff: handoffP1,
@@ -2689,13 +2714,11 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
     )(yield* receive());
     expect(revised.ruleRevision).toBeGreaterThan(handoffP1.quantity.unitRuleRevision);
     yield* Effect.all(staleCatalogChecks, { concurrency: 1 });
-    const stale = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)(
-      yield* executePricingPurposeEquivalenceWithAuthorization(
-        equal,
-        yield* authorization(yield* DateTime.now),
-        yield* nextId,
-        endpoint,
-      ),
+    const stale = yield* askPricingPurposeEquivalence(
+      equal,
+      yield* authorization(yield* DateTime.now),
+      yield* nextId,
+      endpoint,
     );
     expect(stale).toMatchObject({
       currentness: { effectiveAt: equal.effectiveAt, status: 'STALE' },
@@ -2737,13 +2760,13 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
     expect(fresh.quantity.unitRuleRevision).toBe(revised.ruleRevision);
     expect(fresh.quantityBasis.unitRuleRevision).toBe(revised.ruleRevision);
     expect(fresh.quantity.unitRuleRevision).not.toBe(handoffP1.quantity.unitRuleRevision);
-    const freshQuestion = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceRequestSchema)({
+    const freshQuestion = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceQuestionSchema)({
       anchorSelection: fresh.selection,
       effectiveAt: fresh.evidence.assessedAt,
       members: [{ handoff: fresh, occurrenceId: 'P-fresh-retry' }],
     });
     expect(
-      (yield* executePricingPurposeEquivalenceWithAuthorization(
+      (yield* askPricingPurposeEquivalence(
         freshQuestion,
         yield* authorization(yield* DateTime.now),
         yield* nextId,

@@ -282,7 +282,7 @@ export const handleManageQuantityTier = Effect.fn('ManageQuantityTierAction.hand
     context.services,
   ).pipe(
     Effect.catchTag('ManageQuantityTierAcknowledgementRequired', (warning) =>
-      Effect.succeed(commitActionThenReject(warning)),
+      warning.pipe(commitActionThenReject, Effect.succeed),
     ),
   );
   yield* context.recordAuditEvidence({

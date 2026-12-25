@@ -119,7 +119,7 @@ const foreignBuyerFinalizationRequest = (guest: CurrentPricingDecisionRequest) =
       purchasingContext: {
         ...subjectRequest.decision.purchasingContext,
         actor: { kind: 'PRINCIPAL', principalId: foreignPrincipalId },
-        contextRef: 'ccc:order-finalization:44444444-4444-4444-8444-444444444444',
+        contextRef: 'ccc:order-finalization:approval-request:44444444-4444-4444-8444-444444444444:1',
       },
     },
   });
@@ -238,6 +238,76 @@ describe('Pricing Customer Context subject authority #790', () => {
           principalId,
         );
       }),
+  );
+
+  it.effect('keeps a stale Purchase Context revision apart from an unavailable owner and does not invite a retry', () =>
+    Effect.gen(function* staleIsNotAnOutage() {
+      const request = yield* guestRequest;
+      const issuer = {
+        issue: () =>
+          Effect.succeed({
+            baseUrl: new URL('https://commerce-customer-context.example.test'),
+            credential: Redacted.make('Bearer stale-context-assertion'),
+          }),
+      } satisfies CurrentPricingDecisionCustomerContextGatewayIssuerService;
+      const verifyWith = (answer: 'PURCHASE_CONTEXT_STALE' | 'PURCHASE_CONTEXT_UNAVAILABLE') =>
+        currentPricingDecisionCustomerContextSubjectAuthorityFromEnvironment(
+          requestCorrelation,
+          compositionRevision,
+          (payload) =>
+            answer === 'PURCHASE_CONTEXT_STALE'
+              ? Match.value(verifiedOwnerResponse(payload)).pipe(
+                  Match.when({ outcome: 'PURCHASE_CONTEXT_VERIFIED' }, ({ evidence }) =>
+                    Effect.succeed(
+                      Schema.decodeSync(PricingPurchaseContextVerificationResponseSchema)({
+                        currentContextRevision: 'purchase-context:790:2',
+                        evidence,
+                        outcome: 'PURCHASE_CONTEXT_STALE',
+                        request: payload,
+                        retryable: true,
+                      }),
+                    ),
+                  ),
+                  Match.orElse(() => Effect.die('The verified fixture must carry owner evidence')),
+                )
+              : Effect.succeed(
+                  Schema.decodeSync(PricingPurchaseContextVerificationResponseSchema)({
+                    outcome: 'PURCHASE_CONTEXT_UNAVAILABLE',
+                    reason: 'PROFILE_AUTHORITY_UNAVAILABLE',
+                    request: payload,
+                    retryable: true,
+                  }),
+                ),
+        ).pipe(
+          Effect.provideService(CurrentPricingDecisionCustomerContextGatewayIssuer, issuer),
+          Effect.flatMap((authority) =>
+            authority.verify({ request, scope: { principal, sellingLegalEntityId: legalEntityId } }),
+          ),
+          Effect.flip,
+        );
+
+      const stale = yield* verifyWith('PURCHASE_CONTEXT_STALE');
+      expect(
+        Match.value(stale).pipe(
+          Match.tag(
+            'CurrentPricingDecisionSubjectAuthorityStale',
+            ({ currentContextRevision, reason, retryable }) =>
+              currentContextRevision === 'purchase-context:790:2' && reason === 'PURCHASE_CONTEXT_STALE' && !retryable,
+          ),
+          Match.orElse(() => false),
+        ),
+      ).toBe(true);
+      const unavailable = yield* verifyWith('PURCHASE_CONTEXT_UNAVAILABLE');
+      expect(
+        Match.value(unavailable).pipe(
+          Match.tag(
+            'CurrentPricingDecisionSubjectAuthorityUnavailable',
+            ({ reason, retryable }) => reason === 'OWNER_VERIFICATION_UNAVAILABLE' && retryable,
+          ),
+          Match.orElse(() => false),
+        ),
+      ).toBe(true);
+    }),
   );
 
   it.effect('fails closed before owner verification when Pricing trusted scope does not bind the request', () =>

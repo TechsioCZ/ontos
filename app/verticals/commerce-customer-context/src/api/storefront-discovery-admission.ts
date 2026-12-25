@@ -5,6 +5,7 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import type { CallCapability, DeclaredCall } from '@app/core-runtime/sdk';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import type { currentStorefrontApplicationOperation } from '@app/storefront-registry-contracts/current-storefront-application';
+import type { ResolveCommerceMarketResponse } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
@@ -139,31 +140,48 @@ export const readCurrentStorefront = Effect.fn('StorefrontDiscovery.readCurrentS
   },
 );
 
-export const selectedDiscoveryMarket = (
+/** Market's resolution of exactly the asked tenant, seller, Channel, Market and language at `evaluatedAt`, or none. */
+export const resolvedDiscoveryMarket = (
   input: DiscoveryRequest,
   sellerId: string,
-  result: MarketBootstrapResolutionResponse,
+  market: ResolveCommerceMarketResponse,
   evaluatedAt: DateTime.Utc,
 ) => {
-  const market = result.marketResolution;
-  if (market.outcome !== 'MARKET_RESOLVED' || result.eligibleMarketResponse.outcome !== 'ELIGIBLE_MARKET_TUPLES') {
+  if (market.outcome !== 'MARKET_RESOLVED') {
     return Option.none();
   }
   const tuple = market.selectedTuple;
   const [languageTag] = Intl.getCanonicalLocales(input.languageTag);
-  if (languageTag === undefined || !tuple.supportedLocales.includes(languageTag)) {
-    return Option.none();
-  }
   if (
+    languageTag === undefined ||
+    !tuple.supportedLocales.includes(languageTag) ||
     tuple.marketRef.tenantId !== input.tenantId ||
     tuple.sellingLegalEntityRef.tenantId !== input.tenantId ||
     tuple.sellingLegalEntityRef.resourceId !== sellerId ||
     tuple.channel !== input.channel ||
     (input.marketId !== undefined && tuple.marketRef.resourceId !== input.marketId) ||
-    !DateTime.Equivalence(market.effectiveAt, evaluatedAt) ||
-    !DateTime.Equivalence(result.eligibleMarketResponse.effectiveAt, evaluatedAt) ||
+    !DateTime.Equivalence(market.effectiveAt, evaluatedAt)
+  ) {
+    return Option.none();
+  }
+  return Option.some({ languageTag, market, tuple });
+};
+
+export const selectedDiscoveryMarket = (
+  input: DiscoveryRequest,
+  sellerId: string,
+  { eligibleMarketResponse: eligible, marketResolution }: MarketBootstrapResolutionResponse,
+  evaluatedAt: DateTime.Utc,
+) => {
+  const resolved = Option.getOrUndefined(resolvedDiscoveryMarket(input, sellerId, marketResolution, evaluatedAt));
+  if (resolved === undefined || eligible.outcome !== 'ELIGIBLE_MARKET_TUPLES') {
+    return Option.none();
+  }
+  const { languageTag, tuple } = resolved;
+  if (
+    !DateTime.Equivalence(eligible.effectiveAt, evaluatedAt) ||
     // Same IDs under another tenant are another tuple: each ref of the eligible candidate must be the signed tenant's.
-    !result.eligibleMarketResponse.tuples.some(
+    !eligible.tuples.some(
       (candidate) =>
         candidate.marketRef.tenantId === input.tenantId &&
         candidate.sellingLegalEntityRef.tenantId === input.tenantId &&
@@ -181,12 +199,7 @@ export const selectedDiscoveryMarket = (
     return Option.none();
   }
 
-  return Option.some({
-    eligible: result.eligibleMarketResponse,
-    languageTag,
-    market,
-    tuple,
-  });
+  return Option.some({ ...resolved, eligible });
 };
 
 export type CurrentStorefront = Extract<
@@ -251,8 +264,18 @@ const sameBoundary = (left: DateTime.Utc | undefined, right: DateTime.Utc | unde
 
 const noRestriction = 'none';
 
-export const marketSnapshotsAgree = (
-  { eligible, market }: Option.Option.Value<ReturnType<typeof selectedDiscoveryMarket>>,
+type MarketSnapshot = Pick<
+  Option.Option.Value<ReturnType<typeof resolvedDiscoveryMarket>>['market'],
+  | 'completenessEvidence'
+  | 'effectiveAt'
+  | 'evaluatedAt'
+  | 'guestPredicateCoveredToObservation'
+  | 'nextApplicabilityBoundary'
+>;
+
+/** Market certified exactly the subject-free predicate of the asked Channel, complete to its own observation. */
+export const certifiesMarketPredicate = (
+  snapshot: MarketSnapshot,
   { channel, storefrontAppId, tenantId }: DiscoveryRequest,
   sellerId: string,
   effectiveAt: DateTime.Utc,
@@ -269,26 +292,26 @@ export const marketSnapshotsAgree = (
     noRestriction,
     noRestriction,
   ].join(':');
-  const eligibilityStamp = eligible.completenessEvidence;
-  const resolutionStamp = market.completenessEvidence;
-  const eligibilityBoundary = eligible.nextApplicabilityBoundary;
-  const resolutionBoundary = market.nextApplicabilityBoundary;
-  const exactPredicate = 'EXACT_PREDICATE';
+  const { completenessEvidence: stamp } = snapshot;
   return (
-    eligible.guestPredicateCoveredToObservation === true &&
-    market.guestPredicateCoveredToObservation === true &&
-    eligibilityStamp.scope.kind === exactPredicate &&
-    resolutionStamp.scope.kind === exactPredicate &&
-    eligibilityStamp.scope.predicateRef === expectedPredicate &&
-    resolutionStamp.scope.predicateRef === expectedPredicate &&
-    eligibilityStamp.ownerRevision === resolutionStamp.ownerRevision &&
-    DateTime.Equivalence(eligibilityStamp.observedAt, eligible.evaluatedAt) &&
-    DateTime.Equivalence(resolutionStamp.observedAt, market.evaluatedAt) &&
-    sameBoundary(eligibilityStamp.nextApplicabilityBoundary, eligibilityBoundary) &&
-    sameBoundary(resolutionStamp.nextApplicabilityBoundary, resolutionBoundary) &&
-    sameBoundary(eligibilityBoundary, resolutionBoundary)
+    snapshot.guestPredicateCoveredToObservation === true &&
+    stamp.scope.kind === 'EXACT_PREDICATE' &&
+    stamp.scope.predicateRef === expectedPredicate &&
+    DateTime.Equivalence(stamp.observedAt, snapshot.evaluatedAt) &&
+    sameBoundary(stamp.nextApplicabilityBoundary, snapshot.nextApplicabilityBoundary)
   );
 };
+
+export const marketSnapshotsAgree = (
+  { eligible, market }: Option.Option.Value<ReturnType<typeof selectedDiscoveryMarket>>,
+  request: DiscoveryRequest,
+  sellerId: string,
+  effectiveAt: DateTime.Utc,
+) =>
+  certifiesMarketPredicate(eligible, request, sellerId, effectiveAt) &&
+  certifiesMarketPredicate(market, request, sellerId, effectiveAt) &&
+  eligible.completenessEvidence.ownerRevision === market.completenessEvidence.ownerRevision &&
+  sameBoundary(eligible.nextApplicabilityBoundary, market.nextApplicabilityBoundary);
 
 /**
  * The owner facts of the exact slice a live admission just observed: the Registry application and the selected Market
@@ -298,7 +321,13 @@ export const marketSnapshotsAgree = (
 export const liveMaterialBasisFacts = (
   input: DiscoveryRequest,
   sellerId: string,
-  { eligible, languageTag, tuple }: Option.Option.Value<ReturnType<typeof selectedDiscoveryMarket>>,
+  {
+    eligible,
+    languageTag,
+    tuple,
+  }: Pick<Option.Option.Value<ReturnType<typeof resolvedDiscoveryMarket>>, 'languageTag' | 'tuple'> & {
+    readonly eligible: Pick<MarketSnapshot, 'effectiveAt' | 'nextApplicabilityBoundary'>;
+  },
   { fact: storefront, storefrontApplicationId }: CurrentStorefront,
   evaluatedAt: DateTime.Utc,
 ): GuestProjectionBasisFacts => {

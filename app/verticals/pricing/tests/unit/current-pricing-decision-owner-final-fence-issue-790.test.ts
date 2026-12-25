@@ -4,8 +4,8 @@ import {
   PricingCurrentMarketEvidenceRequestSchema,
   PricingCurrentMarketEvidenceResponseSchema,
 } from '@app/commerce-market-catalog/api/pricing-current-market-evidence';
-import { PricingPurposeEquivalenceResponseSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
-import type { PricingPurposeEquivalenceRequest } from '@app/catalog/api/pricing-purpose-equivalence';
+import { PricingPurposeEquivalenceAnswerSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import type { PricingPurposeEquivalenceQuestion } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import type { SecureRandom } from 'effect/crypto';
 import { DateTime, Redacted, Context, Effect, Exit, Layer, Schema } from 'effect';
 import { pricingCommercialFeeCurrentSetPredicateRef } from '@app/pricing-contracts/domain/commercial-fee';
@@ -62,6 +62,7 @@ import {
 } from '../../src/services/quantity-tier-persistence.service.ts';
 import { ReadExactPriceCandidateSetPersistenceOutcomeSchema } from '../../src/services/price-persistence.service.ts';
 import { makeIssue787SourceEvidence, makeIssue787Snapshot } from './support/issue-787-material-change.fixture.ts';
+import { answeringEach } from '../support/catalog-question-set.fixture.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 
 /** The owner final-fence factories resolve their connections through the Crypto service the runtime provides. */
@@ -1332,13 +1333,10 @@ describe('Current Pricing Decision production owner final-fence adapters #790', 
         const context = yield* Layer.build(
           pricingCurrentDecisionOwnerFinalFenceGatewaysLive.pipe(
             Layer.provide(
-              Layer.succeed(
-                ActiveApplicationCompositionService,
-                makeActiveApplicationCompositionService(
-                  Effect.fail(
-                    new ActiveApplicationCompositionUnavailableError({ reason: 'Composition unavailable in test' }),
-                  ),
-                ),
+              new ActiveApplicationCompositionUnavailableError({ reason: 'Composition unavailable in test' }).pipe(
+                Effect.fail,
+                makeActiveApplicationCompositionService,
+                Layer.succeed(ActiveApplicationCompositionService),
               ),
             ),
           ),
@@ -1388,11 +1386,10 @@ describe('Current Pricing Decision production owner final-fence adapters #790', 
         const context = yield* Layer.build(
           live.pipe(
             Layer.provide(
-              Layer.succeed(
-                ActiveApplicationCompositionService,
-                makeActiveApplicationCompositionService(
-                  Effect.fail(new ActiveApplicationCompositionUnavailableError({ reason: 'Unused in this test' })),
-                ),
+              new ActiveApplicationCompositionUnavailableError({ reason: 'Unused in this test' }).pipe(
+                Effect.fail,
+                makeActiveApplicationCompositionService,
+                Layer.succeed(ActiveApplicationCompositionService),
               ),
             ),
           ),
@@ -1434,11 +1431,10 @@ describe('Current Pricing Decision production owner final-fence adapters #790', 
         const context = yield* Layer.build(
           live.pipe(
             Layer.provide(
-              Layer.succeed(
-                ActiveApplicationCompositionService,
-                makeActiveApplicationCompositionService(
-                  Effect.fail(new ActiveApplicationCompositionUnavailableError({ reason: 'Unused in this test' })),
-                ),
+              new ActiveApplicationCompositionUnavailableError({ reason: 'Unused in this test' }).pipe(
+                Effect.fail,
+                makeActiveApplicationCompositionService,
+                Layer.succeed(ActiveApplicationCompositionService),
               ),
             ),
           ),
@@ -1650,7 +1646,7 @@ itWithCrypto.effect('Catalog final replay preserves distinct occurrence material
       requestedQuantity: line.catalog.quantity.requested,
       selection: line.catalog.selection,
     };
-    const responseFor = (request: PricingPurposeEquivalenceRequest) => ({
+    const responseFor = (request: PricingPurposeEquivalenceQuestion) => ({
       assessments: [
         { handoff: line.catalog, role: 'ANCHOR' as const },
         ...request.members.map(({ handoff, occurrenceId }) => ({ handoff, occurrenceId, role: 'MEMBER' as const })),
@@ -1703,7 +1699,7 @@ itWithCrypto.effect('Catalog final replay preserves distinct occurrence material
             effectiveAt,
             members: [{ handoff: line.catalog, occurrenceId }],
           };
-          const response = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)(
+          const response = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)(
             responseFor(request),
           );
           return yield* Schema.decodeUnknownEffect(PricingMaterialEvidenceFenceSourceSchema)({
@@ -1736,11 +1732,12 @@ itWithCrypto.effect('Catalog final replay preserves distinct occurrence material
           credentials += 1;
           return { baseUrl: new URL('http://127.0.0.1:1225'), credential: Redacted.make(`TEST:${credentials}`) };
         }),
-      equivalence: (request) =>
+      equivalence: answeringEach((request: PricingPurposeEquivalenceQuestion) =>
         Effect.sync(() => {
           calls.push(request.members[0]?.occurrenceId ?? 'missing');
           return responseFor(request);
         }),
+      ),
       quantity: () => Effect.die('Quantity replay is outside this exact equivalence-source fixture'),
     });
     const verificationContext = {

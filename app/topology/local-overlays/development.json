@@ -36,7 +36,8 @@
     "commerce-storefront-api": "http://localhost:4134/.well-known/ontos-module-manifest.json",
     "content": "http://localhost:4135/.well-known/ontos-module-manifest.json",
     "commerce-search": "http://localhost:4136/.well-known/ontos-module-manifest.json",
-    "channel-publication": "http://localhost:4137/.well-known/ontos-module-manifest.json"
+    "channel-publication": "http://localhost:4137/.well-known/ontos-module-manifest.json",
+    "delivery": "http://localhost:4138/.well-known/ontos-module-manifest.json"
   },
   "schemaVersion": 1,
   "environment": "development",
@@ -79,7 +80,8 @@
     "commerce-storefront-api": 4134,
     "content": 4135,
     "commerce-search": 4136,
-    "channel-publication": 4137
+    "channel-publication": 4137,
+    "delivery": 4138
   },
   "manifests": {
     "assortment": "http://localhost:4104/mf-manifest.json",
@@ -103,7 +105,8 @@
     "facility-operations": "http://localhost:4126/mf-manifest.json",
     "crm": "http://localhost:4125/mf-manifest.json",
     "symmy-integration": "http://localhost:4132/mf-manifest.json",
-    "content": "http://localhost:4135/mf-manifest.json"
+    "content": "http://localhost:4135/mf-manifest.json",
+    "delivery": "http://localhost:4138/mf-manifest.json"
   },
   "serverExecution": {
     "party-registry": {
@@ -1960,6 +1963,57 @@
           "buildMarker": "4504cf492df49a68"
         }
       }
+    },
+    "delivery": {
+      "apiBaseUrl": "http://localhost:4138/delivery-api",
+      "versionBoundary": "web-and-api-same-build",
+      "deliveryUnit": {
+        "unitId": "app/delivery",
+        "buildMarker": "367ad245fd01884b"
+      },
+      "cloudflare": {
+        "kind": "cloudflare-worker-snapshot",
+        "workerName": "app-delivery",
+        "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_DELIVERY",
+        "ssr": {
+          "workerEntry": ".output/server/index.mjs",
+          "workerManifest": ".output/server/modern-worker-manifest.json",
+          "effectBffBundle": ".output/worker/__modern_bff_effect.js",
+          "routeManifest": ".output/server/route.json",
+          "ssrBundle": ".output/worker/index.js",
+          "assetsBinding": "ASSETS"
+        },
+        "zephyr": {
+          "runtime": "ssr-worker",
+          "integration": "managed-cloudflare",
+          "snapshotIdEnv": "ZEPHYR_DELIVERY_SNAPSHOT_ID",
+          "versionIdEnv": "ZEPHYR_DELIVERY_VERSION_ID",
+          "applicationUidEnv": "ZEPHYR_DELIVERY_APPLICATION_UID"
+        },
+        "workerDispatch": {
+          "preferred": "service-binding",
+          "serviceBinding": "VERTICAL_DELIVERY_WORKER",
+          "serviceBindingEnv": "VERTICAL_DELIVERY_WORKER_BINDING",
+          "dispatchNamespaceEnv": "VERTICAL_DELIVERY_DISPATCH_NAMESPACE",
+          "dispatchWorkerNameEnv": "VERTICAL_DELIVERY_WORKER_NAME",
+          "requestInterface": "fetch"
+        }
+      },
+      "node": {
+        "kind": "node-mf-runtime",
+        "adapterVersion": "backend-mf-effect-v2",
+        "remoteName": "verticalDeliveryBackend",
+        "manifestEnv": "VERTICAL_DELIVERY_BACKEND_MF_MANIFEST",
+        "manifestUrl": "http://localhost:4138/backend-mf-manifest.json",
+        "containerEntry": "http://localhost:4138/backendRemoteEntry.cjs",
+        "remoteType": "commonjs-module",
+        "expose": "./effect-api",
+        "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
+        "expected": {
+          "unitId": "app/delivery",
+          "buildMarker": "367ad245fd01884b"
+        }
+      }
     }
   },
   "apis": {
@@ -1999,6 +2053,7 @@
     "commerce-storefront-api": "http://localhost:4134/commerce-storefront-api-api",
     "content": "http://localhost:4135/content-api",
     "commerce-search": "http://localhost:4136/commerce-search-api",
-    "channel-publication": "http://localhost:4137/channel-publication-api"
+    "channel-publication": "http://localhost:4137/channel-publication-api",
+    "delivery": "http://localhost:4138/delivery-api"
   }
 }

@@ -74,7 +74,7 @@ import {
   LegalEntityCandidates,
   makeAccessDecisionService,
 } from '@app/core-runtime/access/enforcement';
-import type { AccessLegalEntityCandidates } from '@app/core-runtime/access/enforcement';
+import type { AccessLegalEntityCandidates, AccessPrincipalKinds } from '@app/core-runtime/access/enforcement';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { inertAccessEnforcementPorts } from '@app/core-runtime/testing/access-gate';
 import { DecisionCheck } from '../../../../packages/core-runtime/src/access/decision/engine.ts';
@@ -445,18 +445,19 @@ const makeDsrHttp = Effect.fn('DsrExactDeadline.makeHttp')(function* makeDsrHttp
               ),
           }
         : inert.check;
+    const principalKinds: AccessPrincipalKinds = { readKind: () => Effect.succeed(Option.some('human' as const)) };
     const accessGate = makeAccessDecisionService({
       authorityFor: inert.intent.authorityFor,
       check,
       decisionLog: inert.decisionLog,
       legalEntities: candidates,
-      principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
+      principalKinds,
     });
     const accessLayer = Layer.mergeAll(
       Layer.succeed(AccessDecisionGate, accessGate),
       Layer.succeed(AccessIntent, inert.intent),
       Layer.succeed(AccessDecisionLog, inert.decisionLog),
-      Layer.succeed(AccessPrincipalKindSource, inert.principalKinds),
+      Layer.succeed(AccessPrincipalKindSource, principalKinds),
       Layer.succeed(DecisionCheck, check),
       Layer.succeed(LegalEntityCandidates, candidates),
     );

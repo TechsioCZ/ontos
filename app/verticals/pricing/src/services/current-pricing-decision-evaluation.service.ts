@@ -21,7 +21,7 @@ import type {
   PricingDecisionOutcome,
   PricingNoApplicablePrice,
 } from '@app/pricing-contracts/pricing-decision';
-import { Context, Effect, Layer, Match, Schema } from 'effect';
+import { Context, Effect, Layer, Match, Option, Schema } from 'effect';
 
 import {
   PricingCatalogMaterialEvidenceFenceGateway,
@@ -29,6 +29,7 @@ import {
   PricingMarketMaterialEvidenceFenceGateway,
   PricingPromotionMaterialEvidenceFenceGateway,
   makePricingMaterialEvidenceOwnerFinalFenceFromGateways,
+  PricingOwnerMaterialEvidenceFenceGatewayUnavailable,
 } from '../integrations/material-evidence-owner-final-fence.ts';
 import type { PricingOwnerMaterialEvidenceFenceGateway } from '../integrations/material-evidence-owner-final-fence.ts';
 
@@ -53,7 +54,10 @@ import {
   publishOrdinaryCurrentPricingForCustomer,
 } from './ordinary-current-pricing-publication.service.ts';
 import type { CurrentPricingDecisionSubjectAuthorityEvidence } from './current-pricing-decision-subject-authority.service.ts';
-import { requirePricingMarketFenceOperation } from '../integrations/pricing-operation-requirements.ts';
+import {
+  requirePricingMarketFenceOperation,
+  requirePricingPromotionOperation,
+} from '../integrations/pricing-operation-requirements.ts';
 import type { PricingWholeEvaluationRequirements } from '../integrations/pricing-operation-requirements.ts';
 
 export type CurrentPricingDecisionRequiredOwnerRefs = readonly [string, ...string[]];
@@ -86,7 +90,18 @@ export interface CurrentPricingDecisionWholeAttempt {
 }
 
 export interface CurrentPricingDecisionTrustedScope {
+  /**
+   * The candidate identity of the evaluation when the caller has already proven it: the final Cart candidate a
+   * Quotation for an Order is bound to (Order, Cart and Pricing's own confirmation read that id). Absent, the
+   * identity is derived from the request's Purchase Context (`currentPricingDecisionCandidateRef`).
+   */
+  readonly candidateRef?: string | undefined;
   readonly purchaseContextEvidence: CurrentPricingDecisionSubjectAuthorityEvidence;
+  /**
+   * When the caller asked for the first attempt, if it asked for several purchases at once. Their owner evidence then
+   * answers one request. A repeated attempt, and a purchase asked for alone, is requested when it starts.
+   */
+  readonly requestedAt?: CurrentPricingDecisionRequest['decision']['operationTime'] | undefined;
   readonly sellingLegalEntityId: string;
   readonly tenantId: string;
 }
@@ -500,6 +515,32 @@ const publishResolvedWithOwners = (
   return publishResolved;
 };
 
+/** Replaying selected material calls the owner, so the admitted composition must provide that operation. */
+const requirePromotionFenceOperation = (key: PricingWholeEvaluationRequirements['promotionReplay']) =>
+  requirePricingPromotionOperation(key).pipe(
+    Effect.mapError((cause) =>
+      Object.defineProperty(
+        new PricingOwnerMaterialEvidenceFenceGatewayUnavailable({
+          ownerModuleId: 'commerce.promotion',
+          reason: cause.reason,
+          retryable: true,
+        }),
+        'cause',
+        { configurable: true, value: cause },
+      ),
+    ),
+  );
+
+/** What a first attempt proved, and when its owner proofs were verified together; nothing if it must be repeated. */
+const provenByReady = (ready: CurrentPricingDecisionReadyPublication) =>
+  ready.kind === 'PRICE_RESOLVED'
+    ? { at: ready.materialEvidence.validatedAt, kind: ready.kind }
+    : { at: ready.outcome.proof.currentness.verifiedAt, kind: ready.kind };
+const provenByFirst = ({ attempt }: CurrentPricingDecisionWholeAttempt) =>
+  attempt.kind === 'READY_FOR_FINAL_PUBLICATION'
+    ? Option.some(provenByReady(attempt.publicationRequest))
+    : Option.none();
+
 // Load every first attempt before starting the ordinary publication fences. A retry still
 // loads a wholly new attempt and can move the set's cut past another purchase's fence.
 const prepareAlternative = (
@@ -538,7 +579,7 @@ const prepareAlternative = (
       const result = yield* evaluation.evaluate(request, trusted);
       return { confirmedThrough: result.kind === 'PRICE_RESOLVED' ? confirmedThrough : undefined, result };
     });
-    return { publish };
+    return { proven: provenByFirst(first), publish };
   });
 
 /** Capture the owner's operation guards and local transaction gateway once for publication and replay. */
@@ -573,7 +614,24 @@ const makeScopedCurrentPricingDecisionEvaluation = Effect.gen(function* scopedEv
                   ),
               },
         'commerce.pricing': pricing,
-        'commerce.promotion': promotion,
+        'commerce.promotion':
+          requirements === undefined
+            ? promotion
+            : {
+                // Without selected material the gateway proves absence; an installed owner is asked again.
+                confirmObservedGenerationsThrough: (input) =>
+                  input.observations.length === 0
+                    ? promotion.confirmObservedGenerationsThrough(input)
+                    : requirePromotionFenceOperation(requirements.promotionReplay).pipe(
+                        Effect.andThen(() => promotion.confirmObservedGenerationsThrough(input)),
+                      ),
+                verifyOpaqueProofsAgainstCurrentState: (input) =>
+                  input.sources.length === 0
+                    ? promotion.verifyOpaqueProofsAgainstCurrentState(input)
+                    : requirePromotionFenceOperation(requirements.promotionReplay).pipe(
+                        Effect.andThen(() => promotion.verifyOpaqueProofsAgainstCurrentState(input)),
+                      ),
+              },
       },
       compositionRevision,
     );

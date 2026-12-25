@@ -1,6 +1,6 @@
 import type { OperationalScope } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { purchasingContextResolutionOperation } from '@app/commerce-customer-context/api/purchasing-context-resolution';
+import { purchasingContextResolutionOperation } from '@app/commerce-customer-context-contracts/purchasing-context-resolution';
 import { Effect, Schema } from 'effect';
 
 import type { AvailabilityMaterialEvidence } from '../../shared/domain/availability-currentness.ts';
@@ -10,6 +10,8 @@ import {
   AvailabilityVerifiedPurchasingContextSchema,
 } from '../../shared/domain/availability-subject.ts';
 import { ownerFailures } from './availability-owner-failures.ts';
+import { outcomesForSet, sameAnswerForAll } from './availability-owner-set-call.ts';
+import type { AskOwnerTogether } from './availability-owner-set-call.ts';
 
 type VerifiedContext = typeof AvailabilityVerifiedPurchasingContextSchema.Type;
 type PurchasingContextResolutionRequest = typeof purchasingContextResolutionOperation.request.Type;
@@ -19,6 +21,17 @@ type PurchasingContextResolutionResponse = typeof purchasingContextResolutionOpe
 export type AvailabilityPurchasingContextRead = (
   request: PurchasingContextResolutionRequest,
 ) => Effect.Effect<CallOutcome<PurchasingContextResolutionResponse>>;
+
+const sameReference = Schema.toEquivalence(purchasingContextResolutionOperation.request);
+
+/** The items of one set rest on one purchasing context: one resolution answers all who ask for it in the same round. */
+export const purchasingContextForSet = (resolveReference: AvailabilityPurchasingContextRead) => {
+  // One resolution, handed to everyone who asked for it.
+  const ask: AskOwnerTogether<PurchasingContextResolutionRequest, PurchasingContextResolutionResponse> = (askers) =>
+    resolveReference(askers[0]).pipe(Effect.map((outcome) => sameAnswerForAll(askers, outcome)));
+  return (requests: readonly PurchasingContextResolutionRequest[]) =>
+    outcomesForSet(requests, { ask, askersMaximum: requests.length, same: sameReference });
+};
 
 const owner = 'COMMERCE_PURCHASING_CONTEXT' as const;
 const { answerOf, unverifiable } = ownerFailures(owner);

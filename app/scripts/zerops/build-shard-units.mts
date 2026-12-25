@@ -49,6 +49,7 @@ export const MODULE_BUILD_SECONDS = new Map([
   ['commerce-storefront-api', 53],
   ['crm', 90],
   ['crm-activities', 75],
+  ['delivery', 75],
   ['facility-operations', 79],
   ['finance-billing', 90],
   ['inventory', 72],

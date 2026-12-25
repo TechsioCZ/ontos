@@ -410,7 +410,7 @@ const pageWiring = (
     manifestImport: `import { ${componentName} } from './src/routes/[lang]/${route.relativePath}/page.tsx';`,
     manifestNavigation: route.isDynamic
       ? undefined
-      : `navigationContribution({ contributionKey: '${vertical.moduleId}.navigation.${page}', entrypoint: ${entrypoint}, groupKey: 'shell.navigation.modules', icon: 'icon-[mdi--file-document-outline]', label: { cs: 'Nová stránka', en: 'New Page' }, order: 100, pageKey: '${contributionKey}' }),`,
+      : `navigationContribution({ ${accessDeclaration}contributionKey: '${vertical.moduleId}.navigation.${page}', entrypoint: ${entrypoint}, groupKey: 'shell.navigation.modules', icon: 'icon-[mdi--file-document-outline]', label: { cs: 'Nová stránka', en: 'New Page' }, order: 100, pageKey: '${contributionKey}' }),`,
     manifestPage: `pageContribution({ ${accessDeclaration}componentKey: '${componentKey}', contributionKey: '${contributionKey}', entrypoint: ${entrypoint}, expose: './Page${toPascalCase(page)}', routePath: '${route.canonicalPath}' }),`,
     registrationPage: `'page-${page}': () => import('./src/routes/[lang]/${route.relativePath}/page.tsx'),`,
   } as const;
@@ -619,13 +619,13 @@ const readOwnerRoutes = (
     // A split owner declares its Shell pages in its runtime declaration, not in the manifest.
     const declarationPath = resolveContainedPath(verticalRoot, owner, 'vertical.runtime-declaration.ts');
     const declaration = (yield* fileExists(declarationPath)) ? yield* readTextFile(declarationPath) : undefined;
-    const manifest =
+    const declarations =
       declaration?.includes(MODULE_MANIFEST_SHELL_PAGE_SLOT_START) === true
         ? declaration
         : yield* readTextFile(manifestPath);
     return yield* Effect.all(
       readGeneratedSlotEntries(
-        manifest,
+        declarations,
         MODULE_MANIFEST_SHELL_PAGE_SLOT_START,
         MODULE_MANIFEST_SHELL_PAGE_SLOT_END,
       ).map((candidate) => ownedPageRoute(owner, candidate)),

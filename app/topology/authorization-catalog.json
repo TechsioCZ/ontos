@@ -1280,6 +1280,39 @@
       "descriptors": [
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.cart.cart-delivery-basis.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "cart-delivery-basis",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.cart.api.cart-delivery-basis",
+            "moduleKey": "commerce.cart",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "delivery"
+            ],
+            "subject": "identity"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.cart.cart-draft.close",
             "kind": "action",
             "modes": [
@@ -12189,6 +12222,15 @@
             "moduleKey": "commerce.customer-context",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "delivery"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -14010,7 +14052,8 @@
           },
           "actor": {
             "callers": [
-              "availability"
+              "availability",
+              "delivery"
             ],
             "subject": "identity",
             "subjectWorkloads": [
@@ -14959,6 +15002,266 @@
         }
       ],
       "moduleId": "commerce.customer-context",
+      "searchAliasesRecorded": true
+    },
+    {
+      "descriptors": [
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.collection-capability.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "collection-capability",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.api.collection-capability",
+            "moduleKey": "commerce.delivery",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.delivery-checkout.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "delivery-checkout",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.api.delivery-checkout",
+            "moduleKey": "commerce.delivery",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.delivery-configuration.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "delivery-configuration",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.api.delivery-configuration",
+            "moduleKey": "commerce.delivery",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.delivery-health.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "delivery-health",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.api.delivery-health",
+            "moduleKey": "commerce.delivery",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.delivery.diagnostics.view",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "diagnostics",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.page.diagnostics",
+            "moduleKey": "commerce.delivery",
+            "role": "page",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.method.configure",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "method",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.configure-method",
+            "moduleKey": "commerce.delivery",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.pickup-directory.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "pickup-directory",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.api.pickup-directory",
+            "moduleKey": "commerce.delivery",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.delivery.provider.configure",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "provider",
+              "level": "extended"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.configure-provider",
+            "moduleKey": "commerce.delivery",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.delivery.tariffs.view",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "tariffs",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.page.tariffs",
+            "moduleKey": "commerce.delivery",
+            "role": "page",
+            "scope": "tenant"
+          }
+        }
+      ],
+      "moduleId": "commerce.delivery",
       "searchAliasesRecorded": true
     },
     {
@@ -17213,6 +17516,12 @@
             "moduleKey": "commerce.order",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-order"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -17236,7 +17545,8 @@
               "fieldClass": "financial_amounts",
               "fields": [
                 "taxCandidate.pricing.publishedLines",
-                "taxCandidate.shipping"
+                "taxCandidate.shipping",
+                "bundle.commercial"
               ],
               "key": "commerce.order.commitment.prepare-commercial-amounts",
               "kind": "field_write",
@@ -17260,6 +17570,12 @@
             "moduleKey": "commerce.order",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-order"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -17286,6 +17602,12 @@
             "moduleKey": "commerce.order",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-order"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -17313,6 +17635,12 @@
             "moduleKey": "commerce.order",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-order"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -17462,6 +17790,12 @@
             "moduleKey": "commerce.order",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-order"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -17476,7 +17810,81 @@
               "level": "basic"
             },
             "risk": "sensitive",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [
+            {
+              "meaningVersion": "scope.required",
+              "fieldClass": "personal_data",
+              "fields": [
+                "order.invoiceAddress",
+                "order.deliveryAddress"
+              ],
+              "key": "commerce.order.order.addresses.read",
+              "kind": "field_read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "sensitive-fields",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            {
+              "meaningVersion": "scope.required",
+              "fieldClass": "financial_amounts",
+              "fields": [
+                "order.purchaseValue",
+                "order.lines",
+                "order.totals",
+                "order.payable",
+                "order.purchaseTaxTotal",
+                "order.delivery.shippingCharge"
+              ],
+              "key": "commerce.order.order.amounts.read",
+              "kind": "field_read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "sensitive-fields",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            }
+          ],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.order.api.order-detail",
+            "moduleKey": "commerce.order",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.order.order.summary.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "order-summaries",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
@@ -17484,7 +17892,7 @@
             "authorization": {
               "kind": "protected"
             },
-            "entrypointKey": "commerce.order.api.order-detail",
+            "entrypointKey": "commerce.order.api.order-summaries",
             "moduleKey": "commerce.order",
             "role": "api",
             "scope": "tenant"
@@ -18873,6 +19281,12 @@
             "moduleKey": "commerce.promotion",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "pricing"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -19145,6 +19559,41 @@
             "moduleKey": "commerce.promotion",
             "role": "action",
             "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.promotion.verify-promotion-proof.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "verify-promotion-proof",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.promotion.api.verify-promotion-proof",
+            "moduleKey": "commerce.promotion",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "pricing"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {

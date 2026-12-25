@@ -1,22 +1,27 @@
-import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { seedAcceptedOrder } from '../support/accepted-order-rows.ts';
+import { PrivacyOwnerScopeSchema } from '@app/shared-contracts';
+import { orderPrivacyCoverage } from '../../src/services/order-privacy.ts';
 import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
-import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { findPostgresFailure } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import type { PgClient } from '@effect/sql-pg';
-import { Array as Arr, Context, DateTime, Effect, FileSystem, Layer, Option, Order, Schema } from 'effect';
+import { Array as Arr, DateTime, Effect, Option, Order, Schema } from 'effect';
+import { OrderRecordsDatabase, inScope, orderRecordsLayer } from '../support/order-records-database.ts';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { OrderAcceptanceBundleSchema } from '../../shared/domain/order-commitment.ts';
-import { commerceOrderRelations } from '../../src/db/schema.ts';
 import type { AcceptedOrdersRequest } from '../../shared/apis/accepted-orders.ts';
-import { readAcceptedOrders } from '../../src/services/accepted-order-export.ts';
+import { RecordKeySchema } from '@app/core-runtime/access/ids';
+import { orderDetailRows } from '../../src/services/order-staff-records.ts';
+import { orderCancellations } from '../../src/db/order-cancellations.ts';
+import { directOrderPersistence } from '../../src/services/direct-order-persistence.ts';
+import { directOrderInput } from '../support/direct-order.ts';
+import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
+import { readAcceptedOrderPage, readAcceptedOrders } from '../../src/services/accepted-order-export.ts';
 import { makeOrderInvoiceImport, readBuyerInvoices } from '../../src/services/order-invoice-persistence.ts';
 import {
   computeOrderBundleHash,
@@ -31,52 +36,13 @@ import {
   makeGatewayConsumptionState,
 } from '../support/order-approval-gateway-state.ts';
 
-const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
-
 const tenantId = gatewayTenantId;
 const otherBuyer = '44444444-4444-4444-8444-444444444444';
-const numberingMigration = '20261219084759_order_numbers_and_invoices';
-const migrations = new URL('../../drizzle/', import.meta.url).pathname;
 const fixture = makeGatewayConsumptionState(gatewayQuotation, gatewayConfirmation);
 
 /** Legal Entities that already hold Orders when the numbering migration runs. */
 const legacyFirst = '55555555-5555-4555-8555-555555555551';
 const legacySecond = '55555555-5555-4555-8555-555555555552';
-
-const dollarQuote = '$'.repeat(2);
-
-/** The statements of a migration file. The server takes one per call, and a dollar-quoted body keeps its semicolons. */
-const statementsOf = (migration: string): readonly string[] => {
-  const statements: string[] = [];
-  let current = '';
-  const uncommented = migration
-    .split('\n')
-    .filter((line) => !line.trimStart().startsWith('--'))
-    .join('\n');
-  for (const [position, part] of uncommented.split(dollarQuote).entries()) {
-    const quoted = position % 2 === 1;
-    current += position === 0 ? '' : dollarQuote;
-    const [head = '', ...rest] = quoted ? [part] : part.split(';');
-    current += head;
-    for (const next of rest) {
-      statements.push(current);
-      current = next;
-    }
-  }
-  return [...statements, current].filter((statement) => statement.trim() !== '');
-};
-
-const applyMigration = Effect.fn('OrderRecordsTest.applyMigration')(function* applyMigration(
-  admin: PgClient.PgClient,
-  folder: string,
-) {
-  const files = yield* FileSystem.FileSystem;
-  const migration = yield* files.readFileString(`${migrations}${folder}/migration.sql`);
-  yield* Effect.forEach(statementsOf(migration), (statement) => admin.unsafe(statement), {
-    concurrency: 1,
-    discard: true,
-  });
-});
 
 interface SeededOrder {
   readonly buyerPrincipalId: string;
@@ -93,78 +59,29 @@ const seedOrder = Effect.fn('OrderRecordsTest.seedOrder')(function* seedOrder(
   order: SeededOrder,
   snapshot: Partial<typeof OrderAcceptanceBundleSchema.Encoded> = {},
 ) {
-  const scope = [tenantId, order.legalEntityId];
-  yield* admin.unsafe(
-    'insert into commerce_order.acceptance_bundles(tenant_id,legal_entity_id,bundle_id,buyer_principal_id,approval_request_id,bundle_hash,snapshot) values($1,$2,$3,$4,$5,$6,$7::jsonb)',
-    [
-      ...scope,
-      `bundle-${order.key}`,
-      order.buyerPrincipalId,
-      `request-${order.key}`,
-      'a'.repeat(64),
+  yield* seedAcceptedOrder(admin, {
+    ...order,
+    bundle: yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)))(
       JSON.stringify(snapshot),
-    ],
-  );
-  yield* admin.unsafe(
-    "insert into commerce_order.commitment_attempts(tenant_id,legal_entity_id,attempt_id,bundle_id,bundle_hash,buyer_principal_id,commitment_correlation_id,created_at,updated_at,revision,status) values($1,$2,$3,$4,$5,$6,$3,now(),now(),1,'READY')",
-    [...scope, `attempt-${order.key}`, `bundle-${order.key}`, 'a'.repeat(64), order.buyerPrincipalId],
-  );
-  const columns = order.orderNumber === undefined ? '' : ',order_number,committed_at';
-  const parameters = order.orderNumber === undefined ? '' : ',$7,$8';
-  yield* admin.unsafe(
-    `insert into commerce_order.committed_orders(tenant_id,legal_entity_id,order_id,attempt_id,approval_request_id,snapshot${columns}) values($1,$2,$3,$4,$5,$6::jsonb${parameters})`,
-    [
-      ...scope,
-      `order-${order.key}`,
-      `attempt-${order.key}`,
-      `request-${order.key}`,
-      JSON.stringify({
-        acceptedAt: DateTime.formatIso(order.committedAt),
-        committedAt: DateTime.formatIso(order.committedAt),
-      }),
-      ...(order.orderNumber === undefined ? [] : [order.orderNumber, DateTime.formatIso(order.committedAt)]),
-    ],
-  );
-});
-
-const openDatabase = Effect.gen(function* openOrderRecordsDatabase() {
-  const sourceConnections = yield* loadDatabaseConnectionPair();
-  const isolated = yield* makeIsolatedNativeDatabaseFixture({
-    mode: 'empty',
-    purpose: 'stabilization-1257-approval-fresh-proof',
-    sourceConnections,
+    ),
+    committedAt: DateTime.formatIso(order.committedAt),
+    tenantId,
   });
-  const admin = yield* makeTestPgClient(isolated.connections.admin.connectionString);
-  const client = yield* makeTestPgClient(isolated.connections.runtime.connectionString);
-  const files = yield* FileSystem.FileSystem;
-  const folders = Arr.fromIterable(yield* files.readDirectory(migrations)).toSorted();
-  yield* Effect.forEach(
-    folders.filter((folder) => folder < numberingMigration),
-    (folder) => applyMigration(admin, folder),
-    { concurrency: 1, discard: true },
-  );
-  // Written in another order than they were committed, as two Legal Entities.
-  for (const [key, legalEntityId, committedAt] of [
-    ['late', legacyFirst, DateTime.makeUnsafe('2026-10-22T10:00:00.000Z')],
-    ['early', legacyFirst, DateTime.makeUnsafe('2026-10-20T10:00:00.000Z')],
-    ['middle', legacyFirst, DateTime.makeUnsafe('2026-10-21T10:00:00.000Z')],
-    ['alone', legacySecond, DateTime.makeUnsafe('2026-10-19T10:00:00.000Z')],
-  ] as const) {
-    yield* seedOrder(admin, { buyerPrincipalId: gatewayBuyerPrincipalId, committedAt, key, legalEntityId });
-  }
-  yield* Effect.forEach(
-    folders.filter((folder) => folder >= numberingMigration),
-    (folder) => applyMigration(admin, folder),
-    { concurrency: 1, discard: true },
-  );
-  const database = yield* makeTestDatabaseFromClient(client, commerceOrderRelations);
-  return { admin, database };
 });
 
-const OrderRecordsDatabase = Context.Service<Effect.Success<typeof openDatabase>>('OrderRecords.database');
-const databaseLayer = Layer.effect(OrderRecordsDatabase, openDatabase).pipe(
-  Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
+const databaseLayer = orderRecordsLayer(
+  { makeTestDatabaseFromClient, makeTestPgClient },
+  Effect.fn('OrderRecordsTest.seedLegacy')(function* seedLegacy(admin: PgClient.PgClient) {
+    // Written in another order than they were committed, as two Legal Entities.
+    for (const [key, legalEntityId, committedAt] of [
+      ['late', legacyFirst, DateTime.makeUnsafe('2026-10-22T10:00:00.000Z')],
+      ['early', legacyFirst, DateTime.makeUnsafe('2026-10-20T10:00:00.000Z')],
+      ['middle', legacyFirst, DateTime.makeUnsafe('2026-10-21T10:00:00.000Z')],
+      ['alone', legacySecond, DateTime.makeUnsafe('2026-10-19T10:00:00.000Z')],
+    ] as const) {
+      yield* seedOrder(admin, { buyerPrincipalId: gatewayBuyerPrincipalId, committedAt, key, legalEntityId });
+    }
+  }),
 );
 
 const scopeOf = (legalEntityId: string, principalId = gatewayBuyerPrincipalId): OperationalScope => ({
@@ -175,19 +92,6 @@ const scopeOf = (legalEntityId: string, principalId = gatewayBuyerPrincipalId): 
   principalId,
   tenantId,
 });
-
-/** One governed request: the runtime login, the scope installed, one transaction. */
-const inScope = <A, E, R>(
-  scope: OperationalScope,
-  work: (transaction: ScopedTransactionExecutor) => Effect.Effect<A, E, R>,
-) =>
-  OrderRecordsDatabase.pipe(
-    Effect.flatMap(({ database }) =>
-      database.transaction((transaction) =>
-        installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(Effect.flatMap(work)),
-      ),
-    ),
-  );
 
 const freshLegalEntity = SecureRandom.SecureRandom.pipe(Effect.flatMap((random) => random.uuidV4()));
 
@@ -223,6 +127,126 @@ const orderNumbersOf = (legalEntityId: string, request: AcceptedOrdersRequest) =
   ).pipe(Effect.map((page) => page.orders.map(({ orderNumber }) => orderNumber)));
 
 it.layer(databaseLayer, { excludeTestServices: true, timeout: 120_000 })((suite) => {
+  suite.effect('applies record grants before counting and paging mixed orders and isolates Symmy v1', () =>
+    Effect.gen(function* mixed() {
+      const { admin } = yield* OrderRecordsDatabase;
+      const legalEntityId = yield* freshLegalEntity;
+      const actor = moduleActor('commerce-order');
+      const scope = verifiedScope({ legalEntityId, principalId: actor.principalId, tenantId }, { actor });
+      const { commit, prepare } = yield* directOrderInput(scope);
+      const operationId = yield* freshLegalEntity;
+      yield* inScope(scope, (transaction) =>
+        directOrderPersistence(transaction, { operationId, scope })
+          .prepare(prepare)
+          .pipe(Effect.andThen(directOrderPersistence(transaction, { operationId, scope }).record(commit.proofs))),
+      );
+      const next = yield* freshLegalEntity;
+      const { result } = yield* inScope(scope, (transaction) =>
+        directOrderPersistence(transaction, { operationId: next, scope }).commit(commit),
+      );
+      yield* seedOrder(
+        admin,
+        {
+          buyerPrincipalId: gatewayBuyerPrincipalId,
+          committedAt: DateTime.makeUnsafe('2026-11-04T10:00:00Z'),
+          key: 'mixed',
+          legalEntityId,
+          orderNumber: '0000000002',
+        },
+        yield* bundleSnapshot,
+      );
+      const page = (access?: Parameters<typeof readAcceptedOrderPage>[3]) =>
+        inScope(scope, (tx) => readAcceptedOrderPage(tx, scope, { limit: 1, offset: 0 }, access));
+      expect(yield* Effect.isFailure(page())).toBe(true);
+      const all = yield* page({ groups: [] });
+      expect(all.count).toBe(2);
+      expect(all.orders).toEqual([
+        {
+          acceptedAt: DateTime.makeUnsafe(prepare.bundle.orderCommitmentTime),
+          orderNumber: result.orderNumber,
+          orderRef: result.orderRef,
+        },
+      ]);
+      const [line] = prepare.bundle.purchase.lines;
+      const orderId = result.orderRef.resourceId;
+      const detail = (lineId: string) => inScope(scope, (tx) => orderDetailRows(tx, orderId, lineId));
+      expect(yield* detail('foreign-line')).toEqual([]);
+      const [before] = yield* detail(line.lineId);
+      expect(before?.record.lines).toHaveLength(1);
+      expect(before?.record.lines[0]).not.toHaveProperty('lastCancellation');
+      yield* inScope(scope, (tx) =>
+        tx.insert(orderCancellations).values({
+          dispatchRevision: 'dispatch-1',
+          invocationId: next,
+          legalEntityId,
+          lineId: line.lineId,
+          orderId,
+          previouslyCancelled: '0',
+          principalId: actor.principalId,
+          quantity: line.quantity,
+          reason: 'test',
+          shipped: '0',
+          tenantId,
+          unit: line.unit,
+        }),
+      );
+      const [after] = yield* detail(line.lineId);
+      expect(after?.record.lines[0]).toMatchObject({
+        lastCancellation: { dispatchRevision: 'dispatch-1', remaining: '0', shipped: '0' },
+        lineId: line.lineId,
+      });
+      const key = yield* Schema.decodeUnknownEffect(RecordKeySchema)('order-mixed');
+      const restricted = yield* page({
+        groups: [{ clauses: [{ conditions: [{ _tag: 'RecordKeyIn', recordKeys: [key] }] }] }],
+      });
+      expect(restricted.count).toBe(1);
+      expect(restricted.orders[0]?.orderNumber).toBe('0000000002');
+      expect(yield* orderNumbersOf(legalEntityId, firstPage)).toEqual(['0000000002']);
+    }),
+  );
+  suite.effect(
+    'traces approved preparation copies by buyer and correlation even without an Attempt on the intent',
+    () =>
+      Effect.gen(function* approvedCopies() {
+        const { admin } = yield* OrderRecordsDatabase;
+        const legalEntityId = yield* freshLegalEntity;
+        const key = 'privacy';
+        yield* seedOrder(
+          admin,
+          {
+            buyerPrincipalId: gatewayBuyerPrincipalId,
+            committedAt: DateTime.makeUnsafe('2026-11-01T10:00:00Z'),
+            key,
+            legalEntityId,
+            orderNumber: '0000000001',
+          },
+          yield* bundleSnapshot,
+        );
+        for (const [buyer, intent] of [
+          [gatewayBuyerPrincipalId, 'preparation'],
+          [otherBuyer, 'unrelated'],
+        ] as const) {
+          yield* admin`insert into commerce_order.finalization_intents
+          (tenant_id,legal_entity_id,buyer_principal_id,stage,business_key,intent_id,input_hash,status,data)
+          values (${tenantId},${legalEntityId},${buyer},'PREPARE','attempt-privacy',${intent},repeat('a',64),'PENDING','{}')`;
+        }
+        yield* importInvoices(legalEntityId, [invoice('0000000001', 'FV1'), invoice('0000000001', 'FV2')]);
+        const request = yield* Schema.decodeUnknownEffect(PrivacyOwnerScopeSchema)({
+          controllerRef: legalEntityId,
+          ownerCapability: 'commerce.order',
+          requestedScopePartRefs: ['requests', 'retained'],
+          requestedScopeRef: 'order-privacy',
+          subject: { _tag: 'RESOLVED_DATA_SUBJECT', subjectRef: 'buyer' },
+          tenantId,
+          trustedLookupRefs: ['order-privacy'],
+        });
+        const coverage = yield* inScope(scopeOf(legalEntityId), (tx) => orderPrivacyCoverage(tx, request));
+        expect(coverage.coverageParts.map((part) => part.foundContentRefs)).toEqual([
+          ['data:preparation'],
+          ['invoices:0000000001:FV1', 'invoices:0000000001:FV2', 'consumption:consume:privacy'],
+        ]);
+      }),
+  );
   suite.effect('numbers the Orders committed before the migration in commit order, per Legal Entity', () =>
     Effect.gen(function* backfill() {
       const { admin } = yield* OrderRecordsDatabase;

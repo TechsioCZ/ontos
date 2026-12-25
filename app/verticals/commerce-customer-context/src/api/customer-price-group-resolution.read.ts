@@ -15,7 +15,7 @@ import type { TransactionCapability } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { validatePriceGroupCompatibilityOperation } from '@app/price-group-catalog-contracts/validate-price-group-compatibility';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import {
   CustomerPriceGroupResolutionRequestSchema,
@@ -36,7 +36,10 @@ import type {
   CustomerPriceGroupProfileValidationPort,
   PriceGroupCatalogPort,
 } from '../../shared/domain/price-group-ports.ts';
-import { resolveCustomerPriceGroupAt } from '../../shared/domain/price-group-resolution.ts';
+import {
+  resolveCustomerPriceGroupAt,
+  resolveCustomerPriceGroupWithoutCatalog,
+} from '../../shared/domain/price-group-resolution.ts';
 import { priceGroupCatalogPortFromCall } from '../integrations/price-group-catalog.ts';
 import {
   customerPriceGroupAssignmentStoreForTransaction,
@@ -269,6 +272,17 @@ const recheckCustomerPriceGroupSnapshot = Effect.fn('CustomerPriceGroupResolutio
   },
 );
 
+const resolutionAnswer = (result: CustomerPriceGroupResolutionResponse) => {
+  const { resolution } = result;
+  let resultCount = 1;
+  if (resolution._tag === 'NONE') {
+    resultCount = 0;
+  } else if (resolution._tag === 'INCONSISTENT') {
+    resultCount = resolution.currentAssignmentCount;
+  }
+  return readAnswer(result, { resultCount });
+};
+
 /** What the resolution needs from Core: the Catalog over Core's `call`, and Core's owner transaction. */
 export interface CustomerPriceGroupResolutionSteps {
   readonly catalog: PriceGroupCatalogPort;
@@ -276,8 +290,30 @@ export interface CustomerPriceGroupResolutionSteps {
 }
 
 /**
+ * The first owner transaction: the profile and its current assignment set. A set the Catalog has no part in is
+ * proved still current and observed here as well, because nothing leaves the owner between its two reads.
+ */
+const openCustomerPriceGroupResolution = Effect.fn('CustomerPriceGroupResolutionRead.open')(function* open(
+  input: CustomerPriceGroupResolutionRequest,
+  tenantId: string,
+  services: CustomerPriceGroupResolutionServices,
+) {
+  yield* requireOwnProfile(input, services);
+  const snapshot = yield* loadCustomerPriceGroupSnapshot(input, tenantId, services);
+  const decided = resolveCustomerPriceGroupWithoutCatalog(input.profile, snapshot.assignments, snapshot.effectiveAt);
+  if (Option.isNone(decided)) {
+    return { _tag: 'CATALOG_DECIDES', snapshot } as const;
+  }
+  const observedAt = yield* recheckCustomerPriceGroupSnapshot(input, tenantId, services, snapshot);
+  return {
+    _tag: 'DECIDED',
+    result: customerPriceGroupResolutionResponse(input.profile, snapshot, decided.value, observedAt),
+  } as const;
+});
+
+/**
  * Three steps, so no Catalog call runs while the owner's transaction is open:
- * 1. one owner transaction loads the profile and its current assignment set;
+ * 1. one owner transaction loads the profile and its current assignment set, and answers when that set decides alone;
  * 2. with no transaction open, the Catalog decides the one current assignment;
  * 3. a second transaction proves the same set is still current at the same instant, and observes.
  * Catalog failures stay unavailability: they never collapse into NONE, which would grant default pricing.
@@ -287,9 +323,11 @@ export const resolveCustomerPriceGroup = Effect.fn('CustomerPriceGroupResolution
   tenantId: string,
   steps: CustomerPriceGroupResolutionSteps,
 ) {
-  const snapshot = yield* steps.transaction((services) =>
-    requireOwnProfile(input, services).pipe(Effect.andThen(loadCustomerPriceGroupSnapshot(input, tenantId, services))),
-  );
+  const opened = yield* steps.transaction((services) => openCustomerPriceGroupResolution(input, tenantId, services));
+  if (opened._tag === 'DECIDED') {
+    return resolutionAnswer(opened.result);
+  }
+  const { snapshot } = opened;
   const result = yield* resolveCustomerPriceGroupAt(
     input.profile,
     snapshot.assignments,
@@ -307,14 +345,7 @@ export const resolveCustomerPriceGroup = Effect.fn('CustomerPriceGroupResolution
         ),
     ),
   );
-  const { resolution } = result;
-  let resultCount = 1;
-  if (resolution._tag === 'NONE') {
-    resultCount = 0;
-  } else if (resolution._tag === 'INCONSISTENT') {
-    resultCount = resolution.currentAssignmentCount;
-  }
-  return readAnswer(result, { resultCount });
+  return resolutionAnswer(result);
 });
 
 const customerPriceGroupResolutionEntrypoint = defineTenantModuleEntrypoint({

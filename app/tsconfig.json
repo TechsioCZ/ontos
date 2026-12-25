@@ -2,6 +2,9 @@
   "files": [],
   "references": [
     {
+      "path": "packages/promotion-contracts"
+    },
+    {
       "path": "packages/core-runtime"
     },
     {
@@ -228,6 +231,9 @@
     },
     {
       "path": "verticals/channel-publication"
+    },
+    {
+      "path": "verticals/delivery"
     }
   ]
 }

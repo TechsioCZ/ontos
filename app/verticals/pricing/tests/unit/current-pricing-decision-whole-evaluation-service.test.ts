@@ -1,11 +1,11 @@
 import { TestClock } from 'effect/testing';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import {
-  PricingPurposeEquivalenceRequestSchema,
-  PricingPurposeEquivalenceResponseSchema,
+  PricingPurposeEquivalenceQuestionSchema,
+  PricingPurposeEquivalenceAnswerSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
-import type { PricingPurposeEquivalenceRequest } from '@app/catalog/api/pricing-purpose-equivalence';
-import type { QuantityBasisCompatibilityRequest } from '@app/catalog/api/quantity-basis-compatibility';
+import type { PricingPurposeEquivalenceQuestion } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import type { QuantityBasisCompatibilityQuestion } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
 import { CatalogQuantityHandoffReadySchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import {
   PricingCurrentMarketEvidenceRequestSchema,
@@ -35,7 +35,7 @@ import { PRICING_ALLOCATION_PROFILE } from '@app/pricing-contracts/domain/exact-
 import type { PricingPromotionCompositionSelection } from '@app/pricing-contracts/domain/line-composition';
 import type { PricingDecision, PricingDecisionOutcome, PricingLine } from '@app/pricing-contracts/pricing-decision';
 import type { PricingUnitPriceCalculationAttempt } from '@app/pricing-contracts/domain/unit-price-calculation';
-import { DateTime, Effect, Match, Redacted, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Match, Redacted, Schema } from 'effect';
 import { assert, describe, expect, it } from 'effect-rstest';
 
 import type {
@@ -61,6 +61,7 @@ import {
   unitPriceFixtureEffectiveAt,
   unitPriceFixtureTenantId,
 } from './support/unit-price-calculation.fixture.ts';
+import { answeringEach } from '../support/catalog-question-set.fixture.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 
 const unexpected = () => Effect.die('The pipeline must stop at the unavailable Tier owner read');
@@ -274,6 +275,14 @@ const exactPriceLineFor = (
   return value.lineQuantity === undefined ? exactPriceLine : { ...exactPriceLine, lineQuantity: value.lineQuantity };
 };
 
+const refusal = (ownerRef: string) =>
+  new CurrentPricingDecisionOwnerReadFailure({
+    kind: 'CONFLICT',
+    ownerRefs: [ownerRef, 'other'],
+    reason: ownerRef,
+  });
+const ownRefusal = () => Effect.yieldNow.pipe(Effect.andThen(Effect.fail(refusal('tier'))));
+
 describe('Current Pricing Decision whole evaluation source', () => {
   it.effect('closes an unavailable whole-attempt authority as a typed indeterminate result', () =>
     Effect.gen(function* unavailableWholeAttempt() {
@@ -299,7 +308,6 @@ describe('Current Pricing Decision whole evaluation source', () => {
         externalOwnerEvidence: unavailableExternalOwnerEvidence,
         feeReader: { loadCurrent: unexpected },
         floorReader: { loadCurrent: unexpected },
-        promotionEvaluation: { evaluate: unexpected },
         tierReader: { loadCurrent: unexpected },
       });
 
@@ -393,7 +401,6 @@ describe('Current Pricing Decision whole evaluation source', () => {
         externalOwnerEvidence: unavailableExternalOwnerEvidence,
         feeReader: { loadCurrent: unexpected },
         floorReader: { loadCurrent: unexpected },
-        promotionEvaluation: { evaluate: unexpected },
         tierReader: {
           loadCurrent: () =>
             Effect.fail(
@@ -417,6 +424,72 @@ describe('Current Pricing Decision whole evaluation source', () => {
         retryable: true,
       });
     }),
+  );
+
+  it.effect(
+    'asks owners beside its own reads, yet an earlier refusal of its own wins and ends what is still asked',
+    () =>
+      Effect.gen(function* ownRefusalWins() {
+        const unitPriceAttempt = yield* unitPriceCalculationAttempt();
+        const decision = decisionFor([unitPriceAttempt.line]);
+        const request = requestFor(decision);
+        const attempt = attemptFor(decision);
+        const requiredOwnerRefs = ['pricing:quantity-tier-set:790'] as const;
+        const evaluate = Effect.fnUntraced(function* evaluate(
+          answer: Effect.Effect<never, CurrentPricingDecisionOwnerReadFailure>,
+          tier: (asked: Deferred.Deferred<boolean>) => Effect.Effect<never, CurrentPricingDecisionOwnerReadFailure>,
+        ) {
+          const asked = yield* Deferred.make<boolean>();
+          let ended = 0;
+          const service = makeCurrentPricingDecisionWholeEvaluationService({
+            attemptSource: {
+              // The Price is not found before the owner has been asked.
+              loadFresh: () =>
+                Deferred.await(asked).pipe(
+                  Effect.as({
+                    attempt,
+                    exactPriceLines: [exactPriceLineFor(unitPriceAttempt, decision)],
+                    requiredOwnerRefs,
+                  }),
+                ),
+            },
+            composition: unavailableComposition,
+            discountReader: { loadCurrent: unexpected },
+            externalOwnerEvidence: {
+              loadFresh: () =>
+                Deferred.succeed(asked, true).pipe(
+                  Effect.andThen(answer),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      ended += 1;
+                    }),
+                  ),
+                ),
+            },
+            feeReader: { loadCurrent: unexpected },
+            floorReader: { loadCurrent: unexpected },
+            tierReader: { loadCurrent: () => tier(asked) },
+          });
+          const reading = yield* Effect.forkChild(
+            service.loadFresh(request, { ...trustedScopeFor(request), requestedAt: request.decision.operationTime }, 1),
+          );
+          return { asked, ended: () => ended, reading };
+        });
+        // An owner that never answers, one that has refused, and one that has died: the calculation is judged first.
+        for (const answer of [Effect.never, Effect.fail(refusal('owner')), Effect.die('owner defect')]) {
+          const { ended, reading } = yield* evaluate(answer, ownRefusal);
+          const { attempt: closed, outcome } = yield* Fiber.join(reading);
+          expect(closed).toMatchObject({ kind: 'KNOWN_INVALID_OR_CONFLICT', reason: 'tier' });
+          expect(outcome).toMatchObject({ currentTruthRefs: ['tier', 'other'], outcome: 'PRICING_CONFLICT' });
+          expect(ended()).toBe(1);
+        }
+        // Interrupting the evaluation leaves no owner read behind.
+        const abandoned = yield* evaluate(Effect.never, () => Effect.never);
+        yield* Deferred.await(abandoned.asked);
+        expect(abandoned.ended()).toBe(0);
+        yield* Fiber.interrupt(abandoned.reading);
+        expect(abandoned.ended()).toBe(1);
+      }),
   );
 
   it.effect('allows exact Price absence to close without fabricating a Price-backed Quantity basis', () =>
@@ -474,7 +547,6 @@ describe('Current Pricing Decision whole evaluation source', () => {
         externalOwnerEvidence: unavailableExternalOwnerEvidence,
         feeReader: { loadCurrent: unexpected },
         floorReader: { loadCurrent: unexpected },
-        promotionEvaluation: { evaluate: unexpected },
         tierReader: { loadCurrent: unexpected },
       });
 
@@ -514,7 +586,6 @@ describe('Current Pricing Decision whole evaluation source', () => {
         externalOwnerEvidence: unavailableExternalOwnerEvidence,
         feeReader: { loadCurrent: unexpected },
         floorReader: { loadCurrent: unexpected },
-        promotionEvaluation: { evaluate: unexpected },
         tierReader: { loadCurrent: unexpected },
       });
 
@@ -636,12 +707,6 @@ describe('Current Pricing Decision whole evaluation source', () => {
             }),
         },
         floorReader: { loadCurrent: () => Effect.fail(stopAtFloor) },
-        promotionEvaluation: {
-          evaluate: () => {
-            promotionCalls += 1;
-            return Effect.die('Promotion must not be called for an ordinary Pricing request');
-          },
-        },
         tierReader: {
           loadCurrent: () =>
             Effect.succeed({
@@ -674,15 +739,18 @@ describe('Current Pricing Decision whole evaluation source', () => {
         composition: {
           ...dependencies.composition,
           resolvePromotionRequirement: () =>
-            Effect.succeed({ kind: 'PROMOTION_SELECTED', source: { loadFresh: unexpected } }),
-        },
-        promotionEvaluation: {
-          evaluate: () => {
-            promotionCalls += 1;
-            return Effect.fail(
-              new PricingPromotionUnavailable({ reason: 'Selected Promotion owner is unavailable', retryable: true }),
-            );
-          },
+            Effect.succeed({
+              evaluate: Effect.suspend(() => {
+                promotionCalls += 1;
+                return Effect.fail(
+                  new PricingPromotionUnavailable({
+                    reason: 'Selected Promotion owner is unavailable',
+                    retryable: true,
+                  }),
+                );
+              }),
+              kind: 'PROMOTION_SELECTED',
+            }),
         },
       });
       const selectedResult = yield* selectedService.loadFresh(request, trustedScopeFor(request), 1);
@@ -760,7 +828,6 @@ describe('Current Pricing Decision whole evaluation source', () => {
           externalOwnerEvidence: unavailableExternalOwnerEvidence,
           feeReader: { loadCurrent: unexpected },
           floorReader: { loadCurrent: unexpected },
-          promotionEvaluation: { evaluate: unexpected },
           tierReader: { loadCurrent: unexpected },
         });
 
@@ -779,14 +846,14 @@ describe('Current Pricing Decision whole evaluation source', () => {
 // Explicit owner-contract fixtures exercise the actual repaired reader and whole math.
 // Native owner authenticity and public provider reach are separate integration evidence.
 const catalogContract1225 = (
-  questions: PricingPurposeEquivalenceRequest[],
+  questions: PricingPurposeEquivalenceQuestion[],
   inputs: readonly PricingUnitPriceCalculationAttempt[],
 ) => ({
   acquire: () =>
     Effect.succeed({ baseUrl: new URL('http://127.0.0.1:1225'), credential: Redacted.make('TEST:1225:catalog-only') }),
-  execute: (payload: PricingPurposeEquivalenceRequest) =>
+  execute: answeringEach((payload: PricingPurposeEquivalenceQuestion) =>
     Effect.gen(function* declaredCatalogEquivalence1225() {
-      expect(Schema.is(PricingPurposeEquivalenceRequestSchema)(payload)).toBe(true);
+      expect(Schema.is(PricingPurposeEquivalenceQuestionSchema)(payload)).toBe(true);
       expect(payload.members).toHaveLength(1);
       const [member] = payload.members;
       assert(member !== undefined);
@@ -807,7 +874,7 @@ const catalogContract1225 = (
         requestedQuantity: handoff.quantity.requested,
         selection: handoff.selection,
       };
-      return yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)({
+      return yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)({
         assessments: [
           { handoff, role: 'ANCHOR' },
           { handoff, occurrenceId: member.occurrenceId, role: 'MEMBER' },
@@ -852,7 +919,8 @@ const catalogContract1225 = (
         },
       });
     }).pipe(Effect.orDie),
-  executeCompatibility: (payload: QuantityBasisCompatibilityRequest) =>
+  ),
+  executeCompatibility: answeringEach((payload: QuantityBasisCompatibilityQuestion) =>
     Effect.sync(() => {
       const matching = inputs.find(({ line }) =>
         Schema.toEquivalence(CatalogQuantityHandoffReadySchema)(line.catalog, payload.handoff),
@@ -862,6 +930,7 @@ const catalogContract1225 = (
       assert(matching.quantityBasis.outcome === 'NO_CONVERSION_REQUIRED');
       return matching.quantityBasis.evidence;
     }),
+  ),
   issuer: {
     issue: () =>
       Effect.succeed({
@@ -927,7 +996,7 @@ for (const variant of [
 ] as const) {
   it.effect(`retains ${variant} through successful actual Catalog reader and whole monetary consumer #1225`, () =>
     Effect.gen(function* successfulWholeCatalog1225() {
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-28T12:00:00.500Z')));
+      yield* DateTime.makeUnsafe('2026-09-28T12:00:00.500Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
       const first = yield* unitPriceCalculationAttempt({
         groupPath: false,
         occurrenceId: 'TEST:1225:original-A',
@@ -975,7 +1044,7 @@ for (const variant of [
       const attempt = attemptFor(decision);
       const trusted = trustedScopeFor(request);
       const composition = makeCurrentPricingDecisionWholeComposition();
-      const questions: PricingPurposeEquivalenceRequest[] = [];
+      const questions: PricingPurposeEquivalenceQuestion[] = [];
       const activeComposition = yield* makeApplicationCompositionSnapshotFixture(
         ['catalog', 'pricing'],
         'TEST:1225:build',
@@ -1008,6 +1077,7 @@ for (const variant of [
               }),
             execute: marketContract1225,
           },
+          promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
           validation: makePricingExternalOwnerEvidenceValidationService(),
         },
       );
@@ -1143,7 +1213,6 @@ for (const variant of [
               })),
             ),
         },
-        promotionEvaluation: { evaluate: () => Effect.die('Ordinary candidate must not activate Promotion') },
         tierReader: {
           loadCurrent: (_request, _attempt, line, _price, aggregationGroup) =>
             Effect.sync(() => {
@@ -1270,7 +1339,6 @@ for (const materialChange of ['none', 'Price owner revision', 'Group definition 
           externalOwnerEvidence: unavailableExternalOwnerEvidence,
           feeReader: { loadCurrent: unexpected },
           floorReader: { loadCurrent: unexpected },
-          promotionEvaluation: { evaluate: unexpected },
           tierReader: {
             loadCurrent: (_request, _attempt, _line, _price, aggregationGroup) =>
               Effect.gen(function* observeAssignedTierGroup() {

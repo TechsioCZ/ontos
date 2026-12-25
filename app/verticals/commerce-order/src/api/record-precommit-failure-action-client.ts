@@ -4,13 +4,11 @@
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import { Effect, Redacted, Schema } from 'effect';
 import type { HttpApiClient } from 'effect/http-api';
-import type { ActionProposalAccepted } from '@app/core-runtime/http/action-proposal';
 import {
   RecordPrecommitFailureActionApi,
   RecordPrecommitFailurePayloadSchema,
 } from '../../shared/apis/record-precommit-failure-action.ts';
 import type { RecordPrecommitFailurePayload } from '../../shared/actions/record-precommit-failure.ts';
-import type { OrderCommitmentState } from '../../shared/domain/order-commitment.ts';
 import { operationGateway } from './action-gateway.ts';
 
 const traceIdOption = 'traceId' as const;
@@ -57,7 +55,7 @@ const makeClient = ({ credential, options, requestCorrelation }: MakeClientOptio
 type EndpointResult = ReturnType<
   HttpApiClient.ForApi<typeof RecordPrecommitFailureActionApi>['recordPrecommitFailureAction']['execute']
 >;
-type ClientResult = OrderCommitmentState | ActionProposalAccepted;
+type ClientResult = Effect.Success<EndpointResult>;
 type AuthorizedResult = Effect.Effect<ClientResult, Effect.Error<EndpointResult> | Schema.SchemaError>;
 
 export const executeRecordPrecommitFailureWithAuthorization = (

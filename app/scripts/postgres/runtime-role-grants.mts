@@ -153,6 +153,31 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     table: 'commerce_search.gateway_assertion_redemptions',
   },
   {
+    privileges: ['select', 'insert', 'update'],
+    reason: 'Delivery updates configuration in place and retains its history',
+    table: 'delivery.configurations',
+  },
+  {
+    privileges: ['insert'],
+    reason: 'Delivery appends configuration audit records without reading or changing them',
+    table: 'delivery.configuration_audit',
+  },
+  {
+    privileges: ['select', 'insert', 'delete'],
+    reason: 'Delivery redeems one-use assertions before Tenant scope and deletes expired receipts',
+    table: 'delivery.gateway_assertion_redemptions',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'Delivery records and reads provider health observations without changing prior observations',
+    table: 'delivery.health_observations',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'Delivery records and reads exact service decisions without changing prior decisions',
+    table: 'delivery.service_decisions',
+  },
+  {
     privileges: ['select', 'insert', 'delete'],
     reason: 'Inventory atomically redeems one-use assertions before Tenant scope without storing business data',
     table: 'inventory.gateway_assertion_redemptions',

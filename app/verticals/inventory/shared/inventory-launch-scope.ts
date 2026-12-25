@@ -7,6 +7,9 @@ const PurchaseDemandOccurrenceIdSchema = BoundedIdentifierSchema.pipe(Schema.bra
 const StockItemIdSchema = BoundedIdentifierSchema.pipe(Schema.brand('StockItemId'));
 export const OrderCommitmentAttemptIdSchema = BoundedIdentifierSchema.pipe(Schema.brand('OrderCommitmentAttemptId'));
 
+/** How many items one Inventory read answers; a larger set is asked in parts. */
+export const INVENTORY_READ_ITEMS_MAXIMUM = 30;
+
 export const InventoryBackendSchema = Schema.Literals(['external_business_system', 'ontos_wms']);
 export type InventoryBackend = typeof InventoryBackendSchema.Type;
 

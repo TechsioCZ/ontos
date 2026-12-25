@@ -13,6 +13,7 @@ import {
   CurrentRelevantStockPositionSetRequestSchema,
   CurrentRelevantStockPositionSetResponseSchema,
 } from '../../shared/apis/current-relevant-stock-position-set.ts';
+import type { CurrentRelevantStockPositionSetRequest } from '../../shared/apis/current-relevant-stock-position-set.ts';
 
 import { observeRelevantStockPositionSet } from '../persistence/current-relevant-stock-position-set-repository.ts';
 import type { RelevantStockPositionSetObservation } from '../persistence/current-relevant-stock-position-set-repository.ts';
@@ -32,6 +33,16 @@ interface PositionSetServices {
     requested: RelevantStockPositionSetRequest['scope'],
     prepared: RelevantStockPositionSetPrepared,
   ) => ReturnType<typeof observeUnsettledPositionSet>;
+}
+
+/** One question of the set with what `prepare` established for it; each keeps its own owner snapshot. */
+interface PreparedQuestion {
+  readonly prepared: RelevantStockPositionSetPrepared;
+  readonly question: RelevantStockPositionSetRequest;
+}
+
+interface ObservedQuestion extends PreparedQuestion {
+  readonly observation: Option.Option<RelevantStockPositionSetObservation>;
 }
 
 // `prepare` fails with the same unavailability as the observation.
@@ -109,25 +120,46 @@ export const currentRelevantStockPositionSetRead = defineRead(
     schemaVersion: '1',
   },
   {
-    prepare: (input: RelevantStockPositionSetRequest, context) =>
+    prepare: (input: CurrentRelevantStockPositionSetRequest, context) =>
       onlyThroughAvailability(context.scope, () =>
-        prepareRelevantStockPositionSet(input, context.scope).pipe(Effect.mapError(mapPositionSetReadFailure)),
+        Effect.forEach(
+          input.questions,
+          (question) =>
+            prepareRelevantStockPositionSet(question, context.scope).pipe(
+              Effect.map((prepared): PreparedQuestion => ({ prepared, question })),
+            ),
+          { concurrency: 1 },
+        ).pipe(Effect.mapError(mapPositionSetReadFailure)),
       ),
-    load: (input, context: ReadLoadContext<PositionSetServices, RelevantStockPositionSetPrepared>) =>
-      context.services.observe(input.scope, context.prepared).pipe(Effect.mapError(mapPositionSetReadFailure)),
+    load: (_input, context: ReadLoadContext<PositionSetServices, readonly PreparedQuestion[]>) =>
+      Effect.forEach(
+        context.prepared,
+        ({ prepared, question }) =>
+          context.services
+            .observe(question.scope, prepared)
+            .pipe(Effect.map((observation): ObservedQuestion => ({ observation, prepared, question }))),
+        { concurrency: 1 },
+      ).pipe(Effect.mapError(mapPositionSetReadFailure)),
     finish: Effect.fn('CurrentRelevantStockPositionSetRead.finish')(
       function* finishPositionSetRead(
-        input: RelevantStockPositionSetRequest,
-        context: ReadFinishContext<
-          RelevantStockPositionSetPrepared,
-          Option.Option<RelevantStockPositionSetObservation>
-        >,
+        _input: CurrentRelevantStockPositionSetRequest,
+        context: ReadFinishContext<readonly PreparedQuestion[], readonly ObservedQuestion[]>,
       ) {
-        return yield* finishRelevantStockPositionSet(input, context.prepared, context.loaded, context.scope);
+        return yield* Effect.forEach(
+          context.loaded,
+          ({ observation, prepared, question }) =>
+            finishRelevantStockPositionSet(question, prepared, observation, context.scope),
+          { concurrency: 1 },
+        );
       },
-      Effect.map((result) => ({
-        evidence: { resultCount: result.outcome === 'COMPLETE' ? result.positionRefs.length : 0 },
-        result,
+      Effect.map((answers) => ({
+        evidence: {
+          resultCount: answers.reduce(
+            (count, answer) => count + (answer.outcome === 'COMPLETE' ? answer.positionRefs.length : 0),
+            0,
+          ),
+        },
+        result: { answers },
       })),
       Effect.mapError(mapPositionSetReadFailure),
     ),

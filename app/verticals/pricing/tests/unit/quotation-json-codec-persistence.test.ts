@@ -283,7 +283,7 @@ describe('Pricing Quotation persistence row shape', () => {
       const read = invokeWith(() => Effect.succeed({ outcome: 'FOUND', quotation: record }));
       const found = yield* (yield* quotationPersistenceForScope(read.transaction, scope)).read(quotation.quotationRef);
       expect(Option.getOrUndefined(found)).toEqual(quotation);
-      expect(retainedTierInstants(Option.getOrThrow(found)).every(DateTime.isDateTime)).toBe(true);
+      expect(found.pipe(Option.getOrThrow, retainedTierInstants).every(DateTime.isDateTime)).toBe(true);
 
       const lookup = invokeWith(() =>
         Effect.succeed({ actionInvocationId, commandFingerprint, outcome: 'FOUND', quotation: record }),

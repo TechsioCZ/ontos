@@ -224,16 +224,14 @@ const fixture = (script: Script) => {
   const members = script.members ?? one;
   const input = script.input ?? request;
   const productIds = input.productRefs.map(({ resourceId }) => resourceId);
-  const heads = productIds.toReversed().map((id) =>
-    row({
-      packageCount: id === productId ? (script.packageCount ?? members.packages.length) : 0,
-      productId: id,
-      revision: id === productId ? (script.headRevision ?? 3) : (script.emptyHeadRevision ?? 11),
-      variantCount: id === productId ? (script.variantCount ?? members.variants.length) : 0,
-    }),
-  );
-  const families = (['allowances', 'axes', 'axisHeads', 'localized', 'packages', 'values', 'variants'] as const).map(
-    (key) => ({ sql: dialect.sqlToQuery(statements[key]).sql, values: members[key] }),
+  const heads = productIds.toReversed().map((id) => ({
+    packageCount: id === productId ? (script.packageCount ?? members.packages.length) : 0,
+    productId: id,
+    revision: id === productId ? (script.headRevision ?? 3) : (script.emptyHeadRevision ?? 11),
+    variantCount: id === productId ? (script.variantCount ?? members.variants.length) : 0,
+  }));
+  const memberQueries = Object.values(statements).map((statement) =>
+    dialect.sqlToQuery(statement).sql.replaceAll(/\$\d+/gu, '$'),
   );
   const reads: CatalogSelection[] = [];
   const prepared: CatalogQuantityHandoffRequest[] = [];
@@ -331,20 +329,21 @@ const fixture = (script: Script) => {
     }
     expect(params).toContain(tenantId);
     expect(params).toContainEqual(productIds);
-    if (text.includes('to_jsonb(head)')) {
-      headReads += 1;
-      if (headReads === 2 && script.secondHeadRevision !== undefined) {
-        return Effect.succeed(heads.map(({ row: head }) => row({ ...head, revision: script.secondHeadRevision })));
-      }
-      return Effect.succeed(script.headAbsent === true ? [] : heads);
-    }
-    if (text.includes('to_jsonb(grant_head)')) {
-      expect(params).toContain(instant);
-      return Effect.succeed((script.grants ?? grantsFor(members)).map(row));
-    }
-    const family = families.find((entry) => text.includes(entry.sql));
-    expect(family, text).toBeDefined();
-    return Effect.succeed(family?.values.map(row) ?? []);
+    // Heads, members and grants are read together, each by its own query of the one statement.
+    expect(text).toContain('to_jsonb(grant_head)');
+    expect(params).toContain(instant);
+    const numbered = text.replaceAll(/\$\d+/gu, '$');
+    expect(memberQueries.filter((query) => !numbered.includes(query))).toStrictEqual([]);
+    headReads += 1;
+    const revised = headReads === 2 ? script.secondHeadRevision : undefined;
+    const answered = revised === undefined ? heads : heads.map((head) => ({ ...head, revision: revised }));
+    return Effect.succeed([
+      fields({
+        ...members,
+        grants: (script.grants ?? grantsFor(members)).map(row),
+        heads: script.headAbsent === true ? [] : answered,
+      }),
+    ]);
   };
   const layer = scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(
     Layer.provideMerge(Reactivity.layer),

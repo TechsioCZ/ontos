@@ -10,16 +10,19 @@ import { CatalogQuantityHandoffReadySchema } from '@app/catalog-selection-contra
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import type {
-  PricingPurposeEquivalenceRequest,
-  PricingPurposeEquivalenceResponse,
-} from '../../shared/apis/pricing-purpose-equivalence.ts';
+  PricingPurposeEquivalenceAnswer,
+  PricingPurposeEquivalenceQuestion,
+} from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import {
+  PricingPurposeEquivalenceAnswerSchema,
+  PricingPurposeEquivalenceQuestionSchema,
   PricingPurposeEquivalenceRequestSchema,
   PricingPurposeEquivalenceResponseSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
-import { resolvePricingPurposeEquivalence } from '../../src/api/pricing-purpose-equivalence.read.ts';
+import { readPricingPurposeEquivalence } from '../../src/api/pricing-purpose-equivalence.read.ts';
 import type { CatalogQuantityHandoffRequest } from '../../src/persistence/catalog-quantity-handoff.ts';
 import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
+import { oneByOne, resolveAlone } from '../support/pricing-equivalence-alone.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const effectiveAt = '2026-09-28T12:00:00.000Z';
@@ -266,8 +269,8 @@ const handoff = ({
 const request = (
   anchorSelection: CatalogSelection,
   members: readonly { readonly handoff: CatalogQuantityHandoffReady; readonly occurrenceId: string }[],
-): PricingPurposeEquivalenceRequest =>
-  Schema.decodeUnknownSync(PricingPurposeEquivalenceRequestSchema)({ anchorSelection, effectiveAt, members });
+): PricingPurposeEquivalenceQuestion =>
+  Schema.decodeUnknownSync(PricingPurposeEquivalenceQuestionSchema)({ anchorSelection, effectiveAt, members });
 
 const preparedInOrder = (...handoffs: readonly CatalogQuantityHandoff[]) => {
   let callIndex = 0;
@@ -284,8 +287,8 @@ const preparedInOrder = (...handoffs: readonly CatalogQuantityHandoff[]) => {
   };
 };
 
-const expectSchemaValid = (result: PricingPurposeEquivalenceResponse): void => {
-  expect(Schema.is(PricingPurposeEquivalenceResponseSchema)(result)).toBe(true);
+const expectSchemaValid = (result: PricingPurposeEquivalenceAnswer): void => {
+  expect(Schema.is(PricingPurposeEquivalenceAnswerSchema)(result)).toBe(true);
 };
 
 describe('Catalog Pricing-purpose equivalence read', () => {
@@ -300,10 +303,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
     Effect.gen(function* confirmsExactCurrentMeaning() {
       const current = handoff();
       const prepared = preparedInOrder(current, current);
-      const result = yield* resolvePricingPurposeEquivalence(
-        request(selection, [{ handoff: current, occurrenceId: 'line-1' }]),
-        prepared,
-      );
+      const result = yield* resolveAlone(request(selection, [{ handoff: current, occurrenceId: 'line-1' }]), prepared);
 
       expect(prepared.calls).toEqual([
         { amount: '2', purpose: 'PRICING', selection },
@@ -370,7 +370,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
   it.effect('issues a replayable owner generation and changes it only when owner-native revisions change', () =>
     Effect.gen(function* verifiesOwnerGeneration() {
       const current = handoff();
-      const initial = yield* resolvePricingPurposeEquivalence(
+      const initial = yield* resolveAlone(
         request(selection, [{ handoff: current, occurrenceId: 'line-1' }]),
         preparedInOrder(current, current),
       );
@@ -379,7 +379,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         completeness: { ...current.completeness, ownerRevision: 'commerce.catalog.quantity:revision-8' },
         ownerRevision: 'commerce.catalog.quantity:revision-8',
       });
-      const revalidated = yield* resolvePricingPurposeEquivalence(
+      const revalidated = yield* resolveAlone(
         request(selection, [{ handoff: current, occurrenceId: 'line-1' }]),
         preparedInOrder(revised, revised),
       );
@@ -395,7 +395,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
       expect(revalidated.generation).not.toBe(initial.generation);
       expect(revalidated.verificationReceipt.predicate).toEqual(initial.verificationReceipt.predicate);
       expect(
-        Schema.is(PricingPurposeEquivalenceResponseSchema)({
+        Schema.is(PricingPurposeEquivalenceAnswerSchema)({
           ...initial,
           verificationReceipt: {
             ...initial.verificationReceipt,
@@ -418,11 +418,11 @@ describe('Catalog Pricing-purpose equivalence read', () => {
       Effect.gen(function* rejectsCallerInferences() {
         const anchor = handoff({ equivalentSelectionKey: 'catalog-meaning:anchor' });
         const member = handoff({ equivalentSelectionKey: 'catalog-meaning:member', selection: otherSelection });
-        const original = yield* resolvePricingPurposeEquivalence(
+        const original = yield* resolveAlone(
           request(selection, [{ handoff: member, occurrenceId: 'same-caller-key' }]),
           preparedInOrder(anchor, member),
         );
-        const renamed = yield* resolvePricingPurposeEquivalence(
+        const renamed = yield* resolveAlone(
           request(selection, [{ handoff: member, occurrenceId: 'different-caller-key' }]),
           preparedInOrder(anchor, member),
         );
@@ -455,7 +455,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         selection: otherSelection,
         unitRuleRevision: 8,
       });
-      const staleUnit = yield* resolvePricingPurposeEquivalence(
+      const staleUnit = yield* resolveAlone(
         request(selection, [{ handoff: suppliedUnit, occurrenceId: 'unit-line' }]),
         preparedInOrder(anchor, currentUnit),
       );
@@ -469,7 +469,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         packageMeaningRevision: 11,
         selection: currentPackageSelection,
       });
-      const stalePackage = yield* resolvePricingPurposeEquivalence(
+      const stalePackage = yield* resolveAlone(
         request(selection, [{ handoff: suppliedPackage, occurrenceId: 'package-line' }]),
         preparedInOrder(anchor, currentPackage),
       );
@@ -487,7 +487,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
           form: { productRef, variantRef },
         },
       };
-      const staleParentage = yield* resolvePricingPurposeEquivalence(
+      const staleParentage = yield* resolveAlone(
         request(selection, [{ handoff: forgedPackageParentage, occurrenceId: 'package-parent-line' }]),
         preparedInOrder(anchor, suppliedPackage),
       );
@@ -513,7 +513,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         ownerRevision: 'commerce.catalog.quantity:owner-meaning',
         selection: otherSelection,
       });
-      const forged = yield* resolvePricingPurposeEquivalence(
+      const forged = yield* resolveAlone(
         request(selection, [{ handoff: assertedEquivalent, occurrenceId: 'forged-equivalence' }]),
         preparedInOrder(anchor, ownerMeaning),
       );
@@ -528,7 +528,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         ownerRevision: 'commerce.catalog.quantity:configuration-11',
         selection: currentConfiguredSelection,
       });
-      const staleConfiguration = yield* resolvePricingPurposeEquivalence(
+      const staleConfiguration = yield* resolveAlone(
         request(selection, [{ handoff: suppliedConfiguration, occurrenceId: 'configuration-line' }]),
         preparedInOrder(anchor, currentConfiguration),
       );
@@ -543,7 +543,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         ownerRevision: 'commerce.catalog.quantity:set-11',
         selection: currentSetSelection,
       });
-      const staleSet = yield* resolvePricingPurposeEquivalence(
+      const staleSet = yield* resolveAlone(
         request(selection, [{ handoff: suppliedSet, occurrenceId: 'set-line' }]),
         preparedInOrder(anchor, currentSet),
       );
@@ -563,7 +563,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         completeness: { ...current.completeness, ownerRevision: 'commerce.catalog.quantity:old' },
         ownerRevision: 'commerce.catalog.quantity:old',
       });
-      const result = yield* resolvePricingPurposeEquivalence(
+      const result = yield* resolveAlone(
         request(selection, [{ handoff: supplied, occurrenceId: 'line-1' }]),
         preparedInOrder(current, current),
       );
@@ -577,7 +577,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
     Effect.gen(function* detectsOwnerConflict() {
       const anchorMeaning = handoff({ equivalentSelectionKey: 'catalog-meaning:first' });
       const contradictoryMeaning = handoff({ equivalentSelectionKey: 'catalog-meaning:second' });
-      const result = yield* resolvePricingPurposeEquivalence(
+      const result = yield* resolveAlone(
         request(selection, [{ handoff: anchorMeaning, occurrenceId: 'line-1' }]),
         preparedInOrder(anchorMeaning, contradictoryMeaning),
       );
@@ -593,18 +593,15 @@ describe('Catalog Pricing-purpose equivalence read', () => {
   it.effect('returns retryable unavailable when the owner Current reader is unavailable', () =>
     Effect.gen(function* reportsUnavailableReader() {
       const current = handoff();
-      const result = yield* resolvePricingPurposeEquivalence(
-        request(selection, [{ handoff: current, occurrenceId: 'line-1' }]),
-        {
-          prepare: () =>
-            Effect.fail(
-              new CatalogPersistenceUnavailable({
-                code: 'catalog_persistence_unavailable',
-                reason: 'Catalog storage is unavailable',
-              }),
-            ),
-        },
-      );
+      const result = yield* resolveAlone(request(selection, [{ handoff: current, occurrenceId: 'line-1' }]), {
+        prepare: () =>
+          Effect.fail(
+            new CatalogPersistenceUnavailable({
+              code: 'catalog_persistence_unavailable',
+              reason: 'Catalog storage is unavailable',
+            }),
+          ),
+      });
 
       expect(result).toMatchObject({
         currentness: { effectiveAt, status: 'UNAVAILABLE' },
@@ -620,7 +617,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
       const cutoff = '2026-09-28T12:03:00.000Z';
       const prior = handoff({ cutoff, selection: packageSelection });
       const fresh = handoff({ selection: packageSelection });
-      const result = yield* resolvePricingPurposeEquivalence(
+      const result = yield* resolveAlone(
         request(packageSelection, [{ handoff: prior, occurrenceId: 'package' }]),
         preparedInOrder(fresh, fresh),
       );
@@ -662,7 +659,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         [fresh, short, 'CATALOG_EQUIVALENCE_STALE'],
         [fresh, missing, 'CATALOG_EQUIVALENCE_UNVERIFIABLE'],
       ] as const) {
-        const result = yield* resolvePricingPurposeEquivalence(
+        const result = yield* resolveAlone(
           request(selection, [{ handoff: prior, occurrenceId: 'package' }]),
           preparedInOrder(handoff(), current),
         );
@@ -676,7 +673,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
     Effect.gen(function* leasesBoundarylessSelections() {
       const lease = '2026-09-28T12:10:00.000Z';
       const boundaryless = handoff({ finiteValidity: false });
-      const result = yield* resolvePricingPurposeEquivalence(
+      const result = yield* resolveAlone(
         request(selection, [{ handoff: boundaryless, occurrenceId: 'line-1' }]),
         preparedInOrder(boundaryless, boundaryless),
       );
@@ -689,7 +686,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
 
       // A scheduled end later than the lease never extends it.
       const finite = handoff();
-      const mixed = yield* resolvePricingPurposeEquivalence(
+      const mixed = yield* resolveAlone(
         request(selection, [{ handoff: boundaryless, occurrenceId: 'line-1' }]),
         preparedInOrder(finite, boundaryless),
       );
@@ -708,7 +705,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         finiteValidity: false,
         selection: otherSelection,
       });
-      const result = yield* resolvePricingPurposeEquivalence(
+      const result = yield* resolveAlone(
         request(selection, [{ handoff: member, occurrenceId: 'line-1' }]),
         preparedInOrder(anchor, member),
       );
@@ -728,7 +725,7 @@ describe('Catalog Pricing-purpose equivalence read', () => {
         ...current,
         evidence: { ...current.evidence, purpose: 'CHECKOUT' },
       });
-      const result = yield* resolvePricingPurposeEquivalence(
+      const result = yield* resolveAlone(
         request(selection, [{ handoff: current, occurrenceId: 'line-1' }]),
         preparedInOrder(nonPricing, current),
       );
@@ -742,4 +739,93 @@ describe('Catalog Pricing-purpose equivalence read', () => {
       expectSchemaValid(result);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
+
+  it.effect('answers a mixed set as each question alone, and no refusal or failure touches another question', () =>
+    Effect.gen(function* answersMixedSet() {
+      const current = handoff();
+      const other = handoff({ equivalentSelectionKey: 'catalog-meaning:other', selection: otherSelection });
+      const revised = Schema.decodeUnknownSync(CatalogQuantityHandoffReadySchema)({
+        ...current,
+        hierarchyRevision: 'commerce.catalog.hierarchy:superseded',
+      });
+      const foreignTenant = '99999999-9999-4999-8999-999999999999';
+      const foreign = Schema.decodeUnknownSync(PricingPurposeEquivalenceQuestionSchema)(
+        JSON.parse(
+          JSON.stringify(request(selection, [{ handoff: current, occurrenceId: 'foreign' }])).replaceAll(
+            tenantId,
+            foreignTenant,
+          ),
+        ),
+      );
+      const unreadable = handoff({ selection: packageSelection });
+      const questions = [
+        request(selection, [{ handoff: current, occurrenceId: 'confirmed' }]),
+        request(selection, [
+          { handoff: current, occurrenceId: 'same' },
+          { handoff: other, occurrenceId: 'another-meaning' },
+        ]),
+        foreign,
+        request(selection, [{ handoff: revised, occurrenceId: 'superseded' }]),
+        request(packageSelection, [{ handoff: unreadable, occurrenceId: 'unreadable' }]),
+        request(otherSelection, [{ handoff: other, occurrenceId: 'confirmed-last' }]),
+      ];
+      const asked: CatalogQuantityHandoffRequest[][] = [];
+      const reader = oneByOne({
+        prepare: (input) => {
+          if (input.selection.packageOption !== undefined) {
+            return Effect.fail(
+              new CatalogPersistenceUnavailable({
+                code: 'catalog_persistence_unavailable',
+                reason: 'Catalog storage is unavailable',
+              }),
+            );
+          }
+          return Effect.succeed(
+            input.selection.variantRef.resourceId === otherSelection.variantRef.resourceId ? other : current,
+          );
+        },
+      });
+      const { answers } = yield* readPricingPurposeEquivalence({ questions }, tenantId, {
+        prepareTogether: (inputs) => {
+          asked.push([...inputs]);
+          return reader.prepareTogether(inputs);
+        },
+      });
+      expect(answers.map(({ outcome }) => outcome)).toEqual([
+        'CATALOG_EQUIVALENCE_CONFIRMED',
+        'CATALOG_EQUIVALENCE_NON_EQUIVALENT',
+        'NOT_FOUND',
+        'CATALOG_EQUIVALENCE_STALE',
+        'CATALOG_EQUIVALENCE_UNAVAILABLE',
+        'CATALOG_EQUIVALENCE_CONFIRMED',
+      ]);
+      expect(Schema.is(PricingPurposeEquivalenceResponseSchema)({ answers })).toBe(true);
+      const alone = yield* Effect.forEach(
+        questions,
+        (question) => readPricingPurposeEquivalence({ questions: [question] }, tenantId, reader),
+        { concurrency: 1 },
+      );
+      expect(answers).toEqual(alone.flatMap((response) => response.answers));
+
+      // Anchors, first members, then the only second member: no two handoffs of one question share a pass, nothing is
+      // read for another Tenant, and nothing more for a question Catalog already cannot answer.
+      expect(asked.map((inputs) => inputs.length)).toEqual([5, 4, 1]);
+      expect(asked.flat().some(({ selection: { productRef: product } }) => product.tenantId !== tenantId)).toBe(false);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it('takes from one to sixteen questions with at most five hundred members in all', () => {
+    const current = handoff();
+    const asking = (questions: number, members = 1) => ({
+      questions: Array.from({ length: questions }, () =>
+        request(
+          selection,
+          Array.from({ length: members }, (_, index) => ({ handoff: current, occurrenceId: `line-${index}` })),
+        ),
+      ),
+    });
+    const accepted = Schema.is(PricingPurposeEquivalenceRequestSchema);
+    expect([asking(0), asking(1), asking(16), asking(17)].map(accepted)).toEqual([false, true, true, false]);
+    expect([asking(2, 250), asking(2, 251)].map(accepted)).toEqual([true, false]);
+  });
 });

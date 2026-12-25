@@ -137,7 +137,7 @@ const ReadCurrentPayloadSchema = Schema.Struct({
   ...readEvidence,
   activeRevisionCount: Schema.Literal(1),
   current: StoredRevisionSummarySchema,
-  nextApplicabilityBoundary: Schema.optionalKey(Schema.NullOr(PricingInstantSchema)),
+  nextApplicabilityBoundary: PricingInstantSchema.pipe(Schema.NullOr, Schema.optionalKey),
   outcome: Schema.Literal('CURRENCY_SUPPORT_CURRENT'),
   schedule: StoredScheduleSchema,
   scheduleRevision: PricingCurrencySupportScheduleRevisionSchema,
@@ -166,7 +166,7 @@ const ReadAbsentPayloadSchema = Schema.Struct({
 const ReadConflictPayloadSchema = Schema.Struct({
   ...readEvidence,
   activeRevisionCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  candidateRevisionIds: Schema.optionalKey(Schema.Array(PricingCurrencySupportRevisionIdSchema)),
+  candidateRevisionIds: PricingCurrencySupportRevisionIdSchema.pipe(Schema.Array, Schema.optionalKey),
   outcome: Schema.Literal('CURRENCY_SUPPORT_CONFLICT'),
 });
 const ReadGapPayloadSchema = Schema.Struct({
@@ -209,7 +209,7 @@ export type StoredCurrencySupport = typeof StoredCurrencySupportSchema.Type;
 const CurrencySupportReadOutcomeSchema = Schema.Union([
   Schema.TaggedStruct('absent', { observedAt: PricingInstantSchema }),
   Schema.TaggedStruct('conflict', {
-    candidateRevisionIds: Schema.optionalKey(Schema.Array(PricingCurrencySupportRevisionIdSchema)),
+    candidateRevisionIds: PricingCurrencySupportRevisionIdSchema.pipe(Schema.Array, Schema.optionalKey),
     observedAt: PricingInstantSchema,
   }),
   Schema.TaggedStruct('gap', {

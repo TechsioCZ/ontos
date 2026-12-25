@@ -28,9 +28,14 @@ import {
   verifyRetainedQuotationValidity,
 } from '../../src/integrations/commitment-confirmation-production.ts';
 import { PricingFinalizationAuthorityUnavailable } from '../../src/integrations/order-finalization-owner-gateways.ts';
-import { PricingQuotationBackedConfirmationIssuanceFactory } from '../../src/services/quotation-backed-confirmation-issuance.service.ts';
-import { PricingQuotationRevalidationFactory } from '../../src/services/quotation-revalidation.service.ts';
 import {
+  makePricingQuotationRevalidationService,
+  PricingQuotationRevalidationFactory,
+} from '../../src/services/quotation-revalidation.service.ts';
+import { PricingQuotationBackedConfirmationIssuanceFactory } from '../../src/services/quotation-backed-confirmation-issuance.service.ts';
+import {
+  issue788IssuedAt,
+  issue788ExpiresAt,
   makeIssue788Binding,
   makeIssue788CommercialTotal,
   makeIssue788Quotation,
@@ -361,6 +366,59 @@ it.layer(withOwnerProofConfiguration(ownerProofConfiguration))('Retained quotati
         Match.orElse(({ _tag }) => _tag),
       );
       expect(expiry).toBe('QUOTATION_EXPIRED');
+    }),
+  );
+});
+
+it.layer(withOwnerProofConfiguration(ownerProofConfiguration))('Retained quotation timing', (suite) => {
+  suite.effect('signs the Order confirmation even when generating quotation evidence spans a clock tick', () =>
+    Effect.gen(function* confirmAcrossTick() {
+      yield* DateTime.makeUnsafe(issue788IssuedAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
+      const terms = yield* makeIssue788CommercialTotal();
+      const quotation = makeIssue788Quotation(terms);
+      const proof = yield* pricingCommitmentOwnerProof;
+      const service = makePricingQuotationRevalidationService({
+        authenticity: {
+          verify: Effect.fnUntraced(function* authenticate({ quotation: retained }) {
+            const evidence = yield* proof
+              .quotationEvidence(retained, DateTime.formatIso(yield* DateTime.now))
+              .pipe(Effect.orDie);
+            yield* TestClock.adjust(1);
+            return { evidence, kind: 'QUOTATION_AUTHENTIC' as const };
+          }),
+        },
+        binding: {
+          assess: () => Effect.succeed({ kind: 'EXACT_MATCH' as const, quotationRef: quotation.quotationRef }),
+        },
+        validity: { verify: verifyRetainedQuotationValidity },
+      });
+      const answer = yield* service.revalidate({
+        kind: 'REVALIDATE_PRICING_QUOTATION',
+        quotation,
+        requestedBinding: quotation.binding,
+      });
+      const result = yield* answer.kind === 'EXACT_REUSE' ? Effect.succeed(answer) : Effect.die(answer.kind);
+      expect(result.evaluatedAt).toBe(issue788IssuedAt);
+      const unsigned = {
+        binding: makeIssue788Binding(terms),
+        expiresAt: issue788ExpiresAt,
+        issuedAt: result.evaluatedAt,
+        source: {
+          kind: 'QUOTATION_BACKED' as const,
+          materialEvidence: quotation.materialEvidence,
+          quotationRevalidation: result,
+        },
+        terms,
+      };
+      const signed = yield* proof.issueProof(unsigned);
+      expect(yield* proof.verifyProof({ ...unsigned, ...signed, kind: 'PRICING_COMMITMENT_CONFIRMATION' })).toBe(true);
+      yield* DateTime.makeUnsafe(quotation.validity.validUntil).pipe(DateTime.toEpochMillis, TestClock.setTime);
+      const expired = yield* service.revalidate({
+        kind: 'REVALIDATE_PRICING_QUOTATION',
+        quotation,
+        requestedBinding: quotation.binding,
+      });
+      expect(expired.kind).toBe('EXPIRED');
     }),
   );
 });

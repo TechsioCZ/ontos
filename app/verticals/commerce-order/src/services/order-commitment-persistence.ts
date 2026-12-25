@@ -5,7 +5,7 @@ import { PricingQuotationBindingSchema, PricingQuotationIssuedSchema } from '@ap
 import type { ConsumeOrderPurchaseApprovalResult } from '@app/commerce-customer-context/api/consume-order-purchase-approval-action';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema, Predicate } from 'effect';
 import { Hex } from 'effect/encoding';
 import {
@@ -149,13 +149,16 @@ const canonicalJson = (value: Schema.Json): Schema.Json => {
   }
   return value;
 };
+export const hashOrderIdentity = (encoded: Schema.Json) =>
+  Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(canonicalJson(encoded)).pipe(
+    Effect.map((value) => Hex.encode(sha256(utf8ToBytes(value)))),
+  );
 /** Sorted JSON object keys keep the exact identity stable across PostgreSQL JSONB round trips. */
 export const computeOrderBundleHash = (
   bundle: Omit<OrderAcceptanceBundle, 'bundleHash'> & { readonly bundleHash?: string },
 ) =>
   Schema.encodeEffect(Schema.toCodecJson(BundleIdentitySchema))(bundle).pipe(
-    Effect.flatMap((encoded) => Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(canonicalJson(encoded))),
-    Effect.map((encoded) => Hex.encode(sha256(utf8ToBytes(encoded)))),
+    Effect.flatMap(hashOrderIdentity),
     Effect.mapError(unavailable),
   );
 
@@ -543,7 +546,7 @@ export interface OrderCommitmentPersistence {
   readonly findIntent: (
     ref: ResourceRef,
     lock?: boolean,
-  ) => Effect.Effect<FinalizationIntentRow, OrderCommitmentRejected>;
+  ) => Effect.Effect<FinalizationIntentRow & { readonly buyerPrincipalId: string }, OrderCommitmentRejected>;
   readonly intentRef: (row: FinalizationIntentRow) => OrderIntentRef;
   readonly load: (
     binding: OrderFinalBinding,
@@ -785,7 +788,7 @@ export const makeOrderCommitmentPersistence = (
           ),
         )
         .pipe(Effect.mapError(unavailable));
-      if (attempt === undefined) {
+      if (attempt === undefined || attempt.buyerPrincipalId === null) {
         return yield* rejected('order_commitment_not_found', 'Prepared Order evidence is unavailable');
       }
       // Pricing and Customer Context verify a preparation on behalf of its buyer, never another subject.
@@ -843,7 +846,7 @@ export const makeOrderCommitmentPersistence = (
           ),
         )
         .pipe(Effect.mapError(unavailable));
-      if (attempt === undefined) {
+      if (attempt === undefined || attempt.buyerPrincipalId === null) {
         return yield* unavailable();
       }
       // The buyer is an immutable owner row fact. It never comes from the service caller or its payload.
@@ -942,6 +945,7 @@ export const makeOrderCommitmentPersistence = (
           eq(commitmentAttempts.tenantId, ownerScope.tenantId),
           eq(commitmentAttempts.legalEntityId, ownerScope.legalEntityId),
           eq(commitmentAttempts.buyerPrincipalId, buyerPrincipalId),
+          isNull(commitmentAttempts.submissionId),
           eq(commitmentAttempts.commitmentCorrelationId, input.commitmentCorrelationId),
         ),
       )
@@ -1005,6 +1009,7 @@ export const makeOrderCommitmentPersistence = (
           eq(commitmentAttempts.tenantId, ownerScope.tenantId),
           eq(commitmentAttempts.legalEntityId, ownerScope.legalEntityId),
           eq(commitmentAttempts.buyerPrincipalId, buyerPrincipalId),
+          isNull(commitmentAttempts.submissionId),
           eq(commitmentAttempts.commitmentCorrelationId, input.commitmentCorrelationId),
         ),
       )
@@ -1348,11 +1353,11 @@ export const makeOrderCommitmentPersistence = (
     }
     const query = transaction.select().from(finalizationIntents).where(intentWhere(ref.resourceId));
     const [row] = yield* (lock === true ? query.for('update') : query).pipe(Effect.mapError(unavailable));
-    if (row === undefined || !sameRef(ref, intentRef(row))) {
+    if (row === undefined || row.buyerPrincipalId === null || !sameRef(ref, intentRef(row))) {
       return yield* rejected('order_commitment_not_found', 'The original finalization intent was not found');
     }
     yield* requireBuyerSubject(scope.principalId, row.buyerPrincipalId);
-    return row;
+    return { ...row, buyerPrincipalId: row.buyerPrincipalId };
   });
   const originalIntent = Effect.fn('OrderCommitment.originalIntent')(function* originalIntent(
     stage: 'PREPARE' | 'PROOF',
@@ -1401,7 +1406,7 @@ export const makeOrderCommitmentPersistence = (
     const data = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(OrderProofIntentDataSchema))(row.data).pipe(
       Effect.mapError(unavailable),
     );
-    if (row.stage !== 'PROOF') {
+    if (row.stage !== 'PROOF' || row.buyerPrincipalId === null) {
       return yield* conflict();
     }
     const [currentAttempt] = yield* transaction
@@ -1722,7 +1727,7 @@ export const makeOrderCommitmentPersistence = (
         ),
       )
       .pipe(Effect.mapError(unavailable));
-    if (attempt === undefined) {
+    if (attempt === undefined || attempt.buyerPrincipalId === null) {
       return yield* conflict();
     }
     yield* requireBuyerSubject(scope.principalId, attempt.buyerPrincipalId);

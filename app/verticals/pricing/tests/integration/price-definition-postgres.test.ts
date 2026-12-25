@@ -1140,7 +1140,7 @@ it.live('looks up one exact Current Price with authoritative absence and tenant 
           actingPrincipalId: principalId,
           actionInvocationId: 'e7630000-0000-4000-8000-000000000011',
           effectivePeriod: {
-            effectiveFrom: DateTime.formatIso(DateTime.add(evaluationTime, { hours: 1 })),
+            effectiveFrom: evaluationTime.pipe(DateTime.add({ hours: 1 }), DateTime.formatIso),
             effectiveTo: null,
           },
           expectedScheduleRevision: 1,

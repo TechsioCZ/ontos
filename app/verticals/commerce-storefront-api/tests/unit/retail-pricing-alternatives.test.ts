@@ -39,7 +39,9 @@ import { answeredOutcome, ownerFactsOf } from '../../api/ingress/channel-telemet
 import type { OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
 import { AdmittedRouteDeadline } from '../../api/ingress/channel-routes.ts';
 import { answerSearchList, readVerifiedRetailListing } from '../../api/ingress/search-ingress.ts';
+import { RetailReadWindow } from '../../api/ingress/discovery-transport.ts';
 import {
+  customerPriceContext,
   PRICING_ANSWER_RESERVE_MILLIS,
   readRetailPricingAlternatives,
 } from '../../api/ingress/retail-pricing-alternatives.ts';
@@ -318,11 +320,15 @@ const run = (
       }
       return routes.get(path)?.clone() ?? new Response(null, { status: 404 });
     };
-    const result = yield* readRetailPricingAlternatives(channel, pageInput, retail, languageTag, finishBy).pipe(
-      provideListingDeadline,
-      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
-      Effect.result,
-    );
+    const window = new RetailReadWindow(channel.startedAtMillis, finishBy);
+    const result = yield* readRetailPricingAlternatives(
+      channel,
+      pageInput,
+      retail,
+      languageTag,
+      window,
+      customerPriceContext(channel, retail, window),
+    ).pipe(provideListingDeadline, Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)), Effect.result);
     const sent = yield* Queue.clear(requests);
     const pricing = sent.find(
       (request) => new URL(request.url).pathname === '/pricing-api/reads/current-pricing-alternatives',
@@ -773,10 +779,11 @@ const firstProof = 'ccc:discovery:v1:0123456789abcdef.0123456789abcdef01234567';
 const secondProof = 'ccc:discovery:v1:9876543210abcdef.9876543210abcdef01234567';
 const proofPath = '/commerce-customer-context-api/reads/issue-storefront-discovery-proof';
 const searchPath = '/commerce-search-api/reads/storefront-product-search';
+/** The storefront context is asked beside the first Search, which is asked as soon as the proof is issued. */
 const listingGrants = [
   'customer:commerce-customer-context',
-  'workload:commerce-search',
   'workload:commerce-customer-context',
+  'workload:commerce-search',
   'customer:commerce-customer-context',
   'customer:pricing',
   'customer:commerce-customer-context',
@@ -942,9 +949,9 @@ const listingFixture = <A, E, R>(
     });
     const renewedProof = () =>
       recheck === 'denied' ? { outcome: 'DENIED' } : proof(recheck === 'replay' ? firstProof : secondProof);
-    const script = [
-      [proofPath, proof(firstProof)],
-      [searchPath, first],
+    const proofAnswers = [proof(firstProof), renewedProof()];
+    const searchAnswers = [first, second];
+    const contextAndPrices = new Map<string, unknown>([
       [
         '/commerce-customer-context-api/reads/storefront-purchasing-context',
         Schema.decodeUnknownSync(StorefrontPurchasingContextViewSchema)({ ...scope, marketContextRef: 'market' }),
@@ -954,9 +961,7 @@ const listingFixture = <A, E, R>(
         Schema.decodeUnknownSync(CustomerPurchasingContextViewSchema)(issued),
       ],
       ['/pricing-api/reads/current-pricing-alternatives', pricingAnswer(discovery, { absent, expire, rejectedPrices })],
-      [proofPath, renewedProof()],
-      [searchPath, second],
-    ] as const;
+    ]);
     const requests = yield* Queue.unbounded<Request>();
     const returning = yield* Queue.unbounded<() => void>();
     yield* Effect.forEach((delay: number) =>
@@ -964,21 +969,25 @@ const listingFixture = <A, E, R>(
         Effect.flatMap((resume) => TestClock.setTime(now + delay).pipe(Effect.andThen(Effect.sync(resume)))),
       ),
     )(receiptAt === proofAt ? [proofAt] : [proofAt, receiptAt]).pipe(Effect.forkScoped);
-    let index = 0;
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const request = new Request(input, init);
       Queue.offerUnsafe(requests, request);
-      const step = script[index];
-      index += 1;
-      if (step === undefined || new URL(request.url).pathname !== step[0]) {
+      const { pathname } = new URL(request.url);
+      const scripted = new Map<string, unknown[]>([
+        [proofPath, proofAnswers],
+        [searchPath, searchAnswers],
+      ]).get(pathname);
+      const answer = scripted === undefined ? contextAndPrices.get(pathname) : scripted.shift();
+      if (answer === undefined) {
         return new Response(null, { status: 404 });
       }
-      if (index === 6 || (receiptAt !== proofAt && index === 7)) {
+      // Only the renewed observation is delayed.
+      if (scripted?.length === 0 && (pathname === proofPath || receiptAt !== proofAt)) {
         const resumed = Promise.withResolvers<null>();
         Queue.offerUnsafe(returning, () => resumed.resolve(null));
         await resumed.promise;
       }
-      return Response.json(step[1]);
+      return Response.json(answer);
     };
     const state = ChannelRequestState.of({
       answered: yield* Ref.make(answeredOutcome({})),
@@ -994,11 +1003,16 @@ const listingFixture = <A, E, R>(
     const sent = yield* Queue.clear(requests);
     const recheckEnd = second === undefined ? listingGrants.length - 1 : listingGrants.length;
     const pricingEnd = rejectedPrices === undefined ? recheckEnd : 5;
-    const expected = listingGrants
-      .slice(0, mismatch === undefined ? pricingEnd : 2)
-      .map((grant, position) => `${grant}:${position}`);
-    expect(yield* Ref.get(grants)).toStrictEqual(expected);
-    expect(sent.map((request) => request.headers.get('authorization'))).toStrictEqual(expected);
+    const expected = listingGrants.slice(0, pricingEnd).map((grant, position) => `${grant}:${position}`);
+    const taken = yield* Ref.get(grants);
+    if (mismatch === undefined) {
+      expect(taken).toStrictEqual(expected);
+      expect(sent.map((request) => request.headers.get('authorization'))).toStrictEqual(expected);
+    } else {
+      // A page that needs no price: at most the context begun beside Search was asked, never Pricing or a renewal.
+      expect(taken).toStrictEqual(expected.slice(0, taken.length));
+      expect(taken.length === 3 || taken.length === 4).toBe(true);
+    }
     const bodies = yield* Effect.forEach((request: Request) => Effect.promise(() => request.json()))(sent);
     return { bodies, deadlines: yield* Ref.get(deadlines), result, trail: yield* Ref.get(owners) };
   });
@@ -1009,6 +1023,7 @@ const verifyListing = listingFixture((channel, overrides) =>
     { ...listingPayload, ...overrides },
     channel,
     DateTime.toEpochMillis(DateTime.makeUnsafe(validUntil)),
+    () => Effect.void,
   ),
 );
 const askForPrices = (channel: StorefrontCustomerChannelContext) =>
@@ -1160,8 +1175,8 @@ it.effect('reissues discovery and repeats one-unit Search after pricing the orig
     }));
     expect(bodies).toStrictEqual([
       discovery,
-      search(firstProof),
       { channel: 'B2C', marketId },
+      search(firstProof),
       { marketContextRef: 'market', subject: { kind: 'RETAIL', profileId } },
       { purchases },
       discovery,

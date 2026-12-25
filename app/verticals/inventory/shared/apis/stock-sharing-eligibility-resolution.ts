@@ -6,15 +6,12 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import {
   StockSharingCommerceContextEvidenceSchema,
   StockSharingEligibilityDecisionSchema,
+  StockSharingEligibilityRejected,
   StockSharingEligibilityScopeSchema,
 } from '../domain/stock-sharing-eligibility.ts';
-import { StockSharingEligibilityResolutionDomainPolicyProblemSchema } from './stock-sharing-eligibility-resolution-domain-policy-problem.ts';
+import { INVENTORY_READ_ITEMS_MAXIMUM } from '../inventory-launch-scope.ts';
 import { StockSharingEligibilityResolutionDomainUnavailableProblemSchema } from './stock-sharing-eligibility-resolution-domain-unavailable-problem.ts';
 
-export {
-  type StockSharingEligibilityResolutionDomainPolicyProblem,
-  StockSharingEligibilityResolutionDomainPolicyProblemSchema,
-} from './stock-sharing-eligibility-resolution-domain-policy-problem.ts';
 export {
   type StockSharingEligibilityResolutionDomainUnavailableProblem,
   StockSharingEligibilityResolutionDomainUnavailableProblemSchema,
@@ -23,11 +20,24 @@ export {
 export const StockSharingEligibilityResolutionRequestSchema = Schema.Struct({
   /** Commerce-owner evidence, not caller-authenticated truth established by this Read. */
   commerceContextEvidence: StockSharingCommerceContextEvidenceSchema,
-  scope: StockSharingEligibilityScopeSchema,
+  scopes: Schema.Array(StockSharingEligibilityScopeSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(INVENTORY_READ_ITEMS_MAXIMUM),
+  ),
 });
 export type StockSharingEligibilityResolutionRequest = typeof StockSharingEligibilityResolutionRequestSchema.Type;
+/** What Inventory says of one Stock Position in that context. One it does not establish says nothing of the others. */
+export const StockSharingEligibilityAnswerSchema = Schema.Union([
+  Schema.Struct({ decision: StockSharingEligibilityDecisionSchema, outcome: Schema.Literal('ELIGIBLE') }),
+  Schema.Struct({
+    outcome: Schema.Literal('NOT_ESTABLISHED'),
+    reasonCode: StockSharingEligibilityRejected.fields.reason,
+  }),
+]);
+export type StockSharingEligibilityAnswer = typeof StockSharingEligibilityAnswerSchema.Type;
 export const StockSharingEligibilityResolutionResponseSchema = Schema.Struct({
-  decision: StockSharingEligibilityDecisionSchema,
+  /** One answer per scope, in the order asked. */
+  answers: Schema.Array(StockSharingEligibilityAnswerSchema),
 });
 export type StockSharingEligibilityResolutionResponse = typeof StockSharingEligibilityResolutionResponseSchema.Type;
 
@@ -87,7 +97,6 @@ export const StockSharingEligibilityResolutionApi = HttpApi.make('StockSharingEl
         StockSharingEligibilityResolutionNotFoundProblemSchema,
         StockSharingEligibilityResolutionPolicyConflictProblemSchema,
         StockSharingEligibilityResolutionPolicyProblemSchema,
-        StockSharingEligibilityResolutionDomainPolicyProblemSchema,
         StockSharingEligibilityResolutionDomainUnavailableProblemSchema,
         StockSharingEligibilityResolutionUnavailableProblemSchema,
         StockSharingEligibilityResolutionInternalProblemSchema,

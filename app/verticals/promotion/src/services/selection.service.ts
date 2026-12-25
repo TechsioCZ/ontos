@@ -2,6 +2,7 @@
 import { PricingCommercialScopeSchema } from '@app/pricing-contracts/domain/pricing-commercial-scope';
 import type { PricingCommercialScope } from '@app/pricing-contracts/domain/pricing-commercial-scope';
 import {
+  PricingExactDecimalSchema,
   PricingExactNonNegativeDecimalSchema,
   addPricingExactDecimals,
   comparePricingExactDecimals,
@@ -80,6 +81,33 @@ const scopeEligible = (candidate: PromotionCandidate, context: PromotionSelectio
     : isPromotionProspectivelyUsable(candidate.promotion, context.at)) &&
   candidate.promotion.meaning.eligibility.commercialScopes.some((scope) => sameScope(scope, context.commercialScope));
 
+const hasPositiveConfiguredBenefit = (candidate: PromotionCandidate): boolean => {
+  const { meaning } = candidate.promotion;
+  return (
+    isMonetaryPromotion(meaning) &&
+    (meaning.benefit.kind === 'FIXED_MONETARY_AMOUNT'
+      ? meaning.benefit.amount !== '0'
+      : meaning.benefit.percentage !== '0')
+  );
+};
+
+/**
+ * Whether an automatic offer could reach this purchase at all, before any amount or monetary basis is
+ * known: Current, in this commercial scope and eligible for at least one original occurrence.
+ */
+export const hasReachableAutomaticCartPromotion = (
+  promotions: readonly PromotionLifecycleRecord[],
+  occurrences: readonly PromotionOccurrence[],
+  context: PromotionSelectionContext,
+): boolean =>
+  promotions.some(
+    (promotion) =>
+      promotion.meaning.family === 'AUTOMATIC_CART' &&
+      hasPositiveConfiguredBenefit({ promotion }) &&
+      scopeEligible({ promotion }, context) &&
+      occurrences.some((occurrence) => isPromotionOccurrenceEligible(promotion.meaning, occurrence)),
+  );
+
 /** Only owner-side management composition can opt into a hypothetical draft calculation. */
 const validateCandidateContexts = (candidates: readonly PromotionCandidate[], context: PromotionSelectionContext) =>
   Effect.forEach(
@@ -116,16 +144,6 @@ const hasActivation = (candidate: PromotionCandidate, context: PromotionSelectio
   candidate.promotion.meaning.activation !== 'VOUCHER' ||
   candidate.voucherId !== undefined ||
   (candidate.preview === 'EXPLICIT_DRAFT_PREVIEW' && context.evaluationMode === 'MANAGEMENT_PREVIEW');
-
-const hasPositiveConfiguredBenefit = (candidate: PromotionCandidate): boolean => {
-  const { meaning } = candidate.promotion;
-  return (
-    isMonetaryPromotion(meaning) &&
-    (meaning.benefit.kind === 'FIXED_MONETARY_AMOUNT'
-      ? meaning.benefit.amount !== '0'
-      : meaning.benefit.percentage !== '0')
-  );
-};
 
 const decimalFailure = <Cause>(cause: Cause) =>
   new PromotionSelectionFailure({
@@ -181,6 +199,9 @@ const applicationRefs = (candidate: PromotionCandidate, tenantId: string) => {
   };
 };
 
+/** Only a positive amount is eligible capacity; a zero or negative line is kept but receives nothing. */
+const positiveCapacity = (amount: string): string => (comparePricingExactDecimals(amount, '0') > 0 ? amount : '0');
+
 /** A fresh owner issuance assigns application IDs later; selection and proof replay do not mint identities. */
 export const selectMerchandisePromotions = Effect.fn('PromotionSelection.merchandise')(function* select(
   request: PromotionMerchandiseSelectionRequest,
@@ -216,7 +237,7 @@ export const selectMerchandisePromotions = Effect.fn('PromotionSelection.merchan
       );
       if (
         occurrence.selection.productRef.tenantId !== request.tenantId ||
-        !Schema.is(PricingExactNonNegativeDecimalSchema)(line.inputAmount)
+        !Schema.is(PricingExactDecimalSchema)(line.inputAmount)
       ) {
         return yield* failure(
           'INVALID_REQUEST',
@@ -245,7 +266,7 @@ export const selectMerchandisePromotions = Effect.fn('PromotionSelection.merchan
         );
       }
       const result = yield* applyPromotionMonetaryEffect({
-        capacity: line.inputAmount,
+        capacity: positiveCapacity(line.inputAmount),
         currencyCode: 'CZK',
         effect: meaning.benefit,
       });
@@ -308,7 +329,7 @@ export const selectMerchandisePromotions = Effect.fn('PromotionSelection.merchan
   const hasPositiveCapacity = (candidate: PromotionCandidate) =>
     lines.some(
       (line) =>
-        line.exactRemainingAmount !== '0' &&
+        positiveCapacity(line.exactRemainingAmount) !== '0' &&
         isPromotionOccurrenceEligible(candidate.promotion.meaning, line.occurrence),
     );
   const canApplyBenefit = (candidate: PromotionCandidate) =>
@@ -326,7 +347,7 @@ export const selectMerchandisePromotions = Effect.fn('PromotionSelection.merchan
         recipients: lines.map((line) => ({
           eligible: isPromotionOccurrenceEligible(meaning, line.occurrence),
           occurrenceId: line.occurrence.occurrenceId,
-          remainingCapacity: line.exactRemainingAmount,
+          remainingCapacity: positiveCapacity(line.exactRemainingAmount),
         })),
       });
       if (outcome.outcome !== 'NOT_APPLICABLE') {
@@ -363,7 +384,7 @@ export const selectMerchandisePromotions = Effect.fn('PromotionSelection.merchan
     recipients: lines.map((line) => ({
       eligible: isPromotionOccurrenceEligible(meaning, line.occurrence),
       occurrenceId: line.occurrence.occurrenceId,
-      remainingCapacity: line.exactRemainingAmount,
+      remainingCapacity: positiveCapacity(line.exactRemainingAmount),
     })),
   });
   if (result.outcome === 'NOT_APPLICABLE') {

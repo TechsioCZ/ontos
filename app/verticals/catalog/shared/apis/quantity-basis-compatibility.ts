@@ -15,7 +15,7 @@ import {
 
 export type QuantityBasisCompatibilityRequest = typeof QuantityBasisCompatibilityRequestSchema.Type;
 
-export const QuantityBasisCompatibilityResponseSchema = Schema.Union([
+export const QuantityBasisCompatibilityAnswerSchema = Schema.Union([
   CatalogQuantityBasisNoConversionRequiredSchema,
   CatalogQuantityBasisCompatibleConversionSchema,
   CatalogQuantityBasisIncompatibleSchema,
@@ -23,6 +23,18 @@ export const QuantityBasisCompatibilityResponseSchema = Schema.Union([
   CatalogQuantityBasisUnavailableSchema,
   CatalogQuantityBasisUnverifiableSchema,
 ]);
+export type QuantityBasisCompatibilityAnswer = typeof QuantityBasisCompatibilityAnswerSchema.Type;
+
+export const QuantityBasisCompatibilityResponseSchema = Schema.Struct({
+  /** One answer per question, in the order asked. A question Catalog refuses says nothing about the others. */
+  answers: Schema.Array(
+    Schema.Union([
+      ...QuantityBasisCompatibilityAnswerSchema.members,
+      /** The selection is no Product of the trusted Tenant. */
+      Schema.Struct({ outcome: Schema.Literal('NOT_FOUND') }),
+    ]),
+  ),
+});
 export type QuantityBasisCompatibilityResponse = typeof QuantityBasisCompatibilityResponseSchema.Type;
 
 export const QuantityBasisCompatibilityAuthenticationProblemSchema = makeProblemDetailsSchema(

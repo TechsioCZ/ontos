@@ -5,13 +5,12 @@ import type { ActionCollectorError, ActionHandlerContext } from '@app/core-runti
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { PromotionIssuedProofSchema, PromotionProofIdSchema } from '../../shared/apis/preview-promotions.ts';
+import type { PromotionProofHandleSchema } from '../../shared/apis/preview-promotions.ts';
 import {
-  PromotionEvaluationRequestSchema,
-  PromotionIssuedProofSchema,
-  PromotionProofHandleSchema,
-  PromotionProofIdSchema,
-} from '../../shared/apis/preview-promotions.ts';
-import { PromotionDeliveryMethodRefSchema } from '../../shared/resources/promotion.ts';
+  IssuePromotionProofPayloadSchema,
+  IssuePromotionProofResultSchema,
+} from '../../shared/domain/promotion-proof-issue.ts';
 import { promotionEvaluationFactory, PromotionEvaluationFailure } from '../services/evaluation.service.ts';
 import type { PromotionExternalFactSource } from '../services/evaluation.service.ts';
 import { PromotionPersistenceUnavailable, PromotionStateConflict } from '../services/persistence.service.ts';
@@ -31,18 +30,6 @@ import {
 } from '../services/proof.service.ts';
 
 const MODULE_KEY = 'commerce.promotion';
-const reason = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500), Schema.isTrimmed());
-export const IssuePromotionProofPayloadSchema = Schema.Union([
-  Schema.Struct({ reason, request: PromotionEvaluationRequestSchema, stage: Schema.Literal('MERCHANDISE') }),
-  Schema.Struct({
-    merchandiseProofId: PromotionProofIdSchema,
-    reason,
-    request: PromotionEvaluationRequestSchema,
-    selectedOffer: PromotionDeliveryMethodRefSchema,
-    stage: Schema.Literal('SHIPPING'),
-  }),
-]);
-const IssuePromotionProofResultSchema = PromotionProofHandleSchema;
 const ProofAuditSchema = Schema.Struct({
   generation: Schema.Int,
   proofId: PromotionProofIdSchema,
@@ -70,17 +57,14 @@ export const handleIssuePromotionProof = Effect.fn('IssuePromotionProofAction.ha
   typeof ActionErrorSchema.Type | ActionCollectorError,
   SecureRandom.SecureRandom | PromotionExternalFactSource
 > {
+  const { evaluation, proofPort } = yield* context.services.withPricingBasis(payload.pricingBasis);
   yield* context.services.persistence.lockForWrite;
   const crypto = yield* SecureRandom.SecureRandom;
   const proofId = yield* crypto.uuidV4();
   const calculation =
     payload.stage === 'MERCHANDISE'
-      ? yield* context.services.evaluation.evaluateMerchandise(payload.request)
-      : yield* context.services.evaluation.evaluateShipping(
-          payload.request,
-          payload.merchandiseProofId,
-          payload.selectedOffer,
-        );
+      ? yield* evaluation.evaluateMerchandise(payload.request)
+      : yield* evaluation.evaluateShipping(payload.request, payload.merchandiseProofId, payload.selectedOffer);
   const issuedAt = calculation.result.operationAt;
   const completenessEvidence = yield* createPromotionCompletenessEvidence(
     calculation.request,
@@ -121,7 +105,7 @@ export const handleIssuePromotionProof = Effect.fn('IssuePromotionProofAction.ha
     ),
   );
   yield* context.services.persistence.storeProof(proof, payload.reason);
-  yield* verifyPromotionProof(context.services.proofPort, {
+  yield* verifyPromotionProof(proofPort, {
     at: issuedAt,
     claim: 'CURRENT',
     handle: { proofId, tenantId: context.scope.tenantId },
@@ -140,6 +124,14 @@ export const handleIssuePromotionProof = Effect.fn('IssuePromotionProofAction.ha
 
 export const issuePromotionProofAction = defineAction(
   {
+    accessActor: {
+      callers: ['pricing'],
+      // Reserved for a consumer that commits to a price (#900, #901 are parked): a price read asks the verify Read
+      // and never calls this Action. `rights` keeps a relayed customer, who holds no such capability, out of it.
+      reason:
+        'Reserved for the Pricing consumer that commits to a price, which states its own pre-Promotion basis. A price read never calls it.',
+      subject: 'rights',
+    },
     accessDeclaration: {
       key: 'commerce.promotion.promotion-proof.issue',
       kind: 'action',

@@ -21,6 +21,7 @@ import { commerceSearchManifest } from '../../verticals/commerce-search/vertical
 import { commerceStorefrontApiManifest } from '../../verticals/commerce-storefront-api/vertical.manifest.ts';
 import { communicationsManifest } from '../../verticals/communications/vertical.manifest.ts';
 import { contentManifest } from '../../verticals/content/vertical.manifest.ts';
+import { deliveryManifest } from '../../verticals/delivery/vertical.manifest.ts';
 import { inventoryManifest } from '../../verticals/inventory/vertical.manifest.ts';
 import { partyRegistryManifest } from '../../verticals/party-registry/vertical.manifest.ts';
 import { paymentManifest } from '../../verticals/payment/vertical.manifest.ts';
@@ -76,6 +77,7 @@ const manifests = {
   content: contentManifest,
   crm: crmManifest,
   'crm-activities': crmActivitiesManifest,
+  delivery: deliveryManifest,
   'facility-operations': facilityOperationsManifest,
   'finance-billing': financeBillingManifest,
   inventory: inventoryManifest,
@@ -201,6 +203,12 @@ const notIndexed = {
   'commerce-search': {},
   'commerce-storefront-api': {},
   communications: {},
+  delivery: {
+    'commerce.delivery.delivery-method': nothingToSearch,
+    'commerce.delivery.delivery-offer': nothingToSearch,
+    'commerce.delivery.pickup-destination': nothingToSearch,
+    'commerce.delivery.shipping-charge': nothingToSearch,
+  },
   pricing: {
     'commerce.pricing.commercial-fee': nothingToSearch,
     'commerce.pricing.price': nothingToSearch,

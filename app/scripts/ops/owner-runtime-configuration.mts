@@ -61,6 +61,7 @@ const COMMUNICATIONS_UNIT = 'communications';
 const STOREFRONT_API_UNIT = 'commerce-storefront-api';
 const CONTENT_UNIT = 'content';
 const CHANNEL_PUBLICATION_UNIT = 'channel-publication';
+const DELIVERY_UNIT = 'delivery';
 const SYMMY_INTEGRATION_UNIT = 'symmy-integration';
 
 /** An owner API the Cloudflare Worker calls by URL on the owner's custom domain. */
@@ -157,6 +158,12 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     credentialVariables: [],
     operatorValues: [],
     unitId: CONTENT_UNIT,
+  },
+  {
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    operatorValues: [],
+    unitId: DELIVERY_UNIT,
   },
   {
     apiDependencies: [

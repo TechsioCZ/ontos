@@ -6,23 +6,18 @@ import {
   StockSharingEligibilityResolutionRequestSchema,
   StockSharingEligibilityResolutionResponseSchema,
 } from '../../shared/apis/stock-sharing-eligibility-resolution.ts';
-import type { StockSharingEligibilityResolutionRequest } from '../../shared/apis/stock-sharing-eligibility-resolution.ts';
-import {
-  StockSharingEligibilityRejected,
-  TrustedCurrentCommercePurchasingContextSchema,
-} from '../../shared/domain/stock-sharing-eligibility.ts';
+import type {
+  StockSharingEligibilityAnswer,
+  StockSharingEligibilityResolutionRequest,
+} from '../../shared/apis/stock-sharing-eligibility-resolution.ts';
+import { TrustedCurrentCommercePurchasingContextSchema } from '../../shared/domain/stock-sharing-eligibility.ts';
 import { StockSharingEligibilityUnavailable } from '../../shared/domain/stock-sharing-eligibility-unavailable.ts';
 import { stockSharingEligibilityPersistenceForScope } from '../persistence/stock-sharing-eligibility-repository.ts';
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- Core invokes this generated transaction-scoped owner factory only after the governed Read scope gate; expires: 2027-03-31.
 import { makeStockSharingEligibilityEvaluator } from '../services/stock-sharing-eligibility-service.ts';
 import { onlyThroughAvailability } from './availability-relayed-workload.ts';
 
-export const StockSharingEligibilityResolutionDomainErrorSchema = Schema.Union([
-  StockSharingEligibilityRejected,
-  StockSharingEligibilityUnavailable,
-]);
-export type StockSharingEligibilityResolutionDomainError =
-  typeof StockSharingEligibilityResolutionDomainErrorSchema.Type;
+export type StockSharingEligibilityResolutionDomainError = StockSharingEligibilityUnavailable;
 
 type StockSharingEligibilityResolutionService = Pick<
   ReturnType<typeof makeStockSharingEligibilityEvaluator>,
@@ -31,11 +26,9 @@ type StockSharingEligibilityResolutionService = Pick<
 
 const MODULE_KEY = 'commerce.inventory';
 
-const scopeMismatch = () =>
-  new StockSharingEligibilityRejected({
-    code: 'stock_sharing_eligibility_rejected',
-    reason: 'POSITION_SCOPE_MISMATCH',
-  });
+const notEstablished = (
+  reasonCode: Extract<StockSharingEligibilityAnswer, { readonly outcome: 'NOT_ESTABLISHED' }>['reasonCode'],
+): StockSharingEligibilityAnswer => ({ outcome: 'NOT_ESTABLISHED', reasonCode });
 
 const stockSharingEligibilityResolutionEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -50,7 +43,7 @@ export const stockSharingEligibilityResolutionRead = defineRead(
     accessActor: {
       callers: ['availability'],
       reason:
-        'Availability asks whether one Stock Position is shared into the verified purchasing context of the subject',
+        'Availability asks whether each candidate Stock Position is shared into the verified purchasing context of the subject',
       subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client', 'commerce.channel-publication.owner-reads'],
     },
@@ -67,7 +60,7 @@ export const stockSharingEligibilityResolutionRead = defineRead(
       reason: 'Availability relays the publication builder to state the availability of the offers in a feed',
       workloads: ['commerce.channel-publication.owner-reads'],
     },
-    domainErrorSchema: StockSharingEligibilityResolutionDomainErrorSchema,
+    domainErrorSchema: StockSharingEligibilityUnavailable,
     entrypoint: stockSharingEligibilityResolutionEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',
@@ -87,16 +80,28 @@ export const stockSharingEligibilityResolutionRead = defineRead(
       context: ReadLoadContext<StockSharingEligibilityResolutionService>,
     ) =>
       onlyThroughAvailability(context.scope, () => {
-        if (
-          input.scope.positionRef.tenantId !== context.scope.tenantId ||
-          (Schema.is(TrustedCurrentCommercePurchasingContextSchema)(input.commerceContextEvidence) &&
-            input.commerceContextEvidence.sellingLegalEntityRef.resourceId !== context.scope.legalEntityId)
-        ) {
-          return Effect.fail(scopeMismatch());
-        }
-        return context.services
-          .evaluate({ context: input.commerceContextEvidence, scope: input.scope })
-          .pipe(Effect.map((decision) => ({ evidence: { resultCount: 1 }, result: { decision } })));
+        const { commerceContextEvidence, scopes } = input;
+        const foreignSeller =
+          Schema.is(TrustedCurrentCommercePurchasingContextSchema)(commerceContextEvidence) &&
+          commerceContextEvidence.sellingLegalEntityRef.resourceId !== context.scope.legalEntityId;
+        return Effect.forEach(
+          scopes,
+          (scope) =>
+            foreignSeller || scope.positionRef.tenantId !== context.scope.tenantId
+              ? Effect.succeed(notEstablished('POSITION_SCOPE_MISMATCH'))
+              : context.services.evaluate({ context: commerceContextEvidence, scope }).pipe(
+                  Effect.map((decision): StockSharingEligibilityAnswer => ({ decision, outcome: 'ELIGIBLE' })),
+                  Effect.catchTag('StockSharingEligibilityRejected', ({ reason }) =>
+                    Effect.succeed(notEstablished(reason)),
+                  ),
+                ),
+          { concurrency: 1 },
+        ).pipe(
+          Effect.map((answers) => ({
+            evidence: { resultCount: answers.filter(({ outcome }) => outcome === 'ELIGIBLE').length },
+            result: { answers },
+          })),
+        );
       }),
   },
   (transaction, scope) =>

@@ -2,6 +2,7 @@
 // @ontos-deployment-app-id commerce-order
 // @ontos-module-id commerce.order
 import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner-api';
+import { OutboxPayloadSchema as OrderAcceptedEventSchema } from './shared/outbox/commerce-order-accepted.ts';
 import {
   defineOntosModuleManifest,
   ShellNavigationContributionSchema,
@@ -16,10 +17,13 @@ import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
 import { acceptanceBundleResourceDescriptor } from './shared/resources/acceptance-bundle.ts';
 import { AcceptedOrdersApi } from './shared/apis/accepted-orders.ts';
+import { OrderSummariesApi } from './shared/apis/order-summaries.ts';
 import { acceptedOrdersRead } from './src/api/accepted-orders.read.ts';
+import { orderSummariesRead } from './src/api/order-summaries.read.ts';
 import { BuyerInvoicesApi } from '@app/commerce-order-contracts/buyer-invoices';
 import { buyerInvoicesRead } from './src/api/buyer-invoices.read.ts';
 import { cancelOrderCommitmentAction } from './src/actions/cancel-order-commitment.action.ts';
+import { cancelUnshippedAction } from './src/actions/cancel-unshipped.action.ts';
 import { commerceOrderStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { commitmentAttemptResourceDescriptor } from './shared/resources/commitment-attempt.ts';
 import { commitOrderAction } from './src/actions/commit-order.action.ts';
@@ -121,6 +125,7 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
     actions: [
       // <generated-module-manifest-actions>
       cancelOrderCommitmentAction,
+      cancelUnshippedAction,
       commitOrderAction,
       completeOrderApprovalConsumptionAction,
       completeOrderPreparationAction,
@@ -142,6 +147,7 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       'order-commitment-state': OrderCommitmentStateApi,
       'order-detail': OrderDetailApi,
       'order-finalization-work': OrderFinalizationWorkApi,
+      'order-summaries': OrderSummariesApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       'prepared-order-approval-binding': PreparedOrderApprovalBindingApi,
       'prepared-order-pricing-binding': PreparedOrderPricingBindingApi,
@@ -156,10 +162,20 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       // <generated-module-manifest-components>
       // </generated-module-manifest-components>
     },
-    events: [],
+    events: [
+      {
+        key: 'commerce.order.accepted.v1',
+        owningModuleId: 'commerce.order',
+        payloadSchema: OrderAcceptedEventSchema,
+        referencesResourceTypes: ['commerce.order.order'],
+        tense: 'past',
+        visibility: 'public_module_event',
+      },
+    ],
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       { apiKey: 'accepted-orders', operationKey: 'acceptedOrders.execute', registration: acceptedOrdersRead },
+      { apiKey: 'order-summaries', operationKey: 'orderSummaries.execute', registration: orderSummariesRead },
       { apiKey: 'buyer-invoices', operationKey: 'buyerInvoices.execute', registration: buyerInvoicesRead },
       {
         apiKey: 'import-order-invoices-action',

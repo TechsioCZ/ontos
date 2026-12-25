@@ -503,7 +503,6 @@ const verifyWholeFeePhase = Effect.fn('test.nativeFeeWholePhase')(function* veri
     externalOwnerEvidence: { loadFresh: unexpected },
     feeReader: reader,
     floorReader: { loadCurrent: unexpected },
-    promotionEvaluation: { evaluate: unexpected },
     tierReader: {
       loadCurrent: () =>
         Effect.succeed({
@@ -636,8 +635,9 @@ it.live('keeps missing authority and crossed start/end boundaries unverifiable (
           const scenario = yield* scenarioFor(scope);
           const persistence = yield* commercialFeePersistenceForScope(transaction, scope);
           expect(yield* persistence.readCurrentSet(scenario.query)).toEqual({ outcome: 'COMMERCIAL_FEE_SET_MISSING' });
-          const boundary = DateTime.formatIso(
-            DateTime.add(DateTime.makeUnsafe(scenario.query.effectiveAt), { milliseconds: 1 }),
+          const boundary = DateTime.makeUnsafe(scenario.query.effectiveAt).pipe(
+            DateTime.add({ milliseconds: 1 }),
+            DateTime.formatIso,
           );
           const command = yield* feeCommandFor(
             scope,
@@ -707,7 +707,10 @@ it.live('rejects forged authority and native material insertion/revision/retirem
         return yield* Effect.die('Native Fee revision precondition is missing');
       }
       const { current } = schedule.schedule;
-      const revisedAt = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(query.effectiveAt), { milliseconds: 1 }));
+      const revisedAt = DateTime.makeUnsafe(query.effectiveAt).pipe(
+        DateTime.add({ milliseconds: 1 }),
+        DateTime.formatIso,
+      );
       const revisionId = yield* nextId;
       const revised = yield* persistence.revise({
         actingPrincipalId: scope.principalId,
@@ -741,7 +744,7 @@ it.live('rejects forged authority and native material insertion/revision/retirem
         return yield* Effect.die('Native revised Fee current precondition is missing');
       }
       const active = revised.schedule.current;
-      const retireAt = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(revisedAt), { milliseconds: 1 }));
+      const retireAt = DateTime.makeUnsafe(revisedAt).pipe(DateTime.add({ milliseconds: 1 }), DateTime.formatIso);
       const retireId = yield* nextId;
       const retirementQuery = { ...query, effectiveAt: revisedAt };
       const beforeRetirement = yield* persistence.readCurrentSet(retirementQuery);
@@ -801,15 +804,17 @@ it.live('rejects invalid native observation/through intervals without committing
           if (original.outcome !== 'COMMERCIAL_FEE_SET_CURRENT') {
             return yield* Effect.die('Expected real native original Fee authority');
           }
-          const future = DateTime.formatIso(
-            DateTime.add(DateTime.makeUnsafe(original.authority.observedAt), { hours: 1 }),
+          const future = DateTime.makeUnsafe(original.authority.observedAt).pipe(
+            DateTime.add({ hours: 1 }),
+            DateTime.formatIso,
           );
           let observedAt: string | null = original.authority.observedAt;
           if (invalid === 'missing-observed') {
             observedAt = null;
           } else if (invalid === 'observation-before-T') {
-            observedAt = DateTime.formatIso(
-              DateTime.subtract(DateTime.makeUnsafe(scenario.query.effectiveAt), { milliseconds: 1 }),
+            observedAt = DateTime.makeUnsafe(scenario.query.effectiveAt).pipe(
+              DateTime.subtract({ milliseconds: 1 }),
+              DateTime.formatIso,
             );
           }
           let through: string | null = original.authority.observedAt;

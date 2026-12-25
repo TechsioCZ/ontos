@@ -33,6 +33,7 @@ const requiredOwners = [
   'crm-activities',
   'payment',
   'promotion',
+  'delivery',
   'symmy-integration',
   'communications',
   'content',

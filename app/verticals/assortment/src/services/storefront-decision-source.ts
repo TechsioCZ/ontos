@@ -513,14 +513,24 @@ const discoveryInclusion = (attempt: AttemptContext, item: DecidedProduct) => {
 
 const sameOwnerFacts = Schema.toEquivalence(AssortmentGuestBrowseFactsSchema);
 
-/** Registry and Market facts of this request, or the Market answer that ends it before any Product is read. */
+/**
+ * Registry and Market facts of this request, or the Market answer that ends it before any Product is read. Neither
+ * question needs the other's answer, so both are asked at once; the Registry's is judged first, whichever came first.
+ */
 export const establishOwners = Effect.fn('StorefrontVisibility.establishOwners')(function* establishOwners(
   context: StorefrontOwnerContext,
   storefront: Storefront,
   operationTime: DateTime.Utc,
   marketId: string | undefined,
 ) {
-  const application = yield* currentApplication(context, storefront, operationTime);
+  const [applicationAnswer, marketAnswer] = yield* Effect.all(
+    [
+      Effect.exit(currentApplication(context, storefront, operationTime)),
+      Effect.exit(resolveMarket(context, storefront, operationTime, marketId)),
+    ],
+    { concurrency: 2 },
+  );
+  const application = yield* applicationAnswer;
   if (
     application.outcome === 'NOT_FOUND' ||
     application.outcome === 'NOT_CURRENT' ||
@@ -532,7 +542,7 @@ export const establishOwners = Effect.fn('StorefrontVisibility.establishOwners')
   if (Option.isNone(registry)) {
     return yield* unavailable('The Storefront Registry could not establish the application');
   }
-  const market = yield* resolveMarket(context, storefront, operationTime, marketId);
+  const market = yield* marketAnswer;
   if (market.outcome === 'MARKET_SELECTION_REQUIRED') {
     return Result.fail<StorefrontVisibilityAnswer>({ kind: 'MARKET_SELECTION_REQUIRED' });
   }

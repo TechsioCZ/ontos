@@ -6,13 +6,13 @@ import {
   CatalogQuantityHandoffReadySchema,
 } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import {
-  PricingPurposeEquivalenceRequestSchema,
-  PricingPurposeEquivalenceResponseSchema,
+  PricingPurposeEquivalenceQuestionSchema,
+  PricingPurposeEquivalenceAnswerSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import {
   CatalogQuantityBasisCompatibleConversionSchema,
   CatalogQuantityBasisNoConversionRequiredSchema,
-  QuantityBasisCompatibilityRequestSchema,
+  QuantityBasisCompatibilityQuestionSchema,
 } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import { Match, Schema } from 'effect';
@@ -253,7 +253,7 @@ export const PricingMaterialLineEvidenceSchema = Schema.Struct({
 export type PricingMaterialLineEvidence = typeof PricingMaterialLineEvidenceSchema.Type;
 
 export const PricingMaterialWholePurchaseEvidenceSchema = Schema.Struct({
-  allocationAssessment: Schema.optionalKey(Schema.toType(PricingAllocationResultSchema)),
+  allocationAssessment: PricingAllocationResultSchema.pipe(Schema.toType, Schema.optionalKey),
   contractualDiscounts: PricingMaterialWholePurchaseDiscountSelectionSchema,
 });
 export type PricingMaterialWholePurchaseEvidence = typeof PricingMaterialWholePurchaseEvidenceSchema.Type;
@@ -525,7 +525,7 @@ const PricingCurrencySupportFenceAuthoritySchema = Schema.Struct({
 });
 
 const PricingCatalogLineFenceAuthoritySchema = Schema.Struct({
-  compatibilityRequest: QuantityBasisCompatibilityRequestSchema,
+  compatibilityRequest: QuantityBasisCompatibilityQuestionSchema,
   compatibilityResponse: Schema.Union([
     CatalogQuantityBasisNoConversionRequiredSchema,
     CatalogQuantityBasisCompatibleConversionSchema,
@@ -548,17 +548,17 @@ const PricingCatalogCompatibilityReplayEvidenceSchema = Schema.Struct({
   verificationReceipt: Schema.Struct({
     predicate: Schema.Struct({
       effectiveAt: PricingInstantSchema,
-      price: QuantityBasisCompatibilityRequestSchema.fields.price,
+      price: QuantityBasisCompatibilityQuestionSchema.fields.price,
       selection: PricingCatalogSelectionSchema,
-      tier: QuantityBasisCompatibilityRequestSchema.fields.tier,
+      tier: QuantityBasisCompatibilityQuestionSchema.fields.tier,
     }),
   }),
 });
 
 const PricingCatalogEquivalenceFenceAuthoritySchema = Schema.Struct({
   kind: Schema.Literal('CATALOG_EQUIVALENCE_AUTHORITY'),
-  request: PricingPurposeEquivalenceRequestSchema,
-  response: PricingPurposeEquivalenceResponseSchema,
+  request: PricingPurposeEquivalenceQuestionSchema,
+  response: PricingPurposeEquivalenceAnswerSchema,
 });
 
 export const PricingMarketSourceReceiptSchema = Schema.Union([
@@ -933,15 +933,15 @@ const sameCatalogResourceRef = (
   left.tenantId === right.tenantId;
 
 const sameCompatibilityEndpoint = (
-  left: (typeof QuantityBasisCompatibilityRequestSchema.Type)['price'],
-  right: (typeof QuantityBasisCompatibilityRequestSchema.Type)['price'],
+  left: (typeof QuantityBasisCompatibilityQuestionSchema.Type)['price'],
+  right: (typeof QuantityBasisCompatibilityQuestionSchema.Type)['price'],
 ): boolean => left.quantity === right.quantity && sameCatalogQuantityBasis(left.quantityBasis, right.quantityBasis);
 
 const catalogCompatibilityBindsLine = (
   line: typeof PricingLineSchema.Type,
   handoff: typeof CatalogQuantityHandoffReadySchema.Type,
   evaluatedAt: typeof PricingInstantSchema.Type,
-  request: typeof QuantityBasisCompatibilityRequestSchema.Type,
+  request: typeof QuantityBasisCompatibilityQuestionSchema.Type,
   response:
     | typeof CatalogQuantityBasisNoConversionRequiredSchema.Type
     | typeof CatalogQuantityBasisCompatibleConversionSchema.Type,
@@ -1062,8 +1062,8 @@ const catalogEquivalenceMaterialBindsDecision = (
   decision: PricingDecision,
   effectiveAt: typeof PricingInstantSchema.Type,
   evaluatedAt: typeof PricingInstantSchema.Type,
-  request: typeof PricingPurposeEquivalenceRequestSchema.Type,
-  response: typeof PricingPurposeEquivalenceResponseSchema.Type,
+  request: typeof PricingPurposeEquivalenceQuestionSchema.Type,
+  response: typeof PricingPurposeEquivalenceAnswerSchema.Type,
 ): boolean => {
   const wholeMembers =
     request.members.length === decision.lines.length &&
@@ -1255,9 +1255,9 @@ const materialBindsDecision = (
       'PROMOTION_APPLICABILITY_AUTHORITY',
       ({ application, currentness }) =>
         sourceEvidence !== undefined &&
-        application.acceptedRequest.candidateRef === candidateRef &&
+        application.applicationSet.tenantId === decision.tenantId &&
+        application.ownerDecisionRevision === currentness.ownerEvidence.ownerRevision &&
         currentness.candidateRef === candidateRef &&
-        application.acceptedRequest.exactPredicateRef === sourceEvidence.request.ownerScope.predicateRef &&
         currentness.exactPredicateRef === sourceEvidence.request.ownerScope.predicateRef &&
         currentness.ownerEvidence.currentness.evaluatedAt <= evaluatedAt,
     ),
@@ -1384,7 +1384,7 @@ const catalogLineReceiptMatchesSource = (
   handoff.completeness.nextApplicabilityBoundary === source.completeness.temporal.nextMaterialBoundary;
 
 const catalogEquivalenceReceiptMatchesSource = (
-  response: typeof PricingPurposeEquivalenceResponseSchema.Type,
+  response: typeof PricingPurposeEquivalenceAnswerSchema.Type,
   source: typeof verifiedSourceEvidenceSchema.Type,
 ): boolean =>
   Match.value(response).pipe(
@@ -1703,7 +1703,7 @@ export const PricingMaterialEvidenceAssemblyRequestSchema: Schema.Codec<
   currencySupport: PricingSourceEvidenceResultSchema,
   externalOwnerEvidence: Schema.toType(PricingRetainedExternalOwnerEvidenceSchema),
   lines: Schema.Array(PricingMaterialLineEvidenceSchema).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-  ownerFenceRequest: Schema.optionalKey(Schema.toType(PricingOwnerMaterialEvidenceFenceGatewayRequestSchema)),
+  ownerFenceRequest: PricingOwnerMaterialEvidenceFenceGatewayRequestSchema.pipe(Schema.toType, Schema.optionalKey),
   requestedAt: PricingInstantSchema,
   revalidatedAt: PricingInstantSchema,
   wholePurchase: PricingMaterialWholePurchaseEvidenceSchema,

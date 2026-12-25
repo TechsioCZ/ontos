@@ -9,12 +9,14 @@ import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner
 import { identity } from 'effect';
 
 // <generated-governed-http-api-imports>
+import { VerifyPromotionProofApi } from '@app/promotion-contracts/verify-promotion-proof';
 import { CreatePromotionDraftActionApi } from './apis/create-promotion-draft-action.ts';
 import { CreatePromotionSuccessorActionApi } from './apis/create-promotion-successor-action.ts';
 import { DisablePromotionActionApi } from './apis/disable-promotion-action.ts';
 import { DisableVoucherActionApi } from './apis/disable-voucher-action.ts';
 import { EditPromotionDraftActionApi } from './apis/edit-promotion-draft-action.ts';
 import { EndPromotionActionApi } from './apis/end-promotion-action.ts';
+import { IssuePromotionProofActionApi } from './apis/issue-promotion-proof-action.ts';
 import { PreviewPromotionsApi } from './apis/preview-promotions.ts';
 import { PromotionDetailApi } from './apis/promotion-detail.ts';
 import { ProvisionVoucherActionApi } from './apis/provision-voucher-action.ts';
@@ -56,6 +58,7 @@ export const promotionApi = HttpApi.make('PromotionApi')
   .addHttpApi(DisableVoucherActionApi)
   .addHttpApi(EditPromotionDraftActionApi)
   .addHttpApi(EndPromotionActionApi)
+  .addHttpApi(IssuePromotionProofActionApi)
   .addHttpApi(PreviewPromotionsApi)
   .addHttpApi(PromotionDetailApi)
   .addHttpApi(ProvisionVoucherActionApi)
@@ -67,6 +70,7 @@ export const promotionApi = HttpApi.make('PromotionApi')
   .addHttpApi(SetBasisPolicyActionApi)
   .addHttpApi(SetCartRankingActionApi)
   .addHttpApi(SetShippingRankingActionApi)
+  .addHttpApi(VerifyPromotionProofApi)
   .addHttpApi(VoucherDetailApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

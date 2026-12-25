@@ -10,6 +10,9 @@ import type {
 } from '@app/pricing-contracts/domain/material-evidence';
 import { Context, Effect, Layer, Schema } from 'effect';
 
+import { openFenceOwnerReads } from './shared-owner-read.ts';
+import type { PricingFenceOwnerReads } from './shared-owner-read.ts';
+
 import { pricingExternalOwnerEvidenceValidationService } from '../services/external-owner-evidence-validation.service.ts';
 import type {
   PricingMaterialEvidenceFenceExpectation,
@@ -55,6 +58,8 @@ export class PricingOwnerMaterialEvidenceFenceGatewayUnavailable extends Schema.
 export interface PricingOwnerMaterialEvidenceFenceGatewayRequest {
   readonly candidateRef: string;
   readonly compositionRevision: string;
+  /** Shared by the purchases one Read fences together; a purchase fenced alone has nobody to share with. */
+  readonly ownerReads?: PricingFenceOwnerReads;
   /** The verified request scope: the subject the owner call acts for (DESIGN D2). */
   readonly scope: OperationalScope;
   /**
@@ -87,6 +92,8 @@ export interface PricingOwnerMaterialEvidenceGenerationFenceRequest {
   readonly compositionRevision: string;
   /** Phase-one observations, with their actual owner timestamps unchanged. */
   readonly observations: readonly PricingMaterialEvidenceFenceSourceObservation[];
+  /** Shared by the purchases one Read fences together; a purchase fenced alone has nobody to share with. */
+  readonly ownerReads?: PricingFenceOwnerReads;
   /** The verified request scope: the subject the owner call acts for (DESIGN D2). */
   readonly scope: OperationalScope;
   /**
@@ -396,218 +403,236 @@ export const firstTypedSourceByProof = (
   return byProof;
 };
 
+/** Create one per Read: the purchases it fences together share the questions put to an owner at the same moment. */
 export const makePricingMaterialEvidenceOwnerFinalFenceFromGateways = (
   gateways: Readonly<Record<PricingMaterialEvidenceOwnerModule, PricingOwnerMaterialEvidenceFenceGateway>>,
   compositionRevision: string,
-): PricingMaterialEvidenceOwnerFencePort => ({
-  verifyImmediatelyBeforePublication: Effect.fn('PricingMaterialEvidenceOwnerFinalFence.verify')(
-    function* verifyImmediatelyBeforePublication({
-      candidateRef,
-      scope,
-      sources,
-      verificationRequest,
-    }: PricingMaterialEvidenceOwnerFenceRequest): Effect.fn.Return<
-      PricingMaterialEvidenceOwnerFenceEvidence,
-      PricingMaterialEvidenceOwnerFenceFailure
-    > {
-      const groups = yield* groupByOwner(candidateRef, sources);
-      const validatedCatalogMaterial =
-        verificationRequest !== undefined &&
-        verificationRequest.candidateRef === candidateRef &&
-        Schema.is(PricingOwnerMaterialEvidenceFenceGatewayRequestSchema)(verificationRequest);
-      const purchaseAuthority = verificationRequest?.sources.find(
-        ({ verificationMaterial }) => verificationMaterial.kind === 'CUSTOMER_CONTEXT_PURCHASE_AUTHORITY',
-      );
-      if (purchaseAuthority !== undefined && !groups.has(CUSTOMER_CONTEXT_OWNER_MODULE_ID)) {
-        groups.set(CUSTOMER_CONTEXT_OWNER_MODULE_ID, []);
-      }
-      const typedEntries = verificationRequest?.sources.flatMap((source) =>
-        'sourceEvidence' in source
-          ? [[source.sourceEvidence.completeness.verification.verificationRef, source] as const]
-          : [],
-      );
-      const typedByProof = firstTypedSourceByProof(typedEntries ?? []);
-      const verifyOwner = ([ownerModuleId, ownerSources]: readonly [
-        PricingMaterialEvidenceOwnerModule,
-        readonly PricingMaterialEvidenceFenceExpectation[],
-      ]): Effect.Effect<PricingOwnerFencePhaseOneResult, PricingMaterialEvidenceUnverifiableFailure> => {
-        const gateway = gateways[ownerModuleId];
-        const [first] = ownerSources;
-        const orderedCatalog = validatedCatalogMaterial && ownerModuleId === CATALOG_OWNER_MODULE_ID;
-        const setBackedTypedSources = orderedCatalog
-          ? (verificationRequest?.sources.filter(
-              (source) =>
-                'sourceEvidence' in source &&
-                source.sourceEvidence.request.ownerScope.ownerModuleId === CATALOG_OWNER_MODULE_ID,
-            ) ?? [])
-          : ownerSources.flatMap(({ evidenceVerificationRef }) => {
-              const typed = typedByProof.get(evidenceVerificationRef);
-              return typed === undefined ? [] : [typed];
-            });
-        const typedSources =
-          ownerModuleId === CUSTOMER_CONTEXT_OWNER_MODULE_ID && purchaseAuthority !== undefined
-            ? [...setBackedTypedSources, purchaseAuthority]
-            : setBackedTypedSources;
-        if (verificationRequest !== undefined && setBackedTypedSources.length !== ownerSources.length) {
-          return Effect.fail(
-            first === undefined
-              ? ownerFailureWithoutSource(
-                  candidateRef,
-                  ownerModuleId,
-                  `The ${ownerModuleId} owner did not receive exact typed authority for its source-free predicate`,
-                )
-              : retryableFailure(
-                  candidateRef,
-                  first,
-                  `The ${ownerModuleId} owner did not receive exact typed authority for every retained proof`,
-                ),
-          );
+): PricingMaterialEvidenceOwnerFencePort => {
+  const ownerReads = openFenceOwnerReads();
+  return {
+    verifyImmediatelyBeforePublication: Effect.fn('PricingMaterialEvidenceOwnerFinalFence.verify')(
+      function* verifyImmediatelyBeforePublication({
+        candidateRef,
+        scope,
+        sources,
+        verificationRequest,
+      }: PricingMaterialEvidenceOwnerFenceRequest): Effect.fn.Return<
+        PricingMaterialEvidenceOwnerFenceEvidence,
+        PricingMaterialEvidenceOwnerFenceFailure
+      > {
+        const groups = yield* groupByOwner(candidateRef, sources);
+        const validatedCatalogMaterial =
+          verificationRequest !== undefined &&
+          verificationRequest.candidateRef === candidateRef &&
+          Schema.is(PricingOwnerMaterialEvidenceFenceGatewayRequestSchema)(verificationRequest);
+        const purchaseAuthority = verificationRequest?.sources.find(
+          ({ verificationMaterial }) => verificationMaterial.kind === 'CUSTOMER_CONTEXT_PURCHASE_AUTHORITY',
+        );
+        if (purchaseAuthority !== undefined && !groups.has(CUSTOMER_CONTEXT_OWNER_MODULE_ID)) {
+          groups.set(CUSTOMER_CONTEXT_OWNER_MODULE_ID, []);
         }
-        const gatewayRequest: PricingOwnerMaterialEvidenceFenceGatewayRequest =
-          verificationRequest === undefined
-            ? { candidateRef, compositionRevision, scope, sources: ownerSources }
-            : {
-                candidateRef,
-                compositionRevision,
-                scope,
-                sources: ownerSources,
-                typedSources,
-                verificationContext: {
-                  candidateRef: verificationRequest.candidateRef,
-                  decision: verificationRequest.decision,
-                  effectiveAt: verificationRequest.effectiveAt,
-                  evaluatedAt: verificationRequest.evaluatedAt,
-                  requestedAt: verificationRequest.requestedAt,
-                },
-              };
-        return gateway.verifyOpaqueProofsAgainstCurrentState(gatewayRequest).pipe(
-          Effect.mapError((cause) =>
-            first === undefined
-              ? ownerFailureWithoutSource(
-                  candidateRef,
-                  ownerModuleId,
-                  `The ${ownerModuleId} owner could not verify its source-free predicate against Current state`,
-                  cause,
-                )
-              : retryableFailure(
-                  candidateRef,
-                  first,
-                  `The ${ownerModuleId} owner could not verify its opaque proof against Current state`,
-                  cause,
-                ),
-          ),
-          Effect.flatMap((result) => validateOwnerResult(candidateRef, ownerSources, result, orderedCatalog)),
-          Effect.map((result) => ({ ownerModuleId, ownerSources, result, typedSources })),
+        const typedEntries = verificationRequest?.sources.flatMap((source) =>
+          'sourceEvidence' in source
+            ? [[source.sourceEvidence.completeness.verification.verificationRef, source] as const]
+            : [],
         );
-      };
-      // Only remote owners may fail concurrently. Pricing uses this Read's shared PostgreSQL transaction.
-      const ownerResults = yield* Effect.forEach(
-        [...groups].filter(([ownerModuleId]) => ownerModuleId !== PRICING_OWNER_MODULE_ID),
-        verifyOwner,
-        { concurrency: 5 },
-      );
-      const pricingSources = groups.get(PRICING_OWNER_MODULE_ID);
-      if (pricingSources !== undefined) {
-        ownerResults.push(yield* verifyOwner([PRICING_OWNER_MODULE_ID, pricingSources]));
-      }
-      const completedAt = ownerResults
-        .map(({ result }) => result.completedAt)
-        .toSorted()
-        .at(-1);
-      const [first] = sources;
-      if (completedAt === undefined || first === undefined) {
-        return yield* new PricingMaterialEvidenceUnverifiableFailure({
-          candidateRef,
-          reason: 'The owner final fence requires at least one material source proof',
-          retryable: true,
-        });
-      }
-      const confirmOwner = ({ ownerModuleId, ownerSources, result, typedSources }: PricingOwnerFencePhaseOneResult) => {
-        const [ownerExpectation] = ownerSources;
-        const generationRequest: PricingOwnerMaterialEvidenceGenerationFenceRequest =
-          verificationRequest === undefined
-            ? { candidateRef, compositionRevision, observations: result.observations, scope, through: completedAt }
-            : {
-                candidateRef,
-                compositionRevision,
-                observations: result.observations,
-                scope,
-                through: completedAt,
-                typedSources,
-                verificationContext: {
-                  candidateRef: verificationRequest.candidateRef,
-                  decision: verificationRequest.decision,
-                  effectiveAt: verificationRequest.effectiveAt,
-                  evaluatedAt: verificationRequest.evaluatedAt,
-                  requestedAt: verificationRequest.requestedAt,
-                },
-              };
-        return gateways[ownerModuleId].confirmObservedGenerationsThrough(generationRequest).pipe(
-          Effect.mapError((cause) =>
-            ownerExpectation === undefined
-              ? ownerFailureWithoutSource(
+        const typedByProof = firstTypedSourceByProof(typedEntries ?? []);
+        const verifyOwner = ([ownerModuleId, ownerSources]: readonly [
+          PricingMaterialEvidenceOwnerModule,
+          readonly PricingMaterialEvidenceFenceExpectation[],
+        ]): Effect.Effect<PricingOwnerFencePhaseOneResult, PricingMaterialEvidenceUnverifiableFailure> => {
+          const gateway = gateways[ownerModuleId];
+          const [first] = ownerSources;
+          const orderedCatalog = validatedCatalogMaterial && ownerModuleId === CATALOG_OWNER_MODULE_ID;
+          const setBackedTypedSources = orderedCatalog
+            ? (verificationRequest?.sources.filter(
+                (source) =>
+                  'sourceEvidence' in source &&
+                  source.sourceEvidence.request.ownerScope.ownerModuleId === CATALOG_OWNER_MODULE_ID,
+              ) ?? [])
+            : ownerSources.flatMap(({ evidenceVerificationRef }) => {
+                const typed = typedByProof.get(evidenceVerificationRef);
+                return typed === undefined ? [] : [typed];
+              });
+          const typedSources =
+            ownerModuleId === CUSTOMER_CONTEXT_OWNER_MODULE_ID && purchaseAuthority !== undefined
+              ? [...setBackedTypedSources, purchaseAuthority]
+              : setBackedTypedSources;
+          if (verificationRequest !== undefined && setBackedTypedSources.length !== ownerSources.length) {
+            return Effect.fail(
+              first === undefined
+                ? ownerFailureWithoutSource(
+                    candidateRef,
+                    ownerModuleId,
+                    `The ${ownerModuleId} owner did not receive exact typed authority for its source-free predicate`,
+                  )
+                : retryableFailure(
+                    candidateRef,
+                    first,
+                    `The ${ownerModuleId} owner did not receive exact typed authority for every retained proof`,
+                  ),
+            );
+          }
+          const gatewayRequest: PricingOwnerMaterialEvidenceFenceGatewayRequest =
+            verificationRequest === undefined
+              ? { candidateRef, compositionRevision, ownerReads, scope, sources: ownerSources }
+              : {
                   candidateRef,
-                  ownerModuleId,
-                  `The ${ownerModuleId} owner could not confirm its source-free predicate through aggregate fence completion`,
-                  cause,
-                )
-              : retryableFailure(
-                  candidateRef,
-                  ownerExpectation,
-                  `The ${ownerModuleId} owner could not confirm its generation through aggregate fence completion`,
-                  cause,
-                ),
-          ),
-          Effect.flatMap((confirmation) =>
-            validateGenerationConfirmation(
-              candidateRef,
-              completedAt,
-              result.observations,
-              confirmation,
-              validatedCatalogMaterial && ownerModuleId === CATALOG_OWNER_MODULE_ID,
+                  compositionRevision,
+                  ownerReads,
+                  scope,
+                  sources: ownerSources,
+                  typedSources,
+                  verificationContext: {
+                    candidateRef: verificationRequest.candidateRef,
+                    decision: verificationRequest.decision,
+                    effectiveAt: verificationRequest.effectiveAt,
+                    evaluatedAt: verificationRequest.evaluatedAt,
+                    requestedAt: verificationRequest.requestedAt,
+                  },
+                };
+          return gateway.verifyOpaqueProofsAgainstCurrentState(gatewayRequest).pipe(
+            Effect.mapError((cause) =>
+              first === undefined
+                ? ownerFailureWithoutSource(
+                    candidateRef,
+                    ownerModuleId,
+                    `The ${ownerModuleId} owner could not verify its source-free predicate against Current state`,
+                    cause,
+                  )
+                : retryableFailure(
+                    candidateRef,
+                    first,
+                    `The ${ownerModuleId} owner could not verify its opaque proof against Current state`,
+                    cause,
+                  ),
             ),
-          ),
+            Effect.flatMap((result) => validateOwnerResult(candidateRef, ownerSources, result, orderedCatalog)),
+            Effect.map((result) => ({ ownerModuleId, ownerSources, result, typedSources })),
+          );
+        };
+        // Only remote owners may fail concurrently. Pricing uses this Read's shared PostgreSQL transaction.
+        const ownerResults = yield* Effect.forEach(
+          [...groups].filter(([ownerModuleId]) => ownerModuleId !== PRICING_OWNER_MODULE_ID),
+          verifyOwner,
+          { concurrency: 5 },
         );
-      };
-      yield* Effect.forEach(
-        ownerResults.filter(({ ownerModuleId }) => ownerModuleId !== PRICING_OWNER_MODULE_ID),
-        confirmOwner,
-        { concurrency: 5, discard: true },
-      );
-      const pricingResult = ownerResults.find(({ ownerModuleId }) => ownerModuleId === PRICING_OWNER_MODULE_ID);
-      if (pricingResult !== undefined) {
-        yield* confirmOwner(pricingResult);
-      }
-      const byVerificationRef = new Map<string, PricingMaterialEvidenceFenceSourceObservation>();
-      const catalogObservations: PricingMaterialEvidenceFenceSourceObservation[] = [];
-      for (const ownerResult of ownerResults) {
-        for (const observation of ownerResult.result.observations) {
-          if (validatedCatalogMaterial && observation.ownerModuleId === CATALOG_OWNER_MODULE_ID) {
-            catalogObservations.push(observation);
-          } else {
-            byVerificationRef.set(observation.evidenceVerificationRef, observation);
+        const pricingSources = groups.get(PRICING_OWNER_MODULE_ID);
+        if (pricingSources !== undefined) {
+          ownerResults.push(yield* verifyOwner([PRICING_OWNER_MODULE_ID, pricingSources]));
+        }
+        const completedAt = ownerResults
+          .map(({ result }) => result.completedAt)
+          .toSorted()
+          .at(-1);
+        const [first] = sources;
+        if (completedAt === undefined || first === undefined) {
+          return yield* new PricingMaterialEvidenceUnverifiableFailure({
+            candidateRef,
+            reason: 'The owner final fence requires at least one material source proof',
+            retryable: true,
+          });
+        }
+        const confirmOwner = ({
+          ownerModuleId,
+          ownerSources,
+          result,
+          typedSources,
+        }: PricingOwnerFencePhaseOneResult) => {
+          const [ownerExpectation] = ownerSources;
+          const generationRequest: PricingOwnerMaterialEvidenceGenerationFenceRequest =
+            verificationRequest === undefined
+              ? {
+                  candidateRef,
+                  compositionRevision,
+                  observations: result.observations,
+                  ownerReads,
+                  scope,
+                  through: completedAt,
+                }
+              : {
+                  candidateRef,
+                  compositionRevision,
+                  observations: result.observations,
+                  ownerReads,
+                  scope,
+                  through: completedAt,
+                  typedSources,
+                  verificationContext: {
+                    candidateRef: verificationRequest.candidateRef,
+                    decision: verificationRequest.decision,
+                    effectiveAt: verificationRequest.effectiveAt,
+                    evaluatedAt: verificationRequest.evaluatedAt,
+                    requestedAt: verificationRequest.requestedAt,
+                  },
+                };
+          return gateways[ownerModuleId].confirmObservedGenerationsThrough(generationRequest).pipe(
+            Effect.mapError((cause) =>
+              ownerExpectation === undefined
+                ? ownerFailureWithoutSource(
+                    candidateRef,
+                    ownerModuleId,
+                    `The ${ownerModuleId} owner could not confirm its source-free predicate through aggregate fence completion`,
+                    cause,
+                  )
+                : retryableFailure(
+                    candidateRef,
+                    ownerExpectation,
+                    `The ${ownerModuleId} owner could not confirm its generation through aggregate fence completion`,
+                    cause,
+                  ),
+            ),
+            Effect.flatMap((confirmation) =>
+              validateGenerationConfirmation(
+                candidateRef,
+                completedAt,
+                result.observations,
+                confirmation,
+                validatedCatalogMaterial && ownerModuleId === CATALOG_OWNER_MODULE_ID,
+              ),
+            ),
+          );
+        };
+        yield* Effect.forEach(
+          ownerResults.filter(({ ownerModuleId }) => ownerModuleId !== PRICING_OWNER_MODULE_ID),
+          confirmOwner,
+          { concurrency: 5, discard: true },
+        );
+        const pricingResult = ownerResults.find(({ ownerModuleId }) => ownerModuleId === PRICING_OWNER_MODULE_ID);
+        if (pricingResult !== undefined) {
+          yield* confirmOwner(pricingResult);
+        }
+        const byVerificationRef = new Map<string, PricingMaterialEvidenceFenceSourceObservation>();
+        const catalogObservations: PricingMaterialEvidenceFenceSourceObservation[] = [];
+        for (const ownerResult of ownerResults) {
+          for (const observation of ownerResult.result.observations) {
+            if (validatedCatalogMaterial && observation.ownerModuleId === CATALOG_OWNER_MODULE_ID) {
+              catalogObservations.push(observation);
+            } else {
+              byVerificationRef.set(observation.evidenceVerificationRef, observation);
+            }
           }
         }
-      }
-      let catalogIndex = 0;
-      const observations = sources.flatMap(({ evidenceVerificationRef, ownerModuleId }) => {
-        const observation =
-          validatedCatalogMaterial && ownerModuleId === CATALOG_OWNER_MODULE_ID
-            ? catalogObservations[catalogIndex]
-            : byVerificationRef.get(evidenceVerificationRef);
-        if (validatedCatalogMaterial && ownerModuleId === CATALOG_OWNER_MODULE_ID) {
-          catalogIndex += 1;
-        }
-        return observation === undefined ? [] : [observation];
-      });
-      return {
-        fenceRef: `pricing-material-owner-fence:${candidateRef}:${completedAt}:${observations.length}`,
-        observedAt: completedAt,
-        sources: observations,
-      };
-    },
-  ),
-});
+        let catalogIndex = 0;
+        const observations = sources.flatMap(({ evidenceVerificationRef, ownerModuleId }) => {
+          const observation =
+            validatedCatalogMaterial && ownerModuleId === CATALOG_OWNER_MODULE_ID
+              ? catalogObservations[catalogIndex]
+              : byVerificationRef.get(evidenceVerificationRef);
+          if (validatedCatalogMaterial && ownerModuleId === CATALOG_OWNER_MODULE_ID) {
+            catalogIndex += 1;
+          }
+          return observation === undefined ? [] : [observation];
+        });
+        return {
+          fenceRef: `pricing-material-owner-fence:${candidateRef}:${completedAt}:${observations.length}`,
+          observedAt: completedAt,
+          sources: observations,
+        };
+      },
+    ),
+  };
+};
 
 export const makePricingMaterialEvidenceOwnerFinalFence = Effect.fn('PricingMaterialEvidenceOwnerFinalFence.make')(
   function* makeProductionOwnerFinalFence(compositionRevision: string) {

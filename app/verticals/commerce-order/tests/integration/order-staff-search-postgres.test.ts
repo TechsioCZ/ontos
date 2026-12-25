@@ -1,3 +1,5 @@
+import { storedApprovalEvidence } from '../support/order-approval-gateway-state.ts';
+import { hashOrderIdentity } from '../../src/services/order-commitment-persistence.ts';
 import { DATABASE_POOLS, loadDatabaseConnectionPair, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
@@ -135,6 +137,7 @@ const makeOrderDatabase = Effect.fn('OrderStaffSearchPostgres.database')(functio
 
 /** The facts the buyer accepted, as the acceptance bundle freezes them (only what the staff view reads). */
 const bundleSnapshot = (tenantId: string) => ({
+  bundleVersion: 'order-acceptance-bundle.v1',
   proposal: {
     deliveryDestination: {
       address: { addressLine1: 'Křenová 12', city: 'Brno', countryCode: 'CZ', postalCode: '602 00' },
@@ -150,6 +153,23 @@ const bundleSnapshot = (tenantId: string) => ({
     invoiceRecipient: {
       address: { addressLine1: 'Na Příkopě 1', city: 'Praha', countryCode: 'CZ', postalCode: '110 00' },
     },
+    lines: [
+      {
+        configuration: {},
+        lineId: 'one',
+        lineTotal: { amount: '1210', currency: 'CZK' },
+        productRef: {
+          moduleId: 'commerce.catalog',
+          resourceId: 'p1',
+          resourceType: 'commerce.catalog.product',
+          tenantId,
+        },
+        quantity: 1,
+        tax: { amount: '210', currency: 'CZK' },
+        unitPrice: { amount: '1000', currency: 'CZK' },
+      },
+    ],
+    purchaseValue: { monetaryAmount: { amount: '1000', currency: 'CZK' } },
     totals: {
       subtotal: { amount: '1000', currency: 'CZK' },
       tax: { amount: '210', currency: 'CZK' },
@@ -165,6 +185,14 @@ describe('Order staff search entries on native PostgreSQL', () => {
       const database = yield* makeOrderDatabase();
       const { company, legalEntityId, principalId, tenantId } = database;
       const ownerScope = { legalEntityId, tenantId };
+
+      const committedAt = '2026-12-11T10:05:00.000Z';
+      const orderRef = (kind: string, resourceId: string) => ({
+        moduleId: 'commerce.order',
+        resourceId,
+        resourceType: `commerce.order.${kind}`,
+        tenantId,
+      });
 
       // The unit serves before any Order: the first build of an empty company.
       yield* database.inScope(database.tenant, (transaction) =>
@@ -192,16 +220,32 @@ describe('Order staff search entries on native PostgreSQL', () => {
           Effect.gen(function* prepareAttempt() {
             const bundleId = `bundle-${attemptId}`;
             const requestId = `request-${attemptId}`;
+            const approvalRequestRef = {
+              moduleId: 'commerce.customer-context',
+              resourceId: requestId,
+              resourceType: 'commerce.customer-context.purchase-approval-request',
+              tenantId,
+            };
+            const bundleRef = orderRef('acceptance-bundle', bundleId);
+            const identity = {
+              ...bundleSnapshot(tenantId),
+              approvalRequestRef,
+              bundleRef,
+              buyerPrincipalId: principalId,
+              legalEntityId,
+              orderCommitmentTime: committedAt,
+            };
+            const bundleHash = yield* hashOrderIdentity(identity);
             yield* raw.execute(
               sql`insert into commerce_order.acceptance_bundles
                     (tenant_id, legal_entity_id, bundle_id, buyer_principal_id, approval_request_id, bundle_hash, snapshot)
                   values (${tenantId}::uuid, ${legalEntityId}::uuid, ${bundleId}, ${principalId}::uuid,
-                          ${requestId}, ${'a'.repeat(64)}, ${JSON.stringify(bundleSnapshot(tenantId))}::jsonb)`,
+                          ${requestId}, ${bundleHash}, ${JSON.stringify({ ...identity, bundleHash })}::jsonb)`,
             );
             yield* transaction.insert(commitmentAttempts).values({
               ...ownerScope,
               attemptId,
-              bundleHash: 'a'.repeat(64),
+              bundleHash,
               bundleId,
               buyerPrincipalId: principalId,
               commitmentCorrelationId: `correlation-${attemptId}`,
@@ -210,13 +254,32 @@ describe('Order staff search entries on native PostgreSQL', () => {
               status: 'READY',
               updatedAt: new Date('2026-12-11T10:00:00Z'),
             });
+            return {
+              approvalRequestRef,
+              binding: {
+                attemptRef: orderRef('commitment-attempt', attemptId),
+                bundleHash,
+                bundleRef,
+                bundleVersion: identity.bundleVersion,
+              },
+            };
           }),
         );
+      expect(
+        yield* Effect.isFailure(
+          database.inScope(company, (transaction) => writeOrderStaffEntry(transaction, company, 'missing-order')),
+        ),
+      ).toBe(true);
       /** The Order commit's rows and its staff entry in one transaction; `fail` rolls the whole commit back. */
-      const commit = (attemptId: string, orderId: string, orderNumber: string, fail = false) =>
+      const commit = (
+        prepared: Effect.Success<ReturnType<typeof prepare>>,
+        orderId: string,
+        orderNumber: string,
+        fail = false,
+      ) =>
         database.inScope(company, (transaction) =>
           Effect.gen(function* commitOrder() {
-            const committedAt = '2026-12-11T10:05:00.000Z';
+            const attemptId = prepared.binding.attemptRef.resourceId;
             yield* transaction.insert(committedOrders).values({
               ...ownerScope,
               approvalRequestId: `request-${attemptId}`,
@@ -224,7 +287,19 @@ describe('Order staff search entries on native PostgreSQL', () => {
               committedAt: new Date(committedAt),
               orderId,
               orderNumber,
-              snapshot: { acceptedAt: committedAt, committedAt },
+              snapshot: {
+                ...prepared,
+                ...storedApprovalEvidence(
+                  principalId,
+                  `correlation-${attemptId}`,
+                  prepared.approvalRequestRef,
+                  prepared.binding,
+                ),
+                acceptedAt: committedAt,
+                committedAt,
+                consumptionIntent: `consume:${attemptId}`,
+                orderRef: orderRef('order', orderId),
+              },
             });
             yield* transaction
               .insert(consumptionObligations)
@@ -240,20 +315,20 @@ describe('Order staff search entries on native PostgreSQL', () => {
 
       const number = yield* nextId;
       const orderId = `order:${number}`;
-      const codes = [number, orderId].toSorted().join(',');
-      yield* prepare('attempt-1');
+      const codes = ['0000000001', orderId].toSorted().join(',');
+      const prepared1 = yield* prepare('attempt-1');
       expect(yield* database.served(orderId)).toEqual([]);
-      yield* commit('attempt-1', orderId, '0000000001');
+      yield* commit(prepared1, orderId, '0000000001');
       // Served in the commit that stored the Order: in its company, keyed by the Order, found by its number.
       expect(yield* database.served(orderId)).toEqual([
-        { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '1' },
+        { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '3' },
       ]);
 
       // A commit that rolls back leaves neither the Order nor its entry.
       const lostNumber = yield* nextId;
       const lost = `order:${lostNumber}`;
-      yield* prepare('attempt-2');
-      yield* Effect.flip(commit('attempt-2', lost, '0000000002', true));
+      const prepared2 = yield* prepare('attempt-2');
+      yield* Effect.flip(commit(prepared2, lost, '0000000002', true));
       expect(yield* database.served(lost)).toEqual([]);
 
       // Completing the approval consumption moves the entry to its next version in that commit.
@@ -265,7 +340,7 @@ describe('Order staff search entries on native PostgreSQL', () => {
           .pipe(Effect.andThen(writeOrderStaffEntry(transaction, company, orderId))),
       );
       expect(yield* database.served(orderId)).toEqual([
-        { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '2' },
+        { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '4' },
       ]);
     }).pipe(Effect.scoped, Effect.provide(services)),
   );

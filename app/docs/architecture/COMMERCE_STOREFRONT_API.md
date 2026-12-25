@@ -1270,7 +1270,11 @@ Before those reads, Availability asks Catalog for the exact selection stock mean
 Selection, Unit and Quantity (`commerce.catalog.selection-stock-meaning`). For a plain Variant that
 meaning is `catalog-variant:<variantId>`; a Package Option, configuration or Set composition has none
 published, and a quantity the Variant's Unit rule would round, another Unit or a Selection that is no
-longer sold is not stated. Each of those is `INDETERMINATE`.
+longer sold is not stated. Each of those is `INDETERMINATE`. One request names up to 12 such items and
+gets one answer for each, in the order asked; an item that is refused (`NOT_FOUND` for a Product the
+Tenant does not have) or whose facts cannot be read (`UNAVAILABLE`) changes no other answer. The stock
+of a listing therefore asks Catalog once before the Inventory reads and once more to verify, for every
+12 Variants. If Catalog does not answer the whole request, each item is asked about alone.
 
 Availability also asks Assortment, on every use, whether the exact Selection may be purchased
 (`commerce.assortment.storefront-purchase-eligibility`). Assortment decides from its own `PURCHASE`
@@ -1439,9 +1443,10 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   a complete page of 1–24 Products and at most 30 owner selections. At launch this limit applies before `filters.price`,
   even when the range would keep just one Product. Count only matches visible to this customer. Beyond the limit,
   price orders and ranges answer HTTP 413 `REQUEST_TOO_LARGE`, never a partial page or another order; the shop asks
-  the shopper to narrow the search to sort or filter by price. After discovery the edge reads storefront
-  and customer purchasing contexts, requests customer Pricing alternatives (`commerce.pricing.alternatives.read`),
-  then refreshes the discovery proof and repeats Search before release. This takes 8 owner attempts including
+  the shopper to narrow the search to sort or filter by price. Once the discovery proof is issued the edge reads
+  the storefront and customer purchasing contexts beside Search and uses them only after Search verified the page.
+  It then requests customer Pricing alternatives (`commerce.pricing.alternatives.read`), refreshes the discovery
+  proof and repeats Search before release. This takes 8 owner attempts including
   Registry, versus a minimum of 3 for unpriced signed-in discovery, and 9 when the same question also asks `stock`.
   Each item's `prices[]` holds the released prices of its one price domain: the selections Search names relevant for
   its Product (`priceCohorts`, named on every priced answer), and of an `exactTarget` that choice alone (an exact
@@ -1521,9 +1526,9 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   `STOREFRONT_CONFIGURATION_UNAVAILABLE`. Nothing is cached.
 - **Stock beside prices** (#1767 §D.3, §D.4, §G; #1687 E5-F07). A signed-in `retail.pricing: "one_unit"` listing
   may also ask `stock`. Search names the stock roster from the priced Catalog roster, with the same policy as the price
-  cohorts (`listingStockRoster`), so Catalog is asked once. After the renewed observation the edge asks Availability
+  cohorts (`listingStockRoster`), so Catalog is asked once. Beside the renewed observation the edge asks Availability
   once, within the priced answer's window, in the Market's display purchasing context the pricing already issued for
-  this request. One order of evaluation follows (`listing-live-filters.ts`): prices are paired with the whole verified
+  this request. Only a renewal that confirms the page releases that stock; otherwise it is dropped. One order of evaluation follows (`listing-live-filters.ts`): prices are paired with the whole verified
   page, then `filters.stock` keeps what passes (`stockedDomain`), and only then are the minimum, `filters.price` and a
   price order taken over what stayed. Under `MATCHING_SELECTIONS` a Product keeps only the Variant selections of its
   price domain whose own Variant passes; a package never passes, as Availability states stock per Variant in its own

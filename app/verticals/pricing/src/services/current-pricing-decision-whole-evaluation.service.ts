@@ -65,7 +65,8 @@ import {
   PricingLineSchema,
   PricingUnitBasisSchema,
 } from '@app/pricing-contracts/pricing-decision';
-import { Context, DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Context, DateTime, Deferred, Effect, Fiber, Match, Option, Schema } from 'effect';
+import type { Scope } from 'effect';
 
 import type {
   InterpretPricingDiscountApplicabilityInput,
@@ -96,11 +97,7 @@ import type { QuantityTierSetAuthority } from './quantity-tier-persistence.servi
 import type { ZeroFloorAuthorizationSetAuthority } from './zero-floor-authorization-persistence.service.ts';
 import { assemblePricingMaterialEvidence } from './material-evidence-assembly.service.ts';
 import type { PricingOrdinaryCurrentExternalOwnerEvidenceInput } from './ordinary-current-pricing-publication.service.ts';
-import { publishPricingPromotionCurrentEvaluation } from './promotion-composition-result.service.ts';
-import type {
-  PricingPromotionCurrentEvaluationService,
-  PricingPromotionFreshAttemptSource,
-} from './promotion-current-evaluation.service.ts';
+import type { PricingPromotionFailure } from './promotion-application.service.ts';
 import { PricingPromotionUnavailable } from './pricing-promotion-unavailable.ts';
 import type { QuantityTierSelectionRequest } from './quantity-tier-selection.service.ts';
 import { selectQuantityTier } from './quantity-tier-selection.service.ts';
@@ -159,6 +156,12 @@ export interface CurrentPricingDecisionAttemptSourceResult {
   readonly requiredOwnerRefs: CurrentPricingDecisionRequiredOwnerRefs;
 }
 
+/** The Prices an attempt found for every ordered line, and when that attempt was requested. */
+export interface CurrentPricingDecisionFoundPrices {
+  readonly exactPrices: readonly ExactPriceFoundResolution[];
+  readonly requestedAt: PricingEvaluationAttempt['snapshot']['requestedAt'];
+}
+
 /**
  * Opens one fresh owner snapshot for the whole candidate. Implementations must reread every line;
  * a second ordinal cannot patch or reuse any part of the first result.
@@ -168,6 +171,8 @@ export interface CurrentPricingDecisionAttemptSourcePort {
     request: CurrentPricingDecisionRequest,
     trustedScope: CurrentPricingDecisionTrustedScope,
     ordinal: 1 | 2,
+    /** Told once, as soon as every line has its Price; what that Price still has to prove goes on meanwhile. */
+    onFound?: (found: CurrentPricingDecisionFoundPrices) => Effect.Effect<void>,
   ) => Effect.Effect<CurrentPricingDecisionAttemptSourceResult, CurrentPricingDecisionOwnerReadFailure>;
 
   /** Rebinds an applied Tier through a new genuine Catalog compatibility receipt. */
@@ -276,10 +281,21 @@ export interface CurrentPricingDecisionExternalOwnerEvidenceSnapshot {
   readonly retained: PricingRetainedExternalOwnerEvidence;
 }
 
+/** What the calculation the evidence is read for came to. */
+export interface CurrentPricingDecisionCalculated {
+  readonly attempt: PricingEvaluationAttempt;
+  readonly commercialTotal: PricingCommercialTotalReady;
+}
+
+/**
+ * Owners are asked while Pricing still calculates, each as soon as its question is known: about the request itself at
+ * once, about a found Price when it is `found`. The snapshot closes, and any refusal is given, only after
+ * `calculated`, so its one validation instant is never earlier than an internal read of the same attempt.
+ */
 export interface CurrentPricingDecisionExternalOwnerEvidencePort {
   readonly loadFresh: (input: {
-    readonly attempt: PricingEvaluationAttempt;
-    readonly commercialTotal: PricingCommercialTotalReady;
+    readonly calculated: Effect.Effect<CurrentPricingDecisionCalculated>;
+    readonly found: Effect.Effect<CurrentPricingDecisionFoundPrices>;
     readonly purchaseContextEvidence: CurrentPricingDecisionSubjectAuthorityEvidence;
     readonly request: CurrentPricingDecisionRequest;
   }) => Effect.Effect<CurrentPricingDecisionExternalOwnerEvidenceSnapshot, CurrentPricingDecisionOwnerReadFailure>;
@@ -293,15 +309,16 @@ export class CurrentPricingDecisionExternalOwnerEvidence extends Context.Service
 ) {}
 
 /**
- * Promotion participates only when an upstream application has selected a material contribution.
- * `PROMOTION_NOT_SELECTED` describes this Pricing request; it makes no claim about Promotion
- * deployment, campaign applicability, or a zero-valued contribution.
+ * Promotion participates whenever it is in the admitted Application Composition.
+ * `PROMOTION_NOT_SELECTED` describes this Pricing request; it makes no claim about campaign
+ * applicability or a zero-valued contribution, and external owner evidence still proves absence.
  */
 export type CurrentPricingDecisionPromotionRequirement =
   | { readonly kind: 'PROMOTION_NOT_SELECTED' }
   | {
+      /** The installed owner may still answer that no offer reaches the purchase. */
+      readonly evaluate: Effect.Effect<PricingPromotionCompositionSelection, PricingPromotionFailure>;
       readonly kind: 'PROMOTION_SELECTED';
-      readonly source: PricingPromotionFreshAttemptSource;
     };
 
 export interface CurrentPricingDecisionWholeCompositionPort {
@@ -848,44 +865,73 @@ const comparisonPrice = (value: ExactPriceFoundResolution) => {
     : { ...value, path: { ...path, usedPrice } };
 };
 
-interface WholeEvaluationDependencies {
-  readonly attemptSource: CurrentPricingDecisionAttemptSourcePort;
-  readonly composition: CurrentPricingDecisionWholeCompositionPort;
-  readonly discountReader: CurrentPricingDecisionDiscountSetReaderPort;
-  readonly externalOwnerEvidence: CurrentPricingDecisionExternalOwnerEvidencePort;
-  readonly feeReader: CurrentPricingDecisionFeeSetReaderPort;
-  readonly floorReader: CurrentPricingDecisionZeroFloorSetReaderPort;
-  readonly promotionEvaluation: PricingPromotionCurrentEvaluationService;
-  readonly tierReader: CurrentPricingDecisionTierSetReaderPort;
-}
-
-interface ReadyPriceLines {
-  readonly kind: 'PRICE_LINES_READY';
-  readonly readyUnitPrices: readonly PricingUnitPriceCalculationSuccess[];
-  readonly tierSetReads: readonly CurrentPricingDecisionTierSetRead[];
-}
-
-interface ReadyCommercialAdjustments {
-  readonly allocation: PricingDiscountFeeAllocationCompositionReady;
-  readonly discountComposition: PricingDiscountCompositionReady;
-  readonly discountSetRead: CurrentPricingDecisionDiscountSetRead;
-  readonly feeInputs: readonly CurrentPricingDecisionFeeSetRead[];
-  readonly feeResults: readonly PricingCommercialFeeCalculationResult[];
-  readonly kind: 'COMMERCIAL_ADJUSTMENTS_READY';
-  readonly promotionSelection: PricingPromotionCompositionSelection;
-}
-
-const evaluateExactPriceLines = Effect.fn('CurrentPricingDecisionWholeEvaluation.exactPriceLines')(
-  function* evaluateExactPriceLinesStage(
-    dependencies: WholeEvaluationDependencies,
+const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.loadFresh')(
+  function* evaluateWholeAttemptProgram(
+    dependencies: {
+      readonly attemptSource: CurrentPricingDecisionAttemptSourcePort;
+      readonly composition: CurrentPricingDecisionWholeCompositionPort;
+      readonly discountReader: CurrentPricingDecisionDiscountSetReaderPort;
+      readonly externalOwnerEvidence: CurrentPricingDecisionExternalOwnerEvidencePort;
+      readonly feeReader: CurrentPricingDecisionFeeSetReaderPort;
+      readonly floorReader: CurrentPricingDecisionZeroFloorSetReaderPort;
+      readonly tierReader: CurrentPricingDecisionTierSetReaderPort;
+    },
     request: CurrentPricingDecisionRequest,
-    initialAttempt: PricingEvaluationAttempt,
-    exactPriceLines: CurrentPricingDecisionAttemptSourceResult['exactPriceLines'],
-    requiredOwnerRefs: CurrentPricingDecisionRequiredOwnerRefs,
-  ): Effect.fn.Return<CurrentPricingDecisionWholeAttempt | ReadyPriceLines> {
-    let attempt = initialAttempt;
+    trustedScope: CurrentPricingDecisionTrustedScope,
+    ordinal: 1 | 2,
+  ): Effect.fn.Return<CurrentPricingDecisionWholeAttempt, never, Scope.Scope> {
+    const found = yield* Deferred.make<CurrentPricingDecisionFoundPrices>();
+    const calculated = yield* Deferred.make<CurrentPricingDecisionCalculated>();
+    const ownerEvidence = dependencies.externalOwnerEvidence.loadFresh({
+      calculated: Deferred.await(calculated),
+      found: Deferred.await(found),
+      purchaseContextEvidence: trustedScope.purchaseContextEvidence,
+      request,
+    });
+    // An owner may answer only a request made before it is asked. When the caller made it, owners are asked beside
+    // Pricing's own reads; otherwise the attempt source makes it, and a purchase without a Price asks nobody.
+    // Whatever they answer, or refuse, waits until the calculation is done: an earlier outcome of this attempt wins
+    // and ends the reads.
+    const requested = ordinal === 1 && trustedScope.requestedAt !== undefined;
+    const reading = yield* (requested ? ownerEvidence : Deferred.await(found).pipe(Effect.andThen(ownerEvidence))).pipe(
+      Effect.forkScoped,
+    );
+    const opened = yield* effectEither(
+      dependencies.attemptSource.loadFresh(request, trustedScope, ordinal, (prices) => Deferred.succeed(found, prices)),
+    );
+    if (opened.failed) {
+      const [ownerRef, ...remainingOwnerRefs] = opened.failure.ownerRefs;
+      if (ownerRef === undefined) {
+        return yield* Effect.die('Owner-read failure omitted its required owner reference');
+      }
+      const requiredOwnerRefs: CurrentPricingDecisionRequiredOwnerRefs = [ownerRef, ...remainingOwnerRefs];
+      const attempt = yield* unavailableAttempt(request, ordinal, requiredOwnerRefs);
+      return wholeForFailure(request, attempt, requiredOwnerRefs, opened.failure);
+    }
+    const { attempt: draftAttempt, exactPriceLines, requiredOwnerRefs } = opened.success;
+    // This owner-read draft is finalized only after every internal and external read has returned.
+    let attempt = draftAttempt;
     const closeFailure = (failure: CurrentPricingDecisionOwnerReadFailure) =>
       Effect.succeed(wholeForFailure(request, attempt, requiredOwnerRefs, failure));
+    if (
+      attempt.attemptOrdinal !== ordinal ||
+      !Schema.toEquivalence(PricingDecisionSchema)(attempt.snapshot.decision, request.decision) ||
+      !sourceLinesBindRequest(exactPriceLines, request)
+    ) {
+      return yield* closeFailure(
+        malformed(requiredOwnerRefs, 'Fresh attempt does not preserve the exact ordered request candidate'),
+      );
+    }
+    if (request.decision.currencyCode !== 'CZK') {
+      return yield* closeFailure(
+        sourceFailure(
+          'UNSUPPORTED_CURRENCY',
+          requiredOwnerRefs,
+          'The generalized Pricing contract accepts this currency, but the Launch calculation profile is CZK-only',
+        ),
+      );
+    }
+
     const retainedExactPrices = Schema.decodeOption(Schema.Array(ExactPriceResolutionSchema), {
       onExcessProperty: 'error',
     })(exactPriceLines.map(({ exactPrice }) => exactPrice));
@@ -968,6 +1014,7 @@ const evaluateExactPriceLines = Effect.fn('CurrentPricingDecisionWholeEvaluation
       return yield* closeFailure(resolvedLines.failure);
     }
     const readyExactPriceLines = resolvedLines.success;
+    yield* Deferred.succeed(found, { exactPrices: exactFoundPrices, requestedAt: attempt.snapshot.requestedAt });
     const sameFoundPrice = Schema.toEquivalence(ExactPriceFoundResolutionSchema);
     const tierRequests = yield* Effect.forEach(
       readyExactPriceLines,
@@ -1042,20 +1089,8 @@ const evaluateExactPriceLines = Effect.fn('CurrentPricingDecisionWholeEvaluation
           : malformed(requiredOwnerRefs, 'Unit Price could not bind exact Price, Quantity, and Tier evidence'),
       );
     }
-    return { kind: 'PRICE_LINES_READY', readyUnitPrices: unitPrices.success, tierSetReads: tierRequests.success };
-  },
-);
+    const readyUnitPrices = unitPrices.success;
 
-const evaluateCommercialAdjustments = Effect.fn('CurrentPricingDecisionWholeEvaluation.commercialAdjustments')(
-  function* evaluateCommercialAdjustmentsStage(
-    dependencies: WholeEvaluationDependencies,
-    request: CurrentPricingDecisionRequest,
-    attempt: PricingEvaluationAttempt,
-    readyUnitPrices: readonly PricingUnitPriceCalculationSuccess[],
-    requiredOwnerRefs: CurrentPricingDecisionRequiredOwnerRefs,
-  ): Effect.fn.Return<CurrentPricingDecisionWholeAttempt | ReadyCommercialAdjustments> {
-    const closeFailure = (failure: CurrentPricingDecisionOwnerReadFailure) =>
-      Effect.succeed(wholeForFailure(request, attempt, requiredOwnerRefs, failure));
     const feeInputs = yield* Effect.forEach(
       readyUnitPrices,
       (unitPrice) => dependencies.feeReader.loadCurrent(request, attempt, unitPrice),
@@ -1134,107 +1169,25 @@ const evaluateCommercialAdjustments = Effect.fn('CurrentPricingDecisionWholeEval
     if (promotionRequirement.success.kind === 'PROMOTION_NOT_SELECTED') {
       promotionSelection = promotionRequirement.success;
     } else {
-      const promotionEvaluation = yield* dependencies.promotionEvaluation
-        .evaluate(promotionRequirement.success.source)
-        .pipe(effectEither);
-      if (promotionEvaluation.failed) {
+      const promotion = yield* promotionRequirement.success.evaluate.pipe(effectEither);
+      if (promotion.failed) {
         return yield* closeFailure(
           sourceFailure(
-            Schema.is(PricingPromotionUnavailable)(promotionEvaluation.failure) ? 'UNAVAILABLE' : 'UNVERIFIABLE',
+            Schema.is(PricingPromotionUnavailable)(promotion.failure) ? 'UNAVAILABLE' : 'UNVERIFIABLE',
             requiredOwnerRefs,
-            promotionEvaluation.failure.reason,
+            promotion.failure.reason,
           ),
         );
       }
-      const promotion = yield* publishPricingPromotionCurrentEvaluation(promotionEvaluation.success).pipe(effectEither);
-      if (promotion.failed) {
-        return yield* closeFailure(malformed(requiredOwnerRefs, promotion.failure.reason));
-      }
-      promotionSelection = { composition: promotion.success, kind: 'PROMOTION_SELECTED' };
+      promotionSelection = promotion.success;
     }
-    return {
-      allocation: allocation.success,
-      discountComposition,
-      discountSetRead: discountSetRead.success,
-      feeInputs: feeInputs.success,
-      feeResults: feeResults.success,
-      kind: 'COMMERCIAL_ADJUSTMENTS_READY',
-      promotionSelection,
-    };
-  },
-);
-
-const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.loadFresh')(
-  function* evaluateWholeAttemptProgram(
-    dependencies: WholeEvaluationDependencies,
-    request: CurrentPricingDecisionRequest,
-    trustedScope: CurrentPricingDecisionTrustedScope,
-    ordinal: 1 | 2,
-  ): Effect.fn.Return<CurrentPricingDecisionWholeAttempt> {
-    const opened = yield* effectEither(dependencies.attemptSource.loadFresh(request, trustedScope, ordinal));
-    if (opened.failed) {
-      const [ownerRef, ...remainingOwnerRefs] = opened.failure.ownerRefs;
-      if (ownerRef === undefined) {
-        return yield* Effect.die('Owner-read failure omitted its required owner reference');
-      }
-      const requiredOwnerRefs: CurrentPricingDecisionRequiredOwnerRefs = [ownerRef, ...remainingOwnerRefs];
-      const attempt = yield* unavailableAttempt(request, ordinal, requiredOwnerRefs);
-      return wholeForFailure(request, attempt, requiredOwnerRefs, opened.failure);
-    }
-    const { attempt: draftAttempt, exactPriceLines, requiredOwnerRefs } = opened.success;
-    // This owner-read draft is finalized only after every internal and external read has returned.
-    let attempt = draftAttempt;
-    const closeFailure = (failure: CurrentPricingDecisionOwnerReadFailure) =>
-      Effect.succeed(wholeForFailure(request, attempt, requiredOwnerRefs, failure));
-    if (
-      attempt.attemptOrdinal !== ordinal ||
-      !Schema.toEquivalence(PricingDecisionSchema)(attempt.snapshot.decision, request.decision) ||
-      !sourceLinesBindRequest(exactPriceLines, request)
-    ) {
-      return yield* closeFailure(
-        malformed(requiredOwnerRefs, 'Fresh attempt does not preserve the exact ordered request candidate'),
-      );
-    }
-    if (request.decision.currencyCode !== 'CZK') {
-      return yield* closeFailure(
-        sourceFailure(
-          'UNSUPPORTED_CURRENCY',
-          requiredOwnerRefs,
-          'The generalized Pricing contract accepts this currency, but the Launch calculation profile is CZK-only',
-        ),
-      );
-    }
-
-    const priceLines = yield* evaluateExactPriceLines(
-      dependencies,
-      request,
-      attempt,
-      exactPriceLines,
-      requiredOwnerRefs,
-    );
-    if (!('kind' in priceLines)) {
-      return priceLines;
-    }
-    const { readyUnitPrices, tierSetReads } = priceLines;
-
-    const adjustments = yield* evaluateCommercialAdjustments(
-      dependencies,
-      request,
-      attempt,
-      readyUnitPrices,
-      requiredOwnerRefs,
-    );
-    if (!('kind' in adjustments)) {
-      return adjustments;
-    }
-    const { allocation, discountComposition, discountSetRead, feeInputs, feeResults, promotionSelection } = adjustments;
 
     const lineComposition = yield* dependencies.composition
       .buildLineCompositionRequest({
-        allocation,
+        allocation: allocation.success,
         attempt,
         discountComposition,
-        feeResults,
+        feeResults: feeResults.success,
         promotionSelection,
         request,
         unitPrices: readyUnitPrices,
@@ -1279,14 +1232,8 @@ const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.lo
     if (commercialTotal.outcome !== 'COMMERCIAL_TOTAL_READY') {
       return yield* closeFailure(malformed(requiredOwnerRefs, commercialTotal.failure.message));
     }
-    const externalOwnerEvidence = yield* dependencies.externalOwnerEvidence
-      .loadFresh({
-        attempt,
-        commercialTotal,
-        purchaseContextEvidence: trustedScope.purchaseContextEvidence,
-        request,
-      })
-      .pipe(effectEither);
+    yield* Deferred.succeed(calculated, { attempt, commercialTotal });
+    const externalOwnerEvidence = yield* Fiber.join(reading).pipe(effectEither);
     if (externalOwnerEvidence.failed) {
       return yield* closeFailure(externalOwnerEvidence.failure);
     }
@@ -1303,16 +1250,16 @@ const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.lo
       .buildMaterialEvidenceRequest({
         attempt,
         commercialTotal,
-        discountApplicabilityInputs: discountSetRead.applicabilityInputs,
-        discountCurrentSets: discountSetRead.currentSets,
+        discountApplicabilityInputs: discountSetRead.success.applicabilityInputs,
+        discountCurrentSets: discountSetRead.success.currentSets,
         externalOwnerEvidence: externalOwnerEvidence.success,
-        feeSetReads: feeInputs,
+        feeSetReads: feeInputs.success,
         priceCandidateSetReceipts: exactPriceLines.map(
           ({ priceCandidateSetAuthorities }) => priceCandidateSetAuthorities,
         ),
         purchaseContextEvidence: trustedScope.purchaseContextEvidence,
         request,
-        tierSetReads,
+        tierSetReads: tierRequests.success,
         zeroFloorSetReads: floorSet.success,
       })
       .pipe(effectEither);
@@ -1355,10 +1302,17 @@ const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.lo
       requiredOwnerRefs,
     };
   },
+  Effect.scoped,
 );
 
-export const makeCurrentPricingDecisionWholeEvaluationService = (
-  dependencies: WholeEvaluationDependencies,
-): CurrentPricingDecisionWholeEvaluationPort => ({
+export const makeCurrentPricingDecisionWholeEvaluationService = (dependencies: {
+  readonly attemptSource: CurrentPricingDecisionAttemptSourcePort;
+  readonly composition: CurrentPricingDecisionWholeCompositionPort;
+  readonly discountReader: CurrentPricingDecisionDiscountSetReaderPort;
+  readonly externalOwnerEvidence: CurrentPricingDecisionExternalOwnerEvidencePort;
+  readonly feeReader: CurrentPricingDecisionFeeSetReaderPort;
+  readonly floorReader: CurrentPricingDecisionZeroFloorSetReaderPort;
+  readonly tierReader: CurrentPricingDecisionTierSetReaderPort;
+}): CurrentPricingDecisionWholeEvaluationPort => ({
   loadFresh: (request, trustedScope, ordinal) => evaluateWholeAttempt(dependencies, request, trustedScope, ordinal),
 });

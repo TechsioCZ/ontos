@@ -2,14 +2,8 @@ import {
   PricingPurchaseContextVerificationRequestSchema,
   PricingPurchaseContextVerificationResponseSchema,
 } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
-import {
-  OperationContextUnavailable,
-  buildInstalledModuleCatalog,
-  defineTenantModuleEntrypoint,
-  projectOntosModuleOperationContracts,
-} from '@app/core-runtime';
+import { OperationContextUnavailable } from '@app/core-runtime';
 import type { OperationalScope, ReadOwnerTransaction } from '@app/core-runtime';
-import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import {
   CurrentPricingAlternativesResponseSchema,
   currentPricingAlternativesOperation,
@@ -22,7 +16,7 @@ import { PricingSourceEvidenceVerifiedPresentSchema } from '@app/pricing-contrac
 import { PricingLineSchema } from '@app/pricing-contracts/pricing-decision';
 import type { PricingLine } from '@app/pricing-contracts/pricing-decision';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Deferred, Effect, Layer, Redacted, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
@@ -33,8 +27,6 @@ import {
   currentPricingAlternativesRead,
 } from '../../src/api/current-pricing-alternatives.read.ts';
 import { currentPricingDecisionRead } from '../../src/api/current-pricing-decision.read.ts';
-import { pricingManifest } from '../../vertical.manifest.ts';
-import { pricingRegistration } from '../../vertical.registration.ts';
 import {
   CurrentPricingDecisionCustomerContextGatewayIssuer,
   CurrentPricingDecisionSubjectAuthority,
@@ -71,84 +63,12 @@ import { makeExactPriceResolutionService } from '../../src/services/exact-price-
 import { projectPricingCommercialTotal } from '../../src/services/commercial-total-projection.service.ts';
 import { calculatePricingCommercialTotals } from '../../src/services/commercial-totals.service.ts';
 import { publishPricingLineValues } from '../../src/services/line-value-publication.service.ts';
+import { execution, scope, sellingLegalEntityId } from './support/alternatives-execution.fixture.ts';
 import { candidateRef, makeIssue779PreRoundScenario } from './support/issue-779-line-value.fixture.ts';
 import { makeIssue788MaterialEvidence } from './support/issue-788-confirmation.fixture.ts';
 import { makeProvenAbsentOutcome } from './support/proven-absence.fixture.ts';
 import { testCompositionRevision, verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
-import {
-  unitPriceCalculationAttempt,
-  unitPriceFixtureEffectiveAt,
-  unitPriceFixtureTenantId,
-} from './support/unit-price-calculation.fixture.ts';
-
-const sellingLegalEntityId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-const scope = verifiedTestScope({
-  correlationId: 'alternatives:1696',
-  legalEntityId: sellingLegalEntityId,
-  principalId: '11111111-2222-4333-8444-555555555555',
-  tenantId: unitPriceFixtureTenantId,
-});
-// Use the registered Pricing Read and its own declared contract, not a stand-in requirement checker.
-const pricing = makeModuleContractFixture({ appId: 'pricing', moduleId: pricingManifest.module.id });
-const operations = projectOntosModuleOperationContracts(pricingManifest);
-const customer = makeModuleContractFixture({
-  appId: 'commerce-customer-context',
-  moduleId: 'commerce.customer-context',
-});
-const verificationApi = 'commerce.customer-context.api.pricing-purchase-context-verification';
-const verificationOperation = 'pricingPurchaseContextVerification.execute';
-const catalog = buildInstalledModuleCatalog([
-  {
-    contract: {
-      ...pricing,
-      manifest: {
-        ...pricing.manifest,
-        publicSurface: {
-          ...pricing.manifest.publicSurface,
-          api: operations.map(({ apiKey, operationKey }) => ({ key: apiKey, operationKeys: [operationKey] })),
-          operationContracts: operations,
-        },
-        requirements: pricingManifest.requirements,
-      },
-    },
-    expectedAppId: pricing.deployment.appId,
-  },
-  {
-    contract: {
-      ...customer,
-      manifest: {
-        ...customer.manifest,
-        publicSurface: {
-          ...customer.manifest.publicSurface,
-          api: [{ key: verificationApi, operationKeys: [verificationOperation] }],
-          operationContracts: [
-            {
-              apiKey: verificationApi,
-              entrypoint: defineTenantModuleEntrypoint({
-                access: 'read',
-                authorization: { kind: 'protected' },
-                entrypointKey: verificationApi,
-                moduleKey: customer.manifest.module.id,
-                role: 'api',
-              }),
-              operationKey: verificationOperation,
-              schemaVersion: '1',
-            },
-          ],
-        },
-      },
-    },
-    expectedAppId: customer.deployment.appId,
-  },
-]);
-const execution = {
-  loadCatalog: Effect.succeed(catalog),
-  ownerRegistration: pricingRegistration,
-  phase: 'execution' as const,
-  registration: currentPricingAlternativesRead,
-  revision: testCompositionRevision,
-  scope,
-};
+import { unitPriceCalculationAttempt, unitPriceFixtureEffectiveAt } from './support/unit-price-calculation.fixture.ts';
 
 const decodeVerification = Schema.decodeUnknownSync(
   Schema.fromJsonString(PricingPurchaseContextVerificationRequestSchema),
@@ -157,9 +77,8 @@ const unexpected = () => Effect.die('No publication without the remaining owner 
 const AuthorityChangeSchema = Schema.Literals(['revoked', 'substituted', 'stale', 'expired', 'missing']);
 type AuthorityChange = typeof AuthorityChangeSchema.Type;
 const customerContext = (
-  denySecond = false,
-  firstExpiry: string | null = null,
-  secondExpiry: string | null = null,
+  denied = false,
+  expiry: string | null = null,
   observation?: string,
   issuing: Effect.Effect<void> = Effect.void,
   confirmation?: (
@@ -195,9 +114,8 @@ const customerContext = (
     if (fresh?.change === 'missing') {
       return Promise.resolve(Response.json({}, { status: 503 }));
     }
-    const initialExpiry = calls.length === 1 ? firstExpiry : secondExpiry;
     const response = Schema.decodeSync(PricingPurchaseContextVerificationResponseSchema)(
-      (denySecond && calls.length === 2) || fresh?.change === 'revoked'
+      denied || fresh?.change === 'revoked'
         ? {
             outcome: 'PURCHASE_CONTEXT_MISMATCH',
             reason: 'GUEST_NOT_AUTHORIZED',
@@ -209,7 +127,7 @@ const customerContext = (
                 evaluatedAt: request.operationTime,
                 observedAt: fresh?.observedAt ?? observation ?? request.operationTime,
                 validFrom: request.operationTime,
-                validTo: fresh === undefined ? initialExpiry : fresh.validTo,
+                validTo: fresh === undefined ? expiry : fresh.validTo,
               },
               ownerRef: request.purchasingContext.contextRef,
               ownerRevisionRef: request.purchasingContext.contextRevision,
@@ -413,7 +331,6 @@ const compareTiers = Effect.gen(function* independentTiers() {
       },
     },
     floorReader: { loadCurrent: unexpected },
-    promotionEvaluation: { evaluate: unexpected },
     tierReader: {
       loadCurrent: (_request, _attempt, _line, _price, group) => {
         const normalizedQuantity = sumQuantityTierNormalizedQuantities(
@@ -433,8 +350,9 @@ const compareTiers = Effect.gen(function* independentTiers() {
       },
     },
   });
-  const customerOwner = customerContext(false, null, null, currencySupport.observedAt);
+  const customerOwner = customerContext(false, null, currencySupport.observedAt);
   const observations: string[] = [];
+  const requested = new Set<string | undefined>();
   const constructions: string[] = [];
   const readers = new Set<ReadOwnerTransaction>();
   const evaluate = makeCurrentPricingAlternativesEvaluator(
@@ -450,6 +368,7 @@ const compareTiers = Effect.gen(function* independentTiers() {
           const [line] = request.decision.lines;
           assert(line !== undefined && request.decision.lines.length === 1);
           observations.push(`${line.occurrenceId}:${trusted.purchaseContextEvidence.verificationRef}`);
+          requested.add(trusted.requestedAt);
           return whole.loadFresh(...args);
         },
       });
@@ -486,17 +405,17 @@ const compareTiers = Effect.gen(function* independentTiers() {
   expect(yield* run([left, right])).toEqual({
     kind: 'unavailable',
   });
-  expect(customerOwner.calls.map(({ headers }) => headers.get('authorization'))).toEqual([
-    'Bearer grant-1',
-    'Bearer grant-2',
-  ]);
+  // Both purchases name one context and one instant: its owner is asked once, and both are bound to that answer.
+  expect(customerOwner.calls.map(({ headers }) => headers.get('authorization'))).toEqual(['Bearer grant-1']);
   for (const call of customerOwner.calls) {
     expect(new URL(call.url).pathname).toBe('/reads/pricing-purchase-context-verification');
     expect(call.headers.get('x-correlation-id')).toBe(scope.correlationId);
     expect(call.headers.get('x-ontos-composition-revision')).toBe(testCompositionRevision);
   }
   expect(readers.size).toBe(1);
-  expectBothChoices(observations, 'A:verification:1', 'B:verification:2');
+  expectBothChoices(observations, 'A:verification:1', 'B:verification:1');
+  // One instant requests every purchase.
+  expect([...requested]).toEqual([currencySupport.observedAt]);
   expect(constructions.toSorted()).toEqual(['fence', 'source']);
   expectBothChoices(unitPrices, 'A:100', 'B:100');
   expect([...tierPrices]).toEqual([]);
@@ -520,6 +439,24 @@ const compareTiers = Effect.gen(function* independentTiers() {
     tenantId: scope.tenantId,
   });
   expect([...tierPrices]).toEqual(['75']);
+
+  // Only the first attempt is requested when its caller asked for the set; any other is requested when it starts.
+  const requestedTogether = unitPriceFixtureEffectiveAt;
+  const startedAt = DateTime.formatIso(yield* DateTime.now);
+  expect(startedAt > requestedTogether).toBe(true);
+  const requestedAt = Effect.fnUntraced(function* requestedAt(ordinal: 1 | 2, at?: string) {
+    const { attempt } = yield* source.loadFresh(
+      left,
+      { purchaseContextEvidence: combined.evidence, requestedAt: at, sellingLegalEntityId, tenantId: scope.tenantId },
+      ordinal,
+    );
+    return attempt.snapshot.requestedAt;
+  });
+  expect([
+    yield* requestedAt(1, requestedTogether),
+    yield* requestedAt(2, requestedTogether),
+    yield* requestedAt(1),
+  ]).toEqual([requestedTogether, startedAt, startedAt]);
 
   // A genuinely different Variant needs its own exact lookup. Neither sibling can supply a missing proof.
   const codec = Schema.fromJsonString(PricingLineSchema);
@@ -707,6 +644,7 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
     duringConfirmation,
     duringEvaluation,
     duringPreparation = Effect.void,
+    expiry = instant(100),
     firstDispatch = 50,
     firstReturn = 60,
     instantOverride,
@@ -718,7 +656,6 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
     reconfirmed = 'absent',
     release = 99,
     retainedExpiry,
-    secondExpiry = null,
     secondProof,
     secondReturn = 60,
     secondValidation = 60,
@@ -731,6 +668,8 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
     duringConfirmation?: Effect.Effect<void>;
     duringEvaluation?: (id: string, readers: readonly ReadOwnerTransaction[]) => Effect.Effect<void>;
     duringPreparation?: Effect.Effect<void>;
+    /** When the customer context every purchase names ends. */
+    expiry?: Parameters<typeof customerContext>[1];
     firstDispatch?: number;
     firstReturn?: number;
     instantOverride?: number;
@@ -745,7 +684,6 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
     reconfirmed?: 'absent' | 'priced' | 'changed';
     release?: number;
     retainedExpiry?: number;
-    secondExpiry?: string | null;
     secondProof?: number;
     secondReturn?: number;
     secondValidation?: number;
@@ -768,8 +706,7 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
   let absenceStarted = false;
   const owner = customerContext(
     false,
-    instant(100),
-    secondExpiry,
+    expiry,
     instant(observation),
     Effect.gen(function* issue() {
       if (issuing !== undefined) {
@@ -781,12 +718,12 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
       }
     }),
     (call) =>
-      call <= requests.length
+      call === 1
         ? undefined
         : {
             change: absenceStarted ? authorityChange : undefined,
             observedAt: authorityChange === 'stale' ? instant(59) : observedAt,
-            validTo: outcomes['A'] === 'absent' && call === requests.length + 1 ? instant(100) : secondExpiry,
+            validTo: expiry,
           },
   );
   yield* TestClock.setTime(start + 50);
@@ -812,6 +749,8 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
           }),
         prepare: ({ decision, subject }, { purchaseContextEvidence }) =>
           Effect.as(duringPreparation, {
+            // What the first attempt proved is not foreseen here, so every replay waits for the cut.
+            proven: Option.none(),
             publish: Effect.gen(function* resolve() {
               evaluations += 1;
               const occurrenceId = decision.lines[0]?.occurrenceId;
@@ -820,9 +759,9 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
               const index = indices.get(occurrenceId);
               assert(index !== undefined);
               const item = purchases[index];
-              const request = owner.verifications[index];
+              const [request] = owner.verifications;
               assert(request !== undefined && item !== undefined);
-              expect(purchaseContextEvidence.verificationRef).toBe(`verification:${index + 1}`);
+              expect(purchaseContextEvidence.verificationRef).toBe('verification:1');
               if (duringEvaluation !== undefined) {
                 yield* duringEvaluation(occurrenceId, readers);
               }
@@ -953,11 +892,9 @@ const sixAlternatives = Effect.fn('Pricing.testConcurrentAlternatives')(function
     });
   const gates = yield* Effect.all(purchases.map(() => Deferred.make<boolean>()));
   const completed: string[] = [];
-  let issuing = 0;
   let preparing = 0;
   let peakPreparation = 0;
   let prepared = 0;
-  let peakIssuance = 0;
   let issued = 0;
   const batch = yield* runPublicationBatch(purchases, {
     duringEvaluation: (id, readers) =>
@@ -981,18 +918,14 @@ const sixAlternatives = Effect.fn('Pricing.testConcurrentAlternatives')(function
         }
       }),
     duringPreparation: Effect.gen(function* loadOwners() {
-      expect({ issued, peakIssuance }).toEqual({ issued: 6, peakIssuance: 3 });
+      expect(issued).toBe(1);
       preparing += 1;
       peakPreparation = Math.max(peakPreparation, preparing);
       yield* Effect.yieldNow;
       preparing -= 1;
       prepared += 1;
     }),
-    issuing: Effect.gen(function* issueGrant() {
-      issuing += 1;
-      peakIssuance = Math.max(peakIssuance, issuing);
-      yield* Effect.yieldNow;
-      issuing -= 1;
+    issuing: Effect.sync(() => {
       issued += 1;
     }),
     outcomes: { B: 'absent', E: 'absent' },
@@ -1134,7 +1067,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
     }).pipe(...owner.services);
   });
 
-  suite.effect('holds each original CCC cutoff through release and bounds each validation by its dispatch', () =>
+  suite.effect('holds the original CCC cutoff through release and bounds each validation by its dispatch', () =>
     withModuleOperationExecution(
       execution,
       Effect.gen(function* publicationWindow() {
@@ -1160,8 +1093,18 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
             noApplicablePrice: [],
             prices: [
               { nextApplicabilityBoundary: instant(100), occurrenceId: 'A' },
-              { nextApplicabilityBoundary: second.catalog.evidence.validUntil, occurrenceId: 'B' },
+              { nextApplicabilityBoundary: instant(100), occurrenceId: 'B' },
             ],
+          },
+        });
+        // Without a CCC cutoff each price ends with the lease of its own Catalog line.
+        expect(yield* runPublicationBatch(purchases, { expiry: null })).toMatchObject({
+          result: {
+            kind: 'verified',
+            prices: purchases.map(({ verificationMaterial: { line } }) => ({
+              nextApplicabilityBoundary: line.catalog.evidence.validUntil,
+              occurrenceId: line.occurrenceId,
+            })),
           },
         });
         // When all material is ready by dispatch, each ordinary owner fence already covers the set.
@@ -1196,8 +1139,8 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
         assert(validUntil !== undefined);
         const catalogExpiry = DateTime.toEpochMillis(DateTime.makeUnsafe(validUntil)) - start;
         for (const timing of [
-          { secondExpiry: instant(60) },
-          { firstReturn: catalogExpiry, secondReturn: catalogExpiry },
+          { expiry: instant(60) },
+          { expiry: null, firstReturn: catalogExpiry, secondReturn: catalogExpiry },
         ]) {
           expect(yield* runPublicationBatch(purchases, timing)).toStrictEqual({
             confirmations: 0,
@@ -1243,13 +1186,13 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
         const success = yield* runPublicationBatch([a, b], {
           issuing,
           outcomes: { A: 'absent', B: 'absent' },
-          secondExpiry: instant(100),
         });
         expect(success.result.kind).toBe('verified');
-        expect(grants).toBe(3);
+        // Once before any evaluation, and once more after the last absence, for all purchases together.
+        expect(grants).toBe(2);
         grants = 0;
         expect((yield* runPublicationBatch([a, b], { issuing })).result.kind).toBe('verified');
-        expect(grants).toBe(2);
+        expect(grants).toBe(1);
       }),
     ),
   );
@@ -1262,7 +1205,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
           boundableByAbsence(yield* publicationPurchase('A')),
           boundableByAbsence(yield* publicationPurchase('B')),
         ] as const;
-        const priced = yield* runPublicationBatch(purchases, { outcomes: { B: 'absent' } });
+        const priced = yield* runPublicationBatch(purchases, { expiry: null, outcomes: { B: 'absent' } });
         const [, second] = purchases;
         const secondLease = second.verificationMaterial.line.catalog.evidence.validUntil;
         assert(secondLease !== undefined);
@@ -1406,7 +1349,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
     ),
   );
 
-  suite.effect('a second CCC denial withholds every amount before any Pricing evaluation', () => {
+  suite.effect('one CCC denial withholds every amount before any Pricing evaluation', () => {
     const owner = customerContext(true);
     return withModuleOperationExecution(
       execution,

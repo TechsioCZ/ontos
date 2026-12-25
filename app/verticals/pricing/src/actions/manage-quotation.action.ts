@@ -303,12 +303,20 @@ export const makeFreshCurrentResolver = (
       return yield* scopeMismatch('Customer Context subject authority does not belong to the trusted actor');
     }
 
+    const trustedScope = {
+      purchaseContextEvidence: verifiedAuthority.evidence,
+      sellingLegalEntityId: legalEntityId,
+      tenantId: scope.tenantId,
+    };
+    // A final Cart Quotation is bound to the Cart candidate it prices, which `verifyFinalCandidate` proved before this
+    // evaluation: Order, Cart and Pricing's confirmation all read the Quotation by that candidate.
     const result = yield* evaluation
-      .evaluate(input.currentDecision, {
-        purchaseContextEvidence: verifiedAuthority.evidence,
-        sellingLegalEntityId: legalEntityId,
-        tenantId: scope.tenantId,
-      })
+      .evaluate(
+        input.currentDecision,
+        isOrderFinalizationPricingContext(input.currentDecision.decision.purchasingContext.contextRef)
+          ? { ...trustedScope, candidateRef: input.candidateRef }
+          : trustedScope,
+      )
       .pipe(
         Effect.mapError((cause) =>
           currentAuthorityUnavailable('Fresh whole-candidate Pricing evaluation is unavailable', cause),

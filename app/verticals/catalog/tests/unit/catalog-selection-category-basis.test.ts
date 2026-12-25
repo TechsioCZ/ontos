@@ -21,6 +21,7 @@ import {
   variantUnitDivisibility,
 } from '../../src/database/schema.ts';
 import { catalogSelectionCurrentBasisForScope } from '../../src/persistence/catalog-selection-current-basis.ts';
+import { categoryAssignmentRows } from '../support/category-assignment-rows.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '22222222-2222-4222-8222-222222222222';
@@ -55,14 +56,15 @@ const selection = {
   },
 } as const;
 
-const selectedWithOrder = (rows: readonly object[]) => ({
-  where: () =>
+const selectedWithOrder = (rows: readonly object[]) => {
+  const where = () =>
     Object.assign(Effect.succeed(rows), {
       for: () => Object.assign(Effect.succeed(rows), { limit: () => Effect.succeed(rows) }),
       limit: () => Effect.succeed(rows),
       orderBy: () => Object.assign(Effect.succeed(rows), { limit: () => Effect.succeed(rows) }),
-    }),
-});
+    });
+  return { leftJoin: () => ({ where }), where };
+};
 
 type SelectionReadTable =
   | typeof products
@@ -152,7 +154,7 @@ const readWith = (
         ) {
           throw new Error('Category facts must not be read for this purpose');
         }
-        return selectedWithOrder(rows.get(table) ?? []);
+        return selectedWithOrder(table === productCategories ? categoryAssignmentRows(rows) : (rows.get(table) ?? []));
       },
     }),
   };

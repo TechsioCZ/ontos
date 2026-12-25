@@ -20,9 +20,6 @@ import {
   controlledAttributeValues,
   productAttributeApplicability,
   productAttributeApplicabilityRevisions,
-  productCategories,
-  productCategoryAssignments,
-  productCategoryHierarchyRevisions,
   productConfigurationDefinitions,
   productLocalizedFactRevisions,
   productLocalizedFacts,
@@ -42,6 +39,7 @@ import {
   setCompositions,
   variantUnitDivisibility,
 } from '../database/schema.ts';
+import type { readCategoryRows } from './catalog-selection-category-rows.ts';
 
 /** The tables whose rows can be loaded in advance. */
 const catalogRowTables = {
@@ -54,9 +52,6 @@ const catalogRowTables = {
   controlledAttributeValues,
   productAttributeApplicability,
   productAttributeApplicabilityRevisions,
-  productCategories,
-  productCategoryAssignments,
-  productCategoryHierarchyRevisions,
   productConfigurationDefinitions,
   productLocalizedFactRevisions,
   productLocalizedFacts,
@@ -96,6 +91,15 @@ export interface CatalogVariantLockWait {
 }
 
 export interface CatalogRows {
+  /**
+   * The Category classification rows of every loaded Product, read at the first question about one of them. The share
+   * lock that read takes keeps every Category write out until the transaction ends, so asking again would answer the
+   * same rows. Absent when every question runs its own query.
+   */
+  readonly categories?: {
+    readonly productIds: ReadonlySet<string>;
+    readonly read: ReturnType<typeof readCategoryRows>;
+  };
   /** The instant the loaded rows were asked for. Absent when every question runs its own query. */
   readonly observedAt?: DateTime.Utc;
   /**

@@ -12,7 +12,7 @@ import {
   DeliveryDestinationResolutionPolicyConflictProblemSchema,
   DeliveryDestinationResolutionPolicyProblemSchema,
   DeliveryDestinationResolutionUnavailableProblemSchema,
-} from '../shared/apis/delivery-destination-resolution.ts';
+} from '@app/commerce-customer-context-contracts/delivery-destination-resolution';
 import { deliveryDestinationResolutionRead } from '../src/api/delivery-destination-resolution.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 

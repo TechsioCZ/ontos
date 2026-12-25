@@ -1,3 +1,6 @@
+import { OutboxPayloadSchema as OrderAcceptedEventSchema } from '../../shared/outbox/commerce-order-accepted.ts';
+import type { OrderRef } from '../../shared/resources/order.ts';
+import { createCommitOrderCommerceOrderAcceptedOutboxMessage } from './commit-order-commerce-order-accepted.outbox-message.ts';
 import { CoreSearchResourceRefSchema } from '@app/core-runtime';
 import type { ActionCollectorError, ActionHandlerContext } from '@app/core-runtime';
 import {
@@ -12,6 +15,7 @@ import type { OrderCommitmentState } from '../../shared/domain/order-commitment.
 const moduleKey = 'commerce.order' as const;
 
 export const orderCommitmentDomainEvents = {
+  'commerce.order.accepted.v1': OrderAcceptedEventSchema,
   'commerce.order.commitment-command-completed.v1': Schema.Struct({
     attemptRef: CoreSearchResourceRefSchema,
     revision: Schema.Int,
@@ -86,3 +90,25 @@ export const enqueueOrderFinalizationWork = Effect.fn('OrderCommitment.enqueueWo
     });
   },
 );
+
+export const publishAcceptedOrder = Effect.fn('Order.publishAccepted')(function* publishAcceptedOrder(
+  context: Pick<ActionHandlerContext<typeof orderCommitmentDomainEvents>, 'addDomainEvent' | 'addOutboxMessage'>,
+  orderRef: OrderRef,
+  legalEntityId: string,
+) {
+  const payload = {
+    eventId: OrderAcceptedEventSchema.fields.eventId.make(`accepted:${orderRef.resourceId}`),
+    legalEntityId: OrderAcceptedEventSchema.fields.legalEntityId.make(legalEntityId),
+    orderRef,
+    version: 'commerce.order.accepted.v1' as const,
+  };
+  const event = yield* context.addDomainEvent({
+    eventType: payload.version,
+    payloadJson: payload,
+    producerModuleKey: moduleKey,
+    subjectModuleKey: moduleKey,
+    subjectResourceId: orderRef.resourceId,
+    subjectResourceType: orderRef.resourceType,
+  });
+  yield* context.addOutboxMessage(event, createCommitOrderCommerceOrderAcceptedOutboxMessage(payload));
+});

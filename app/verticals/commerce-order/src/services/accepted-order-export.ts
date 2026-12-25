@@ -1,12 +1,16 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { CoreSearchResourceRefSchema } from '@app/core-runtime';
 import { PurchaseProposalRevisionSchema } from '@app/commerce-customer-context/api/order-commitment-approval-evidence';
-import { and, asc, count, eq, gt, gte } from 'drizzle-orm';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import type { ListAccessPredicate, ListAccessCondition } from '@app/core-runtime/access/decision/list-access';
+import { and, asc, count, eq, gt, gte, inArray, isNull, or, sql } from 'drizzle-orm';
+import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
 import { AcceptedOrdersResponseSchema } from '../../shared/apis/accepted-orders.ts';
 import type { AcceptedOrdersRequest } from '../../shared/apis/accepted-orders.ts';
-import { acceptanceBundles, commitmentAttempts, committedOrders } from '../db/schema.ts';
+
+import { acceptedRows, acceptedOrderOf } from './accepted-order-read.ts';
+import type { StoredAcceptedOrder } from './accepted-order-read.ts';
+import { committedOrders } from '../db/schema.ts';
 
 export class AcceptedOrderExportUnavailable extends Schema.TaggedError<AcceptedOrderExportUnavailable>()(
   'AcceptedOrderExportUnavailable',
@@ -90,13 +94,13 @@ const orderView = (
     readonly orderNumber: string;
     readonly tenantId: string;
   },
-  acceptedAt: string,
+  acceptedAt: DateTime.Utc,
   bundle: RetainedBundle,
 ) => {
   const rates = vatRatesByLine(bundle);
   const { identity, orderInstructions } = bundle.proposal;
   const order = {
-    acceptedAt: DateTime.makeUnsafe(acceptedAt),
+    acceptedAt,
     buyer: {
       buyerPrincipalId: bundle.buyerPrincipalId,
       counterpartyRef: identity.counterpartyRef,
@@ -137,11 +141,39 @@ const orderView = (
   return orderInstructions === undefined ? order : { ...order, orderInstructions };
 };
 
+// Only the approved historical selection leaves the owner. Never forward the authority or contact proofs.
+export const acceptedOrderExport = Effect.fn('AcceptedOrders.export')(function* acceptedOrderExport(
+  row: StoredAcceptedOrder,
+) {
+  const accepted = yield* acceptedOrderOf(row);
+  if (accepted.bundleVersion === 'order-acceptance-bundle.v1') {
+    const bundle = yield* Schema.decodeUnknownEffect(RetainedBundleSchema)(accepted.bundle);
+    return orderView(row, accepted.acceptedAt, bundle);
+  }
+  return yield* unavailable();
+});
+
+const visibleCondition = (condition: ListAccessCondition) =>
+  Match.value(condition).pipe(
+    Match.tag('AllInScope', () => sql`true`),
+    Match.tag('RecordKeyIn', ({ recordKeys }) => inArray(committedOrders.orderId, [...recordKeys])),
+    Match.orElse(() => sql`false`),
+  );
+const visibleOrders = (access: ListAccessPredicate | undefined) =>
+  and(
+    ...(access?.groups ?? []).map(
+      ({ clauses }) =>
+        or(...clauses.map(({ conditions }) => and(...conditions.map(visibleCondition)) ?? sql`false`)) ?? sql`false`,
+    ),
+  );
+
 /** One page of the selling Legal Entity's committed Orders, by order number, from Order's own records only. */
-export const readAcceptedOrders = Effect.fn('AcceptedOrders.read')(function* readAcceptedOrders(
+const storedPage = Effect.fn('AcceptedOrders.read')(function* readAcceptedOrders(
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
   request: AcceptedOrdersRequest,
+  access: ListAccessPredicate | undefined,
+  legacyOnly: boolean,
 ) {
   const { legalEntityId, tenantId } = scope;
   if (
@@ -152,6 +184,8 @@ export const readAcceptedOrders = Effect.fn('AcceptedOrders.read')(function* rea
     return yield* unavailable();
   }
   const selected = and(
+    visibleOrders(access),
+    legacyOnly ? isNull(committedOrders.submissionId) : undefined,
     eq(committedOrders.tenantId, tenantId),
     eq(committedOrders.legalEntityId, legalEntityId),
     request.committedFrom === undefined
@@ -162,31 +196,7 @@ export const readAcceptedOrders = Effect.fn('AcceptedOrders.read')(function* rea
   const [[total], rows] = yield* Effect.all(
     [
       transaction.select({ value: count() }).from(committedOrders).where(selected).pipe(Effect.mapError(unavailable)),
-      transaction
-        .select({
-          bundle: acceptanceBundles.snapshot,
-          committedAt: committedOrders.committedAt,
-          orderId: committedOrders.orderId,
-          orderNumber: committedOrders.orderNumber,
-          snapshot: committedOrders.snapshot,
-        })
-        .from(committedOrders)
-        .innerJoin(
-          commitmentAttempts,
-          and(
-            eq(commitmentAttempts.tenantId, committedOrders.tenantId),
-            eq(commitmentAttempts.legalEntityId, committedOrders.legalEntityId),
-            eq(commitmentAttempts.attemptId, committedOrders.attemptId),
-          ),
-        )
-        .innerJoin(
-          acceptanceBundles,
-          and(
-            eq(acceptanceBundles.tenantId, commitmentAttempts.tenantId),
-            eq(acceptanceBundles.legalEntityId, commitmentAttempts.legalEntityId),
-            eq(acceptanceBundles.bundleId, commitmentAttempts.bundleId),
-          ),
-        )
+      acceptedRows(transaction)
         .where(selected)
         .orderBy(asc(committedOrders.orderNumber))
         .limit(request.limit)
@@ -196,20 +206,46 @@ export const readAcceptedOrders = Effect.fn('AcceptedOrders.read')(function* rea
     // One transaction connection: the two reads run in turn.
     { concurrency: 1 },
   );
+  if (total === undefined || rows.length !== Math.min(request.limit, Math.max(0, total.value - request.offset))) {
+    return yield* unavailable();
+  }
+  return { count: total.value, limit: request.limit, offset: request.offset, rows };
+});
+
+export const readAcceptedOrderPage = Effect.fn('OrderSummaries.page')(function* page(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  request: AcceptedOrdersRequest,
+  access: ListAccessPredicate | undefined,
+) {
+  if (access === undefined) {
+    return yield* unavailable();
+  }
+  const { rows, ...pagination } = yield* storedPage(transaction, scope, request, access, false);
   const orders = yield* Effect.forEach(
     rows,
     (row) =>
-      Schema.decodeUnknownEffect(RetainedBundleSchema)(row.bundle).pipe(
-        Effect.map((bundle) => orderView({ ...row, tenantId }, row.snapshot.acceptedAt, bundle)),
+      acceptedOrderOf(row).pipe(
+        Effect.map(({ acceptedAt, orderNumber, orderRef }) => ({ acceptedAt, orderNumber, orderRef })),
         Effect.mapError(unavailable),
       ),
     { concurrency: 1 },
   );
-  // A retained record the public response cannot state is unavailable, never silently thinned.
-  return yield* Schema.decodeUnknownEffect(Schema.toType(AcceptedOrdersResponseSchema))({
-    count: total?.value ?? 0,
-    limit: request.limit,
-    offset: request.offset,
-    orders,
-  }).pipe(Effect.mapError(unavailable));
+  return { ...pagination, orders };
+});
+
+// Symmy's v1 selection requires facts that only legacy approval orders retain.
+export const readAcceptedOrders = Effect.fn('AcceptedOrders.legacy')(function* legacy(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  request: AcceptedOrdersRequest,
+  access?: ListAccessPredicate,
+) {
+  const { rows, ...pagination } = yield* storedPage(transaction, scope, request, access, true);
+  const orders = yield* Effect.forEach(rows, (row) => acceptedOrderExport(row).pipe(Effect.mapError(unavailable)), {
+    concurrency: 1,
+  });
+  return yield* Schema.decodeUnknownEffect(Schema.toType(AcceptedOrdersResponseSchema))({ ...pagination, orders }).pipe(
+    Effect.mapError(unavailable),
+  );
 });

@@ -37,9 +37,9 @@ import {
 import {
   DeliveryDestinationResolutionRequestSchema,
   DeliveryDestinationResolutionUnavailableProblemSchema,
-} from '../../shared/apis/delivery-destination-resolution.ts';
+} from '@app/commerce-customer-context-contracts/delivery-destination-resolution';
 import { executeInvoiceRecipientResolutionWithAuthorization } from '../../src/api/invoice-recipient-resolution-client.ts';
-import { executeDeliveryDestinationResolutionWithAuthorization } from '../../src/api/delivery-destination-resolution-client.ts';
+import { executeDeliveryDestinationResolutionWithAuthorization } from '@app/commerce-customer-context-contracts/delivery-destination-resolution/client';
 import { addSavedAddressAction } from '../../src/actions/add-saved-address.action.ts';
 import { commerceCustomerContextRelations } from '../../src/database/schema.ts';
 import {

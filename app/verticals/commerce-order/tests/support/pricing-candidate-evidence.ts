@@ -38,6 +38,7 @@ const nonPositiveReduction = 'NON_POSITIVE_REDUCTION';
 const promotionR779 = 'promotion-r779';
 const promotionCandidate779 = 'promotion-candidate:779';
 const pricingComposition779 = 'pricing-composition:779';
+const pricingCompositionRevision779 = 'pricing-composition-r779';
 const promotionRequest779 = 'promotion-request:779';
 const currencySupport4 = 'CURRENCY_SUPPORT';
 const commercialFee = 'COMMERCIAL_FEE';
@@ -265,6 +266,37 @@ const ownerScope3 = {
   ownerRootRef: 'pricing:promotion:quotation-fixture-root',
   predicateRef: 'pricing:promotion:quotation-fixture-predicate',
   tenantId,
+};
+
+const promotionApplicationSet = {
+  applications: [],
+  basisEvidenceRef: 'promotion-basis:779',
+  basisMode: 'NET_TAX_EXCLUSIVE',
+  basisSource: { kind: 'TENANT_RULE', reference: 'rule:779' },
+  cartRanking: { orderedPromotionIds: [], policyRevision: 0 },
+  completeness: 'COMPLETE_MERCHANDISE_MONETARY',
+  currencyCode: 'CZK',
+  lines: [{ exactRemainingAmount: '70', inputAmount: '70', occurrenceId: 'line-779' }],
+  notApplicable: [],
+  outcome: 'PROVEN_NONE',
+  purchaseRef: 'purchase-779',
+  shipping: 'UNRESOLVED',
+  tenantId,
+};
+
+const promotionReplay = {
+  ownerRequest: {},
+  pricingBasis: {
+    amountBasis: 'NET_TAX_EXCLUSIVE',
+    currencyCode: 'CZK',
+    lines: [{ amount: '70', occurrenceId: 'line-779' }],
+    observedAt,
+    pricingCompositionRef: pricingComposition779,
+    pricingCompositionRevision: pricingCompositionRevision779,
+    purchaseRef: 'purchase-779',
+    validUntil: '2026-09-29T12:00:00.000Z',
+  },
+  proofId: 'promotion-proof-779',
 };
 
 const promotion = {
@@ -916,7 +948,8 @@ const commercialTotal = {
               exactPredicateRef: promotionCandidate779,
               ownerEvidence,
               pricingCompositionRef: pricingComposition779,
-              pricingCompositionRevision: 'pricing-composition-r779',
+              pricingCompositionRevision: pricingCompositionRevision779,
+              replay: promotionReplay,
               subjectEvidence,
             },
             decision,
@@ -929,6 +962,7 @@ const commercialTotal = {
                 exactPredicateRef: promotionCandidate779,
                 subjectEvidence,
               },
+              applicationSet: promotionApplicationSet,
               outcome: 'PROMOTION_NOT_APPLICABLE',
               ownerDecisionRevision: promotionR779,
               ownerEvidence,
@@ -1249,7 +1283,8 @@ const commercialTotal2 = {
               exactPredicateRef: promotionCandidate779,
               ownerEvidence,
               pricingCompositionRef: pricingComposition779,
-              pricingCompositionRevision: 'pricing-composition-r779',
+              pricingCompositionRevision: pricingCompositionRevision779,
+              replay: promotionReplay,
               subjectEvidence,
             },
             decision,
@@ -1262,6 +1297,7 @@ const commercialTotal2 = {
                 exactPredicateRef: promotionCandidate779,
                 subjectEvidence,
               },
+              applicationSet: promotionApplicationSet,
               outcome: 'PROMOTION_NOT_APPLICABLE',
               ownerDecisionRevision: promotionR779,
               ownerEvidence,

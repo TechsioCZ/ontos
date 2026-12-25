@@ -30,6 +30,9 @@
       "path": "../../packages/core-runtime"
     },
     {
+      "path": "../../packages/communications-contracts"
+    },
+    {
       "path": "../../packages/commerce-order-contracts"
     },
     {

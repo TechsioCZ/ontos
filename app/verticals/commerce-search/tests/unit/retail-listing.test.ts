@@ -31,7 +31,7 @@ import type { CoreSearchStructuredPage } from '@app/core-runtime/search/structur
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { Clock, Context, DateTime, Effect, Layer, Logger, Option, Redacted, Ref, Schema } from 'effect';
+import { Clock, Context, DateTime, Deferred, Effect, Exit, Layer, Logger, Option, Redacted, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -291,6 +291,11 @@ interface Scenario {
   readonly finalEntry?: 'missing' | 'lane' | 'seal' | 'digest' | 'configuration' | 'successor';
   readonly handoff?: 'current' | 'expires' | 'last-valid';
   readonly hiddenProduct?: 'excluded' | 'newly-included' | 'substituted' | 'changed-before-release';
+  /**
+   * How a hypothetical read meets the Catalog call of its page: `meets-catalog` holds each until the other has started,
+   * `moved` answers of another publication, `hangs` never answers and Catalog refuses once it has started.
+   */
+  readonly hypothesis?: 'meets-catalog' | 'moved' | 'hangs';
   readonly identity?: 'new-binding' | 'other-principal' | 'other-profile' | 'new-evidence';
   readonly inventory?: 'missing' | 'withdrawn' | 'changed';
   /** The edge narrows the page by a filter Search cannot evaluate, and asks the facet hypotheses. */
@@ -555,6 +560,7 @@ const fixture = Effect.fnUntraced(function* fixture(
     finalEntry,
     handoff,
     hiddenProduct,
+    hypothesis,
     identity,
     inventory,
     metricFacets,
@@ -575,6 +581,11 @@ const fixture = Effect.fnUntraced(function* fixture(
       resourceIds: approved,
     };
     const events: string[] = [];
+    const catalogAsked = Deferred.makeUnsafe<true>();
+    const hangUntilInterrupted = Effect.never.pipe(
+      Effect.onInterrupt(() => Effect.sync(() => events.push('interrupted'))),
+    );
+    const hypothesisAsked = Deferred.makeUnsafe<true>();
     const observed = hiddenProduct === undefined ? population : [...population, hidden];
     const afterPage = () => events.includes('page');
     const read: ReleasedPopulationReader['read'] = (input) =>
@@ -716,11 +727,24 @@ const fixture = Effect.fnUntraced(function* fixture(
     const store = CoreSearchStructuredStore.of({
       ...structuredStore,
       queryPage: (...args) =>
-        Effect.suspend(() => {
+        Effect.gen(function* answerPage() {
+          const hypothetical = afterPage();
           events.push('page');
           expect(args[2]).toMatchObject(constraint);
-          const result = structuredStore.queryPage(...args);
-          return duplicateHit === true ? result.pipe(Effect.map(duplicateFirstHit)) : result;
+          if (hypothetical && hypothesis !== undefined) {
+            yield* Deferred.succeed(hypothesisAsked, true);
+            if (hypothesis === 'meets-catalog') {
+              yield* Deferred.await(catalogAsked);
+            }
+            if (hypothesis === 'hangs') {
+              yield* hangUntilInterrupted;
+            }
+          }
+          const page = yield* structuredStore.queryPage(...args);
+          if (hypothetical && hypothesis === 'moved') {
+            return { ...page, basis: { ...page.basis, activeRevision: '99' } };
+          }
+          return duplicateHit === true ? duplicateFirstHit(page) : page;
         }),
       readFacetDictionary: (...args) =>
         Effect.suspend(() => {
@@ -737,6 +761,13 @@ const fixture = Effect.fnUntraced(function* fixture(
         expect(input).toStrictEqual({ amount: '1', expectedBasis: catalogBasis, productRefs: pricing });
         if (!catalog) {
           throw new Error('Unexpected Catalog call for an ineligible page');
+        }
+        yield* Deferred.succeed(catalogAsked, true);
+        if (metricFacets === true && (hypothesis === 'meets-catalog' || hypothesis === 'hangs')) {
+          yield* Deferred.await(hypothesisAsked);
+        }
+        if (hypothesis === 'hangs') {
+          return yield* unavailableCoreQuery();
         }
         if (tooMany === 'late') {
           // The Retail context ends here, and with it the page's pricing deadline.
@@ -1581,6 +1612,79 @@ it.effect('names facet hypotheses only of Products this customer may see, each r
     expect(JSON.stringify(page)).not.toContain(`"resourceId":"${products[0]?.resourceId ?? ''}"`);
     // The fixture checks every page read against this customer's constraint: the hypothesis was one of them.
     expect(narrowed.events.filter((event) => event === 'page')).toHaveLength(2);
+  }),
+);
+
+const pricedPage = {
+  filters: {},
+  hiddenProduct: 'excluded',
+  pageSize: 24,
+  pricing: products.slice(0, 2),
+} as const;
+const hypothesesBesidePrices = { ...pricedPage, metricFacets: true } as const;
+
+it.effect('reads the facet hypotheses beside the Catalog call and discloses only after both', () =>
+  Effect.gen(function* overlapHypotheses() {
+    const attempt = yield* fixture();
+    const plain = yield* attempt(hypothesesBesidePrices).result;
+    expect(plain).toMatchObject({ metricFacets: [{ state: 'evaluated' }], retailPricing: {} });
+    // Each waits for the other to start: this answers only when the two are in flight together.
+    const overlapped = attempt({ ...hypothesesBesidePrices, hypothesis: 'meets-catalog' });
+    expect(yield* overlapped.result).toStrictEqual(plain);
+    const order = overlapped.events.filter((event) => ['catalog', 'disclose', 'page'].includes(event));
+    expect(order.slice(0, 2)).toEqual(['disclose', 'page']);
+    expect(order.slice(2, 4).toSorted()).toEqual(['catalog', 'page']);
+    // The closing disclosure stays the last question of the Read, after every fact it protects.
+    expect(order.slice(4)).toEqual(['disclose']);
+  }),
+);
+
+it.effect('releases nothing it read beside Catalog when the closing disclosure refuses or changes', () =>
+  Effect.gen(function* refuseHypotheses() {
+    const attempt = yield* fixture();
+    for (const change of [
+      { disclosure: 'revoked' },
+      { disclosure: 'moved' },
+      { renewed: indexedResourceIds.slice(0, 2) },
+      { inventory: 'changed' },
+    ] as const) {
+      const refused = attempt({ ...hypothesesBesidePrices, ...change, hypothesis: 'meets-catalog' });
+      yield* expectUnavailable(refused);
+      expect(refused.events.filter((event) => event === 'page')).toHaveLength(2);
+      expect(refused.events.filter((event) => event === 'disclose')).toHaveLength(2);
+    }
+    for (const disclosure of ['refused', 'wrong-generation'] as const) {
+      const denied = attempt({ ...hypothesesBesidePrices, disclosure });
+      yield* expectUnavailable(denied);
+      expect(denied.events).not.toContain('page');
+      expect(denied.events).not.toContain('catalog');
+    }
+  }),
+);
+
+it.effect('answers a Catalog refusal exactly as without hypotheses, and stops the reads still in flight', () =>
+  Effect.gen(function* refusedCatalog() {
+    const attempt = yield* fixture();
+    const unasked = attempt({ ...pricedPage, hypothesis: 'hangs' });
+    const alone = yield* Effect.exit(unasked.result);
+    const refused = attempt({ ...hypothesesBesidePrices, hypothesis: 'hangs' });
+    const exit = yield* Effect.exit(refused.result);
+    expect(Exit.isFailure(exit)).toBe(true);
+    // The same causes and the same typed refusal, with no trace of the interrupted reads.
+    expect(JSON.stringify(exit)).toBe(JSON.stringify(alone));
+    expect(Exit.hasInterrupts(exit)).toBe(false);
+    expect(unasked.events).not.toContain('interrupted');
+    expect(refused.events.slice(-1)).toEqual(['interrupted']);
+    // Refused before the closing disclosure, as a priced page always was.
+    expect(refused.events.filter((event) => event === 'disclose')).toHaveLength(1);
+  }),
+);
+
+it.effect('names no hypothesis read of another publication, and keeps the verified page', () =>
+  Effect.gen(function* movedHypothesis() {
+    const attempt = yield* fixture();
+    const plain = yield* attempt(pricedPage).result;
+    expect(yield* attempt({ ...hypothesesBesidePrices, hypothesis: 'moved' }).result).toStrictEqual(plain);
   }),
 );
 

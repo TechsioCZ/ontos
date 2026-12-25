@@ -1,0 +1,2 @@
+ALTER TABLE "commerce_order"."commitment_attempts" DROP CONSTRAINT "order_attempts_correlation_uk";--> statement-breakpoint
+CREATE UNIQUE INDEX "order_attempts_correlation_uk" ON "commerce_order"."commitment_attempts" ("tenant_id","legal_entity_id","buyer_principal_id","commitment_correlation_id") WHERE "submission_id" is null;

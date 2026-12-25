@@ -330,7 +330,7 @@ it.layer(NodeCrypto.layer)('Current Pricing Decision governed read', (suite) => 
       ).pipe(Effect.flip);
 
       expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
-      expect(failure.code).toBe('read_permission_denied');
+      expect(failure).toMatchObject({ code: 'read_permission_denied' });
     }),
   );
 

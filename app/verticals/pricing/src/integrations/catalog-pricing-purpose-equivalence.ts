@@ -1,11 +1,12 @@
 import type { OperationalScope } from '@app/core-runtime';
+import type { PricingPurposeEquivalenceRequest } from '@app/catalog/api/pricing-purpose-equivalence';
 import type {
-  PricingPurposeEquivalenceRequest,
-  PricingPurposeEquivalenceResponse,
-} from '@app/catalog/api/pricing-purpose-equivalence';
+  PricingPurposeEquivalenceAnswer,
+  PricingPurposeEquivalenceQuestion,
+} from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import {
-  PricingPurposeEquivalenceRequestSchema,
-  PricingPurposeEquivalenceResponseSchema,
+  PricingPurposeEquivalenceAnswerSchema,
+  PricingPurposeEquivalenceQuestionSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import { executePricingPurposeEquivalenceWithAuthorization } from '@app/catalog/api/pricing-purpose-equivalence-client';
 import { CatalogQuantityBasisSchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
@@ -25,6 +26,7 @@ import { SecureRandom } from 'effect/crypto';
 import { PricingCatalogSelectionUnavailable } from '../../shared/domain/pricing-catalog-selection-unavailable.ts';
 import { acquireOwnerGatewayConnection } from './owner-gateway-connection.ts';
 import type { OwnerGatewayConnectionAcquire } from './owner-gateway-connection.ts';
+import { catalogAnswers } from './shared-owner-read.ts';
 
 type ClientEffect = ReturnType<typeof executePricingPurposeEquivalenceWithAuthorization>;
 type ClientFailure = ClientEffect extends Effect.Effect<unknown, infer Failure, unknown> ? Failure : never;
@@ -136,8 +138,8 @@ const requestFor = (attempt: QuantityTierAggregationAttempt) => ({
 });
 
 const observedResponseBinds = (
-  response: Exclude<PricingPurposeEquivalenceResponse, { readonly outcome: 'CATALOG_EQUIVALENCE_UNAVAILABLE' }>,
-  request: PricingPurposeEquivalenceRequest,
+  response: Exclude<PricingPurposeEquivalenceAnswer, { readonly outcome: 'CATALOG_EQUIVALENCE_UNAVAILABLE' }>,
+  request: PricingPurposeEquivalenceQuestion,
 ): boolean => {
   const expectedStatus = {
     CATALOG_EQUIVALENCE_CONFIRMED: 'CURRENT',
@@ -182,8 +184,8 @@ const observedResponseBinds = (
 };
 
 const confirmedResponseBinds = (
-  response: Extract<PricingPurposeEquivalenceResponse, { readonly outcome: 'CATALOG_EQUIVALENCE_CONFIRMED' }>,
-  request: PricingPurposeEquivalenceRequest,
+  response: Extract<PricingPurposeEquivalenceAnswer, { readonly outcome: 'CATALOG_EQUIVALENCE_CONFIRMED' }>,
+  request: PricingPurposeEquivalenceQuestion,
 ): boolean => {
   if (
     response.currentness.status !== 'CURRENT' ||
@@ -225,7 +227,7 @@ const confirmedResponseBinds = (
   });
 };
 
-const projectResolution = (response: PricingPurposeEquivalenceResponse) => {
+const projectResolution = (response: PricingPurposeEquivalenceAnswer) => {
   if (response.outcome === 'CATALOG_EQUIVALENCE_CONFIRMED') {
     return { evidence: response.evidence, outcome: 'CATALOG_EQUIVALENCE_CONFIRMED' };
   }
@@ -251,7 +253,7 @@ export const makeCatalogPricingPurposeEquivalencePort = (dependencies: {
   CatalogPricingPurposeEquivalenceService.of({
     resolve: Effect.fn('CatalogPricingPurposeEquivalencePort.resolve')(function* resolve(attempt) {
       const rawRequest = requestFor(attempt);
-      const request = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceRequestSchema)(rawRequest).pipe(
+      const request = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceQuestionSchema)(rawRequest).pipe(
         Effect.mapError((cause) => unavailable('Catalog Pricing-purpose equivalence request is invalid', cause)),
       );
       if (
@@ -286,13 +288,18 @@ export const makeCatalogPricingPurposeEquivalencePort = (dependencies: {
           scope: dependencies.context.scope,
         })
         .pipe(Effect.mapError((cause) => unavailable('Catalog Pricing-purpose equivalence is unavailable', cause)));
-      const rawResponse = yield* dependencies
-        .execute(request, credential, dependencies.context.requestCorrelation, {
+      // A Quantity Tier group is one question with all its members.
+      const questions = [request];
+      const [rawResponse] = yield* dependencies
+        .execute({ questions }, credential, dependencies.context.requestCorrelation, {
           baseUrl,
           compositionRevision: dependencies.context.compositionRevision,
         })
-        .pipe(Effect.mapError((cause) => unavailable('Catalog Pricing-purpose equivalence is unavailable', cause)));
-      const response = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)(rawResponse).pipe(
+        .pipe(
+          catalogAnswers(questions),
+          Effect.mapError((cause) => unavailable('Catalog Pricing-purpose equivalence is unavailable', cause)),
+        );
+      const response = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)(rawResponse).pipe(
         Effect.mapError((cause) =>
           unavailable('Catalog returned malformed Pricing-purpose equivalence evidence', cause),
         ),

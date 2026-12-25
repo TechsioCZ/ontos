@@ -2288,6 +2288,13 @@ describe('storefront reads on the discovery pipeline', () => {
       expect(result).not.toHaveProperty('products.total');
       expect(result).not.toHaveProperty('products.next');
       expect(result).not.toHaveProperty('facets.groups');
+      // A complete page reads its hypotheses before the release is decided; one that catches up names none of them.
+      const complete = { ...tableQuery, facets: 'include' } as const;
+      const plain = yield* pipeline.provide(runStorefrontProductSearch(complete, pipeline.context));
+      const asked = yield* pipeline.provide(
+        runStorefrontProductSearch({ ...complete, metricFacets: 'evaluate' }, pipeline.context),
+      );
+      expect(asked.result).toStrictEqual(plain.result);
     }),
   );
 

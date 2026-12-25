@@ -296,7 +296,7 @@ const prepareDedicatedIdentities = Effect.fn('PricingTemporal.prepareDedicatedId
         },
       );
       const [exit, chunks] = yield* Effect.all(
-        [setup.exitCode, Stream.runCollect(Stream.decodeText(setup.stdout)), Stream.runDrain(setup.stderr)],
+        [setup.exitCode, setup.stdout.pipe(Stream.decodeText, Stream.runCollect), Stream.runDrain(setup.stderr)],
         { concurrency: 3 },
       );
       yield* requireCondition(exit === 0, 'dedicated-identity-setup');

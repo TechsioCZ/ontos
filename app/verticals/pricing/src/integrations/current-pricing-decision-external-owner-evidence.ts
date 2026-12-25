@@ -8,7 +8,6 @@ import type { PricingPurchaseContextVerificationEvidence } from '@app/commerce-c
 import { PricingPurchaseContextVerificationEvidenceSchema } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingSetBackedMaterialEvidenceFenceSourceSchema } from '@app/pricing-contracts/domain/material-evidence';
-import type { PricingEvaluationAttempt } from '@app/pricing-contracts/domain/material-change';
 import { PricingPromotionApplicationSchema } from '@app/pricing-contracts/domain/promotion-composition';
 import {
   PricingDecisionSchema,
@@ -29,8 +28,10 @@ import type {
 } from '../services/external-owner-evidence-validation.service.ts';
 import type { PricingOrdinaryCurrentExternalOwnerEvidenceInput } from '../services/ordinary-current-pricing-publication.service.ts';
 import type {
+  CurrentPricingDecisionCalculated,
   CurrentPricingDecisionExternalOwnerEvidencePort,
   CurrentPricingDecisionExternalOwnerEvidenceSnapshot,
+  CurrentPricingDecisionFoundPrices,
 } from '../services/current-pricing-decision-whole-evaluation.service.ts';
 import { CurrentPricingDecisionOwnerReadFailure } from '../services/current-pricing-decision-whole-evaluation.service.ts';
 
@@ -40,12 +41,18 @@ export type CurrentPricingDecisionExternalOwnerEvidenceLoadInput = Parameters<
 type PricingMaterialEvidenceFenceSource = CurrentPricingDecisionExternalOwnerEvidenceSnapshot['fenceSources'][number];
 type PricingSetBackedMaterialEvidenceFenceSource = typeof PricingSetBackedMaterialEvidenceFenceSourceSchema.Type;
 
-export interface CurrentPricingDecisionExternalOwnerEvidenceReadContext extends CurrentPricingDecisionExternalOwnerEvidenceLoadInput {
+/** What an owner can be asked about before any Price is found. */
+export interface CurrentPricingDecisionExternalOwnerEvidenceQuestion extends Pick<
+  CurrentPricingDecisionExternalOwnerEvidenceLoadInput,
+  'purchaseContextEvidence' | 'request'
+> {
   /** The exact purchase instant at which every owner must evaluate its facts. */
   readonly effectiveAt: CurrentPricingDecisionRequest['decision']['operationTime'];
-  /** The start of the one coherent owner-read snapshot. */
-  readonly requestedAt: PricingEvaluationAttempt['snapshot']['requestedAt'];
 }
+
+/** The same with every found Price and the start of the one coherent owner-read snapshot. */
+export interface CurrentPricingDecisionExternalOwnerEvidenceReadContext
+  extends CurrentPricingDecisionExternalOwnerEvidenceQuestion, CurrentPricingDecisionFoundPrices {}
 
 export interface CurrentPricingDecisionCatalogEvidenceMember {
   readonly fenceSource: PricingSetBackedMaterialEvidenceFenceSource;
@@ -79,8 +86,10 @@ export type CurrentPricingDecisionPromotionEvidenceRead =
 
 export interface CurrentPricingDecisionExternalOwnerEvidenceDependencies {
   readonly catalog: {
+    /** Equivalence names no Price and is asked at once; compatibility waits for `found`. */
     readonly loadFresh: (
-      context: CurrentPricingDecisionExternalOwnerEvidenceReadContext,
+      question: CurrentPricingDecisionExternalOwnerEvidenceQuestion,
+      found: Effect.Effect<CurrentPricingDecisionExternalOwnerEvidenceReadContext>,
     ) => Effect.Effect<CurrentPricingDecisionCatalogEvidenceRead, CurrentPricingDecisionOwnerReadFailure>;
   };
   readonly customerContext: {
@@ -96,6 +105,7 @@ export interface CurrentPricingDecisionExternalOwnerEvidenceDependencies {
   readonly promotion: {
     readonly loadFresh: (
       context: CurrentPricingDecisionExternalOwnerEvidenceReadContext,
+      commercialTotal: CurrentPricingDecisionCalculated['commercialTotal'],
     ) => Effect.Effect<CurrentPricingDecisionPromotionEvidenceRead, CurrentPricingDecisionOwnerReadFailure>;
   };
   readonly validation: PricingExternalOwnerEvidenceValidationService;
@@ -231,8 +241,9 @@ const sourceIs = (
 
 const validateAttempt = (
   context: CurrentPricingDecisionExternalOwnerEvidenceReadContext,
+  { attempt, commercialTotal }: CurrentPricingDecisionCalculated,
 ): CurrentPricingDecisionOwnerReadFailure | undefined => {
-  const { attempt, commercialTotal, request } = context;
+  const { request } = context;
   if (
     attempt.candidateRef !== commercialTotal.candidateRef ||
     attempt.snapshot.candidateRef !== commercialTotal.candidateRef ||
@@ -403,9 +414,10 @@ const validateCustomerContext = (
 const validatePromotion = (
   read: CurrentPricingDecisionPromotionEvidenceRead,
   context: CurrentPricingDecisionExternalOwnerEvidenceReadContext,
+  commercialTotal: CurrentPricingDecisionCalculated['commercialTotal'],
   validatedAt: string,
 ): CurrentPricingDecisionOwnerReadFailure | undefined => {
-  const selected = context.commercialTotal.sourceEvidence.preRound.rawComposition.promotionComposition;
+  const selected = commercialTotal.sourceEvidence.preRound.rawComposition.promotionComposition;
   if (selected.kind !== read.kind) {
     return failed(
       [PROMOTION_OWNER],
@@ -437,35 +449,46 @@ export const makeCurrentPricingDecisionExternalOwnerEvidencePort = (
   dependencies: CurrentPricingDecisionExternalOwnerEvidenceDependencies,
 ): CurrentPricingDecisionExternalOwnerEvidencePort => ({
   loadFresh: Effect.fn('CurrentPricingDecisionExternalOwnerEvidencePort.loadFresh')(function* loadFresh(input) {
-    const context: CurrentPricingDecisionExternalOwnerEvidenceReadContext = {
-      ...input,
+    const question: CurrentPricingDecisionExternalOwnerEvidenceQuestion = {
       effectiveAt: input.request.decision.operationTime,
-      requestedAt: input.attempt.snapshot.requestedAt,
+      purchaseContextEvidence: input.purchaseContextEvidence,
+      request: input.request,
     };
-    const attemptFailure = validateAttempt(context);
+    const found = input.found.pipe(Effect.map((prices) => ({ ...question, ...prices })));
+    const answered = yield* Effect.all(
+      {
+        catalog: dependencies.catalog.loadFresh(question, found),
+        customerContext: found.pipe(Effect.flatMap(dependencies.customerContext.loadFresh)),
+        market: found.pipe(Effect.flatMap(dependencies.market.loadFresh)),
+        // Which Promotion took part is known only from the calculation.
+        promotion: Effect.zip(found, input.calculated).pipe(
+          Effect.flatMap(([context, calculated]) =>
+            dependencies.promotion.loadFresh(context, calculated.commercialTotal),
+          ),
+        ),
+      },
+      { concurrency: 4 },
+    ).pipe(Effect.exit);
+
+    // Whatever the owners answered, the exact calculated attempt is judged first.
+    const context = yield* found;
+    const calculated = yield* input.calculated;
+    const { commercialTotal } = calculated;
+    const attemptFailure = validateAttempt(context, calculated);
     if (attemptFailure !== undefined) {
       return yield* attemptFailure;
     }
+    const reads = yield* answered;
 
-    const reads = yield* Effect.all(
-      {
-        catalog: dependencies.catalog.loadFresh(context),
-        customerContext: dependencies.customerContext.loadFresh(context),
-        market: dependencies.market.loadFresh(context),
-        promotion: dependencies.promotion.loadFresh(context),
-      },
-      { concurrency: 4 },
-    );
-
-    // The input attempt is still a draft. Finalize its completion boundary only after every
-    // owner read has returned, at one real clock instant retained for all downstream consumers.
+    // The calculated attempt is still a draft. Finalize its completion boundary only after the calculation and every
+    // owner read have returned, at one real clock instant retained for all downstream consumers.
     const validatedAt = DateTime.formatIso(yield* DateTime.now);
 
     const readFailure =
       validateCatalog(reads.catalog, context, validatedAt) ??
       validateMarket(reads.market, context, validatedAt) ??
       validateCustomerContext(reads.customerContext, context, validatedAt) ??
-      validatePromotion(reads.promotion, context, validatedAt);
+      validatePromotion(reads.promotion, context, commercialTotal, validatedAt);
     if (readFailure !== undefined) {
       return yield* readFailure;
     }
@@ -530,7 +553,7 @@ export const makeCurrentPricingDecisionExternalOwnerEvidencePort = (
       retainedCatalog.push({ occurrenceId: member.occurrenceId, validation: acceptedMember });
     }
     const retainedBase: Omit<PricingRetainedExternalOwnerEvidenceInput, 'priceGroupAssignment'> = {
-      candidateRef: input.commercialTotal.candidateRef,
+      candidateRef: commercialTotal.candidateRef,
       catalogSelections: retainedCatalog,
       decision: input.request.decision,
       market: accepted.market,

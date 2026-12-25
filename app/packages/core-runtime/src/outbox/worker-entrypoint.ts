@@ -18,6 +18,7 @@ export {
   ActionResultValidationError,
 } from '../actions/errors.ts';
 export { commitActionThenReject, TrustedPrincipalContextSchema } from '../actions/context.ts';
+export { AccessKeySchema } from '../authorization/access-declaration.ts';
 // An owner whose scheduler acts through its own registered system Actions runs Core's Action runtime in the host.
 export { ActionRuntime, makeActionRuntimeLive } from '../actions/runtime.ts';
 export { ModuleStateDeniedError } from '../modules/module-state-gate-errors.ts';

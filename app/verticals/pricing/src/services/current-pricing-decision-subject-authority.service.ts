@@ -67,8 +67,24 @@ export type CurrentPricingDecisionSubjectAuthorityUnverifiableError = InstanceTy
   typeof CurrentPricingDecisionSubjectAuthorityUnverifiable
 >;
 
+/**
+ * The owner stated that the Purchase Context revision named in the request is no longer the Current one. Unlike an
+ * outage, asking again with the same revision cannot succeed: the caller needs the revision the owner now holds.
+ */
+export const CurrentPricingDecisionSubjectAuthorityStale = Data.TaggedError(
+  'CurrentPricingDecisionSubjectAuthorityStale',
+)<{
+  readonly currentContextRevision: string;
+  readonly reason: 'PURCHASE_CONTEXT_STALE';
+  readonly retryable: false;
+}>;
+export type CurrentPricingDecisionSubjectAuthorityStaleError = InstanceType<
+  typeof CurrentPricingDecisionSubjectAuthorityStale
+>;
+
 export type CurrentPricingDecisionSubjectAuthorityFailure =
   | CurrentPricingDecisionSubjectAuthorityRejectedError
+  | CurrentPricingDecisionSubjectAuthorityStaleError
   | CurrentPricingDecisionSubjectAuthorityUnavailableError
   | CurrentPricingDecisionSubjectAuthorityUnverifiableError;
 

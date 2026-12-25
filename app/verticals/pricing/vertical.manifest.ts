@@ -212,6 +212,20 @@ const evaluationOperations = (entrypointKey: string, keys: PricingWholeEvaluatio
         schemaVersion: '1',
       },
     },
+    {
+      condition: 'commerce.pricing.condition.promotion-installed',
+      entrypointKey,
+      evidence: [
+        'commerce.pricing.evidence.promotion.current-application-set',
+        'commerce.pricing.evidence.promotion.exact-owner-revision',
+      ],
+      key: keys.promotionReplay,
+      provider: {
+        entrypointKey: 'commerce.promotion.api.verify-promotion-proof',
+        moduleId: 'commerce.promotion',
+        schemaVersion: '1',
+      },
+    },
   ] as const;
 
 export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManifest({

@@ -2635,6 +2635,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           targets,
           (target) =>
             authorizeDeclaredFieldWrites({
+              accessActor: declaredCarrier.accessActor,
               accessDecision: {
                 decide: (fieldInput) =>
                   decideInvocationAccess(

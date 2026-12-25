@@ -9,13 +9,11 @@ import { expect, it } from 'effect-rstest';
 
 import { mapStockSharingEligibilityResolutionDomainError } from '../../api/stock-sharing-eligibility-resolution-read-server.ts';
 import {
-  StockSharingEligibilityResolutionDomainPolicyProblemSchema,
   StockSharingEligibilityResolutionDomainUnavailableProblemSchema,
   StockSharingEligibilityResolutionRequestSchema,
   StockSharingEligibilityResolutionResponseSchema,
 } from '../../shared/apis/stock-sharing-eligibility-resolution.ts';
 import {
-  StockSharingEligibilityRejected,
   StockSharingEligibilityDecisionSchema,
   StockSharingEligibilitySchema,
 } from '../../shared/domain/stock-sharing-eligibility.ts';
@@ -64,6 +62,16 @@ const positionRef = {
   resourceType: 'commerce.inventory.stock-position',
   tenantId,
 } as const;
+const sharingScope = {
+  customerConfigurationId: 'customer-configuration-primary',
+  ownerConfigurationRef: {
+    moduleId: 'commerce.inventory',
+    resourceId: configurationId,
+    resourceType: 'commerce.inventory.inventory-backend-configuration',
+    tenantId,
+  },
+  positionRef,
+} as const;
 const request = Schema.decodeUnknownSync(StockSharingEligibilityResolutionRequestSchema)({
   commerceContextEvidence: {
     channel: 'B2C',
@@ -86,16 +94,7 @@ const request = Schema.decodeUnknownSync(StockSharingEligibilityResolutionReques
     storefrontRef: { appId: 'storefront-primary', tenantId },
     tenantId,
   },
-  scope: {
-    customerConfigurationId: 'customer-configuration-primary',
-    ownerConfigurationRef: {
-      moduleId: 'commerce.inventory',
-      resourceId: configurationId,
-      resourceType: 'commerce.inventory.inventory-backend-configuration',
-      tenantId,
-    },
-    positionRef,
-  },
+  scopes: [sharingScope],
 });
 const decision = Schema.decodeUnknownSync(StockSharingEligibilityDecisionSchema)({
   applicableRelationRefs: [
@@ -121,7 +120,7 @@ const relation = Schema.decodeUnknownSync(StockSharingEligibilitySchema)({
   lifecycle: 'CURRENT',
   ref: decision.applicableRelationRefs[0],
   revision: 1,
-  scope: request.scope,
+  scope: sharingScope,
   subject: {
     channel: 'B2C',
     sellingLegalEntityRef: {
@@ -154,7 +153,9 @@ it('declares an exact Position-scoped governed Read with typed decision output',
   expect(stockSharingEligibilityResolutionRead.descriptor.legalEntityScope).toBe('required');
   expect(stockSharingEligibilityResolutionRead.descriptor.evidencePolicy.captureMode).toBe('metadata_only');
 
-  expect(Schema.is(StockSharingEligibilityResolutionResponseSchema)({ decision })).toBe(true);
+  expect(
+    Schema.is(StockSharingEligibilityResolutionResponseSchema)({ answers: [{ decision, outcome: 'ELIGIBLE' }] }),
+  ).toBe(true);
 });
 
 it('refuses a Position from another Tenant in the declared request contract', () => {
@@ -164,13 +165,7 @@ it('refuses a Position from another Tenant in the declared request contract', ()
   expect(() =>
     Schema.decodeUnknownSync(StockSharingEligibilityResolutionRequestSchema)({
       ...request,
-      scope: {
-        ...request.scope,
-        positionRef: {
-          ...request.scope.positionRef,
-          tenantId: '99999999-9999-4999-8999-999999999999',
-        },
-      },
+      scopes: [{ ...sharingScope, positionRef: { ...positionRef, tenantId: '99999999-9999-4999-8999-999999999999' } }],
     }),
   ).toThrow(Schema.SchemaError);
 });
@@ -190,8 +185,11 @@ it.effect('returns only a proven positive-union decision and records result evid
       },
     });
 
-    expect(calls).toEqual([{ context: request.commerceContextEvidence, scope: request.scope }]);
-    expect(result).toEqual({ evidence: { resultCount: 1 }, result: { decision } });
+    expect(calls).toEqual([{ context: request.commerceContextEvidence, scope: sharingScope }]);
+    expect(result).toEqual({
+      evidence: { resultCount: 1 },
+      result: { answers: [{ decision, outcome: 'ELIGIBLE' }] },
+    });
   }),
 );
 
@@ -211,7 +209,7 @@ it.effect('fails closed before evaluation when the trusted seller is not the sel
         },
       },
     });
-    const failure = yield* runReadOwnerSteps(stockSharingEligibilityResolutionRead, crossLegalEntityRequest, {
+    const { result } = yield* runReadOwnerSteps(stockSharingEligibilityResolutionRead, crossLegalEntityRequest, {
       readKey: stockSharingEligibilityResolutionRead.descriptor.readKey,
       scope,
       services: {
@@ -220,9 +218,9 @@ it.effect('fails closed before evaluation when the trusted seller is not the sel
           return evaluationService.evaluate(input);
         },
       },
-    }).pipe(Effect.flip);
+    });
 
-    expect(failure).toMatchObject({ reason: 'POSITION_SCOPE_MISMATCH' });
+    expect(result).toEqual({ answers: [{ outcome: 'NOT_ESTABLISHED', reasonCode: 'POSITION_SCOPE_MISMATCH' }] });
     expect(evaluationCalls).toBe(0);
   }),
 );
@@ -286,15 +284,41 @@ it.effect('denies the exact Stock Position before owner services are resolved', 
   }),
 );
 
-it('maps no applicable relation and unverifiable owner evidence to typed semantic non-success', () => {
-  for (const reason of ['NO_APPLICABLE_CURRENT_RELATION', 'COMMERCE_CONTEXT_UNVERIFIABLE'] as const) {
-    const problem = mapStockSharingEligibilityResolutionDomainError(
-      new StockSharingEligibilityRejected({ code: 'stock_sharing_eligibility_rejected', reason }),
-    );
-    expect(Schema.is(StockSharingEligibilityResolutionDomainPolicyProblemSchema)(problem)).toBe(true);
-    expect(problem).toMatchObject({ reasonCode: reason, status: 422 });
-  }
-});
+it.effect('states for each Position why sharing is not established, and fails as a whole only when unavailable', () =>
+  Effect.gen(function* rejectPerPosition() {
+    const otherPosition = { ...positionRef, resourceId: '99999999-9999-4999-8999-999999999999' };
+    const asked = Schema.decodeUnknownSync(StockSharingEligibilityResolutionRequestSchema)({
+      ...request,
+      scopes: [{ ...sharingScope, positionRef: otherPosition }, sharingScope],
+    });
+    const { evaluate } = makeStockSharingEligibilityEvaluator({
+      ...evaluationPersistence,
+      listCurrent: (scoped) =>
+        Effect.succeed(scoped.positionRef.resourceId === positionRef.resourceId ? [relation] : []),
+    });
+    const context = { readKey: stockSharingEligibilityResolutionRead.descriptor.readKey, scope };
+    expect(
+      yield* runReadOwnerSteps(stockSharingEligibilityResolutionRead, asked, { ...context, services: { evaluate } }),
+    ).toEqual({
+      evidence: { resultCount: 1 },
+      result: {
+        answers: [
+          { outcome: 'NOT_ESTABLISHED', reasonCode: 'NO_APPLICABLE_CURRENT_RELATION' },
+          { decision, outcome: 'ELIGIBLE' },
+        ],
+      },
+    });
+    const unavailable = new StockSharingEligibilityUnavailable({
+      code: 'stock_sharing_eligibility_unavailable',
+      reason: 'Stock Sharing Eligibility persistence or owner validation is temporarily unavailable',
+    });
+    const outage = yield* runReadOwnerSteps(stockSharingEligibilityResolutionRead, asked, {
+      ...context,
+      services: { evaluate: () => Effect.fail(unavailable) },
+    }).pipe(Effect.flip);
+    expect(Schema.is(StockSharingEligibilityUnavailable)(outage)).toBe(true);
+  }),
+);
 
 it('maps persistence or owner-proof unavailability to a sanitized typed retryable failure', () => {
   const privateReason = 'private database endpoint detail';

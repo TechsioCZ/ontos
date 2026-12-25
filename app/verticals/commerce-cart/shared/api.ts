@@ -9,6 +9,7 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 
 // <generated-governed-http-api-imports>
+import { CartDeliveryBasisApi } from '@app/commerce-cart-contracts/cart-delivery-basis';
 import { CloseCartDraftActionApi } from './apis/close-cart-draft-action.ts';
 import { CreateCartDraftActionApi } from './apis/create-cart-draft-action.ts';
 import { FinalCartCandidateApi } from '@app/commerce-cart-finalization-contracts/final-cart-candidate';
@@ -45,6 +46,7 @@ export const commerceCartApi = HttpApi.make('CommerceCartApi')
   .addHttpApi(commerceCartFoundationApi)
   .addHttpApi(OwnerActionApprovalApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(CartDeliveryBasisApi)
   .addHttpApi(CloseCartDraftActionApi)
   .addHttpApi(CreateCartDraftActionApi)
   .addHttpApi(FinalCartCandidateApi)

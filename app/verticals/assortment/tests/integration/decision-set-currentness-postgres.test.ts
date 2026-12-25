@@ -6,6 +6,7 @@ import {
   loadDatabaseIdentityConnections,
 } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
+import { sql } from 'drizzle-orm';
 import { DateTime, Effect, Match, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -50,6 +51,8 @@ import { assortmentDecisionExplanationReadService } from '../../src/services/dec
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import { assortmentRequestTransactions, identityConnectionString } from '../support/guest-visibility-fixture.ts';
 import type { GuestVisibilityDatabases } from '../support/guest-visibility-fixture.ts';
+
+import { lockDisclosurePolicy, readRetailPolicyWindow } from '../../src/services/discovery-disclosure.service.ts';
 
 /** The administrative login and the Assortment request login, with the clients its gateway scope grants need. */
 const requestLogin = Effect.gen(function* requestLogin() {
@@ -265,6 +268,38 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
           }),
         ),
       ).toEqual({ state: 'CURRENT', version: 1 });
+
+      // One disclosure reads its policy once: until its transaction ends, no policy write can commit beside it.
+      const writer = yield* requestLogin;
+      yield* writer.runtime.execute(sql`set lock_timeout = '100ms'`);
+      const writeRule = assortmentRequestTransactions(writer, ruleScope);
+      const lateRule = {
+        ...Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+          effect: 'ALLOW',
+          provenanceRef: 'decision-set-currentness:late-rule',
+          purpose: 'VISIBILITY',
+          reason: 'Written beside a disclosure that holds the policy',
+          selector: { kind: 'ALL' },
+          stableCode: `decision-set-late.${tenantId}`,
+        }),
+        actionInvocationId: randomUUID(),
+        actorPrincipalId: principalId,
+        tenantId,
+      };
+      const writeLateRule = writeRule((transaction) =>
+        assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule(lateRule),
+      );
+      const locked = yield* runScoped((transaction) =>
+        Effect.gen(function* writeBesideDisclosure() {
+          const policy = yield* lockDisclosurePolicy(transaction);
+          const refused = yield* Effect.result(writeLateRule);
+          return { policy, refused };
+        }),
+      );
+      expect(Result.isFailure(locked.refused)).toBe(true);
+      expect(yield* writeLateRule).toMatchObject({ initialRuleRevisionId: expect.any(String) });
+      const afterWrite = yield* runScoped(lockDisclosurePolicy);
+      expect(afterWrite.generation).not.toBe(locked.policy.generation);
 
       const boundaryQuery = Schema.decodeUnknownSync(AssortmentApplicableBoundaryQueryV1Schema)({
         decisionPurpose: 'VISIBILITY',
@@ -736,6 +771,15 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
         }),
       ),
     ).toEqual({ ended: true });
+    const windowAt = (instant: string) =>
+      runScoped((transaction) =>
+        readRetailPolicyWindow(transaction, DateTime.makeUnsafe(instant), scenarioProfile.resourceId),
+      ).pipe(Effect.map((boundary) => (boundary === undefined ? 'OPEN' : DateTime.formatIso(boundary))));
+    // A disclosure ends at the first later start or end of the seller, whichever audience it is for.
+    expect(yield* windowAt('2029-12-31T00:00:00.000Z')).toBe(startedAt);
+    expect(yield* windowAt(startedAt)).toBe(endedAt);
+    expect(yield* windowAt(beforeEndAt)).toBe(endedAt);
+    expect(yield* windowAt(endedAt)).toBe('OPEN');
     expect(yield* verify(afterRetirement)).toEqual({ state: 'STALE', version: 1 });
     const justBeforeEnd = yield* readAt(beforeEndAt);
     expect(justBeforeEnd.candidates).toEqual(before.candidates);

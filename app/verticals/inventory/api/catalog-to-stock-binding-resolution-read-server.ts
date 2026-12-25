@@ -6,7 +6,6 @@ import { Schema } from 'effect';
 import { inventoryApi } from '../shared/api.ts';
 import {
   CatalogToStockBindingResolutionAuthenticationProblemSchema,
-  CatalogToStockBindingResolutionDomainPolicyProblemSchema,
   CatalogToStockBindingResolutionDomainUnavailableProblemSchema,
   CatalogToStockBindingResolutionForbiddenProblemSchema,
   CatalogToStockBindingResolutionInternalProblemSchema,
@@ -16,12 +15,7 @@ import {
   CatalogToStockBindingResolutionPolicyProblemSchema,
   CatalogToStockBindingResolutionUnavailableProblemSchema,
 } from '../shared/apis/catalog-to-stock-binding-resolution.ts';
-import type {
-  CatalogToStockBindingResolutionDomainPolicyProblem,
-  CatalogToStockBindingResolutionDomainUnavailableProblem,
-} from '../shared/apis/catalog-to-stock-binding-resolution.ts';
-import { CatalogToStockBindingResolutionFailure } from '../shared/domain/catalog-to-stock-binding-resolution.ts';
-import { CatalogToStockBindingUnavailable } from '../shared/domain/catalog-to-stock-binding-unavailable.ts';
+import type { CatalogToStockBindingResolutionDomainUnavailableProblem } from '../shared/apis/catalog-to-stock-binding-resolution.ts';
 import { InventoryBackendConfigurationPersistenceUnavailable } from '../shared/domain/inventory-backend-configuration-persistence-unavailable.ts';
 import { catalogToStockBindingResolutionRead } from '../src/api/catalog-to-stock-binding-resolution.read.ts';
 import type { CatalogToStockBindingResolutionDomainError } from '../src/api/catalog-to-stock-binding-resolution.read.ts';
@@ -40,29 +34,10 @@ const problems = makeGovernedReadProblems({
 
 export const mapCatalogToStockBindingResolutionDomainError = (
   error: CatalogToStockBindingResolutionDomainError,
-): CatalogToStockBindingResolutionDomainPolicyProblem | CatalogToStockBindingResolutionDomainUnavailableProblem => {
-  if (Schema.is(CatalogToStockBindingResolutionFailure)(error)) {
-    return CatalogToStockBindingResolutionDomainPolicyProblemSchema.make({
-      detail:
-        error.outcome === 'CONFLICTING'
-          ? 'The exact Catalog Selection has more than one Current Stock Item binding.'
-          : 'The Current Catalog-to-Stock Binding cannot satisfy the exact requested meaning and Unit.',
-      outcome: error.outcome === 'CONFLICTING' ? ('AMBIGUOUS' as const) : ('UNSUPPORTED' as const),
-      reasonCode: error.reason,
-      // oxlint-disable-next-line effect-native/no-hand-built-problem-details -- Checked literal field of the declared status-specific problem constructor; expires: 2027-03-31.
-      status: 422,
-      title: 'Catalog-to-Stock Binding resolution rejected',
-      type: 'https://ontos.dev/problems/catalog-to-stock-binding-resolution-rejected',
-    });
-  }
-  let reasonCode: 'catalog_to_stock_binding_unavailable' | 'inventory_backend_configuration_persistence_unavailable';
-  if (Schema.is(CatalogToStockBindingUnavailable)(error)) {
-    reasonCode = error.code;
-  } else if (Schema.is(InventoryBackendConfigurationPersistenceUnavailable)(error)) {
-    reasonCode = error.code;
-  } else {
-    reasonCode = 'catalog_to_stock_binding_unavailable';
-  }
+): CatalogToStockBindingResolutionDomainUnavailableProblem => {
+  const reasonCode = Schema.is(InventoryBackendConfigurationPersistenceUnavailable)(error)
+    ? error.code
+    : 'catalog_to_stock_binding_unavailable';
   return CatalogToStockBindingResolutionDomainUnavailableProblemSchema.make({
     detail: 'Catalog-to-Stock Binding resolution is temporarily unavailable.',
     outcome: 'UNAVAILABLE',

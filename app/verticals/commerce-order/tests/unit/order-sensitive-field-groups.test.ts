@@ -63,6 +63,7 @@ describe('commerce.order field groups', () => {
     expect(written).toEqual([
       ['taxCandidate', 'pricing', 'publishedLines'],
       ['taxCandidate', 'shipping'],
+      ['bundle', 'commercial'],
     ]);
 
     // Negative control: a payload that names no governed path asks for no field authority, so a

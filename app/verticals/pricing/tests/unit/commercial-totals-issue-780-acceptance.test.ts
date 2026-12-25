@@ -18,6 +18,8 @@ import {
   makeIssue779PreRoundScenario,
   money,
   occurrenceId,
+  mergeIssue779PromotionCompositions,
+  restateIssue779PromotionAmounts,
 } from './support/issue-779-line-value.fixture.ts';
 
 const selectedPromotionComposition = (preRound: PricingFinalPreRoundReady) => {
@@ -59,17 +61,13 @@ const mergePreRoundLines = (
   const [secondRawLine] = second.rawComposition.lines;
   const firstPromotion = selectedPromotionComposition(first);
   const secondPromotion = selectedPromotionComposition(second);
-  const [firstPromotionLine] = firstPromotion.lines;
-  const [secondPromotionLine] = secondPromotion.lines;
   if (
     firstDecisionLine === undefined ||
     secondDecisionLine === undefined ||
     firstPreRoundLine === undefined ||
     secondPreRoundLine === undefined ||
     firstRawLine === undefined ||
-    secondRawLine === undefined ||
-    firstPromotionLine === undefined ||
-    secondPromotionLine === undefined
+    secondRawLine === undefined
   ) {
     throw new Error('Issue #780 multi-line fixture requires two complete original Pricing lines');
   }
@@ -89,11 +87,7 @@ const mergePreRoundLines = (
     },
   };
   const promotionComposition = {
-    composition: {
-      ...firstPromotion,
-      decision,
-      lines: [firstPromotionLine, secondPromotionLine],
-    },
+    composition: mergeIssue779PromotionCompositions(firstPromotion, secondPromotion, decision),
     kind: 'PROMOTION_SELECTED' as const,
   };
   return {
@@ -478,31 +472,7 @@ describe('issue #780 Pricing commercial totals acceptance', () => {
         promotionAmount: '-20',
       });
       const merged = mergePreRoundLines(first.preRound, second.preRound);
-      const mergedPromotion = selectedPromotionComposition(merged);
-      const firstPromotion = selectedPromotionComposition(first.preRound).promotion;
-      const secondPromotion = selectedPromotionComposition(second.preRound).promotion;
-      if (firstPromotion.outcome !== 'PROMOTION_APPLIED' || secondPromotion.outcome !== 'PROMOTION_APPLIED') {
-        throw new Error('Issue #780 fixture requires two applied owner Promotion allocations');
-      }
-      const promotionComposition = {
-        composition: {
-          ...mergedPromotion,
-          promotion: {
-            ...firstPromotion,
-            allocations: [...firstPromotion.allocations, ...secondPromotion.allocations],
-            contribution: money('-100'),
-            target: {
-              kind: 'MERCHANDISE_ONLY' as const,
-              occurrenceIds: ['line-780-promotion-a', 'line-780-promotion-b'],
-            },
-          },
-        },
-        kind: 'PROMOTION_SELECTED' as const,
-      };
-      const preRound: PricingFinalPreRoundReady = {
-        ...merged,
-        rawComposition: { ...merged.rawComposition, promotionComposition },
-      };
+      const preRound = merged;
       const result = yield* calculatePricingCommercialTotals(
         requestForPublishedLines(preRound, [
           { amount: '720', occurrenceId: 'line-780-promotion-a', roundingAdjustment: '0' },
@@ -631,14 +601,7 @@ describe('issue #780 Pricing commercial totals acceptance', () => {
           lines: boundRawLines,
           promotionComposition: {
             ...promotionSelection,
-            composition: {
-              ...promotionSelection.composition,
-              lines: promotionSelection.composition.lines.map((line, index) => ({
-                ...line,
-                prePromotionValue: money(postAllocationAmounts[index] ?? '0'),
-                rawPreTaxValue: money(postAllocationAmounts[index] ?? '0'),
-              })),
-            },
+            composition: restateIssue779PromotionAmounts(promotionSelection.composition, postAllocationAmounts),
           },
           wholePurchaseAllocationEvidence: allocation,
         },

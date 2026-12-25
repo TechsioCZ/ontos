@@ -8,7 +8,10 @@ import {
   CurrentPricingDecisionResponseSchema,
   projectCurrentPricingDecisionResponse,
 } from '@app/pricing-contracts/current-pricing-decision';
-import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
+import type {
+  CurrentPricingDecisionRequest,
+  CurrentPricingDecisionResponse,
+} from '@app/pricing-contracts/current-pricing-decision';
 import { currentPricingDecisionCustomerContextSubjectAuthorityFromEnvironment } from '../integrations/customer-context-subject-authority.ts';
 import { pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead } from '../integrations/current-pricing-decision-owner-final-fence.ts';
 import { currentPricingDecisionWholeEvaluationPerRead } from '../integrations/current-pricing-decision-whole-evaluation-adapters.ts';
@@ -62,8 +65,18 @@ export const evaluateCurrentPricingDecision = (
 export interface CurrentPricingDecisionPrepared {
   readonly compositionRevision: string;
   readonly trustedScope: CurrentPricingDecisionTrustedScope;
-  readonly verifiedAuthority: CurrentPricingDecisionSubjectAuthorityVerified;
+  /** Absent when the request names a superseded Purchase Context revision. */
+  readonly verifiedAuthority: CurrentPricingDecisionSubjectAuthorityVerified | undefined;
 }
+
+/** A stale Purchase Context revision is Pricing's own stale answer, not an outage to retry unchanged. */
+const staleDecision = (input: CurrentPricingDecisionRequest) =>
+  ({
+    candidate: { occurrenceIds: input.decision.lines.map(({ occurrenceId }) => occurrenceId) },
+    outcome: 'PRICING_STALE',
+    projectionVersion: 'CURRENT_PRICING_DECISION_CUSTOMER_V1',
+    retryable: true,
+  }) satisfies CurrentPricingDecisionResponse;
 
 /** Before the transaction: the captured composition, the trusted scope, and the verified purchasing subject. */
 export const prepareCurrentPricingDecision = Effect.fn('CurrentPricingDecisionRead.prepare')(
@@ -92,7 +105,7 @@ export const prepareCurrentPricingDecision = Effect.fn('CurrentPricingDecisionRe
       requirePricingSubjectOperation(currentPricingDecisionRequirements.purchaseContext).pipe(
         Effect.andThen(() => subjectAuthority.verify(authorityInput)),
       ),
-    );
+    ).pipe(Effect.catchTag('CurrentPricingDecisionSubjectAuthorityStale', () => Effect.undefined));
     return { compositionRevision, trustedScope, verifiedAuthority } satisfies CurrentPricingDecisionPrepared;
   },
 );
@@ -111,6 +124,9 @@ export const makeFinishCurrentPricingDecision = (
     context: ReadFinishContext<CurrentPricingDecisionPrepared, void>,
   ) {
     const { compositionRevision, trustedScope, verifiedAuthority } = context.prepared;
+    if (verifiedAuthority === undefined) {
+      return { evidence: { resultCount: 1 }, result: staleDecision(input) };
+    }
     const verifiedScope = context.scope;
     const [source, evaluationFactory] = yield* Effect.all(
       [

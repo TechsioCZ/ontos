@@ -139,7 +139,11 @@ const allowedPlan: CartOwnerAuthorityPlan = { kind: 'allowed' };
  * persisted buyer (or an explicit service grant) for source-revision recovery.
  */
 const planReadAuthority = (input: OwnerAuthorizationInput): CartOwnerAuthorityPlan => {
-  if (input.operationKey === finalReadKey || input.operationKey === preapprovalObservationReadKey) {
+  if (
+    input.operationKey === 'commerce.cart.api.cart-delivery-basis' ||
+    input.operationKey === finalReadKey ||
+    input.operationKey === preapprovalObservationReadKey
+  ) {
     return input.scope.legalEntityId !== undefined && isVerifiedGatewayPrincipalContext(input.scope)
       ? allowedPlan
       : deniedPlan;

@@ -5,10 +5,11 @@ import {
   PricingCurrentMarketEvidenceResponseSchema,
 } from '@app/commerce-market-catalog/api/pricing-current-market-evidence';
 import {
-  PricingPurposeEquivalenceRequestSchema,
-  PricingPurposeEquivalenceResponseSchema,
+  PricingPurposeEquivalenceQuestionSchema,
+  PricingPurposeEquivalenceAnswerSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
-import type { PricingPurposeEquivalenceRequest } from '@app/catalog/api/pricing-purpose-equivalence';
+import type { PricingPurposeEquivalenceQuestion } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import type { QuantityBasisCompatibilityQuestion } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
 import { PricingLineSchema } from '@app/pricing-contracts/pricing-decision';
 import {
   executeMarket,
@@ -31,6 +32,8 @@ import {
   makeIssue788CommercialTotal,
   makeIssue788MaterialEvidence,
 } from './support/issue-788-confirmation.fixture.ts';
+import { afterCalculation } from './support/external-owner-evidence.fixture.ts';
+import { answeringEach } from '../support/catalog-question-set.fixture.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 
 const inputFixture = Effect.fn('test.currentPricingDecisionExternalOwnerEvidence.inputFixture')(
@@ -92,10 +95,10 @@ const allFailingDependencies = (
 ): CurrentPricingDecisionExternalOwnerEvidenceDependencies => {
   const fail = (context: CurrentPricingDecisionExternalOwnerEvidenceReadContext) => {
     observedContexts.push(context);
-    return Effect.fail(failure);
+    return Effect.yieldNow.pipe(Effect.andThen(Effect.fail(failure)));
   };
   return {
-    catalog: { loadFresh: fail },
+    catalog: { loadFresh: (_question, found) => found.pipe(Effect.flatMap(fail)) },
     customerContext: { loadFresh: fail },
     market: { loadFresh: fail },
     promotion: { loadFresh: fail },
@@ -117,7 +120,7 @@ describe('Current Pricing Decision external-owner evidence aggregation #790', ()
         allFailingDependencies(ownerFailure, observedContexts),
       );
 
-      const failure = yield* port.loadFresh(input).pipe(Effect.flip);
+      const failure = yield* port.loadFresh(afterCalculation(input)).pipe(Effect.flip);
 
       expect(failure).toBe(ownerFailure);
       expect(failure.kind).toBe('UNAVAILABLE');
@@ -134,29 +137,27 @@ describe('Current Pricing Decision external-owner evidence aggregation #790', ()
     }),
   );
 
-  it.effect('rejects a mixed candidate before invoking any external owner', () =>
+  it.effect('rejects a mixed candidate whatever the external owners answered', () =>
     Effect.gen(function* rejectsMixedCandidate() {
       const input = yield* inputFixture();
-      let readCount = 0;
-      const neverRead = () => {
-        readCount += 1;
-        return Effect.die('Mixed candidate must fail before external owner reads');
-      };
-      const port = makeCurrentPricingDecisionExternalOwnerEvidencePort({
-        catalog: { loadFresh: neverRead },
-        customerContext: { loadFresh: neverRead },
-        market: { loadFresh: neverRead },
-        promotion: { loadFresh: neverRead },
-        validation: makePricingExternalOwnerEvidenceValidationService(),
+      const ownerFailure = new CurrentPricingDecisionOwnerReadFailure({
+        kind: 'UNAVAILABLE',
+        ownerRefs: ['commerce.catalog'],
+        reason: 'Catalog owner is unavailable',
       });
+      const port = makeCurrentPricingDecisionExternalOwnerEvidencePort(allFailingDependencies(ownerFailure, []));
 
       const failure = yield* port
-        .loadFresh({ ...input, commercialTotal: { ...input.commercialTotal, candidateRef: 'candidate:mixed-790' } })
+        .loadFresh(
+          afterCalculation({
+            ...input,
+            commercialTotal: { ...input.commercialTotal, candidateRef: 'candidate:mixed-790' },
+          }),
+        )
         .pipe(Effect.flip);
 
       expect(failure.kind).toBe('UNVERIFIABLE');
       expect(failure.reason).toBeTruthy();
-      expect(readCount).toBe(0);
     }),
   );
 });
@@ -211,7 +212,7 @@ describe('actual Catalog reader whole-candidate boundary #1225', () => {
         });
         const decision = { ...input.request.decision, lines: variant === 'singleton' ? [first] : [first, second] };
         const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({ ...input.request, decision });
-        const seen: PricingPurposeEquivalenceRequest[] = [];
+        const seen: PricingPurposeEquivalenceQuestion[] = [];
         const port = makeCurrentPricingDecisionExternalOwnerEvidenceLivePort(
           {
             compositionRevision: 'test:1225',
@@ -229,9 +230,9 @@ describe('actual Catalog reader whole-candidate boundary #1225', () => {
             catalog: {
               acquire: () =>
                 Effect.succeed({ baseUrl: new URL('http://127.0.0.1:1225'), credential: Redacted.make('TEST-only') }),
-              execute: (payload) =>
+              execute: answeringEach((payload: PricingPurposeEquivalenceQuestion) =>
                 Effect.sync(() => {
-                  expect(Schema.is(PricingPurposeEquivalenceRequestSchema)(payload)).toBe(true);
+                  expect(Schema.is(PricingPurposeEquivalenceQuestionSchema)(payload)).toBe(true);
                   seen.push(payload);
                   return {
                     currentness: { effectiveAt: payload.effectiveAt, status: 'UNAVAILABLE' },
@@ -240,20 +241,24 @@ describe('actual Catalog reader whole-candidate boundary #1225', () => {
                     retryable: true,
                   };
                 }),
+              ),
               executeCompatibility: () => Effect.die('Compatibility must not execute after owner unavailability'),
             },
             customerContext: { acquire: () => Effect.never, execute: () => Effect.never },
             market: { acquire: () => Effect.never, execute: () => Effect.never },
+            promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
             validation: makePricingExternalOwnerEvidenceValidationService(),
           },
         );
         yield* port
-          .loadFresh({
-            ...input,
-            attempt: { ...input.attempt, snapshot: { ...input.attempt.snapshot, decision } },
-            commercialTotal: { ...input.commercialTotal, decision },
-            request,
-          })
+          .loadFresh(
+            afterCalculation({
+              ...input,
+              attempt: { ...input.attempt, snapshot: { ...input.attempt.snapshot, decision } },
+              commercialTotal: { ...input.commercialTotal, decision },
+              request,
+            }),
+          )
           .pipe(Effect.exit);
         expect(seen.length).toBeGreaterThan(0);
         expect(
@@ -315,10 +320,10 @@ it.effect('actual Catalog reader acquires a fresh credential for compatibility a
               issued += 1;
               return { baseUrl: new URL('http://127.0.0.1:1225'), credential: Redacted.make(`TEST:${issued}`) };
             }),
-          execute: (request, credential) =>
+          execute: answeringEach((request: PricingPurposeEquivalenceQuestion, credential: Redacted.Redacted) =>
             Effect.gen(function* confirmedSingleton() {
               observedCredentials.push(Redacted.value(credential));
-              return yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)({
+              return yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)({
                 assessments: [
                   { handoff: line.catalog, role: 'ANCHOR' },
                   ...request.members.map(({ handoff, occurrenceId }) => ({ handoff, occurrenceId, role: 'MEMBER' })),
@@ -366,19 +371,23 @@ it.effect('actual Catalog reader acquires a fresh credential for compatibility a
                 },
               });
             }).pipe(Effect.orDie),
-          executeCompatibility: (request, credential) =>
-            Effect.gen(function* observeCompatibilityCredential() {
-              expect(request.handoff.selection).toEqual(line.catalog.selection);
-              observedCredentials.push(Redacted.value(credential));
-              return yield* Effect.die('TEST stop after both actual owner-client attempt boundaries');
-            }),
+          ),
+          executeCompatibility: answeringEach(
+            (request: QuantityBasisCompatibilityQuestion, credential: Redacted.Redacted) =>
+              Effect.gen(function* observeCompatibilityCredential() {
+                expect(request.handoff.selection).toEqual(line.catalog.selection);
+                observedCredentials.push(Redacted.value(credential));
+                return yield* Effect.die('TEST stop after both actual owner-client attempt boundaries');
+              }),
+          ),
         },
         customerContext: { acquire: () => Effect.never, execute: () => Effect.never },
         market: { acquire: () => Effect.never, execute: () => Effect.never },
+        promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
         validation: makePricingExternalOwnerEvidenceValidationService(),
       },
     );
-    yield* port.loadFresh(input).pipe(Effect.exit);
+    yield* port.loadFresh(afterCalculation(input)).pipe(Effect.exit);
     expect(observedCredentials).toEqual(['TEST:1', 'TEST:2']);
     expect(issued).toBe(2);
     return yield* Effect.void;
@@ -393,7 +402,7 @@ it.effect('actual Catalog reader reaches compatibility with a later unchanged ow
       return yield* Effect.die('TEST fixture requires one line');
     }
     const effectiveAt = input.request.decision.operationTime;
-    const observedAt = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(effectiveAt), { milliseconds: 500 }));
+    const observedAt = DateTime.makeUnsafe(effectiveAt).pipe(DateTime.add({ milliseconds: 500 }), DateTime.formatIso);
     const freshLine = yield* Schema.decodeEffect(PricingLineSchema)({
       ...line,
       catalog: {
@@ -442,10 +451,10 @@ it.effect('actual Catalog reader reaches compatibility with a later unchanged ow
               issued += 1;
               return { baseUrl: new URL('http://127.0.0.1:1225'), credential: Redacted.make(`TEST:${issued}`) };
             }),
-          execute: (request, credential) =>
+          execute: answeringEach((request: PricingPurposeEquivalenceQuestion, credential: Redacted.Redacted) =>
             Effect.gen(function* confirmedSingleton() {
               observedCredentials.push(Redacted.value(credential));
-              return yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)({
+              return yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)({
                 assessments: [
                   { handoff: freshHandoff, role: 'ANCHOR' },
                   ...request.members.map(({ occurrenceId }) => ({
@@ -497,21 +506,25 @@ it.effect('actual Catalog reader reaches compatibility with a later unchanged ow
                 },
               });
             }).pipe(Effect.orDie),
-          executeCompatibility: (request, credential) =>
-            Effect.gen(function* observeCompatibilityCredential() {
-              expect(request.handoff.selection).toEqual(freshHandoff.selection);
-              expect(request.effectiveAt).toBe(observedAt);
-              observedCredentials.push(Redacted.value(credential));
-              return yield* Effect.die('TEST stop after both actual owner-client attempt boundaries');
-            }),
+          ),
+          executeCompatibility: answeringEach(
+            (request: QuantityBasisCompatibilityQuestion, credential: Redacted.Redacted) =>
+              Effect.gen(function* observeCompatibilityCredential() {
+                expect(request.handoff.selection).toEqual(freshHandoff.selection);
+                expect(request.effectiveAt).toBe(observedAt);
+                observedCredentials.push(Redacted.value(credential));
+                return yield* Effect.die('TEST stop after both actual owner-client attempt boundaries');
+              }),
+          ),
         },
         customerContext: { acquire: () => Effect.never, execute: () => Effect.never },
         market: { acquire: () => Effect.never, execute: () => Effect.never },
+        promotionReplay: () => () => Effect.die('Promotion replay is not expected'),
         validation: makePricingExternalOwnerEvidenceValidationService(),
       },
     );
     let failureReason: string | undefined;
-    yield* port.loadFresh(input).pipe(
+    yield* port.loadFresh(afterCalculation(input)).pipe(
       Effect.tapError((failure) =>
         Effect.sync(() => {
           failureReason = failure.reason;

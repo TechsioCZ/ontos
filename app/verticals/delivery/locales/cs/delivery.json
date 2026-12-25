@@ -1,0 +1,91 @@
+{
+  "delivery": {
+    "language": {
+      "cs": "Čeština",
+      "en": "Angličtina",
+      "switcher": "Jazyk"
+    },
+    "routes": {
+      "home": "Domů"
+    },
+    "seo": {
+      "description": "Route-owned UltraModern plocha s lokalizovaným SSR a frameworkem řízenými public metadata."
+    },
+    "federatedSurface": "Federovaná plocha vlastněná tímto verticalem.",
+    "remoteUnavailable": "Remote vertical je nedostupný",
+    "role": "delivery",
+    "routeSurface": "Routovaná plocha vlastněná tímto verticalem.",
+    "title": "Delivery Vertical",
+    "widgetBody": "Vlastní routovanou plochu verticalu.",
+    "pages": {
+      "diagnostics": {
+        "description": "Hlášené výpadky, neúplné výsledky a potvrzená obnovení pro vybranou právnickou osobu.",
+        "title": "Diagnostika dopravy"
+      },
+      "tariffs": {
+        "description": "Pevná cena B2B má přednost před společnou cenou pro stejný trh, zemi a období. Po ukončení výjimky se opět použije platná společná cena.",
+        "title": "Tarify dopravy"
+      }
+    },
+    "loading": "Načítání…",
+    "refresh": "Aktualizovat",
+    "forbidden": "K této operaci nemáte přístup. Zkontrolujte přihlášení a vybranou právnickou osobu.",
+    "conflict": "Revize se změnila. Před další úpravou načtěte aktuální údaje.",
+    "invalid": "Zkontrolujte tarif a jeho rozsah a aktualizujte údaje.",
+    "missing": "Požadovaný záznam není dostupný.",
+    "unavailable": "Údaje o dopravě se nepodařilo načíst. Zkuste je aktualizovat.",
+    "uncertain": "Změnu se nepodařilo potvrdit. Před dalším pokusem aktualizujte údaje a ověřte uloženou cenu.",
+    "invalidAmount": "Zadejte nezápornou cenu s nejvýše dvěma desetinnými místy.",
+    "COMMON": "Společná cena",
+    "B2B": "Cena B2B",
+    "revision": "Revize metody",
+    "overlap": "Pro celé období nebo jeho část už existuje cena B2B.",
+    "amount": "Cena B2B v Kč na stejné daňové bázi",
+    "uiKit": {
+      "requiredLabel": "(povinné)"
+    },
+    "saving": "Ukládání…",
+    "add": "Uložit cenu B2B",
+    "end": "Ukončit cenu B2B",
+    "saved": "Uložená revize metody",
+    "emptyTariffs": "Pro trhy B2B nejsou nastaveny pevné tarify.",
+    "emptyAlerts": "Nejsou hlášena žádná upozornění.",
+    "OUTAGE": "Výpadek",
+    "PARTIAL": "Neúplný výsledek",
+    "RECOVERED": "Obnoveno",
+    "operation": {
+      "SERVICE": "Dostupnost služby",
+      "BAND": "Hmotnostní pásmo",
+      "DIRECTORY": "Seznam výdejních míst",
+      "POINT": "Výdejní místo",
+      "COLLECTION": "Dobírka"
+    },
+    "origin": {
+      "SYMMY": "Spojení se Symmy",
+      "SOURCE": "Zdroj poskytovatele",
+      "UNKNOWN": "Původ nepotvrzen"
+    },
+    "coverage": {
+      "FULL": "Úplné pokrytí.",
+      "PARTIAL": "Částečné pokrytí.",
+      "NONE": "Bez pokrytí."
+    },
+    "reason": {
+      "REGION": "Regionální omezení.",
+      "TEMPORARY": "Dočasný výpadek.",
+      "UNSUPPORTED": "Nepodporovaný seznam."
+    },
+    "opened": "Začátek",
+    "observed": "Pozorování",
+    "until": "Platnost do",
+    "next": {
+      "RETRY": "Opakujte dotčenou operaci.",
+      "CHECK_ROUTE": "Zkontrolujte integrační trasu.",
+      "NONE": "Není potřeba žádný zásah."
+    },
+    "retryable": "Opakování je možné.",
+    "noRetry": "Opakování není dostupné.",
+    "correlation": "ID korelace",
+    "readOnly": "Modul je pouze pro čtení."
+  }
+}

@@ -62,6 +62,7 @@ it.effect(
           'verticals/storefront-registry/scripts/verify-db-schema.mts',
           'verticals/tax/scripts/verify-db-schema.mts',
           'verticals/projects/scripts/verify-db-schema.mts',
+          'verticals/delivery/scripts/verify-db-schema.mts',
           'verticals/promotion/scripts/verify-db-schema.mts',
           'verticals/communications/scripts/verify-db-schema.mts',
           'verticals/content/scripts/verify-db-schema.mts',

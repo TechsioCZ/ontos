@@ -27,6 +27,8 @@ import { DateTime, Effect, Layer, Match, Option, Redacted, Schema } from 'effect
 import { SecureRandom } from 'effect/crypto';
 import { acquireOwnerGatewayConnection } from './owner-gateway-connection.ts';
 import type { OwnerGatewayConnectionAcquire } from './owner-gateway-connection.ts';
+import { catalogAnswers, separateFenceOwnerReads } from './shared-owner-read.ts';
+import type { PricingFenceOwnerReads } from './shared-owner-read.ts';
 import { PriceIdentityKeySchema } from '@app/pricing-contracts/domain/price-definition';
 import { PriceRefSchema } from '@app/pricing-contracts/resources/price';
 import { PricingCommercialScopeSchema } from '@app/pricing-contracts/domain/pricing-commercial-scope';
@@ -96,16 +98,16 @@ import type {
   QuantityTierPersistence,
   QuantityTierSetProofPersistence,
 } from '../services/quantity-tier-persistence.service.ts';
-import { promotionModuleNotInstalledFinalFenceLive } from './promotion-module-not-installed-final-fence.ts';
+import { pricingPromotionOwnerFinalFenceLive } from './promotion-owner-final-fence.ts';
 import {
   PriceGroupAssignmentProfileSchema,
   PriceGroupAssignmentResolutionSchema,
 } from '@app/pricing-contracts/domain/price-group-interpretation';
 import { executeQuantityBasisCompatibilityWithAuthorization } from '@app/catalog/api/quantity-basis-compatibility-client';
-import { QuantityBasisCompatibilityResponseSchema } from '@app/catalog/api/quantity-basis-compatibility';
+import { QuantityBasisCompatibilityAnswerSchema } from '@app/catalog/api/quantity-basis-compatibility';
 import type { QuantityBasisCompatibilityRequest } from '@app/catalog/api/quantity-basis-compatibility';
 import { executePricingPurposeEquivalenceWithAuthorization } from '@app/catalog/api/pricing-purpose-equivalence-client';
-import { PricingPurposeEquivalenceResponseSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import { PricingPurposeEquivalenceAnswerSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import type { PricingPurposeEquivalenceRequest } from '@app/catalog/api/pricing-purpose-equivalence';
 
 type PricingSetBackedFenceSource = Extract<PricingMaterialEvidenceFenceSource, { readonly sourceEvidence: unknown }>;
@@ -1455,6 +1457,7 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
     candidateRef,
     compositionRevision,
     expected,
+    ownerReads,
     scope,
     source,
     verifyThrough,
@@ -1462,6 +1465,7 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
     readonly candidateRef: string;
     readonly compositionRevision: string;
     readonly expected: Pick<PricingMaterialEvidenceFenceExpectation, 'tenantId'>;
+    readonly ownerReads: PricingFenceOwnerReads;
     readonly scope: OperationalScope;
     readonly source: PricingSetBackedFenceSource;
     readonly verifyThrough?: string;
@@ -1478,25 +1482,37 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
       tenantId: expected.tenantId,
       verifyThrough,
     }).pipe(Effect.mapError((cause) => marketGatewayUnavailable('Market retained replay request is invalid', cause)));
-    const { baseUrl, credential } = yield* dependencies
-      .acquire({
-        audience: 'commerce-market-catalog',
+    const correlation = ownerCorrelationOf(candidateRef);
+    const answer = yield* ownerReads.market(
+      {
         compositionRevision,
-        legalEntityScope: 'subject',
-        requestCorrelation: ownerCorrelationOf(candidateRef),
+        correlation,
+        payload: request,
+        phase: verifyThrough === undefined ? 'VERIFY' : 'CONFIRM',
         scope,
-      })
-      .pipe(Effect.mapError((cause) => marketGatewayUnavailable('Market owner credential is unavailable', cause)));
-    const raw = yield* dependencies
-      .execute(request, credential, ownerCorrelationOf(candidateRef), { baseUrl, compositionRevision })
-      .pipe(Effect.mapError((cause) => marketGatewayUnavailable('Market owner replay is unavailable', cause)));
-    const response = yield* Schema.decodeUnknownEffect(PricingCurrentMarketEvidenceResponseSchema)(raw).pipe(
+      },
+      dependencies
+        .acquire({
+          audience: 'commerce-market-catalog',
+          compositionRevision,
+          legalEntityScope: 'subject',
+          requestCorrelation: correlation,
+          scope,
+        })
+        .pipe(Effect.mapError((cause) => marketGatewayUnavailable('Market owner credential is unavailable', cause))),
+      ({ baseUrl, credential }) =>
+        dependencies.execute(request, credential, correlation, { baseUrl, compositionRevision }).pipe(
+          Effect.mapError((cause) => marketGatewayUnavailable('Market owner replay is unavailable', cause)),
+          Effect.map((raw) => ({ raw, request })),
+        ),
+    );
+    const response = yield* Schema.decodeUnknownEffect(PricingCurrentMarketEvidenceResponseSchema)(answer.raw).pipe(
       Effect.mapError((cause) => marketGatewayUnavailable('Market owner replay response is unverifiable', cause)),
     );
     if (response.outcome !== 'PRICING_MARKET_SOURCE_PRESENT' && response.outcome !== 'PRICING_MARKET_SOURCE_ABSENT') {
       return yield* marketGatewayUnavailable(`Market owner replay failed closed with ${response.outcome}`);
     }
-    if (!sameMarketEvidenceRequest(response.request, request)) {
+    if (!sameMarketEvidenceRequest(response.request, answer.request)) {
       return yield* marketGatewayUnavailable('Market owner replay response does not bind the exact retained request');
     }
     return response;
@@ -1506,6 +1522,7 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
     candidateRef,
     compositionRevision,
     observation,
+    ownerReads,
     scope,
     source,
     through,
@@ -1513,6 +1530,7 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
     readonly candidateRef: string;
     readonly compositionRevision: string;
     readonly observation: PricingFenceObservation;
+    readonly ownerReads: PricingFenceOwnerReads;
     readonly scope: OperationalScope;
     readonly source: PricingSetBackedFenceSource | undefined;
     readonly through: string;
@@ -1524,6 +1542,7 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
       candidateRef,
       compositionRevision,
       expected: observation,
+      ownerReads,
       scope,
       source,
       verifyThrough: through,
@@ -1547,19 +1566,21 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
     candidateRef,
     compositionRevision,
     expected,
+    ownerReads,
     scope,
     source,
   }: {
     readonly candidateRef: string;
     readonly compositionRevision: string;
     readonly expected: PricingMaterialEvidenceFenceExpectation;
+    readonly ownerReads: PricingFenceOwnerReads;
     readonly scope: OperationalScope;
     readonly source: PricingSetBackedFenceSource | undefined;
   }) => {
     if (source === undefined) {
       return Effect.fail(marketGatewayUnavailable('Market retained source is missing'));
     }
-    return read({ candidateRef, compositionRevision, expected, scope, source }).pipe(
+    return read({ candidateRef, compositionRevision, expected, ownerReads, scope, source }).pipe(
       Effect.map((response) => {
         const { authority } = response.receipt;
         return {
@@ -1590,6 +1611,7 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
       candidateRef,
       compositionRevision,
       observations,
+      ownerReads = separateFenceOwnerReads,
       scope,
       through,
       typedSources,
@@ -1605,6 +1627,7 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
             candidateRef,
             compositionRevision,
             observation,
+            ownerReads,
             scope,
             source: typedByProof.get(observation.evidenceVerificationRef),
             through,
@@ -1618,6 +1641,7 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
     )(function* verifyMarketProofs({
       candidateRef,
       compositionRevision,
+      ownerReads = separateFenceOwnerReads,
       scope,
       sources,
       typedSources,
@@ -1638,6 +1662,7 @@ export const makePricingCurrentDecisionMarketOwnerFinalFenceGateway = (dependenc
             candidateRef,
             compositionRevision,
             expected,
+            ownerReads,
             scope,
             source: typedByProof.get(expected.evidenceVerificationRef),
           }),
@@ -1702,11 +1727,15 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
     function* readCustomerContextEvidence({
       candidateRef,
       compositionRevision,
+      ownerReads,
+      phase,
       scope,
       source,
     }: {
       readonly candidateRef: string;
       readonly compositionRevision: string;
+      readonly ownerReads: PricingFenceOwnerReads;
+      readonly phase: 'CONFIRM' | 'VERIFY';
       readonly scope: OperationalScope;
       readonly source: PricingMaterialEvidenceFenceSource;
     }) {
@@ -1726,26 +1755,31 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
           customerContextGatewayUnavailable('Customer Price Group replay request is invalid', cause),
         ),
       );
-      const { baseUrl, credential } = yield* dependencies
-        .acquire({
-          audience: 'commerce-customer-context',
-          compositionRevision,
-          legalEntityScope: 'subject',
-          requestCorrelation: ownerCorrelationOf(candidateRef),
-          scope,
-        })
-        .pipe(
-          Effect.mapError((cause) =>
-            customerContextGatewayUnavailable('Customer Context owner credential is unavailable', cause),
+      const correlation = ownerCorrelationOf(candidateRef);
+      const raw = yield* ownerReads.priceGroup(
+        { compositionRevision, correlation, payload: request, phase, scope },
+        dependencies
+          .acquire({
+            audience: 'commerce-customer-context',
+            compositionRevision,
+            legalEntityScope: 'subject',
+            requestCorrelation: correlation,
+            scope,
+          })
+          .pipe(
+            Effect.mapError((cause) =>
+              customerContextGatewayUnavailable('Customer Context owner credential is unavailable', cause),
+            ),
           ),
-        );
-      const raw = yield* dependencies
-        .execute(request, credential, ownerCorrelationOf(candidateRef), { baseUrl, compositionRevision })
-        .pipe(
-          Effect.mapError((cause) =>
-            customerContextGatewayUnavailable('Customer Price Group owner replay is unavailable', cause),
-          ),
-        );
+        ({ baseUrl, credential }) =>
+          dependencies
+            .execute(request, credential, correlation, { baseUrl, compositionRevision })
+            .pipe(
+              Effect.mapError((cause) =>
+                customerContextGatewayUnavailable('Customer Price Group owner replay is unavailable', cause),
+              ),
+            ),
+      );
       const response = yield* Schema.decodeUnknownEffect(CustomerPriceGroupResolutionResponseSchema)(raw).pipe(
         Effect.mapError((cause) =>
           customerContextGatewayUnavailable('Customer Price Group owner replay response is unverifiable', cause),
@@ -1777,11 +1811,15 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
   )(function* verifyPurchaseContext({
     candidateRef,
     compositionRevision,
+    ownerReads,
+    phase,
     scope,
     typedSources,
   }: {
     readonly candidateRef: string;
     readonly compositionRevision: string;
+    readonly ownerReads: PricingFenceOwnerReads;
+    readonly phase: 'CONFIRM' | 'VERIFY';
     readonly scope: OperationalScope;
     readonly typedSources: readonly PricingMaterialEvidenceFenceSource[] | undefined;
   }) {
@@ -1794,19 +1832,6 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
         'Exact Purchase Context singleton authority is required at the final fence',
       );
     }
-    const { baseUrl, credential } = yield* dependencies
-      .acquire({
-        audience: 'commerce-customer-context',
-        compositionRevision,
-        legalEntityScope: 'subject',
-        requestCorrelation: ownerCorrelationOf(candidateRef),
-        scope,
-      })
-      .pipe(
-        Effect.mapError((cause) =>
-          customerContextGatewayUnavailable('Customer Context owner credential is unavailable', cause),
-        ),
-      );
     const retainedRequest = yield* Schema.decodeUnknownEffect(PricingPurchaseContextVerificationRequestSchema)(
       material.request,
     ).pipe(
@@ -1814,16 +1839,36 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
         customerContextGatewayUnavailable('Purchase Context replay request is invalid', cause),
       ),
     );
-    const replayRequest = { ...retainedRequest, operationTime: DateTime.formatIso(yield* DateTime.now) };
-    const raw = yield* (dependencies.executePurchaseContext ?? executeAuthorizedPurchaseContext)(
-      replayRequest,
-      credential,
-      ownerCorrelationOf(candidateRef),
-      { baseUrl, compositionRevision },
-    ).pipe(
-      Effect.mapError((cause) =>
-        customerContextGatewayUnavailable('Purchase Context owner replay is unavailable', cause),
-      ),
+    const correlation = ownerCorrelationOf(candidateRef);
+    const { operationTime, raw } = yield* ownerReads.purchaseContext(
+      { compositionRevision, correlation, payload: retainedRequest, phase, scope },
+      dependencies
+        .acquire({
+          audience: 'commerce-customer-context',
+          compositionRevision,
+          legalEntityScope: 'subject',
+          requestCorrelation: correlation,
+          scope,
+        })
+        .pipe(
+          Effect.mapError((cause) =>
+            customerContextGatewayUnavailable('Customer Context owner credential is unavailable', cause),
+          ),
+        ),
+      Effect.fnUntraced(function* askAboutNow({ baseUrl, credential }) {
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const replayed = yield* (dependencies.executePurchaseContext ?? executeAuthorizedPurchaseContext)(
+          { ...retainedRequest, operationTime: now },
+          credential,
+          correlation,
+          { baseUrl, compositionRevision },
+        ).pipe(
+          Effect.mapError((cause) =>
+            customerContextGatewayUnavailable('Purchase Context owner replay is unavailable', cause),
+          ),
+        );
+        return { operationTime: now, raw: replayed };
+      }),
     );
     const response = yield* Schema.decodeUnknownEffect(PricingPurchaseContextVerificationResponseSchema)(raw).pipe(
       Effect.mapError((cause) =>
@@ -1841,7 +1886,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
       ),
     );
     const replayed = response.evidence;
-    if (replayed.currentness.evaluatedAt !== replayRequest.operationTime) {
+    if (replayed.currentness.evaluatedAt !== operationTime) {
       return yield* customerContextGatewayUnavailable(
         'Purchase Context owner did not verify the current operation time',
       );
@@ -1862,6 +1907,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
     candidateRef,
     compositionRevision,
     observation,
+    ownerReads,
     scope,
     source,
     through,
@@ -1869,6 +1915,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
     readonly candidateRef: string;
     readonly compositionRevision: string;
     readonly observation: PricingFenceObservation;
+    readonly ownerReads: PricingFenceOwnerReads;
     readonly scope: OperationalScope;
     readonly source: PricingSetBackedFenceSource | undefined;
     readonly through: string;
@@ -1876,7 +1923,7 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
     if (source === undefined) {
       return Effect.fail(customerContextGatewayUnavailable('Customer Context generation source is missing'));
     }
-    return read({ candidateRef, compositionRevision, scope, source }).pipe(
+    return read({ candidateRef, compositionRevision, ownerReads, phase: 'CONFIRM', scope, source }).pipe(
       Effect.flatMap((response) =>
         response.currentnessEvidence.revalidatedAt < through
           ? Effect.fail(
@@ -1899,19 +1946,21 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
     candidateRef,
     compositionRevision,
     expected,
+    ownerReads,
     scope,
     source,
   }: {
     readonly candidateRef: string;
     readonly compositionRevision: string;
     readonly expected: PricingMaterialEvidenceFenceExpectation;
+    readonly ownerReads: PricingFenceOwnerReads;
     readonly scope: OperationalScope;
     readonly source: PricingSetBackedFenceSource | undefined;
   }) => {
     if (source === undefined) {
       return Effect.fail(customerContextGatewayUnavailable('Customer Context retained source is missing'));
     }
-    return read({ candidateRef, compositionRevision, scope, source }).pipe(
+    return read({ candidateRef, compositionRevision, ownerReads, phase: 'VERIFY', scope, source }).pipe(
       Effect.map((response) => {
         const retained = source.verificationMaterial;
         const evidenceGeneration =
@@ -1940,11 +1989,11 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
       candidateRef,
       compositionRevision,
       observations,
+      ownerReads = separateFenceOwnerReads,
       scope,
       through,
       typedSources,
     }) {
-      yield* verifyPurchaseSingleton({ candidateRef, compositionRevision, scope, typedSources });
       if (typedSources === undefined) {
         return yield* customerContextGatewayUnavailable(
           'Exact typed Customer Context sources are required for generation confirmation',
@@ -1959,18 +2008,32 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
       const typedByProof = new Map(
         setBackedSources.map((source) => [source.sourceEvidence.completeness.verification.verificationRef, source]),
       );
-      const confirmations = yield* Effect.forEach(
-        observations,
-        (observation) =>
-          confirmCustomerGroupObservation({
+      const { confirmations } = yield* Effect.all(
+        {
+          confirmations: Effect.forEach(
+            observations,
+            (observation) =>
+              confirmCustomerGroupObservation({
+                candidateRef,
+                compositionRevision,
+                observation,
+                ownerReads,
+                scope,
+                source: typedByProof.get(observation.evidenceVerificationRef),
+                through,
+              }),
+            { concurrency: 5 },
+          ),
+          purchase: verifyPurchaseSingleton({
             candidateRef,
             compositionRevision,
-            observation,
+            ownerReads,
+            phase: 'CONFIRM',
             scope,
-            source: typedByProof.get(observation.evidenceVerificationRef),
-            through,
+            typedSources,
           }),
-        { concurrency: 5 },
+        },
+        { concurrency: 2 },
       );
       return { confirmations, verifiedThrough: DateTime.formatIso(yield* DateTime.now) };
     }),
@@ -1979,12 +2042,12 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
     )(function* verifyCustomerContextProofs({
       candidateRef,
       compositionRevision,
+      ownerReads = separateFenceOwnerReads,
       scope,
       sources,
       typedSources,
       verificationContext,
     }) {
-      yield* verifyPurchaseSingleton({ candidateRef, compositionRevision, scope, typedSources });
       if (typedSources === undefined) {
         return yield* customerContextGatewayUnavailable(
           'Exact typed Customer Context sources and candidate context are required',
@@ -1999,17 +2062,31 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
       const typedByProof = new Map(
         setBackedSources.map((source) => [source.sourceEvidence.completeness.verification.verificationRef, source]),
       );
-      const observations = yield* Effect.forEach(
-        sources,
-        (expected) =>
-          observeCustomerGroupExpectation({
+      const { observations } = yield* Effect.all(
+        {
+          observations: Effect.forEach(
+            sources,
+            (expected) =>
+              observeCustomerGroupExpectation({
+                candidateRef,
+                compositionRevision,
+                expected,
+                ownerReads,
+                scope,
+                source: typedByProof.get(expected.evidenceVerificationRef),
+              }),
+            { concurrency: 5 },
+          ),
+          purchase: verifyPurchaseSingleton({
             candidateRef,
             compositionRevision,
-            expected,
+            ownerReads,
+            phase: 'VERIFY',
             scope,
-            source: typedByProof.get(expected.evidenceVerificationRef),
+            typedSources,
           }),
-        { concurrency: 5 },
+        },
+        { concurrency: 2 },
       );
       return { completedAt: DateTime.formatIso(yield* DateTime.now), observations };
     }),
@@ -2115,25 +2192,38 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     candidateRef,
     compositionRevision,
     expected,
+    ownerReads,
+    phase,
     scope,
     source,
   }: {
     readonly candidateRef: string;
     readonly compositionRevision: string;
     readonly expected: Pick<PricingMaterialEvidenceFenceExpectation, 'ownerSetRevisionRef' | 'predicateRef'>;
+    readonly ownerReads: PricingFenceOwnerReads;
+    readonly phase: 'CONFIRM' | 'VERIFY';
     readonly scope: OperationalScope;
     readonly source: PricingSetBackedFenceSource;
   }): Effect.fn.Return<CatalogOwnerReplay, PricingOwnerMaterialEvidenceFenceGatewayUnavailable> {
-    const connection = yield* credential(candidateRef, compositionRevision, scope);
+    const connect = credential(candidateRef, compositionRevision, scope);
+    const correlation = ownerCorrelationOf(candidateRef);
     const material = source.verificationMaterial;
     if (material.kind === 'CATALOG_LINE_AUTHORITY') {
-      const raw = yield* dependencies
-        .quantity(material.compatibilityRequest, connection.credential, ownerCorrelationOf(candidateRef), {
-          baseUrl: connection.baseUrl,
-          compositionRevision,
-        })
-        .pipe(Effect.mapError((cause) => catalogGatewayUnavailable('Catalog Quantity replay is unavailable', cause)));
-      const response = yield* Schema.decodeUnknownEffect(QuantityBasisCompatibilityResponseSchema)(raw).pipe(
+      const raw = yield* ownerReads.catalogQuantity(
+        { compositionRevision, correlation, payload: material.compatibilityRequest, phase, scope },
+        connect,
+        (connection, questions) =>
+          dependencies
+            .quantity({ questions }, connection.credential, correlation, {
+              baseUrl: connection.baseUrl,
+              compositionRevision,
+            })
+            .pipe(
+              catalogAnswers(questions),
+              Effect.mapError((cause) => catalogGatewayUnavailable('Catalog Quantity replay is unavailable', cause)),
+            ),
+      );
+      const response = yield* Schema.decodeUnknownEffect(QuantityBasisCompatibilityAnswerSchema)(raw).pipe(
         Effect.mapError((cause) =>
           catalogGatewayUnavailable('Catalog Quantity replay response is unverifiable', cause),
         ),
@@ -2156,15 +2246,21 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
       };
     }
     if (material.kind === 'CATALOG_EQUIVALENCE_AUTHORITY') {
-      const raw = yield* dependencies
-        .equivalence(material.request, connection.credential, ownerCorrelationOf(candidateRef), {
-          baseUrl: connection.baseUrl,
-          compositionRevision,
-        })
-        .pipe(
-          Effect.mapError((cause) => catalogGatewayUnavailable('Catalog equivalence replay is unavailable', cause)),
-        );
-      const response = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)(raw).pipe(
+      const raw = yield* ownerReads.catalogEquivalence(
+        { compositionRevision, correlation, payload: material.request, phase, scope },
+        connect,
+        (connection, questions) =>
+          dependencies
+            .equivalence({ questions }, connection.credential, correlation, {
+              baseUrl: connection.baseUrl,
+              compositionRevision,
+            })
+            .pipe(
+              catalogAnswers(questions),
+              Effect.mapError((cause) => catalogGatewayUnavailable('Catalog equivalence replay is unavailable', cause)),
+            ),
+      );
+      const response = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)(raw).pipe(
         Effect.mapError((cause) =>
           catalogGatewayUnavailable('Catalog equivalence replay response is unverifiable', cause),
         ),
@@ -2193,6 +2289,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     candidateRef,
     compositionRevision,
     observation,
+    ownerReads,
     scope,
     source,
     through,
@@ -2200,6 +2297,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     readonly candidateRef: string;
     readonly compositionRevision: string;
     readonly observation: PricingFenceObservation;
+    readonly ownerReads: PricingFenceOwnerReads;
     readonly scope: OperationalScope;
     readonly source: PricingSetBackedFenceSource | undefined;
     readonly through: string;
@@ -2214,6 +2312,8 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
         ownerSetRevisionRef: observation.currentOwnerSetRevisionRef,
         predicateRef: observation.predicateRef,
       },
+      ownerReads,
+      phase: 'CONFIRM',
       scope,
       source,
     }).pipe(
@@ -2237,19 +2337,21 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     candidateRef,
     compositionRevision,
     expected,
+    ownerReads,
     scope,
     source,
   }: {
     readonly candidateRef: string;
     readonly compositionRevision: string;
     readonly expected: PricingMaterialEvidenceFenceExpectation;
+    readonly ownerReads: PricingFenceOwnerReads;
     readonly scope: OperationalScope;
     readonly source: PricingSetBackedFenceSource | undefined;
   }) => {
     if (source === undefined) {
       return Effect.fail(catalogGatewayUnavailable('Catalog retained source is missing'));
     }
-    return read({ candidateRef, compositionRevision, expected, scope, source }).pipe(
+    return read({ candidateRef, compositionRevision, expected, ownerReads, phase: 'VERIFY', scope, source }).pipe(
       Effect.map((replay) => ({
         currentFacts: expected.currentFacts,
         currentInvalidationGenerationRef: replay.generation,
@@ -2273,6 +2375,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
       candidateRef,
       compositionRevision,
       observations,
+      ownerReads = separateFenceOwnerReads,
       scope,
       through,
       typedSources,
@@ -2293,6 +2396,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
             candidateRef,
             compositionRevision,
             observation,
+            ownerReads,
             scope,
             source: catalogSourceFor(typedSources[index], observation),
             through,
@@ -2306,6 +2410,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     )(function* verifyCatalogProofs({
       candidateRef,
       compositionRevision,
+      ownerReads = separateFenceOwnerReads,
       scope,
       sources,
       typedSources,
@@ -2326,6 +2431,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
             candidateRef,
             compositionRevision,
             expected,
+            ownerReads,
             scope,
             source: catalogSourceFor(typedSources[index], expected),
           }),
@@ -2357,8 +2463,7 @@ const missingAuthorityReason = {
     'Commerce Market has no published owner endpoint that rebinds an opaque Market proof and confirms its generation through the aggregate fence',
   'commerce.pricing':
     'Pricing has scoped Current and generation verifiers, but no deployed resolver for original opaque set and fact proofs across every material family',
-  'commerce.promotion':
-    'Promotion has no deployed owner endpoint for opaque contribution-proof verification and generation confirmation',
+  'commerce.promotion': 'No Promotion owner final fence is composed',
 } satisfies Readonly<Record<PricingMaterialEvidenceOwnerModule, string>>;
 
 const unavailableGateway = (
@@ -2410,14 +2515,14 @@ export const makePricingCurrentDecisionOwnerFinalFenceGatewaysLive = (
       ? pricingCurrentDecisionCustomerContextOwnerFinalFenceLive
       : Layer.succeed(PricingCustomerContextMaterialEvidenceFenceGateway, gateways.customerContext),
     gateways.promotion === undefined
-      ? promotionModuleNotInstalledFinalFenceLive
+      ? pricingPromotionOwnerFinalFenceLive
       : Layer.succeed(PricingPromotionMaterialEvidenceFenceGateway, gateways.promotion),
   );
 
 /**
  * Complete production dependency graph for the current owner capabilities. It deliberately makes
- * unsupported owner paths typed fail-closed and proves the source-free Promotion path through
- * authoritative active Application Composition. Deployments can replace each provider through
+ * unsupported owner paths typed fail-closed. Promotion is replayed at its owner, or proven absent
+ * through authoritative active Application Composition. Deployments can replace each provider through
  * the factory above when that owner exposes the exact verification authority.
  */
 export const pricingCurrentDecisionOwnerFinalFenceGatewaysLive =

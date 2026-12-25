@@ -21,10 +21,14 @@ const failure = (cause?: unknown) => {
 const sortedTableInventory = EffectArray.sort(COMMERCE_ORDER_TABLE_INVENTORY, Order.String);
 const expectedTriggers = [
   'order_attempt_no_delete',
+  'order_attempt_path',
   'order_attempt_transition',
   'order_bundles_immutable',
+  'order_cancellations_immutable',
+  'order_commit_path',
   'order_consumption_no_delete',
   'order_consumption_transition',
+  'order_direct_proof',
   'order_finalization_no_delete',
   'order_finalization_transition',
   'order_history_immutable',
@@ -86,7 +90,7 @@ const verify = Effect.gen(function* verifyOrderSchema() {
               'order_finalization_scope_id_uk', 'order_finalization_business_uk',
               'order_finalization_proof_uk', 'order_finalization_attempt_fk',
               'order_finalization_stage_ck', 'order_finalization_result_ck',
-              'order_finalization_hash_ck'
+              'order_finalization_hash_ck', 'order_finalization_subject_ck'
             ])) as constraints,
         has_table_privilege('ontos_runtime', c.oid, 'SELECT')
           and has_table_privilege('ontos_runtime', c.oid, 'INSERT')
@@ -106,7 +110,7 @@ const verify = Effect.gen(function* verifyOrderSchema() {
       where c.oid = 'commerce_order.finalization_intents'::regclass`,
     )
     .pipe(Effect.mapError(failure));
-  if (intentAuthority === undefined || intentAuthority.constraints !== 7 || !intentAuthority.safe_privileges) {
+  if (intentAuthority === undefined || intentAuthority.constraints !== 8 || !intentAuthority.safe_privileges) {
     yield* failure();
   }
   const [infrastructure] = yield* client
@@ -134,7 +138,7 @@ const verify = Effect.gen(function* verifyOrderSchema() {
     infrastructure.journal !== 1 ||
     !infrastructure.safe_role ||
     !infrastructure.safe_schema ||
-    infrastructure.policies !== 32 ||
+    infrastructure.policies !== 36 ||
     infrastructure.approval_unique !== 1 ||
     infrastructure.foreign_keys !== 7
   ) {
