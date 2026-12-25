@@ -147,7 +147,7 @@ it.each([120, 10])("prices all three listing cards with %i variants each", async
 });
 
 it.each(["failed", "repeated", "missing"])(
-  "keeps shared cards on a %s continuation",
+  "keeps customer prices for covered cards on a %s continuation",
   async (reason) => {
     const { full, page } = listing(120);
     readProducts.mockResolvedValueOnce(
@@ -164,9 +164,12 @@ it.each(["failed", "repeated", "missing"])(
         }),
       );
     }
-    expect(await readPrices(page, false)).toBe(page);
+    const priced = await readPrices(page, false);
+    expect(priced.products.map((card) => card.priceMinor)).toEqual(
+      reason === "failed" ? [97, 121, 121] : [97, 97, 121],
+    );
     expect(readProducts).toHaveBeenCalledTimes(2);
-    expect(portalRequest).not.toHaveBeenCalled();
+    expect(page.products.map((card) => card.priceMinor)).toEqual([121, 121, 121]);
   },
 );
 

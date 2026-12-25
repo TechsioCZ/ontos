@@ -504,11 +504,11 @@ const withVariantRecords = async (
   if (portalCookie(portal.cookie) === "") {
     return products;
   }
+  const details = new Map<string, CatalogProduct["detail"]>();
   try {
     // catalog-server lays these prices over its reads: imported here, when a page needs it.
     const { readProducts } = await catalog();
     const productIds = groups.map((product) => product.id);
-    const details = new Map<string, CatalogProduct["detail"]>();
     // The variant budget can end a full read after just one group. Only accept advancing
     // product offsets within this selection, so at most one read per group is possible.
     const readPart = async (offset: number): Promise<void> => {
@@ -528,19 +528,6 @@ const withVariantRecords = async (
       }
     };
     await readPart(0);
-    if (productIds.some((id) => !details.has(id))) {
-      return products;
-    }
-    const grouped = new Set(groups);
-    return products.map((product) => {
-      const detail = grouped.has(product) ? details.get(product.id) : undefined;
-      return detail === undefined
-        ? product
-        : {
-            ...product,
-            detail: { ...product.detail, priceTiers: detail.priceTiers, variants: detail.variants },
-          };
-    });
   } catch (error) {
     operation.check();
     if (isOperationError(error)) {
@@ -548,11 +535,23 @@ const withVariantRecords = async (
     }
     storefrontRuntime.runSync(
       Console.error(
-        `[ontos] customer group prices: variants unread (${String(error)}); shown at the shared price`,
+        `[ontos] customer group prices: variants unread (${String(error)}); unread groups shown at the shared price`,
       ),
     );
+  }
+  if (details.size === 0) {
     return products;
   }
+  const grouped = new Set(groups);
+  return products.map((product) => {
+    const detail = grouped.has(product) ? details.get(product.id) : undefined;
+    return detail === undefined
+      ? product
+      : {
+          ...product,
+          detail: { ...product.detail, priceTiers: detail.priceTiers, variants: detail.variants },
+        };
+  });
 };
 
 /**
