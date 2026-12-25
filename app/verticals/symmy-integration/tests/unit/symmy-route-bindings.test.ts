@@ -400,7 +400,7 @@ describe('Symmy route bindings', () => {
           privacyCheck.schemaVersion,
         ),
         carrier(
-          'privacy.core.admit-source-processing-subject',
+          'privacy.core.admit-source-processing-subjects',
           [privacyCheck.workloadKey],
           'privacy.core.source-processing-subject.admit',
         ),
@@ -540,7 +540,7 @@ describe('Symmy route bindings', () => {
             privacyCheck.schemaVersion,
           ),
           carrier(
-            'privacy.core.admit-source-processing-subject',
+            'privacy.core.admit-source-processing-subjects',
             [privacyCheck.workloadKey],
             'privacy.core.source-processing-subject.admit',
           ),

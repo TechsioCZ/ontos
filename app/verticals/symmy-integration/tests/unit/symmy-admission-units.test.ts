@@ -80,7 +80,7 @@ describe('Symmy admission units', () => {
     expect(symmySinglePlanItem()).toBe(1);
   });
 
-  it('holds 16 customer items in a unit, the number Privacy admits inside one request', () => {
+  it('holds 16 customer items in a unit', () => {
     const customers = Schema.decodeUnknownSync(SymmyCustomerRowsSchema)(
       Array.from({ length: 40 }, (_, index) => ({
         addresses: [],

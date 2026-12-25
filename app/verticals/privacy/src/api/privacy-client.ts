@@ -206,11 +206,6 @@ export {
 } from './end-source-processing-authorization-action-client.ts';
 export type { EndSourceProcessingAuthorizationActionClientOptions } from './end-source-processing-authorization-action-client.ts';
 export {
-  executeAdmitSourceProcessingSubjectWithAuthorization,
-  executeAdmitSourceProcessingSubject,
-} from './admit-source-processing-subject-action-client.ts';
-export type { AdmitSourceProcessingSubjectActionClientOptions } from './admit-source-processing-subject-action-client.ts';
-export {
   executeBindPreVerificationSubject,
   executeBindPreVerificationSubjectWithAuthorization,
 } from './bind-pre-verification-subject-action-client.ts';
@@ -220,6 +215,11 @@ export {
   executeWithdrawPreVerificationBindingWithAuthorization,
 } from './withdraw-pre-verification-binding-action-client.ts';
 export type { WithdrawPreVerificationBindingActionClientOptions } from './withdraw-pre-verification-binding-action-client.ts';
+export {
+  executeAdmitSourceProcessingSubjects,
+  executeAdmitSourceProcessingSubjectsWithAuthorization,
+} from './admit-source-processing-subjects-action-client.ts';
+export type { AdmitSourceProcessingSubjectsActionClientOptions } from './admit-source-processing-subjects-action-client.ts';
 // </generated-action-http-client-exports>
 
 type PrivacyApiGroups = typeof privacyApi extends HttpApi.HttpApi<infer _ApiId, infer Groups> ? Groups : never;

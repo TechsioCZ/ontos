@@ -32752,7 +32752,7 @@
             "authorization": {
               "kind": "protected"
             },
-            "entrypointKey": "privacy.core.admit-source-processing-subject",
+            "entrypointKey": "privacy.core.admit-source-processing-subjects",
             "moduleKey": "privacy.core",
             "role": "action",
             "scope": "tenant"

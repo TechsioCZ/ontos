@@ -65,7 +65,7 @@ import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLiv
 // <generated-governed-http-handler-imports>
 import { acknowledgePrivacyNoticeActionApiLive } from './acknowledge-privacy-notice-action-server.ts';
 import { addProcessingPurposeVersionActionApiLive } from './add-processing-purpose-version-action-server.ts';
-import { admitSourceProcessingSubjectActionApiLive } from './admit-source-processing-subject-action-server.ts';
+import { admitSourceProcessingSubjectsActionApiLive } from './admit-source-processing-subjects-action-server.ts';
 import { applicabilityDecisionsReadApiLive } from './applicability-decisions-read-server.ts';
 import { assignDsrResolverActionApiLive } from './assign-dsr-resolver-action-server.ts';
 import { assignLegalBasisActionApiLive } from './assign-legal-basis-action-server.ts';
@@ -405,7 +405,7 @@ export const makePrivacyApiRuntime = (
     // <generated-governed-http-handler-layers>
     acknowledgePrivacyNoticeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     addProcessingPurposeVersionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-    admitSourceProcessingSubjectActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    admitSourceProcessingSubjectsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     applicabilityDecisionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     assignDsrResolverActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     assignLegalBasisActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

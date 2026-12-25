@@ -7,7 +7,7 @@
  * ERP synchronisation, the legal basis is the customers' contract (CONTRACT, the basis the source-processing fixtures
  * use for this exact case). Two routes carry personal data:
  *
- * - the customers route: the integration's customer intake (`privacy.core.admit-source-processing-subject`) and the
+ * - the customers route: the integration's customer intake (`privacy.core.admit-source-processing-subjects`) and the
  *   current customer read the membership admission makes (Shell's before admission, Commerce's inside the write);
  * - the membership source of the customer groups (the reserved `erp-membership-v1:` namespace): the integration's
  *   membership intake and Commerce's membership write and its recovery, for the customer profile Commerce resolves.

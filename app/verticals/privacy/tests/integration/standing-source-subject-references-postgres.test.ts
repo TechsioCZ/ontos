@@ -12,6 +12,7 @@ import { Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
+import { bindActionTestCommitTransaction } from '@app/core-runtime/testing/actions';
 import {
   SourceProcessingEligibilityRequestSchema,
   sourceProcessingEligibilityOperation,
@@ -20,6 +21,7 @@ import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/
 import { PrivacyLegalBasisAssignmentSchema } from '../../shared/domain/privacy-legal-basis.ts';
 import {
   SourceProcessingAuthorizationSchema,
+  sourceProcessingIdentityKey,
   sourceProcessingIntendedScope,
 } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import { PrivacySubjectRecordSchema } from '../../shared/domain/privacy-subject.ts';
@@ -30,6 +32,7 @@ import {
 import type { SourceProcessingEligibilityServices } from '../../src/api/source-processing-eligibility.read.ts';
 import { privacySubjects } from '../../src/database/schema.ts';
 import { privacyOperationRepositoryForScope } from '../../src/persistence/privacy-operation-postgres-repository.ts';
+import { admitSourceProcessingSubjectsAction } from '../../src/actions/admit-source-processing-subjects.action.ts';
 import { processingPurposeRepositoryForScope } from '../../src/persistence/processing-purpose-postgres-repository.ts';
 import { sourceProcessingAuthorizationRepositoryForScope } from '../../src/persistence/source-processing-authorization-postgres-repository.ts';
 import {
@@ -65,6 +68,8 @@ const withRouteGrants = (authorization: ReturnType<typeof makeStandingSourceFixt
     principals: [...authorization.principals, receiver],
     source: { ...authorization.source, recordTypes: [customerRoute.recordType], routeRef: customerRoute.routeRef },
   });
+
+const otherCustomer = (recordId: string) => (recordId === 'client:one' ? 'client:two' : 'client:one');
 
 /** The original API principal, Symmy actor and Privacy receiver are distinct on a native route Read. */
 const nativeIntakeCaller = (
@@ -231,31 +236,82 @@ it.live(
           const customer = (recordId: string) => ({ ...first.route, ...customerRoute, recordId });
           const occurrence = (recordId: string) => ({ ...customer(recordId), occurrenceId: `occurrence:${recordId}` });
 
-          // First contact: each customer is admitted as its own asserted source subject. Nothing else is bound.
-          for (const [recordId, subjectId] of [
-            ['client:one', assertedOne],
-            ['client:two', assertedTwo],
-          ] as const) {
-            yield* repository.createSubject(
-              { legalEntityId, tenantId },
-              {
-                actionInvocationId: yield* nextId(),
-                subject: {
-                  createdAt: first.from,
-                  subject: { kind: 'SOURCE_ASSERTED', source: customer(recordId) },
-                  subjectRef: subjectRef(subjectId),
-                  updatedAt: first.from,
-                },
-              },
-            );
-            yield* authorizations.admit({
+          // First contact: one admission gives each customer its own asserted source subject. Nothing else is bound.
+          const customers = [
+            { recordId: 'client:one', subjectId: assertedOne },
+            { recordId: 'client:two', subjectId: assertedTwo },
+          ];
+          const admitCustomers = Effect.fn('PrivacyTests.admitCustomers')(function* admitCustomers(admittedAt: string) {
+            return yield* authorizations.admit({
               actionInvocationId: yield* nextId(),
-              admittedAt: first.from,
+              admittedAt,
               authorizationId: first.authorization.authorizationRef.resourceId,
-              sources: [{ role: 'SUBJECT', source: customer(recordId) }],
-              subjectId,
+              items: customers.map(({ recordId, subjectId }) => ({
+                sources: [{ role: 'SUBJECT', source: customer(recordId) }],
+                subjectId,
+              })),
             });
-          }
+          });
+          expect(yield* authorizations.sourceSubjectIds(customers.map(({ recordId }) => customer(recordId)))).toEqual(
+            new Map(),
+          );
+          yield* authorizations.createSourceSubjects(
+            customers.map(({ recordId, subjectId }) => ({
+              createdAt: first.from,
+              subject: { kind: 'SOURCE_ASSERTED', source: customer(recordId) },
+              subjectRef: subjectRef(subjectId),
+              updatedAt: first.from,
+            })),
+          );
+          yield* admitCustomers(first.from);
+          expect(yield* authorizations.sourceSubjectIds(customers.map(({ recordId }) => customer(recordId)))).toEqual(
+            new Map(
+              customers.map(({ recordId, subjectId }) => [sourceProcessingIdentityKey(customer(recordId)), subjectId]),
+            ),
+          );
+          // A repeat refreshes both rows in place: the same subjects, first admitted when they were.
+          expect(yield* admitCustomers(first.evaluatedAt)).toEqual(
+            customers.map(({ subjectId }) => ({
+              firstAdmittedAt: first.from,
+              lastAdmittedAt: first.evaluatedAt,
+              role: 'SUBJECT',
+              subjectId,
+            })),
+          );
+
+          // Both customers prepare a contact in one admission. A job that never committed binds neither of them.
+          const action = bindActionTestCommitTransaction(transaction, {
+            actionInvocationId: yield* nextId(),
+            registration: admitSourceProcessingSubjectsAction,
+            scope,
+          });
+          const preparing = yield* sourceProcessingAuthorizationRepositoryForScope(action.transaction, scope);
+          const prepare = Effect.fn('PrivacyTests.prepareContacts')(function* prepareContacts(
+            contactOf: (recordId: string) => string,
+          ) {
+            return yield* preparing.admit({
+              actionInvocationId: yield* nextId(),
+              admittedAt: first.evaluatedAt,
+              authorizationId: first.authorization.authorizationRef.resourceId,
+              items: customers.map(({ recordId, subjectId }) => ({
+                sources: [
+                  { role: 'SUBJECT', source: customer(recordId) },
+                  { role: 'CHILD', source: customer(contactOf(recordId)) },
+                ],
+                subjectId,
+              })),
+              preparation: { invocationId: yield* nextId(), preparationId: yield* nextId() },
+            });
+          });
+          const contacts = customers.map(({ recordId }) => customer(`contact:prepared:${recordId}`));
+          expect(yield* prepare((recordId) => `contact:prepared:${recordId}`)).toHaveLength(customers.length);
+          expect(yield* preparing.admissions(contacts)).toEqual(new Map());
+          // Another attempt may still prepare either contact for the other customer, but never a customer as a contact.
+          expect(yield* prepare((recordId) => `contact:prepared:${otherCustomer(recordId)}`)).toHaveLength(
+            customers.length,
+          );
+          expect(yield* prepare(otherCustomer).pipe(Effect.flip)).toMatchObject({ code: 'privacy_operation_conflict' });
+          action.close();
 
           const evaluate = Effect.fn('PrivacyTests.evaluateStandingUse')(function* evaluate(
             request: SourceProcessingEligibilityRequest,

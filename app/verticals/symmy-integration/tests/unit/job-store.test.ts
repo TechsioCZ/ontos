@@ -207,6 +207,8 @@ interface DatabaseState {
   /** The admission another invocation already linked this one to. */
   readonly attemptLinkedTo?: string;
   readonly enrolled?: boolean;
+  /** False when no job was admitted yet. */
+  readonly job?: boolean;
   readonly saved?: ReturnType<typeof savedAdmission>;
 }
 const useStore = <A, E>(
@@ -252,7 +254,7 @@ const makeStore = (state: DatabaseState = {}) => {
         },
       ],
       // The select order of the poll: job id, phase, then whether the job holds a plan.
-      'job-read': () => [{ jobId, phase: 'admitted', ready: false }],
+      'job-read': () => (state.job === false ? [] : [{ jobId, phase: 'admitted', ready: false }]),
       original: () => [{ actionInvocationId: id(3000), status: 'succeeded' }],
       pin: () => pinnedRows(params),
       retention: () => [retentionRow],
@@ -424,6 +426,19 @@ describe('database work of the Symmy job store', () => {
       const other = makeStore({ attemptLinkedTo: id(21) });
       const failure = yield* other.run((store) => store.admitSync(input, admissionId)).pipe(Effect.flip);
       expect(failure).toMatchObject({ code: 'unavailable' });
+    }),
+  );
+
+  it.effect('prepares no intake for a request key that already names a job', () =>
+    Effect.gen(function* repeatedRequest() {
+      const request = { idempotencyKey: 'customers-1', routeKey: 'customersBatch' as const };
+      const repeated = makeStore();
+      expect(yield* repeated.run((store) => store.prepareIntake(request))).toEqual(Option.none());
+      expect(repeated.kinds()).toEqual(['job-read']);
+      // A key that names no job goes on to its route, whose stock enrollment here plans no customer.
+      const first = makeStore({ job: false });
+      yield* first.run((store) => store.prepareIntake(request)).pipe(Effect.flip);
+      expect(first.kinds().slice(0, 2)).toEqual(['job-read', 'route']);
     }),
   );
 

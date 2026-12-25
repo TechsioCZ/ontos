@@ -2202,7 +2202,10 @@ interface SymmyJobStore {
     jobId: string,
     cursor?: SymmyJobCursor,
   ) => Effect.Effect<Option.Option<SymmyJobPollResult>, SymmyJobCursorRefused | SymmyJobStoreError>;
-  readonly prepareIntake: (input: SymmyJobAdmissionRequest) => Effect.Effect<SymmyPinnedJobPlan, SymmyJobStoreError>;
+  /** The plan whose intake Privacy prepares; none when the key already names a job, which its admission answers. */
+  readonly prepareIntake: (
+    input: SymmyJobAdmissionRequest,
+  ) => Effect.Effect<Option.Option<SymmyPinnedJobPlan>, SymmyJobStoreError>;
   readonly readSyncAdmission: (admissionId: string) => Effect.Effect<SymmySyncAdmissionReceipt, SymmyJobStoreError>;
   /** The sales terms the ERP stated for each of the Catalog Variants that has any (`products/batch`). */
   readonly readVariantSalesTerms: (
@@ -2409,6 +2412,23 @@ const readVariantSalesTerms = Effect.fn('SymmyJobStore.readVariantSalesTerms')(f
   });
 });
 
+/** The job a request key was admitted as, for this principal, company and route. */
+const jobOfRequestKey = (
+  scope: OperationalScope,
+  input: Pick<SymmyJobAdmissionRequest, 'code' | 'routeKey'>,
+  idempotencyDigest: string,
+) =>
+  and(
+    eq(symmyImportJobs.tenantId, scope.tenantId),
+    eq(symmyImportJobs.routeKey, input.routeKey),
+    eq(symmyImportJobs.principalId, scope.principalId),
+    input.code === undefined ? isNull(symmyImportJobs.routeCode) : eq(symmyImportJobs.routeCode, input.code),
+    scope.legalEntityId === undefined
+      ? isNull(symmyImportJobs.legalEntityId)
+      : eq(symmyImportJobs.legalEntityId, scope.legalEntityId),
+    eq(symmyImportJobs.idempotencyDigest, idempotencyDigest),
+  );
+
 export const symmyJobStoreFactory = (
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
@@ -2452,18 +2472,7 @@ export const symmyJobStoreFactory = (
           requestParts: symmyImportJobs.requestParts,
         })
         .from(symmyImportJobs)
-        .where(
-          and(
-            eq(symmyImportJobs.tenantId, scope.tenantId),
-            eq(symmyImportJobs.routeKey, input.routeKey),
-            eq(symmyImportJobs.principalId, scope.principalId),
-            input.code === undefined ? isNull(symmyImportJobs.routeCode) : eq(symmyImportJobs.routeCode, input.code),
-            scope.legalEntityId === undefined
-              ? isNull(symmyImportJobs.legalEntityId)
-              : eq(symmyImportJobs.legalEntityId, scope.legalEntityId),
-            eq(symmyImportJobs.idempotencyDigest, idempotencyDigest),
-          ),
-        )
+        .where(jobOfRequestKey(scope, input, idempotencyDigest))
         .limit(2)
         .pipe(
           Effect.mapError(unavailable),
@@ -2816,6 +2825,15 @@ export const symmyJobStoreFactory = (
         return yield* routeDenied('principal_not_allowed')();
       }
       const digest = yield* hash(input.idempotencyKey);
+      const accepted = yield* transaction
+        .select({ jobId: symmyImportJobs.jobId })
+        .from(symmyImportJobs)
+        .where(jobOfRequestKey(scope, input, digest))
+        .limit(1)
+        .pipe(Effect.mapError(unavailable));
+      if (accepted.length > 0) {
+        return Option.none();
+      }
       const { route, template } = yield* resolveJobAdmissionRoute(transaction, scope, input, digest, false, true);
       const contract =
         input.groupCustomers === undefined ? (input.fixtureId ?? 'INTERNAL_C14') : SYMMY_ERP_MEMBERSHIP_CONTRACT;
@@ -2823,7 +2841,7 @@ export const symmyJobStoreFactory = (
         return yield* routeDenied('route_not_enrolled')();
       }
       const plan = yield* prepareAdmissionPlan({ idempotencyDigest: null, scope, transaction }, route, input, template);
-      return plan ?? (yield* routeDenied('route_operation_not_enrolled')());
+      return Option.some(plan ?? (yield* routeDenied('route_operation_not_enrolled')()));
     }),
     readSyncAdmission: Effect.fn('SymmyJobStore.readSyncAdmission')(function* readSyncAdmission(admissionId: string) {
       if (transaction.scope.tenantId !== scope.tenantId || transaction.scope.legalEntityId !== scope.legalEntityId) {

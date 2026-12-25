@@ -45,10 +45,9 @@ export const symmyAdmissionUnits: SymmyAdmissionUnitCut = (rows, planItems) => {
 /** What each row of a public body needs in a plan: the weight its request is cut by. */
 export const symmyProductPlanItems = (row: SymmyProductRow): number => symmyProductPlanSize(row).items;
 /**
- * A customer item costs more to admit than any other item. Before the job is written, Privacy admits the subject of
- * every customer item in a call of its own, one after another: about half a second each on STABLE while a products
- * import runs, and a repeated request walks them all again. At this weight a unit holds 16 customer items, which admit
- * well inside the 25 seconds a request has; at the plain weight a unit held 128 and never did.
+ * A customer item costs more to admit than any other item. Privacy admits the subjects of a whole unit in one call and
+ * its child records in a second one, but it still checks every use of a customer in a Read of its own, eight at a time
+ * and inside the admission's transaction. At this weight a unit holds 16 customer items.
  */
 const SYMMY_CUSTOMER_ITEM_WEIGHT = 8;
 export const symmyCustomerPlanItems = (row: SymmyCustomerRow): number =>

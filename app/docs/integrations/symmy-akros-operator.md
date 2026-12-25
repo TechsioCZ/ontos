@@ -29,7 +29,7 @@ route an operator enrolled is left alone: enable it again from the company's Int
 inventory.
 
 A person, and a contact or saved address of any customer, is personal data: the admission first admits its Privacy
-subject (`privacy.core.admit-source-processing-subject`), which requires an active Privacy source-processing
+subject (`privacy.core.admit-source-processing-subjects`), which requires an active Privacy source-processing
 authorization of the customers route (`symmy-akros` / `akros-erp` / route `5158ef08-…`) granting `integration.symmy`
 `CUSTOMER_SOURCE_INTAKE` and listing both identities the intake runs as: the integration principal (`api_key`) and the
 native Privacy receiver, the one holder of `privacy.core.source-processing-check` (`system`). Privacy checks every

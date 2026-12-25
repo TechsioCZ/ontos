@@ -13,13 +13,14 @@ import {
 } from '@app/privacy-contracts/source-processing-eligibility';
 import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
 import { executeSourceProcessingEligibilityWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility/client';
-import { executeAdmitSourceProcessingSubjectWithAuthorization } from '@app/privacy/api/client';
-import type { AdmitSourceProcessingSubjectPayloadSchema } from '@app/privacy/api/admit-source-processing-subject-action';
+import { executeAdmitSourceProcessingSubjectsWithAuthorization } from '@app/privacy/api/client';
+import type { AdmitSourceProcessingSubjectsPayloadSchema } from '@app/privacy/api/admit-source-processing-subjects-action';
 import {
-  AdmitSourceProcessingSubjectActionAlreadyCommittedProblemSchema,
-  AdmitSourceProcessingSubjectActionConflictProblemSchema,
-  AdmitSourceProcessingSubjectActionIneligibleProblemSchema,
-} from '@app/privacy/api/admit-source-processing-subject-action';
+  AdmitSourceProcessingSubjectsActionAlreadyCommittedProblemSchema,
+  AdmitSourceProcessingSubjectsActionConflictProblemSchema,
+  AdmitSourceProcessingSubjectsActionIneligibleProblemSchema,
+  SOURCE_PROCESSING_SUBJECT_SET_MAX,
+} from '@app/privacy/api/admit-source-processing-subjects-action';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { Array as EffectArray, Config, Context, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
@@ -42,7 +43,7 @@ type Target = NonNullable<SourceProcessingEligibilityRequest['target']>;
 const profileTarget = (ref: {
   readonly resourceId: string;
   readonly resourceType: string;
-}): NonNullable<AdmitSourceProcessingSubjectPayload['membershipProfile']> => ({
+}): NonNullable<AdmittedSubject['membershipProfile']> => ({
   kind:
     ref.resourceType === 'commerce.customer-context.retail-customer-profile'
       ? 'RETAIL_CUSTOMER_PROFILE'
@@ -249,16 +250,23 @@ const customerIntakeRequest = Effect.fn('SymmyCustomerIntakePrivacy.request')(fu
 const requestEquivalent = Schema.toEquivalence(SourceProcessingEligibilityRequestSchema);
 const customerIntakePrivacyRequirement = 'integration.symmy.requirement.customer-intake-privacy';
 /**
- * Bounded concurrency for the independent Privacy eligibility Reads of one intake. Subject and child admissions
- * still serialize on the route's authorization row, so overlapping them would only consume connections.
+ * Bounded concurrency for the independent Privacy eligibility Reads of one intake. Subjects and child records are
+ * admitted as one set instead: every admission holds the route's authorization row and the tenant write lock.
  */
 const PRIVACY_CHECK_CONCURRENCY = 8;
 const customerIntakeAdmissionRequirement = 'integration.symmy.requirement.customer-intake-subject-admission';
 
 type Item = SymmyPinnedJobPlan['items'][number];
-type AdmitSourceProcessingSubjectPayload = typeof AdmitSourceProcessingSubjectPayloadSchema.Type;
-type AdmittedSource = AdmitSourceProcessingSubjectPayload['source'];
-const admissionAlreadyCommitted = Schema.is(AdmitSourceProcessingSubjectActionAlreadyCommittedProblemSchema);
+type AdmitSubjectsPayload = typeof AdmitSourceProcessingSubjectsPayloadSchema.Type;
+type AdmittedSubject = AdmitSubjectsPayload['items'][number];
+type AdmittedSource = AdmittedSubject['source'];
+const admissionAlreadyCommitted = Schema.is(AdmitSourceProcessingSubjectsActionAlreadyCommittedProblemSchema);
+const admissionRefused = Schema.is(
+  Schema.Union([
+    AdmitSourceProcessingSubjectsActionConflictProblemSchema,
+    AdmitSourceProcessingSubjectsActionIneligibleProblemSchema,
+  ]),
+);
 
 /** The source occurrence an item's effects share. An item without an effect pins none: it names no source record. */
 const itemOccurrence = (item: Item) => item.effects[0]?.ref.occurrence;
@@ -327,7 +335,9 @@ const sameSource = (left: AdmittedSource, right: AdmittedSource) =>
 
 /**
  * One admission per customer record: its own source and the child records (contacts, addresses) built on it. Two
- * customers never share a subject; a child always belongs to the root record it depends on.
+ * customers never share a subject; a child always belongs to the root record it depends on. A customer a request names
+ * twice is one record with the child records of both rows. A membership stays its own admission: its record names one
+ * profile, so a repeated one is refused by Privacy and never folded into another.
  */
 export const projectSymmyCustomerIntakeAdmissions = Effect.fn('SymmyCustomerIntakePrivacy.admissions')(
   function* admissions(plan: SymmyPinnedJobPlan, personalItemKeys: ReadonlySet<string>) {
@@ -345,14 +355,17 @@ export const projectSymmyCustomerIntakeAdmissions = Effect.fn('SymmyCustomerInta
         if (occurrence === undefined || rootOccurrence === undefined) {
           return yield* denied('intake_plan_not_classifiable');
         }
-        const group = groups.get(root.itemKey) ?? {
+        const rootSource = itemSource(rootOccurrence);
+        const groupKey =
+          rootSource.recordType === 'CUSTOMER_GROUP_MEMBERSHIP' ? root.itemKey : computeCanonicalValueHash(rootSource);
+        const group = groups.get(groupKey) ?? {
           children: new Map<string, AdmittedSource>(),
           occurrence: rootOccurrence,
           root,
         };
-        groups.set(root.itemKey, group);
+        groups.set(groupKey, group);
         const source = itemSource(occurrence);
-        if (!sameSource(source, itemSource(rootOccurrence))) {
+        if (!sameSource(source, rootSource)) {
           group.children.set(computeCanonicalValueHash(source), source);
         }
         return yield* Effect.void;
@@ -387,7 +400,7 @@ export const projectSymmyCustomerIntakeAdmissions = Effect.fn('SymmyCustomerInta
             )
           : [],
       );
-      const payload: AdmitSourceProcessingSubjectPayload = { childSources: [...children.values()], source };
+      const payload: AdmittedSubject = { childSources: [...children.values()], source };
       if (source.recordType === 'CUSTOMER_GROUP_MEMBERSHIP' && memberships[0] !== undefined) {
         Object.assign(payload, memberships[0]);
       }
@@ -399,10 +412,10 @@ export const projectSymmyCustomerIntakeAdmissions = Effect.fn('SymmyCustomerInta
 
 type Admission = Effect.Success<ReturnType<typeof projectSymmyCustomerIntakeAdmissions>>[number];
 
-/** One governed Privacy admission. A replay of the job repeats the same admission; a new job is a new use. */
-const admitSubject = Effect.fn('SymmyCustomerIntakePrivacy.admitSubject')(function* admitSubject(
+/** One governed Privacy admission of several subjects, answered with the commitments of each in request order. */
+const admitSubjects = Effect.fn('SymmyCustomerIntakePrivacy.admitSubjects')(function* admitSubjects(
   scope: OperationalScope,
-  payload: AdmitSourceProcessingSubjectPayload,
+  payload: AdmitSubjectsPayload,
   idempotencyKey: string,
   crypto: SecureRandom.SecureRandom['Service'],
 ) {
@@ -417,7 +430,7 @@ const admitSubject = Effect.fn('SymmyCustomerIntakePrivacy.admitSubject')(functi
     },
     crypto,
   ).pipe(Effect.mapError(unavailable));
-  return yield* executeAdmitSourceProcessingSubjectWithAuthorization(
+  return yield* executeAdmitSourceProcessingSubjectsWithAuthorization(
     payload,
     gateway.authorization,
     requestCorrelation,
@@ -428,15 +441,19 @@ const admitSubject = Effect.fn('SymmyCustomerIntakePrivacy.admitSubject')(functi
     },
   ).pipe(
     Effect.flatMap((receipt) =>
-      'bindingCommitments' in receipt ? Effect.succeed(receipt.bindingCommitments) : Effect.fail(unavailable()),
+      'items' in receipt
+        ? Effect.succeed(receipt.items.map(({ bindingCommitments }) => bindingCommitments))
+        : Effect.fail(unavailable()),
     ),
+    // Subjects without a child record bind nothing, so their committed admission answers like the first one did.
     Effect.catchIf(admissionAlreadyCommitted, () =>
-      payload.preparation === undefined ? Effect.succeed([]) : Effect.fail(unavailable()),
+      payload.preparation === undefined
+        ? Effect.succeed(payload.items.map((): readonly string[] => []))
+        : Effect.fail(unavailable()),
     ),
     // The caller gets only the route denial; the service log names which Privacy gate refused, never the payload.
     Effect.tapError((cause) =>
-      Schema.is(AdmitSourceProcessingSubjectActionConflictProblemSchema)(cause) ||
-      Schema.is(AdmitSourceProcessingSubjectActionIneligibleProblemSchema)(cause)
+      admissionRefused(cause)
         ? Effect.logWarning({
             boundary: 'symmy-customer-intake',
             refusal: 'privacy_subject_admission',
@@ -444,36 +461,58 @@ const admitSubject = Effect.fn('SymmyCustomerIntakePrivacy.admitSubject')(functi
           })
         : Effect.void,
     ),
-    Effect.mapError((cause) =>
-      Schema.is(AdmitSourceProcessingSubjectActionConflictProblemSchema)(cause) ||
-      Schema.is(AdmitSourceProcessingSubjectActionIneligibleProblemSchema)(cause)
-        ? denied('privacy_subject_refused')
-        : unavailable(cause),
-    ),
+    Effect.mapError((cause) => (admissionRefused(cause) ? denied('privacy_subject_refused') : unavailable(cause))),
   );
 });
 
 /** The two governed Privacy calls of one intake: the subject admission Action and the eligibility Read. */
 export interface SymmyCustomerIntakePrivacyCalls {
+  /** Admits every item or none; the answer holds the binding commitments of each item, in request order. */
   readonly admit: (
-    payload: AdmitSourceProcessingSubjectPayload,
+    payload: AdmitSubjectsPayload,
     idempotencyKey: string,
-  ) => Effect.Effect<readonly string[], SymmyJobStoreError>;
+  ) => Effect.Effect<readonly (readonly string[])[], SymmyJobStoreError>;
   readonly check: (request: SourceProcessingEligibilityRequest) => Effect.Effect<void, SymmyJobStoreError>;
 }
 
-type Preparation = NonNullable<AdmitSourceProcessingSubjectPayload['preparation']>;
+type Preparation = NonNullable<AdmitSubjectsPayload['preparation']>;
 const childSourcesOf = ({ payload }: Admission) =>
   payload.membershipProfile === undefined ? payload.childSources : [payload.source];
 const hasChildren = ({ payload }: Admission) =>
   payload.membershipProfile !== undefined || payload.childSources.length > 0;
 
+/** The subjects one plan admits, in the sets Privacy takes; one set for every unit OntOS cuts a request into. */
+const admitSets = Effect.fn('SymmyCustomerIntakePrivacy.admitSets')(function* admitSets(
+  subjects: readonly { readonly commitments: number; readonly payload: AdmittedSubject }[],
+  admit: (items: readonly AdmittedSubject[], set: number) => ReturnType<SymmyCustomerIntakePrivacyCalls['admit']>,
+) {
+  const answers = yield* Effect.forEach(
+    EffectArray.chunksOf(subjects, SOURCE_PROCESSING_SUBJECT_SET_MAX),
+    (set, index) =>
+      admit(
+        set.map(({ payload }) => payload),
+        index,
+      ).pipe(
+        Effect.filterOrFail(
+          (answered) =>
+            answered.length === set.length &&
+            set.every(({ commitments }, position) => answered[position]?.length === commitments),
+          () => unavailable(),
+        ),
+      ),
+    { concurrency: 1 },
+  );
+  return answers.flat().flat();
+});
+
 /**
  * The order that keeps a refused plan from leaving a binding behind:
- * 1. first contact creates or finds the Privacy subject of each customer record itself and binds no other record to it;
+ * 1. first contact creates or finds the Privacy subject of every customer record itself, in one call, and binds no
+ *    other record to any of them;
  * 2. Privacy checks every use of the plan, with the bindings of the plan only proposed;
- * 3. Privacy returns a preparation receipt for each group. It writes only nonexclusive candidates. Only the native
- *    job transaction may consume those exact receipts, by opening its Core fence and committing the selection in its native result.
+ * 3. Privacy returns, again in one call, a preparation receipt for each group. It writes only nonexclusive candidates.
+ *    Only the native job transaction may consume those exact receipts, by opening its Core fence and committing the
+ *    selection in its native result.
  */
 export const settleSymmyCustomerIntake = Effect.fn('SymmyCustomerIntakePrivacy.settle')(function* settle(
   intake: {
@@ -483,38 +522,30 @@ export const settleSymmyCustomerIntake = Effect.fn('SymmyCustomerIntakePrivacy.s
   privacy: SymmyCustomerIntakePrivacyCalls,
   preparation: Preparation,
 ) {
-  yield* Effect.forEach(
-    intake.admissions.filter(({ payload }) => payload.membershipProfile === undefined),
-    ({ occurrenceId, payload }) =>
-      privacy.admit({ childSources: [], source: payload.source }, `privacy-source-admission:${occurrenceId}:subject`),
-    { concurrency: 1, discard: true },
+  const customers = intake.admissions.filter(({ payload }) => payload.membershipProfile === undefined);
+  // The same customers of the same request are the same admission: a repeat after a lost answer writes nothing again.
+  const customersKey = computeCanonicalValueHash(
+    customers.map(({ occurrenceId, payload: { source } }) => ({ occurrenceId, source })),
   );
+  yield* admitSets(
+    customers.map(({ payload: { source } }) => ({ commitments: 0, payload: { childSources: [], source } })),
+    (items, set) => privacy.admit({ items }, `privacy-source-admission:${customersKey}:subjects:${set}`),
+  );
+  const groups = intake.admissions.filter(hasChildren);
   // Only a group admission commits a child binding before the admission transaction. A plan with no group commits
   // nothing in preparation, so the admission's own in-transaction recheck of every use is its single eligibility
   // Read: running the same checks here only doubled the Privacy round trips of a customer import.
-  if (intake.admissions.some(hasChildren)) {
+  if (groups.length > 0) {
     yield* Effect.forEach(intake.requests, privacy.check, {
       concurrency: PRIVACY_CHECK_CONCURRENCY,
       discard: true,
     });
   }
-  const groups = yield* Effect.forEach(
-    intake.admissions.filter(hasChildren),
-    (group) =>
-      privacy
-        .admit(
-          { ...group.payload, preparation },
-          `privacy-source-admission:${preparation.preparationId}:${group.occurrenceId}`,
-        )
-        .pipe(
-          Effect.filterOrFail(
-            (commitments) => commitments.length === childSourcesOf(group).length,
-            () => unavailable(),
-          ),
-        ),
-    { concurrency: 1 },
+  const commitments = yield* admitSets(
+    groups.map((group) => ({ commitments: childSourcesOf(group).length, payload: group.payload })),
+    (items, set) =>
+      privacy.admit({ items, preparation }, `privacy-source-admission:${preparation.preparationId}:children:${set}`),
   );
-  const commitments = groups.flat();
   return new Set(commitments).size === commitments.length ? commitments : yield* unavailable();
 });
 
@@ -655,7 +686,7 @@ const customerIntakePrivacyCalls = Effect.fn('SymmyCustomerIntakePrivacy.calls')
   yield* requireModuleOperation(customerIntakePrivacyRequirement).pipe(Effect.mapError(unavailable));
   const crypto = yield* SecureRandom.SecureRandom;
   return {
-    admit: (payload, idempotencyKey) => admitSubject(scope, payload, idempotencyKey, crypto),
+    admit: (payload, idempotencyKey) => admitSubjects(scope, payload, idempotencyKey, crypto),
     check: Effect.fn('SymmyCustomerIntakePrivacy.check')(function* check(request) {
       const requestCorrelation = yield* crypto.uuidV4();
       // Declared in-transaction evidence call (demo divergence, DEPLOYMENT.md); see ../declared-evidence-calls.ts.

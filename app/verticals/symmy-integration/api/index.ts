@@ -208,9 +208,14 @@ const prepareCustomerIntake = Effect.fn('SymmyCustomerIntake.prepareInvocation')
       }),
     )
     .pipe(Effect.mapError((cause) => (Schema.is(SymmyJobStoreError)(cause) ? cause : intakeUnavailable(cause))));
+  if (Option.isNone(plan)) {
+    // The key already names a job. Its admission answers it before it plans anything, so Privacy is asked nothing and
+    // nobody reads this outcome; an admission that plans a job after all is refused as retryable.
+    return yield* intakeUnavailable();
+  }
   const crypto = yield* SecureRandom.SecureRandom;
   const preparationId = yield* crypto.uuidV4();
-  const { bindingCommitments, intake } = yield* prepareSymmyCustomerIntakePrivacy(source.scope, plan, {
+  const { bindingCommitments, intake } = yield* prepareSymmyCustomerIntakePrivacy(source.scope, plan.value, {
     invocationId: source.actionInvocationId,
     preparationId,
   });
