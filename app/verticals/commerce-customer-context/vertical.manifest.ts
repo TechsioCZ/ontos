@@ -1798,18 +1798,6 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         callers: [{ kind: 'person', legalEntityScope: 'subject' }],
         condition: signedInDiscoveryCondition,
         entrypointKey: signedInStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
-        evidence: ['commerce.customer-context.evidence.discovery.eligible-tuples-current'],
-        key: 'commerce.customer-context.requirement.signed-in-market-eligible',
-        provider: {
-          entrypointKey: marketEligibleTuplesEntrypoint,
-          moduleId: marketCatalogModuleId,
-          schemaVersion: '1',
-        },
-      },
-      {
-        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
-        condition: signedInDiscoveryCondition,
-        entrypointKey: signedInStorefrontDiscoveryContextRead.descriptor.entrypoint.entrypointKey,
         evidence: ['commerce.customer-context.evidence.discovery.selection-current'],
         key: 'commerce.customer-context.requirement.signed-in-market-resolve',
         provider: {

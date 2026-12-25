@@ -331,53 +331,72 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
   const productRefs = yield* Schema.decodeUnknownEffect(Schema.Array(CatalogProductRefSchema))(input.productRefs).pipe(
     Effect.mapError(discoveryDisclosureUnavailable),
   );
+  /** One policy snapshot of the owner transaction it runs in: every Product decided and persisted under its fence. */
+  const decide = Effect.fn('AssortmentDiscoveryDisclosureRead.persist')(function* persist(
+    transaction: ScopedTransactionExecutor,
+    operationAt: DateTime.Utc,
+    products: Parameters<typeof produceDiscoveryDisclosure>[3],
+  ) {
+    const [resolved, generation] = yield* Effect.all(
+      [admittedContext(admitted, operationAt), readDecisionSetFenceToken(transaction)],
+      { concurrency: 1 },
+    );
+    // Validate every current SHARED scope before exact SQL filtering can hide a legacy DENY.
+    // The population is not an eligibility decision: Retail still resolves its full identified set.
+    const population = yield* readAssortmentGuestVisibilityPopulationV1(transaction, {
+      channelResourceId: admitted.channel,
+      includeScheduled: false,
+      marketResourceId: admitted.marketId,
+      operationTime: operationAt,
+      storefrontResourceId: Option.some(yield* admittedApplicationId(admitted)),
+    });
+    if (population.generation !== generation) {
+      return yield* discoveryDisclosureUnavailable();
+    }
+    const retail = 'guestEvidence' in admitted ? undefined : admitted;
+    const nextChange =
+      retail === undefined
+        ? undefined
+        : yield* readRetailPolicyWindow(transaction, operationAt, retail.subject.profileId);
+    const disclosure = yield* produceDiscoveryDisclosure(transaction, scope, resolved, products, retail);
+    return { policyBoundary: nextChange, policyGeneration: generation, result: disclosure };
+  });
+  // Only a policy that names a Category needs Catalog. Any other is decided in the transaction that found that out.
   const [firstProduct] = productRefs;
-  const requiresClassification =
-    firstProduct === undefined
-      ? false
-      : yield* context
-          .transaction(({ transaction }, { operationAt }) =>
-            admittedContext(admitted, operationAt).pipe(
-              Effect.flatMap((resolved) => discoveryNeedsClassification(transaction, scope, resolved, firstProduct)),
-            ),
-          )
-          .pipe(Effect.mapError(discoveryDisclosureUnavailable));
+  const unclassified = yield* context
+    .transaction(
+      Effect.fn('AssortmentDiscoveryDisclosureRead.decideUnclassified')(function* decideUnclassified(
+        { transaction },
+        { operationAt },
+      ) {
+        if (firstProduct !== undefined) {
+          const resolved = yield* admittedContext(admitted, operationAt);
+          if (yield* discoveryNeedsClassification(transaction, scope, resolved, firstProduct)) {
+            return Option.none();
+          }
+        }
+        return Option.some(
+          yield* decide(
+            transaction,
+            operationAt,
+            productRefs.map((productRef) => ({ facts: {}, productRef })),
+          ),
+        );
+      }),
+    )
+    .pipe(Effect.mapError(discoveryDisclosureUnavailable));
   const catalogScope = { channel: admitted.channel, storefrontAppId: admitted.storefrontAppId };
-  const classified = requiresClassification
+  // No call runs while a transaction is open: the facts are observed first, then the policy is decided with them.
+  const classified = Option.isNone(unclassified)
     ? yield* Effect.forEach(productRefs, (productRef) => observeClassification(context, admitted, productRef), {
         concurrency: 4,
       })
     : [];
-  const products = requiresClassification ? classified : productRefs.map((productRef) => ({ facts: {}, productRef }));
-  const { policyBoundary, policyGeneration, result } = yield* context
-    .transaction(
-      Effect.fn('AssortmentDiscoveryDisclosureRead.persist')(function* persist({ transaction }, { operationAt }) {
-        const [resolved, generation] = yield* Effect.all(
-          [admittedContext(admitted, operationAt), readDecisionSetFenceToken(transaction)],
-          { concurrency: 1 },
-        );
-        // Validate every current SHARED scope before exact SQL filtering can hide a legacy DENY.
-        // The population is not an eligibility decision: Retail still resolves its full identified set.
-        const population = yield* readAssortmentGuestVisibilityPopulationV1(transaction, {
-          channelResourceId: admitted.channel,
-          includeScheduled: false,
-          marketResourceId: admitted.marketId,
-          operationTime: operationAt,
-          storefrontResourceId: Option.some(yield* admittedApplicationId(admitted)),
-        });
-        if (population.generation !== generation) {
-          return yield* discoveryDisclosureUnavailable();
-        }
-        const retail = 'guestEvidence' in admitted ? undefined : admitted;
-        const nextChange =
-          retail === undefined
-            ? undefined
-            : yield* readRetailPolicyWindow(transaction, operationAt, retail.subject.profileId);
-        const disclosure = yield* produceDiscoveryDisclosure(transaction, scope, resolved, products, retail);
-        return { policyBoundary: nextChange, policyGeneration: generation, result: disclosure };
-      }),
-    )
-    .pipe(Effect.mapError(discoveryDisclosureUnavailable));
+  const { policyBoundary, policyGeneration, result } = Option.isSome(unclassified)
+    ? unclassified.value
+    : yield* context
+        .transaction(({ transaction }, { operationAt }) => decide(transaction, operationAt, classified))
+        .pipe(Effect.mapError(discoveryDisclosureUnavailable));
   // Recheck the foreign revisions after the persisted policy evaluation, never while a local transaction is open.
   yield* Effect.forEach(
     classified,

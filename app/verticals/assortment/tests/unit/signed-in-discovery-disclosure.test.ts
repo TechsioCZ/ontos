@@ -337,7 +337,10 @@ const runRead = (fixture: Fixture = {}) => {
   const calls: string[] = [];
   const statements: string[] = [];
   const persisted: (readonly unknown[])[] = [];
+  /** How many owner calls had been made when each policy transaction opened. */
+  const transactions: number[] = [];
   const transaction = Effect.fnUntraced(function* makeTransaction() {
+    transactions.push(calls.length);
     const connection = testSqlConnection((sql, params) =>
       Effect.sync(() => {
         statements.push(sql);
@@ -478,6 +481,7 @@ const runRead = (fixture: Fixture = {}) => {
     persisted,
     read: TestClock.setTime(DateTime.toEpochMillis(release)).pipe(Effect.andThen(read)),
     statements,
+    transactions,
   };
 };
 
@@ -621,11 +625,26 @@ it.effect.each([
   }),
 );
 
+it.effect(
+  'decides in the transaction that found no Category rule, between the two admissions and before the fence',
+  () =>
+    Effect.gen(function* check() {
+      const { calls, persisted, read, transactions } = runRead();
+      yield* read;
+      expect(calls).toEqual(['signedIn', 'signedIn']);
+      expect(persisted).toHaveLength(2);
+      // The decision, and the policy generation read again after the renewed admission.
+      expect(transactions).toEqual([1, 2]);
+    }),
+);
+
 it.effect('observes and renews Catalog classifications required only by a Retail Boundary', () =>
   Effect.gen(function* check() {
-    const { calls, read } = runRead({ category: 'CURRENT' });
+    const { calls, read, transactions } = runRead({ category: 'CURRENT' });
     const { result } = yield* read;
     expect(calls).toEqual(['signedIn', 'classification', 'classification', 'signedIn']);
+    // The probe, the decision with the observed classification, and the fence.
+    expect(transactions).toEqual([1, 2, 4]);
     expect(result.inclusions.map(({ productRef }) => productRef)).toStrictEqual([visible]);
     expect(result).toHaveProperty('excludedProductRefs', []);
   }),
