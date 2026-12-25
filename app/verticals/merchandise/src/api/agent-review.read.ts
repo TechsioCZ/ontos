@@ -26,7 +26,7 @@ const reviewProductIds = (input: AgentReviewRequest) => [
 /** The person's own records read for a review: catalog rights and only the targeted products, from `offset`. */
 const reviewRecordsRequest = (input: AgentReviewRequest, offset: number) => {
   const productIds = reviewProductIds(input);
-  const view: RecordsView = { limit: productIds.length, offset, ordersLimit: 0, productIds };
+  const view: RecordsView = { limit: productIds.length, offset, ordersLimit: 0, productIds, totals: [] };
   return { view };
 };
 /** The person's records from `offset`, then every following page: a page the variant budget cut short continues. */

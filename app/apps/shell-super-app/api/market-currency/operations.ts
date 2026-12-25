@@ -53,7 +53,7 @@ const verifiedCatalog = Effect.fn('Operations.verifiedCatalog')(function* verifi
 const settings = Effect.fn('Operations.settings')(function* settings(session: Session) {
   const grant = yield* session.gateway('merchandise');
   const request = yield* Schema.decodeEffect(RecordsRequestSchema)({
-    view: { limit: 0, markets: true, ordersLimit: 0, summary: true },
+    view: { limit: 0, markets: true, ordersLimit: 0, summary: true, totals: [] },
   });
   return yield* executeRecordsWithAuthorization(request, Redacted.value(grant.credential), yield* uuid, grant.options);
 });

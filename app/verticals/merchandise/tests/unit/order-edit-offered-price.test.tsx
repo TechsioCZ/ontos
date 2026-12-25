@@ -140,6 +140,7 @@ const network = browserNetwork(
               tenantId: '20000000-0000-4000-8000-000000000001',
             },
             canWrite: true,
+            erpReportedOrderCount: 0,
             indicators: {
               lowStockCount: 0,
               openOrderValueMinor: 0,
@@ -154,6 +155,7 @@ const network = browserNetwork(
                 ? []
                 : [Schema.encodeSync(ProductRecordSchema)(currentProduct)],
             revision: 8,
+            symmyProductCount: 0,
           });
         }),
       ),

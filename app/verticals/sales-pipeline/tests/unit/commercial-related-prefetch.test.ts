@@ -453,7 +453,7 @@ it.live('does not invent a successful contract section before the independent cu
     yield* networkIdle;
     expect(contractReads).toHaveLength(1);
     expect(orderReads[0]).toEqual({
-      view: { limit: 0, orderOpportunityId: opportunity.id, ordersLimit: 250 },
+      view: { limit: 0, orderOpportunityId: opportunity.id, ordersLimit: 250, totals: [] },
     });
     expect(taskReads.slice(0, 2)).toEqual([{ opportunityId: opportunity.id }, { partyId: opportunity.partyId }]);
   }).pipe(Effect.provide(network)),

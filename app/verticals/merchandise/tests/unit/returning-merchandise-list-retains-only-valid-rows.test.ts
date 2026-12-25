@@ -33,6 +33,7 @@ const records = Schema.decodeSync(RecordsResponseSchema)({
   },
   canManageCatalog: true,
   canWrite: true,
+  erpReportedOrderCount: 0,
   indicators: { lowStockCount: 0, openOrderValueMinor: 0, orderCount: 1, productCount: 1, stockValueMinor: 100 },
   movements: [],
   orders: [
@@ -69,7 +70,9 @@ const records = Schema.decodeSync(RecordsResponseSchema)({
     },
   ],
   revision: 7,
+  symmyProductCount: 0,
   totalOrders: 1,
+  totalProducts: 0,
 });
 const reads: string[] = [];
 const Api = RecordsApi.prefix('/merchandise-api');

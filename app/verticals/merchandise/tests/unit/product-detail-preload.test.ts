@@ -95,6 +95,7 @@ const response = Schema.decodeSync(RecordsResponseSchema)({
   canManageMarkets: true,
   canWrite: true,
   categoryTrails: [{ id: 'category-1', trail: 'Electronics / Cables' }],
+  erpReportedOrderCount: 0,
   hasCategoryTree: true,
   indicators: { lowStockCount: 0, openOrderValueMinor: 0, orderCount: 0, productCount: 6, stockValueMinor: 4800 },
   movements: [
@@ -121,6 +122,7 @@ const response = Schema.decodeSync(RecordsResponseSchema)({
   products: [Schema.encodeSync(ProductRecordSchema)(product)],
   revision: 7,
   storefrontOrigin: 'https://shop.example.test',
+  symmyProductCount: 0,
 });
 const input = Option.getOrThrow(detailInput(context.legalEntityId, product.id, context, 7));
 const denied = Schema.decodeSync(RecordsForbiddenProblemSchema)({
@@ -242,7 +244,7 @@ it.live(
       yield* networkIdle;
       expect(reads).toHaveLength(1);
       expect(reads[0]).toEqual({
-        view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: product.id },
+        view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: product.id, totals: [] },
       });
       const cached = productDetailData.snapshot(input);
       expect(cached.state).toBe('ready');
@@ -326,7 +328,15 @@ it.live.each([false, true])(
         if (overtake) {
           yield* Deferred.await(secondDelivered);
           expect(reads).toEqual([
-            { view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: second.id } },
+            {
+              view: {
+                categoryTrails: true,
+                movementsLimit: 50,
+                ordersLimit: 0,
+                productId: second.id,
+                totals: [],
+              },
+            },
           ]);
         }
         yield* Deferred.succeed(release, true);
@@ -336,7 +346,7 @@ it.live.each([false, true])(
         yield* Fiber.join(warming);
         yield* networkIdle;
         const expected = final.map((row) => ({
-          view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: row.id },
+          view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: row.id, totals: [] },
         }));
         expect(reads).toHaveLength(expected.length);
         expect(reads).toEqual(expect.arrayContaining(expected));
@@ -364,7 +374,7 @@ it.live('warming preserves read-only capabilities without requesting mutations o
     expect(detail.response.canManageMarkets).toBe(false);
     expect(detail.response.productMarkets).toEqual([]);
     expect(reads[0]).toEqual({
-      view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: product.id },
+      view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: product.id, totals: [] },
     });
     yield* networkIdle;
     expect(reads).toHaveLength(1);

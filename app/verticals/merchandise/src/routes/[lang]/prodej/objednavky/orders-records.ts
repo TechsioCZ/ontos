@@ -36,7 +36,8 @@ import { executeManageCatalog } from '../../../../api/manage-catalog-action-clie
 import { executeCleanupDemo } from '../../../../api/cleanup-demo-action-client.ts';
 import { executeChangeOrderStatus } from '../../../../api/change-order-status-action-client.ts';
 import { committedResult } from '../../../../api/action-result.ts';
-import { executeRecords } from '../../../../api/records-consumer.ts';
+import { executeOrderCount, executeOrderListRecords, executeRecords } from '../../../../api/records-consumer.ts';
+import type { OrderListRecords } from '../../../../api/records-consumer.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { useKeptDetail } from '../../../../runtime/kept-detail.ts';
 import type { DetailRead } from '../../../../runtime/kept-detail.ts';
@@ -71,7 +72,7 @@ export interface OrdersSnapshot {
   /** Null until the counts land or when they failed. */
   readonly counts: OrderCounts | null;
   readonly query: OrdersQuery;
-  readonly records: RecordsResponse;
+  readonly records: OrderListRecords;
 }
 
 export type OrdersState =
@@ -120,14 +121,14 @@ export const ordersView = (query: OrdersQuery) => {
 
 const loadOrders = Effect.fn('OrdersRecords.load')(function* loadOrders(query: OrdersQuery) {
   const requestCorrelation = yield* correlation('records');
-  return yield* executeRecords({ view: ordersView(query) }, requestCorrelation);
+  return yield* executeOrderListRecords({ view: ordersView(query) }, requestCorrelation);
 });
 
 /** Number of orders in one status; no rows travel. */
 const countOrders = (status: OrderStatus) =>
   correlation('count').pipe(
-    Effect.flatMap((id) => executeRecords({ view: { limit: 0, ordersLimit: 0, orderStatus: status } }, id)),
-    Effect.map((response) => response.totalOrders ?? 0),
+    Effect.flatMap((id) => executeOrderCount({ view: { limit: 0, ordersLimit: 0, orderStatus: status } }, id)),
+    Effect.map(({ totalOrders }) => totalOrders),
   );
 
 const loadCounts = Effect.all(
@@ -317,7 +318,7 @@ export const preloadOrdersPage = (
 
 /** The page's orders state from the last settled read; a failed count reads as unknown (a dash), never as zero. */
 const ordersState = (
-  settled: SettledPageData<OrdersPageInput, RecordsResponse, LoadFailure> | undefined,
+  settled: SettledPageData<OrdersPageInput, OrderListRecords, LoadFailure> | undefined,
   counts: PageDataSnapshot<OrderCounts, unknown>,
 ): OrdersState => {
   if (settled === undefined) {
