@@ -630,10 +630,10 @@ export const releaseCarryOverKeys = (
  * ({@link releaseOutboxSubscriptions}). Identity is proven here, never assumed. A retiring authority whose
  * subscriptions do not decode approves nothing, and every refusal names that as its reason.
  *
- * Everything else still blocks exactly as before: a claimed or processing delivery, an untouched due tenant-module
- * delivery (ordinary traffic the retiring release drains), a dead row, an unmatched message, completion debt that
- * cannot cross, a delivery without a live consumer, and any delivery under a key whose descriptor or delivery terms
- * changed. A tried delivery under a qualifying key carries over whether or not it is due.
+ * Everything else still blocks exactly as before: a claimed or processing delivery, a delivery an operator redrove
+ * on the retiring release, a dead row, an unmatched message, completion debt that cannot cross, a delivery without a
+ * live consumer, and any delivery under a key whose descriptor or delivery terms changed. An unclaimed delivery
+ * under a qualifying key carries over whether or not it is due, and whether or not it was tried.
  */
 export const releaseCarryOverSets = Effect.fn('ApplicationCompositionAuthority.releaseCarryOverSets')(
   function* releaseCarryOverSetsEffect(

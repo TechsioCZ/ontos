@@ -79,11 +79,6 @@ export const UNDRAINABLE_REPORT_LIMIT = 20;
  * whole budget — the claim path would hand it to a live host at once, so only a row no host takes stays stuck. A
  * worker whose handler may outlive one lease renews it up to its declared bound (`claim-renewal.ts`), so its live job
  * is not counted.
- *
- * A pending row that waits behind a delivery its own worker key is running now is a queue, not a stall: a host does
- * take that key, and the drain works the queue off once admission closes (an import writes Party search projections
- * faster than their worker runs them beside it, and on 25 December 2026 that queue refused every release on STABLE).
- * If the queue outlasts the budget, the deadline ends the drain as it ends any other.
  */
 export const stalledLongerThanBudget = (budgetAgo: SQL) =>
   or(
@@ -92,12 +87,6 @@ export const stalledLongerThanBudget = (budgetAgo: SQL) =>
       eq(outboxDeliveries.attemptsCount, 0),
       sql`${outboxDeliveries.claimedBy} is null`,
       lt(outboxDeliveries.availableAt, budgetAgo),
-      sql`not exists (
-        select 1 from ${outboxDeliveries} as serving
-        where serving.worker_key = ${outboxDeliveries.workerKey}
-          and serving.status = 'processing'
-          and serving.claim_expires_at > clock_timestamp()
-      )`,
     ),
     and(eq(outboxDeliveries.status, 'processing'), lt(outboxDeliveries.claimExpiresAt, budgetAgo)),
   );

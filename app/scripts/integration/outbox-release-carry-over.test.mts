@@ -511,6 +511,20 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
     }),
   );
 
+  suite.effect('carries over a delivery nothing has tried yet, however long it has queued', () =>
+    Effect.gen(function* carriesOverQueuedFirstAttempt() {
+      const f = yield* fixture;
+      const next = yield* releaseWith(NEXT_BUILD, [workerFor({ handle: succeeds })], 7200);
+      const queued = yield* f.delivery;
+      // Due for an hour and never claimed: it waits behind other work of its worker.
+      yield* f.admin.executor
+        .update(outboxDeliveries)
+        .set({ attemptsCount: 0, availableAt: sql`clock_timestamp() - interval '1 hour'` })
+        .where(eq(outboxDeliveries.outboxDeliveryId, queued.outboxDeliveryId));
+      expect(yield* drainView(f, next.snapshot)).toMatchObject({ blockers: 0, outcome: 'carry-over' });
+    }),
+  );
+
   suite.effect('drains a claimed delivery on the retiring release as before', () =>
     Effect.gen(function* drainsClaimedDelivery() {
       const f = yield* fixture;
