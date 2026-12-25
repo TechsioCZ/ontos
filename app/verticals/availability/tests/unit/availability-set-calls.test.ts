@@ -33,7 +33,7 @@ const owned = {
 } satisfies Record<OwnerCall, number>;
 
 describe('Availability set owner calls', () => {
-  it.effect('answers the measured listing with 23 owner calls instead of 58, each Variant with its own stock', () =>
+  it.effect('answers the measured listing with 15 owner calls instead of 58, each Variant with its own stock', () =>
     Effect.gen(function* measuredListing() {
       const answered = yield* answerSet(listing, stocked);
       expect(answered.calls).toEqual({
@@ -42,11 +42,11 @@ describe('Availability set owner calls', () => {
         binding: 2,
         positionSet: 2,
         purchasingContext: 2,
-        selectionMeaning: 10,
+        selectionMeaning: 2,
         sharing: 2,
         stockEvidence: 2,
       });
-      expect(total(answered.calls)).toBe(23);
+      expect(total(answered.calls)).toBe(15);
       expect(said(answered)).toEqual([
         ['IN_STOCK', '1'],
         ['IN_STOCK', '2'],
@@ -71,12 +71,12 @@ describe('Availability set owner calls', () => {
         ),
       );
       yield* TestClock.adjust('10 seconds');
-      // Context; Catalog takes six Variants in two turns; binding, set and evidence; Assortment; the same three again.
-      expect(yield* Fiber.join(running)).toBe(30 + 2 * 50 + (25 + 25 + 40) + 800 + (25 + 25 + 40));
+      // Context; Catalog; binding, set and evidence; Assortment, with Catalog beside it; the same three again.
+      expect(yield* Fiber.join(running)).toBe(30 + 50 + (25 + 25 + 40) + 800 + (25 + 25 + 40));
     }),
   );
 
-  it.effect('proves the first twelve Variants of a full set within the 64 calls Core allows one Read', () =>
+  it.effect('proves every Variant of the largest set within the 64 calls Core allows one Read', () =>
     Effect.gen(function* callBudget() {
       let sent = 0;
       const answered = yield* answerSet(
@@ -89,10 +89,10 @@ describe('Availability set owner calls', () => {
           },
         },
       );
-      expect(said(answered)).toEqual([
-        ...Array.from({ length: 12 }, (_, index) => ['IN_STOCK', String(index + 1)]),
-        ...Array.from({ length: 18 }, () => ['UNKNOWN', undefined]),
-      ]);
+      expect(said(answered)).toEqual(Array.from({ length: 30 }, (_, index) => ['IN_STOCK', String(index + 1)]));
+      // The context once, then 14 calls for each twelve Variants; Catalog is asked twice for each twelve.
+      expect(sent).toBe(1 + 3 * 14);
+      expect(answered.calls).toMatchObject({ assortment: 3, selectionMeaning: 6 });
     }),
   );
 
@@ -143,8 +143,8 @@ describe('Availability set owner calls', () => {
 
   it.effect('leaves UNKNOWN only the Variant whose own read fails', () =>
     Effect.gen(function* isolatedFailure() {
-      for (const failing of ['binding', 'positionSet', 'stockEvidence'] as const) {
-        // Inventory answers no read that covers Variant 2; each Variant is then asked about on its own.
+      for (const failing of ['selectionMeaning', 'binding', 'positionSet', 'stockEvidence'] as const) {
+        // The owner answers no read that covers Variant 2; each Variant is then asked about on its own.
         const answered = yield* answerSet([1, 2, 5], {
           ...stocked,
           refuse: ({ call, variants }) =>
@@ -184,25 +184,73 @@ describe('Availability set owner calls', () => {
     }),
   );
 
-  it.effect('asks Assortment about each Variant alone when it answers no set', () =>
-    Effect.gen(function* refusedSet() {
-      const asked: (readonly number[])[] = [];
+  it.effect('takes from Catalog what it says of each Variant, and only the refused ones UNKNOWN', () =>
+    Effect.gen(function* ownMeaning() {
+      const meanings = new Map<number, VariantFacts['meaning']>([
+        [2, 'SELECTION_NOT_CURRENT'],
+        [3, 'NOT_FOUND'],
+        [5, 'UNAVAILABLE'],
+        [6, 'UNVERIFIABLE'],
+      ]);
+      const world: SetWorld = {
+        factsOf: (variant) => ({ meaning: meanings.get(variant) ?? 'STATED', onHand: String(variant) }),
+      };
+      const variants = [1, 2, 3, 5, 6, 7];
+      const answered = yield* answerSet(variants, world);
+      expect(said(answered)).toEqual(
+        variants.map((variant) => (meanings.has(variant) ? ['UNKNOWN', undefined] : ['IN_STOCK', String(variant)])),
+      );
+      // A refusal is an answer: nobody asks again because of it.
+      expect(answered.calls).toMatchObject({ selectionMeaning: 2 });
+      for (const [index, variant] of variants.entries()) {
+        const alone = yield* answerSet([variant], world);
+        expect(alone.response.items).toEqual([answered.response.items[index]]);
+      }
+    }),
+  );
+
+  it.effect('leaves UNKNOWN only the Variant Catalog refuses once it is asked again', () =>
+    Effect.gen(function* endedMeanwhile() {
+      let catalogReads = 0;
       const answered = yield* answerSet([1, 2, 5], {
-        ...stocked,
-        refuse: ({ call, variants }) => {
-          if (call !== 'assortment') {
-            return Option.none();
-          }
-          asked.push(variants);
-          return variants.includes(2) ? Option.some(unavailable) : Option.none();
-        },
+        beforeAnswer: ({ call }) =>
+          Effect.sync(() => {
+            catalogReads += call === 'selectionMeaning' ? 1 : 0;
+          }),
+        factsOf: (variant) => ({
+          meaning: variant === 2 && catalogReads > 1 ? 'SELECTION_NOT_CURRENT' : 'STATED',
+          onHand: String(variant),
+        }),
       });
       expect(said(answered)).toEqual([
         ['IN_STOCK', '1'],
         ['UNKNOWN', undefined],
         ['IN_STOCK', '5'],
       ]);
-      expect(asked.slice(0, 4)).toEqual([[1, 2, 5], [1], [2], [5]]);
+    }),
+  );
+
+  it.effect('asks Assortment and Catalog about each Variant alone when they answer no set', () =>
+    Effect.gen(function* refusedSet() {
+      for (const refusing of ['assortment', 'selectionMeaning'] as const) {
+        const asked: (readonly number[])[] = [];
+        const answered = yield* answerSet([1, 2, 5], {
+          ...stocked,
+          refuse: ({ call, variants }) => {
+            if (call !== refusing) {
+              return Option.none();
+            }
+            asked.push(variants);
+            return variants.includes(2) ? Option.some(unavailable) : Option.none();
+          },
+        });
+        expect(said(answered), refusing).toEqual([
+          ['IN_STOCK', '1'],
+          ['UNKNOWN', undefined],
+          ['IN_STOCK', '5'],
+        ]);
+        expect(asked.slice(0, 4), refusing).toEqual([[1, 2, 5], [1], [2], [5]]);
+      }
     }),
   );
 

@@ -58,7 +58,7 @@ import type { CatalogRows } from '../../src/persistence/catalog-rows.ts';
 import { catalogSelectionCurrentBasisForScope } from '../../src/persistence/catalog-selection-current-basis.ts';
 import { catalogSelectionPackageUnitBasisForScope } from '../../src/persistence/catalog-selection-package-unit-basis.ts';
 import {
-  readSelectionStockMeaningWith,
+  readSelectionStockMeaningsWith,
   selectionStockMeaningSourceForScope,
 } from '../../src/persistence/selection-stock-meaning.ts';
 import { allowedValueKeyHash } from '../../src/persistence/variant-axis-persistence.ts';
@@ -667,20 +667,36 @@ it.effect('reads one handoff in eight statements and a whole roster in little mo
   }),
 );
 
-it.effect('states a stock meaning in nine statements, from two independent assessments', () =>
+const stockMeanings = (stored: Stored, asked: typeof selections) =>
+  over(stored, (transaction) =>
+    readSelectionStockMeaningsWith(
+      // @ts-expect-error The request's Unit reference is not branded here.
+      asked.map((selection) => ({ amount: '2', selection, unitRef: ref('product-unit', unitId) })),
+      selectionStockMeaningSourceForScope(transaction, scope),
+    ),
+  );
+
+it.effect('states a stock meaning in nine statements, from two independent assessments, and a set in few more', () =>
   Effect.gen(function* stockStatements() {
-    const [first] = selections;
-    if (first === undefined) {
-      throw new Error('The fixture needs a selection');
-    }
-    const { result, statements } = yield* over(ready, (transaction) =>
-      readSelectionStockMeaningWith(
-        // @ts-expect-error The request's Unit reference is not branded here.
-        { amount: '2', selection: first, unitRef: ref('product-unit', unitId) },
-        selectionStockMeaningSourceForScope(transaction, scope),
-      ),
-    );
-    expect(result).toMatchObject({ outcome: 'STATED' });
+    const { result, statements } = yield* stockMeanings(ready, selections.slice(0, 1));
+    expect(result).toMatchObject([{ outcome: 'STATED' }]);
     expect(statements).toBe(9);
+    // Each assessment takes the Variants' lock again for each selection; every other statement serves the whole set.
+    const all = yield* stockMeanings(ready, selections);
+    expect(all.result.map(({ outcome }) => outcome)).toEqual(selections.map(() => 'STATED'));
+    expect(all.statements).toBe(7 + 2 * selections.length);
   }),
+);
+
+it.effect.each(cases)(
+  'states the same stock meanings for a set as for each selection alone: %s',
+  ([, stored, , asked]) =>
+    Effect.gen(function* sameMeanings() {
+      const wanted = asked ?? selections;
+      const together = yield* stockMeanings(stored, wanted);
+      const alone = yield* Effect.forEach(wanted, (selection) => stockMeanings(stored, [selection]), {
+        concurrency: 1,
+      });
+      expect(encoded(together.result)).toBe(encoded(alone.flatMap(({ result }) => result)));
+    }),
 );

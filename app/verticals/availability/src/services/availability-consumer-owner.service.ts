@@ -46,7 +46,7 @@ export interface AvailabilityOwnerExecution {
   ) => Effect.Effect<AvailabilityInventorySnapshot, AvailabilityOwnerFailure>;
   readonly purchasingContext: AvailabilityPurchasingContextOwner;
   readonly scope: OperationalScope;
-  /** Attests the two owners that answer the items of a set together. */
+  /** Attests the owners at once: each of them answers the items of a set together. */
   readonly sideBySide: AvailabilitySetRounds['sideBySide'];
 }
 
@@ -299,9 +299,9 @@ export const availabilityConsumerOwnerService = ({
     completeness: AvailabilityPreviousCompleteness,
   ) {
     const question: AvailabilityAttestationRequest = { scope, subject: input.subject, useBoundary: input.useBoundary };
-    const [[contextAnswer, assortmentAnswer], catalogAnswer] = yield* Effect.all(
-      [sideBySide(context.attest(question), assortment.attest(question)), catalog.attest(question)] as const,
-      { concurrency: 2 },
+    const [[contextAnswer, assortmentAnswer], catalogAnswer] = yield* sideBySide(
+      sideBySide(context.attest(question), assortment.attest(question)),
+      catalog.attest(question),
     );
     if (Predicate.isTagged(contextAnswer, 'NOT_CURRENT')) {
       return invalid(contextAnswer.reason);

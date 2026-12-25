@@ -422,24 +422,29 @@ const ownerCalls = new Set<string>([...OWNERS, 'classification-observe', 'classi
 const ownerCallsOf = (steps: readonly string[]) => steps.filter((step) => ownerCalls.has(step)).length;
 const recordsByVariant = (records: readonly RecordedDecision[]) =>
   records.map((record) => [recordedVariant(record), record.outcome, record.materialFingerprint]);
+const numberOfVariant = (resourceId: string) => Number(resourceId.slice(-12)) - 200;
 const isVariant = (about: readonly string[], variant: number) => about.includes(variantOf(variant));
 const mixedPolicy: Policy = {
   bindings: [rule(20, 'ALLOW'), rule(30, 'DENY', { variantId: variantOf(2) })],
   generation: id(83),
 };
 
-it.live('asks Registry and Market twice and reads the policy twice for a whole set, in two rounds', () =>
+it.live('asks each owner twice and reads the policy twice for a whole set, in two rounds', () =>
   Effect.gen(function* wholeSet() {
-    // Four Variants: each round is answered only once Registry, Market and all four Catalog questions are waiting.
+    // Four Variants: each round is answered only once Registry, Market and the one Catalog question are waiting.
     const together = yield* Effect.all([Deferred.make<true>(), Deferred.make<true>()], { concurrency: 1 });
     let waiting = 0;
+    const meanings: (readonly string[])[] = [];
     const { answers, steps } = scenario({
-      onCall: () => {
-        const round = together[Math.floor(waiting / 6)];
+      onCall: (owner, _previous, _state, about) => {
+        if (owner === 'meaning') {
+          meanings.push(about);
+        }
+        const round = together[Math.floor(waiting / OWNERS.length)];
         waiting += 1;
         return round === undefined
           ? Effect.die('An unchanged set takes two rounds')
-          : (waiting % 6 === 0 ? Deferred.succeed(round, true) : Effect.void).pipe(
+          : (waiting % OWNERS.length === 0 ? Deferred.succeed(round, true) : Effect.void).pipe(
               Effect.andThen(Deferred.await(round)),
               Effect.asVoid,
             );
@@ -457,11 +462,14 @@ it.live('asks Registry and Market twice and reads the policy twice for a whole s
     expect(count(steps)).toEqual({
       application: 2,
       market: 2,
-      meaning: 8,
+      meaning: 2,
       read_guest_purchase_candidates: 2,
       record_guest_browse_context: 1,
       record_guest_purchase_decision_evidence: 4,
     });
+    expect(ownerCallsOf(steps)).toBe(6);
+    // Both times about every Variant: what was stated before the decisions never stands for what is stated after them.
+    expect(meanings).toEqual([[4, 1, 3, 2].map(variantOf), [4, 1, 3, 2].map(variantOf)]);
   }),
 );
 
@@ -509,7 +517,7 @@ it.live('decides again only the item whose fact changed, and keeps the answers o
         onCall: (owner, previous, state, about) =>
           Effect.sync(() => {
             if (owner === 'meaning') {
-              asked.push(Number(about[0]?.slice(-12)) - 200);
+              asked.push(...about.map(numberOfVariant));
             }
             changes += isVariant(about, 2) ? 1 : 0;
             if (isVariant(about, 2) && changes <= times) {
@@ -573,7 +581,7 @@ it.live('classifies the Products of a set once, and lets none of them decide for
     ]);
     // Only what was decided on is verified, so a change of another item's Product discards nothing.
     expect(classified).toEqual([[1, 2, 3, 4].map(productOf), [productOf(1)]]);
-    expect(count(steps)).toMatchObject({ 'classification-observe': 1, 'classification-verify': 1, meaning: 7 });
+    expect(count(steps)).toMatchObject({ 'classification-observe': 1, 'classification-verify': 1, meaning: 2 });
     expect(records.map(recordedVariant)).toEqual([1, 1]);
   }),
 );
@@ -639,22 +647,59 @@ it.live('publishes nothing once the request is interrupted while the owners are 
   }),
 );
 
-it.live('stays within the 64 calls Core allows one Read, also when a full set has to be decided again', () =>
-  Effect.gen(function* callBudget() {
-    const variants = Array.from({ length: STOREFRONT_PURCHASE_ELIGIBILITY_ITEMS_MAXIMUM }, (_, index) => index + 1);
-    const world = { products: new Map(variants.map((variant) => [productOf(variant), [categoryId]])) };
-    const { answers, steps } = scenario({
-      onCall: (owner, _previous, state) =>
-        Effect.sync(() => {
-          if (owner === 'classification-verify') {
-            state.world = ownerWorld({ ...world, categoryRevision: state.world.categoryRevision + 1 });
-          }
-        }),
-      policy: byCategory,
-      question: setOf(...variants),
-      world,
-    });
-    expect(yield* answers).toEqual(variants.map(() => UNAVAILABLE));
-    expect(ownerCallsOf(steps)).toBe(60);
-  }),
+it.live.each(['REFUSED', 'INCOMPLETE'] as const)(
+  'asks Catalog about each Variant alone when its answer about the set is %s, and shares nothing of it',
+  (meaningSets) =>
+    Effect.gen(function* brokenSet() {
+      const asked: (readonly string[])[] = [];
+      const { answers, steps } = scenario({
+        onCall: (owner, _previous, _state, about) =>
+          Effect.sync(() => {
+            if (owner === 'meaning') {
+              asked.push(about);
+            }
+          }),
+        question: setOf(1, 2, 3),
+        world: { meaningByVariant: new Map([[variantOf(2), { unavailable: 'meaning' }]]), meaningSets },
+      });
+      expect(yield* answers).toMatchObject([
+        { decisionEvidenceId: evidenceOf(1), outcome: 'ELIGIBLE' },
+        UNAVAILABLE,
+        { decisionEvidenceId: evidenceOf(3), outcome: 'ELIGIBLE' },
+      ]);
+      const alone = (variants: readonly number[]) => variants.map((variant) => [variantOf(variant)]);
+      expect(asked).toEqual([
+        [1, 2, 3].map(variantOf),
+        ...alone([1, 2, 3]),
+        // Only what was decided is asked about again.
+        [1, 3].map(variantOf),
+        ...alone([1, 3]),
+      ]);
+      expect(count(steps)).toMatchObject({ application: 2, market: 2 });
+    }),
+);
+
+it.live.each([
+  ['answers sets', {}, 16],
+  ['answers only single Variants', { meaningSets: 'REFUSED' }, 64],
+] as const)(
+  'stays within the 64 calls of one Read when a full set is decided again and Catalog %s',
+  ([, sets, calls]) =>
+    Effect.gen(function* callBudget() {
+      const variants = Array.from({ length: STOREFRONT_PURCHASE_ELIGIBILITY_ITEMS_MAXIMUM }, (_, index) => index + 1);
+      const world = { ...sets, products: new Map(variants.map((variant) => [productOf(variant), [categoryId]])) };
+      const { answers, steps } = scenario({
+        onCall: (owner, _previous, state) =>
+          Effect.sync(() => {
+            if (owner === 'classification-verify') {
+              state.world = ownerWorld({ ...world, categoryRevision: state.world.categoryRevision + 1 });
+            }
+          }),
+        policy: byCategory,
+        question: setOf(...variants),
+        world,
+      });
+      expect(yield* answers).toEqual(variants.map(() => UNAVAILABLE));
+      expect(ownerCallsOf(steps)).toBe(calls);
+    }),
 );

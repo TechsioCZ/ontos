@@ -1,7 +1,8 @@
 import { StorefrontPurchaseEligibilityAnswerSchema } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
 import type { StorefrontPurchaseEligibilityAnswer } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
 import { AvailabilitySetRequestSchema } from '@app/availability-contracts/current-availability-values';
-import { selectionStockMeaningOperation } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import { SelectionStockMeaningAnswerSchema } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import type { SelectionStockMeaningAnswer } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { purchasingContextResolutionOperation } from '@app/commerce-customer-context/api/purchasing-context-resolution';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
@@ -33,6 +34,8 @@ export interface OwnerAsked {
 }
 
 export interface VariantFacts {
+  /** What Catalog says of the Variant; STATED when left out. */
+  readonly meaning?: SelectionStockMeaningAnswer['outcome'];
   /** Undefined while Inventory binds no Stock Item to the Variant. */
   readonly onHand: string | undefined;
   /** What Assortment decides about the Variant; ELIGIBLE when left out. */
@@ -230,12 +233,23 @@ export const answerSet = Effect.fnUntraced(
           }),
         ),
         purchasingContext: answering('purchasingContext', ofNone, () => verifiedContext),
-        selectionMeaning: answering('selectionMeaning', ofSelection, ({ selection: { variantRef } }) =>
-          Schema.decodeUnknownSync(selectionStockMeaningOperation.response)({
-            assessedAt: operationTime,
-            exactSelectionMeaning: meaningOf(variantOf(variantRef)),
-            outcome: 'STATED',
-            sourceRevisionRefs: [`commerce.catalog.variant:${variantOf(variantRef)}@1`],
+        selectionMeaning: answering(
+          'selectionMeaning',
+          ({ items }) => items.flatMap(ofSelection),
+          ({ items }) => ({
+            answers: items.flatMap(ofSelection).map((variant) => {
+              const { meaning = 'STATED' } = factsOf(variant);
+              return Schema.decodeUnknownSync(SelectionStockMeaningAnswerSchema)(
+                meaning === 'STATED'
+                  ? {
+                      assessedAt: operationTime,
+                      exactSelectionMeaning: meaningOf(variant),
+                      outcome: 'STATED',
+                      sourceRevisionRefs: [`commerce.catalog.variant:${variant}@1`],
+                    }
+                  : { outcome: meaning },
+              );
+            }),
           }),
         ),
         sharing: answering(
