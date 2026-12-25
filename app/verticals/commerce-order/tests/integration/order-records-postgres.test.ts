@@ -1,3 +1,4 @@
+import { seedAcceptedOrder } from '../support/accepted-order-rows.ts';
 import { PrivacyOwnerScopeSchema } from '@app/shared-contracts';
 import { orderPrivacyCoverage } from '../../src/services/order-privacy.ts';
 import {
@@ -24,15 +25,12 @@ import { readAcceptedOrderPage, readAcceptedOrders } from '../../src/services/ac
 import { makeOrderInvoiceImport, readBuyerInvoices } from '../../src/services/order-invoice-persistence.ts';
 import {
   computeOrderBundleHash,
-  hashOrderIdentity,
   makeOrderCommitmentPersistence,
 } from '../../src/services/order-commitment-persistence.ts';
 import { allocateOrderNumber } from '../../src/services/order-number.ts';
 import {
-  storedApprovalEvidence,
   gatewayBuyerPrincipalId,
   gatewayConfirmation,
-  gatewayOrderRef,
   gatewayQuotation,
   gatewayTenantId,
   makeGatewayConsumptionState,
@@ -61,68 +59,14 @@ const seedOrder = Effect.fn('OrderRecordsTest.seedOrder')(function* seedOrder(
   order: SeededOrder,
   snapshot: Partial<typeof OrderAcceptanceBundleSchema.Encoded> = {},
 ) {
-  const scope = [tenantId, order.legalEntityId];
-  const { bundleHash: _originalHash, ...facts } = snapshot;
-  const approvalRequestRef = { ...fixture.bundle.approvalRequestRef, resourceId: `request-${order.key}` };
-  const bundleRef = { ...fixture.bundle.bundleRef, resourceId: `bundle-${order.key}` };
-  const identity = {
-    ...facts,
-    approvalRequestRef,
-    bundleRef,
-    bundleVersion: fixture.bundle.bundleVersion,
-    buyerPrincipalId: order.buyerPrincipalId,
-    legalEntityId: order.legalEntityId,
-    orderCommitmentTime: DateTime.formatIso(order.committedAt),
-  };
-  const bundleHash = yield* hashOrderIdentity(
-    yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(JSON.stringify(identity)),
-  );
-  yield* admin.unsafe(
-    'insert into commerce_order.acceptance_bundles(tenant_id,legal_entity_id,bundle_id,buyer_principal_id,approval_request_id,bundle_hash,snapshot) values($1,$2,$3,$4,$5,$6,$7::jsonb)',
-    [
-      ...scope,
-      `bundle-${order.key}`,
-      order.buyerPrincipalId,
-      `request-${order.key}`,
-      bundleHash,
-      JSON.stringify({ ...identity, bundleHash }),
-    ],
-  );
-  yield* admin.unsafe(
-    "insert into commerce_order.commitment_attempts(tenant_id,legal_entity_id,attempt_id,bundle_id,bundle_hash,buyer_principal_id,commitment_correlation_id,created_at,updated_at,revision,status) values($1,$2,$3,$4,$5,$6,$3,now(),now(),1,'READY')",
-    [...scope, `attempt-${order.key}`, `bundle-${order.key}`, bundleHash, order.buyerPrincipalId],
-  );
-  const binding = {
-    attemptRef: { ...fixture.attempt.binding.attemptRef, resourceId: `attempt-${order.key}` },
-    bundleHash,
-    bundleRef,
-    bundleVersion: identity.bundleVersion,
-  };
-  const columns = order.orderNumber === undefined ? '' : ',order_number,committed_at';
-  const parameters = order.orderNumber === undefined ? '' : ',$7,$8';
-  yield* admin.unsafe(
-    `insert into commerce_order.committed_orders(tenant_id,legal_entity_id,order_id,attempt_id,approval_request_id,snapshot${columns}) values($1,$2,$3,$4,$5,$6::jsonb${parameters})`,
-    [
-      ...scope,
-      `order-${order.key}`,
-      `attempt-${order.key}`,
-      `request-${order.key}`,
-      JSON.stringify({
-        acceptedAt: identity.orderCommitmentTime,
-        approvalRequestRef,
-        binding,
-        ...storedApprovalEvidence(order.buyerPrincipalId, `attempt-${order.key}`, approvalRequestRef, binding),
-        committedAt: DateTime.formatIso(order.committedAt),
-        consumptionIntent: `consume:${order.key}`,
-        orderRef: { ...gatewayOrderRef, resourceId: `order-${order.key}` },
-      }),
-      ...(order.orderNumber === undefined ? [] : [order.orderNumber, DateTime.formatIso(order.committedAt)]),
-    ],
-  );
-  yield* admin.unsafe(
-    'insert into commerce_order.consumption_obligations(tenant_id,legal_entity_id,order_id,consumption_intent) values($1,$2,$3,$4)',
-    [...scope, `order-${order.key}`, `consume:${order.key}`],
-  );
+  yield* seedAcceptedOrder(admin, {
+    ...order,
+    bundle: yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)))(
+      JSON.stringify(snapshot),
+    ),
+    committedAt: DateTime.formatIso(order.committedAt),
+    tenantId,
+  });
 });
 
 const databaseLayer = orderRecordsLayer(
