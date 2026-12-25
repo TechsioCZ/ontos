@@ -297,6 +297,18 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Bulk customer Actions
         });
         expect(yield* onboardBulk({ items: [...rest, unknownParty] }, 'refused-onboard')).toEqual(onboarded);
         expect(yield* written).toEqual(afterOnboard);
+
+        // Under another key the owner still knows each onboarded customer: the same references, and nothing written twice.
+        const onboardedAgain = yield* onboardBulk({ items: rest }, 'refused-onboard-other-key');
+        expect(onboardedAgain.items.map(({ outcome }) => outcome)).toEqual(rest.map(() => 'COMPLETED'));
+        const referencesOf = ({ items: answers }: typeof onboarded) =>
+          answers.flatMap((answer) =>
+            answer.outcome === 'COMPLETED'
+              ? [{ counterpartyRef: answer.result.counterpartyRef, rolePeriodRef: answer.result.rolePeriodRef }]
+              : [],
+          );
+        expect(referencesOf(onboardedAgain)).toEqual(referencesOf(onboarded));
+        expect(yield* written).toMatchObject({ counterparties: 14, events: 44, invocations: 4, outbox: 44 });
       }),
   );
 

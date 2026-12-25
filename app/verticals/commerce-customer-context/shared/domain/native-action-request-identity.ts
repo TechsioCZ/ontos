@@ -9,6 +9,7 @@ import { UpdateCustomerGroupPayloadSchema } from '../actions/update-customer-gro
 import { EnsureRetailCustomerProfilePayloadSchema } from '../actions/ensure-retail-customer-profile.ts';
 import { EnsureRetailCustomerProfilesBulkPayloadSchema } from '../actions/ensure-retail-customer-profiles-bulk.ts';
 import { CreateCounterpartyPurchasingProfilePayloadSchema } from '../actions/create-counterparty-purchasing-profile.ts';
+import { CreateCounterpartyPurchasingProfilesBulkPayloadSchema } from '../actions/create-counterparty-purchasing-profiles-bulk.ts';
 import { ApplyCustomerGroupMembershipSourcePayloadSchema } from '../actions/apply-customer-group-membership-source.ts';
 import { ChangeOrganizationCustomerProfileIcoPayloadSchema } from './organization-profile-ico.ts';
 import { ChangeCustomerProfileIcoPayloadSchema } from '../actions/change-customer-profile-ico.ts';
@@ -93,6 +94,16 @@ export const createCounterpartyPurchasingProfileRequestIdentity = (
     CreateCounterpartyPurchasingProfilePayloadSchema,
     payload,
     'commerce.customer-context.create-counterparty-purchasing-profile',
+    () => ({}),
+  );
+
+export const createCounterpartyPurchasingProfilesBulkRequestIdentity = (
+  payload: Schema.Json | typeof CreateCounterpartyPurchasingProfilesBulkPayloadSchema.Encoded,
+) =>
+  requestIdentity(
+    CreateCounterpartyPurchasingProfilesBulkPayloadSchema,
+    payload,
+    'commerce.customer-context.create-counterparty-purchasing-profiles-bulk',
     () => ({}),
   );
 

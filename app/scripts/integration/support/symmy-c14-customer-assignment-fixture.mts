@@ -33,10 +33,7 @@ import {
 } from './symmy-c14-customer-native-authority.mts';
 import { customerOccurrenceId, customersBody } from './symmy-c14-customer-public.mts';
 import { internalCustomerSource, symmyC14CustomerPlanData } from './symmy-c14-customer-plan.mts';
-import {
-  CustomerNativeProfileInvocationSchema,
-  issueCustomerProfileFixtureRecovery,
-} from './symmy-c14-customer-recovery.mts';
+import { issueCustomerProfileFixtureRecovery, recordPreviousReleaseEnsure } from './symmy-c14-customer-recovery.mts';
 import { customerFixtureWorkloads, customerIntakeContext, customerWorkerKey } from './symmy-c14-customer-rules.mts';
 import { recordSymmyRetentionPolicies } from './symmy-route-data-fixture.mts';
 import {
@@ -673,7 +670,7 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
           Effect.flatMap(Effect.logError),
         ),
         admin`select action_key,status,count(*)::integer as count from core.action_invocations
-                where tenant_id=${tenantId} and action_key in ('party.registry.create-party','party.registry.counterparty-customer-onboard','commerce.customer-context.ensure-retail-customer-profile')
+                where tenant_id=${tenantId} and action_key in ('party.registry.create-parties-bulk','party.registry.onboard-counterparty-customers-bulk','commerce.customer-context.ensure-retail-customer-profiles-bulk')
                 group by action_key,status`.pipe(Effect.flatMap(Effect.logError)),
       ],
       { concurrency: 1 },
@@ -709,9 +706,9 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       count: number;
     }>`select count(*)::integer as count from core.action_invocations
           where tenant_id=${tenantId} and principal_id=${systemId} and legal_entity_id=${legalEntityId} and status='succeeded'
-          and ((action_invocation_id=${partyInvocationId} and action_key='party.registry.create-party')
-            or (action_invocation_id=${onboardInvocationId} and action_key='party.registry.counterparty-customer-onboard')
-            or (action_invocation_id=${profileInvocationId} and action_key='commerce.customer-context.ensure-retail-customer-profile'))`;
+          and ((action_invocation_id=${partyInvocationId} and action_key='party.registry.create-parties-bulk')
+            or (action_invocation_id=${onboardInvocationId} and action_key='party.registry.onboard-counterparty-customers-bulk')
+            or (action_invocation_id=${profileInvocationId} and action_key='commerce.customer-context.ensure-retail-customer-profiles-bulk'))`;
     expect(nativeExecutions?.count).toBe(3);
     const [counts] = yield* admin<{ linked: number; parties: number; profiles: number }>`select
           (select count(*)::integer from party.parties where tenant_id=${tenantId}) as parties,
@@ -720,32 +717,16 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     expect(counts).toEqual({ linked: 1, parties: 1, profiles: 1 });
     expect(yield* submit).toEqual(accepted);
     const [writes] = yield* admin<{ onboard: number; party: number; profile: number }>`select
-          count(*) filter(where action_key='party.registry.create-party' and status='succeeded')::integer as party,
-          count(*) filter(where action_key='party.registry.counterparty-customer-onboard' and status='succeeded')::integer as onboard,
-          count(*) filter(where action_key='commerce.customer-context.ensure-retail-customer-profile' and status='succeeded')::integer as profile
+          count(*) filter(where action_key='party.registry.create-parties-bulk' and status='succeeded')::integer as party,
+          count(*) filter(where action_key='party.registry.onboard-counterparty-customers-bulk' and status='succeeded')::integer as onboard,
+          count(*) filter(where action_key='commerce.customer-context.ensure-retail-customer-profiles-bulk' and status='succeeded')::integer as profile
           from core.action_invocations where tenant_id=${tenantId}`;
     expect(writes).toEqual({ onboard: 1, party: 1, profile: 1 });
     yield* Effect.logInfo(
       'INTERNAL_C14 actual named Party and dependent Retail profile settled with exact native Core identities',
     );
-    const nativeProfileRows =
-      yield* admin`select a.action_invocation_id as "actionInvocationId",a.action_key as "actionKey",
-          a.auth_context_ref as "authContextRef",a.idempotency_key as "idempotencyKey",a.principal_id as "principalId",a.request_hash as "requestHash"
-          from core.action_invocations a join symmy_integration.job_effects e on e.tenant_id=a.tenant_id
-          and e.owner_invocation_id=a.action_invocation_id and e.owner_executor_principal_id=a.principal_id
-          and e.owner_auth_context_ref=a.auth_context_ref and e.owner_request_hash=a.request_hash and e.effect_id::text=a.idempotency_key
-          where a.tenant_id=${tenantId} and e.effect_id=${profileEffect.effect_id} and a.legal_entity_id=${legalEntityId} and a.status='succeeded'`;
-    expect(nativeProfileRows).toHaveLength(1);
-    const nativeProfile = yield* Schema.decodeUnknownEffect(CustomerNativeProfileInvocationSchema)(
-      nativeProfileRows.at(0),
-    );
-    const runPrefix = `job:${customerWorkerKey}:run:`;
-    if (!nativeProfile.authContextRef.startsWith(runPrefix)) {
-      return yield* unavailable('The native Profile invocation must identify its actual original worker delivery');
-    }
-    const deliveryId = yield* Schema.decodeUnknownEffect(Schema.String.check(Schema.isUUID()))(
-      nativeProfile.authContextRef.slice(runPrefix.length),
-    );
+    const profileCall = { effectId: profileEffect.effect_id, legalEntityId, tenantId };
+    const { deliveryId, native } = yield* recordPreviousReleaseEnsure(admin, profileCall);
     yield* observeCustomerFixtureUntil(
       admin<{ status: string }>`select status from core.outbox_deliveries where outbox_delivery_id=${deliveryId}`,
       (rows) => rows.some(({ status }) => status === 'done'),
@@ -770,7 +751,7 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       expectedReadPrincipalId: systemId,
       legalEntityId,
       moduleApiKey: moduleKey,
-      nativeAction: nativeProfile,
+      nativeAction: native,
       operationRequirementKey: profileRecoveryRequirement.key,
       request: {
         effectId: profileEffect.effect_id,

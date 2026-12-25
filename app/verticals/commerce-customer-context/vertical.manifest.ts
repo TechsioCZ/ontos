@@ -13,6 +13,7 @@ import { AddSavedAddressActionApi } from './shared/apis/add-saved-address-action
 import { AssignCounterpartyPriceGroupActionApi } from './shared/apis/assign-counterparty-price-group-action.ts';
 import { AssignCustomerPriceGroupActionApi } from './shared/apis/assign-customer-price-group-action.ts';
 import { CreateCounterpartyPurchasingProfileActionApi } from './shared/apis/create-counterparty-purchasing-profile-action.ts';
+import { CreateCounterpartyPurchasingProfilesBulkActionApi } from './shared/apis/create-counterparty-purchasing-profiles-bulk-action.ts';
 import { EnsureRetailCustomerProfileActionApi } from './shared/apis/ensure-retail-customer-profile-action.ts';
 import { EnsureRetailCustomerProfilesBulkActionApi } from './shared/apis/ensure-retail-customer-profiles-bulk-action.ts';
 import { ChangeCustomerProfileIcoActionApi } from './shared/apis/change-customer-profile-ico-action.ts';
@@ -109,6 +110,7 @@ import { counterpartyPurchasingProfileResourceDescriptor } from './shared/resour
 import { createApprovalHierarchyAction } from './src/actions/create-approval-hierarchy.action.ts';
 import { createCounterpartyAccessInvitationAction } from './src/actions/create-counterparty-access-invitation.action.ts';
 import { createCounterpartyPurchasingProfileAction } from './src/actions/create-counterparty-purchasing-profile.action.ts';
+import { createCounterpartyPurchasingProfilesBulkAction } from './src/actions/create-counterparty-purchasing-profiles-bulk.action.ts';
 import { createCustomerGroupAction } from './src/actions/create-customer-group.action.ts';
 import { createPurchaseProposalRevisionAction } from './src/actions/create-purchase-proposal-revision.action.ts';
 import { CustomerArchiveApi } from './shared/apis/customer-archive.ts';
@@ -336,6 +338,8 @@ import {
 } from './src/registered-workload-calls.ts';
 
 const createCounterpartyProfileEntrypoint = 'commerce.customer-context.create-counterparty-purchasing-profile';
+const createCounterpartyProfilesBulkEntrypoint =
+  'commerce.customer-context.create-counterparty-purchasing-profiles-bulk';
 const bulkSourceProfileEntrypoint = 'commerce.customer-context.ensure-retail-customer-profiles-bulk';
 const organizationBusinessProviderEntrypoint = 'privacy.core.api.organization-business-applicability';
 const sourcePersonAdmissionProviderEntrypoint = 'party.registry.api.source-person-admission';
@@ -474,6 +478,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       createApprovalHierarchyAction,
       createCounterpartyAccessInvitationAction,
       createCounterpartyPurchasingProfileAction,
+      createCounterpartyPurchasingProfilesBulkAction,
       createCustomerGroupAction,
       createPurchaseProposalRevisionAction,
       decidePurchaseApprovalRequestAction,
@@ -562,6 +567,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'counterparty-order-history': CounterpartyOrderHistoryApi,
       'counterparty-order-history-detail': CounterpartyOrderHistoryDetailApi,
       'create-counterparty-purchasing-profile-action': CreateCounterpartyPurchasingProfileActionApi,
+      'create-counterparty-purchasing-profiles-bulk-action': CreateCounterpartyPurchasingProfilesBulkActionApi,
       'create-customer-group-action': CreateCustomerGroupActionApi,
       'customer-archive': CustomerArchiveApi,
       'customer-change-commit': CustomerChangeCommitApi,
@@ -767,6 +773,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'create-counterparty-purchasing-profile-action',
         operationKey: 'createCounterpartyPurchasingProfileAction.execute',
         registration: createCounterpartyPurchasingProfileAction,
+      },
+      {
+        apiKey: 'create-counterparty-purchasing-profiles-bulk-action',
+        operationKey: 'createCounterpartyPurchasingProfilesBulkAction.execute',
+        registration: createCounterpartyPurchasingProfilesBulkAction,
       },
       {
         apiKey: 'create-customer-group-action',
@@ -1537,6 +1548,73 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         provider: {
           entrypointKey: sourcePrivacySetProviderEntrypoint,
           moduleId: privacyModuleId,
+          schemaVersion: '1',
+        },
+      },
+      // The company form of the same bulk command: its owners and, outside source-sync, its organization and person proofs.
+      {
+        condition: currentSourceProfileCondition,
+        entrypointKey: createCounterpartyProfilesBulkEntrypoint,
+        evidence: [exactSourceProfileAuthorityEvidence],
+        key: 'commerce.customer-context.requirement.create-counterparty-profiles-bulk-source-admissions',
+        provider: {
+          entrypointKey: sourceAdmissionSetProviderEntrypoint,
+          moduleId: partyRegistryModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: currentSourceProcessingCondition,
+        entrypointKey: createCounterpartyProfilesBulkEntrypoint,
+        evidence: [currentProcessingEligibilityEvidence, currentAntiResurrectionEvidence],
+        key: 'commerce.customer-context.requirement.create-counterparty-profiles-bulk-source-organization',
+        provider: {
+          entrypointKey: organizationBusinessProviderEntrypoint,
+          moduleId: privacyModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: currentSourceProcessingCondition,
+        entrypointKey: createCounterpartyProfilesBulkEntrypoint,
+        evidence: [currentProcessingEligibilityEvidence, currentAntiResurrectionEvidence],
+        key: 'commerce.customer-context.requirement.create-counterparty-profiles-bulk-source-person',
+        provider: {
+          entrypointKey: sourcePersonAdmissionProviderEntrypoint,
+          moduleId: partyRegistryModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: currentSourceProfileCondition,
+        entrypointKey: createCounterpartyProfilesBulkEntrypoint,
+        evidence: [exactSourceProfileAuthorityEvidence],
+        key: 'commerce.customer-context.requirement.create-counterparty-profiles-bulk-source-privacy',
+        provider: {
+          entrypointKey: sourcePrivacyProviderEntrypoint,
+          moduleId: privacyModuleId,
+          schemaVersion: '2',
+        },
+      },
+      {
+        condition: currentSourceProfileCondition,
+        entrypointKey: createCounterpartyProfilesBulkEntrypoint,
+        evidence: [exactSourceProfileAuthorityEvidence],
+        key: 'commerce.customer-context.requirement.create-counterparty-profiles-bulk-source-privacy-set',
+        provider: {
+          entrypointKey: sourcePrivacySetProviderEntrypoint,
+          moduleId: privacyModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: currentSourceProfileCondition,
+        entrypointKey: createCounterpartyProfilesBulkEntrypoint,
+        evidence: [exactSourceProfileAuthorityEvidence],
+        key: 'commerce.customer-context.requirement.create-counterparty-profiles-bulk-source-role',
+        provider: {
+          entrypointKey: sourceCounterpartyAdmissionProviderEntrypoint,
+          moduleId: partyRegistryModuleId,
           schemaVersion: '1',
         },
       },

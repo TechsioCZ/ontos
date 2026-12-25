@@ -1,3 +1,21 @@
+import { CreateCounterpartyPurchasingProfileResultSchema } from '@app/commerce-customer-context/actions/create-counterparty-purchasing-profile';
+import {
+  CreateCounterpartyPurchasingProfilesBulkPayloadSchema,
+  CreateCounterpartyPurchasingProfilesBulkResultSchema,
+} from '@app/commerce-customer-context/actions/create-counterparty-purchasing-profiles-bulk';
+import {
+  EnsureRetailCustomerProfilesBulkPayloadSchema,
+  EnsureRetailCustomerProfilesBulkResultSchema,
+} from '@app/commerce-customer-context/actions/ensure-retail-customer-profiles-bulk';
+import { CreateCounterpartyPurchasingProfilePayloadSchema } from '@app/commerce-customer-context/api/create-counterparty-purchasing-profile-action';
+import {
+  CreatePartiesBulkPayloadSchema,
+  CreatePartiesBulkResultSchema,
+} from '@app/party-registry/actions/create-parties-bulk';
+import {
+  OnboardCounterpartyCustomersBulkPayloadSchema,
+  OnboardCounterpartyCustomersBulkResultSchema,
+} from '@app/party-registry/actions/onboard-counterparty-customers-bulk';
 import { AssignCounterpartyPriceGroupResultSchema } from '@app/commerce-customer-context/actions/assign-counterparty-price-group';
 import { UpdateCustomerGroupResultSchema } from '@app/commerce-customer-context/actions/update-customer-group';
 import { AddSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/add-saved-address-action';
@@ -84,6 +102,7 @@ import {
   PartyCommandConflictProblemSchema,
   UpdatePartyPayloadSchema,
   UpdatePartyResultSchema,
+  PartyCommandUnavailableProblemSchema,
   PartyCommandUnprocessableProblemSchema,
 } from '@app/party-registry/api';
 import {
@@ -118,7 +137,11 @@ import {
 import { SymmyPinnedJobPlanSchema, SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
 import { AdmitSymmySyncResultSchema } from '../../shared/actions/admit-symmy-sync.ts';
 import { SymmyEffectAdapters } from '../../src/services/symmy-effect-adapters.service.ts';
-import type { SymmyEffectAdapterInput } from '../../src/services/symmy-effect-adapters.service.ts';
+import type {
+  SymmyBulkOwnerAnswer,
+  SymmyBulkOwnerCallInput,
+  SymmyEffectAdapterInput,
+} from '../../src/services/symmy-effect-adapters.service.ts';
 import {
   executeSymmySyncAdmission,
   SymmySyncOriginalInvocationFacts,
@@ -131,7 +154,7 @@ import {
   SymmyPolicyFixtureAdapters,
   SymmyPolicyFixtureAdaptersLive,
 } from '../../src/services/symmy-policy-fixture-adapters.ts';
-import { symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
+import { isRetryableOwnerFailure, symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
 import { symmyIntegrationRegistration } from '../../vertical.registration.ts';
 import {
   symmyWorkerClaimFor,
@@ -270,9 +293,34 @@ const owners = {
     success: ImportSymmyRuleResultSchema,
     write: true,
   }),
+  bulkCreate: ownerEndpoint('/party-registry/actions/create-parties-bulk', {
+    body: CreatePartiesBulkPayloadSchema,
+    success: CreatePartiesBulkResultSchema,
+    write: true,
+  }),
+  bulkOnboard: ownerEndpoint('/party-registry/actions/onboard-counterparty-customers-bulk', {
+    body: OnboardCounterpartyCustomersBulkPayloadSchema,
+    success: OnboardCounterpartyCustomersBulkResultSchema,
+    write: true,
+  }),
+  bulkProfile: ownerEndpoint('/commerce-customer-context/actions/create-counterparty-purchasing-profiles-bulk', {
+    body: CreateCounterpartyPurchasingProfilesBulkPayloadSchema,
+    success: CreateCounterpartyPurchasingProfilesBulkResultSchema,
+    write: true,
+  }),
+  bulkRetail: ownerEndpoint('/commerce-customer-context/actions/ensure-retail-customer-profiles-bulk', {
+    body: EnsureRetailCustomerProfilesBulkPayloadSchema,
+    success: EnsureRetailCustomerProfilesBulkResultSchema,
+    write: true,
+  }),
   counterpartyAssignment: ownerEndpoint('/commerce-customer-context/actions/assign-counterparty-price-group', {
     body: AssignCounterpartyPriceGroupPayloadSchema,
     success: AssignCounterpartyPriceGroupResultSchema,
+    write: true,
+  }),
+  counterpartyProfile: ownerEndpoint('/commerce-customer-context/actions/create-counterparty-purchasing-profile', {
+    body: CreateCounterpartyPurchasingProfilePayloadSchema,
+    success: CreateCounterpartyPurchasingProfileResultSchema,
     write: true,
   }),
   create: ownerEndpoint('/party-registry/actions/create-party', {
@@ -4628,3 +4676,528 @@ it.effect('denies a policy import its owner refuses for good, and retries only a
     expect(peer.assortmentRule.bodies).toHaveLength(2);
   }).pipe(Effect.provide(SymmyPolicyFixtureAdaptersLive), policyClaim.withClaim(policyContext), overSymmyPeers),
 );
+
+const bulkLegalEntityRef = {
+  moduleId: 'core.identity',
+  resourceId: sellingLegalEntityId,
+  resourceType: 'core.identity.legal-entity',
+  tenantId,
+};
+const customerNumber = (key: string) => Number(key.slice(-4));
+const customerUuid = (kind: number, index: number) =>
+  `20000000-0000-4000-8000-000${String(kind)}0000${String(index).padStart(4, '0')}`;
+const customerRef = (resource: string, kind: number, key: string) => ({
+  moduleId: 'party.registry',
+  resourceId: customerUuid(kind, customerNumber(key)),
+  resourceType: `party.registry.${resource}`,
+  tenantId,
+});
+const profileRefOf = (kind: 'COUNTERPARTY' | 'RETAIL', key: string) => ({
+  ...(kind === 'RETAIL' ? profile : { ...organizationIcoProfile, kind }),
+  resourceId: customerUuid(8, customerNumber(key)),
+});
+const createdFor = (key: string) =>
+  Schema.decodeUnknownSync(CreatePartyResultSchema)({
+    decisionRef: customerRef('party-match-decision', 5, key),
+    outcome: 'CREATED',
+    partyRef: customerRef('party', 4, key),
+  });
+const onboardedFor = (key: string) =>
+  Schema.decodeUnknownSync(CounterpartyCustomerOnboardResultSchema)({
+    counterpartyCreated: true,
+    counterpartyRef: customerRef('counterparty', 6, key),
+    legalEntityRef: bulkLegalEntityRef,
+    partyRef: customerRef('party', 4, key),
+    rolePeriodCreated: true,
+    rolePeriodRef: customerRef('counterparty-role-period', 7, key),
+    roleType: 'CUSTOMER',
+    validFrom: '2026-11-07T00:00:00.000Z',
+    validTo: null,
+  });
+const profileOutcome = { outcome: 'PROFILE_CREATED', revision: 1, state: 'ACTIVE' };
+const counterpartyProfileFor = (key: string) =>
+  Schema.decodeUnknownSync(CreateCounterpartyPurchasingProfileResultSchema)({
+    ...profileOutcome,
+    profileRef: profileRefOf('COUNTERPARTY', key),
+  });
+const retailProfileFor = (key: string) =>
+  Schema.decodeUnknownSync(EnsureRetailCustomerProfileResultSchema)({
+    ...profileOutcome,
+    profileRef: profileRefOf('RETAIL', key),
+  });
+const counterpartyProfileEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...retailDependencyEffect,
+  dependsOn: [{ effectKey: 'onboard-customer', itemKey: 'customer-1' }],
+  effectKey: 'create-profile',
+  intent: {
+    _tag: 'CreateCounterpartyProfileFromCounterparty',
+    fromCounterpartyEffect: { effectKey: 'onboard-customer', itemKey: 'customer-1' },
+    payload: {
+      effectiveAt: '2026-11-07T00:00:00.000Z',
+      partySourceReference: {
+        occurrenceId: 'occurrence-1',
+        recordId: 'customer-1',
+        source: { issuer: 'internal-symmy', namespace: 'customers', recordType: 'CUSTOMER', routeRef: routeId },
+      },
+      source: {
+        effectId,
+        issuer: 'internal-symmy',
+        mappingRevision: 'mapping-1',
+        namespace: 'customers',
+        occurrenceId: 'occurrence-1',
+        order: 1,
+        recordId: 'customer-1',
+        recordType: 'CUSTOMER',
+        revision: 'source-1',
+        route: { id: routeId, revision: 'route-1' },
+      },
+      subject: { kind: 'COUNTERPARTY', sellingLegalEntityRef: bulkLegalEntityRef },
+      trigger: 'AUTHORIZED_ONBOARDING',
+    },
+  },
+  ref: {
+    ...effect.ref,
+    operation: {
+      entrypointKey: 'commerce.customer-context.create-counterparty-purchasing-profile',
+      moduleId: 'commerce.customer-context',
+      schemaVersion: '1',
+    },
+  },
+});
+type BulkStep = typeof effect;
+const companySteps: readonly BulkStep[] = [effect, customerOnboardEffect, counterpartyProfileEffect];
+const personSteps: readonly BulkStep[] = [effect, customerOnboardEffect, retailDependencyEffect];
+const sixteen = Array.from({ length: 16 }, (_, index) => index);
+/** The step of one customer: the same command under its own effect id, which a profile command also names as its source. */
+const stepOf = (step: BulkStep, position: number, customer: number): BulkStep => {
+  const stepEffectId = customerUuid(position + 1, customer);
+  const command = Schema.decodeUnknownSync(SymmyPartyCommerceIntentSchema)(step.intent);
+  const intent = Match.value(command).pipe(
+    Match.tag('CreateCounterpartyProfileFromCounterparty', 'EnsureRetailProfileFromParty', (value) => ({
+      ...value,
+      payload: { ...value.payload, source: { ...value.payload.source, effectId: stepEffectId } },
+    })),
+    Match.orElse((value) => value),
+  );
+  return Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...step,
+    intent: Schema.encodeUnknownSync(SymmyPartyCommerceIntentSchema)(intent),
+    ref: { ...step.ref, effectId: stepEffectId },
+  });
+};
+const bulkAdapterFor = Effect.fnUntraced(function* bulkAdapterFor(step: BulkStep) {
+  const adapters = yield* makeSymmyPartyCommerceAdapters;
+  const adapter = yield* Effect.fromNullishOr(
+    adapters.find(({ operation }) => operation.entrypointKey === step.ref.operation.entrypointKey),
+  );
+  return { adapter, bulk: yield* Effect.fromNullishOr(adapter.bulk) };
+});
+const succeedCustomers = () => {
+  peer.create.succeed(createdFor('0001'));
+  peer.onboard.succeed(onboardedFor('0001'));
+  peer.counterpartyProfile.succeed(counterpartyProfileFor('0001'));
+  peer.retail.succeed(retailProfileFor('0001'));
+  peer.bulkCreate.answerBy(({ items }) =>
+    peer.bulkCreate.success({
+      items: items.map(({ itemKey }) => ({ itemKey, outcome: 'COMPLETED', result: createdFor(itemKey) })),
+    }),
+  );
+  peer.bulkOnboard.answerBy(({ items }) =>
+    peer.bulkOnboard.success({
+      items: items.map(({ itemKey }) => ({ itemKey, outcome: 'COMPLETED', result: onboardedFor(itemKey) })),
+    }),
+  );
+  peer.bulkProfile.answerBy(({ items }) =>
+    peer.bulkProfile.success({
+      items: items.map(({ itemKey }) => ({ itemKey, outcome: 'COMPLETED', result: counterpartyProfileFor(itemKey) })),
+    }),
+  );
+  peer.bulkRetail.answerBy(({ items }) =>
+    peer.bulkRetail.success({
+      items: items.map(({ itemKey }) => ({ itemKey, outcome: 'COMPLETED', result: retailProfileFor(itemKey) })),
+    }),
+  );
+};
+const ownerWork = () => ({
+  calls: routedOwners.reduce((total, owner) => total + owner.sent.length, 0),
+  credentials: peer.gateway.length,
+});
+const sendOf = (sent: readonly BulkStep[], idempotencyKey: string): SymmyBulkOwnerCallInput => ({
+  context,
+  effects: sent,
+  idempotencyKey,
+  legalEntityId: sellingLegalEntityId,
+  recordOwnerRequest: ({ authContextRef, requestHash }) =>
+    Effect.sync(() => {
+      peer.hashes.push({ authContextRef, hash: requestHash });
+    }),
+});
+const settledStep = (
+  sent: BulkStep,
+  answer: SymmyBulkOwnerAnswer,
+): Effect.Effect<SymmyEffectAdapterInput['dependencies'][number], string> =>
+  answer.status === 'settled'
+    ? Effect.succeed({
+        effect: sent,
+        itemKey: 'customer-1',
+        outcome: Option.some(answer.outcome),
+        ownerReceipt: answer.receipt,
+        state: 'settled',
+        version: 1,
+      })
+    : Effect.fail('The owner rolled the step back');
+
+/** Imports the customers step by step, each step in one bulk call whose answers resolve the next step. */
+const importInBulk = Effect.fnUntraced(function* importInBulk(
+  steps: readonly BulkStep[],
+  customers: readonly number[],
+) {
+  const settled = new Map<number, SymmyEffectAdapterInput['dependencies']>();
+  yield* Effect.forEach(
+    steps,
+    Effect.fnUntraced(function* importStep(step, position) {
+      const { bulk } = yield* bulkAdapterFor(step);
+      const effects = yield* Effect.forEach(
+        customers,
+        (customer) =>
+          bulk.resolve({
+            ...input(),
+            dependencies: settled.get(customer) ?? [],
+            effect: stepOf(step, position, customer),
+            legalEntityId: sellingLegalEntityId,
+          }),
+        { concurrency: 1 },
+      );
+      const call = yield* bulk.call(effects.map((sent) => ({ effectId: sent.ref.effectId, version: 1 })));
+      const reply = yield* bulk.send(sendOf(effects, call.idempotencyKey));
+      const answers = reply.status === 'answered' ? reply.answers : [];
+      expect(answers).toHaveLength(customers.length);
+      yield* Effect.forEach(
+        effects,
+        Effect.fnUntraced(function* settleStep(sent, index) {
+          const answer = yield* Effect.fromNullishOr(answers[index]);
+          const customer = yield* Effect.fromNullishOr(customers[index]);
+          expect(answer).toMatchObject({ completed: true, outcome: { status: 'accepted_change' } });
+          settled.set(customer, [...(settled.get(customer) ?? []), yield* settledStep(sent, answer)]);
+        }),
+        { concurrency: 1, discard: true },
+      );
+    }),
+    { concurrency: 1, discard: true },
+  );
+  return settled;
+});
+
+describe('bulk owner calls of a customer import', () => {
+  // One import or one operation per test: a slow CI runner gives each only a few seconds.
+  for (const { calls, customers, receipts, steps } of [
+    {
+      calls: 3,
+      customers: 'companies',
+      receipts: ['PartyCreated', 'CounterpartyCustomerOnboarded', 'CounterpartyProfileCreated'],
+      steps: companySteps,
+    },
+    {
+      calls: 3,
+      customers: 'persons',
+      receipts: ['PartyCreated', 'CounterpartyCustomerOnboarded', 'RetailProfileEnsured'],
+      steps: personSteps,
+    },
+  ]) {
+    // The call count belongs to the steps, not to the customers: one customer costs what sixteen cost.
+    for (const imported of [[1], sixteen]) {
+      it.effect(`imports ${imported.length} ${customers} in ${calls} owner calls`, () =>
+        Effect.gen(function* bulkCalls() {
+          reset();
+          succeedCustomers();
+          const settled = yield* importInBulk(steps, imported);
+          expect(ownerWork()).toEqual({ calls, credentials: calls });
+          // Every customer keeps its own references: the last receipt names what its own first step created.
+          for (const customer of imported) {
+            expect(
+              settled.get(customer)?.map(({ ownerReceipt }) => Option.getOrUndefined(ownerReceipt ?? Option.none())),
+            ).toMatchObject(receipts.map((_tag) => ({ _tag })));
+          }
+        }).pipe(asSymmyWorker),
+      );
+    }
+  }
+
+  // Sent one by one each step of sixteen customers took sixteen calls: 48 for the companies and 48 for the persons.
+  for (const { position, steps } of [
+    { position: 0, steps: companySteps },
+    { position: 1, steps: companySteps },
+    { position: 2, steps: companySteps },
+    { position: 2, steps: personSteps },
+  ]) {
+    const step = steps[position] ?? effect;
+    it.effect(`took 16 owner calls to send ${step.ref.operation.entrypointKey} one by one`, () =>
+      Effect.gen(function* singleCalls() {
+        reset();
+        succeedCustomers();
+        const dependencies = (yield* importInBulk(steps.slice(0, position), [1])).get(1) ?? [];
+        reset();
+        succeedCustomers();
+        const { adapter } = yield* bulkAdapterFor(step);
+        yield* Effect.forEach(
+          sixteen,
+          (customer) =>
+            adapter.execute({
+              ...input(),
+              dependencies,
+              effect: stepOf(step, position, customer),
+              legalEntityId: sellingLegalEntityId,
+            }),
+          { concurrency: 1, discard: true },
+        );
+        expect(ownerWork()).toEqual({ calls: 16, credentials: 16 });
+      }).pipe(asSymmyWorker),
+    );
+  }
+
+  it.effect('sends the pinned request again as it was: one key, one body, and only for its own executor', () =>
+    Effect.gen(function* resend() {
+      reset();
+      succeedCustomers();
+      const { bulk } = yield* bulkAdapterFor(effect);
+      const effects = [3, 1, 2].map((customer) => stepOf(effect, 0, customer));
+      const claimed = effects.map((sent) => ({ effectId: sent.ref.effectId, version: 1 }));
+      const call = yield* bulk.call(claimed);
+      // The key names the set of claims, whatever order they come in, and never another set.
+      expect((yield* bulk.call(claimed.toReversed())).idempotencyKey).toBe(call.idempotencyKey);
+      expect((yield* bulk.call(claimed.slice(1))).idempotencyKey).not.toBe(call.idempotencyKey);
+      expect((yield* bulk.call(claimed.map((claim) => ({ ...claim, version: 2 })))).idempotencyKey).not.toBe(
+        call.idempotencyKey,
+      );
+
+      const first = yield* bulk.send(sendOf(effects, call.idempotencyKey));
+      const [pin] = peer.hashes;
+      assert.isDefined(pin);
+      const original = { authContextRef: pin.authContextRef, executorPrincipalId, requestHash: pin.hash };
+      expect(yield* bulk.send({ ...sendOf(effects, call.idempotencyKey), original })).toEqual(first);
+      expect(peer.bulkCreate.sent.map(({ headers }) => headers.get('idempotency-key'))).toEqual([
+        call.idempotencyKey,
+        call.idempotencyKey,
+      ]);
+      expect(peer.bulkCreate.bodies[1]).toEqual(peer.bulkCreate.bodies[0]);
+      expect(peer.bulkCreate.bodies[0]?.items.map(({ itemKey }) => itemKey)).toEqual(call.effectIds);
+      expect(peer.gateway[1]?.subject).toMatchObject({
+        declarationKey: 'party.registry.party.create-bulk',
+        expectedPrincipalId: executorPrincipalId,
+        operationRequirementKey: 'integration.symmy.requirement.worker.party.registry.create-parties-bulk',
+      });
+
+      // Another set, or another executor, is another request: it is never sent under the pinned key.
+      yield* Effect.flip(bulk.send({ ...sendOf(effects.slice(1), call.idempotencyKey), original }));
+      yield* Effect.flip(
+        bulk.send({
+          ...sendOf(effects, call.idempotencyKey),
+          original: { ...original, executorPrincipalId: '10000000-0000-4000-8000-0000000000aa' },
+        }),
+      );
+      expect(peer.bulkCreate.sent).toHaveLength(2);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('reads each answer as the single command would be read, and one of another effect as none', () =>
+    Effect.gen(function* answers() {
+      reset();
+      const statuses = Effect.fnUntraced(function* statuses(step: BulkStep, position: number, parents: number) {
+        const { bulk } = yield* bulkAdapterFor(step);
+        const receipts = [
+          { _tag: 'PartyCreated', partyRef: canonicalPartyRef },
+          {
+            _tag: 'CounterpartyCustomerOnboarded',
+            counterpartyRef: customerRef('counterparty', 6, '0001'),
+            legalEntityRef: bulkLegalEntityRef,
+            partyRef: canonicalPartyRef,
+            rolePeriodRef: customerRef('counterparty-role-period', 7, '0001'),
+          },
+        ].map((receipt) => Schema.decodeUnknownSync(SymmyPartyCommerceOwnerReceiptSchema)(receipt));
+        const dependencies = companySteps
+          .slice(0, parents)
+          .map((parent, index): SymmyEffectAdapterInput['dependencies'][number] => {
+            const sent = stepOf(parent, index, 1);
+            return {
+              ...retailParent(),
+              effect: sent,
+              outcome: Option.some({
+                effectId: sent.ref.effectId,
+                owner: sent.ref.operation.moduleId,
+                status: 'accepted_change',
+              }),
+              ownerReceipt: Option.fromUndefinedOr(receipts[index]),
+            };
+          });
+        const effects = yield* Effect.forEach(
+          [0, 1, 2],
+          (customer) =>
+            bulk.resolve({
+              ...input(),
+              dependencies,
+              effect: stepOf(step, position, customer),
+              legalEntityId: sellingLegalEntityId,
+            }),
+          { concurrency: 1 },
+        );
+        const reply = yield* bulk.send(sendOf(effects, customerUuid(9, position)));
+        return reply.status === 'answered'
+          ? reply.answers.map((answer) =>
+              answer.status === 'settled'
+                ? [answer.outcome.status, answer.completed, Option.isSome(answer.receipt)]
+                : answer.status,
+            )
+          : reply.status;
+      });
+      peer.bulkCreate.answerBy(({ items: [first, second, third] }) =>
+        peer.bulkCreate.success(
+          Schema.decodeUnknownSync(CreatePartiesBulkResultSchema)({
+            items: [
+              {
+                itemKey: first?.itemKey ?? '',
+                outcome: 'REFUSED',
+                refusal: {
+                  _tag: 'PartyEvidenceInsufficient',
+                  code: 'party_evidence_insufficient',
+                  reason: 'client_source_privacy_denied',
+                },
+              },
+              { itemKey: second?.itemKey ?? '', outcome: 'UNAVAILABLE' },
+              {
+                itemKey: third?.itemKey ?? '',
+                outcome: 'COMPLETED',
+                result: { ...createdFor('0002'), outcome: 'MATCHED_EXISTING' },
+              },
+            ],
+          }),
+        ),
+      );
+      expect(yield* statuses(effect, 0, 0)).toEqual([
+        ['denied', false, false],
+        'unavailable',
+        ['accepted_no_change', true, true],
+      ]);
+      peer.bulkOnboard.answerBy(({ items }) =>
+        peer.bulkOnboard.success(
+          Schema.decodeUnknownSync(OnboardCounterpartyCustomersBulkResultSchema)({
+            items: items.map(({ itemKey }, index) =>
+              index === 0
+                ? {
+                    itemKey,
+                    outcome: 'REFUSED',
+                    refusal: {
+                      _tag: 'CounterpartyPartyNotFound',
+                      code: 'counterparty_party_not_found',
+                      partyId: customerUuid(4, 0),
+                      reason: 'No such Party',
+                    },
+                  }
+                : {
+                    itemKey,
+                    outcome: 'COMPLETED',
+                    result: { ...onboardedFor(itemKey), counterpartyCreated: false, rolePeriodCreated: false },
+                  },
+            ),
+          }),
+        ),
+      );
+      expect(yield* statuses(customerOnboardEffect, 1, 1)).toEqual([
+        ['unresolved', false, false],
+        ['accepted_no_change', true, true],
+        ['accepted_no_change', true, true],
+      ]);
+      const codes = ['SOURCE_STALE', 'SOURCE_CONFLICT', 'PRIVACY_DENIED'] as const;
+      const refusal = (_tag: string, index: number) => ({
+        _tag,
+        code: codes[index] ?? 'PRIVACY_DENIED',
+        reason: 'Refused by the owner',
+        retryable: false,
+      });
+      const refusals = [
+        ['stale', false, false],
+        ['conflict', false, false],
+        ['denied', false, false],
+      ];
+      peer.bulkProfile.answerBy(({ items }) =>
+        peer.bulkProfile.success(
+          Schema.decodeUnknownSync(CreateCounterpartyPurchasingProfilesBulkResultSchema)({
+            items: items.map(({ itemKey }, index) => ({
+              itemKey,
+              outcome: 'REFUSED',
+              refusal: refusal('CreateCounterpartyPurchasingProfileRejected', index),
+            })),
+          }),
+        ),
+      );
+      expect(yield* statuses(counterpartyProfileEffect, 2, 2)).toEqual(refusals);
+      peer.bulkRetail.answerBy(({ items }) =>
+        peer.bulkRetail.success(
+          Schema.decodeUnknownSync(EnsureRetailCustomerProfilesBulkResultSchema)({
+            items: items.map(({ itemKey }, index) => ({
+              itemKey,
+              outcome: 'REFUSED',
+              refusal: refusal('EnsureRetailCustomerProfileRejected', index),
+            })),
+          }),
+        ),
+      );
+      expect(yield* statuses(retailDependencyEffect, 1, 1)).toEqual(refusals);
+
+      // An answer under another key proves nothing of this effect, so none of the reply is taken.
+      peer.bulkCreate.answerBy(({ items }) =>
+        peer.bulkCreate.success({
+          items: items
+            .map(({ itemKey }) => ({ itemKey, outcome: 'COMPLETED' as const, result: createdFor(itemKey) }))
+            .toReversed(),
+        }),
+      );
+      expect(yield* Effect.flip(statuses(effect, 0, 0))).toMatchObject({ code: 'symmy_job_worker_unavailable' });
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('tells a call that may be sent again from a refused one and from one whose reply is gone', () =>
+    Effect.gen(function* failures() {
+      const { bulk } = yield* bulkAdapterFor(effect);
+      const send = bulk.send(sendOf([stepOf(effect, 0, 1)], customerUuid(9, 1)));
+      const problem = { detail: 'Internal fixture', title: 'Fixture problem', type: 'about:blank' };
+      reset();
+      peer.bulkCreate.fail(
+        PartyCommandUnavailableProblemSchema,
+        PartyCommandUnavailableProblemSchema.make({ ...problem, retryable: true, status: 503 }),
+      );
+      expect(isRetryableOwnerFailure(yield* Effect.flip(send))).toBe(true);
+      peer.bulkCreate.fail(
+        PartyCommandCommitIndeterminateProblemSchema,
+        PartyCommandCommitIndeterminateProblemSchema.make({
+          ...problem,
+          invocationId: Schema.decodeUnknownSync(PartyCommandCommitIndeterminateProblemSchema.fields.invocationId)(
+            invocationId,
+          ),
+          resolution: 'RESOLVE_COMMIT',
+          retryCommand: false,
+          status: 503,
+        }),
+      );
+      expect(isRetryableOwnerFailure(yield* Effect.flip(send))).toBe(false);
+      peer.bulkCreate.fail(
+        PartyCommandForbiddenProblemSchema,
+        PartyCommandForbiddenProblemSchema.make({ ...problem, status: 403 }),
+      );
+      expect(yield* send).toEqual({ status: 'refused' });
+      peer.bulkCreate.fail(
+        PartyCommandAlreadyCommittedProblemSchema,
+        PartyCommandAlreadyCommittedProblemSchema.make({
+          ...problem,
+          code: 'action_already_committed',
+          invocationId: Schema.decodeUnknownSync(PartyCommandAlreadyCommittedProblemSchema.fields.invocationId)(
+            invocationId,
+          ),
+          resolution: 'REFRESH_GOVERNED_READS',
+          retryCommand: false,
+          status: 409,
+        }),
+      );
+      expect(yield* send).toEqual({ status: 'reply_lost' });
+    }).pipe(asSymmyWorker),
+  );
+});

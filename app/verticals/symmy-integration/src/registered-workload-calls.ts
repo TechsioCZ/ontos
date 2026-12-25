@@ -304,6 +304,18 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: partyRegistrySourceWrite,
   },
+  // The bulk form the job worker sends PartyCreate effects in. A lost reply is recovered by the same call: the resend
+  // of its pinned request under its pinned key, which Core answers from the saved reply without a second write.
+  {
+    audience: partyRegistry,
+    declarationKey: 'party.registry.party.create-bulk',
+    entrypointKey: 'party.registry.create-parties-bulk',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: partyRegistrySourceWrite,
+  },
   // origin/main 5608aae1d: symmy-c14-customer-rules.mts — INTERNAL_C14 actual customer revisions and GET round-trip retain native targets under current Privacy; organization-source-customer-owner-fixture.mts — actual source Organization completes customer onboarding, memberships, company ICO and governed name roundtrip without future UUID policy seeds
   {
     audience: partyRegistry,
@@ -320,6 +332,18 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     audience: commerceCustomerContext,
     declarationKey: 'commerce.customer-context.retail-customer-profile.ensure',
     entrypointKey: commerceCustomerContextEnsureRetailCustomerProfile,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commerceCustomerContextSourceWrite,
+  },
+  // The bulk form the job worker sends EnsureRetailProfile effects in. A lost reply is recovered by the same call: the resend
+  // of its pinned request under its pinned key, which Core answers from the saved reply without a second write.
+  {
+    audience: commerceCustomerContext,
+    declarationKey: 'commerce.customer-context.retail-customer-profile.ensure-bulk',
+    entrypointKey: 'commerce.customer-context.ensure-retail-customer-profiles-bulk',
     jobKey: integrationSymmyExecuteSymmyJob,
     legalEntityScope: 'required',
     schemaVersion: '1',
@@ -958,11 +982,35 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: partyRegistrySourceWrite,
   },
+  // The bulk form the job worker sends OnboardCounterpartyCustomer effects in. A lost reply is recovered by the same call: the resend
+  // of its pinned request under its pinned key, which Core answers from the saved reply without a second write.
+  {
+    audience: partyRegistry,
+    declarationKey: 'party.registry.counterparty.onboard-bulk',
+    entrypointKey: 'party.registry.onboard-counterparty-customers-bulk',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: partyRegistrySourceWrite,
+  },
   // origin/main 5608aae1d: organization-source-customer-owner-fixture.mts — actual source Organization completes customer onboarding, memberships, company ICO and governed name roundtrip without future UUID policy seeds
   {
     audience: commerceCustomerContext,
     declarationKey: 'commerce.customer-context.counterparty-purchasing-profile.create',
     entrypointKey: commerceCustomerContextCreateCounterpartyPurchasingProfile,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commerceCustomerContextSourceWrite,
+  },
+  // The bulk form the job worker sends CreateCounterpartyProfile effects in. A lost reply is recovered by the same call: the resend
+  // of its pinned request under its pinned key, which Core answers from the saved reply without a second write.
+  {
+    audience: commerceCustomerContext,
+    declarationKey: 'commerce.customer-context.counterparty-purchasing-profile.create-bulk',
+    entrypointKey: 'commerce.customer-context.create-counterparty-purchasing-profiles-bulk',
     jobKey: integrationSymmyExecuteSymmyJob,
     legalEntityScope: 'required',
     schemaVersion: '1',
