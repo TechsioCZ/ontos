@@ -1,12 +1,12 @@
 import type { PricingPurposeEquivalenceRequest } from '@app/catalog/api/pricing-purpose-equivalence';
 import {
-  PricingPurposeEquivalenceRequestSchema,
-  PricingPurposeEquivalenceResponseSchema,
+  PricingPurposeEquivalenceAnswerSchema,
+  PricingPurposeEquivalenceQuestionSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import { executePricingPurposeEquivalenceWithAuthorization } from '@app/catalog/api/pricing-purpose-equivalence-client';
 import type { QuantityBasisCompatibilityRequest } from '@app/catalog/api/quantity-basis-compatibility';
-import { QuantityBasisCompatibilityRequestSchema } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
-import { QuantityBasisCompatibilityResponseSchema } from '@app/catalog/api/quantity-basis-compatibility';
+import { QuantityBasisCompatibilityQuestionSchema } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
+import { QuantityBasisCompatibilityAnswerSchema } from '@app/catalog/api/quantity-basis-compatibility';
 import { executeQuantityBasisCompatibilityWithAuthorization } from '@app/catalog/api/quantity-basis-compatibility-client';
 import type { CustomerPriceGroupResolutionRequest } from '@app/commerce-customer-context/api/customer-price-group-resolution';
 import {
@@ -45,7 +45,7 @@ import { DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { acquireOwnerGatewayConnection } from './owner-gateway-connection.ts';
 import type { OwnerGatewayConnectionAcquire } from './owner-gateway-connection.ts';
-import { openEvidenceOwnerReads } from './shared-owner-read.ts';
+import { catalogAnswers, openEvidenceOwnerReads } from './shared-owner-read.ts';
 
 import type { PricingExternalOwnerEvidenceValidationService } from '../services/external-owner-evidence-validation.service.ts';
 import { PricingExternalOwnerEvidenceValidation } from '../services/external-owner-evidence-validation.service.ts';
@@ -263,9 +263,16 @@ const rejectBrokenCustomerGroupResolution = () =>
 const rejectInconsistentCustomerGroupResolution = () =>
   Option.some(failed('CONFLICT', CUSTOMER_CONTEXT_OWNER, 'Customer Price Group resolution is INCONSISTENT'));
 
+type PricingEvidenceOwnerReads = ReturnType<typeof openEvidenceOwnerReads>;
+
+const evidenceQuestion = <Payload>(
+  { compositionRevision, requestCorrelation, scope }: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,
+  payload: Payload,
+) => ({ compositionRevision, correlation: requestCorrelation, payload, phase: 'EVIDENCE' as const, scope });
+
 const makeCatalogReader = (
   environment: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,
-  dependencies: LiveDependencies['catalog'],
+  dependencies: LiveDependencies['catalog'] & Pick<PricingEvidenceOwnerReads, 'catalogEquivalence' | 'catalogQuantity'>,
 ) => ({
   loadFresh: Effect.fn('CurrentPricingDecisionCatalogEvidence.loadFresh')(function* loadFresh(
     question: CurrentPricingDecisionExternalOwnerEvidenceQuestion,
@@ -281,7 +288,7 @@ const makeCatalogReader = (
         firstLine: CurrentPricingDecisionExternalOwnerEvidenceReadContext['request']['decision']['lines'][number],
         index: number,
       ) {
-        const request = yield* Schema.decodeEffect(PricingPurposeEquivalenceRequestSchema)({
+        const request = yield* Schema.decodeEffect(PricingPurposeEquivalenceQuestionSchema)({
           anchorSelection: firstLine.catalog.selection,
           effectiveAt: question.effectiveAt,
           members: [{ handoff: firstLine.catalog, occurrenceId: firstLine.occurrenceId }],
@@ -291,7 +298,7 @@ const makeCatalogReader = (
             Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog equivalence operation is unavailable')),
           );
         }
-        const { baseUrl, credential } = yield* dependencies
+        const connect = dependencies
           .acquire({
             audience: 'catalog',
             compositionRevision: environment.compositionRevision,
@@ -300,13 +307,21 @@ const makeCatalogReader = (
             scope: environment.scope,
           })
           .pipe(Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog owner credential is unavailable')));
-        const raw = yield* dependencies
-          .execute(request, credential, environment.requestCorrelation, {
-            baseUrl,
-            compositionRevision: environment.compositionRevision,
-          })
-          .pipe(Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog equivalence read is unavailable')));
-        const response = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)(raw).pipe(
+        const raw = yield* dependencies.catalogEquivalence(
+          evidenceQuestion(environment, request),
+          connect,
+          ({ baseUrl, credential }, questions) =>
+            dependencies
+              .execute({ questions }, credential, environment.requestCorrelation, {
+                baseUrl,
+                compositionRevision: environment.compositionRevision,
+              })
+              .pipe(
+                catalogAnswers(questions),
+                Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog equivalence read is unavailable')),
+              ),
+        );
+        const response = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)(raw).pipe(
           Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog equivalence response is unverifiable')),
         );
         if (response.outcome !== 'CATALOG_EQUIVALENCE_CONFIRMED') {
@@ -367,7 +382,7 @@ const makeCatalogReader = (
           );
         }
         const targetRef = handoff.selection.packageOption?.optionRef ?? handoff.selection.variantRef;
-        const compatibilityRequest = yield* Schema.decodeEffect(QuantityBasisCompatibilityRequestSchema)({
+        const compatibilityRequest = yield* Schema.decodeEffect(QuantityBasisCompatibilityQuestionSchema)({
           effectiveAt: handoff.evidence.assessedAt,
           handoff,
           price: {
@@ -380,27 +395,21 @@ const makeCatalogReader = (
             Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog quantity operation is unavailable')),
           );
         }
-        const compatibilityCredential = yield* dependencies
-          .acquire({
-            audience: 'catalog',
-            compositionRevision: environment.compositionRevision,
-            legalEntityScope: 'subject',
-            requestCorrelation: environment.requestCorrelation,
-            scope: environment.scope,
-          })
-          .pipe(Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog owner credential is unavailable')));
-        const compatibilityRaw = yield* dependencies
-          .executeCompatibility(
-            compatibilityRequest,
-            compatibilityCredential.credential,
-            environment.requestCorrelation,
-            {
-              baseUrl: compatibilityCredential.baseUrl,
-              compositionRevision: environment.compositionRevision,
-            },
-          )
-          .pipe(Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog compatibility replay is unavailable')));
-        const compatibilityResponse = yield* Schema.decodeUnknownEffect(QuantityBasisCompatibilityResponseSchema)(
+        const compatibilityRaw = yield* dependencies.catalogQuantity(
+          evidenceQuestion(environment, compatibilityRequest),
+          connect,
+          ({ baseUrl, credential }, questions) =>
+            dependencies
+              .executeCompatibility({ questions }, credential, environment.requestCorrelation, {
+                baseUrl,
+                compositionRevision: environment.compositionRevision,
+              })
+              .pipe(
+                catalogAnswers(questions),
+                Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog compatibility replay is unavailable')),
+              ),
+        );
+        const compatibilityResponse = yield* Schema.decodeUnknownEffect(QuantityBasisCompatibilityAnswerSchema)(
           compatibilityRaw,
         ).pipe(Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog compatibility replay is unverifiable')));
         if (
@@ -520,13 +529,6 @@ const marketSourceEvidence = (
     verificationRef: authority.verificationRef,
   });
 };
-
-type PricingEvidenceOwnerReads = ReturnType<typeof openEvidenceOwnerReads>;
-
-const evidenceQuestion = <Payload>(
-  { compositionRevision, requestCorrelation, scope }: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,
-  payload: Payload,
-) => ({ compositionRevision, correlation: requestCorrelation, payload, phase: 'EVIDENCE' as const, scope });
 
 const makeMarketReader = (
   environment: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,
@@ -956,14 +958,17 @@ const makePromotionReader = (
   }),
 });
 
-/** One port serves one Read, so the purchases it evaluates together share the questions no Variant changes. */
+/**
+ * One port serves one Read, so the purchases it evaluates together share the questions no Variant changes and put the
+ * others in one Catalog call.
+ */
 export const makeCurrentPricingDecisionExternalOwnerEvidenceLivePort = (
   environment: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,
   dependencies: LiveDependencies,
 ) => {
-  const { market, priceGroup } = openEvidenceOwnerReads();
+  const { catalogEquivalence, catalogQuantity, market, priceGroup } = openEvidenceOwnerReads();
   return makeCurrentPricingDecisionExternalOwnerEvidencePort({
-    catalog: makeCatalogReader(environment, dependencies.catalog),
+    catalog: makeCatalogReader(environment, { ...dependencies.catalog, catalogEquivalence, catalogQuantity }),
     customerContext: makeCustomerContextReader(environment, { ...dependencies.customerContext, priceGroup }),
     market: makeMarketReader(environment, { ...dependencies.market, market }),
     promotion: makePromotionReader(environment, dependencies),

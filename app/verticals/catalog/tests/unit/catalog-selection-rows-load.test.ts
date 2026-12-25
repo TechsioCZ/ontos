@@ -14,7 +14,7 @@ import type { PgTable } from 'drizzle-orm/pg-core';
 import { Effect, Layer, Predicate, Schema, Struct } from 'effect';
 import { TestClock } from 'effect/testing';
 import { Reactivity } from 'effect/reactivity';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import {
   attributeDefinitionRevisions,
@@ -48,6 +48,8 @@ import {
   setCompositions,
   variantUnitDivisibility,
 } from '../../src/database/schema.ts';
+import { readPricingPurposeEquivalence } from '../../src/api/pricing-purpose-equivalence.read.ts';
+import { readQuantityBasisCompatibility } from '../../src/api/quantity-basis-compatibility.read.ts';
 import {
   catalogQuantityHandoffForScope,
   catalogQuantityHandoffWith,
@@ -561,6 +563,12 @@ const rosterHandoffs = (stored: Stored, asked: typeof selections) =>
       ),
     ),
   );
+const togetherHandoffs = (stored: Stored, asked: typeof selections) =>
+  over(stored, (transaction) =>
+    catalogQuantityHandoffForScope(transaction, scope)
+      .prepareTogether(asked.map(priced))
+      .pipe(Effect.flatMap((prepared) => Effect.forEach(prepared, Effect.fromResult, { concurrency: 1 }))),
+  );
 
 /** Each read attests its own observation; everything else must agree to the byte. */
 const encoded = <Value>(value: Value) =>
@@ -651,6 +659,8 @@ it.effect.each(cases)(
       expect(encoded(single.result)).toBe(encoded(expected.result));
       const roster = yield* rosterHandoffs(stored, wanted);
       expect(encoded(roster.result)).toBe(encoded(expected.result));
+      const together = yield* togetherHandoffs(stored, wanted);
+      expect(encoded(together.result)).toBe(encoded(expected.result));
     }),
 );
 
@@ -664,6 +674,112 @@ it.effect('reads one handoff in eight statements and a whole roster in little mo
     expect((yield* singleHandoffs(ready, [first])).statements).toBe(8);
     // Only the Variants' lock is taken again, for each selection.
     expect((yield* rosterHandoffs(ready, selections)).statements).toBe(7 + selections.length);
+    expect((yield* togetherHandoffs(ready, selections)).statements).toBe(7 + selections.length);
+  }),
+);
+
+it.effect(
+  'observes the quantities of a set only once every selection of it is assessed, separately for each step',
+  () =>
+    Effect.gen(function* orderedSteps() {
+      const statements: string[] = [];
+      const connection = testSqlConnection((text, params) =>
+        Effect.sync(() => {
+          statements.push(text);
+          return answer(ready, text, params).map(positional);
+        }),
+      );
+      yield* Effect.gen(function* prepareSet() {
+        yield* TestClock.setTime(now);
+        const db = yield* makeWithDefaults();
+        // @ts-expect-error The scripted database lacks only Core's private scope brand.
+        yield* catalogQuantityHandoffForScope(db, scope).prepareTogether(selections.map(priced));
+      }).pipe(
+        Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provideMerge(Reactivity.layer))),
+        Effect.provide(NodeCrypto.layer),
+      );
+      const lastLock = statements.findLastIndex((text) => text.includes('for share'));
+      const observations = statements.flatMap((text, index) =>
+        text.includes('left join "catalog"."product_unit_rule_revisions"') ? [index] : [],
+      );
+      expect(lastLock).toBeGreaterThan(-1);
+      expect(observations).toHaveLength(2);
+      expect(observations.every((index) => index > lastLock)).toBe(true);
+    }),
+);
+
+const statementsOf = (asked: readonly { readonly statements: number }[]) =>
+  asked.reduce((total, { statements }) => total + statements, 0);
+
+it.effect('answers a mixed set of Pricing questions as each question alone, in far fewer statements', () =>
+  Effect.gen(function* mixedQuestions() {
+    const stored = changed('productVariants', { lifecycleState: 'RETIRED' }, ({ variantId }) => variantId === small);
+    const prepared = yield* singleHandoffs(ready, selections);
+    const handoffs = prepared.result.flatMap((handoff) => (handoff.status === 'READY' ? [handoff] : []));
+    const [retired, current, another, last] = handoffs;
+    assert(retired !== undefined && current !== undefined && another !== undefined && last !== undefined);
+    const quantityOf = (handoff: typeof current, quantityBasis = handoff.quantityBasis) => ({
+      effectiveAt: handoff.evidence.assessedAt,
+      handoff,
+      price: { quantity: '1', quantityBasis },
+    });
+    const quantities = [
+      quantityOf(current),
+      quantityOf(retired),
+      // Another purpose reads its own rows.
+      quantityOf({ ...another, evidence: { ...another.evidence, purpose: 'PURCHASE_ACCEPTANCE' } }),
+      quantityOf(last, current.quantityBasis),
+      quantityOf(another),
+    ];
+    const equivalenceOf = (anchor: typeof current, ...members: readonly (typeof current)[]) => ({
+      anchorSelection: anchor.selection,
+      effectiveAt: anchor.evidence.assessedAt,
+      members: members.map((handoff, index) => ({ handoff, occurrenceId: `line-${index}` })),
+    });
+    const equivalences = [
+      equivalenceOf(current, current),
+      equivalenceOf(current, retired),
+      equivalenceOf(another, another, another),
+      equivalenceOf(last, { ...last, hierarchyRevision: 'commerce.catalog.hierarchy:superseded' }),
+    ];
+    const askQuantities = (questions: typeof quantities) =>
+      over(stored, (transaction) =>
+        readQuantityBasisCompatibility({ questions }, tenantId, catalogQuantityHandoffForScope(transaction, scope)),
+      );
+    const askEquivalences = (questions: typeof equivalences) =>
+      over(stored, (transaction) =>
+        readPricingPurposeEquivalence({ questions }, tenantId, catalogQuantityHandoffForScope(transaction, scope)),
+      );
+
+    const quantitySet = yield* askQuantities(quantities);
+    expect(quantitySet.result.answers.map(({ outcome }) => outcome)).toEqual([
+      'NO_CONVERSION_REQUIRED',
+      'INVALID',
+      'UNVERIFIABLE',
+      'UNVERIFIABLE',
+      'NO_CONVERSION_REQUIRED',
+    ]);
+    const quantitiesAlone = yield* Effect.forEach(quantities, (question) => askQuantities([question]), {
+      concurrency: 1,
+    });
+    expect(encoded(quantitySet.result.answers)).toBe(encoded(quantitiesAlone.flatMap(({ result }) => result.answers)));
+
+    const equivalenceSet = yield* askEquivalences(equivalences);
+    expect(equivalenceSet.result.answers.map(({ outcome }) => outcome)).toEqual([
+      'CATALOG_EQUIVALENCE_CONFIRMED',
+      'CATALOG_EQUIVALENCE_UNVERIFIABLE',
+      'CATALOG_EQUIVALENCE_CONFIRMED',
+      'CATALOG_EQUIVALENCE_STALE',
+    ]);
+    const equivalencesAlone = yield* Effect.forEach(equivalences, (question) => askEquivalences([question]), {
+      concurrency: 1,
+    });
+    expect(encoded(equivalenceSet.result.answers)).toBe(
+      encoded(equivalencesAlone.flatMap(({ result }) => result.answers)),
+    );
+    expect(quantitySet.statements).toBeLessThan(statementsOf(quantitiesAlone));
+    // Three passes of a set, against two or three for every question.
+    expect(equivalenceSet.statements).toBeLessThan(statementsOf(equivalencesAlone) / 2);
   }),
 );
 

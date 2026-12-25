@@ -5,8 +5,8 @@ import {
   PricingMaterialEvidenceFenceSourceSchema,
 } from '@app/pricing-contracts/domain/material-evidence';
 import { assemblePricingMaterialEvidence } from '../../src/services/material-evidence-assembly.service.ts';
-import { PricingPurposeEquivalenceResponseSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
-import { QuantityBasisCompatibilityResponseSchema } from '@app/catalog/api/quantity-basis-compatibility';
+import { PricingPurposeEquivalenceAnswerSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import { QuantityBasisCompatibilityAnswerSchema } from '@app/catalog/api/quantity-basis-compatibility';
 import { PricingCurrentMarketEvidenceResponseSchema } from '@app/commerce-market-catalog/api/pricing-current-market-evidence';
 import { PricingSourceEvidenceVerifiedPresentSchema } from '@app/pricing-contracts/domain/source-revision-evidence';
 import { makeCurrentPricingDecisionEvaluationService } from '../../src/services/current-pricing-decision-evaluation.service.ts';
@@ -649,7 +649,7 @@ const declaredQuantity1279: CurrentPricingDecisionAttemptSourcePorts['catalogQua
       Object.assign(endpoints, { tier });
       Object.assign(predicate, { tier });
     }
-    return Schema.decodeUnknownEffect(QuantityBasisCompatibilityResponseSchema)({
+    return Schema.decodeUnknownEffect(QuantityBasisCompatibilityAnswerSchema)({
       completeness: {
         observedAt: effectiveAt,
         ownerRevision: generation,
@@ -886,7 +886,7 @@ const declaredExternal1279 = Effect.fn('test.1279.declaredExternal')(function* d
     effectiveAt: at,
     members: [{ handoff: originalHandoff, occurrenceId: line.occurrenceId }],
   };
-  const equivalenceResponse = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)({
+  const equivalenceResponse = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)({
     assessments: [
       { handoff, role: 'ANCHOR' },
       { handoff, occurrenceId: line.occurrenceId, role: 'MEMBER' },

@@ -1,8 +1,8 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { QuantityBasisCompatibilityResponseSchema } from '../../shared/apis/quantity-basis-compatibility.ts';
-import type { QuantityBasisCompatibilityResponse } from '../../shared/apis/quantity-basis-compatibility.ts';
+import { QuantityBasisCompatibilityAnswerSchema } from '../../shared/apis/quantity-basis-compatibility.ts';
+import type { QuantityBasisCompatibilityAnswer } from '../../shared/apis/quantity-basis-compatibility.ts';
 import { CatalogQuantityHandoffReadySchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import {
@@ -95,7 +95,7 @@ const request = () => ({
   price: { quantity: '1', quantityBasis },
   tier: { quantity: '2', quantityBasis },
 });
-type NoConversionDecision = Extract<QuantityBasisCompatibilityResponse, { outcome: 'NO_CONVERSION_REQUIRED' }>;
+type NoConversionDecision = Extract<QuantityBasisCompatibilityAnswer, { outcome: 'NO_CONVERSION_REQUIRED' }>;
 const physicalMapping = (
   result: NoConversionDecision,
   role: 'PRICE' | 'PURCHASE',
@@ -115,7 +115,7 @@ describe('Catalog Quantity basis compatibility', () => {
   it('confirms only one exact Product Unit rule basis without synthesizing conversion evidence', () => {
     const result = assessQuantityBasisCompatibility(request(), handoff);
     expect(result.outcome).toBe('NO_CONVERSION_REQUIRED');
-    expect(Schema.is(QuantityBasisCompatibilityResponseSchema)(result)).toBe(true);
+    expect(Schema.is(QuantityBasisCompatibilityAnswerSchema)(result)).toBe(true);
     if (result.outcome !== 'NO_CONVERSION_REQUIRED') {
       return;
     }
@@ -181,7 +181,7 @@ describe('Catalog Quantity basis compatibility', () => {
         predicateRef: handoff.completeness.scope.predicateRef,
       },
     });
-    expect(Schema.is(QuantityBasisCompatibilityResponseSchema)(result)).toBe(true);
+    expect(Schema.is(QuantityBasisCompatibilityAnswerSchema)(result)).toBe(true);
   });
 
   describe('plain package Pricing leases', () => {
@@ -214,7 +214,7 @@ describe('Catalog Quantity basis compatibility', () => {
         currentnessEvidence: { validUntil: end },
         outcome: 'NO_CONVERSION_REQUIRED',
       });
-      expect(Schema.is(QuantityBasisCompatibilityResponseSchema)(result)).toBe(true);
+      expect(Schema.is(QuantityBasisCompatibilityAnswerSchema)(result)).toBe(true);
     });
 
     it('rejects missing, shortened, expired, wrong-purpose or inconsistent proofs', () => {
@@ -242,7 +242,7 @@ describe('Catalog Quantity basis compatibility', () => {
       leased('2026-09-27T12:05:01.000Z', '2026-09-27T12:15:00.000Z'),
     );
     expect(result).toMatchObject({ currentness: { validUntil: end }, outcome: 'NO_CONVERSION_REQUIRED' });
-    expect(Schema.is(QuantityBasisCompatibilityResponseSchema)(result)).toBe(true);
+    expect(Schema.is(QuantityBasisCompatibilityAnswerSchema)(result)).toBe(true);
   });
 
   it('fails unverifiable when a Price or Tier requires an owner mapping Catalog does not store', () => {
@@ -261,7 +261,7 @@ describe('Catalog Quantity basis compatibility', () => {
       throw new Error('Fixture must resolve without conversion');
     }
     expect(
-      Schema.is(QuantityBasisCompatibilityResponseSchema)({
+      Schema.is(QuantityBasisCompatibilityAnswerSchema)({
         ...result,
         endpoints: {
           ...result.endpoints,
@@ -317,9 +317,9 @@ describe('Catalog Quantity basis compatibility', () => {
         },
       ],
     } as const;
-    expect(Schema.is(QuantityBasisCompatibilityResponseSchema)(compatible)).toBe(false);
+    expect(Schema.is(QuantityBasisCompatibilityAnswerSchema)(compatible)).toBe(false);
     expect(
-      Schema.is(QuantityBasisCompatibilityResponseSchema)({
+      Schema.is(QuantityBasisCompatibilityAnswerSchema)({
         ...compatible,
         mappings: [physicalMapping(result, 'PURCHASE', physicalFrom), physicalMapping(result, 'PRICE', physicalTo)],
       }),
@@ -340,7 +340,7 @@ describe('Catalog Quantity basis compatibility', () => {
       revision: 1,
     };
     expect(
-      Schema.is(QuantityBasisCompatibilityResponseSchema)({
+      Schema.is(QuantityBasisCompatibilityAnswerSchema)({
         ...result,
         mappings: [physicalMapping(result, 'PURCHASE', physicalFrom), physicalMapping(result, 'PRICE', physicalTo)],
         outcome: 'COMPATIBLE_CONVERSION',
@@ -383,7 +383,7 @@ describe('Catalog Quantity basis compatibility', () => {
     expect(unavailable).not.toHaveProperty('observedAt');
     expect(unavailable).not.toHaveProperty('ownerRevision');
     expect(unavailable).not.toHaveProperty('source');
-    expect(Schema.is(QuantityBasisCompatibilityResponseSchema)(unavailable)).toBe(true);
+    expect(Schema.is(QuantityBasisCompatibilityAnswerSchema)(unavailable)).toBe(true);
   });
 
   it('keeps unobserved invalid and unverifiable preparation failures free of caller-reissued owner evidence', () => {
@@ -399,7 +399,7 @@ describe('Catalog Quantity basis compatibility', () => {
       });
       expect(result).not.toHaveProperty('generation');
       expect(result).not.toHaveProperty('observedAt');
-      expect(Schema.is(QuantityBasisCompatibilityResponseSchema)(result)).toBe(true);
+      expect(Schema.is(QuantityBasisCompatibilityAnswerSchema)(result)).toBe(true);
     }
   });
 
@@ -409,7 +409,7 @@ describe('Catalog Quantity basis compatibility', () => {
       throw new Error('Fixture must resolve without conversion');
     }
     expect(
-      Schema.is(QuantityBasisCompatibilityResponseSchema)({
+      Schema.is(QuantityBasisCompatibilityAnswerSchema)({
         ...result,
         verificationReceipt: {
           ...result.verificationReceipt,

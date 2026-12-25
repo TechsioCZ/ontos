@@ -182,7 +182,7 @@ const evaluate = Effect.fn('test.evaluateOwnerCalls')(function* evaluate(
 const total = ({ equivalence, market, priceGroup, purchaseContext, quantity }: ReturnType<Owners['asked']>) =>
   equivalence + market + priceGroup + purchaseContext + quantity;
 
-it.effect('asks each owner question no Variant changes once per phase for three alternatives, with equal answers', () =>
+it.effect('calls each owner operation once per phase for three alternatives, with equal answers', () =>
   Effect.gen(function* countsOwnerCalls() {
     yield* TestClock.setTime(start);
     const alternatives = [yield* alternative('A'), yield* alternative('B'), yield* alternative('C')];
@@ -199,14 +199,14 @@ it.effect('asks each owner question no Variant changes once per phase for three 
       quantity: 3,
     });
     expect(together.evidenceCalls).toEqual({
-      credentials: 8,
-      equivalence: 3,
+      credentials: 4,
+      equivalence: 1,
       market: 1,
       priceGroup: 1,
       purchaseContext: 0,
-      quantity: 3,
+      quantity: 1,
     });
-    // Both phases are asked in full: every shared question is put once in each.
+    // Both phases are asked in full: every owner is called once for each question in each.
     expect(separate.fenceCalls).toEqual({
       credentials: 30,
       equivalence: 6,
@@ -216,14 +216,14 @@ it.effect('asks each owner question no Variant changes once per phase for three 
       quantity: 6,
     });
     expect(together.fenceCalls).toEqual({
-      credentials: 18,
-      equivalence: 6,
+      credentials: 10,
+      equivalence: 2,
       market: 2,
       priceGroup: 2,
       purchaseContext: 2,
-      quantity: 6,
+      quantity: 2,
     });
-    expect([separate, together].map((run) => total(run.evidenceCalls) + total(run.fenceCalls))).toEqual([42, 26]);
+    expect([separate, together].map((run) => total(run.evidenceCalls) + total(run.fenceCalls))).toEqual([42, 14]);
   }),
 );
 

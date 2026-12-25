@@ -102,6 +102,12 @@ export const CatalogQuantityHandoffSchema = Schema.Union([
 ]);
 export type CatalogQuantityHandoff = typeof CatalogQuantityHandoffSchema.Type;
 
+/**
+ * How many questions about handoffs one Pricing read of Catalog answers; a larger set is asked in parts. Pricing asks
+ * for sixteen lines of a decision at once, or for one line each of up to six purchases it compares.
+ */
+export const CATALOG_PRICING_QUESTIONS_MAXIMUM = 16;
+
 /** Catalog leases an unscheduled Pricing meaning for five to ten minutes on a stable grid. */
 export const pricingLeaseEnd = (assessedAt: string): string => {
   const pricingLeaseStep = Duration.toMillis(Duration.minutes(5));

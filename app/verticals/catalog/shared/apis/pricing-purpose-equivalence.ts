@@ -6,7 +6,13 @@ import {
   PricingPurposeEquivalenceRequestSchema,
   PricingPurposeEquivalenceResponseSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import type {
+  PricingPurposeEquivalenceAnswerSchema,
+  PricingPurposeEquivalenceQuestionSchema,
+} from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 
+export type PricingPurposeEquivalenceQuestion = typeof PricingPurposeEquivalenceQuestionSchema.Type;
+export type PricingPurposeEquivalenceAnswer = typeof PricingPurposeEquivalenceAnswerSchema.Type;
 export type PricingPurposeEquivalenceRequest = typeof PricingPurposeEquivalenceRequestSchema.Type;
 export type PricingPurposeEquivalenceResponse = typeof PricingPurposeEquivalenceResponseSchema.Type;
 

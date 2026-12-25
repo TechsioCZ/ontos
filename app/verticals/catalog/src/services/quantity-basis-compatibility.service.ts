@@ -9,16 +9,16 @@ import type {
 import { CatalogQuantityBasisSchema, pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import type {
-  QuantityBasisCompatibilityRequest,
-  QuantityBasisCompatibilityResponse,
+  QuantityBasisCompatibilityQuestion,
+  QuantityBasisCompatibilityAnswer,
 } from '../../shared/apis/quantity-basis-compatibility.ts';
 
-type NoConversionDecision = Extract<QuantityBasisCompatibilityResponse, { readonly outcome: 'NO_CONVERSION_REQUIRED' }>;
+type NoConversionDecision = Extract<QuantityBasisCompatibilityAnswer, { readonly outcome: 'NO_CONVERSION_REQUIRED' }>;
 
 const sameBasis = Schema.toEquivalence(CatalogQuantityBasisSchema);
 const sameSelection = Schema.toEquivalence(CatalogSelectionSchema);
 
-const compatibilityEvidence = (request: QuantityBasisCompatibilityRequest, observed: CatalogQuantityHandoffReady) => {
+const compatibilityEvidence = (question: QuantityBasisCompatibilityQuestion, observed: CatalogQuantityHandoffReady) => {
   const { completeness, evidence: observedEvidence, ownerRevision } = observed;
   const currentness: NoConversionDecision['currentness'] = {
     observedAt: observedEvidence.assessedAt,
@@ -33,18 +33,18 @@ const compatibilityEvidence = (request: QuantityBasisCompatibilityRequest, obser
     scope: { predicateRef },
   } = completeness;
   const predicate = {
-    effectiveAt: request.effectiveAt,
-    price: request.price,
+    effectiveAt: question.effectiveAt,
+    price: question.price,
     requestedQuantity: observed.quantity.requested,
     requestedQuantityBasis: observed.quantityBasis,
     requestedUnitRef: observed.unitRef,
     selection: observed.selection,
   };
-  if (request.tier !== undefined) {
-    Object.assign(predicate, { tier: request.tier });
+  if (question.tier !== undefined) {
+    Object.assign(predicate, { tier: question.tier });
   }
   const currentnessEvidence = {
-    effectiveAt: request.effectiveAt,
+    effectiveAt: question.effectiveAt,
     generation,
     observedAt: observedEvidence.assessedAt,
     predicateRef,
@@ -58,14 +58,14 @@ const compatibilityEvidence = (request: QuantityBasisCompatibilityRequest, obser
     completeness,
     currentness,
     currentnessEvidence,
-    effectiveAt: request.effectiveAt,
+    effectiveAt: question.effectiveAt,
     equivalentSelectionKey: observed.equivalentSelectionKey,
     generation,
     hierarchyRevision: observed.hierarchyRevision,
     observedAt: observedEvidence.assessedAt,
     ownerModuleId: 'commerce.catalog' as const,
     ownerRevision,
-    requestedOwnerRevision: request.handoff.ownerRevision,
+    requestedOwnerRevision: question.handoff.ownerRevision,
     requestedQuantity: observed.quantity.requested,
     requestedQuantityBasis: observed.quantityBasis,
     requestedUnitRef: observed.unitRef,
@@ -92,7 +92,7 @@ const currentMeaningMatches = (requested: CatalogQuantityHandoffReady, current: 
   sameBasis(requested.quantityBasis, current.quantityBasis);
 
 const confirmsPackageLease = (
-  { effectiveAt, handoff }: QuantityBasisCompatibilityRequest,
+  { effectiveAt, handoff }: QuantityBasisCompatibilityQuestion,
   current: CatalogQuantityHandoffReady,
 ) => {
   const originalEnd = packagePricingLeaseEnd(handoff);
@@ -115,60 +115,60 @@ const endpoint = (quantity: string, quantityBasis: CatalogQuantityBasis) => ({ q
  * currently persist; it therefore fails closed instead of inferring from a code, label, or SKU.
  */
 export const assessQuantityBasisCompatibility = (
-  request: QuantityBasisCompatibilityRequest,
+  question: QuantityBasisCompatibilityQuestion,
   current: CatalogQuantityHandoff,
-): QuantityBasisCompatibilityResponse => {
+): QuantityBasisCompatibilityAnswer => {
   if (current.status !== 'READY') {
     if (current.status === 'INVALID') {
-      return { effectiveAt: request.effectiveAt, outcome: 'INVALID', reason: current.reason };
+      return { effectiveAt: question.effectiveAt, outcome: 'INVALID', reason: current.reason };
     }
     return {
-      effectiveAt: request.effectiveAt,
+      effectiveAt: question.effectiveAt,
       outcome: 'UNVERIFIABLE',
       reason: current.reason,
     };
   }
-  const { handoff } = request;
+  const { handoff } = question;
   const packagePricing = handoff.evidence.purpose === 'PRICING' && isPlainPackageSelection(handoff.selection);
-  if (packagePricing && !confirmsPackageLease(request, current)) {
+  if (packagePricing && !confirmsPackageLease(question, current)) {
     return {
-      effectiveAt: request.effectiveAt,
+      effectiveAt: question.effectiveAt,
       outcome: 'UNVERIFIABLE',
       reason: 'Catalog cannot confirm the original package Pricing lease',
     };
   }
-  if (!currentMeaningMatches(request.handoff, current)) {
+  if (!currentMeaningMatches(question.handoff, current)) {
     return {
-      ...compatibilityEvidence(request, current),
+      ...compatibilityEvidence(question, current),
       outcome: 'UNVERIFIABLE',
       reason: 'The supplied Quantity handoff is not the exact Current Catalog meaning',
     };
   }
-  const candidateBases = [request.price.quantityBasis, request.tier?.quantityBasis].filter(
+  const candidateBases = [question.price.quantityBasis, question.tier?.quantityBasis].filter(
     (basis): basis is CatalogQuantityBasis => basis !== undefined,
   );
   if (!candidateBases.every((basis) => sameBasis(current.quantityBasis, basis))) {
     return {
-      ...compatibilityEvidence(request, current),
+      ...compatibilityEvidence(question, current),
       outcome: 'UNVERIFIABLE',
       reason: 'Catalog has no authoritative stored conversion for the requested Product Unit bases',
     };
   }
   const endpoints: NoConversionDecision['endpoints'] = {
-    price: request.price,
+    price: question.price,
     purchase: endpoint(current.quantity.resulting, current.quantityBasis),
     requested: endpoint(current.quantity.requested, current.quantityBasis),
   };
-  if (request.tier !== undefined) {
-    Object.assign(endpoints, { tier: request.tier });
+  if (question.tier !== undefined) {
+    Object.assign(endpoints, { tier: question.tier });
   }
   // Revalidation may cross a grid step. Confirm the original live lease, never extend it.
   let confirmed = current;
-  const end = request.handoff.evidence.validUntil;
+  const end = question.handoff.evidence.validUntil;
   if (
     current.evidence.purpose === 'PRICING' &&
     end !== undefined &&
-    (packagePricing || end === pricingLeaseEnd(request.effectiveAt)) &&
+    (packagePricing || end === pricingLeaseEnd(question.effectiveAt)) &&
     current.evidence.assessedAt < end &&
     current.evidence.validUntil !== undefined &&
     end < current.evidence.validUntil
@@ -179,15 +179,15 @@ export const assessQuantityBasisCompatibility = (
       evidence: { ...current.evidence, validUntil: end },
     };
   }
-  return { ...compatibilityEvidence(request, confirmed), endpoints, outcome: 'NO_CONVERSION_REQUIRED' };
+  return { ...compatibilityEvidence(question, confirmed), endpoints, outcome: 'NO_CONVERSION_REQUIRED' };
 };
 
 export const quantityBasisUnavailable = (
-  request: QuantityBasisCompatibilityRequest,
+  question: QuantityBasisCompatibilityQuestion,
   cause?: unknown,
-): QuantityBasisCompatibilityResponse => {
-  const result: QuantityBasisCompatibilityResponse = {
-    effectiveAt: request.effectiveAt,
+): QuantityBasisCompatibilityAnswer => {
+  const result: QuantityBasisCompatibilityAnswer = {
+    effectiveAt: question.effectiveAt,
     outcome: 'UNAVAILABLE',
     reason: 'Catalog Quantity basis currentness is temporarily unavailable',
     retryable: true,

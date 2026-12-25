@@ -1,6 +1,6 @@
 import { makeActiveApplicationCompositionService } from '@app/core-runtime';
-import { PricingPurposeEquivalenceResponseSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
-import { QuantityBasisCompatibilityResponseSchema } from '@app/catalog/api/quantity-basis-compatibility';
+import { PricingPurposeEquivalenceAnswerSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import { QuantityBasisCompatibilityAnswerSchema } from '@app/catalog/api/quantity-basis-compatibility';
 import { PricingPurchaseContextVerificationEvidenceSchema } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
 import { PricingCurrentMarketEvidenceResponseSchema } from '@app/commerce-market-catalog/api/pricing-current-market-evidence';
 import { executePricingCurrentMarketEvidenceWithAuthorization } from '@app/commerce-market-catalog/api/pricing-current-market-evidence-client';
@@ -408,7 +408,7 @@ const evaluateWhole = Effect.fn('MarketWholePricing1250.evaluateWhole')(function
     effectiveAt: at,
     members: [{ handoff: line.catalog, occurrenceId: line.occurrenceId }],
   };
-  const catalogResponse = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)({
+  const catalogResponse = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)({
     assessments: [
       { handoff: line.catalog, role: 'ANCHOR' },
       ...catalogRequest.members.map((member) => ({ ...member, role: 'MEMBER' })),
@@ -737,11 +737,12 @@ const evaluateWhole = Effect.fn('MarketWholePricing1250.evaluateWhole')(function
           }),
         execute: (input) =>
           Effect.sync(() => {
-            expect(input).toEqual(catalogRequest);
-            return catalogResponse;
+            expect(input).toEqual({ questions: [catalogRequest] });
+            return { answers: [catalogResponse] };
           }),
         executeCompatibility: () =>
-          Schema.decodeUnknownEffect(QuantityBasisCompatibilityResponseSchema)(setup.quantityBasis.evidence).pipe(
+          Schema.decodeUnknownEffect(QuantityBasisCompatibilityAnswerSchema)(setup.quantityBasis.evidence).pipe(
+            Effect.map((answer) => ({ answers: [answer] })),
             Effect.orDie,
           ),
       },

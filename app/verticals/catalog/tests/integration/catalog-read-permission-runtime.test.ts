@@ -129,8 +129,10 @@ const nativeInputs = (
     unitRef,
   };
   return {
-    compatibility: { effectiveAt, handoff, price: { quantity: '1', quantityBasis } },
-    equivalence: { anchorSelection: selection, effectiveAt, members: [{ handoff, occurrenceId: 'single-member' }] },
+    compatibility: { questions: [{ effectiveAt, handoff, price: { quantity: '1', quantityBasis } }] },
+    equivalence: {
+      questions: [{ anchorSelection: selection, effectiveAt, members: [{ handoff, occurrenceId: 'single-member' }] }],
+    },
     media: { target: productRef },
     preparation: { amount: '2', purpose: 'PRICING', selection },
   };
@@ -158,7 +160,9 @@ const nativeReadCases = [
         transport: { correlationId: 'catalog-native-targets' },
       })
       .pipe(
-        Effect.tap((result) => Effect.sync(() => expect(result.outcome).toBe('INVALID'))),
+        Effect.tap(({ answers }) =>
+          Effect.sync(() => expect(answers.map(({ outcome }) => outcome)).toEqual(['INVALID'])),
+        ),
         Effect.asVoid,
       ),
   (runtime: ReadRuntimeService, principal: TrustedPrincipalContext, inputs: NativeReadInputs) =>
@@ -170,7 +174,12 @@ const nativeReadCases = [
         transport: { correlationId: 'catalog-native-targets' },
       })
       .pipe(
-        Effect.tap((result) => Effect.sync(() => expect(result.outcome).not.toBe('CATALOG_EQUIVALENCE_CONFIRMED'))),
+        Effect.tap(({ answers }) =>
+          Effect.sync(() => {
+            expect(answers).toHaveLength(1);
+            expect(answers[0]?.outcome).not.toBe('CATALOG_EQUIVALENCE_CONFIRMED');
+          }),
+        ),
         Effect.asVoid,
       ),
   (runtime: ReadRuntimeService, principal: TrustedPrincipalContext, inputs: NativeReadInputs) =>

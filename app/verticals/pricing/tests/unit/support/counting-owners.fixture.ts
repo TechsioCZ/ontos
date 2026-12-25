@@ -1,4 +1,7 @@
-import type { PricingPurposeEquivalenceRequest } from '@app/catalog/api/pricing-purpose-equivalence';
+import type {
+  PricingPurposeEquivalenceQuestion,
+  PricingPurposeEquivalenceRequest,
+} from '@app/catalog/api/pricing-purpose-equivalence';
 import type { QuantityBasisCompatibilityRequest } from '@app/catalog/api/quantity-basis-compatibility';
 import {
   CustomerPriceGroupResolutionResponseSchema,
@@ -80,6 +83,69 @@ export const OwnerCallSchema = Schema.Literals([
 ]);
 export type OwnerCall = typeof OwnerCallSchema.Type;
 
+const answerEquivalence = (request: PricingPurposeEquivalenceQuestion, observedAt: string) => {
+  const [member] = request.members;
+  assert(member !== undefined);
+  const { handoff: supplied, occurrenceId } = member;
+  // The owner assesses the same selection again, now.
+  const handoff = {
+    ...supplied,
+    completeness: { ...supplied.completeness, observedAt },
+    evidence: {
+      ...supplied.evidence,
+      assessedAt: observedAt,
+      membership: { ...supplied.evidence.membership, observedAt },
+    },
+  };
+  const { effectiveAt } = request;
+  const generation = 'catalog:owner-calls:generation';
+  const predicateRef = `catalog:owner-calls:equivalence:${occurrenceId}`;
+  const target = {
+    quantityBasis: handoff.quantityBasis,
+    requestedQuantity: handoff.quantity.requested,
+    selection: handoff.selection,
+  };
+  return {
+    assessments: [
+      { handoff, role: 'ANCHOR' },
+      { handoff, occurrenceId, role: 'MEMBER' },
+    ],
+    currentness: { effectiveAt, observedAt, status: 'CURRENT', validThrough },
+    currentnessEvidence: {
+      effectiveAt,
+      generation,
+      observedAt,
+      predicateRef,
+      revalidatedAt: observedAt,
+      validThrough,
+      verificationMode: 'OWNER_CURRENT_QUANTITY_REVALIDATED',
+    },
+    evidence: {
+      anchorSelection: handoff.selection,
+      assessmentId: `catalog:owner-calls:assessment:${occurrenceId}`,
+      effectiveAt,
+      members: [{ occurrenceId, selection: handoff.selection }],
+      observedAt,
+      ownerModuleId: 'commerce.catalog',
+      ownerRevision: 'catalog:owner-calls:revision',
+      purpose: 'PRICING',
+      status: 'CONFIRMED',
+      validThrough,
+    },
+    generation,
+    outcome: 'CATALOG_EQUIVALENCE_CONFIRMED',
+    verificationReceipt: {
+      generation,
+      issuedAt: observedAt,
+      ownerModuleId: 'commerce.catalog',
+      ownerRevision: 'catalog:owner-calls:revision',
+      predicate: { anchor: target, effectiveAt, members: [{ ...target, occurrenceId }], purpose: 'PRICING' },
+      predicateRef,
+      verificationRef: `catalog:owner-calls:verification:${occurrenceId}`,
+    },
+  };
+};
+
 /**
  * Owners that answer their published contracts at the instant they are asked and count what they are asked.
  * `pace` runs after a call is counted and before it is answered, so a test decides when an owner answers.
@@ -110,89 +176,31 @@ export const countingOwners = (
         return { baseUrl: new URL('https://owner.example.test/'), credential: Redacted.make(`grant-${credentials}`) };
       }),
     );
-  const equivalence = (request: PricingPurposeEquivalenceRequest) =>
-    Effect.gen(function* answerEquivalence() {
-      const observedAt = yield* ask('equivalence');
-      const [member] = request.members;
-      assert(member !== undefined);
-      const { handoff: supplied, occurrenceId } = member;
-      // The owner assesses the same selection again, now.
-      const handoff = {
-        ...supplied,
-        completeness: { ...supplied.completeness, observedAt },
-        evidence: {
-          ...supplied.evidence,
-          assessedAt: observedAt,
-          membership: { ...supplied.evidence.membership, observedAt },
-        },
-      };
-      const { effectiveAt } = request;
-      const generation = 'catalog:owner-calls:generation';
-      const predicateRef = `catalog:owner-calls:equivalence:${occurrenceId}`;
-      const target = {
-        quantityBasis: handoff.quantityBasis,
-        requestedQuantity: handoff.quantity.requested,
-        selection: handoff.selection,
-      };
-      return {
-        assessments: [
-          { handoff, role: 'ANCHOR' },
-          { handoff, occurrenceId, role: 'MEMBER' },
-        ],
-        currentness: { effectiveAt, observedAt, status: 'CURRENT', validThrough },
-        currentnessEvidence: {
-          effectiveAt,
-          generation,
-          observedAt,
-          predicateRef,
-          revalidatedAt: observedAt,
-          validThrough,
-          verificationMode: 'OWNER_CURRENT_QUANTITY_REVALIDATED',
-        },
-        evidence: {
-          anchorSelection: handoff.selection,
-          assessmentId: `catalog:owner-calls:assessment:${occurrenceId}`,
-          effectiveAt,
-          members: [{ occurrenceId, selection: handoff.selection }],
-          observedAt,
-          ownerModuleId: 'commerce.catalog',
-          ownerRevision: 'catalog:owner-calls:revision',
-          purpose: 'PRICING',
-          status: 'CONFIRMED',
-          validThrough,
-        },
-        generation,
-        outcome: 'CATALOG_EQUIVALENCE_CONFIRMED',
-        verificationReceipt: {
-          generation,
-          issuedAt: observedAt,
-          ownerModuleId: 'commerce.catalog',
-          ownerRevision: 'catalog:owner-calls:revision',
-          predicate: { anchor: target, effectiveAt, members: [{ ...target, occurrenceId }], purpose: 'PRICING' },
-          predicateRef,
-          verificationRef: `catalog:owner-calls:verification:${occurrenceId}`,
-        },
-      };
-    });
-  const quantity = ({ effectiveAt, handoff }: QuantityBasisCompatibilityRequest) =>
+  const equivalence = ({ questions }: PricingPurposeEquivalenceRequest) =>
+    ask('equivalence').pipe(
+      Effect.map((observedAt) => ({ answers: questions.map((question) => answerEquivalence(question, observedAt)) })),
+    );
+  const quantity = ({ questions }: QuantityBasisCompatibilityRequest) =>
     ask('quantity').pipe(
       Effect.map((observedAt) => ({
-        ...compatibility,
-        completeness: { ...handoff.completeness, observedAt },
-        currentness: { ...compatibility.currentness, observedAt },
-        currentnessEvidence: {
-          ...compatibility.currentnessEvidence,
+        answers: questions.map(({ effectiveAt, handoff }) => ({
+          ...compatibility,
+          completeness: { ...handoff.completeness, observedAt },
+          currentness: { ...compatibility.currentness, observedAt },
+          currentnessEvidence: {
+            ...compatibility.currentnessEvidence,
+            effectiveAt,
+            observedAt,
+            revalidatedAt: observedAt,
+          },
           effectiveAt,
           observedAt,
-          revalidatedAt: observedAt,
-        },
-        effectiveAt,
-        observedAt,
-        verificationReceipt: {
-          ...compatibility.verificationReceipt,
-          issuedAt: observedAt,
-          predicate: { ...compatibility.verificationReceipt.predicate, effectiveAt },
-        },
+          verificationReceipt: {
+            ...compatibility.verificationReceipt,
+            issuedAt: observedAt,
+            predicate: { ...compatibility.verificationReceipt.predicate, effectiveAt },
+          },
+        })),
       })),
     );
   const market = (request: PricingCurrentMarketEvidenceRequest) =>
