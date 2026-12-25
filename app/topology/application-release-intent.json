@@ -34,6 +34,9 @@
       "appId": "inventory"
     },
     {
+      "appId": "availability"
+    },
+    {
       "appId": "tax"
     },
     {

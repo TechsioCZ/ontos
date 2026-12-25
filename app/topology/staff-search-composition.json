@@ -246,6 +246,10 @@
       ]
     },
     {
+      "moduleId": "commerce.availability",
+      "staffSearch": []
+    },
+    {
       "moduleId": "commerce.cart",
       "staffSearch": [
         {

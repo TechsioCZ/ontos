@@ -12,6 +12,7 @@ import { symmyIntegrationManifest } from '../../verticals/symmy-integration/vert
 import { AKROS_CUSTOMER_TARGET } from './prepare-akros-customer.mts';
 import {
   AKROS_PLAYGROUND_TENANT_ID,
+  commerceOfferModuleKeys,
   contentModuleKey,
   sellingModuleKeys,
   stageActivationScopes,
@@ -22,14 +23,22 @@ import {
 } from './stage-tenant-modules.mts';
 
 const tax = 'commerce.tax';
+const assortment = 'commerce.assortment';
 const selling = ['demo.merchandise', 'finance.billing'];
-it('the release derives its Tenants from a rule, never from a list: Tax wherever a Tenant sells or invoices, Content wherever Symmy feeds the AKROS playground', () => {
+it('the release derives its Tenants from a rule, never from a list: Tax wherever a Tenant sells or invoices, Content, Delivery, Assortment and Availability wherever Symmy feeds the AKROS playground', () => {
   expect(stageReleaseModuleRules).toEqual([
     { moduleKey: tax, whereActive: selling },
     { moduleKey: contentModuleKey, whereActive: [symmyModuleKey] },
+    { moduleKey: 'commerce.delivery', whereActive: [symmyModuleKey] },
+    { moduleKey: assortment, whereActive: [symmyModuleKey] },
+    { moduleKey: 'commerce.availability', whereActive: [symmyModuleKey] },
   ]);
   expect([...sellingModuleKeys]).toEqual(selling);
-  expect(stageReleaseModuleRules.map(({ moduleKey }) => moduleKey)).toEqual([taxModuleKey, contentModuleKey]);
+  expect(stageReleaseModuleRules.map(({ moduleKey }) => moduleKey)).toEqual([
+    taxModuleKey,
+    contentModuleKey,
+    ...commerceOfferModuleKeys,
+  ]);
 });
 
 it('Finance Billing and Merchandise install Tax with them, exactly the modules the release rule names', () => {
@@ -61,7 +70,7 @@ const scopeOf = (tenantId: string) =>
 
 it('the AKROS playground activates exactly Symmy and the native owners its agreed routes call, never Tax or Assortment imports', () => {
   const symmy = 'integration.symmy';
-  const notActivated = ['commerce.assortment', tax];
+  const notActivated = [assortment, tax];
   const writeOwners = symmyIntegrationManifest.requirements?.operations.map(({ provider }) => provider.moduleId) ?? [];
   // The Tax and Assortment imports are declared by the manifest, and are exactly what this list leaves out.
   expect(notActivated.every((moduleId) => writeOwners.includes(moduleId))).toBe(true);
@@ -82,11 +91,11 @@ it('the AKROS playground activates exactly Symmy and the native owners its agree
 
 it('only the AKROS playground scope grows: Tax, the Symmy modules and Content, and every other Tenant keeps its reviewed list', () => {
   expect(scopeOf(AKROS_PLAYGROUND_TENANT_ID)).toEqual([tax, ...symmyAkrosModuleKeys, contentModuleKey]);
-  expect(scopeOf(AKROS_PLAYGROUND_TENANT_ID)).not.toContain('commerce.assortment');
+  expect(scopeOf(AKROS_PLAYGROUND_TENANT_ID)).not.toContain(assortment);
   expect(scopeOf(demoTenantId)).toEqual([marketCatalog, 'commerce.storefront-registry', tax, 'projects.core']);
   expect(scopeOf(N1_TENANT_ID)).toEqual([tax, 'work.tasks']);
-  // A release installs Tax and Content only: activating Symmy itself is a reviewed operator step, never a release rule.
-  expect(stageReleaseModuleRules.map(({ moduleKey }) => moduleKey)).toEqual([tax, contentModuleKey]);
+  // Activating Symmy itself is a reviewed operator step, never a release rule.
+  expect(stageReleaseModuleRules.map(({ moduleKey }) => moduleKey)).not.toContain(symmyModuleKey);
 });
 
 it('fails only on a module it could not install or project', () => {
