@@ -7,6 +7,8 @@ import { callAnswer } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Clock, DateTime, Effect, Option, Predicate, Schema } from 'effect';
+import { DeliveryMethodRefSchema } from '../../shared/resources/delivery-method.ts';
+import { PickupSnapshotSchema } from '../../shared/domain/pickup.ts';
 import type { CheckoutRequest } from '../../shared/domain/checkout.ts';
 import type { Purchase } from '../../shared/domain/applicability.ts';
 import { DeliveryEvidenceUnavailable, optionalField } from '../domain/delivery-evidence.ts';
@@ -230,7 +232,7 @@ const exactCart = Effect.fn('Delivery.exactCart')(function* exactCart(
 });
 const occurrence = (line: Verified['occurrences'][number], prepared: Verified['purchase']['quantities'][number]) => {
   const { quantity, selection, selectionId } = line;
-  const { availability, pricing, resulting, selectionRef, ...catalog } = prepared;
+  const { availability, pricing, resulting, selectionRef, weight, ...catalog } = prepared;
   return {
     availability,
     catalog: { ...catalog, selectionRef },
@@ -240,6 +242,7 @@ const occurrence = (line: Verified['occurrences'][number], prepared: Verified['p
     resulting,
     selectionRef,
     variantRef: selection.variantRef.resourceId,
+    ...optionalField('weight', weight),
     ...optionalField('configurationRef', selection.configuration === undefined ? undefined : selectionRef),
     ...optionalField(
       'package',
@@ -298,6 +301,7 @@ const purchaseOf = Effect.fn('Delivery.purchaseOf')(function* purchaseOf(
       validUntil: p.goods.validUntil,
     },
     revision: p.revision,
+    ...optionalField('shipment', p.shipment),
     sourceRef: p.sourceRef,
     state: 'CURRENT',
     storefrontId: p.storefrontId,
@@ -350,6 +354,14 @@ const sameProposal = (input: CheckoutRequest, owner: Resolved, cart: Verified, b
 const outsideValidity = (decidedAt: string, validUntil: string, now: number) =>
   instant(decidedAt) > now || instant(validUntil) <= now;
 
+const explicitChoice = (choice: CheckoutRequest['destinationChoice']) => {
+  if (choice === undefined || choice.kind === 'SAVED_ADDRESS') {
+    return choice;
+  }
+  return choice.pickupDestinationRef === undefined
+    ? { ...choice, kind: 'ONE_TIME' }
+    : { kind: 'PICKUP', pickupDestinationRef: choice.pickupDestinationRef };
+};
 const destinationRequest = (input: CheckoutRequest, owner: Resolved, cart: Verified) => {
   const { destinationChoice } = input;
   return Schema.decodeUnknownEffect(deliveryDestinationResolutionOperation.request)({
@@ -367,12 +379,106 @@ const destinationRequest = (input: CheckoutRequest, owner: Resolved, cart: Verif
       owner.subject.kind === 'GUEST'
         ? owner.subject
         : { kind: 'PROFILE', profile: { ...owner.subject.authorizationSubject, profileRef: owner.subject.profileRef } },
-    ...optionalField(
-      'explicitChoice',
-      destinationChoice === undefined ? undefined : { ...destinationChoice, kind: 'ONE_TIME' },
-    ),
+    ...optionalField('explicitChoice', explicitChoice(destinationChoice)),
   }).pipe(Effect.mapError((cause) => new DeliveryEvidenceUnavailable({ cause, reason: 'MISSING_INPUT' })));
 };
+type DestinationAnswer = Extract<
+  (typeof deliveryDestinationResolutionOperation.response.Type)['resolution'],
+  { kind: 'DELIVERY_DESTINATION_RESOLVED' }
+>;
+const resolvePickup = Effect.fn('Delivery.resolvePickup')(function* resolvePickup(
+  snapshot: Extract<DestinationAnswer['decisionBundle']['destination'], { kind: 'PICKUP' }>['pickup'],
+  proposal: DestinationAnswer['decisionBundle']['proposal'],
+  request: typeof deliveryDestinationResolutionOperation.request.Type,
+  choice: CheckoutRequest['destinationChoice'],
+  now: number,
+  validUntil: number,
+  sourceRef: string,
+) {
+  if (proposal.deliveryMethodRef !== undefined && !Schema.is(DeliveryMethodRefSchema)(proposal.deliveryMethodRef)) {
+    return yield* rejected('MISMATCH');
+  }
+  const pickup = yield* Schema.decodeUnknownEffect(PickupSnapshotSchema)(snapshot).pipe(
+    Effect.mapError((cause) => new DeliveryEvidenceUnavailable({ cause, reason: 'UNVERIFIABLE' })),
+  );
+  if (
+    choice !== undefined &&
+    (choice.pickupDestinationRef === undefined ||
+      !Schema.toEquivalence(deliveryDestinationResolutionOperation.request)(request, {
+        ...request,
+        explicitChoice: { kind: 'PICKUP', pickupDestinationRef: pickup.pickupDestinationRef },
+      }))
+  ) {
+    return yield* rejected('MISMATCH');
+  }
+  if (outsideValidity(pickup.validFrom, pickup.validUntil, now)) {
+    return yield* rejected('STALE');
+  }
+  if (choice?.kind === 'MERCHANT' && (proposal.carrierRef !== undefined || proposal.deliveryMethodRef === undefined)) {
+    return yield* rejected('MISMATCH');
+  }
+  return {
+    country: pickup.postalAddress.countryCode,
+    destinationRef: pickup.pickupDestinationRef.resourceId,
+    kind: choice?.kind === 'MERCHANT' ? 'MERCHANT' : 'PICKUP',
+    pickup,
+    postalCode: pickup.postalAddress.postalCode,
+    ...optionalField('proposedMethodRef', proposal.deliveryMethodRef?.resourceId),
+    ...optionalField('proposedCarrierRef', proposal.carrierRef?.resourceId),
+    revision: pickup.ownerRevision,
+    sourceRef,
+    state: 'CURRENT',
+    validUntil: Math.min(validUntil, instant(pickup.validUntil)),
+  } as const;
+});
+const resolvedDestination = Effect.fn('Delivery.resolvedDestination')(function* resolvedDestination(
+  resolution: DestinationAnswer,
+  request: typeof deliveryDestinationResolutionOperation.request.Type,
+  choice: CheckoutRequest['destinationChoice'],
+  now: number,
+  end: number,
+) {
+  const { deliveryEvidence: d, destination, fulfillmentEvidence, proposal } = resolution.decisionBundle;
+  if (
+    d.owner !== 'DELIVERY_AVAILABILITY' ||
+    d.validUntil === undefined ||
+    (choice !== undefined && resolution.source !== 'EXPLICIT')
+  ) {
+    return yield* rejected('UNVERIFIABLE');
+  }
+  if (outsideValidity(d.decidedAt, d.validUntil, now)) {
+    return yield* rejected('STALE');
+  }
+  const validUntil = Math.min(end, instant(d.validUntil));
+  if (destination.kind === 'PICKUP') {
+    return yield* resolvePickup(destination.pickup, proposal, request, choice, now, validUntil, d.decisionRef);
+  }
+  if (
+    choice !== undefined &&
+    (choice.pickupDestinationRef !== undefined ||
+      destination.source.kind === 'POLICY' ||
+      !Schema.toEquivalence(deliveryDestinationResolutionOperation.request)(request, {
+        ...request,
+        explicitChoice:
+          destination.source.kind === 'SAVED_ADDRESS'
+            ? { kind: 'SAVED_ADDRESS', savedAddressRef: destination.source.savedAddressRef }
+            : { ...destination.source, postalAddress: destination.postalAddress },
+      }))
+  ) {
+    return yield* rejected('UNVERIFIABLE');
+  }
+  return {
+    country: destination.postalAddress.countryCode,
+    destinationRef: d.decisionRef,
+    kind: 'HOME',
+    postalCode: destination.postalAddress.postalCode,
+    revision: d.revision,
+    sourceRef: fulfillmentEvidence.decisionRef,
+    state: 'CURRENT',
+    validUntil,
+  } as const;
+});
+
 const destinationOf = Effect.fn('Delivery.destinationOf')(function* destinationOf(
   input: CheckoutRequest,
   owner: Resolved,
@@ -417,35 +523,7 @@ const destinationOf = Effect.fn('Delivery.destinationOf')(function* destinationO
       validUntil: instant(end),
     } as const;
   }
-  const { deliveryEvidence: d, destination } = resolution.decisionBundle;
-  if (
-    destination.kind !== 'POSTAL' ||
-    d.owner !== 'DELIVERY_AVAILABILITY' ||
-    d.validUntil === undefined ||
-    (destinationChoice !== undefined &&
-      (resolution.source !== 'EXPLICIT' ||
-        destination.source.kind !== 'ONE_TIME' ||
-        destination.source.choiceEvidenceRef !== destinationChoice.choiceEvidenceRef ||
-        !Schema.toEquivalence(deliveryDestinationResolutionOperation.request)(request, {
-          ...request,
-          explicitChoice: { ...destination.source, postalAddress: destination.postalAddress },
-        })))
-  ) {
-    return yield* rejected('UNVERIFIABLE');
-  }
-  if (outsideValidity(d.decidedAt, d.validUntil, now)) {
-    return yield* rejected('STALE');
-  }
-  return {
-    country: destination.postalAddress.countryCode,
-    destinationRef: d.decisionRef,
-    kind: 'HOME',
-    postalCode: destination.postalAddress.postalCode,
-    revision: d.revision,
-    sourceRef: fulfillmentEvidence.decisionRef,
-    state: 'CURRENT',
-    validUntil: Math.min(instant(end), instant(d.validUntil)),
-  } as const;
+  return yield* resolvedDestination(resolution, request, destinationChoice, now, instant(end));
 });
 
 export const checkoutFacts = Effect.fn('Delivery.checkoutFacts')(function* checkoutFacts(

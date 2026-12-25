@@ -1,3 +1,4 @@
+import { SavedAddressViewRefSchema } from '@app/commerce-customer-context-contracts/domain/customer-profile-ref';
 import { Schema } from 'effect';
 import { SelectedOfferSchema, ShippingHandoffSchema } from './charge.ts';
 import { PickupSnapshotSchema, PickupTextSchema } from './pickup.ts';
@@ -17,10 +18,27 @@ const request = {
   ),
   contextRef: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300)),
   destinationChoice: Schema.optionalKey(
-    Schema.Struct({
-      choiceEvidenceRef: ref,
-      postalAddress: PickupSnapshotSchema.fields.postalAddress,
-    }),
+    Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literal('SAVED_ADDRESS'),
+        pickupDestinationRef: Schema.optionalKey(Schema.Never),
+        postalAddress: Schema.optionalKey(Schema.Never),
+        savedAddressRef: SavedAddressViewRefSchema,
+      }),
+      Schema.Struct({
+        kind: Schema.Literals(['PICKUP', 'MERCHANT']),
+        pickupDestinationRef: PickupSnapshotSchema.fields.pickupDestinationRef,
+        postalAddress: Schema.optionalKey(Schema.Never),
+        savedAddressRef: Schema.optionalKey(Schema.Never),
+      }),
+      Schema.Struct({
+        choiceEvidenceRef: ref,
+        kind: Schema.optionalKey(Schema.Literal('ONE_TIME')),
+        pickupDestinationRef: Schema.optionalKey(Schema.Never),
+        postalAddress: PickupSnapshotSchema.fields.postalAddress,
+        savedAddressRef: Schema.optionalKey(Schema.Never),
+      }),
+    ]),
   ),
 };
 export const CheckoutRequestSchema = Schema.Union([

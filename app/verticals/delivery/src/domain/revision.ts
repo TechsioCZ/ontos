@@ -26,6 +26,18 @@ export const offerIdentity = revision(
     serviceRef: Schema.String,
   }),
 );
+// A location retains its identity when its address changes. Service evidence still
+// binds the full destination, and the offer revision seals the current snapshot.
+export const locationOfferIdentity = revision(
+  'offer',
+  Schema.Struct({
+    kind: Schema.Literals(['MERCHANT', 'PICKUP']),
+    methodRef: Schema.String,
+    pickupDestinationRef: PickupSnapshotSchema.fields.pickupDestinationRef,
+    purchase: PurchaseSchema,
+    serviceRef: Schema.String,
+  }),
+);
 export const offerTerms = revision(
   'terms',
   Schema.Struct({
@@ -43,7 +55,7 @@ export const offerTerms = revision(
 export const pickupTerms = revision(
   'terms',
   Schema.Struct({
-    identity: PickupIdentitySchema,
+    identity: Schema.Union([PickupIdentitySchema, PickupSnapshotSchema.fields.pickupDestinationRef]),
     serviceRevision: Schema.String,
     snapshot: PickupSnapshotSchema,
   }),

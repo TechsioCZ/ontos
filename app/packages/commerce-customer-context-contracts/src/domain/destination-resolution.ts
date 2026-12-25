@@ -17,7 +17,7 @@ import {
   ResolutionTenantIdSchema,
 } from './address-resolution.ts';
 
-const PositiveQuantitySchema = Schema.String.check(Schema.isPattern(/^(?:0*[1-9]\d*)(?:\.\d+)?$/u));
+const PositiveQuantitySchema = Schema.String.check(Schema.isPattern(/^(?:0*[1-9]\d*(?:\.\d+)?|0\.0*[1-9]\d*)$/u));
 
 const OwnerResourceRefSchema = Schema.Struct({
   moduleId: ResolutionModuleIdSchema,

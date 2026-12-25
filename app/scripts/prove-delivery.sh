@@ -11,7 +11,7 @@ logs=$(mktemp -d node_modules/.cache/delivery-proof.XXXXXXXX)
 export TMPDIR="$PWD/$logs/tmp"
 mkdir "$TMPDIR"
 echo "Local Shell, PostgreSQL, SpiceDB, Chromium. Revision $(git rev-parse HEAD), tracked changes $(git diff HEAD --name-only |wc -l)"
-echo "Fixtures only: #2007 guest, TEST carrier and price-mode inputs. No live carrier, TAX, Promotion, payment or order."
+echo "Fixtures: #2007 guest, retail and business purchases, TEST service and price evidence. No live carrier, TAX, Promotion, payment or order."
 servers=()
 containers=()
 cleanup() {
@@ -600,20 +600,36 @@ const proveProfiles = Effect.fn('Delivery.proveProfiles')(function* proveProfile
     const counterpartyId = crypto.randomUUID();
     const { cart, bundle, request, checkout, context } = ownerFixture({ ...scope, principalId }, now, validUntil);
     const profileRef = {
-      tenantId, resourceId: profileId, moduleId: 'commerce.customer-context',
-      resourceType: company ? 'commerce.customer-context.counterparty-purchasing-profile' : 'commerce.customer-context.retail-customer-profile',
+      tenantId,
+      resourceId: profileId,
+      moduleId: 'commerce.customer-context',
+      resourceType: company
+        ? 'commerce.customer-context.counterparty-purchasing-profile'
+        : 'commerce.customer-context.retail-customer-profile',
     };
-    const authorizationSubject = company ? { kind, counterpartyRef: {
-      tenantId, resourceId: counterpartyId, moduleId: 'party.registry', resourceType: 'party.registry.counterparty',
-    } } : { kind };
+    const authorizationSubject = company
+      ? {
+          kind,
+          counterpartyRef: {
+            tenantId,
+            resourceId: counterpartyId,
+            moduleId: 'party.registry',
+            resourceType: 'party.registry.counterparty',
+          },
+        }
+      : { kind };
     const subject = { kind: 'PROFILE', authorizationSubject, profileRef };
     context.request.subject = subject;
     context.request.actor = { kind: 'AUTHENTICATED_CUSTOMER', principalId };
     context.request.purchasingContext.channelId = channelId;
     context.evidence.verifiedScope.channelId = channelId;
     context.evidence.subjectAuthority = {
-      kind: 'PROFILE', actorPrincipalId: principalId, subject, subjectAuthorityRef: profileId,
-      subjectAuthorityRevisionRef: '1', partyAuthorityRef: company ? counterpartyId : crypto.randomUUID(),
+      kind: 'PROFILE',
+      actorPrincipalId: principalId,
+      subject,
+      subjectAuthorityRef: profileId,
+      subjectAuthorityRevisionRef: '1',
+      partyAuthorityRef: company ? counterpartyId : crypto.randomUUID(),
       partyAuthorityRevisionRef: '1',
     };
     bundle.subject = { kind: 'PROFILE', profile: { ...authorizationSubject, profileRef } };
@@ -623,28 +639,70 @@ const proveProfiles = Effect.fn('Delivery.proveProfiles')(function* proveProfile
     cart.purchase.principal = { principalId, profileId, ...(company ? { counterpartyId } : {}) };
     if (company) Object.assign(cart.purchase.goods, { buyerVatPayer: true, displayBasis: 'NET' });
     const facts = yield* checkout();
-    assert.deepEqual(facts.purchase.actor, { kind: 'PRINCIPAL', principalId, subjectId: company ? counterpartyId : profileId });
+    assert.deepEqual(facts.purchase.actor, {
+      kind: 'PRINCIPAL',
+      principalId,
+      subjectId: company ? counterpartyId : profileId,
+    });
     assert.equal(facts.purchase.channel, channelId);
     assert.equal(facts.goods.displayBasis, company ? 'NET' : 'GROSS');
+    const address = {
+      tenantId,
+      moduleId: 'commerce.customer-context',
+      resourceId: crypto.randomUUID(),
+      resourceType: 'commerce.customer-context.saved-address',
+    };
+    const saved = { ...request, destinationChoice: { kind: 'SAVED_ADDRESS', savedAddressRef: address } };
+    const originalSource = bundle.destination.source;
+    bundle.destination.source = {
+      kind: 'SAVED_ADDRESS',
+      originKind: 'COMMERCE_ONLY',
+      savedAddressRef: address,
+      savedAddressRevision: 1,
+    };
+    assert.equal((yield* checkout(saved)).destination.kind, 'HOME');
+    bundle.destination.source.savedAddressRef = { ...address, resourceId: crypto.randomUUID() };
+    assert.equal((yield* Effect.flip(checkout(saved))).reason, 'UNVERIFIABLE');
+    bundle.destination.source = originalSource;
     const candidateRef = crypto.randomUUID();
     const candidateHash = 'a'.repeat(64);
-    cart.candidate = { candidateHash, candidateRef: { tenantId, resourceId: candidateRef, moduleId: 'commerce.cart', resourceType: 'commerce.cart.final-cart-candidate' } };
+    cart.candidate = {
+      candidateHash,
+      candidateRef: {
+        tenantId,
+        resourceId: candidateRef,
+        moduleId: 'commerce.cart',
+        resourceType: 'commerce.cart.final-cart-candidate',
+      },
+    };
     const final = { ...request, candidateRef, candidateHash };
     assert.equal((yield* checkout(final)).purchase.finalCandidate.candidateRef, candidateRef);
     for (const [target, key] of [
-      [context.evidence.subjectAuthority, 'actorPrincipalId'], [cart.purchase.principal, 'profileId'],
-      [bundle.purchasingContext.actor, 'principalId'], [context.request.actor, 'principalId'],
-      ...(company ? [[cart.purchase.principal, 'counterpartyId'], [context.evidence.subjectAuthority, 'partyAuthorityRef']] : []),
+      [context.evidence.subjectAuthority, 'actorPrincipalId'],
+      [cart.purchase.principal, 'profileId'],
+      [bundle.purchasingContext.actor, 'principalId'],
+      [context.request.actor, 'principalId'],
+      ...(company
+        ? [
+            [cart.purchase.principal, 'counterpartyId'],
+            [context.evidence.subjectAuthority, 'partyAuthorityRef'],
+          ]
+        : []),
     ]) {
       const original = target[key];
       target[key] = crypto.randomUUID();
       assert.equal((yield* Effect.flip(checkout(final))).reason, 'MISMATCH');
       target[key] = original;
     }
-    console.log('PASS #2007 simulated', kind, channelId, facts.goods.displayBasis, 'final candidate and identity mismatch controls');
+    console.log(
+      'PASS #2007 simulated',
+      kind,
+      channelId,
+      facts.goods.displayBasis,
+      'final candidate and identity mismatch controls',
+    );
   }
 });
-
 
 import { checkoutDelivery } from './verticals/delivery/src/domain/checkout.ts';
 import { offerIdentity } from './verticals/delivery/src/domain/revision.ts';
@@ -655,6 +713,237 @@ const scope = {
   tenantId: '70000000-0000-4000-8000-000000000010',
   legalEntityId: '71000000-0000-4000-8000-000000000010',
 };
+import { home } from './verticals/delivery/tests/support/checkout.ts';
+const proveLocations = Effect.fn('Delivery.proveLocations')(function* proveLocations(scope, now, validUntil) {
+  for (const kind of ['PICKUP', 'MERCHANT']) {
+    const local = kind === 'MERCHANT';
+    const { checkout, request, bundle, cart } = ownerFixture(scope, now, validUntil);
+    const { tenantId, legalEntityId } = scope;
+    const { marketId, storefrontId } = cart.purchase;
+    const location = crypto.randomUUID();
+    const pickupDestinationRef = {
+      tenantId,
+      moduleId: 'fulfillment',
+      resourceType: 'fulfillment.pickup-destination',
+      resourceId: location,
+    };
+    const postalAddress = bundle.destination.postalAddress;
+    const snapshot = {
+      pickupDestinationRef,
+      postalAddress,
+      displayName: 'Praha',
+      ownerRevision: '1',
+      safeProviderCorrelation: 'opaque',
+      validFrom: new Date(now).toISOString(),
+      validUntil: new Date(validUntil).toISOString(),
+    };
+    bundle.destination = { kind: 'PICKUP', pickup: snapshot };
+    const methodRef = local ? 'store' : 'locker';
+    bundle.proposal.deliveryMethodRef = {
+      tenantId,
+      moduleId: 'commerce.delivery',
+      resourceType: 'commerce.delivery.delivery-method',
+      resourceId: methodRef,
+    };
+    cart.purchase.merchandiseProofId = 'goods';
+    cart.occurrences[0].quantity.amount = '0.5';
+    cart.purchase.quantities[0].resulting.value = '0.5';
+    bundle.proposal.productQuantities[0].quantity = '0.5';
+    const physical = { state: 'CURRENT', sourceRef: 'verified-source', revision: '1', validUntil };
+    cart.purchase.quantities[0].weight = {
+      ...physical,
+      amount: { unit: 'kg', value: '2' },
+      meaning: 'TRANSPORT',
+      perUnit: cart.purchase.quantities[0].resulting.unit,
+      selectionRef: 'stock',
+    };
+    cart.purchase.shipment = {
+      ...physical,
+      cartRef: request.cartRef,
+      cartRevision: request.cartRevision,
+      contextRef: request.contextRef,
+      purchaseRef: request.purchaseRef,
+      meaning: 'PACKED_SHIPMENT',
+      dimensions: { height: '10', width: '20', length: '30', unit: 'cm' },
+    };
+    const input = Schema.decodeUnknownSync(CheckoutRequestSchema)({
+      ...request,
+      destinationChoice: { kind, pickupDestinationRef },
+    });
+    const facts = yield* checkout(input);
+    assert.equal(facts.destination.kind, kind);
+    assert.equal(facts.purchase.occurrences[0].resulting.value, '0.5');
+    const wrong = {
+      ...input,
+      destinationChoice: { kind, pickupDestinationRef: { ...pickupDestinationRef, resourceId: crypto.randomUUID() } },
+    };
+    assert.equal((yield* Effect.flip(checkout(wrong))).reason, 'MISMATCH');
+    const wrongOwner = {
+      ...input,
+      destinationChoice: { kind, pickupDestinationRef: { ...pickupDestinationRef, moduleId: 'other' } },
+    };
+    assert.equal((yield* Effect.flip(checkout(wrongOwner))).reason, 'MISMATCH');
+    bundle.proposal.deliveryMethodRef.moduleId = 'other';
+    assert.equal((yield* Effect.flip(checkout(input))).reason, 'MISMATCH');
+    bundle.proposal.deliveryMethodRef.moduleId = 'commerce.delivery';
+    snapshot.validUntil = new Date(now - 1).toISOString();
+    assert.equal((yield* Effect.flip(checkout(input))).reason, 'STALE');
+    snapshot.validUntil = new Date(validUntil).toISOString();
+    const config = home(9900, methodRef);
+    const [{ method, tariffs }] = config.methods;
+    Object.assign(method, {
+      kind,
+      validUntil,
+      maxPackedDimensions: { height: '10', width: '20', length: '30', unit: 'cm' },
+    });
+    assert.equal(facts.purchase.occurrences[0].weight.amount.value, '2');
+    Object.assign(method.geography, { validUntil });
+    Object.assign(method.scopes[0], { tenantId, legalEntityId, marketId, storefrontId });
+    Object.assign(tariffs[0], { tenantId, legalEntityId, marketId, validUntil });
+    let pointStatus = 'OPEN';
+    const sources = {
+      ...ownerEvidence({}),
+      checkout,
+      promotion: (_, price) =>
+        Effect.succeed({
+          delivery: price.selectedOffer,
+          merchandiseProofId: 'goods',
+          outcome: 'PROVEN_NONE',
+          proofId: 'none',
+          stage: 'SHIPPING',
+          validUntil,
+        }),
+    };
+    if (local) {
+      delete method.providerRef;
+      method.locationRef = location;
+      method.geography.authority = 'AUTHORIZED_CONFIGURATION';
+      method.geography.carrierProvidesRules = false;
+      config.providers = [];
+    } else {
+      const [{ route }] = config.providers;
+      Object.assign(route, { ...method.scopes[0], kind, validUntil });
+      config.providers.push({ revision: 1, route: { ...route, family: 'DIRECTORY', routeRef: 'directory' } });
+      sources.service = ({ route, targetRef }) =>
+        Effect.succeed({
+          route,
+          targetRef,
+          collectionTermsRef: 'prepaid',
+          service: {
+            purchase: facts.goods.purchase,
+            methodRef,
+            country: 'CZ',
+            kind: 'FIXED',
+            status: 'SUPPORTED',
+            revision: '1',
+            sourceRef: 'fixture',
+            validUntil,
+          },
+        });
+      sources.pickup = ({ purchase, route: r }, price) => {
+        const { accountRef, environment, serviceRef, sourceRef: sourceSystem, country } = r;
+        const binding = {
+          ...method.scopes[0],
+          accountRef,
+          environment,
+          serviceRef,
+          sourceSystem,
+          country,
+          kind,
+          methodRef,
+          destinationRef: location,
+          offerRef: price.selectedOffer.offerRef,
+          offerRevision: price.selectedOffer.ownerRevision,
+          purchaseRef: purchase.purchaseRef,
+        };
+        const identity = {
+          destinationRef: location,
+          incarnationRef: 'one',
+          originalId: '42',
+          ownerModuleId: pickupDestinationRef.moduleId,
+        };
+        const occurrences = purchase.occurrences.map((o) => ({
+          occurrenceRef: o.occurrenceRef,
+          selectionRef: o.selectionRef,
+          variantRef: o.variantRef,
+          configurationRevision: o.catalog.revision,
+          quantity: o.resulting.value,
+          unitOfMeasure: o.resulting.unit,
+        }));
+        const point = {
+          identity,
+          destinationRef: location,
+          destinationRevision: '1',
+          postalAddress: snapshot.postalAddress,
+          displayName: 'Praha',
+          safeProviderCorrelation: 'opaque',
+          status: pointStatus,
+          validFrom: now,
+          validUntil,
+        };
+        return Effect.succeed({
+          selection: {
+            ...binding,
+            identity,
+            occurrences,
+            postalAddress: snapshot.postalAddress,
+            destinationRevision: '1',
+          },
+          proof: {
+            binding,
+            point,
+            validFrom: now,
+            validUntil,
+            checks: occurrences.map((occurrence) => ({ eligible: true, occurrence })),
+          },
+        });
+      };
+    }
+    const run = (r) => checkoutDelivery({ ...scope, trustedStorefrontId: storefrontId }, r, config, sources, now);
+    cart.purchase.shipment.dimensions.width = '21';
+    assert.deepEqual((yield* run(input)).offers, []);
+    cart.purchase.shipment.dimensions.width = '20';
+    const discovery = yield* run(input);
+    assert.equal(discovery.offers?.length, 1, JSON.stringify(discovery));
+    const [{ offerRef, offerRevision, validUntil: expiry }] = discovery.offers;
+    const selection = { methodRef, offerRef, offerRevision, validUntil: expiry };
+    const select = { ...input, _tag: 'SELECT', selection };
+    const selected = yield* run(select);
+    assert.equal(selected._tag, 'SELECTED', JSON.stringify(selected));
+    assert.deepEqual(selected.terms.pickup, snapshot);
+    assert.equal(selected.terms.carrierRef, local ? undefined : 'PPL');
+    const candidateRef = crypto.randomUUID(),
+      candidateHash = 'b'.repeat(64);
+    cart.candidate = {
+      candidateHash,
+      candidateRef: {
+        tenantId,
+        resourceId: candidateRef,
+        moduleId: 'commerce.cart',
+        resourceType: 'commerce.cart.final-cart-candidate',
+      },
+    };
+    const verify = { ...select, _tag: 'VERIFY', candidateRef, candidateHash, chargeRef: selected.terms.chargeRef };
+    const verified = yield* run(verify);
+    assert.equal(verified._tag, 'VERIFIED', JSON.stringify(verified));
+    if (!local) {
+      pointStatus = 'CLOSED';
+      const closed = yield* run(verify);
+      assert.equal(closed._tag, 'BLOCKED');
+      assert.equal(closed.reason, 'RESELECT');
+      pointStatus = 'OPEN';
+    }
+    snapshot.postalAddress = { ...postalAddress, addressLine1: 'Changed 2' };
+    const changed = yield* run(verify);
+    assert.equal(changed._tag, 'RECONFIRM', JSON.stringify(changed));
+    assert.equal(verified.terms.pickup.postalAddress.addressLine1, 'Test 1');
+    console.log(
+      'PASS #1943 #1962 #1990 #1999 simulated',
+      kind,
+      'discovery, selection, final candidate, wrong point, expiry, address change and retained snapshot',
+    );
+  }
+});
 const status = process.argv[2];
 assert.ok(['OUTAGE', 'SUPPORTED'].includes(status));
 await Effect.runPromise(
@@ -676,6 +965,7 @@ await Effect.runPromise(
         const now = Date.now(),
           validUntil = method.validUntil;
         yield* proveProfiles(scope, now, validUntil);
+        yield* proveLocations(scope, now, validUntil);
         const fixture = ownerFixture(scope, now, validUntil);
         const facts = yield* fixture.checkout();
         const { destination, purchase } = facts;

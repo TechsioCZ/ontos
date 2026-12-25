@@ -151,9 +151,15 @@ const products = ({ method: m, purchase: p }: Input): Restriction => {
   }
   return null;
 };
+const matchesProposal = (d: Destination, m: Method) =>
+  (d.proposedMethodRef === undefined || d.proposedMethodRef === m.methodRef) &&
+  (d.proposedCarrierRef === undefined || d.proposedCarrierRef === m.providerRef);
 const place = (d: Destination, m: Method, preliminary = false): Restriction => {
   if (!preliminary && (d.state !== 'CURRENT' || d.destinationRef === undefined)) {
     return 'MISSING_INPUT';
+  }
+  if (!matchesProposal(d, m)) {
+    return 'RESTRICTED';
   }
   if (m.kind === 'MERCHANT') {
     if (m.locationRef === undefined) {
@@ -166,6 +172,10 @@ const place = (d: Destination, m: Method, preliminary = false): Restriction => {
   if (m.kind === 'PICKUP') {
     if (m.providerRef === undefined) {
       return 'CONFLICT';
+    }
+    if (d.point === undefined && d.pickup !== undefined) {
+      // The exact service and all occurrences still require checkPoint before publication.
+      return d.pickup.pickupDestinationRef.resourceId === d.destinationRef ? null : 'RESTRICTED';
     }
     if (d.point === undefined) {
       return 'MISSING_INPUT';

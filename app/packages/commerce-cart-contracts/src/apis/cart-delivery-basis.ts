@@ -20,6 +20,10 @@ export type CartDeliveryBasisRequest = typeof CartDeliveryBasisRequestSchema.Typ
 const reference = Schema.NonEmptyString.check(Schema.isTrimmed());
 const measure = Schema.Struct({ unit: reference, value: reference });
 const proof = { revision: reference, sourceRef: reference, validUntil: Schema.Int };
+const physicalEvidence = {
+  ...proof,
+  state: Schema.Literals(['CURRENT', 'STALE', 'CONFLICT', 'UNAVAILABLE', 'UNVERIFIABLE']),
+};
 // Published separately from the draft. Only an owner-verified purchase can carry commercial evidence.
 const purchaseFields = {
   ...proof,
@@ -48,6 +52,29 @@ const purchaseFields = {
       resulting: measure,
       selectionId: CartHeldSelectionSchema.fields.selectionId,
       selectionRef: reference,
+      weight: Schema.optionalKey(
+        Schema.Struct({
+          ...physicalEvidence,
+          amount: measure,
+          meaning: Schema.Literals(['TRANSPORT', 'NET']),
+          perUnit: reference,
+          selectionRef: reference,
+        }),
+      ),
+    }),
+  ),
+  shipment: Schema.optionalKey(
+    Schema.Struct({
+      ...physicalEvidence,
+      cartRef: reference,
+      cartRevision: reference,
+      contextRef: reference,
+      dimensions: Schema.optionalKey(
+        Schema.Struct({ height: reference, length: reference, unit: reference, width: reference }),
+      ),
+      meaning: Schema.Literal('PACKED_SHIPMENT'),
+      purchaseRef: reference,
+      weight: Schema.optionalKey(measure),
     }),
   ),
   sourceRevisions: Schema.NonEmptyArray(Schema.Struct({ revision: reference, source: reference })),
