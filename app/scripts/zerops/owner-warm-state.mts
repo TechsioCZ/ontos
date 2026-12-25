@@ -10,21 +10,16 @@ export const RenderBundleSampleSchema = Schema.Struct({
 });
 export type RenderBundleSample = typeof RenderBundleSampleSchema.Type;
 
+/** What a request can be the first of for its owner, named as the event that reports it. */
+const OwnerFirstSchema = Schema.Literals(['owner.first-request', 'owner.first-read']);
+type OwnerFirst = typeof OwnerFirstSchema.Type;
+
 export const createOwnerWarmState = () => {
   const owners = new Map<
     string,
-    {
-      firstReadAt?: number;
-      firstReadDurationMs?: number;
-      firstRequestAt?: number;
-      firstRequestDurationMs?: number;
-      firstRequestPath?: string;
-      requests: number;
-      ssrBundleFailures: number;
-      ssrBundleLoads: number;
-      ssrBundleTotalMs: number;
-    }
+    { requests: number; ssrBundleFailures: number; ssrBundleLoads: number; ssrBundleTotalMs: number }
   >();
+  const read = new Set<string>();
   const register = (owner: string) => {
     let state = owners.get(owner);
     if (state === undefined) {
@@ -41,28 +36,16 @@ export const createOwnerWarmState = () => {
       state.ssrBundleTotalMs += sample.durationMs;
     },
     register,
-    request: (owner: string, pathname: string, at: number) => {
+    /** Counts the request and returns what it is the owner's first of, for the caller to report once it finishes. */
+    request: (owner: string, pathname: string) => {
       const state = register(owner);
       state.requests += 1;
-      const firstRead = state.firstReadAt === undefined && /\/(?:reads\/|native-render)/u.test(pathname);
-      if (firstRead) {
-        state.firstReadAt = at;
+      const firsts: OwnerFirst[] = state.requests === 1 ? ['owner.first-request'] : [];
+      if (!read.has(owner) && /\/(?:reads\/|native-render)/u.test(pathname)) {
+        read.add(owner);
+        firsts.push('owner.first-read');
       }
-      if (state.firstRequestAt !== undefined) {
-        return firstRead
-          ? (durationMs: number) => {
-              state.firstReadDurationMs = roundMillis(durationMs);
-            }
-          : undefined;
-      }
-      state.firstRequestAt = at;
-      state.firstRequestPath = pathname.replace(/\?.*/su, '');
-      return (durationMs: number) => {
-        state.firstRequestDurationMs = roundMillis(durationMs);
-        if (firstRead) {
-          state.firstReadDurationMs = roundMillis(durationMs);
-        }
-      };
+      return firsts;
     },
     snapshot: () =>
       [...owners].map(([owner, state]) => ({
@@ -78,11 +61,6 @@ export const ownerWarmState = createOwnerWarmState();
 
 export const OwnerWarmStateSchema = Schema.Array(
   Schema.Struct({
-    firstReadAt: Schema.optionalKey(Schema.Number),
-    firstReadDurationMs: Schema.optionalKey(Schema.Number),
-    firstRequestAt: Schema.optionalKey(Schema.Number),
-    firstRequestDurationMs: Schema.optionalKey(Schema.Number),
-    firstRequestPath: Schema.optionalKey(Schema.String),
     owner: Schema.String,
     requests: Schema.Number,
     ssrBundleFailures: Schema.Number,
