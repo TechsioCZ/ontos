@@ -197,7 +197,7 @@ const sourceSchema = Schema.Struct({
   variantRecords: Schema.optionalKey(Schema.Unknown),
   variantSummary: Schema.optionalKey(Schema.Unknown),
   vatRate: Schema.optionalKey(parsedNumber),
-  warehouseDisplay: Schema.optionalKey(WarehouseDisplaySchema),
+  warehouseDisplay: Schema.optionalKey(Schema.Unknown),
   weightGrams: Schema.optionalKey(parsedNumber),
   widthMm: Schema.optionalKey(parsedNumber),
 });
@@ -1013,7 +1013,9 @@ export const projectProducts = (input: CatalogInput, locale?: string): ProductPa
     products,
     revision: body.revision ?? 0,
     total: body.total ?? products.length,
-    warehouseDisplay: body.warehouseDisplay ?? "availability",
+    warehouseDisplay: Schema.is(WarehouseDisplaySchema)(body.warehouseDisplay)
+      ? body.warehouseDisplay
+      : "availability",
   };
   if (body.productsNextOffset !== undefined) {
     page.nextOffset = body.productsNextOffset;

@@ -4,7 +4,7 @@
 import { DealerDiscountSchema } from '@app/shared-contracts/order-line-amounts';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
-import { Option, Schema, SchemaGetter } from 'effect';
+import { Effect, Option, Schema, SchemaGetter } from 'effect';
 import {
   FormerSlugsSchema,
   LocalizedNamesSchema,
@@ -296,6 +296,9 @@ export const FeedLockSchema = Schema.Struct({
 });
 export const WarehouseDisplaySchema = Schema.Literals(['availability', 'quantity', 'hidden']);
 export type WarehouseDisplay = typeof WarehouseDisplaySchema.Type;
+export const WarehouseDisplayReadSchema = WarehouseDisplaySchema.pipe(
+  Schema.catchDecoding(() => Effect.succeedSome('availability' as const)),
+);
 
 /** Catalog presentation settings, scoped to this company and keyed by registered storefront application id. */
 export const StorefrontCatalogSettingsSchema = Schema.Record(
@@ -303,7 +306,7 @@ export const StorefrontCatalogSettingsSchema = Schema.Record(
   Schema.Struct({
     feedLocks: Schema.optionalKey(Schema.Array(FeedLockSchema)),
     mainSourceProductsOnly: Schema.Boolean,
-    warehouseDisplay: Schema.optionalKey(WarehouseDisplaySchema),
+    warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
   }),
 );
 export type StorefrontCatalogSettings = typeof StorefrontCatalogSettingsSchema.Type;

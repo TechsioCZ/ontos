@@ -47,6 +47,14 @@ it('uses availability for a shop without a display setting and ignores unknown k
   expect(warehouseDisplayFor({}, 'sroubshop-storefront')).toBe('availability');
 });
 
+it('preserves listing preferences when the stored warehouse display is unknown', () => {
+  const settings = Schema.decodeUnknownSync(StorefrontCatalogSettingsSchema)({
+    'akros-storefront': { mainSourceProductsOnly: false, warehouseDisplay: 'future-mode' },
+  });
+  expect(settings).toMatchObject({ 'akros-storefront': { mainSourceProductsOnly: false } });
+  expect(warehouseDisplayFor(settings, 'akros-storefront')).toBe('availability');
+});
+
 it.effect('stores listing preferences independently per storefront and preserves unchanged settings', () =>
   Effect.gen(function* configureStorefrontListings() {
     const command = {
