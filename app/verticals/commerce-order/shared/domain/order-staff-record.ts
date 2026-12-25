@@ -1,6 +1,7 @@
 import { CoreSearchResourceRefSchema } from '@app/core-runtime';
 import { OrderNumberSchema } from '@app/commerce-order-contracts/order-invoice';
 import { Schema } from 'effect';
+import { shippingPriceFields } from './accepted-commercial.ts';
 import { OrderRefSchema } from '../resources/order.ts';
 import { OrderCommitmentIdSchema, OrderCommitmentInstantSchema } from './order-commitment.ts';
 
@@ -19,12 +20,17 @@ const address = Schema.Struct({
 });
 const selection = Schema.Struct({ id: text, revision: Schema.Int });
 const measure = { quantity: text, unit: text };
+const balance = Schema.Struct({ cancelled: text, dispatchRevision: text, remaining: text, shipped: text });
 export const DirectOrderLineSchema = Schema.Struct({
-  lineId,
-  /** Absent until a cancellation records dispatch evidence. Never a live fulfillment assertion. */
-  lastCancellation: Schema.optionalKey(
-    Schema.Struct({ cancelled: text, dispatchRevision: text, remaining: text, shipped: text }),
+  cancellationBalance: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({ cancelled: text, status: Schema.Literal('UNKNOWN') }),
+      Schema.Struct({ status: Schema.Literal('KNOWN'), ...balance.fields }),
+    ]),
   ),
+  lineId,
+  /** Historical evidence at the last change, independent of the current balance. */
+  lastCancellation: Schema.optionalKey(balance),
   occurrenceId: text.pipe(Schema.brand('PurchaseDemandOccurrenceId')),
   selectionId: text.pipe(Schema.brand('SelectionId')),
   selectionRevision: Schema.Int,
@@ -76,7 +82,7 @@ export const OrderStaffRecordSchema = Schema.Struct({
       kind: Schema.Literals(['POSTAL', 'PICKUP', 'DELIVERY_NOT_REQUIRED']),
       method: Schema.optionalKey(text),
       pickup: Schema.optionalKey(selection),
-      shippingCharge: Schema.optionalKey(amount),
+      shippingCharge: Schema.optionalKey(Schema.Struct({ ...amount.fields, ...shippingPriceFields })),
     }),
   ),
   deliveryAddress: Schema.optionalKey(address),

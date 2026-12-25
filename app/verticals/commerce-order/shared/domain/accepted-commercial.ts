@@ -25,11 +25,16 @@ const binding = {
   submissionId: text.pipe(Schema.brand('OrderSubmissionRef')),
 };
 const offer = { offerId: text.pipe(Schema.brand('OfferId')), offerRevision: revision };
+export const shippingPriceFields = {
+  amountBasis: Schema.Literals(['NET', 'GROSS']),
+  displayBasis: Schema.Literals(['NET', 'GROSS', 'FINAL']),
+  displayMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+};
 const deliverySchema = Schema.Struct({
   ...binding,
   ...display,
   ...offer,
-  amountBasis: Schema.Literals(['NET', 'GROSS']),
+  ...shippingPriceFields,
   collectionRef: Schema.optionalKey(text),
   correlationRef: text,
   destinationRef: text,
@@ -197,7 +202,38 @@ const pricingMatches = (c: AcceptedCommercial, p: AcceptedPurchase, d: Decision)
   );
 };
 
+const minor = (value: string) => BigInt(value.replace('.', '')) * 10n ** BigInt(2 - (value.split('.')[1]?.length ?? 0));
+// Delivery supplies the TAX-backed conversion. Never derive a mixed-rate price from a single VAT rate.
+const matchesDisplay = (delivery: NonNullable<AcceptedCommercial['delivery']>, p: AcceptedPurchase, d: Decision) => {
+  const { amountBasis, displayBasis, displayMinor, price } = delivery;
+  const source = minor(price.amount);
+  const shown = BigInt(displayMinor);
+  if (d.sellerVatRegime === 'NON_PAYER') {
+    return displayBasis === 'FINAL' && shown === source;
+  }
+  if (displayBasis === 'FINAL' || (p.buyer.kind !== 'COUNTERPARTY' && displayBasis !== 'GROSS')) {
+    return false;
+  }
+  if (source === 0n || displayBasis === amountBasis) {
+    return shown === source;
+  }
+  return displayBasis === 'GROSS' ? shown >= source : shown > 0n && shown <= source;
+};
+
 const methodFor = { PICKUP: 'PICKUP', POSTAL: 'HOME_DELIVERY' } as const;
+const matchesShippingAllocation = (
+  d: Decision,
+  { amountBasis, price, shipping }: NonNullable<AcceptedCommercial['delivery']>,
+) => {
+  const allocation = d.shippingAllocation;
+  return (
+    d.sellerVatRegime === 'NON_PAYER' ||
+    (allocation !== undefined &&
+      allocation.unitAllocations.length === shipping.affectedOccurrenceIds.length &&
+      allocation.unitAllocations.every((a) => a.basisComponent.amountBasis === amountBasis) &&
+      sameAmount(allocation.ownerIssuedShippingAmount, price.amount))
+  );
+};
 const deliveryMatches = (c: AcceptedCommercial, p: AcceptedPurchase, d: Decision) => {
   const { delivery } = c;
   const ref = d.purchaseBinding.shippingSourceRef;
@@ -209,12 +245,12 @@ const deliveryMatches = (c: AcceptedCommercial, p: AcceptedPurchase, d: Decision
     price,
     shipping: { affectedOccurrenceIds: ids, source },
   } = delivery;
-  const allocation = d.shippingAllocation;
   return (
     p.deliveryDestination.result === 'DELIVERY_DESTINATION_RESOLVED' &&
     delivery.method === methodFor[p.deliveryDestination.destination.kind] &&
     delivery.destinationRef === p.deliveryDestination.evidence.id &&
     matchesOrigin(delivery, c) &&
+    matchesDisplay(delivery, p, d) &&
     Predicate.isTagged(source, 'CURRENT') &&
     ref !== undefined &&
     ref.shippingAmountId === source.shippingSourceRef.shippingAmountId &&
@@ -224,11 +260,7 @@ const deliveryMatches = (c: AcceptedCommercial, p: AcceptedPurchase, d: Decision
     sameAmount(source.amount.amount, price.amount) &&
     ids.length === p.lines.length &&
     p.lines.every((line) => ids.some((id) => id === line.occurrenceId)) &&
-    (d.sellerVatRegime === 'NON_PAYER' ||
-      (allocation !== undefined &&
-        allocation.unitAllocations.length === ids.length &&
-        allocation.unitAllocations.every((a) => a.basisComponent.amountBasis === amountBasis) &&
-        sameAmount(allocation.ownerIssuedShippingAmount, price.amount)))
+    matchesShippingAllocation(d, delivery)
   );
 };
 
@@ -287,7 +319,6 @@ const taxMatches = (tax: FinalTax, c: AcceptedCommercial, p: AcceptedPurchase, t
   );
 };
 
-const minor = (value: string) => BigInt(value.replace('.', '')) * 10n ** BigInt(2 - (value.split('.')[1]?.length ?? 0));
 // ADR-0029: reconcile Checkout's NET share with each combined TAX contribution before rounding once.
 const grossTaxMatches = (c: AcceptedCommercial, { decision, result }: FinalTax['handoff']['outcome']) => {
   const allocations = decision.shippingAllocation?.unitAllocations;

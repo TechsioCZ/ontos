@@ -6,7 +6,56 @@ import { CommitDirectSchema, DirectBindingSchema, DirectBundleSchema } from '../
 import { directBundleHash } from '../../src/services/direct-order-persistence.ts';
 import { acceptedPurchase } from './accepted-purchase.ts';
 import { commercialScenario } from './accepted-commercial.ts';
-import { acceptedPricing } from './accepted-pricing.ts';
+import { PricingAcceptedOrderHandoffWireSchema } from '@app/pricing-contracts/domain/accepted-order-handoff';
+import { acceptedPricing, promotionQuotation, quotationHandoff } from './accepted-pricing.ts';
+
+const quotedPurchase = (
+  base: ReturnType<typeof acceptedPurchase>,
+  quotation: ReturnType<typeof promotionQuotation>,
+) => {
+  const { binding, quotedResult } = quotation;
+  const [item] = binding.lines;
+  if (!item) {
+    throw new Error('Missing quoted line');
+  }
+  const [line] = base.lines;
+  const productId = item.selection.productRef.resourceId;
+  const variantId = item.selection.variantRef.resourceId;
+  const { principalId } = quotedResult.decision.purchasingContext.actor;
+  const profileId = binding.subject.subjectRef.resourceId;
+  const buyer = { ...base.buyer, principalId, profileId };
+  return Schema.decodeUnknownSync(Schema.toType(AcceptedPurchaseSchema))({
+    ...base,
+    authority: { ...base.authority, buyer },
+    buyer,
+    confirmation: { ...base.confirmation, recipientId: principalId },
+    deliveryDestination: { ...base.deliveryDestination, profileId },
+    invoiceRecipient: { ...base.invoiceRecipient, profileId },
+    lines: [
+      {
+        ...line,
+        membership: { ...line.membership, productId, productRevision: 1, variantId },
+        occurrenceId: item.occurrenceId,
+        product: { ...line.product, id: productId, revision: 1 },
+        unit: item.quantity.unitRef.resourceId,
+        variant: { ...line.variant, id: variantId },
+      },
+    ],
+    market: { ...base.market, id: binding.commercialScope.marketId },
+  });
+};
+
+const cuts = (base: ReturnType<typeof acceptedPurchase>) => {
+  const [line] = base.lines;
+  const definition = { ...line.product, id: 'cut', kind: 'ConfigurationDefinition' };
+  return ['1', '2', '1'].map((value, index) => ({
+    ...line,
+    configuration: [{ choiceKey: 'length', definition, unit: 'm', value }],
+    lineId: `line-${index + 1}`,
+    occurrenceId: `occurrence-${index + 1}`,
+    selectionId: `selection-${value}`,
+  }));
+};
 
 const mixedLines = (base: ReturnType<typeof acceptedPurchase>) => {
   const [line] = base.lines;
@@ -44,11 +93,54 @@ const mixedLines = (base: ReturnType<typeof acceptedPurchase>) => {
   ];
 };
 
+type Scenario = Exclude<Parameters<typeof commercialScenario>[1], 'nonpayer'> | 'invoice';
+const commercialFor = Effect.fn('DirectOrderTest.commercial')(function* commercialFor(
+  purchase: ReturnType<typeof acceptedPurchase>,
+  scenario: Scenario,
+  orderCommitmentTime: string,
+) {
+  const current = commercialScenario(purchase, scenario === 'invoice' ? 'card' : scenario, orderCommitmentTime);
+  const original = current.payment.resolution;
+  return scenario === 'invoice' && 'definition' in original
+    ? yield* Schema.decodeUnknownEffect(Schema.toType(AcceptedCommercialSchema))({
+        ...current,
+        payment: {
+          ...current.payment,
+          method: 'DEFERRED_INVOICE',
+          methodRef: 'invoice',
+          name: 'Faktura',
+          resolution: {
+            ...original,
+            definition: {
+              ...original.definition,
+              code: 'NET30',
+              compatibilityId: 'net30',
+              name: '30 dní',
+              semantics: {
+                calculationRuleVersion: 2,
+                calendarRule: 'CALENDAR_DAYS',
+                days: 30,
+                dueDateAnchor: 'INVOICE_ISSUE_DATE',
+                kind: 'NET_DAYS',
+              },
+            },
+          },
+        },
+      })
+    : current;
+});
+const linesFor = (base: ReturnType<typeof acceptedPurchase>, scenario: Scenario) => {
+  if (scenario === 'cuts') {
+    return cuts(base);
+  }
+  return scenario === 'NET' || scenario === 'GROSS' ? mixedLines(base) : base.lines;
+};
+
 export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* directOrderInput(
   scope: OperationalScope,
   kind: 'GUEST' | 'RETAIL' | 'COUNTERPARTY' = 'GUEST',
   key = 'one',
-  scenario: 'card' | 'NET' | 'GROSS' | 'free' | 'invoice' = 'card',
+  scenario: Scenario = 'card',
   channelId = 'channel-1',
 ) {
   const { legalEntityId, tenantId } = scope;
@@ -60,7 +152,9 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
   const orderCommitmentTime = at(-7);
   const submissionId = `submission-${key}`;
   const continuityId = `origin-${key}`;
-  const base = acceptedPurchase(kind, { legalEntityId, submissionId, tenantId });
+  const quote = scenario === 'promotion' ? promotionQuotation() : undefined;
+  const initial = acceptedPurchase(kind, { legalEntityId, submissionId, tenantId });
+  const base = quote === undefined ? initial : quotedPurchase(initial, quote);
   const purchase = yield* Schema.decodeUnknownEffect(Schema.toType(AcceptedPurchaseSchema))({
     ...base,
     authority: {
@@ -69,41 +163,27 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
       expiresAt: DateTime.add(now, { minutes: 2 }),
       proof: { ...base.authority.proof, id: continuityId },
     },
-    channel: { ...base.channel, id: channelId },
-    lines: scenario === 'NET' || scenario === 'GROSS' ? mixedLines(base) : base.lines,
+    channel: { ...base.channel, id: quote?.binding.commercialScope.channelId ?? channelId },
+    ...(scenario === 'cuts' && {
+      deliveryDestination: {
+        ...base.deliveryDestination,
+        evidence: { ...base.deliveryDestination.evidence, kind: 'ORDER_ACCEPTANCE_NO_DELIVERY_V1' },
+        result: 'DELIVERY_NOT_REQUIRED',
+      },
+    }),
+    lines: linesFor(base, scenario),
     operationTime: DateTime.subtract(now, { seconds: 7 }),
   });
-  const current = commercialScenario(purchase, scenario === 'invoice' ? 'card' : scenario, orderCommitmentTime);
-  const original = current.payment.resolution;
-  const commercial =
-    scenario === 'invoice' && 'definition' in original
-      ? yield* Schema.decodeUnknownEffect(Schema.toType(AcceptedCommercialSchema))({
-          ...current,
-          payment: {
-            ...current.payment,
-            method: 'DEFERRED_INVOICE',
-            methodRef: 'invoice',
-            name: 'Faktura',
-            resolution: {
-              ...original,
-              definition: {
-                ...original.definition,
-                code: 'NET30',
-                compatibilityId: 'net30',
-                name: '30 dní',
-                semantics: {
-                  calculationRuleVersion: 2,
-                  calendarRule: 'CALENDAR_DAYS',
-                  days: 30,
-                  dueDateAnchor: 'INVOICE_ISSUE_DATE',
-                  kind: 'NET_DAYS',
-                },
-              },
-            },
-          },
-        })
-      : current;
-  const amountMinor = { card: 130_900, free: 121_000, GROSS: 33_200, invoice: 130_900, NET: 34_851 }[scenario];
+  const commercial = yield* commercialFor(purchase, scenario, orderCommitmentTime);
+  const amountMinor = {
+    card: 130_900,
+    cuts: 24_200,
+    free: 121_000,
+    GROSS: 33_200,
+    invoice: 130_900,
+    NET: 34_851,
+    promotion: 7260,
+  }[scenario];
   const selections = purchase.lines.map(
     ({ occurrenceId, quantity, selectionId, selectionRevision, set, unit }, index) => ({
       componentVariantIds: set?.components.map((part) => part.variant.id) ?? [],
@@ -116,8 +196,24 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
   const bundle = yield* Schema.decodeUnknownEffect(Schema.toType(DirectBundleSchema))({
     bundleVersion: 'order-acceptance-bundle.v2',
     candidateHash: 'a'.repeat(64),
-    candidateId: purchase.cartId,
+    candidateId: quote?.binding.candidateRef ?? purchase.cartId,
     commercial,
+    ...(quote && {
+      commercial: {
+        ...commercial,
+        pricing: {
+          ...commercial.pricing,
+          breakdown: quote.quotedResult.breakdown,
+          promotionResultRef: 'promotion-proof-779',
+        },
+      },
+      preparedPricing: {
+        cartCandidateHash: 'a'.repeat(64),
+        purchase: quote.binding,
+        quotationRef: quote.quotationRef,
+        validUntil: quote.validity.validUntil,
+      },
+    }),
     orderCommitmentTime,
     prospective: selections.map(({ number, selection }) => ({
       ...selection,
@@ -204,7 +300,18 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
         termId: resolution.definition.paymentTermRef.resourceId,
         termRevision: resolution.definition.semanticRevisionId,
       },
-      pricing: acceptedPricing(bundle, binding),
+      pricing:
+        quote === undefined
+          ? acceptedPricing(bundle, binding)
+          : Schema.encodeSync(PricingAcceptedOrderHandoffWireSchema)(quotationHandoff(quote, binding)),
+      ...(quote && {
+        promotion: {
+          ...times,
+          issuer: 'commerce.promotion',
+          promotionResultRef: 'promotion-proof-779',
+          proofId: 'promotion-use',
+        },
+      }),
       proofSetId: `proofs-${key}`,
       requestId: `request-${key}`,
       status: 'COMPLETE',

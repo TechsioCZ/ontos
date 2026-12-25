@@ -74,6 +74,7 @@ const quotedOrder = () => {
       lines: [{ ...original.pricing.lines[0], ...terms.publishedLines[0] }],
       pricingNetCommercialTotal: { amount: terms.pricingNetCommercialTotal.amount, currency: 'CZK' },
     },
+    pricingResultId: lineage.quotationRef,
   });
   const binding = {
     attemptId: DirectBindingSchema.fields.attemptId.make(lineage.attemptRef),

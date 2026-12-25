@@ -10,6 +10,7 @@ import { CancelUnshippedPayloadSchema } from '../../shared/actions/cancel-unship
 import { handleCancelUnshipped } from '../../src/actions/cancel-unshipped.action.ts';
 import { orderCancellations } from '../../src/db/order-cancellations.ts';
 import { directBundleHash, directOrderPersistence } from '../../src/services/direct-order-persistence.ts';
+import type { ReadDispatch } from '../../src/services/order-cancellation.service.ts';
 import { makeCancellationService, orderCancellationService } from '../../src/services/order-cancellation.service.ts';
 import { orderDetailRows, orderStaffRecordsOf } from '../../src/services/order-staff-records.ts';
 import { commercialScenario } from '../support/accepted-commercial.ts';
@@ -61,8 +62,11 @@ const tenUnits = Effect.fn('CancellationTest.tenUnits')(function* tenUnits(owner
   };
 });
 
+const protect = (observe: ReadDispatch) => (target: Parameters<ReadDispatch>[0]) =>
+  observe(target).pipe(Effect.map((facts) => ({ ...facts, protectedThroughCommit: true })));
+
 const confirmation =
-  (scope: ReturnType<typeof staff>, request: typeof CancelUnshippedPayloadSchema.Type) =>
+  (scope: ReturnType<typeof staff>, request: typeof CancelUnshippedPayloadSchema.Type, readDispatch: ReadDispatch) =>
   (invocation: string, caller = scope, input = request, allowed = true) =>
     inScope(caller, (transaction) =>
       handleCancelUnshipped(input, {
@@ -77,20 +81,13 @@ const confirmation =
         recordDataAccess: () => Effect.void,
         scope: caller,
         services: makeCancellationService(transaction, {
-          fulfillment: (target) =>
-            Effect.succeed({
-              ...target,
-              dispatchRevision: 'dispatch-1',
-              protectedThroughCommit: true,
-              shipped: '4',
-              unit: request.unit,
-            }),
+          fulfillment: protect(readDispatch),
           scope: caller,
         }),
       }),
     );
 
-const race = () =>
+const race = (refresh: boolean) =>
   Effect.gen(function* test() {
     const tenantId = yield* uuid;
     const legalEntityId = yield* uuid;
@@ -127,7 +124,67 @@ const race = () =>
       shipped: '4',
       unit: line.unit,
     });
-    const cancel = confirmation(scope, request);
+    let dispatch = { dispatchRevision: 'dispatch-1', shipped: '4', unit: line.unit };
+    const observe: ReadDispatch = (target) => Effect.succeed({ ...target, ...dispatch });
+    const read = (source?: ReadDispatch) => inScope(scope, (tx) => orderDetailRows(tx, orderId, line.lineId, source));
+    const unknown = { cancelled: '0', status: 'UNKNOWN' };
+    for (const source of [
+      undefined,
+      (target: Parameters<ReadDispatch>[0]) => Effect.succeed({ ...target, ...dispatch, unit: 'other' }),
+    ]) {
+      const [row] = yield* read(source);
+      expect(row?.record.lines[0]).toHaveProperty('cancellationBalance', unknown);
+    }
+    expect(yield* read(observe)).toMatchObject([
+      {
+        record: {
+          lines: [
+            {
+              cancellationBalance: {
+                cancelled: '0',
+                dispatchRevision: 'dispatch-1',
+                remaining: '6',
+                shipped: '4',
+                status: 'KNOWN',
+              },
+              quantity: '10',
+              unit: line.unit,
+            },
+          ],
+        },
+      },
+    ]);
+    const cancel = confirmation(scope, request, observe);
+    if (refresh) {
+      dispatch = { ...dispatch, dispatchRevision: 'dispatch-2', shipped: '5' };
+      expect(yield* cancel('stale').pipe(Effect.flip)).toMatchObject({ code: 'confirmation_stale' });
+      expect(yield* read(observe)).toMatchObject([
+        {
+          record: {
+            lines: [
+              {
+                cancellationBalance: {
+                  cancelled: '0',
+                  dispatchRevision: 'dispatch-2',
+                  remaining: '5',
+                  shipped: '5',
+                  status: 'KNOWN',
+                },
+                quantity: '10',
+              },
+            ],
+          },
+        },
+      ]);
+      const updated = { ...request, ...dispatch };
+      expect(yield* cancel('too-many', scope, updated).pipe(Effect.flip)).toMatchObject({ code: 'quantity_invalid' });
+      expect(yield* cancel('refreshed', scope, { ...updated, quantity: '5' })).toMatchObject({
+        cancelled: '5',
+        remaining: '0',
+        shipped: '5',
+      });
+      return;
+    }
     yield* inScope(scope, (tx) =>
       orderCancellationService(tx, scope).pipe(Effect.flatMap((service) => service.cancel(request, 'live'))),
     ).pipe(Effect.flip);
@@ -160,11 +217,13 @@ const race = () =>
       },
     ]);
     expect(yield* detail).toEqual(before);
-    expect(yield* inScope(scope, (tx) => orderDetailRows(tx, orderId, line.lineId))).toMatchObject([
+    expect((yield* read())[0]?.record.lines[0]).toHaveProperty('cancellationBalance', { ...unknown, cancelled: '6' });
+    expect(yield* read(observe)).toMatchObject([
       {
         record: {
           lines: [
             {
+              cancellationBalance: { cancelled: '6', remaining: '0', shipped: '4', status: 'KNOWN' },
               lastCancellation: { cancelled: '6', remaining: '0', shipped: '4' },
               lineId: line.lineId,
               quantity: '10',
@@ -183,5 +242,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   excludeTestServices: true,
   timeout: 120_000,
 })((suite) => {
-  suite.effect('serializes confirmations on one accepted line and preserves the original staff detail', race);
+  suite.effect('serializes confirmations on one accepted line and preserves the original staff detail', () =>
+    race(false),
+  );
+  suite.effect('refreshes dispatch before accepting a new confirmation for only five pieces', () => race(true));
 });

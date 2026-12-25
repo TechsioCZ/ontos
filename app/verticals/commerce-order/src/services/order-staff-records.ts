@@ -9,7 +9,9 @@ import type { OrderStaffRecord } from '../../shared/domain/order-staff-record.ts
 import { directOrderFacts } from './accepted-order-facts.ts';
 import { acceptedRows, acceptedOrderOf } from './accepted-order-read.ts';
 import type { StoredAcceptedOrder } from './accepted-order-read.ts';
-import { quantityText } from './order-cancellation.service.ts';
+import { CancelUnshippedPayloadSchema } from '../../shared/actions/cancel-unshipped.ts';
+import type { ReadDispatch } from './order-cancellation.service.ts';
+import { matchesDispatch, quantityText } from './order-cancellation.service.ts';
 import { committedOrders } from '../db/schema.ts';
 
 /** One committed Order of a Legal Entity, as staff read and search it. */
@@ -96,6 +98,7 @@ export const orderDetailRows = Effect.fn('OrderStaffRecords.detail')(function* d
   transaction: ScopedTransactionExecutor,
   orderId: string,
   lineId?: string,
+  readDispatch?: ReadDispatch,
 ) {
   const [row] = yield* orderStaffRecordsOf(transaction).byId(orderId);
   if (row === undefined) {
@@ -131,32 +134,46 @@ export const orderDetailRows = Effect.fn('OrderStaffRecords.detail')(function* d
   const lines = yield* Effect.forEach(
     selected,
     Effect.fn('OrderStaffRecords.balance')(function* balance(line: OrderStaffRecord['lines'][number]) {
-      const change = latest.get(line.lineId);
-      if (change === undefined) {
+      if (!('unit' in line)) {
         return line;
       }
-      if (!('unit' in line) || change.unit !== line.unit) {
+      const change = latest.get(line.lineId);
+      if (change !== undefined && change.unit !== line.unit) {
         return yield* invalid();
       }
-      const cancelled = Decimal.sum(
-        Decimal.fromStringUnsafe(change.previouslyCancelled),
-        Decimal.fromStringUnsafe(change.quantity),
-      );
-      const remaining = Decimal.subtract(
-        Decimal.fromStringUnsafe(line.quantity),
-        Decimal.sum(cancelled, Decimal.fromStringUnsafe(change.shipped)),
-      );
-      if (Decimal.isNegative(remaining)) {
+      const total =
+        change === undefined
+          ? Decimal.make(0n, 0)
+          : Decimal.sum(
+              Decimal.fromStringUnsafe(change.previouslyCancelled),
+              Decimal.fromStringUnsafe(change.quantity),
+            );
+      const cancelled = quantityText(total);
+      const uncancelled = Decimal.subtract(Decimal.fromStringUnsafe(line.quantity), total);
+      const quantities = ({ dispatchRevision, shipped }: { dispatchRevision: string; shipped: string }) => {
+        const remaining = Decimal.subtract(uncancelled, Decimal.fromStringUnsafe(shipped));
+        return Decimal.isNegative(remaining)
+          ? undefined
+          : { cancelled, dispatchRevision, remaining: quantityText(remaining), shipped };
+      };
+      const lastCancellation = change === undefined ? undefined : quantities(change);
+      if (change !== undefined && lastCancellation === undefined) {
         return yield* invalid();
       }
+      const target = {
+        legalEntityId: row.legalEntityId,
+        lineId: line.lineId,
+        orderId: yield* Schema.decodeUnknownEffect(CancelUnshippedPayloadSchema.fields.orderId)(orderId),
+        tenantId: row.record.orderRef.tenantId,
+      };
+      const dispatch =
+        readDispatch === undefined ? null : yield* readDispatch(target).pipe(Effect.orElseSucceed(() => null));
+      const current =
+        dispatch !== null && matchesDispatch(dispatch, target, line.unit) ? quantities(dispatch) : undefined;
       return {
         ...line,
-        lastCancellation: {
-          cancelled: quantityText(cancelled),
-          dispatchRevision: change.dispatchRevision,
-          remaining: quantityText(remaining),
-          shipped: change.shipped,
-        },
+        ...(lastCancellation && { lastCancellation }),
+        cancellationBalance: current === undefined ? { cancelled, status: 'UNKNOWN' } : { status: 'KNOWN', ...current },
       };
     }),
     { concurrency: 1 },
@@ -182,6 +199,7 @@ export const readGrantedOrderLine = Effect.fn('Order.readGrantedLine')(function*
   orderId: string,
   lineId: string | undefined,
   grant: LineGrant | undefined,
+  readDispatch?: ReadDispatch,
 ) {
   const { scope } = transaction;
   if (
@@ -198,7 +216,7 @@ export const readGrantedOrderLine = Effect.fn('Order.readGrantedLine')(function*
   ) {
     return null;
   }
-  const [row] = yield* orderDetailRows(transaction, orderId, lineId);
+  const [row] = yield* orderDetailRows(transaction, orderId, lineId, readDispatch);
   const lines = row?.record.lines;
   return lines?.length === 1 && lines[0].lineId === lineId ? lines[0] : null;
 });
