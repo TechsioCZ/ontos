@@ -136,7 +136,9 @@ const loadProducts = catalogReadable.pipe(
   Effect.flatMap((readable) =>
     readable
       ? correlated('products').pipe(
-          Effect.flatMap((id) => executeRecords({ view: { limit: 250, ordersLimit: 0, summary: true } }, id)),
+          Effect.flatMap((id) =>
+            executeRecords({ view: { limit: 250, ordersLimit: 0, summary: true, totals: [] } }, id),
+          ),
           Effect.flatMap((response) =>
             DateTime.now.pipe(
               Effect.map((now) =>

@@ -285,6 +285,10 @@ Commerce Search reads `COMMERCE_SEARCH_PREVIEW_KEYS` (secret, JSON `[{"id":"<key
 
 On DEV the delivery adds both itself, never replacing a stored value and never printing one. Before each `app` push `ops/zerops-stable/gha-bootstrap.mjs owner-keys` generates `COMMERCE_SEARCH_PREVIEW_KEYS` when the stored owner secrets lack it. After the access catalog publication `ops/zerops-dev/demo-storefront.mjs address-reader` creates `ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS` for the OntOS Demo tenant while it is missing; the `app` reads it from its next start. Entries for the AKROS and N1 Tenants are an operator step ([Workload setup](STOREFRONT_ADDRESS_CONSUMER_API.md#workload-setup)); until a Tenant has one, its Search hits answer their link as unavailable.
 
+Staff manage product warehouses per shop in Prodej → E-shopy → Sklady u produktu. The default lists
+warehouses with positive stock without amounts. Staff can show exact quantities or hide the list entirely
+(no Inventory request). Catalogue revision refresh applies the change without restarting any service.
+
 The Storefront API edge also reads two optional limits that its owner entry does not need to carry, so it
 runs on their defaults until they are set there:
 `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`, both per

@@ -100,11 +100,13 @@ const responseOf = (rows: { readonly orders?: typeof orders; readonly products?:
     },
     canEditOrders: false,
     canWrite: true,
+    erpReportedOrderCount: 0,
     indicators: { lowStockCount: 0, openOrderValueMinor: 0, orderCount: ROWS, productCount: 1, stockValueMinor: 0 },
     movements: [],
     orders: rows.orders ?? [],
     products: rows.products ?? [],
     revision: register.revision,
+    symmyProductCount: 0,
     taxRates: [],
     totalOrders: ROWS,
   });

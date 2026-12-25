@@ -91,6 +91,7 @@ import {
   discountedNetMinor,
   grossUnitPriceMinor,
   mainSourceProductsOnlyFor,
+  warehouseDisplayFor,
   orderCurrency,
   paymentFitsShipping,
   sameSku,
@@ -151,8 +152,10 @@ import {
   categoryTrailsOf,
   categoryTree,
   storefrontListedProducts,
+  asksTotal,
+  companyOrderTotals,
+  companyProductTotals,
   hasCategoryTree,
-  indicators,
   orderPage,
   productCategoryCounts,
   ordersByClientRequest,
@@ -410,7 +413,7 @@ type CatalogReadMetadata = Pick<
 type HeadReadOptions = NonNullable<Parameters<typeof loadHead>[2]>;
 interface OrderReadPage {
   readonly orders: RecordsResponse['orders'];
-  readonly total?: number;
+  readonly total?: number | undefined;
 }
 
 const ORDER_MISSING = 'Objednávka neexistuje';
@@ -4783,20 +4786,22 @@ const commandChange = (
     return configureFeed(state, command);
   }
   if (Predicate.isTagged(command, 'ConfigureStorefrontCatalog')) {
+    const current = state.storefrontCatalogSettings?.[command.storefrontAppId];
+    const listing = { ...current, mainSourceProductsOnly: command.mainSourceProductsOnly };
     return Effect.succeed({
       entityIds: [],
       state:
-        state.storefrontCatalogSettings?.[command.storefrontAppId]?.mainSourceProductsOnly ===
-        command.mainSourceProductsOnly
+        current?.mainSourceProductsOnly === command.mainSourceProductsOnly &&
+        (command.warehouseDisplay === undefined || current.warehouseDisplay === command.warehouseDisplay)
           ? state
           : {
               ...state,
               storefrontCatalogSettings: {
                 ...state.storefrontCatalogSettings,
-                [command.storefrontAppId]: {
-                  ...state.storefrontCatalogSettings?.[command.storefrontAppId],
-                  mainSourceProductsOnly: command.mainSourceProductsOnly,
-                },
+                [command.storefrontAppId]:
+                  command.warehouseDisplay === undefined
+                    ? listing
+                    : { ...listing, warehouseDisplay: command.warehouseDisplay },
               },
             },
     });
@@ -5365,6 +5370,14 @@ const withStorefrontOrderViews = (
   return next;
 };
 
+const warehousePresentation = (
+  settings: CatalogHead['storefrontCatalogSettings'] | undefined,
+  query: RecordsView['storefrontCatalog'],
+) =>
+  query?.storefrontAppId === undefined
+    ? {}
+    : { warehouseDisplay: warehouseDisplayFor(settings ?? {}, query.storefrontAppId) };
+
 const feedDecision = (
   settings: CatalogHead['storefrontCatalogSettings'] | undefined,
   query: RecordsView['storefrontCatalog'],
@@ -5742,7 +5755,7 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
 /** Staff page fields: the next offset when products remain, and whether the detail variant budget cut the page short. */
 const withStaffPageFields = (
   response: RecordsResponse,
-  page: { readonly nextOffset: number | undefined; readonly truncatedByBudget: boolean },
+  page: { readonly nextOffset?: number | undefined; readonly truncatedByBudget: boolean },
 ): RecordsResponse => {
   const fields = { productsTruncatedByBudget: page.truncatedByBudget };
   return page.nextOffset === undefined
@@ -6277,6 +6290,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const pageProducts = page?.products ?? [];
       const storefrontResponse = {
         ...feedDecision(head.storefrontCatalogSettings, catalogQuery),
+        ...warehousePresentation(head.storefrontCatalogSettings, catalogQuery),
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
         canCleanupDemo: false,
         canEditOrders: false,
@@ -6396,6 +6410,16 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         RecordsResponse,
         'hasOlderMovements' | 'movements'
       >;
+    });
+    /** The company totals a staff read asks for; only those are read and answered. */
+    const readCompanyTotals = Effect.fn('Merchandise.readCompanyTotals')(function* readCompanyTotals(
+      view: RecordsView,
+    ) {
+      const products = asksTotal(view, 'companyProducts') ? yield* companyProductTotals(transaction, store) : undefined;
+      const orders = asksTotal(view, 'companyOrders') ? yield* companyOrderTotals(transaction, store) : undefined;
+      return products === undefined && orders === undefined
+        ? {}
+        : { ...products, ...orders, indicators: { ...products?.indicators, ...orders?.indicators } };
     });
     /** Staff market data a read asks for: the company's markets, one market's exceptions, a product's markets. */
     const readMarketMetadata = Effect.fn('Merchandise.readMarketMetadata')(function* readMarketMetadata(
@@ -6620,9 +6644,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         ],
         { concurrency: 1 },
       );
-      // The storefront view never reveals staff totals: its indicators cover only what the view returns.
+      // The storefront view never reveals company totals: its indicators cover only what the view returns.
       const totals = staff
-        ? yield* indicators(transaction, store).pipe(Effect.mapError(unavailable))
+        ? yield* readCompanyTotals(view).pipe(Effect.mapError(unavailable))
         : {
             indicators: {
               lowStockCount: page.products.filter((record) => record.lowStock).length,
@@ -6639,26 +6663,20 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
         ...recordCapabilities(legalEntityId, storefront, grants, canWrite),
         canWrite,
-        indicators: totals.indicators,
+        ...totals,
         ...ledger,
         orders: [...orderList.orders],
         products: [...page.products],
         revision: head.revision,
-        symmyProductCount: totals.symmyProductCount,
-        totalProducts: page.total,
       } satisfies RecordsResponse;
-      // Staff only: the storefront answer never says the detail variant budget cut its page short or how many orders
-      // the ERP integrator reported.
-      const staffResponse = staff ? withStaffPageFields(recordsResponse, page) : recordsResponse;
-      const pagedResponse = staffResponse;
-      const withErpReports: RecordsResponse =
-        'erpReportedOrderCount' in totals
-          ? { ...pagedResponse, erpReportedOrderCount: totals.erpReportedOrderCount }
-          : pagedResponse;
+      // Staff only: the storefront answer never says the detail variant budget cut its page short.
+      const listedResponse = staff ? withStaffPageFields(recordsResponse, page) : recordsResponse;
+      const pagedResponse =
+        page.total === undefined ? listedResponse : { ...listedResponse, totalProducts: page.total };
       const withSettings =
         view.storefrontCatalogSettings === true
-          ? { ...withErpReports, storefrontCatalogSettings: head.storefrontCatalogSettings }
-          : withErpReports;
+          ? { ...pagedResponse, storefrontCatalogSettings: head.storefrontCatalogSettings }
+          : pagedResponse;
       const withAiChanges =
         canRead && head.aiChanges !== undefined ? { ...withSettings, aiChanges: head.aiChanges } : withSettings;
       const withTotalOrders =

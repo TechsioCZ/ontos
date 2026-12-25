@@ -5,7 +5,7 @@ import { pageDataPending } from '@app/shared-contracts/page-data';
 import type { ModulePageContext } from '@app/shared-contracts/page-data';
 import { MutableRef, Result, Schema } from 'effect';
 import { useEffect, useSyncExternalStore } from 'react';
-import type { RecordsResponse } from '../../../../../shared/apis/records.ts';
+import type { ProductListRecords } from '../../../../api/records-consumer.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { useSettledPageData } from '../../../../runtime/page-data-hooks.ts';
 import type { SettledPageData } from '../../../../runtime/page-data-hooks.ts';
@@ -45,12 +45,12 @@ export const useCategoryChoices = (legalEntityId: string) => {
 
 export type ProductLoadState =
   | { readonly reason: FailureReason; readonly status: 'error' }
-  | { readonly query: ProductListQuery; readonly response: RecordsResponse; readonly status: 'ready' }
+  | { readonly query: ProductListQuery; readonly response: ProductListRecords; readonly status: 'ready' }
   | { readonly status: 'loading' };
 
 /** The last settled read of the list; while a new query loads it stays on screen (`query` tells which it answers). */
 const productLoadState = (
-  settled: SettledPageData<ProductListInput, RecordsResponse, FailureReason> | undefined,
+  settled: SettledPageData<ProductListInput, ProductListRecords, FailureReason> | undefined,
 ): ProductLoadState => {
   if (settled === undefined) {
     return { status: 'loading' };

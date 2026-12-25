@@ -1153,14 +1153,6 @@ export const cs = {
     sendToFriend: "Poslat kamarádovi",
     sku: "Kód produktu",
     stockLocations: "Sklady",
-    stockLocationsSummary: (count: number) => {
-      if (count === 1) {
-        return "v 1 skladu";
-      }
-      const preposition = count >= 2 && count <= 4 ? "ve" : "v";
-      return `${preposition} ${formatCount(count)} skladech`;
-    },
-    stockLocationUnknown: "Neznámé",
     stockStatus: {
       "below-package": "Skladem méně než balení",
       "in-stock": "Skladem",

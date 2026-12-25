@@ -12691,6 +12691,15 @@
           "required": true,
           "type": "string"
         },
+        "body.display": {
+          "enum": [
+            "availability",
+            "hidden",
+            "quantity"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "body.variantIds": {
           "enum": [],
           "required": true,
@@ -16561,6 +16570,15 @@
           "enum": [],
           "required": false,
           "type": "integer"
+        },
+        "200.warehouseDisplay": {
+          "enum": [
+            "availability",
+            "hidden",
+            "quantity"
+          ],
+          "required": false,
+          "type": "string"
         }
       }
     },
@@ -19588,6 +19606,15 @@
           "enum": [],
           "required": false,
           "type": "integer"
+        },
+        "200.warehouseDisplay": {
+          "enum": [
+            "availability",
+            "hidden",
+            "quantity"
+          ],
+          "required": false,
+          "type": "string"
         }
       }
     },
@@ -22998,6 +23025,15 @@
           "enum": [],
           "required": false,
           "type": "integer"
+        },
+        "200.warehouseDisplay": {
+          "enum": [
+            "availability",
+            "hidden",
+            "quantity"
+          ],
+          "required": false,
+          "type": "string"
         }
       }
     },
@@ -26232,6 +26268,15 @@
           "enum": [],
           "required": false,
           "type": "integer"
+        },
+        "200.warehouseDisplay": {
+          "enum": [
+            "availability",
+            "hidden",
+            "quantity"
+          ],
+          "required": false,
+          "type": "string"
         }
       }
     },

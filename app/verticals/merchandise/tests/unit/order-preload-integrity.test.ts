@@ -105,11 +105,15 @@ const base = Schema.decodeSync(RecordsResponseSchema)({
     tenantId: '20000000-0000-4000-8000-000000000001',
   },
   canWrite: true,
+  erpReportedOrderCount: 0,
   indicators: { lowStockCount: 0, openOrderValueMinor: 200, orderCount: 1, productCount: 1, stockValueMinor: 1000 },
   movements: [],
   orders: [Schema.encodeSync(OrderSchema)(order)],
   products: [],
   revision: 7,
+  symmyProductCount: 0,
+  totalOrders: 0,
+  totalProducts: 0,
 });
 const source = { legalEntityId: context.legalEntityId, query: firstOrdersPage(2), scope };
 const detail = { orderId: order.id, revision: 7, scope, source };

@@ -220,7 +220,7 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
       expect(result.revision).toBe(7);
       expect(result.categories?.map((category) => category.id)).toEqual(['z-root', 'b-child', 'a-root']);
       expect(result.categories?.every((category) => !('history' in category))).toBe(true);
-      expect(result.indicators.productCount).toBe(0);
+      expect(result.indicators?.productCount).toBe(0);
       for (const key of ['page', 'pageSize', 'total', 'totalProducts', 'homepageFeaturedProductIds']) {
         expect(result).not.toHaveProperty(key);
       }

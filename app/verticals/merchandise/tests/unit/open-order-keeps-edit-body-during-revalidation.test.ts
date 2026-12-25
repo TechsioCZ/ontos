@@ -32,6 +32,7 @@ const response = (note: string) =>
       tenantId: '20000000-0000-4000-8000-000000000001',
     },
     canWrite: true,
+    erpReportedOrderCount: 0,
     indicators: { lowStockCount: 0, openOrderValueMinor: 100, orderCount: 1, productCount: 1, stockValueMinor: 100 },
     movements: [],
     orders: [
@@ -69,6 +70,9 @@ const response = (note: string) =>
       },
     ],
     revision: note === 'Before' ? 7 : 8,
+    symmyProductCount: 0,
+    totalOrders: 0,
+    totalProducts: 0,
   });
 let note = 'Before';
 let gate: Deferred.Deferred<boolean> | null;

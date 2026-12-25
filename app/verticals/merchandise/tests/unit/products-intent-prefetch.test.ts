@@ -76,6 +76,7 @@ const responseOf = (rows: typeof products) =>
     },
     canManageCatalog: true,
     canWrite: true,
+    erpReportedOrderCount: 0,
     hasCategoryTree: true,
     indicators: { lowStockCount: 0, openOrderValueMinor: 0, orderCount: 0, productCount: ROWS, stockValueMinor: 0 },
     movements: [],
@@ -83,6 +84,9 @@ const responseOf = (rows: typeof products) =>
     productCategories: [],
     products: rows,
     revision: REVISION,
+    symmyProductCount: 0,
+    totalOrders: 0,
+    totalProducts: 0,
   });
 
 /** Every records read the page sent; a detail read names its product. */

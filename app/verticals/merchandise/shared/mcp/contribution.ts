@@ -142,5 +142,5 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
       title: { cs: 'Přehled produktů, skladu a objednávek', en: 'Products, stock and orders overview' },
     },
   },
-  revision: { query: { view: { limit: 0, ordersLimit: 0 } }, read: 'records' },
+  revision: { query: { view: { limit: 0, ordersLimit: 0, totals: [] } }, read: 'records' },
 });

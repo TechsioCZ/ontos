@@ -1,5 +1,6 @@
 // Page data of the staff E-shop screens (definePageData: prepared before the Shell reveals a page, kept per document,
 // revalidated after writes and live changes) and the one way they run Market Actions and merchandise commands.
+import type { WarehouseDisplay } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { ManageMarketsPayloadSchema } from '@app/merchandise/apis/manage-markets-action';
 import { ManageCatalogPayloadSchema } from '@app/merchandise/apis/manage-catalog-action';
 import { executeManageCatalog } from '@app/merchandise/apis/manage-catalog-action/client';
@@ -77,7 +78,7 @@ const executeRecords = (payload: RecordsRequestEncoded, requestCorrelation: stri
   );
 
 const marketSettingsView: RecordsRequestEncoded = {
-  view: { limit: 0, markets: true, ordersLimit: 0, storefrontCatalogSettings: true, summary: true },
+  view: { limit: 0, markets: true, ordersLimit: 0, storefrontCatalogSettings: true, summary: true, totals: [] },
 };
 
 /** Merchandise market settings (currency, rate, rounding, offer mode) and whether the person manages the catalogue. */
@@ -137,6 +138,7 @@ export const marketExceptionsData = definePageData({
               marketExceptions: { limit: EXCEPTIONS_PAGE_SIZE, marketId: input.marketId, offset: input.offset },
               ordersLimit: 0,
               summary: true,
+              totals: [],
             },
           },
           id,
@@ -149,7 +151,9 @@ export const marketExceptionsData = definePageData({
 /** Products matching a search text, to add or withdraw them as market exceptions. */
 export const searchProducts = (search: string) =>
   requestId.pipe(
-    Effect.flatMap((id) => executeRecords({ view: { limit: 10, ordersLimit: 0, search, summary: true } }, id)),
+    Effect.flatMap((id) =>
+      executeRecords({ view: { limit: 10, ordersLimit: 0, search, summary: true, totals: [] } }, id),
+    ),
     Effect.map((response) => ({ products: response.products, revision: response.revision })),
   );
 
@@ -247,14 +251,21 @@ export const marketActionEffect = <P, A, E extends ProblemLike, D extends Proble
   );
 
 /** Uses the catalogue owner's revision and authority, independently of market administration. */
-export const saveStorefrontCatalog = (storefrontAppId: string, mainSourceProductsOnly: boolean, revision: number) =>
-  marketActionEffect(
+export const saveStorefrontCatalog = (
+  storefrontAppId: string,
+  mainSourceProductsOnly: boolean,
+  revision: number,
+  warehouseDisplay?: WarehouseDisplay,
+) => {
+  const command = { _tag: 'ConfigureStorefrontCatalog', mainSourceProductsOnly, storefrontAppId };
+  return marketActionEffect(
     Schema.decodeUnknownEffect(ManageCatalogPayloadSchema)({
-      command: { _tag: 'ConfigureStorefrontCatalog', mainSourceProductsOnly, storefrontAppId },
+      command: warehouseDisplay === undefined ? command : { ...command, warehouseDisplay },
       expectedRevision: revision,
     }),
     executeManageCatalog,
   );
+};
 
 /** A merchandise command in its wire form (the screens build ConfigureMarket and SetProductMarketOffer). */
 export type MarketCommandInput = (typeof ManageMarketsPayloadSchema.Encoded)['command'];

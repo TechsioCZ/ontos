@@ -67,11 +67,15 @@ const answerOf = (names: readonly string[], revision: number) => ({
   },
   canManageCatalog: true,
   canWrite: true,
+  erpReportedOrderCount: 0,
   indicators: { lowStockCount: 0, openOrderValueMinor: 0, orderCount: 0, productCount: 4, stockValueMinor: 4000 },
   movements: [],
   orders: [],
   products: names.map(productOf),
   revision,
+  symmyProductCount: 0,
+  totalOrders: 0,
+  totalProducts: 0,
 });
 const recordsOf = (names: readonly string[], revision: number) =>
   Schema.decodeSync(RecordsResponseSchema)(answerOf(names, revision));

@@ -7,7 +7,12 @@ import {
 } from '../../shared/actions/apply-command.ts';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { ProductIdSchema, StockMovementSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import {
+  ProductIdSchema,
+  StockMovementSchema,
+  warehouseDisplayFor,
+  StorefrontCatalogSettingsSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { OrderStatus, ProductUnit } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { exactStockDelta } from '@app/merchandise-storefront-contracts/order-quantity';
 import { orderTotals } from '../../shared/domain/order-totals.ts';
@@ -32,6 +37,23 @@ type CommandInput = typeof MerchandiseCommandSchema.Encoded;
 
 const apply = (state: MerchandiseState, command: CommandInput, resourceId: string, now = t0) =>
   evolveMerchandiseState(state, decodeCommand(command), { actor, now, resourceId, tax: TEST_TAX });
+
+it('uses availability for a shop without a display setting and ignores unknown keys on rollback', () => {
+  const settings = Schema.decodeUnknownSync(StorefrontCatalogSettingsSchema)({
+    'akros-storefront': { futureSetting: 'ignored', mainSourceProductsOnly: false },
+  });
+  expect(settings).toEqual({ 'akros-storefront': { mainSourceProductsOnly: false } });
+  expect(warehouseDisplayFor(settings, 'akros-storefront')).toBe('availability');
+  expect(warehouseDisplayFor({}, 'sroubshop-storefront')).toBe('availability');
+});
+
+it('preserves listing preferences when the stored warehouse display is unknown', () => {
+  const settings = Schema.decodeUnknownSync(StorefrontCatalogSettingsSchema)({
+    'akros-storefront': { mainSourceProductsOnly: false, warehouseDisplay: 'future-mode' },
+  });
+  expect(settings).toMatchObject({ 'akros-storefront': { mainSourceProductsOnly: false } });
+  expect(warehouseDisplayFor(settings, 'akros-storefront')).toBe('availability');
+});
 
 it.effect('stores listing preferences independently per storefront and preserves unchanged settings', () =>
   Effect.gen(function* configureStorefrontListings() {
@@ -68,8 +90,18 @@ it.effect('rotating or publishing one market feed preserves other locks and the 
     const first = yield* apply(empty, { ...target, access: 'a'.repeat(64) }, 'settings');
     const second = yield* apply(first.state, { ...target, access: 'b'.repeat(64), marketId: other }, 'settings');
     const rotated = yield* apply(second.state, { ...target, access: 'c'.repeat(64) }, 'settings');
-    const listing = yield* apply(
+    const display = yield* apply(
       rotated.state,
+      {
+        _tag: 'ConfigureStorefrontCatalog',
+        mainSourceProductsOnly: true,
+        storefrontAppId: target.storefrontAppId,
+        warehouseDisplay: 'quantity',
+      },
+      'settings',
+    );
+    const listing = yield* apply(
+      display.state,
       { _tag: 'ConfigureStorefrontCatalog', mainSourceProductsOnly: false, storefrontAppId: target.storefrontAppId },
       'settings',
     );
@@ -78,11 +110,12 @@ it.effect('rotating or publishing one market feed preserves other locks and the 
       'akros-storefront': {
         feedLocks: [otherLock, { feed: target.feed, marketId: target.marketId, tokenDigest: 'c'.repeat(64) }],
         mainSourceProductsOnly: false,
+        warehouseDisplay: 'quantity',
       },
     });
     const published = yield* apply(listing.state, { ...target, access: 'public' }, 'settings');
     expect(published.state.storefrontCatalogSettings).toEqual({
-      'akros-storefront': { feedLocks: [otherLock], mainSourceProductsOnly: false },
+      'akros-storefront': { feedLocks: [otherLock], mainSourceProductsOnly: false, warehouseDisplay: 'quantity' },
     });
   }),
 );
