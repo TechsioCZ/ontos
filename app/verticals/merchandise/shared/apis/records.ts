@@ -179,8 +179,9 @@ export const RecordsViewSchema = Schema.Struct({
    * may read every order or product of the company, so a caller names only those it shows and `[]` when it shows none.
    * A read that does not say gets all four.
    */
-  storefrontCatalogSettings: Schema.optionalKey(Schema.Boolean),
   totals: Schema.optionalKey(Schema.Array(RecordsTotalSchema)),
+  /** Staff catalog administration: also return the per-storefront listing settings. */
+  storefrontCatalogSettings: Schema.optionalKey(Schema.Boolean),
   /** Trusted storefront server supplies the verified portal subject, never a browser-supplied identity. */
   storefrontCheckout: Schema.optionalKey(Schema.Boolean),
   storefrontCustomerCarts: Schema.optionalKey(CartLookupSchema),
