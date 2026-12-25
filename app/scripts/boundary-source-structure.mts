@@ -50,41 +50,51 @@ export class DelimiterDepth {
   }
 }
 
+/** The characters that open or close a delimiter, or separate; every other character leaves the depth as it is. */
+const structuralCharacters = (separators: string): RegExp => {
+  const escaped = separators.replaceAll(/[\\\]^-]/gu, String.raw`\$&`);
+  return new RegExp(`[(){}<>[\\]${escaped}]`, 'gu');
+};
+
+const topLevelSeparatorPositions = function* topLevelSeparatorPositions(
+  structure: string,
+  separators: string,
+  start: number,
+  end: number,
+  angles: boolean,
+): Generator<number, undefined> {
+  const depth = new DelimiterDepth();
+  const structural = structuralCharacters(separators);
+  structural.lastIndex = start;
+  for (
+    let match = structural.exec(structure);
+    match !== null && match.index < end;
+    match = structural.exec(structure)
+  ) {
+    const [character] = match;
+    depth.update(character, structure[match.index - 1], angles);
+    if (separators.includes(character) && depth.isTopLevel()) {
+      yield match.index;
+    }
+  }
+};
+
 export const topLevelSeparators = (
   structure: string,
   separators: string,
   start = 0,
   end = structure.length,
   angles = false,
-): readonly number[] => {
-  const depth = new DelimiterDepth();
-  const positions: number[] = [];
-  for (let index = start; index < end; index += 1) {
-    depth.update(structure[index], structure[index - 1], angles);
-    if (depth.isTopLevel() && separators.includes(structure.charAt(index))) {
-      positions.push(index);
-    }
-  }
-  return positions;
-};
+): readonly number[] => [...topLevelSeparatorPositions(structure, separators, start, end, angles)];
 
-/** The first entry `topLevelSeparators` would return for the same arguments, without scanning past it. */
+/** The first of `topLevelSeparators`, without reading the structure after it. */
 export const firstTopLevelSeparator = (
   structure: string,
   separators: string,
   start = 0,
   end = structure.length,
   angles = false,
-): number | undefined => {
-  const depth = new DelimiterDepth();
-  for (let index = start; index < end; index += 1) {
-    depth.update(structure[index], structure[index - 1], angles);
-    if (depth.isTopLevel() && separators.includes(structure.charAt(index))) {
-      return index;
-    }
-  }
-  return undefined;
-};
+): number | undefined => topLevelSeparatorPositions(structure, separators, start, end, angles).next().value;
 
 export const matchingDelimiter = (
   structure: string,

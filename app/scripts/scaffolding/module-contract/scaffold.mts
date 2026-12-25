@@ -1,6 +1,6 @@
 import { Array as EffectArray, Effect, FileSystem, Option, Schema } from 'effect';
 
-import { matchingDelimiter, topLevelSeparators } from '../../boundary-source-structure.mts';
+import { firstTopLevelSeparator, matchingDelimiter, topLevelSeparators } from '../../boundary-source-structure.mts';
 import { hasValidGovernedHttpCompositionRoot } from '../../generated-governed-http-boundary.mts';
 import { createCodesmithGenerator } from '../generator-adapter.mts';
 import {
@@ -115,7 +115,7 @@ export const governedHttpApi = HttpApi.make('${toCamelCase(vertical.slug)}Govern
 `;
 
 const topLevelStatementEnd = (structure: string, start: number): number =>
-  topLevelSeparators(structure, ';', start)[0] ?? -1;
+  firstTopLevelSeparator(structure, ';', start) ?? -1;
 
 const initializeGovernedHttpApiRoot = (source: string, vertical: VerticalMetadata): string => {
   if (

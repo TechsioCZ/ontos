@@ -4,6 +4,8 @@ import { Predicate, Schema } from 'effect';
 import { parseSync, Visitor, visitorKeys } from 'oxc-parser';
 import type { Node, Program } from 'oxc-parser';
 
+import { analyzedOncePerSource } from './source-analysis.mts';
+
 /**
  * Module-scope bindings of one TypeScript source and what each reference resolves to, by scope: a name declared in
  * an inner scope (a parameter, a block, a type parameter, an `infer`) hides the module binding of that name in its
@@ -510,13 +512,8 @@ export const forEachNode = (program: Program, enter: (node: Node, parent: Node) 
   walk.inside = outer.inside;
 };
 
-/** Parse source and resolve each of its references; undefined when it does not parse. */
-export const moduleBindings = (file: string, source: string): ModuleBindings | undefined => {
-  const parsed = parseSync(file, source, {
-    astType: 'ts',
-    lang: file.endsWith('x') ? 'tsx' : 'ts',
-    sourceType: 'module',
-  });
+const parsedBindings = (lang: 'ts' | 'tsx', source: string): ModuleBindings | undefined => {
+  const parsed = parseSync(`module.${lang}`, source, { astType: 'ts', lang, sourceType: 'module' });
   if (parsed.errors.length > 0) {
     return undefined;
   }
@@ -592,6 +589,15 @@ export const moduleBindings = (file: string, source: string): ModuleBindings | u
     source,
   };
 };
+
+/** Trees weigh far more than their text, so a run keeps those of fewer sources than it keeps text analyses of. */
+const RETAINED_TREE_CHARACTERS = 4_000_000;
+const typescriptBindings = analyzedOncePerSource((source) => parsedBindings('ts', source), RETAINED_TREE_CHARACTERS);
+const tsxBindings = analyzedOncePerSource((source) => parsedBindings('tsx', source), RETAINED_TREE_CHARACTERS);
+
+/** Parse source and resolve each of its references; undefined when it does not parse. */
+export const moduleBindings = (file: string, source: string): ModuleBindings | undefined =>
+  file.endsWith('x') ? tsxBindings(source) : typescriptBindings(source);
 
 /**
  * How a module graph names and reads modules. `target` gives the module a specifier of `importer` names
