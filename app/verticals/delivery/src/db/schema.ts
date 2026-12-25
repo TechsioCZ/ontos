@@ -61,3 +61,24 @@ export const gatewayAssertionRedemptions = deliverySchema.table(
     index('delivery_gateway_redemptions_expiry_idx').on(t.expiresAt),
   ],
 );
+
+// An adapter decision is bound to the exact hashed purchase and destination. Health is never eligibility.
+export const serviceDecisions = deliverySchema.table.withRLS(
+  'service_decisions',
+  {
+    ...scope(),
+    id: uuid('id').defaultRandom().notNull(),
+    observedAt: timestamp('observed_at', { withTimezone: true }).notNull(),
+    revision: text('revision').notNull(),
+    routeRef: text('route_ref').notNull(),
+    routeRevision: text('route_revision').notNull(),
+    status: text('status').notNull(),
+    targetRef: text('target_ref').notNull(),
+    validUntil: timestamp('valid_until', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.legalEntityId, t.id] }),
+    index('delivery_service_lookup').on(t.tenantId, t.legalEntityId, t.targetRef, t.observedAt),
+    ...tenantLegalEntityRlsPolicies('service_decisions', t.tenantId, t.legalEntityId),
+  ],
+);

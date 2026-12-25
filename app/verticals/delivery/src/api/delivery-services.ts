@@ -1,6 +1,7 @@
+import type { TransactionAborted } from '@app/core-runtime/sdk';
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor, ReadHandlerContext } from '@app/core-runtime';
-import { Clock, Context, Effect, Option, Predicate, Schema } from 'effect';
+import { Clock, Effect, Predicate, Schema } from 'effect';
 import type { CollectionCapabilityRequest } from '../../shared/apis/collection-capability.ts';
 import type { PickupDirectoryRequest } from '../../shared/apis/pickup-directory.ts';
 import type { CheckoutRequest, CheckoutResponse } from '../../shared/domain/checkout.ts';
@@ -15,29 +16,30 @@ import { discoverPickup } from '../domain/pickup.ts';
 import { merchantOptions, verifyCollection } from '../domain/collection.ts';
 import { permitted, routeFor } from '../domain/offer.ts';
 
-export class DeliveryAuthority extends Context.Service<
-  DeliveryAuthority,
-  (scope: OperationalScope) => DeliverySources
->()('@app/delivery/api/delivery-services/DeliveryAuthority') {}
+import { ownerEvidence } from './owner-evidence.ts';
+import type { CheckoutContext, DeliveryServices } from './owner-evidence.ts';
 
-export const deliveryServices = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
-  Effect.serviceOption(DeliveryAuthority).pipe(
-    Effect.map((authority) => ({
-      current: deliveryConfigurationForTransaction(transaction).current,
-      sources: authority.pipe(Option.map((makeSources) => makeSources(scope))),
-    })),
-  );
-type DeliveryContext = ReadHandlerContext<Effect.Success<ReturnType<typeof deliveryServices>>>;
+export const deliveryServices = (transaction: ScopedTransactionExecutor) => {
+  const { current, serviceDecision } = deliveryConfigurationForTransaction(transaction);
+  return Effect.succeed({ current, serviceDecision });
+};
+type DeliveryContext = ReadHandlerContext<{
+  current: () => Effect.Effect<
+    Configuration,
+    Effect.Error<ReturnType<DeliveryServices['current']>> | TransactionAborted
+  >;
+  sources: DeliverySources;
+}>;
 const unavailable = () =>
   new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'Current delivery evidence is unavailable.' });
 const load = Effect.fn('Delivery.loadCurrent')(function* load({ scope, services }: DeliveryContext) {
-  if (scope.legalEntityId === undefined || Option.isNone(services.sources)) {
+  if (scope.legalEntityId === undefined) {
     return yield* unavailable();
   }
   const configuration = yield* services
     .current()
     .pipe(Effect.mapError((cause) => Object.defineProperty(unavailable(), 'cause', { value: cause })));
-  return { configuration, sources: services.sources.value };
+  return { configuration, sources: services.sources };
 });
 const sameConfiguration = Schema.toEquivalence(ConfigurationSchema);
 const recheck = Effect.fn('Delivery.recheck')(function* recheck(context: DeliveryContext, before: Configuration) {
@@ -102,7 +104,7 @@ const authorized = (
     route.environment === target.environment
   );
 };
-export const readDeliveryCheckout = Effect.fn('Delivery.checkout')(function* readDeliveryCheckout(
+export const assessDeliveryCheckout = Effect.fn('Delivery.checkout')(function* assessDeliveryCheckout(
   input: CheckoutRequest,
   context: DeliveryContext,
 ) {
@@ -227,3 +229,10 @@ export const readCollectionCapability = Effect.fn('Delivery.collection')(functio
   );
   return { evidence: { resultCount: 1 }, result };
 });
+
+export const readDeliveryCheckout = (input: CheckoutRequest, context: CheckoutContext) =>
+  assessDeliveryCheckout(input, {
+    readKey: context.readKey,
+    scope: context.scope,
+    services: { current: () => context.transaction(({ current }) => current()), sources: ownerEvidence(context) },
+  });

@@ -137,6 +137,10 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
       table: 'delivery.health_observations',
     },
     {
+      privileges: ['select', 'insert'],
+      table: 'delivery.service_decisions',
+    },
+    {
       privileges: ['select', 'insert', 'delete'],
       table: 'inventory.gateway_assertion_redemptions',
     },

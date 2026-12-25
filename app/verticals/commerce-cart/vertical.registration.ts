@@ -4,6 +4,7 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { commerceCartManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { cartDeliveryBasisRead } from './src/api/cart-delivery-basis.read.ts';
 import { closeCartDraftAction } from './src/actions/close-cart-draft.action.ts';
 import { createCartDraftAction } from './src/actions/create-cart-draft.action.ts';
 import { finalizeCartCandidateAction } from './src/actions/finalize-cart-candidate.action.ts';
@@ -26,6 +27,7 @@ export const commerceCartRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'cart-delivery-basis': () => import('@app/commerce-cart-contracts/cart-delivery-basis/client'),
       'final-cart-candidate': () => import('@app/commerce-cart-finalization-contracts/final-cart-candidate/client'),
       'market-affected-use': () => import('@app/commerce-cart-finalization-contracts/market-affected-use/client'),
       'open-selection-impact-basis': () => import('./src/api/open-selection-impact-basis-client.ts'),
@@ -57,6 +59,7 @@ export const commerceCartRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    cartDeliveryBasisRead,
     marketAffectedUseRead,
     openSelectionImpactBasisRead,
     // </generated-module-registration-reads>

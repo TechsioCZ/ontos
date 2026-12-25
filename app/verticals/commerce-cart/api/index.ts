@@ -50,6 +50,7 @@ import {
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
+import { cartDeliveryBasisReadApiLive } from './cart-delivery-basis-read-server.ts';
 import { closeCartDraftActionApiLive } from './close-cart-draft-action-server.ts';
 import { createCartDraftActionApiLive } from './create-cart-draft-action-server.ts';
 import { finalCartCandidateReadApiLive } from './final-cart-candidate-read-server.ts';
@@ -144,6 +145,7 @@ const cartGatewayAssertionRedemptionDatabaseLive = GatewayAssertionRedemptionDat
 
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // <generated-governed-http-handler-layers>
+  cartDeliveryBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   closeCartDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createCartDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   finalCartCandidateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

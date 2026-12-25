@@ -23,6 +23,9 @@
     },
     {
       "path": "../shared-contracts"
+    },
+    {
+      "path": "../core-runtime"
     }
   ]
 }

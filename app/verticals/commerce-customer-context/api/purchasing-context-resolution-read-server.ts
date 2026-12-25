@@ -12,7 +12,7 @@ import {
   PurchasingContextResolutionPolicyConflictProblemSchema,
   PurchasingContextResolutionPolicyProblemSchema,
   PurchasingContextResolutionUnavailableProblemSchema,
-} from '../shared/apis/purchasing-context-resolution.ts';
+} from '@app/commerce-customer-context-contracts/purchasing-context-resolution';
 import { purchasingContextResolutionRead } from '../src/api/purchasing-context-resolution.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 

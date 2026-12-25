@@ -21,6 +21,7 @@ export const offerIdentity = revision(
   Schema.Struct({
     destination: DestinationSchema,
     methodRef: Schema.String,
+    methodRevision: Schema.String,
     purchase: PurchaseSchema,
     serviceRef: Schema.String,
   }),

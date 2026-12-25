@@ -14,7 +14,8 @@ const verify = Effect.gen(function* verifyDeliverySchema() {
       ('configuration_audit', array['INSERT'], true),
       ('configurations', array['INSERT','SELECT','UPDATE'], true),
       ('gateway_assertion_redemptions', array['DELETE','INSERT','SELECT'], false),
-      ('health_observations', array['INSERT','SELECT'], true)
+      ('health_observations', array['INSERT','SELECT'], true),
+      ('service_decisions', array['INSERT','SELECT'], true)
     ), actual as (
       select c.relname as name, c.relrowsecurity and c.relforcerowsecurity as scoped,
         array(select p from unnest(array['DELETE','INSERT','MAINTAIN','REFERENCES','SELECT','TRIGGER','TRUNCATE','UPDATE']) p

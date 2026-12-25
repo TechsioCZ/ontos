@@ -19,14 +19,16 @@
     "./api/delivery-health/client": "./src/api/delivery-health-client.ts",
     "./api/pickup-directory": "./shared/apis/pickup-directory.ts",
     "./api/pickup-directory/client": "./src/api/pickup-directory-client.ts",
+    "./locales/cs": "./locales/cs/delivery.json",
+    "./locales/en": "./locales/en/delivery.json",
     "./resources/delivery-method": "./shared/resources/delivery-method.ts",
     "./resources/delivery-offer": "./shared/resources/delivery-offer.ts",
     "./resources/pickup-destination": "./shared/resources/pickup-destination.ts",
     "./resources/shipping-charge": "./shared/resources/shipping-charge.ts"
   },
   "scripts": {
-    "build": "modern build --deploy-target node && node ../../scripts/generate-ontos-module-contract.mts --vertical delivery --target dist && ultramodern-create ultramodern public-surface --app delivery --target dist && modern deploy --skip-build --deploy-target node",
-    "cloudflare:build": "modern build --deploy-target cloudflare && node ../../scripts/generate-ontos-module-contract.mts --vertical delivery --target cloudflare-dist && ultramodern-create ultramodern public-surface --app delivery --target cloudflare-dist && modern deploy --skip-build --deploy-target cloudflare",
+    "build": "pnpm --dir ../.. exec ultramodern-create ultramodern routes-generate --app delivery --manifest-only && modern build --deploy-target node && node ../../scripts/check-remote-ui-kit.mts dist && node ../../scripts/generate-ontos-module-contract.mts --vertical delivery --target dist && pnpm --dir ../.. exec ultramodern-create ultramodern public-surface --app delivery --target dist && modern deploy --skip-build --deploy-target node",
+    "cloudflare:build": "pnpm --dir ../.. exec ultramodern-create ultramodern routes-generate --app delivery --manifest-only && modern build --deploy-target cloudflare && node ../../scripts/check-remote-ui-kit.mts dist-cloudflare && node ../../scripts/generate-ontos-module-contract.mts --vertical delivery --target cloudflare-dist && pnpm --dir ../.. exec ultramodern-create ultramodern public-surface --app delivery --target cloudflare-dist && modern deploy --skip-build --deploy-target cloudflare && ultramodern-create ultramodern cloudflare-output-verify --app delivery",
     "cloudflare:deploy": "node ../../scripts/immutable-application-release.mts deploy --app-directory .",
     "cloudflare:preview": "pnpm run cloudflare:build && wrangler dev --config .output/wrangler.json",
     "cloudflare:proof": "ultramodern-create ultramodern cloudflare-proof --app delivery",
@@ -34,13 +36,15 @@
     "db:generate": "drizzle-kit generate --config drizzle.config.ts",
     "db:migrate": "drizzle-kit migrate --config drizzle.config.ts",
     "db:verify": "node scripts/verify-db-schema.mts",
-    "dev": "modern dev",
+    "dev": "node ../../scripts/prepare-dev-module-contract.mts delivery && modern dev",
     "serve": "modern serve",
     "test:integration": "rstest --project integration",
     "test:unit": "rstest --project unit",
     "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
+    "@app/commerce-cart-contracts": "workspace:*",
+    "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/shared-contracts": "workspace:*",
@@ -49,12 +53,25 @@
     "@effect/sql-pg": "4.2.1",
     "@modern-js/backend-federation-contracts": "catalog:ultramodern",
     "@modern-js/bff-effect": "catalog:ultramodern",
+    "@modern-js/federation-runtime": "catalog:ultramodern",
+    "@modern-js/i18n-integration": "catalog:ultramodern",
     "@modern-js/plugin-bff": "catalog:ultramodern",
+    "@modern-js/plugin-bff-extensions": "catalog:ultramodern",
+    "@modern-js/plugin-i18n": "catalog:ultramodern",
+    "@modern-js/plugin-tanstack": "catalog:ultramodern",
+    "@modern-js/runtime": "catalog:ultramodern",
+    "@modern-js/runtime-renderer-extensions": "catalog:ultramodern",
     "@module-federation/modern-js-v3": "npm:@bleedingdev/mf-modern-js-v3@2.9.6",
     "@module-federation/runtime": "npm:@bleedingdev/mf-runtime@2.9.5",
     "@noble/hashes": "2.2.0",
+    "@tanstack/react-router": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/tanstack-react-router-1.170.46.tgz",
+    "@tanstack/router-core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz",
+    "@techsio/ui-kit": "0.67.0",
     "drizzle-orm": "1.0.0-rc.5-ab785fc",
-    "effect": "4.2.1"
+    "effect": "4.2.1",
+    "i18next": "26.4.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@modern-js/app-tools": "catalog:ultramodern",
@@ -62,20 +79,25 @@
     "@modern-js/plugin-bff-build-extensions": "catalog:ultramodern",
     "@modern-js/ultramodern-app-tools": "catalog:ultramodern",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
+    "@tanstack/router-core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz",
     "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
     "drizzle-kit": "1.0.0-rc.5-ab785fc",
     "effect-rstest": "1.0.0",
     "pg": "8.22.0",
     "rsbuild-plugin-dts": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz",
     "typescript": "7.1.2",
-    "wrangler": "4.137.0"
+    "wrangler": "4.137.0",
+    "@effect/tsgo": "0.78.0",
+    "tsrs": "7.1.0-rc.3"
   },
   "engines": {
     "node": ">=26.13.1"
   },
   "modernjs": {
     "preset": "presetUltramodern",
-    "role": "api-only",
+    "role": "module-federation-remote",
     "appId": "delivery",
     "topology": "../../topology/reference-topology.json",
     "apiRuntime": "effect",
@@ -201,6 +223,81 @@
         "repositoryId": 1151231350
       },
       "protocol": "ultramodern.support-artifacts.v4"
+    },
+    "nativeArtifacts": {
+      "manifest": {
+        "request": "https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/native-artifacts.json",
+        "integrity": "sha512-M5b9CEg7L+AzuL1IQbhmWtHTGDpc1h31U69GCCH/BrIZmL1h6oNVMkDtbwEX+XZG4qYjbE5jPY+3U2lPWi+saQ=="
+      },
+      "packages": {
+        "octane": {
+          "request": "https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/octane-0.20.0.tgz",
+          "version": "0.20.0",
+          "upstream": {
+            "commit": "1cdd9d2027bef63e6cec601952795e9ed84e1344",
+            "request": "https://registry.npmjs.org/octane/-/octane-0.20.0.tgz",
+            "integrity": "sha512-a69zurcQrUce2BbS+yYt0+qF3UzpM4gFriK4DA274FY23dzuvuMUbHM+uYZHhgmaNsLbPAOmnnsKSRJHvIC1gg==",
+            "repository": "octanejs/octane",
+            "licenseSha256": "fe9a7b24f2d1540df1a4d273ba9b4b081844ecd1142839def5b7f242a13203b8",
+            "sourceArchiveIntegrity": "sha512-f5Eco2XWSLcSn4WkMCdmYZrESS7/FrWxCMzREEKrSMWqFN9Z0L6o/8zYb/PbxOiMjH8Jb7j/EvO6O1fkzRlNJA=="
+          },
+          "integrity": "sha512-O4Fmzb07Roo8t/ChG1OMUyEqhplgxCM4aWdj70aySQrsuPIb5dZGreOdu6PvllH8Y5d8GM3ZYDtpmoJOS2GYhA==",
+          "patchSha256": "b8130841d8fbda74f63395fce4b0f7a32d6b78bee600b4e8896f8f3152718512"
+        },
+        "@tanstack/router-core": {
+          "request": "https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz",
+          "version": "1.171.39",
+          "upstream": {
+            "commit": "6b9fe6d29552270836c511bc9b343d73541f4424",
+            "request": "https://registry.npmjs.org/@tanstack/router-core/-/router-core-1.171.39.tgz",
+            "integrity": "sha512-qUhoJ0meuSUqGYQbHbcJYdASr06YtK+bulbj6vtrhKYFkLgkSsZ6tXmMyym7sFxiSJSPYgasgozrL01LyyR/6A==",
+            "repository": "TanStack/router",
+            "licenseSha256": "a405ee70c632bb938acb7ac5f210e814409b3760ea9d2329d8ed8ffcfd11a0e7",
+            "sourceArchiveIntegrity": "sha512-2kt6Ugd5Dbc8kNtlUk6R7xo3u+kqgO/N+4VH30wUUvs3p4mpQwj0AhYJXMv/zqZ3wNZAuYzwEA+GmNz5yNQMmA=="
+          },
+          "integrity": "sha512-HnEYUMJ5JL6EXJtn475DByUz75fRJIL6Zkmq8yw8pbH7qFaj+5JRflm8gL3DcIpEJOY4fpxX/UUtxfDmpgPZsQ==",
+          "patchSha256": "6a2ebee5cc73df367ba768b9a950dee2a57ec0c93122ded77e5342ca8640df24"
+        },
+        "@octanejs/rspack-plugin": {
+          "request": "https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/octanejs-rspack-plugin-0.2.12.tgz",
+          "version": "0.2.12",
+          "upstream": {
+            "commit": "1cdd9d2027bef63e6cec601952795e9ed84e1344",
+            "request": "https://registry.npmjs.org/@octanejs/rspack-plugin/-/rspack-plugin-0.2.12.tgz",
+            "integrity": "sha512-llWu/p9Atm+SNGATDAYLTAh3Cbg+DSnYGRmbjA7tUkxC6gBCvHe6C1vc8letvMdk+VhHEIhv7MLMyEgJARutkQ==",
+            "repository": "octanejs/octane",
+            "licenseSha256": "4b83c082bc5305628aceda4130f495f30a6b992389b8d19229d508d38bc09a36",
+            "sourceArchiveIntegrity": "sha512-f5Eco2XWSLcSn4WkMCdmYZrESS7/FrWxCMzREEKrSMWqFN9Z0L6o/8zYb/PbxOiMjH8Jb7j/EvO6O1fkzRlNJA=="
+          },
+          "integrity": "sha512-s2q3z+KYoh84wrf/Fte/LMNFU9igh8Xoze8wOUKp6PX1lwDgZEm5rao+DvYKibmUjt5VGbHxTBQUiIbKi/TTcw==",
+          "patchSha256": "bd448e034c50f526e9a580e4595ab73417cf19273ddf9fc1254cdfe71b51fcfb"
+        },
+        "@octanejs/tanstack-router": {
+          "request": "https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/octanejs-tanstack-router-0.3.6.tgz",
+          "version": "0.3.6",
+          "upstream": {
+            "commit": "1cdd9d2027bef63e6cec601952795e9ed84e1344",
+            "request": "https://registry.npmjs.org/@octanejs/tanstack-router/-/tanstack-router-0.3.6.tgz",
+            "integrity": "sha512-wn14do+ZPIQrSmG0mfFB/70nkmEsnByWKt1UApnXsx5ZSd6mf3kkSEHoEtshUIWWwdlK8gFdjjaKzyhCggblZQ==",
+            "repository": "octanejs/octane",
+            "licenseSha256": "4b83c082bc5305628aceda4130f495f30a6b992389b8d19229d508d38bc09a36",
+            "sourceArchiveIntegrity": "sha512-f5Eco2XWSLcSn4WkMCdmYZrESS7/FrWxCMzREEKrSMWqFN9Z0L6o/8zYb/PbxOiMjH8Jb7j/EvO6O1fkzRlNJA=="
+          },
+          "integrity": "sha512-Ee4qGeV7KZZkB1TAgjak/vf8jC7Bokw/BrTzCtLu2Xj0p6S18N1Qf5yVVWozyhMGUu2VQ3+9iZqxbJgMgcU4yw==",
+          "patchSha256": "91bcdd98a1f5c45bff8e495541570b646719bdef2d8b7861fc98d4f3a49643ea"
+        }
+      },
+      "producer": {
+        "tag": "native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1",
+        "runId": 44553146814,
+        "source": "0b3f7ad610d8acc0b939402ba9a87d094c8576ff",
+        "workflow": ".github/workflows/native-renderer-artifacts.yml",
+        "repository": "ultramodernjs/ultramodern.js",
+        "runAttempt": 1,
+        "repositoryId": 1151231350
+      },
+      "protocol": "ultramodern.native-artifacts.v1"
     }
-  }
+  },
+  "zephyr:dependencies": {}
 }

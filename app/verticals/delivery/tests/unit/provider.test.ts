@@ -3,7 +3,7 @@ import { expect, it } from 'effect-rstest';
 import { Effect } from 'effect';
 import type { ProviderHealthObservation, ProviderRoute } from '../../shared/domain/provider.ts';
 import { reduceProviderAlerts, validProviderRoutes } from '../../src/domain/provider.ts';
-import { mapProviderEvidence } from '../../src/domain/provider-mapping.ts';
+import { mapProviderEvidence, providerHealthResult } from '../../src/domain/provider-mapping.ts';
 import { transmitProviderData, ProviderDisclosureDenied } from '../../src/domain/provider-privacy.ts';
 
 const validUntil = Number.MAX_SAFE_INTEGER;
@@ -246,4 +246,66 @@ it('applies each service boundary without rounding purchase weight', () => {
   expect(
     mapProviderEvidence({ ...request, weight: { ...weight, value: '0.0' } }, { ...data, band: first }).status,
   ).toBe('MISSING_INPUT');
+});
+
+it('keeps transport failures separate from purchase decisions and incomplete results', () => {
+  for (const status of [
+    'REJECTED',
+    'CONFIGURATION',
+    'MISSING_INPUT',
+    'INCOMPLETE',
+    'UNSUPPORTED',
+    'SUPPORTED',
+  ] as const) {
+    expect(providerHealthResult(check, { ...proof, status }, 'trace').observation).toBeUndefined();
+  }
+  const outage = { ...proof, status: 'OUTAGE' } as const;
+  expect(providerHealthResult(check, { ...outage, validUntil: check.now }, 'trace').observation).toBeUndefined();
+  const fault = providerHealthResult(check, outage, 'trace', 'SOURCE').observation;
+  const recovery = providerHealthResult(
+    check,
+    { ...proof, observedAt: 3, packedLimitsRequired: false },
+    'ok',
+  ).observation;
+  expect(fault).toBeDefined();
+  expect(recovery).toBeDefined();
+  if (fault === undefined || recovery === undefined) {
+    return;
+  }
+  const history = [
+    fault,
+    { ...recovery, observedAt: fault.observedAt },
+    { ...recovery, route: { ...route, sourceRef: 'other' } },
+    { ...recovery, route: { ...route, environment: 'PRODUCTION' } },
+    { ...recovery, route: { ...route, routeRef: 'other' } },
+  ] as const;
+  expect(reduceProviderAlerts(history, route)).toMatchObject([{ origin: 'UNKNOWN', outcome: 'OUTAGE' }]);
+  expect(reduceProviderAlerts(history.toReversed(), route)).toEqual(reduceProviderAlerts(history, route));
+  expect(reduceProviderAlerts([fault], { ...route, tenantId: 'other' })).toEqual([]);
+  expect(reduceProviderAlerts([fault], { ...route, legalEntityId: 'other' })).toEqual([]);
+  expect(reduceProviderAlerts([{ ...fault, correlationRef: 'unsafe@example.test' }])).toEqual([]);
+  expect(reduceProviderAlerts([recovery, fault])).toMatchObject([{ nextStep: 'NONE', outcome: 'RECOVERED' }]);
+});
+
+it('retains the directory coverage reason without exposing area or pickup data', () => {
+  const request = {
+    ...check,
+    operation: 'DIRECTORY',
+    route: { ...route, family: 'DIRECTORY', kind: 'PICKUP' },
+  } as const;
+  const page = { count: 1, coverage: 'PARTIAL', limit: 1, offset: 0, pickupDestinations: [] } as const;
+  for (const reason of ['TEMPORARY', 'REGION', 'UNSUPPORTED'] as const) {
+    const { observation } = providerHealthResult(
+      request,
+      { ...proof, ...request, directory: { ...page, reason } },
+      'trace',
+    );
+    expect(observation).toBeDefined();
+    if (observation !== undefined) {
+      expect(reduceProviderAlerts([observation])).toMatchObject([
+        { directoryReason: reason, nextStep: reason === 'TEMPORARY' ? 'RETRY' : 'CHECK_ROUTE' },
+      ]);
+      expect(observation).not.toHaveProperty('targetRef');
+    }
+  }
 });

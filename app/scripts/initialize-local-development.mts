@@ -220,6 +220,8 @@ export const LOCAL_DEVELOPMENT_VERTICALS = Object.freeze([
   'projects',
   'content',
   'commerce-search',
+  'commerce-cart',
+  'delivery',
   'channel-publication',
   'commerce-storefront-api',
 ] as const);

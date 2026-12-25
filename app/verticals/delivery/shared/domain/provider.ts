@@ -29,8 +29,9 @@ export const ProviderRouteSchema = Schema.Struct({
 });
 export type ProviderRoute = typeof ProviderRouteSchema.Type;
 const health = {
-  correlationRef: ref,
+  correlationRef: ref.check(Schema.isPattern(/^[a-zA-Z0-9._:-]{1,128}$/u)),
   coverage: Schema.Literals(['NONE', 'PARTIAL', 'FULL']),
+  directoryReason: Schema.optionalKey(Schema.Literals(['REGION', 'TEMPORARY', 'UNSUPPORTED'])),
   observedAt: time,
   operation: Schema.Literals(['SERVICE', 'BAND', 'DIRECTORY', 'POINT', 'COLLECTION']),
   origin: Schema.Literals(['SYMMY', 'SOURCE', 'UNKNOWN']),
