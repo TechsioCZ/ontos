@@ -86,6 +86,7 @@ const CHANNEL_PUBLICATION_UNIT = 'channel-publication';
 const COMMUNICATIONS_UNIT = 'communications';
 const STOREFRONT_API_UNIT = 'commerce-storefront-api';
 const CONTENT_UNIT = 'content';
+const DELIVERY_UNIT = 'delivery';
 const PAYMENT_UNIT = 'payment';
 const PAYMENT_TERM_CATALOG_UNIT = 'payment-term-catalog';
 const PARTY_REGISTRY_UNIT = 'party-registry';
@@ -224,6 +225,14 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     moduleCredentialVariable: moduleCredentialVariable(CONTENT_UNIT),
     operatorValues: [],
     unitId: CONTENT_UNIT,
+  },
+  {
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    moduleCredentialHolders: SERVICE_AND_WORKER,
+    moduleCredentialVariable: moduleCredentialVariable(DELIVERY_UNIT),
+    operatorValues: [],
+    unitId: DELIVERY_UNIT,
   },
   {
     apiDependencies: [
