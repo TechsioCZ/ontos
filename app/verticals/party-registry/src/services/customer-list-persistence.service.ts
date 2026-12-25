@@ -72,6 +72,8 @@ export interface CustomerListQuery {
   /** Zero-based row offset for the page; defaults to 0. */
   readonly offset?: number | undefined;
   readonly search?: string | undefined;
+  /** `false` leaves the whole-register tiles uncounted. */
+  readonly stats?: boolean | undefined;
   readonly status: CustomerListStatus;
   /** Row-scoped list access predicate; applied in SQL before stats, counts and pagination. */
   readonly listAccess?: ListAccessPredicate | undefined;
@@ -79,7 +81,8 @@ export interface CustomerListQuery {
 
 export interface CustomerListResult {
   readonly items: readonly CustomerListItem[];
-  readonly stats: CustomerListStats;
+  /** Absent only when the query asked for no tiles. */
+  readonly stats?: CustomerListStats;
   readonly total: number;
 }
 
@@ -558,11 +561,45 @@ const customerListStats = Effect.fn('CustomerListPersistenceService.stats')(func
 });
 
 /**
+ * One page of the matching customers together with how many match: PostgreSQL evaluates the filter, and so a costly
+ * search, once for both. Even an offset beyond the last match must return the total.
+ */
+const matchingCustomers = Effect.fn('CustomerListPersistenceService.matchingCustomers')(function* matchingCustomers(
+  transaction: CustomerListTransaction,
+  where: SQL | undefined,
+  limit: number,
+  offset: number,
+) {
+  // Put skipped rows last instead of dropping them with OFFSET. On a short or empty page they
+  // carry the total, but are trimmed before we load any Party facts. The first page needs no ranking.
+  const order = [asc(counterparties.createdAt), asc(counterparties.counterpartyId)];
+  const ranking = sql.join(order, sql`, `);
+  const pageOrder = offset === 0 ? order : [sql`row_number() over (order by ${ranking}) <= ${offset}`, ...order];
+  const rows = yield* transaction
+    .select({
+      archivedAt: counterparties.archivedAt,
+      counterpartyId: counterparties.counterpartyId,
+      createdAt: counterparties.createdAt,
+      partyId: counterparties.partyId,
+      total: sql<number>`(count(*) over ())::int`,
+    })
+    .from(counterparties)
+    .leftJoin(partyAliases, aliasJoin)
+    .innerJoin(canonicalParty, canonicalPartyJoin)
+    .where(where)
+    .orderBy(...pageOrder)
+    .limit(limit)
+    .pipe(Effect.mapError(unavailable));
+  const total = rows[0]?.total ?? 0;
+  return { rows: rows.slice(0, Math.max(0, total - offset)), total };
+});
+
+/**
  * Lists one bounded page of Counterparties of the trusted Legal Entity that hold a CUSTOMER role period
  * effective now, resolved to their canonical Party. Search and status filters run in PostgreSQL, ordered
  * deterministically by `(created_at, counterparty_id)`, so pages beyond row 500 are reachable without
- * loading the register. `total` counts every row matching the filter; `stats` always describes the whole
- * register. Contact Points classified PERSONAL never leave this read.
+ * loading the register. `total` counts every row matching the filter; `stats` describes the whole register
+ * and is left out for a query that wants no tiles. Contact Points classified PERSONAL never leave this read.
  */
 export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.listCustomerRecords')(
   function* listCustomers(
@@ -589,11 +626,10 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
     if (query.companyId !== undefined) {
       matching = yield* companyParties(transaction, scope.tenantId, query.companyId, now);
       if (matching.length === 0) {
-        return {
-          items: [],
-          stats: { archived: 0, newLast30Days: 0, total: 0, withEmail: 0 },
-          total: 0,
-        };
+        const none = { items: [], total: 0 };
+        return query.stats === false
+          ? none
+          : { ...none, stats: { archived: 0, newLast30Days: 0, total: 0, withEmail: 0 } };
       }
     }
 
@@ -606,7 +642,8 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
 
     // Whole-register tiles: independent of the current page, search and status filter, but not of list access.
     const threshold = DateTime.toDateUtc(DateTime.subtractDuration(nowInstant, NEW_CUSTOMER_WINDOW));
-    const stats = yield* customerListStats(transaction, scopeWhere, threshold, now);
+    const tiles =
+      query.stats === false ? {} : { stats: yield* customerListStats(transaction, scopeWhere, threshold, now) };
     const filteredWhere = customerListFilterWhere({
       foldedNeedle,
       matching,
@@ -616,38 +653,11 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
       scopeWhere,
     });
 
-    const totalRows = yield* transaction
-      .select({ total: sql<number>`count(*)::int` })
-      .from(counterparties)
-      .leftJoin(partyAliases, aliasJoin)
-      .innerJoin(canonicalParty, canonicalPartyJoin)
-      .where(filteredWhere)
-      .pipe(Effect.mapError(unavailable));
-    const total = totalRows[0]?.total ?? 0;
-    if (total === 0 || offset >= total) {
-      return { items: [], stats, total };
-    }
-
-    const joinedRows: readonly CustomerCounterpartyRow[] = yield* (
-      transaction
-        .select({
-          archivedAt: counterparties.archivedAt,
-          counterpartyId: counterparties.counterpartyId,
-          createdAt: counterparties.createdAt,
-          partyId: counterparties.partyId,
-        })
-        .from(counterparties)
-        .leftJoin(partyAliases, aliasJoin)
-        .innerJoin(canonicalParty, canonicalPartyJoin)
-        .where(filteredWhere)
-        // `counterparty_id` breaks equal `created_at` ties (bulk imports share one timestamp) so page boundaries never overlap or skip.
-        .orderBy(asc(counterparties.createdAt), asc(counterparties.counterpartyId))
-        .limit(limit)
-        .offset(offset)
-        .pipe(Effect.mapError(unavailable))
-    );
+    const { rows: matchingRows, total } = yield* matchingCustomers(transaction, filteredWhere, limit, offset);
     // Non-overlapping CUSTOMER periods admit one current period, but stay correct if that ever changes.
-    const counterpartyRows = [...new Map(joinedRows.map((row) => [row.counterpartyId, row])).values()];
+    const counterpartyRows: readonly CustomerCounterpartyRow[] = [
+      ...new Map(matchingRows.map((row) => [row.counterpartyId, row])).values(),
+    ];
     const items = yield* itemsOfCounterparties(
       transaction,
       scope.tenantId,
@@ -655,7 +665,7 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
       now,
       resolveCanonicalPartyIds,
     );
-    return { items, stats, total };
+    return { items, ...tiles, total };
   },
 );
 

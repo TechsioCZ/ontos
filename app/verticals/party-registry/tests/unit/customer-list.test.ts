@@ -40,6 +40,8 @@ const partyRowOf = (index: number) => ({
   partyId: idOf('40000000', index),
   revision: 1,
 });
+/** Page rows as the database answers them: each carries how many customers match the whole filter. */
+const matched = (total: number, rows: readonly object[]) => rows.map((row) => ({ ...row, total }));
 const statsRow = (overrides: Partial<Record<'archived' | 'newLast30Days' | 'total' | 'withEmail', number>> = {}) => ({
   archived: 0,
   newLast30Days: 0,
@@ -78,7 +80,7 @@ const principalIdOf = (id: string) => Schema.decodeSync(PrincipalIdSchema)(id);
 
 const readScopeConditions = (tenant: string, legalEntity: string) =>
   Effect.gen(function* read() {
-    const { conditions, transaction } = harness([[statsRow({ total: 0 })], [{ total: 0 }]]);
+    const { conditions, transaction } = harness([[statsRow({ total: 0 })], []]);
     yield* listCustomerRecords(
       transaction,
       { legalEntityId: legalEntity, tenantId: tenant },
@@ -90,7 +92,7 @@ const readScopeConditions = (tenant: string, legalEntity: string) =>
 
 const readSearchCondition = (search: string) =>
   Effect.gen(function* read() {
-    const { conditions, transaction } = harness([[statsRow({ total: 0 })], [{ total: 0 }]]);
+    const { conditions, transaction } = harness([[statsRow({ total: 0 })], []]);
     yield* listCustomerRecords(
       transaction,
       { legalEntityId, tenantId },
@@ -170,8 +172,7 @@ it.effect('reads one scoped page, resolves aliases, and loads Party facts in one
     yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-10-05T00:00:00.000Z')));
     const { selectedTables, selectsLog, transaction } = harness([
       [statsRow({ total: 1 })],
-      [{ total: 1 }],
-      [counterpartyRow, counterpartyRow],
+      matched(1, [counterpartyRow, counterpartyRow]),
       [partyRow],
       [{ identifierTypeKey: 'ICO', normalizedValue: '27082440', partyId: canonicalPartyId }],
       [{ city: 'Jihlava', contactPointType: 'ADDRESS', displayValue: null, partyId: canonicalPartyId }],
@@ -195,8 +196,8 @@ it.effect('reads one scoped page, resolves aliases, and loads Party facts in one
       'party_contact_points',
       'party_official_identifiers',
     ]);
-    expect(selectsLog).toHaveLength(6);
-    expect(selectsLog[2]).toMatchObject({ limit: 50, offset: 0, ordered: true });
+    expect(selectsLog).toHaveLength(5);
+    expect(selectsLog[1]).toMatchObject({ limit: 50, ordered: true });
     expect(page.total).toBe(1);
     expect(page.stats).toEqual(statsRow({ total: 1 }));
     expect(
@@ -209,9 +210,8 @@ it.effect('keeps a page bounded and uses the requested offset past the first 500
   Effect.gen(function* testDeepPage() {
     yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-10-05T00:00:00.000Z')));
     const { selectsLog, transaction } = harness([
-      [statsRow({ total: 50_000 })],
-      [{ total: 50_000 }],
-      [counterpartyRowOf(500), counterpartyRowOf(501)],
+      [statsRow({ total: 502 })],
+      matched(502, [counterpartyRowOf(500), counterpartyRowOf(501), counterpartyRowOf(0)]),
       [partyRowOf(500), partyRowOf(501)],
       [],
       [],
@@ -224,14 +224,14 @@ it.effect('keeps a page bounded and uses the requested offset past the first 500
       identityAliases,
     );
 
-    expect(page.total).toBe(50_000);
+    expect(page.total).toBe(502);
     expect(page.items.map((item) => item.counterpartyId)).toEqual([
       counterpartyRowOf(500).counterpartyId,
       counterpartyRowOf(501).counterpartyId,
     ]);
-    expect(selectsLog).toHaveLength(6);
+    expect(selectsLog).toHaveLength(5);
     // Page 11 at 50 rows per page starts at row 500; the response stays bounded by the page size.
-    expect(selectsLog[2]).toMatchObject({ limit: 50, offset: 500, ordered: true });
+    expect(selectsLog[1]).toMatchObject({ limit: 50, ordered: true });
     expect(page.items.length).toBeLessThanOrEqual(50);
     expect(Schema.is(CustomerListResponseSchema)({ items: page.items, stats: page.stats, total: page.total })).toBe(
       true,
@@ -241,7 +241,7 @@ it.effect('keeps a page bounded and uses the requested offset past the first 500
 
 it.effect('returns an empty page without loading Party facts when the filtered count is zero', () =>
   Effect.gen(function* testEmptyList() {
-    const { selectedTables, selectsLog, transaction } = harness([[statsRow({ total: 0 })], [{ total: 0 }]]);
+    const { selectedTables, selectsLog, transaction } = harness([[statsRow({ total: 0 })], []]);
 
     const page = yield* listCustomerRecords(
       transaction,
@@ -263,8 +263,7 @@ it.effect('runs a constant number of set-based queries for a full 200-row page (
     const partyRows = Array.from({ length: 200 }, (_, index) => partyRowOf(index));
     const { selectsLog, transaction } = harness([
       [statsRow({ total: 50_000 })],
-      [{ total: 50_000 }],
-      rows,
+      matched(50_000, rows),
       partyRows,
       [],
       [],
@@ -279,9 +278,51 @@ it.effect('runs a constant number of set-based queries for a full 200-row page (
 
     expect(page.items).toHaveLength(200);
     expect(page.total).toBe(50_000);
-    // stats + total + page rows + parties + identifiers + contacts: independent of the row count.
-    expect(selectsLog).toHaveLength(6);
-    expect(selectsLog[2]).toMatchObject({ limit: 200, offset: 0, ordered: true });
+    // stats + page rows with their total + parties + identifiers + contacts: independent of the row count.
+    expect(selectsLog).toHaveLength(5);
+    expect(selectsLog[1]).toMatchObject({ limit: 200, ordered: true });
+  }),
+);
+
+it.effect('still answers how many customers match for a page past the last one', () =>
+  Effect.gen(function* testPastTheEnd() {
+    const { selectsLog, transaction } = harness([[statsRow({ total: 3 })], matched(3, [counterpartyRowOf(0)])]);
+
+    const page = yield* listCustomerRecords(
+      transaction,
+      { legalEntityId, tenantId },
+      { limit: 50, offset: 100, search: 'dvorak', status: 'ACTIVE' },
+      identityAliases,
+    );
+
+    expect(page).toEqual({ items: [], stats: statsRow({ total: 3 }), total: 3 });
+    expect(selectsLog).toHaveLength(2);
+  }),
+);
+
+it.effect('leaves the whole-register tiles uncounted and out of the answer only when asked to', () =>
+  Effect.gen(function* testWithoutTiles() {
+    const { selectsLog, transaction } = harness([matched(1, [counterpartyRowOf(0)]), [partyRowOf(0)], [], []]);
+    const page = yield* listCustomerRecords(
+      transaction,
+      { legalEntityId, tenantId },
+      { limit: 50, stats: false, status: 'ACTIVE' },
+      identityAliases,
+    );
+
+    expect(page.items).toHaveLength(1);
+    expect(page.total).toBe(1);
+    expect(page).not.toHaveProperty('stats');
+    // Page rows with their total, parties, identifiers and contacts.
+    expect(selectsLog).toHaveLength(4);
+
+    const absent = yield* listCustomerRecords(
+      harness([[]]).transaction,
+      { legalEntityId, tenantId },
+      { companyId: '45274649', limit: 1, stats: false, status: 'ACTIVE' },
+      identityAliases,
+    );
+    expect(absent).toEqual({ items: [], total: 0 });
   }),
 );
 
@@ -393,8 +434,7 @@ const lookup = (current: string) => {
     [{ partyId: aliasPartyId }],
     [],
     [statsRow({ total: 1 })],
-    [{ total: 1 }],
-    [counterpartyRow],
+    matched(1, [counterpartyRow]),
     [partyRow],
     [{ identifierTypeKey: 'ICO', normalizedValue: current, partyId: canonicalPartyId }],
     [],
@@ -429,7 +469,7 @@ const accessOf = (predicate: ListAccessPredicate) => predicate;
 
 const readAccessCondition = (listAccess: ListAccessPredicate) =>
   Effect.gen(function* read() {
-    const { conditions, transaction } = harness([[statsRow({ total: 0 })], [{ total: 0 }]]);
+    const { conditions, transaction } = harness([[statsRow({ total: 0 })], []]);
     yield* listCustomerRecords(
       transaction,
       { legalEntityId, tenantId },
@@ -445,8 +485,7 @@ it.effect('applies list-access RecordKeyIn in SQL before stats, count and page l
     const allowedId = counterpartyRowOf(7).counterpartyId;
     const { conditions, selectsLog, transaction } = harness([
       [statsRow({ total: 1 })],
-      [{ total: 1 }],
-      [counterpartyRowOf(7)],
+      matched(1, [counterpartyRowOf(7)]),
       [partyRowOf(7)],
       [],
       [],
@@ -479,20 +518,20 @@ it.effect('applies list-access RecordKeyIn in SQL before stats, count and page l
     );
     expect(page.items.map((item) => item.counterpartyId)).toEqual([allowedId]);
     // Stats and count/page filters all carry the restriction, so a total or tile never includes hidden rows.
-    expect(conditions.length).toBeGreaterThanOrEqual(3);
-    for (const condition of conditions.slice(0, 3)) {
+    expect(conditions.length).toBeGreaterThanOrEqual(2);
+    for (const condition of conditions.slice(0, 2)) {
       const query = sqlOf(condition);
       expect(query.sql).toContain('"counterparties"."counterparty_id" in');
       expect(query.params).toContain(allowedId);
       expect(query.params).not.toContain(counterpartyRowOf(8).counterpartyId);
     }
-    expect(selectsLog[2]).toMatchObject({ limit: 50, offset: 0, ordered: true });
+    expect(selectsLog[1]).toMatchObject({ limit: 50, ordered: true });
   }),
 );
 
 it.effect('fails closed when list access names a condition the customer projection cannot evaluate', () =>
   Effect.gen(function* unsupportedAccess() {
-    const { conditions, transaction } = harness([[statsRow({ total: 0 })], [{ total: 0 }]]);
+    const { conditions, transaction } = harness([[statsRow({ total: 0 })], []]);
     const page = yield* listCustomerRecords(
       transaction,
       { legalEntityId, tenantId },

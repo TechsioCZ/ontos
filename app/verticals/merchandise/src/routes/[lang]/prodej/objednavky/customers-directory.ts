@@ -42,7 +42,10 @@ export const customerDirectoryData = definePageData({
   load: () =>
     Effect.all([Random.nextInt, Random.nextInt], { concurrency: 1 }).pipe(
       Effect.flatMap(([first, second]) =>
-        executeCustomerList({ includeArchived: true, limit: 500 }, `party-registry:customer-list:${first}:${second}`),
+        executeCustomerList(
+          { includeArchived: true, limit: 500, stats: false },
+          `party-registry:customer-list:${first}:${second}`,
+        ),
       ),
       Effect.map(({ items }) => items.map(toEntry)),
     ),

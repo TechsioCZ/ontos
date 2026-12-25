@@ -5,7 +5,7 @@ import { Effect, Random } from 'effect';
 export const listCustomers = (request: Parameters<typeof executeCustomerList>[0] = {}) =>
   Effect.all([Random.nextInt, Random.nextInt], { concurrency: 1 }).pipe(
     Effect.flatMap(([first, second]) =>
-      executeCustomerList(request, `party-registry:customer-list:${first}:${second}`),
+      executeCustomerList({ ...request, stats: false }, `party-registry:customer-list:${first}:${second}`),
     ),
     Effect.map(({ items }) => items),
   );

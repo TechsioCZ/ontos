@@ -81,7 +81,7 @@ export const customerListRead = defineRead(
       // The owner compiled `context.listAccess` into SQL before stats, totals and pagination (D16, O25).
       Effect.map((page) => ({
         evidence: { resultCount: page.items.length },
-        result: { items: page.items, stats: page.stats, total: page.total },
+        result: page,
       })),
     ),
   Effect.fn('CustomerListRead.services')(function* makeCustomerListServices(transaction, scope) {
@@ -106,6 +106,7 @@ export const customerListRead = defineRead(
             listAccess,
             offset: (page - 1) * limit,
             search: input.search,
+            stats: input.stats,
             status: input.status ?? (input.includeArchived === true ? 'ALL' : 'ACTIVE'),
           },
         );
