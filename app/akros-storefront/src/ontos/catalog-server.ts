@@ -518,19 +518,17 @@ export const getCatalogPage = async (
   {
     categorySlug,
     fields = "card",
-    warehouses = false,
     ...options
   }: OperationOptions & {
     categorySlug?: string;
     fields?: CatalogFields;
-    warehouses?: boolean;
   } = {},
 ): Promise<CatalogPage> =>
   await catalogWork(options, async (operation) => {
     const [pages, categories] = await Promise.all([
       Promise.all(
         ownerQueries(query).map(
-          async (owner) => await readProducts(owner, fields, false, { operation, warehouses }),
+          async (owner) => await readProducts(owner, fields, false, { operation }),
         ),
       ),
       getCategoryTree(categorySlug, { operation }),

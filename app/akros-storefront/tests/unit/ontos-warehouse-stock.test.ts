@@ -1,5 +1,8 @@
 import { Schema } from "effect";
 import type { readProducts as ReadProducts } from "@/ontos/catalog-server";
+import type { CatalogProductVariant } from "@/ontos/catalog-types";
+import type { renderOperation as RenderOperation } from "@/ontos/render-operation";
+import type { pendingWarehouseStock as PendingWarehouseStock } from "@/ontos/warehouse-stock";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { browserAt, serveHttp } from "../support/http";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
@@ -25,8 +28,11 @@ const inventoryRequestSchema = Schema.Struct({
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let requestContext: typeof nextRequest;
 let readProducts: typeof ReadProducts;
+let pendingWarehouseStock: typeof PendingWarehouseStock;
+let renderOperation: typeof RenderOperation;
 let inventoryReads: { body: typeof inventoryRequestSchema.Type; tenantId: string }[];
 let answerInventory = true;
+let inventoryGate: Promise<boolean> | null = null;
 
 const product = () => ({
   active: true,
@@ -80,6 +86,7 @@ const inRequest = async <T>(action: () => T): Promise<Awaited<T>> => {
 beforeEach(async () => {
   inventoryReads = [];
   answerInventory = true;
+  inventoryGate = null;
   rstest.resetModules();
   network = await serveHttp(
     ownerDouble(async (owner) => {
@@ -109,6 +116,7 @@ beforeEach(async () => {
       if (owner.owner === "inventory") {
         const body = Schema.decodeUnknownSync(inventoryRequestSchema)(owner.query);
         inventoryReads.push({ body, tenantId: body.variantRefs[0]?.tenantId ?? "" });
+        await inventoryGate;
         if (!answerInventory) {
           return Response.json({ code: "owner_unavailable" }, { status: 500 });
         }
@@ -192,6 +200,8 @@ beforeEach(async () => {
   );
   ({ nextRequest: requestContext } = await import("../support/next-request"));
   ({ readProducts } = await import("@/ontos/catalog-server"));
+  ({ pendingWarehouseStock } = await import("@/ontos/warehouse-stock"));
+  ({ renderOperation } = await import("@/ontos/render-operation"));
 });
 
 afterEach(async () => {
@@ -243,5 +253,47 @@ describe("warehouse stock on a product detail read", () => {
     const page = await inRequest(() => readProducts({ pageSize: 1, slug: "p1" }, "full"));
     expect(page.products[0]?.detail.variants[0]?.stockLocations).toBeUndefined();
     expect(inventoryReads).toHaveLength(0);
+  });
+
+  it("offers a page every unit before Inventory answers, with its warehouses to follow", async () => {
+    const gate = Promise.withResolvers<boolean>();
+    inventoryGate = gate.promise;
+    await inRequest(async () => {
+      const page = await readProducts({ pageSize: 1, slug: "p1" }, "full");
+      const [variant] = page.products[0].detail.variants;
+      // Inventory has not answered yet: price, stock and availability cannot come from it.
+      const { pendingStockLocations, ...offer } = pendingWarehouseStock(
+        [variant],
+        renderOperation(),
+      )(variant);
+      expect(offer).toEqual(variant);
+      gate.resolve(true);
+      expect(await pendingStockLocations?.locations).toEqual([
+        { name: "Sklad Praha", quantity: "3" },
+        { name: "Sklad Ostrava", quantity: "0" },
+        { name: "Sklad Brno" },
+      ]);
+    });
+    expect(inventoryReads).toHaveLength(1);
+  });
+
+  it("ends a refused list empty and holds no place for the next one", async () => {
+    rstest.spyOn(console, "error").mockImplementation(() => {});
+    const unit: Pick<CatalogProductVariant, "catalogVariantId" | "pendingStockLocations"> = {
+      catalogVariantId: variantId,
+    };
+    const read = async () =>
+      await inRequest(async () => {
+        const { pendingStockLocations } = pendingWarehouseStock([unit], renderOperation())(unit);
+        return {
+          lines: pendingStockLocations?.lines,
+          locations: await pendingStockLocations?.locations,
+        };
+      });
+    await read();
+    answerInventory = false;
+    // The place the last list needed is held; the refusal leaves no gap on the pages after it.
+    expect(await read()).toEqual({ lines: 3, locations: [] });
+    expect(await read()).toEqual({ lines: 0, locations: [] });
   });
 });

@@ -633,6 +633,7 @@ const VariantRow = ({
             locale={money.locale}
             locations={item.stockLocations}
             mode="row"
+            pending={item.pendingStockLocations}
             unit={item.unit}
           />
         </div>
@@ -649,6 +650,7 @@ const VariantRow = ({
                 locale={money.locale}
                 locations={item.stockLocations}
                 mode="row"
+                pending={item.pendingStockLocations}
                 unit={item.unit}
               />
             </span>
