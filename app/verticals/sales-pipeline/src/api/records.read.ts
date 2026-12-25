@@ -85,7 +85,8 @@ export const recordsRead = defineRead(
     schemaVersion: '1',
   },
   {
-    prepare: (_input, context) => salesPipelineRecordsGrants(context.scope, context).pipe(Effect.mapError(readFailure)),
+    prepare: (input, context) =>
+      salesPipelineRecordsGrants(context.scope, context, input).pipe(Effect.mapError(readFailure)),
     load: (input, context) => context.services.loadRecords(context.prepared, input).pipe(Effect.mapError(readFailure)),
     finish: Effect.fn('SalesPipeline.recordsRead.finish')(function* finishRecordsRead(
       input: RecordsRequest,

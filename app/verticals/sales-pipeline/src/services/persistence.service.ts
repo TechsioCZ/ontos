@@ -432,10 +432,12 @@ export interface SalesPipelineRecordsGrants {
 /**
  * The records reach and the write right of this principal. Core names the read beside the row filter it decided for
  * it, so only the records read's own filter is reused; a command, or any other read, asks the gate about the records.
+ * A totals answer offers no write, so the write right is not asked for it.
  */
 export const salesPipelineRecordsGrants = Effect.fn('SalesPipeline.recordsGrants')(function* recordsGrants(
   scope: OperationalScope,
   decided?: Pick<ReadPrepareContext, 'listAccess' | 'readKey'>,
+  { totalsOnly = false }: { readonly totalsOnly?: boolean } = {},
 ) {
   if (scope.legalEntityId === undefined) {
     return yield* referenceUnavailable();
@@ -446,15 +448,15 @@ export const salesPipelineRecordsGrants = Effect.fn('SalesPipeline.recordsGrants
   const { read, write } = yield* Effect.all(
     {
       read: listAccess === undefined ? gate.list({ ...question, carrier: recordsCarrier }) : Effect.undefined,
-      write: gate.decide({ ...question, carrier: writeCarrier }),
+      write: totalsOnly ? Effect.undefined : gate.decide({ ...question, carrier: writeCarrier }),
     },
     { concurrency: 1 },
   );
-  if (read?.decision.outcome === 'UNAVAILABLE' || write.outcome === 'UNAVAILABLE') {
+  if (read?.decision.outcome === 'UNAVAILABLE' || write?.outcome === 'UNAVAILABLE') {
     return yield* referenceUnavailable();
   }
   const predicate = listAccess ?? (read?.decision.outcome === 'ALLOWED' ? read.predicate : undefined);
-  const grants = { readAll: predicate?.groups.length === 0, writeAll: write.outcome === 'ALLOWED' };
+  const grants = { readAll: predicate?.groups.length === 0, writeAll: write?.outcome === 'ALLOWED' };
   return predicate === undefined ? grants : { ...grants, predicate };
 });
 

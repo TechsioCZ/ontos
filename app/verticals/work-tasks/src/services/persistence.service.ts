@@ -59,7 +59,7 @@ import { legalTransitions } from '../../shared/actions/task-transitions.ts';
 import { corePrincipals } from '../database/core-principals-view.ts';
 import { workStates } from '../database/schema.ts';
 import { changedAssignmentTarget } from './assignment-policy.ts';
-import { taskLookupAccess } from './task-lookup-access.ts';
+import { taskLookupAccess, unknownLookupAccess } from './task-lookup-access.ts';
 import { writeTaskStaffEntries } from './task-staff-index.service.ts';
 import { withHistory } from './work-history.ts';
 
@@ -482,10 +482,18 @@ export const evolveBulkWorkState = Effect.fn('Work.evolveBulkState')(function* e
   };
 });
 
-/** Reuse the runtime's exact row predicate. Detail/review callers ask the same registered read. */
+/** Filters on another module's record: they answer only a person who may read that module. */
+const filtersByReference = ({ contextResourceId, opportunityId, partyId }: RecordsRequest) =>
+  contextResourceId !== undefined || opportunityId !== undefined || partyId !== undefined;
+
+/**
+ * Reuse the runtime's exact row predicate. Detail/review callers ask the same registered read. A totals answer names no
+ * reference and offers no write, so those rights are not asked for it.
+ */
 export const workRecordsGrants = Effect.fn('Work.recordsGrants')(function* workRecordsGrants(
   scope: OperationalScope,
   listAccess?: ListAccessPredicate,
+  request: RecordsRequest = {},
 ) {
   if (scope.legalEntityId === undefined) {
     return yield* referenceUnavailable();
@@ -493,16 +501,18 @@ export const workRecordsGrants = Effect.fn('Work.recordsGrants')(function* workR
   const gate = yield* AccessDecisionGate;
   const question = { legalEntityScope: 'required' as const, now: yield* DateTime.nowAsDate, scope };
   const read = listAccess === undefined ? yield* gate.list({ ...question, carrier: workRecordsCarrier }) : undefined;
-  const write = yield* gate.decide({ ...question, carrier: workWriteCarrier });
-  if (read?.decision.outcome === 'UNAVAILABLE' || write.outcome === 'UNAVAILABLE') {
+  const totalsOnly = request.totalsOnly === true;
+  const write = totalsOnly ? undefined : yield* gate.decide({ ...question, carrier: workWriteCarrier });
+  if (read?.decision.outcome === 'UNAVAILABLE' || write?.outcome === 'UNAVAILABLE') {
     return yield* referenceUnavailable();
   }
   const predicate = listAccess ?? (read?.decision.outcome === 'ALLOWED' ? read.predicate : undefined);
   if (predicate === undefined) {
     return yield* new WorkPermissionDenied({ code: 'work_permission_denied', reason: 'Work records are forbidden' });
   }
-  const lookupAccess = yield* taskLookupAccess(scope);
-  return { lookupAccess, predicate, readAll: predicate.groups.length === 0, writeAll: write.outcome === 'ALLOWED' };
+  const lookupAccess =
+    totalsOnly && !filtersByReference(request) ? unknownLookupAccess : yield* taskLookupAccess(scope);
+  return { lookupAccess, predicate, readAll: predicate.groups.length === 0, writeAll: write?.outcome === 'ALLOWED' };
 });
 export type WorkRecordsGrants = Effect.Success<ReturnType<typeof workRecordsGrants>>;
 

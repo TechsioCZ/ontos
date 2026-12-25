@@ -103,8 +103,10 @@ export const recordsRead = defineRead(
     schemaVersion: '1',
   },
   {
-    // The Action permission behind `canWrite` is a SpiceDB round trip: it runs before the transaction opens.
-    prepare: (_input, context) => financeWriteCapability(context.scope),
+    // The Action permission behind `canWrite` is a SpiceDB round trip: it runs before the transaction opens, and not
+    // for a totals answer, which has no `canWrite`.
+    prepare: (input, context) =>
+      input.totalsOnly === true ? Effect.succeed(false) : financeWriteCapability(context.scope),
     load: (input, context) =>
       Effect.all(
         {

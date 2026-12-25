@@ -92,8 +92,8 @@ export const recordsRead = defineRead(
     schemaVersion: '1',
   },
   {
-    prepare: (_input, context) =>
-      workRecordsGrants(context.scope, context.listAccess).pipe(Effect.mapError(readFailure)),
+    prepare: (input, context) =>
+      workRecordsGrants(context.scope, context.listAccess, input).pipe(Effect.mapError(readFailure)),
     load: (input, context) =>
       Effect.all(
         input.totalsOnly === true
