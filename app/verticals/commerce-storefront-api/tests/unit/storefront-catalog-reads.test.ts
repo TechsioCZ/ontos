@@ -54,6 +54,10 @@ const onHand = {
           stockLocation: location('Sklad Praha', 'location-1'),
         },
         {
+          onHand: { _tag: 'SOURCE_REPORTED', quantity: { amount: '0', unitRef } },
+          stockLocation: location('Sklad Brno', 'location-3'),
+        },
+        {
           onHand: { _tag: 'NOT_ESTABLISHED', state: 'UNKNOWN' },
           positionRef: { resourceId: 'position-2' },
           stockLocation: location('Sklad Ostrava', 'location-2'),
@@ -170,7 +174,7 @@ describe('Storefront catalog reads (demo)', () => {
   );
 
   it.live(
-    'RD-03 answers the warehouses of the storefront Tenant’s Catalog Variants and marks an unestablished figure',
+    'RD-03 answers the warehouses of the storefront Tenant’s Catalog Variants without disclosing amounts or listing unknown or zero stock',
     () =>
       Effect.gen(function* inventoryOnHand() {
         const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
@@ -184,7 +188,7 @@ describe('Storefront catalog reads (demo)', () => {
         expect(decodeJson(answer.text)).toStrictEqual({
           items: [
             {
-              positions: [{ locationName: 'Sklad Praha', quantity: '3' }, { locationName: 'Sklad Ostrava' }],
+              positions: [{ locationName: 'Sklad Praha' }],
               variantId,
             },
           ],
@@ -195,6 +199,31 @@ describe('Storefront catalog reads (demo)', () => {
         });
       }),
   );
+
+  for (const warehouseDisplay of ['invalid', 'availability', 'quantity', 'hidden']) {
+    it.live(`RD-03 limits the public warehouse answer for ${warehouseDisplay}`, () =>
+      Effect.gen(function* warehouseAnswer() {
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners, { warehouseDisplay });
+        const answer = yield* wire.send(
+          ask('/catalog-reads/inventory-on-hand', {
+            customerConfigurationId: 'customer-config-1',
+            variantIds: [variantId],
+          }),
+        );
+        expect(answer.status).toBe(200);
+        const position =
+          warehouseDisplay === 'quantity'
+            ? { locationName: 'Sklad Praha', quantity: '3' }
+            : { locationName: 'Sklad Praha' };
+        expect(decodeJson(answer.text)).toStrictEqual({
+          items: warehouseDisplay === 'hidden' ? [] : [{ positions: [position], variantId }],
+        });
+        if (warehouseDisplay === 'hidden') {
+          expect(wire.calls).toHaveLength(0);
+        }
+      }),
+    );
+  }
 
   it.live(
     'RD-03 answers an on-hand read Inventory refuses as not permitted, which a storefront never reads again',

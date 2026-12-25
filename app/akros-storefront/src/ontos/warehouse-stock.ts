@@ -146,9 +146,9 @@ const readStockLocations = async (
   return locations;
 };
 
-const reportFailure = (reason: string) => {
+const reportFailure = () => {
   storefrontRuntime.runSync(
-    Console.error(`[ontos] warehouse stock failed (${reason}); shown without warehouse list`),
+    Console.error("[ontos] warehouse stock failed; shown without warehouse list"),
   );
 };
 
@@ -172,7 +172,7 @@ export const withWarehouseStock = async (
     if (isOperationError(error)) {
       throw error;
     }
-    reportFailure(String(error));
+    reportFailure();
     return page;
   }
 };
@@ -200,10 +200,10 @@ export const pendingWarehouseStock = (
       const found = await readStockLocations(customerConfigurationId, variantIds, operation);
       expectedLines = Math.max(0, ...[...found.values()].map((locations) => locations.length));
       return found;
-    } catch (error) {
+    } catch {
       if (!operation.signal.aborted) {
         expectedLines = 0;
-        reportFailure(String(error));
+        reportFailure();
       }
       return new Map<string, CatalogStockLocation[]>();
     }

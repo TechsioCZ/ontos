@@ -143,6 +143,7 @@ interface WireOptions {
   readonly deadlineMillis?: number;
   /** The Channels the Registry states as published to anyone; it states none by default. */
   readonly publicPublicationChannels?: readonly ('B2B' | 'B2C')[];
+  readonly warehouseDisplay?: string;
 }
 
 /** The real edge runtime over a signing Shell, the portal session read and the owners the test scripts. */
@@ -278,6 +279,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
       options.deadlineMillis ?? defaultDeadlineMillis,
       options.addressAttempts,
     ),
+    ONTOS_STOREFRONT_WAREHOUSE_DISPLAY: options.warehouseDisplay,
   });
   const web = yield* Effect.acquireRelease(
     Effect.promise(

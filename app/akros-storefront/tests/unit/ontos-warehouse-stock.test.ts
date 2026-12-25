@@ -123,11 +123,7 @@ beforeEach(async () => {
         return Response.json({
           items: [
             {
-              positions: [
-                { locationName: "Sklad Praha", quantity: "3" },
-                { locationName: "Sklad Ostrava", quantity: "0" },
-                { locationName: "Sklad Brno" },
-              ],
+              positions: [{ locationName: "Sklad Praha" }, { locationName: "Sklad Brno" }],
               variantId,
             },
           ],
@@ -220,8 +216,7 @@ describe("warehouse stock on a product detail read", () => {
       readProducts({ pageSize: 1, slug: "p1" }, "full", false, { warehouses: true }),
     );
     expect(page.products[0]?.detail.variants[0]?.stockLocations).toEqual([
-      { name: "Sklad Praha", quantity: "3" },
-      { name: "Sklad Ostrava", quantity: "0" },
+      { name: "Sklad Praha" },
       { name: "Sklad Brno" },
     ]);
     expect(inventoryReads).toHaveLength(1);
@@ -269,8 +264,7 @@ describe("warehouse stock on a product detail read", () => {
       expect(offer).toEqual(variant);
       gate.resolve(true);
       expect(await pendingStockLocations?.locations).toEqual([
-        { name: "Sklad Praha", quantity: "3" },
-        { name: "Sklad Ostrava", quantity: "0" },
+        { name: "Sklad Praha" },
         { name: "Sklad Brno" },
       ]);
     });
@@ -293,7 +287,7 @@ describe("warehouse stock on a product detail read", () => {
     await read();
     answerInventory = false;
     // The place the last list needed is held; the refusal leaves no gap on the pages after it.
-    expect(await read()).toEqual({ lines: 3, locations: [] });
+    expect(await read()).toEqual({ lines: 2, locations: [] });
     expect(await read()).toEqual({ lines: 0, locations: [] });
   });
 });
