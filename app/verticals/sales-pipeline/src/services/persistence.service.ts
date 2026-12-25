@@ -13,7 +13,7 @@ import {
   isConnectionWriteAllowed,
   OperationContextUnavailable,
 } from '@app/core-runtime';
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope, ReadPrepareContext, ScopedTransactionExecutor } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { opportunityReachSql, opportunityVisible } from './record-reach.ts';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
@@ -420,30 +420,39 @@ const writeCarrier = {
   },
 };
 
+/** The one read whose own row decision answers `recordsCarrier`: it declares that same capability. */
+const recordsReadKey = 'demo.sales-pipeline.api.records';
+
 export interface SalesPipelineRecordsGrants {
   readonly predicate?: ListAccessPredicate;
   readonly readAll: boolean;
   readonly writeAll: boolean;
 }
+/**
+ * The records reach and the write right of this principal. Core names the read beside the row filter it decided for
+ * it, so only the records read's own filter is reused; a command, or any other read, asks the gate about the records.
+ */
 export const salesPipelineRecordsGrants = Effect.fn('SalesPipeline.recordsGrants')(function* recordsGrants(
   scope: OperationalScope,
+  decided?: Pick<ReadPrepareContext, 'listAccess' | 'readKey'>,
 ) {
   if (scope.legalEntityId === undefined) {
     return yield* referenceUnavailable();
   }
+  const listAccess = decided?.readKey === recordsReadKey ? decided.listAccess : undefined;
   const gate = yield* AccessDecisionGate;
   const question = { legalEntityScope: 'required' as const, now: yield* DateTime.nowAsDate, scope };
   const { read, write } = yield* Effect.all(
     {
-      read: gate.list({ ...question, carrier: recordsCarrier }),
+      read: listAccess === undefined ? gate.list({ ...question, carrier: recordsCarrier }) : Effect.undefined,
       write: gate.decide({ ...question, carrier: writeCarrier }),
     },
     { concurrency: 1 },
   );
-  if (read.decision.outcome === 'UNAVAILABLE' || write.outcome === 'UNAVAILABLE') {
+  if (read?.decision.outcome === 'UNAVAILABLE' || write.outcome === 'UNAVAILABLE') {
     return yield* referenceUnavailable();
   }
-  const predicate = read.decision.outcome === 'ALLOWED' ? read.predicate : undefined;
+  const predicate = listAccess ?? (read?.decision.outcome === 'ALLOWED' ? read.predicate : undefined);
   const grants = { readAll: predicate?.groups.length === 0, writeAll: write.outcome === 'ALLOWED' };
   return predicate === undefined ? grants : { ...grants, predicate };
 });
