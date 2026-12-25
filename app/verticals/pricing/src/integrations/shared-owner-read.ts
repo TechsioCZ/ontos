@@ -1,5 +1,5 @@
-import type { PricingPurposeEquivalenceQuestion } from '@app/catalog/api/pricing-purpose-equivalence';
-import type { QuantityBasisCompatibilityQuestion } from '@app/catalog/api/quantity-basis-compatibility';
+import type { PricingPurposeEquivalenceQuestion } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import type { QuantityBasisCompatibilityQuestion } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
 import { CATALOG_PRICING_QUESTIONS_MAXIMUM } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type { PricingCurrentMarketEvidenceRequest } from '@app/commerce-market-catalog/api/pricing-current-market-evidence';
 import { PricingCurrentMarketEvidenceRequestSchema } from '@app/commerce-market-catalog/api/pricing-current-market-evidence';

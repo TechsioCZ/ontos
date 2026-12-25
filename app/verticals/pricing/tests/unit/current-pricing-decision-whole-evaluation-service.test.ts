@@ -4,8 +4,8 @@ import {
   PricingPurposeEquivalenceQuestionSchema,
   PricingPurposeEquivalenceAnswerSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
-import type { PricingPurposeEquivalenceQuestion } from '@app/catalog/api/pricing-purpose-equivalence';
-import type { QuantityBasisCompatibilityQuestion } from '@app/catalog/api/quantity-basis-compatibility';
+import type { PricingPurposeEquivalenceQuestion } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import type { QuantityBasisCompatibilityQuestion } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
 import { CatalogQuantityHandoffReadySchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import {
   PricingCurrentMarketEvidenceRequestSchema,

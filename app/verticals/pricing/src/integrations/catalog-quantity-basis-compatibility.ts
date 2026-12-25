@@ -1,8 +1,6 @@
 import type { OperationalScope } from '@app/core-runtime';
-import type {
-  QuantityBasisCompatibilityQuestion,
-  QuantityBasisCompatibilityRequest,
-} from '@app/catalog/api/quantity-basis-compatibility';
+import type { QuantityBasisCompatibilityRequest } from '@app/catalog/api/quantity-basis-compatibility';
+import type { QuantityBasisCompatibilityQuestion } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
 import { QuantityBasisCompatibilityQuestionSchema } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
 import { QuantityBasisCompatibilityAnswerSchema } from '@app/catalog/api/quantity-basis-compatibility';
 import { executeQuantityBasisCompatibilityWithAuthorization } from '@app/catalog/api/quantity-basis-compatibility-client';

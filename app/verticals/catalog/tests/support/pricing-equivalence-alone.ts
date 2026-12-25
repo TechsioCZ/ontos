@@ -3,7 +3,7 @@ import type { SecureRandom } from 'effect/crypto';
 import { assert } from 'effect-rstest';
 
 import type { CatalogQuantityHandoff } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
-import type { PricingPurposeEquivalenceQuestion } from '../../shared/apis/pricing-purpose-equivalence.ts';
+import type { PricingPurposeEquivalenceQuestion } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import { resolvePricingPurposeEquivalences } from '../../src/api/pricing-purpose-equivalence.read.ts';
 import type { CatalogQuantityHandoffRequest } from '../../src/persistence/catalog-quantity-handoff.ts';
 import type { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';

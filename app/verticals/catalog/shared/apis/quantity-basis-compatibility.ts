@@ -12,9 +12,7 @@ import {
   CatalogQuantityBasisUnverifiableSchema,
   QuantityBasisCompatibilityRequestSchema,
 } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
-import type { QuantityBasisCompatibilityQuestionSchema } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
 
-export type QuantityBasisCompatibilityQuestion = typeof QuantityBasisCompatibilityQuestionSchema.Type;
 export type QuantityBasisCompatibilityRequest = typeof QuantityBasisCompatibilityRequestSchema.Type;
 
 export const QuantityBasisCompatibilityAnswerSchema = Schema.Union([

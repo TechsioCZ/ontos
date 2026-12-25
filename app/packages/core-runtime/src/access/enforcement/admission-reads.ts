@@ -11,7 +11,6 @@
  * value of its own, so its reads are always asked again. Every check that consumes an answer still runs.
  */
 import { Context, Effect, Option } from 'effect';
-import { constVoid } from 'effect/Function';
 
 import type { CoreTransaction } from '../../db/types.ts';
 
@@ -56,13 +55,12 @@ export const withAdmissionReads = <A, E, R>(admission: Effect.Effect<A, E, R>): 
 /** Names `transaction` as the one governed transaction the current admission runs in, from its first read on. */
 export const admitReadsWithin = (transaction: CoreTransaction): Effect.Effect<void> =>
   AdmissionReadMemo.pipe(
-    Effect.map(
-      Option.match({
-        onNone: constVoid,
-        onSome: (memo) => {
-          memo.transaction = Option.some(transaction);
-        },
-      }),
+    Effect.flatMap((memo) =>
+      Option.isNone(memo)
+        ? Effect.void
+        : Effect.sync(() => {
+            memo.value.transaction = Option.some(transaction);
+          }),
     ),
   );
 

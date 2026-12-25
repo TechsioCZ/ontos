@@ -480,6 +480,20 @@ it.live(
           };
 
           expect(yield* harness.sqlFault.installed()).toBe(false);
+          /**
+           * The only Core evidence of the failed read is Pricing's one access ALLOW decision, recorded before its handler
+           * ran, never a result. Catalog is asked beside the calculation, so it records its own ALLOW decisions.
+           */
+          const expectOnlyAccessDecisions = (
+            events: Effect.Success<ReturnType<typeof harness.committedEvidence>>['coreReadEvents'],
+          ) => {
+            expect(events.filter(({ servingModuleKey }) => servingModuleKey === 'commerce.pricing')).toHaveLength(1);
+            for (const event of events) {
+              expect(['commerce.pricing', 'commerce.catalog']).toContain(event.servingModuleKey);
+              expect(event).toMatchObject({ outcome: 'allowed', outcomeCode: 'read_allowed' });
+            }
+          };
+
           const baseline = yield* harness.committedEvidence();
           expect(baseline.zeroFloorReceipts).toEqual([]);
           expect(Option.isNone(baseline.zeroFloorHeadGeneration)).toBe(true);
@@ -501,10 +515,7 @@ it.live(
           const afterPositive = yield* harness.committedEvidence();
           // No partial publication: nothing of the failed read is committed, not even the lazily initialised head.
           expect({ ...afterPositive, coreReadEvents: [] }).toEqual({ ...baseline, coreReadEvents: [] });
-          // The only Core evidence is the access ALLOW decision recorded before the handler ran, never a result.
-          expect(afterPositive.coreReadEvents.slice(baseline.coreReadEvents.length)).toEqual([
-            { outcome: 'allowed', outcomeCode: 'read_allowed' },
-          ]);
+          expectOnlyAccessDecisions(afterPositive.coreReadEvents.slice(baseline.coreReadEvents.length));
 
           // NEGATIVE line with the exact approval: the same SQL abort, with the approval already committed.
           yield* harness.sqlFault.clear();
@@ -525,9 +536,7 @@ it.live(
           );
           const afterNegative = yield* harness.committedEvidence();
           expect({ ...afterNegative, coreReadEvents: [] }).toEqual({ ...approved, coreReadEvents: [] });
-          expect(afterNegative.coreReadEvents.slice(approved.coreReadEvents.length)).toEqual([
-            { outcome: 'allowed', outcomeCode: 'read_allowed' },
-          ]);
+          expectOnlyAccessDecisions(afterNegative.coreReadEvents.slice(approved.coreReadEvents.length));
 
           // The fault is removed (observed in the catalog) and fresh reads succeed with the committed evidence.
           yield* harness.sqlFault.clear();

@@ -18,9 +18,14 @@ import { prepareCatalogQuantityHandoff } from '../../shared/domain/catalog-quant
 import { selectSmallestCompleteCatalogSelectionBasis } from '../../shared/domain/catalog-selection-purpose.ts';
 import type { loadSearchPricingHandoffs } from './catalog-quantity-handoff.ts';
 
+type LoadedHandoffs = ReturnType<typeof loadSearchPricingHandoffs>;
+
 export interface SearchPricingInput {
   readonly amount: string;
-  readonly load: (selections: readonly CatalogSelection[]) => ReturnType<typeof loadSearchPricingHandoffs>;
+  /** One load for the roster; each of its Selections is then prepared on its own. */
+  readonly load: (
+    selections: readonly CatalogSelection[],
+  ) => Effect.Effect<Pick<Effect.Success<LoadedHandoffs>, 'prepare'>, Effect.Error<LoadedHandoffs>>;
 }
 
 const validAmount = Schema.is(CatalogQuantityAmountSchema);

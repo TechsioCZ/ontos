@@ -2,6 +2,7 @@
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';
 import { makeGovernedReadProblems } from '@app/shared-contracts/server/effect-bff-runtime';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
+import { Schema } from 'effect';
 import { inventoryApi } from '../shared/api.ts';
 import {
   CurrentStockEvidenceForAvailabilityAuthenticationProblemSchema,
@@ -15,6 +16,7 @@ import {
   CurrentStockEvidenceForAvailabilityUnavailableProblemSchema,
 } from '../shared/apis/current-stock-evidence-for-availability.ts';
 import type { CurrentStockEvidenceForAvailabilityDomainUnavailableProblem } from '../shared/apis/current-stock-evidence-for-availability.ts';
+import { CurrentStockEvidenceForAvailabilityUnavailable } from '../shared/domain/current-stock-evidence-for-availability.ts';
 import { currentStockEvidenceForAvailabilityRead } from '../src/api/current-stock-evidence-for-availability.read.ts';
 import type { CurrentStockEvidenceForAvailabilityDomainError } from '../src/api/current-stock-evidence-for-availability.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
@@ -32,16 +34,20 @@ const problems = makeGovernedReadProblems({
 
 export const mapCurrentStockEvidenceForAvailabilityDomainError = (
   error: CurrentStockEvidenceForAvailabilityDomainError,
-): CurrentStockEvidenceForAvailabilityDomainUnavailableProblem =>
-  CurrentStockEvidenceForAvailabilityDomainUnavailableProblemSchema.make({
+): CurrentStockEvidenceForAvailabilityDomainUnavailableProblem => {
+  const reasonCode = Schema.is(CurrentStockEvidenceForAvailabilityUnavailable)(error)
+    ? error.code
+    : 'current_stock_evidence_for_availability_unavailable';
+  return CurrentStockEvidenceForAvailabilityDomainUnavailableProblemSchema.make({
     detail: 'Current stock evidence cannot be read safely.',
-    reasonCode: error.code,
+    reasonCode,
     retryable: true,
     // oxlint-disable-next-line effect-native/no-hand-built-problem-details -- Checked literal field of the declared status-specific problem constructor; expires: 2027-03-31.
     status: 503,
     title: 'Current stock evidence unavailable',
     type: 'https://ontos.dev/problems/current-stock-evidence-unavailable',
   });
+};
 
 export const currentStockEvidenceForAvailabilityReadApiLive = HttpApiBuilder.group(
   inventoryApi,

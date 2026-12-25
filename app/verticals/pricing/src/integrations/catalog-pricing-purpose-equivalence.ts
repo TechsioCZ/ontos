@@ -1,9 +1,9 @@
 import type { OperationalScope } from '@app/core-runtime';
+import type { PricingPurposeEquivalenceRequest } from '@app/catalog/api/pricing-purpose-equivalence';
 import type {
   PricingPurposeEquivalenceAnswer,
   PricingPurposeEquivalenceQuestion,
-  PricingPurposeEquivalenceRequest,
-} from '@app/catalog/api/pricing-purpose-equivalence';
+} from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import {
   PricingPurposeEquivalenceAnswerSchema,
   PricingPurposeEquivalenceQuestionSchema,

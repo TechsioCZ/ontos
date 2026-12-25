@@ -25,7 +25,7 @@ import {
 } from '@app/pricing-contracts/domain/commercial-fee';
 import { PricingZeroFloorCurrentAuthorizationSetSchema } from '@app/pricing-contracts/domain/line-composition';
 import { QuantityBasisCompatibilityAnswerSchema } from '@app/catalog/api/quantity-basis-compatibility';
-import type { QuantityBasisCompatibilityQuestion } from '@app/catalog/api/quantity-basis-compatibility';
+import type { QuantityBasisCompatibilityQuestion } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
 import {
   currentPricingDecisionWholeEvaluationAdaptersForScope,
   makeCurrentPricingDecisionWholeComposition,

@@ -2,6 +2,7 @@
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';
 import { makeGovernedReadProblems } from '@app/shared-contracts/server/effect-bff-runtime';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
+import { Schema } from 'effect';
 import { inventoryApi } from '../shared/api.ts';
 import {
   CatalogToStockBindingResolutionAuthenticationProblemSchema,
@@ -15,6 +16,7 @@ import {
   CatalogToStockBindingResolutionUnavailableProblemSchema,
 } from '../shared/apis/catalog-to-stock-binding-resolution.ts';
 import type { CatalogToStockBindingResolutionDomainUnavailableProblem } from '../shared/apis/catalog-to-stock-binding-resolution.ts';
+import { InventoryBackendConfigurationPersistenceUnavailable } from '../shared/domain/inventory-backend-configuration-persistence-unavailable.ts';
 import { catalogToStockBindingResolutionRead } from '../src/api/catalog-to-stock-binding-resolution.read.ts';
 import type { CatalogToStockBindingResolutionDomainError } from '../src/api/catalog-to-stock-binding-resolution.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
@@ -32,17 +34,21 @@ const problems = makeGovernedReadProblems({
 
 export const mapCatalogToStockBindingResolutionDomainError = (
   error: CatalogToStockBindingResolutionDomainError,
-): CatalogToStockBindingResolutionDomainUnavailableProblem =>
-  CatalogToStockBindingResolutionDomainUnavailableProblemSchema.make({
+): CatalogToStockBindingResolutionDomainUnavailableProblem => {
+  const reasonCode = Schema.is(InventoryBackendConfigurationPersistenceUnavailable)(error)
+    ? error.code
+    : 'catalog_to_stock_binding_unavailable';
+  return CatalogToStockBindingResolutionDomainUnavailableProblemSchema.make({
     detail: 'Catalog-to-Stock Binding resolution is temporarily unavailable.',
     outcome: 'UNAVAILABLE',
-    reasonCode: error.code,
+    reasonCode,
     retryable: true,
     // oxlint-disable-next-line effect-native/no-hand-built-problem-details -- Checked literal field of the declared status-specific problem constructor; expires: 2027-03-31.
     status: 503,
     title: 'Catalog-to-Stock Binding resolution unavailable',
     type: 'https://ontos.dev/problems/catalog-to-stock-binding-resolution-unavailable',
   });
+};
 
 export const catalogToStockBindingResolutionReadApiLive = HttpApiBuilder.group(
   inventoryApi,

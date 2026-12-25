@@ -62,34 +62,19 @@ const notResolved = ({ outcome, reason }: CatalogToStockBindingResolutionFailure
   return { outcome: outcome === 'CONFLICTING' ? 'AMBIGUOUS' : 'UNSUPPORTED', reasonCode: reason };
 };
 
-const resolvedCount = (answers: readonly CatalogToStockBindingAnswer[]) =>
-  answers.filter(({ outcome }) => outcome === 'RESOLVED').length;
-
-const resolveDemands = Effect.fnUntraced(function* resolveDemands(
-  { customerConfigurationId, demands }: CatalogToStockBindingResolutionRequest,
-  { scope: { tenantId }, services }: ReadLoadContext<CatalogToStockBindingResolutionServices>,
-) {
-  const answer = (demand: (typeof demands)[number]) =>
-    demand.catalogSelection.productRef.tenantId === tenantId
-      ? services.resolve(demand).pipe(
-          Effect.catchTag('CatalogToStockBindingRejected', failCatalogToStockBindingResolution),
-          Effect.map((resolution): CatalogToStockBindingAnswer => ({ outcome: 'RESOLVED', resolution })),
-          Effect.catchTag('CatalogToStockBindingResolutionFailure', (failure) =>
-            Effect.sync(() => notResolved(failure)),
-          ),
-        )
-      : Effect.succeed<CatalogToStockBindingAnswer>({ outcome: 'NOT_FOUND' });
-  const configuration = yield* services.findCurrentConfiguration(customerConfigurationId);
-  if (
-    Option.isNone(configuration) ||
-    configuration.value.tenantId !== tenantId ||
-    configuration.value.customerConfigurationId !== customerConfigurationId
-  ) {
-    return yield* notFound();
-  }
-  const answers = yield* Effect.forEach(demands, answer, { concurrency: 1 });
-  return { evidence: { resultCount: resolvedCount(answers) }, result: { answers, customerConfigurationId } };
-});
+const answerDemand = (
+  demand: CatalogToStockBindingResolutionRequest['demands'][number],
+  { scope, services }: ReadLoadContext<CatalogToStockBindingResolutionServices>,
+) =>
+  demand.catalogSelection.productRef.tenantId === scope.tenantId
+    ? services.resolve(demand).pipe(
+        Effect.catchTag('CatalogToStockBindingRejected', failCatalogToStockBindingResolution),
+        Effect.map((resolution): CatalogToStockBindingAnswer => ({ outcome: 'RESOLVED', resolution })),
+        Effect.catchTag('CatalogToStockBindingResolutionFailure', (failure) =>
+          failure.pipe(notResolved, Effect.succeed),
+        ),
+      )
+    : Effect.succeed<CatalogToStockBindingAnswer>({ outcome: 'NOT_FOUND' });
 
 /**
  * Before resolution there is no binding identity for the caller to know. The
@@ -143,7 +128,23 @@ export const catalogToStockBindingResolutionRead = defineRead(
     load: (
       input: CatalogToStockBindingResolutionRequest,
       context: ReadLoadContext<CatalogToStockBindingResolutionServices>,
-    ) => onlyThroughAvailability(context.scope, () => resolveDemands(input, context)),
+    ) =>
+      onlyThroughAvailability(context.scope, () =>
+        context.services.findCurrentConfiguration(input.customerConfigurationId).pipe(
+          Effect.filterOrFail(
+            (configuration) =>
+              Option.isSome(configuration) &&
+              configuration.value.tenantId === context.scope.tenantId &&
+              configuration.value.customerConfigurationId === input.customerConfigurationId,
+            notFound,
+          ),
+          Effect.andThen(Effect.forEach(input.demands, (demand) => answerDemand(demand, context), { concurrency: 1 })),
+          Effect.map((answers) => ({
+            evidence: { resultCount: answers.filter(({ outcome }) => outcome === 'RESOLVED').length },
+            result: { answers, customerConfigurationId: input.customerConfigurationId },
+          })),
+        ),
+      ),
   },
   catalogToStockBindingResolutionServices,
 );

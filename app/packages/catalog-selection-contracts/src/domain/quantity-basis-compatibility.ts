@@ -54,6 +54,8 @@ export const QuantityBasisCompatibilityQuestionSchema = Schema.Struct({
   }),
 );
 
+export type QuantityBasisCompatibilityQuestion = typeof QuantityBasisCompatibilityQuestionSchema.Type;
+
 export const QuantityBasisCompatibilityRequestSchema = Schema.Struct({
   questions: Schema.Array(QuantityBasisCompatibilityQuestionSchema).check(
     Schema.isMinLength(1),

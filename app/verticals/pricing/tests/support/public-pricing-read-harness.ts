@@ -1636,8 +1636,12 @@ export interface HarnessCommittedFloorReceipt {
 
 /** Read-only snapshot of the COMMITTED state of this harness's Tenant (what a failed attempt must not leave behind). */
 export interface HarnessCommittedEvidence {
-  /** Core read-evidence rows (`core.data_access_events`), in order. */
-  readonly coreReadEvents: readonly { readonly outcome: string; readonly outcomeCode: string }[];
+  /** Core read-evidence rows (`core.data_access_events`) of every module this Read reached, in order. */
+  readonly coreReadEvents: readonly {
+    readonly outcome: string;
+    readonly outcomeCode: string;
+    readonly servingModuleKey: string;
+  }[];
   /** Number of committed Pricing proof receipts per family. */
   readonly proofReceiptCounts: Readonly<Record<string, number>>;
   readonly zeroFloorHeadGeneration: Option.Option<number>;
@@ -2483,7 +2487,7 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
       }),
     );
     const CommittedEventRowsSchema = Schema.Array(
-      Schema.Struct({ outcome: Schema.String, outcome_code: Schema.String }),
+      Schema.Struct({ outcome: Schema.String, outcome_code: Schema.String, serving_module_key: Schema.String }),
     );
     const CommittedHeadRowsSchema = Schema.Array(Schema.Struct({ generation: Schema.Number }));
     const committedEvidenceWith = Effect.fn('PublicPricingReadHarness.committedEvidence')(function* committedEvidence(
@@ -2504,7 +2508,7 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
         .pipe(Effect.flatMap(Schema.decodeUnknownEffect(CommittedReceiptRowsSchema)));
       const eventRows = yield* executor
         .execute(
-          sql`select outcome, outcome_code from core.data_access_events
+          sql`select outcome, outcome_code, serving_module_key from core.data_access_events
             where tenant_id = ${fixture.tenantId}::uuid order by occurred_at, data_access_event_id`,
           'objects',
         )
@@ -2520,7 +2524,11 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
         proofReceiptCounts[family] = (proofReceiptCounts[family] ?? 0) + 1;
       }
       return {
-        coreReadEvents: eventRows.map(({ outcome, outcome_code }) => ({ outcome, outcomeCode: outcome_code })),
+        coreReadEvents: eventRows.map(({ outcome, outcome_code, serving_module_key }) => ({
+          outcome,
+          outcomeCode: outcome_code,
+          servingModuleKey: serving_module_key,
+        })),
         proofReceiptCounts,
         zeroFloorHeadGeneration: Option.fromNullishOr(headRows[0]?.generation),
         zeroFloorReceipts: receiptRows
