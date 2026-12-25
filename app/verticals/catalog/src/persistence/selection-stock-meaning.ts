@@ -165,7 +165,7 @@ export const selectionStockMeaningSourceForScope = (
   prepareQuantity: (input) =>
     // stateCurrentSelection has already required a plain Variant. Observe its quantity
     // in one fresh statement, independent of both selection assessments above.
-    loadVariantQuantityRows(transaction, scope.tenantId, input.selection).pipe(
+    loadVariantQuantityRows(transaction, scope.tenantId, [input.selection]).pipe(
       Effect.flatMap((rows) =>
         catalogQuantityPreparationForScope(transaction, scope, rows).prepare({ ...input, phase: 'PREPARE' }),
       ),

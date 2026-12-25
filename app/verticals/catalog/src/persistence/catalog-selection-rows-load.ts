@@ -1,50 +1,40 @@
 /*
- * Loads, in a number of queries that does not grow with the number of selections, most rows the selection assessment
- * reads for them. The loader decides nothing: the rules answer from these rows or query for themselves. What it must
- * get right is the locking, because a rule's `for share` question answered from loaded rows takes no lock of its own.
- * So it locks only what every assessment that gets past the target checks locks first: the Product, its Product Type
- * assignment, Type and Type revision. A lock the rules reach only for some outcomes stays with the rule's own query:
- * the Product's Variants, one query for each Product, and the Category classification.
+ * Loads, in three statements whatever the number of selections, most rows the selection assessment reads for them. The
+ * loader decides nothing: the rules answer from these rows or query for themselves. What it must get right is the
+ * locking, because a rule's `for share` question answered from loaded rows takes no lock of its own. So it locks only
+ * what every assessment that gets past the target checks locks first: the Product, its Product Type assignment, Type
+ * and Type revision. A lock the rules reach only for some outcomes stays with the rule's own query: the Product's
+ * Variants, one query for each Product, and the Category classification, read for all of the Products at the first
+ * question about one.
  */
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, asc, desc, eq, inArray, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, or } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect } from 'effect';
 
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import {
-  attributeDefinitionRevisions,
-  attributeDefinitions,
   attributeValueItems,
   attributeValueRevisions,
   attributeValueSets,
   controlledAttributeValueRevisions,
   controlledAttributeValues,
-  productAttributeApplicability,
-  productAttributeApplicabilityRevisions,
   productConfigurationDefinitions,
   productLocalizedFactRevisions,
   productLocalizedFacts,
-  productTypeAssignments,
-  productTypeRevisionAttributes,
-  productTypeRevisions,
-  productTypeUntypedDecisions,
-  productTypes,
   productUnitRuleRevisions,
   productUnits,
-  productVariantAxes,
-  productVariantAxisAllowanceEvents,
-  productVariantAxisAllowedValues,
-  productVariantAxisEvents,
   productVariants,
   products,
-  setCompositions,
   variantUnitDivisibility,
 } from '../database/schema.ts';
 import { catalogRowLoads } from './catalog-rows.ts';
 import { requestProblem } from './catalog-selection-current-basis.ts';
 import type { CatalogRowLoads, CatalogVariantLockWait } from './catalog-rows.ts';
+import { readCategoryRows } from './catalog-selection-category-rows.ts';
+import { lockedSelectionRows, readSelectionFacts, selectionTargetRows } from './catalog-selection-rows-statements.ts';
+import type { RevisionPair, SelectionFacts } from './catalog-selection-rows-statements.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -70,14 +60,20 @@ const unique = <Value>(values: readonly Value[]): Value[] => [...new Set(values)
 
 const identities = (values: readonly string[]): string[] => unique(values).filter((value) => canonicalUuid.test(value));
 
-type Pair = readonly [string, number];
-
-const uniquePairs = (pairs: readonly Pair[]): Pair[] => [
+const uniquePairs = (pairs: readonly RevisionPair[]): RevisionPair[] => [
   ...new Map(pairs.map((pair) => [pair.join('|'), pair] as const)).values(),
 ];
 
-const anyPair = (first: PgColumn, second: PgColumn, pairs: readonly Pair[]): SQL | undefined =>
+const anyPair = (first: PgColumn, second: PgColumn, pairs: readonly RevisionPair[]): SQL | undefined =>
   or(...pairs.map(([left, right]) => and(eq(first, left), eq(second, right))));
+
+/** The joined rows of one table that a statement did find. */
+const rowsOf = <Row>(rows: readonly (Row | null)[]): Row[] => rows.flatMap((row) => (row === null ? [] : [row]));
+
+/** Each row once, by its identity. */
+const distinct = <Row>(rows: readonly Row[], identity: (row: Row) => string): Row[] => [
+  ...new Map(rows.map((row) => [identity(row), row] as const)).values(),
+];
 
 /** No query for no keys: nothing is then loaded for the table, so a question about it queries. */
 const forKeys = <Key, Row, Failure, Requirements>(
@@ -102,40 +98,28 @@ const loadTargets = Effect.fn('CatalogSelectionRows.loadTargets')(function* load
   { loads, tenantId, transaction }: Load,
   selections: readonly CatalogSelection[],
 ) {
-  const productRows = yield* forKeys(identities(selections.map(({ productRef }) => productRef.resourceId)), (ids) =>
-    transaction
-      .select({ lifecycleState: products.lifecycleState, productId: products.productId })
-      .from(products)
-      .where(and(eq(products.tenantId, tenantId), inArray(products.productId, ids))),
+  const rows = yield* forKeys(identities(selections.map(({ productRef }) => productRef.resourceId)), (ids) =>
+    selectionTargetRows(
+      transaction,
+      tenantId,
+      ids,
+      identities(selections.map(({ variantRef }) => variantRef.resourceId)),
+    ),
   );
-  // Only preload dependencies for active parents. The rules read other targets directly,
+  // Only load dependencies for active parents. The rules read other targets directly,
   // stopping at a missing Product before any Variant or Set lookup.
-  const activeProducts = new Set(
-    productRows.flatMap((row) => (row.lifecycleState === 'ACTIVE' ? [row.productId] : [])),
-  );
+  const activeProducts = new Set(rows.flatMap((row) => (row.lifecycleState === 'ACTIVE' ? [row.productId] : [])));
   const productIds = [...activeProducts];
-  const variantIds = identities(
+  const wanted = new Set<string>(
     selections.flatMap(({ productRef, variantRef }) =>
       activeProducts.has(productRef.resourceId) ? [variantRef.resourceId] : [],
     ),
   );
-  // One transaction connection: the reads stay sequential.
-  const [variantRows, sets] = yield* Effect.all(
-    [
-      forKeys(variantIds, (ids) =>
-        transaction
-          .select()
-          .from(productVariants)
-          .where(and(eq(productVariants.tenantId, tenantId), inArray(productVariants.variantId, ids))),
-      ),
-      forKeys(productIds, (ids) =>
-        transaction
-          .select()
-          .from(setCompositions)
-          .where(and(eq(setCompositions.tenantId, tenantId), inArray(setCompositions.productId, ids))),
-      ),
-    ],
-    { concurrency: 1 },
+  const variantRows = distinct(rowsOf(rows.map(({ variant }) => variant)), (row) => row.variantId).filter((row) =>
+    wanted.has(row.variantId),
+  );
+  const sets = distinct(rowsOf(rows.map(({ set }) => set)), (row) => row.compositionId).filter((row) =>
+    activeProducts.has(row.productId),
   );
   loads.add({
     coverages: [by('productId', productIds)],
@@ -146,8 +130,14 @@ const loadTargets = Effect.fn('CatalogSelectionRows.loadTargets')(function* load
   const variantOwners = new Map(
     variantRows.flatMap((row) => (row.lifecycleState === 'ACTIVE' ? [[row.variantId, row.productId] as const] : [])),
   );
+  // A Variant none of the asked Products owns is not among the rows: a question about it runs its own query.
   loads.add({
-    coverages: [by('variantId', variantIds)],
+    coverages: [
+      by(
+        'variantId',
+        variantRows.map((row) => row.variantId),
+      ),
+    ],
     rows: variantRows,
     table: 'productVariants',
   });
@@ -168,78 +158,112 @@ const loadTargets = Effect.fn('CatalogSelectionRows.loadTargets')(function* load
 });
 
 /**
- * The first locking reads of the assessment, in the order it takes them for one selection, over every selection at
- * once: Product, Product Type assignment, Type and Type revision. Each table's rows are locked in identity order and
- * stay locked until the caller's transaction ends.
+ * The first locking reads of the assessment: Product, Product Type assignment, Type and Type revision, locked for each
+ * Product in that order and until the caller's transaction ends. Only a locked row answers from here, so a locking read
+ * of any other one still locks it. A Type, revision or assignment that is absent may have been written while the
+ * statement waited for a lock: only the later facts can tell (`loadFacts`).
  */
 const loadLocked = Effect.fn('CatalogSelectionRows.loadLocked')(function* loadLocked(
   { loads, tenantId, transaction }: Load,
   assessedIds: readonly string[],
 ) {
-  const lockedProducts = yield* forKeys(assessedIds, (ids) =>
-    transaction
-      .select()
-      .from(products)
-      .where(and(eq(products.tenantId, tenantId), inArray(products.productId, ids)))
-      .orderBy(asc(products.productId))
-      .for('share'),
-  );
-  // Only locked Products answer from here, so a locking read of any other one still locks it.
+  const locked = yield* lockedSelectionRows(transaction, tenantId, assessedIds);
   loads.add({
     coverages: [by('productId', assessedIds)],
-    rows: lockedProducts,
+    rows: locked.map(({ product }) => product),
     table: 'products',
   });
-  const assignments = yield* forKeys(assessedIds, (ids) =>
-    transaction
-      .select()
-      .from(productTypeAssignments)
-      .where(and(eq(productTypeAssignments.tenantId, tenantId), inArray(productTypeAssignments.productId, ids)))
-      .orderBy(asc(productTypeAssignments.productId))
-      .for('share'),
-  );
+  const types = distinct(rowsOf(locked.map(({ type }) => type)), (row) => row.productTypeId);
   loads.add({
-    coverages: [by('productId', assessedIds)],
-    rows: assignments,
-    table: 'productTypeAssignments',
-  });
-  const typeIds = unique(assignments.map((row) => row.productTypeId));
-  const types = yield* forKeys(typeIds, (ids) =>
-    transaction
-      .select()
-      .from(productTypes)
-      .where(and(eq(productTypes.tenantId, tenantId), inArray(productTypes.productTypeId, ids)))
-      .orderBy(asc(productTypes.productTypeId))
-      .for('share'),
-  );
-  loads.add({
-    coverages: [by('productTypeId', typeIds)],
+    coverages: [
+      by(
+        'productTypeId',
+        types.map((row) => row.productTypeId),
+      ),
+    ],
     rows: types,
     table: 'productTypes',
   });
-  const typeRevisions = uniquePairs(types.map((row) => [row.productTypeId, row.currentRevision]));
-  const revisions = yield* forKeys(typeRevisions, (pairs) =>
-    transaction
-      .select()
-      .from(productTypeRevisions)
-      .where(
-        and(
-          eq(productTypeRevisions.tenantId, tenantId),
-          anyPair(productTypeRevisions.productTypeId, productTypeRevisions.revision, pairs),
-        ),
-      )
-      .orderBy(asc(productTypeRevisions.productTypeId))
-      .for('share'),
-  );
+  const revisions = distinct(rowsOf(locked.map(({ revision }) => revision)), (row) => row.productTypeRevisionId);
+  const typeRevisions = revisions.map((row): RevisionPair => [row.productTypeId, row.revision]);
   loads.add({
     coverages: [{ columns: ['productTypeId', 'revision'], keys: typeRevisions }],
     rows: revisions,
     table: 'productTypeRevisions',
   });
-  return { assignedIds: assignments.map((row) => row.productId), typeRevisions };
+  return { assignments: rowsOf(locked.map(({ assignment }) => assignment)), typeRevisions };
 });
 
-/** The Current values of the assessed Products, with their sets, items and vocabulary. */
+type SetRow = typeof attributeValueSets.$inferSelect;
+type SetRevisionRow = typeof attributeValueRevisions.$inferSelect;
+type ItemRow = typeof attributeValueItems.$inferSelect;
+type VocabularyRow = typeof controlledAttributeValues.$inferSelect;
+type VocabularyRevisionRow = typeof controlledAttributeValueRevisions.$inferSelect;
+
+/** The Current values of some Products, with their sets, items and vocabulary, each row once. */
+const addValues = (
+  loads: CatalogRowLoads,
+  productIds: readonly string[],
+  {
+    items,
+    revisions,
+    sets,
+    vocabulary,
+    vocabularyRevisions,
+  }: {
+    readonly items: readonly ItemRow[];
+    readonly revisions: readonly SetRevisionRow[];
+    readonly sets: readonly SetRow[];
+    readonly vocabulary: readonly VocabularyRow[];
+    readonly vocabularyRevisions: readonly VocabularyRevisionRow[];
+  },
+) => {
+  loads.add({ coverages: [by('productId', productIds)], rows: sets, table: 'attributeValueSets' });
+  loads.add({
+    coverages: [
+      {
+        columns: ['attributeValueSetId', 'revision'],
+        keys: sets.map((row) => [row.attributeValueSetId, row.currentRevision]),
+      },
+    ],
+    rows: revisions,
+    table: 'attributeValueRevisions',
+  });
+  loads.add({
+    coverages: [
+      by(
+        'attributeValueSetId',
+        sets.map((row) => row.attributeValueSetId),
+      ),
+    ],
+    rows: items,
+    table: 'attributeValueItems',
+  });
+  loads.add({
+    coverages: [
+      by(
+        'controlledAttributeValueId',
+        items.flatMap(({ controlledAttributeValueId }) =>
+          controlledAttributeValueId === null ? [] : [controlledAttributeValueId],
+        ),
+      ),
+    ],
+    rows: vocabulary,
+    table: 'controlledAttributeValues',
+  });
+  loads.add({
+    coverages: [
+      {
+        columns: ['controlledAttributeValueId', 'revision'],
+        keys: vocabulary.map((row) => [row.controlledAttributeValueId, row.currentRevision]),
+      },
+    ],
+    rows: vocabularyRevisions,
+    table: 'controlledAttributeValueRevisions',
+  });
+};
+
+/** The Current values of one or more Products alone, for a caller that needs no other fact of them. */
 const loadValues = Effect.fn('CatalogSelectionRows.loadValues')(function* loadValues(
   { loads, tenantId, transaction }: Load,
   productIds: readonly string[],
@@ -262,17 +286,6 @@ const loadValues = Effect.fn('CatalogSelectionRows.loadValues')(function* loadVa
       .orderBy(asc(attributeValueSets.attributeValueSetId)),
   );
   const valueSets = heads.map(({ head }) => head);
-  loads.add({ coverages: [by('productId', productIds)], rows: valueSets, table: 'attributeValueSets' });
-  loads.add({
-    coverages: [
-      {
-        columns: ['attributeValueSetId', 'revision'],
-        keys: valueSets.map((row) => [row.attributeValueSetId, row.currentRevision]),
-      },
-    ],
-    rows: heads.flatMap(({ revision }) => (revision === null ? [] : [revision])),
-    table: 'attributeValueRevisions',
-  });
   const setIds = valueSets.map((row) => row.attributeValueSetId);
   const values = yield* forKeys(setIds, (ids) =>
     transaction
@@ -303,77 +316,26 @@ const loadValues = Effect.fn('CatalogSelectionRows.loadValues')(function* loadVa
       .where(and(eq(attributeValueItems.tenantId, tenantId), inArray(attributeValueItems.attributeValueSetId, ids)))
       .orderBy(asc(attributeValueItems.attributeValueSetId), asc(attributeValueItems.ordinal)),
   );
-  const items = values.map(({ item }) => item);
-  loads.add({ coverages: [by('attributeValueSetId', setIds)], rows: items, table: 'attributeValueItems' });
-  // More than one item can name the same value; each owner row must still appear only once.
-  const vocabulary = new Map(
-    values.flatMap(({ value }) => (value === null ? [] : [[value.controlledAttributeValueId, value] as const])),
-  );
-  const revisions = new Map(
-    values.flatMap(({ revision }) =>
-      revision === null ? [] : [[revision.controlledAttributeValueId, revision] as const],
+  addValues(loads, productIds, {
+    items: values.map(({ item }) => item),
+    revisions: rowsOf(heads.map(({ revision }) => revision)),
+    sets: valueSets,
+    // More than one item can name the same value; each owner row must still appear only once.
+    vocabulary: distinct(rowsOf(values.map(({ value }) => value)), (row) => row.controlledAttributeValueId),
+    vocabularyRevisions: distinct(
+      rowsOf(values.map(({ revision }) => revision)),
+      (row) => row.controlledAttributeValueId,
     ),
-  );
-  loads.add({
-    coverages: [
-      by(
-        'controlledAttributeValueId',
-        items.flatMap(({ controlledAttributeValueId }) =>
-          controlledAttributeValueId === null ? [] : [controlledAttributeValueId],
-        ),
-      ),
-    ],
-    rows: [...vocabulary.values()],
-    table: 'controlledAttributeValues',
   });
-  loads.add({
-    coverages: [
-      {
-        columns: ['controlledAttributeValueId', 'revision'],
-        keys: [...vocabulary.values()].map((row) => [row.controlledAttributeValueId, row.currentRevision]),
-      },
-    ],
-    rows: [...revisions.values()],
-    table: 'controlledAttributeValueRevisions',
-  });
-  return valueSets.map((row) => row.attributeDefinitionId);
 });
 
 /** Axes, their history, Product-specific allowances and applicability of the assessed Products. */
-const loadAxisFacts = Effect.fn('CatalogSelectionRows.loadAxisFacts')(function* loadAxisFacts(
-  { loads, tenantId, transaction }: Load,
-  productIds: readonly string[],
-) {
+const addAxisFacts = (loads: CatalogRowLoads, productIds: readonly string[], facts: SelectionFacts) => {
+  const { allowanceEvents, applicability } = facts;
   const coverages = [by('productId', productIds)];
-  const axes = yield* forKeys(productIds, (ids) =>
-    transaction
-      .select()
-      .from(productVariantAxes)
-      .where(and(eq(productVariantAxes.tenantId, tenantId), inArray(productVariantAxes.productId, ids)))
-      .orderBy(asc(productVariantAxes.productId), asc(productVariantAxes.ordinal)),
-  );
   // An untyped Product's locking read of its axes is answered here too: it is reached only when there is none.
-  loads.add({ coverages, rows: axes, table: 'productVariantAxes' });
-  const events = yield* forKeys(productIds, (ids) =>
-    transaction
-      .select()
-      .from(productVariantAxisEvents)
-      .where(and(eq(productVariantAxisEvents.tenantId, tenantId), inArray(productVariantAxisEvents.productId, ids)))
-      .orderBy(desc(productVariantAxisEvents.axisRevision)),
-  );
-  loads.add({ coverages, rows: events, table: 'productVariantAxisEvents' });
-  const allowanceEvents = yield* forKeys(productIds, (ids) =>
-    transaction
-      .select()
-      .from(productVariantAxisAllowanceEvents)
-      .where(
-        and(
-          eq(productVariantAxisAllowanceEvents.tenantId, tenantId),
-          inArray(productVariantAxisAllowanceEvents.productId, ids),
-        ),
-      )
-      .orderBy(desc(productVariantAxisAllowanceEvents.allowanceRevision)),
-  );
+  loads.add({ coverages, rows: facts.axes, table: 'productVariantAxes' });
+  loads.add({ coverages, rows: facts.axisEvents, table: 'productVariantAxisEvents' });
   loads.add({ coverages, rows: allowanceEvents, table: 'productVariantAxisAllowanceEvents' });
   // Descending revisions: the first event of an axis is its Current one.
   const current = new Map<string, (typeof allowanceEvents)[number]>();
@@ -383,60 +345,20 @@ const loadAxisFacts = Effect.fn('CatalogSelectionRows.loadAxisFacts')(function* 
       current.set(axis, event);
     }
   }
-  const allowances = [...current.values()];
-  const allowed = yield* forKeys(allowances, (present) =>
-    transaction
-      .select()
-      .from(productVariantAxisAllowedValues)
-      .where(
-        and(
-          eq(productVariantAxisAllowedValues.tenantId, tenantId),
-          or(
-            ...present.map((event) =>
-              and(
-                eq(productVariantAxisAllowedValues.productId, event.productId),
-                eq(productVariantAxisAllowedValues.attributeDefinitionId, event.attributeDefinitionId),
-                eq(productVariantAxisAllowedValues.allowanceRevision, event.allowanceRevision),
-              ),
-            ),
-          ),
-        ),
-      ),
-  );
   loads.add({
     coverages: [
       {
         columns: ['productId', 'attributeDefinitionId', 'allowanceRevision'],
-        keys: allowances.map((event) => [event.productId, event.attributeDefinitionId, event.allowanceRevision]),
+        keys: [...current.values()].map((event) => [
+          event.productId,
+          event.attributeDefinitionId,
+          event.allowanceRevision,
+        ]),
       },
     ],
-    rows: allowed,
+    rows: facts.allowedValues,
     table: 'productVariantAxisAllowedValues',
   });
-  const applicable = yield* forKeys(productIds, (ids) =>
-    transaction
-      .select({ head: productAttributeApplicability, revision: productAttributeApplicabilityRevisions })
-      .from(productAttributeApplicability)
-      .leftJoin(
-        productAttributeApplicabilityRevisions,
-        and(
-          eq(productAttributeApplicabilityRevisions.tenantId, productAttributeApplicability.tenantId),
-          eq(productAttributeApplicabilityRevisions.productId, productAttributeApplicability.productId),
-          eq(
-            productAttributeApplicabilityRevisions.attributeDefinitionId,
-            productAttributeApplicability.attributeDefinitionId,
-          ),
-          eq(productAttributeApplicabilityRevisions.revision, productAttributeApplicability.currentRevision),
-        ),
-      )
-      .where(
-        and(
-          eq(productAttributeApplicability.tenantId, tenantId),
-          inArray(productAttributeApplicability.productId, ids),
-        ),
-      ),
-  );
-  const applicability = applicable.map(({ head }) => head);
   loads.add({ coverages, rows: applicability, table: 'productAttributeApplicability' });
   loads.add({
     coverages: [
@@ -445,52 +367,30 @@ const loadAxisFacts = Effect.fn('CatalogSelectionRows.loadAxisFacts')(function* 
         keys: applicability.map((row) => [row.productId, row.attributeDefinitionId, row.currentRevision]),
       },
     ],
-    rows: applicable.flatMap(({ revision }) => (revision === null ? [] : [revision])),
+    rows: facts.applicabilityRevisions,
     table: 'productAttributeApplicabilityRevisions',
   });
-  return axes;
-});
+};
 
 /** The definitions named by values, axes and rules, at their Current and axis-pinned revisions. */
-const loadDefinitions = Effect.fn('CatalogSelectionRows.loadDefinitions')(function* loadDefinitions(
-  { loads, tenantId, transaction }: Load,
-  definitionIds: readonly string[],
-  pinned: readonly Pair[],
-) {
-  const definitions = yield* forKeys(definitionIds, (ids) =>
-    transaction
-      .select()
-      .from(attributeDefinitions)
-      .where(
-        and(eq(attributeDefinitions.tenantId, tenantId), inArray(attributeDefinitions.attributeDefinitionId, ids)),
-      ),
-  );
+const addDefinitions = (loads: CatalogRowLoads, facts: SelectionFacts) => {
+  const { axes, definitionRevisions, definitions, rules, sets } = facts;
+  const named = unique([...sets, ...axes, ...rules].map((row) => row.attributeDefinitionId));
+  loads.add({ coverages: [by('attributeDefinitionId', named)], rows: definitions, table: 'attributeDefinitions' });
   loads.add({
-    coverages: [by('attributeDefinitionId', definitionIds)],
-    rows: definitions,
-    table: 'attributeDefinitions',
-  });
-  const wanted = uniquePairs([
-    ...definitions.map((row): Pair => [row.attributeDefinitionId, row.currentRevision]),
-    ...pinned,
-  ]);
-  const revisions = yield* forKeys(wanted, (pairs) =>
-    transaction
-      .select()
-      .from(attributeDefinitionRevisions)
-      .where(
-        and(
-          eq(attributeDefinitionRevisions.tenantId, tenantId),
-          anyPair(attributeDefinitionRevisions.attributeDefinitionId, attributeDefinitionRevisions.revision, pairs),
-        ),
-      ),
-  );
-  loads.add({
-    coverages: [{ columns: ['attributeDefinitionId', 'revision'], keys: wanted }],
-    rows: revisions,
+    coverages: [
+      {
+        columns: ['attributeDefinitionId', 'revision'],
+        keys: [
+          ...definitions.map((row) => [row.attributeDefinitionId, row.currentRevision]),
+          ...axes.map((row) => [row.attributeDefinitionId, row.definitionRevision]),
+        ],
+      },
+    ],
+    rows: definitionRevisions,
     table: 'attributeDefinitionRevisions',
   });
-});
+};
 
 const unitOfTarget = and(
   eq(productUnits.tenantId, variantUnitDivisibility.tenantId),
@@ -501,22 +401,21 @@ const currentRule = and(
   eq(productUnitRuleRevisions.unitId, productUnits.unitId),
   eq(productUnitRuleRevisions.revision, productUnits.currentRuleRevision),
 );
-const quantityColumns = { rule: productUnitRuleRevisions, target: variantUnitDivisibility, unit: productUnits };
 
-// A Unit can be shared by several targets. Keep each joined head once, and cover a missing
-// head or rule only for the exact key its parent named in the same statement.
+/** Covers a missing head or rule only for the exact key its parent named in the same statement. Each row once. */
 const addUnits = (
   loads: CatalogRowLoads,
   variantIds: readonly string[],
-  rows: readonly {
-    readonly rule: typeof productUnitRuleRevisions.$inferSelect | null;
-    readonly target: typeof variantUnitDivisibility.$inferSelect | null;
-    readonly unit: typeof productUnits.$inferSelect | null;
-  }[],
+  {
+    rules,
+    targets,
+    units,
+  }: {
+    readonly rules: readonly (typeof productUnitRuleRevisions.$inferSelect)[];
+    readonly targets: readonly (typeof variantUnitDivisibility.$inferSelect)[];
+    readonly units: readonly (typeof productUnits.$inferSelect)[];
+  },
 ) => {
-  const targets = rows.flatMap(({ target }) => (target === null ? [] : [target]));
-  const units = new Map(rows.flatMap(({ unit }) => (unit === null ? [] : [[unit.unitId, unit] as const])));
-  const rules = new Map(rows.flatMap(({ rule }) => (rule === null ? [] : [[rule.unitId, rule] as const])));
   loads.add({ coverages: [by('variantId', variantIds)], rows: targets, table: 'variantUnitDivisibility' });
   loads.add({
     coverages: [
@@ -525,48 +424,102 @@ const addUnits = (
         targets.map(({ unitId }) => unitId),
       ),
     ],
-    rows: [...units.values()],
+    rows: units,
     table: 'productUnits',
   });
   loads.add({
     coverages: [
       {
         columns: ['unitId', 'revision'],
-        keys: [...units.values()].map(({ currentRuleRevision, unitId }) => [unitId, currentRuleRevision]),
+        keys: units.map(({ currentRuleRevision, unitId }) => [unitId, currentRuleRevision]),
       },
     ],
-    rows: [...rules.values()],
+    rows: rules,
     table: 'productUnitRuleRevisions',
   });
 };
 
-const loadUnits = Effect.fn('CatalogSelectionRows.loadUnits')(function* loadUnits(
+/**
+ * Every further fact of the assessed Products and Variants, read after the locks are held. A Product is loaded as
+ * untyped only when this later snapshot has no assignment of it either.
+ */
+const loadFacts = Effect.fn('CatalogSelectionRows.loadFacts')(function* loadFacts(
   { loads, tenantId, transaction }: Load,
-  variantIds: readonly string[],
+  targets: { readonly products: readonly string[]; readonly variants: readonly string[] },
+  { assignments, typeRevisions }: Effect.Success<ReturnType<typeof loadLocked>>,
 ) {
-  const rows = yield* forKeys(variantIds, (ids) =>
-    transaction
-      .select(quantityColumns)
-      .from(variantUnitDivisibility)
-      .leftJoin(productUnits, unitOfTarget)
-      .leftJoin(productUnitRuleRevisions, currentRule)
-      .where(and(eq(variantUnitDivisibility.tenantId, tenantId), inArray(variantUnitDivisibility.variantId, ids))),
-  );
-  addUnits(loads, variantIds, rows);
+  const { products: productIds, variants: variantIds } = targets;
+  const [facts] = yield* readSelectionFacts(transaction, tenantId, { productIds, typeRevisions, variantIds });
+  // An aggregate without a group answers exactly one row. Without it nothing more is loaded and every question queries.
+  if (facts === undefined) {
+    return;
+  }
+  const lockedIds = assignments.map((row) => row.productId);
+  const assigned = new Set([...lockedIds, ...facts.assigned.map((row) => row.productId)]);
+  const untypedIds = productIds.filter((productId) => !assigned.has(productId));
+  loads.add({
+    coverages: [by('productId', [...lockedIds, ...untypedIds])],
+    rows: assignments,
+    table: 'productTypeAssignments',
+  });
+  loads.add({
+    coverages: [{ columns: ['productTypeId', 'revision'], keys: typeRevisions }],
+    rows: facts.rules,
+    table: 'productTypeRevisionAttributes',
+  });
+  addValues(loads, productIds, {
+    items: facts.items,
+    revisions: facts.revisions,
+    sets: facts.sets,
+    vocabulary: facts.vocabulary,
+    vocabularyRevisions: facts.vocabularyRevisions,
+  });
+  addAxisFacts(loads, productIds, facts);
+  addDefinitions(loads, facts);
+  loads.add({
+    coverages: [by('productId', untypedIds)],
+    rows: facts.untypedDecisions,
+    table: 'productTypeUntypedDecisions',
+  });
+  loads.add({
+    coverages: [by('productId', productIds)],
+    rows: facts.configurations,
+    table: 'productConfigurationDefinitions',
+  });
+  addUnits(loads, variantIds, {
+    rules: facts.unitRules,
+    targets: facts.divisibility,
+    units: facts.units,
+  });
 });
 
 /** A fresh, non-locking quantity observation after selection assessment. Never reused between handoff steps. */
 export const loadVariantQuantityRows = Effect.fn('CatalogSelectionRows.loadVariantQuantity')(
-  function* loadVariantQuantity(transaction: ScopedTransaction, tenantId: string, selection: CatalogSelection) {
-    const productId = selection.productRef.resourceId;
-    const variantId = selection.variantRef.resourceId;
+  function* loadVariantQuantity(
+    transaction: ScopedTransaction,
+    tenantId: string,
+    selections: readonly CatalogSelection[],
+  ) {
+    const productIds = unique(selections.map(({ productRef }) => productRef.resourceId));
+    const variantIds = unique(selections.map(({ variantRef }) => variantRef.resourceId));
     const observedAt = yield* DateTime.now;
     const rows = yield* transaction
-      .select({ ...quantityColumns, product: products, variant: productVariants })
+      .select({
+        configuration: productConfigurationDefinitions,
+        product: products,
+        rule: productUnitRuleRevisions,
+        target: variantUnitDivisibility,
+        unit: productUnits,
+        variant: productVariants,
+      })
       .from(products)
       .leftJoin(
         productVariants,
-        and(eq(productVariants.tenantId, products.tenantId), eq(productVariants.variantId, variantId)),
+        and(
+          eq(productVariants.tenantId, products.tenantId),
+          eq(productVariants.productId, products.productId),
+          inArray(productVariants.variantId, variantIds),
+        ),
       )
       .leftJoin(
         variantUnitDivisibility,
@@ -577,19 +530,37 @@ export const loadVariantQuantityRows = Effect.fn('CatalogSelectionRows.loadVaria
       )
       .leftJoin(productUnits, unitOfTarget)
       .leftJoin(productUnitRuleRevisions, currentRule)
-      .where(and(eq(products.tenantId, tenantId), eq(products.productId, productId)));
+      .leftJoin(
+        productConfigurationDefinitions,
+        and(
+          eq(productConfigurationDefinitions.tenantId, products.tenantId),
+          eq(productConfigurationDefinitions.productId, products.productId),
+        ),
+      )
+      .where(and(eq(products.tenantId, tenantId), inArray(products.productId, productIds)));
     const loads = catalogRowLoads(tenantId);
     loads.add({
-      coverages: [by('productId', [productId])],
-      rows: rows.map(({ product }) => product),
+      coverages: [by('productId', productIds)],
+      rows: distinct(
+        rows.map(({ product }) => product),
+        (row) => row.productId,
+      ),
       table: 'products',
     });
+    // A Variant that no asked Product owns is not among the rows: a question about it runs its own query.
+    const variants = distinct(rowsOf(rows.map(({ variant }) => variant)), (row) => row.variantId);
+    const ownedIds = variants.map((row) => row.variantId);
+    loads.add({ coverages: [by('variantId', ownedIds)], rows: variants, table: 'productVariants' });
     loads.add({
-      coverages: [by('variantId', [variantId])],
-      rows: rows.flatMap(({ variant }) => (variant === null ? [] : [variant])),
-      table: 'productVariants',
+      coverages: [by('productId', productIds)],
+      rows: distinct(rowsOf(rows.map(({ configuration }) => configuration)), (row) => row.definitionId),
+      table: 'productConfigurationDefinitions',
     });
-    addUnits(loads, [variantId], rows);
+    addUnits(loads, ownedIds, {
+      rules: distinct(rowsOf(rows.map(({ rule }) => rule)), (row) => row.unitId),
+      targets: distinct(rowsOf(rows.map(({ target }) => target)), (row) => row.variantId),
+      units: distinct(rowsOf(rows.map(({ unit }) => unit)), (row) => row.unitId),
+    });
     return loads.rows(observedAt);
   },
   Effect.mapError(unavailable),
@@ -599,79 +570,13 @@ const load = Effect.fn('CatalogSelectionRows.load')(function* load(
   context: Load,
   requests: readonly CatalogSelectionRowsRequest[],
 ) {
-  const { loads, tenantId, transaction } = context;
   const targets = yield* loadTargets(
     context,
     requests.map(({ selection }) => selection),
   );
-  const productIds = targets.products;
-  const { assignedIds, typeRevisions } = yield* loadLocked(context, productIds);
-  const typed = new Set(assignedIds);
-  const untypedIds = productIds.filter((productId) => !typed.has(productId));
-  const rules = yield* forKeys(typeRevisions, (pairs) =>
-    transaction
-      .select()
-      .from(productTypeRevisionAttributes)
-      .where(
-        and(
-          eq(productTypeRevisionAttributes.tenantId, tenantId),
-          anyPair(productTypeRevisionAttributes.productTypeId, productTypeRevisionAttributes.revision, pairs),
-        ),
-      )
-      .orderBy(asc(productTypeRevisionAttributes.attributeDefinitionId), asc(productTypeRevisionAttributes.level)),
-  );
-  loads.add({
-    coverages: [{ columns: ['productTypeId', 'revision'], keys: typeRevisions }],
-    rows: rules,
-    table: 'productTypeRevisionAttributes',
-  });
-  // One transaction connection: the reads stay sequential.
-  const [valueDefinitionIds, axisRows] = yield* Effect.all(
-    [loadValues(context, productIds), loadAxisFacts(context, productIds)],
-    { concurrency: 1 },
-  );
-  yield* loadDefinitions(
-    context,
-    unique([
-      ...valueDefinitionIds,
-      ...axisRows.map((row) => row.attributeDefinitionId),
-      ...rules.map((row) => row.attributeDefinitionId),
-    ]),
-    axisRows.flatMap((row) =>
-      row.definitionRevision === null ? [] : [[row.attributeDefinitionId, row.definitionRevision] as const],
-    ),
-  );
-  const decisions = yield* forKeys(untypedIds, (ids) =>
-    transaction
-      .select()
-      .from(productTypeUntypedDecisions)
-      .where(
-        and(eq(productTypeUntypedDecisions.tenantId, tenantId), inArray(productTypeUntypedDecisions.productId, ids)),
-      )
-      .orderBy(desc(productTypeUntypedDecisions.decisionRevision)),
-  );
-  loads.add({
-    coverages: [by('productId', untypedIds)],
-    rows: decisions,
-    table: 'productTypeUntypedDecisions',
-  });
-  const configurations = yield* forKeys(productIds, (ids) =>
-    transaction
-      .select()
-      .from(productConfigurationDefinitions)
-      .where(
-        and(
-          eq(productConfigurationDefinitions.tenantId, tenantId),
-          inArray(productConfigurationDefinitions.productId, ids),
-        ),
-      ),
-  );
-  loads.add({
-    coverages: [by('productId', productIds)],
-    rows: configurations,
-    table: 'productConfigurationDefinitions',
-  });
-  yield* loadUnits(context, targets.variants);
+  if (targets.products.length > 0) {
+    yield* loadFacts(context, targets, yield* loadLocked(context, targets.products));
+  }
 });
 
 /** One load of the rows behind these selections. Loading again reads the database again. */
@@ -688,7 +593,12 @@ export const loadCatalogSelectionRows = Effect.fn('CatalogSelectionRows.loadSele
     const own = requests.filter(({ purpose, selection }) => requestProblem(selection, purpose, tenantId) === null);
     const observedAt = yield* DateTime.now;
     yield* load({ loads, tenantId, transaction }, own);
-    return { ...loads.rows(observedAt), variantLockWait };
+    const productIds = unique(own.map(({ selection }) => selection.productRef.resourceId));
+    const categories = {
+      productIds: new Set<string>(productIds),
+      read: yield* Effect.cached(readCategoryRows(transaction, tenantId, productIds)),
+    };
+    return { ...loads.rows(observedAt), categories, variantLockWait };
   },
   Effect.mapError(unavailable),
 );

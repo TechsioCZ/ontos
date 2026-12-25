@@ -139,6 +139,7 @@ describe('Catalog quantity preparation', () => {
       let statements = 0;
       const observe = (revision: number, missing: boolean) => {
         const joined = {
+          configuration: null,
           product: { currentRevision: 2, lifecycleState: 'ACTIVE', productId, tenantId },
           rule: missing ? null : { revision, rounding: 'UP', step: '0.01', tenantId, unitId },
           target: { currentRevision: 5, divisible: true, tenantId, unitId, variantId },
@@ -155,7 +156,7 @@ describe('Catalog quantity preparation', () => {
         };
         const transaction = { select: () => ({ from: () => query }) };
         // @ts-expect-error The fixture supports just the joined quantity observation.
-        return loadVariantQuantityRows(transaction, tenantId, selection).pipe(
+        return loadVariantQuantityRows(transaction, tenantId, [selection]).pipe(
           Effect.flatMap((loaded) =>
             // @ts-expect-error A second query in one observation must fail this fixture.
             catalogQuantityPreparationForScope(transaction, scope, loaded).prepare({
