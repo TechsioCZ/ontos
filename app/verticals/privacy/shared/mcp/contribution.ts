@@ -24,7 +24,7 @@ const privacyMcpContributionWith = (
         title: { cs: 'Přidat verzi účelu zpracování', en: 'Add a processing purpose version' },
       },
       // Owner-to-owner source-module bind of a pre-verification subject (#1406 D.8); never a general agent tool.
-      'admit-source-processing-subject': OntosMcpHidden,
+      'admit-source-processing-subjects': OntosMcpHidden,
       'assign-dsr-resolver': {
         title: { cs: 'Přiřadit řešitele žádosti subjektu údajů', en: 'Assign a data subject request resolver' },
       },
