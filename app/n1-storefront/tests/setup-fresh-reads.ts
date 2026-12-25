@@ -5,4 +5,6 @@ import { afterEach } from "@rstest/core";
 afterEach(async () => {
   const { clearFreshReads } = await import("../src/ontos/fresh-read");
   clearFreshReads();
+  const { resetLiveChanges } = await import("../src/ontos/live-changes");
+  resetLiveChanges();
 });
