@@ -104,6 +104,50 @@ export const MOVEMENT_PAGE_LIMIT = 500;
 export const LedgerMovementSchema = Schema.Struct({ ...StockMovementSchema.fields, balanceAfter: Schema.Finite });
 export type LedgerMovement = typeof LedgerMovementSchema.Type;
 
+const CompanyCountSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/**
+ * The company totals of `companyTotals: ['orders']`.
+ * - orderCount: all orders; openOrderValueMinor: totalMinor of open CZK orders (market orders in another currency excluded)
+ * - erpReportedOrderCount: orders whose ERP import the integrator has reported; > 0 means unreported ones wait
+ */
+export const OrderTotalsSchema = Schema.Struct({
+  erpReportedOrderCount: CompanyCountSchema,
+  indicators: Schema.Struct({ openOrderValueMinor: MinorAmountSchema, orderCount: CompanyCountSchema }),
+});
+export type OrderTotals = typeof OrderTotalsSchema.Type;
+
+/**
+ * The company totals of `companyTotals: ['products']`, over the products that are not archived.
+ * - productCount: all of them; lowStockCount: those at or below their threshold
+ * - stockValueMinor: sum of stockOnHand * currentPriceMinor (signed)
+ * - symmyProductCount: those imported through Symmy; the list offers its filter when > 0
+ */
+export const ProductTotalsSchema = Schema.Struct({
+  indicators: Schema.Struct({
+    lowStockCount: CompanyCountSchema,
+    productCount: CompanyCountSchema,
+    stockValueMinor: Schema.Int,
+  }),
+  symmyProductCount: CompanyCountSchema,
+});
+export type ProductTotals = typeof ProductTotalsSchema.Type;
+
+/** Both groups: the company totals of `companyTotals: ['orders', 'products']`. */
+export const CompanyTotalsSchema = Schema.Struct({
+  ...OrderTotalsSchema.fields,
+  ...ProductTotalsSchema.fields,
+  indicators: Schema.Struct({
+    ...OrderTotalsSchema.fields.indicators.fields,
+    ...ProductTotalsSchema.fields.indicators.fields,
+  }),
+});
+export type CompanyTotals = typeof CompanyTotalsSchema.Type;
+
+/** A group of company totals a staff read may ask for. */
+export const CompanyTotalsGroupSchema = Schema.Literals(['orders', 'products']);
+export type CompanyTotalsGroup = typeof CompanyTotalsGroupSchema.Type;
+
 /**
  * Optional filters. Every collection is bounded: no read returns the whole catalog.
  * - products: filters combine with AND, paged by `offset`/`limit`, ordered by `productSort` (default: catalog
@@ -126,9 +170,15 @@ export type LedgerMovement = typeof LedgerMovementSchema.Type;
  *   the path label of the listed products' categories and of `categoryId` (detail and selected filter value).
  *   `includeProductCategories`: `hasCategoryTree`, and when the company has no tree the distinct product
  *   category labels with counts (filter with `category`).
- * Indicators always cover the whole company and ignore filters.
+ * - company totals (`companyTotals`): the answer's totals over the whole company; they ignore every filter.
  */
 export const RecordsViewSchema = Schema.Struct({
+  /**
+   * Staff reads: the whole-company totals the answer carries: `orders` as in {@link OrderTotalsSchema}, `products` as
+   * in {@link ProductTotalsSchema}. Each group reads every order or product of the company, so a caller names only
+   * the groups it shows and `[]` when it shows none. A read that does not say gets both.
+   */
+  companyTotals: Schema.optionalKey(Schema.Array(CompanyTotalsGroupSchema)),
   storefrontCatalogSettings: Schema.optionalKey(Schema.Boolean),
   /** Trusted storefront server supplies the verified portal subject, never a browser-supplied identity. */
   storefrontCheckout: Schema.optionalKey(Schema.Boolean),
@@ -258,10 +308,10 @@ export type RecordsRequestEncoded = typeof RecordsRequestSchema.Encoded;
 
 /**
  * `products` carries derived stock fields; `movements` and `orders` are raw ledger and snapshot rows, each bounded
- * by the view (see `RecordsViewSchema`). `indicators` are computed over the whole company, not the view filter:
- * - productCount: all products; lowStockCount: products at or below their threshold
- * - stockValueMinor: sum of stockOnHand * currentPriceMinor across all products (signed)
- * - orderCount: all orders; openOrderValueMinor: totalMinor of open CZK orders (market orders in another currency excluded)
+ * by the view (see `RecordsViewSchema`). `indicators`, `erpReportedOrderCount` and `symmyProductCount` are company
+ * totals: a staff answer carries only the groups `companyTotals` asked for, so an absent one was not asked for and is
+ * never a zero. A screen that shows them reads through `executeRecordsWithOrderTotals` or
+ * `executeRecordsWithCompanyTotals`, whose answers always have them.
  */
 export const RecordsResponseSchema = Schema.Struct({
   checkout: Schema.optionalKey(
@@ -307,19 +357,21 @@ export const RecordsResponseSchema = Schema.Struct({
   total: Schema.optionalKey(Schema.Int),
   totalOrders: Schema.optionalKey(Schema.Int),
   totalProducts: Schema.optionalKey(Schema.Int),
-  /** Staff reads: products (not archived) imported through Symmy, whole company; the list offers its filter when > 0. */
-  symmyProductCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  /** Staff reads: orders whose ERP import the integrator has reported, whole company; > 0 means unreported ones wait. */
-  erpReportedOrderCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Staff reads with the `products` totals, see {@link ProductTotalsSchema}. */
+  symmyProductCount: Schema.optionalKey(CompanyTotalsSchema.fields.symmyProductCount),
+  /** Staff reads with the `orders` totals, see {@link OrderTotalsSchema}. */
+  erpReportedOrderCount: Schema.optionalKey(CompanyTotalsSchema.fields.erpReportedOrderCount),
   /** AKROS administrators may reset the company's demo data to its baseline (ResetDemoData). */
   canResetDemo: Schema.optionalKey(Schema.Boolean),
-  indicators: Schema.Struct({
-    lowStockCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-    openOrderValueMinor: MinorAmountSchema,
-    orderCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-    productCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-    stockValueMinor: Schema.Int,
-  }),
+  indicators: Schema.optionalKey(
+    Schema.Struct({
+      lowStockCount: Schema.optionalKey(CompanyTotalsSchema.fields.indicators.fields.lowStockCount),
+      openOrderValueMinor: Schema.optionalKey(CompanyTotalsSchema.fields.indicators.fields.openOrderValueMinor),
+      orderCount: Schema.optionalKey(CompanyTotalsSchema.fields.indicators.fields.orderCount),
+      productCount: Schema.optionalKey(CompanyTotalsSchema.fields.indicators.fields.productCount),
+      stockValueMinor: Schema.optionalKey(CompanyTotalsSchema.fields.indicators.fields.stockValueMinor),
+    }),
+  ),
   movements: Schema.Array(LedgerMovementSchema),
   /** Staff reads with `productId`: the product has movements older than the returned ones. */
   hasOlderMovements: Schema.optionalKey(Schema.Boolean),
@@ -361,6 +413,10 @@ export const RecordsResponseSchema = Schema.Struct({
   taxRatesSource: Schema.optionalKey(Schema.OptionFromNullOr(Schema.Literals(['MIGRATION', 'TAX']))),
 });
 export type RecordsResponse = typeof RecordsResponseSchema.Type;
+/** The answer of a read that asked for the company's order totals. */
+export type RecordsWithOrderTotals = RecordsResponse & OrderTotals;
+/** The answer of a read that asked for all company totals. */
+export type RecordsWithCompanyTotals = RecordsResponse & CompanyTotals;
 
 export const RecordsAuthenticationProblemSchema = makeProblemDetailsSchema('RecordsAuthenticationProblem', 401);
 export const RecordsInvalidProblemSchema = makeProblemDetailsSchema('RecordsInvalidProblem', 400);

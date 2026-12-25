@@ -12,7 +12,10 @@ export const sendOrderReview = Effect.fn('SalesPipeline.sendAiOrderCommand')(
   function* sendOrderReview(command: Parameters<typeof executeReviewOrderChanges>[0]['command']) {
     const nonce = yield* Random.nextInt;
     const key = `sales-pipeline:ai:orders-command:${nonce}`;
-    const { revision } = yield* executeRecords({ view: { limit: 0, ordersLimit: 0 } }, `${key}:revision`);
+    const { revision } = yield* executeRecords(
+      { view: { companyTotals: [], limit: 0, ordersLimit: 0 } },
+      `${key}:revision`,
+    );
     const result = yield* executeReviewOrderChanges({ command, expectedRevision: revision }, key, {
       idempotencyKey: key,
     });

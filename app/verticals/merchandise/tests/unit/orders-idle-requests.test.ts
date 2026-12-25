@@ -98,11 +98,13 @@ const responseOf = (rows: { readonly orders?: typeof orders; readonly products?:
     },
     canEditOrders: true,
     canWrite: true,
+    erpReportedOrderCount: 0,
     indicators: { lowStockCount: 0, openOrderValueMinor: 0, orderCount: ROWS, productCount: 1, stockValueMinor: 0 },
     movements: [],
     orders: rows.orders?.map((order) => (order.id === 'order-1' ? { ...order, note: register.note } : order)) ?? [],
     products: rows.products ?? [],
     revision: register.revision,
+    symmyProductCount: 0,
     totalOrders: ROWS,
   });
 

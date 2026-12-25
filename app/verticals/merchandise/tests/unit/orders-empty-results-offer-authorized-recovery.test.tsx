@@ -62,11 +62,13 @@ const records = (canEditOrders: boolean) =>
     },
     canEditOrders,
     canWrite: canEditOrders,
+    erpReportedOrderCount: 0,
     indicators: { lowStockCount: 0, openOrderValueMinor: 0, orderCount: 0, productCount: 0, stockValueMinor: 0 },
     movements: [],
     orders: [],
     products: [],
     revision: 7,
+    symmyProductCount: 0,
     totalOrders: 0,
   });
 const denied = Schema.decodeSync(RecordsForbiddenProblemSchema)({

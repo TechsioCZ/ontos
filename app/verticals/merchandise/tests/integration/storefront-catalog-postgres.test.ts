@@ -28,7 +28,8 @@ import { MarketIdSchema, marketGrossMinor, marketNetMinor } from '@app/merchandi
 
 import {
   categoryTree,
-  indicators,
+  companyOrderTotals,
+  companyProductTotals,
   orderPage,
   ordersByClientRequest,
   productCategoryCounts,
@@ -1398,7 +1399,7 @@ it.live('never reads another company’s rows', () =>
   ),
 );
 
-it.live('staff reads page, filter and sort in SQL and indicators cover the whole company', () =>
+it.live('staff reads page, filter and sort in SQL and company totals cover the whole company', () =>
   onCatalog(({ db, scope }) =>
     Effect.gen(function* catalogReadCase19() {
       const staffIds = (view: RecordsViewInput, storefront = false) =>
@@ -1439,22 +1440,19 @@ it.live('staff reads page, filter and sort in SQL and indicators cover the whole
       });
       expect(yield* productMovements(db, scope, 'p2')).toEqual({ hasOlder: false, movements: [] });
 
-      expect(yield* indicators(db, scope)).toEqual({
+      expect(yield* companyOrderTotals(db, scope)).toEqual({
         erpReportedOrderCount: 0,
-        indicators: {
-          lowStockCount: 3,
-          openOrderValueMinor: 100,
-          orderCount: 1,
-          productCount: 4,
-          stockValueMinor: 500,
-        },
+        indicators: { openOrderValueMinor: 100, orderCount: 1 },
+      });
+      expect(yield* companyProductTotals(db, scope)).toEqual({
+        indicators: { lowStockCount: 3, productCount: 4, stockValueMinor: 500 },
         symmyProductCount: 0,
       });
     }),
   ),
 );
 
-it.live('staff indicators count the orders whose ERP import the integrator reported', () =>
+it.live('company order totals count the orders whose ERP import the integrator reported', () =>
   withMerchandise(
     decodeState({
       ...catalogInput,
@@ -1466,7 +1464,7 @@ it.live('staff indicators count the orders whose ERP import the integrator repor
     }),
     ({ db, scope }) =>
       Effect.gen(function* erpReportedOrders() {
-        expect((yield* indicators(db, scope)).erpReportedOrderCount).toBe(1);
+        expect((yield* companyOrderTotals(db, scope)).erpReportedOrderCount).toBe(1);
       }),
   ),
 );
@@ -1520,9 +1518,8 @@ it.live('in-app AKROS reset writes the bundled baseline part by part and advance
     Effect.gen(function* akrosReset() {
       const next = yield* db.transaction((transaction) => resetToAkrosBaseline(transaction, scope));
       expect(next).toBe(revision + 1);
-      const totals = yield* indicators(db, scope);
-      expect(totals.indicators.productCount).toBe(1289);
-      expect(totals.indicators.orderCount).toBe(6);
+      expect((yield* companyProductTotals(db, scope)).indicators.productCount).toBe(1289);
+      expect((yield* companyOrderTotals(db, scope)).indicators.orderCount).toBe(6);
       const head = yield* loadHead(db, scope);
       expect(head?.homepageFeaturedProductIds.length).toBeGreaterThan(0);
       expect(

@@ -29,7 +29,7 @@ import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-
 import { legalEntityOf } from '../../../../runtime/page-data-hooks.ts';
 import { useState } from 'react';
 import type { BulkProductPatch } from '../../../../../shared/actions/apply-command.ts';
-import type { CategoryTrail, ProductRecord, RecordsResponse } from '../../../../../shared/apis/records.ts';
+import type { CategoryTrail, CompanyTotals, ProductRecord } from '../../../../../shared/apis/records.ts';
 import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import csResource from '../../../../../locales/cs/merchandise.json';
 import enResource from '../../../../../locales/en/merchandise.json';
@@ -94,7 +94,7 @@ const tableStatusFor = (
 };
 
 interface ProductStatsProps {
-  readonly indicators: RecordsResponse['indicators'] | undefined;
+  readonly indicators: CompanyTotals['indicators'] | undefined;
   readonly label: (path: string) => string;
 }
 

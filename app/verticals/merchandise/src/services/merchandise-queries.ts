@@ -7,7 +7,13 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { flow } from 'effect/Function';
 import { MOVEMENT_PAGE_LIMIT } from '../../shared/apis/records.ts';
-import type { CategoryTrail, LedgerMovement, RecordsView } from '../../shared/apis/records.ts';
+import type {
+  CategoryTrail,
+  LedgerMovement,
+  OrderTotals,
+  ProductTotals,
+  RecordsView,
+} from '../../shared/apis/records.ts';
 import type { DemoOrderExportRequest } from '../../shared/apis/demo-order-export.ts';
 import type {
   StorefrontCatalogQuery,
@@ -2010,50 +2016,56 @@ export const productMovements = Effect.fn('MerchandiseQueries.productMovements')
   return { hasOlder: rows.length > limit, movements };
 });
 
-/** Company-wide indicators in two aggregate queries; open order value counts CZK orders only (no currency mix). The bigint sums arrive as strings and are mapped to numbers. */
-export const indicators = Effect.fn('MerchandiseQueries.indicators')(function* indicators(
+/** The company's product totals; reads every product of the company. The bigint sum arrives as a string. */
+export const companyProductTotals = Effect.fn('MerchandiseQueries.companyProductTotals')(function* companyProductTotals(
   db: MerchandiseDb,
   scope: StoreScope,
 ) {
-  const [[catalog], [sales]] = yield* Effect.all(
-    [
-      query(
-        db
-          .select({
-            lowStockCount: sql<number>`count(*) filter (where ${products.lowStock})::int`,
-            productCount: sql<number>`count(*)::int`,
-            stockValueMinor: sql`coalesce(sum(${products.stockValueMinor}), 0)::bigint`.mapWith(Number),
-            symmyProductCount: sql<number>`count(*) filter (where ${products.document}->>'importedVia' = 'symmy')::int`,
-          })
-          .from(products)
-          .where(and(whereScope(products, scope), eq(products.archived, false))),
-      ),
-      query(
-        db
-          .select({
-            erpReportedOrderCount: sql<number>`count(*) filter (where ${orders.document}->'erpImport' is not null)::int`,
-            openOrderValueMinor:
-              sql`coalesce(sum(${orders.totalMinor}) filter (where ${inArray(orders.status, [...OPEN_ORDER_STATUSES])}
-                and coalesce(${orders.document}->'market'->>'currency', 'CZK') = 'CZK'), 0)::bigint`.mapWith(Number),
-            orderCount: sql<number>`count(*)::int`,
-          })
-          .from(orders)
-          .where(and(whereScope(orders, scope), eq(orders.removed, false))),
-      ),
-    ],
-    { concurrency: 1 },
+  const [catalog] = yield* query(
+    db
+      .select({
+        lowStockCount: sql<number>`count(*) filter (where ${products.lowStock})::int`,
+        productCount: sql<number>`count(*)::int`,
+        stockValueMinor: sql`coalesce(sum(${products.stockValueMinor}), 0)::bigint`.mapWith(Number),
+        symmyProductCount: sql<number>`count(*) filter (where ${products.document}->>'importedVia' = 'symmy')::int`,
+      })
+      .from(products)
+      .where(and(whereScope(products, scope), eq(products.archived, false))),
   );
   return {
-    erpReportedOrderCount: sales?.erpReportedOrderCount ?? 0,
     indicators: {
       lowStockCount: catalog?.lowStockCount ?? 0,
-      openOrderValueMinor: sales?.openOrderValueMinor ?? 0,
-      orderCount: sales?.orderCount ?? 0,
       productCount: catalog?.productCount ?? 0,
       stockValueMinor: catalog?.stockValueMinor ?? 0,
     },
     symmyProductCount: catalog?.symmyProductCount ?? 0,
-  };
+  } satisfies ProductTotals;
+});
+
+/**
+ * The company's order totals; reads every order of the company. Open order value counts CZK orders only (no currency
+ * mix). The bigint sum arrives as a string.
+ */
+export const companyOrderTotals = Effect.fn('MerchandiseQueries.companyOrderTotals')(function* companyOrderTotals(
+  db: MerchandiseDb,
+  scope: StoreScope,
+) {
+  const [sales] = yield* query(
+    db
+      .select({
+        erpReportedOrderCount: sql<number>`count(*) filter (where ${orders.document}->'erpImport' is not null)::int`,
+        openOrderValueMinor:
+          sql`coalesce(sum(${orders.totalMinor}) filter (where ${inArray(orders.status, [...OPEN_ORDER_STATUSES])}
+            and coalesce(${orders.document}->'market'->>'currency', 'CZK') = 'CZK'), 0)::bigint`.mapWith(Number),
+        orderCount: sql<number>`count(*)::int`,
+      })
+      .from(orders)
+      .where(and(whereScope(orders, scope), eq(orders.removed, false))),
+  );
+  return {
+    erpReportedOrderCount: sales?.erpReportedOrderCount ?? 0,
+    indicators: { openOrderValueMinor: sales?.openOrderValueMinor ?? 0, orderCount: sales?.orderCount ?? 0 },
+  } satisfies OrderTotals;
 });
 
 const holds = (condition: SQL | undefined) =>

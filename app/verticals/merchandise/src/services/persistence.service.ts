@@ -65,6 +65,7 @@ import type {
 } from '@app/merchandise-storefront-contracts/storefront-records';
 import { AKROS_STOREFRONT_ORIGIN, SHOP_STOREFRONT_ORIGIN, productHref } from '../../shared/storefront-urls.ts';
 import { productStorefrontOf } from './product-storefront.ts';
+import { CompanyTotalsGroupSchema } from '../../shared/apis/records.ts';
 import type {
   MerchandiseState,
   ProductRecord,
@@ -151,8 +152,9 @@ import {
   categoryTrailsOf,
   categoryTree,
   storefrontListedProducts,
+  companyOrderTotals,
+  companyProductTotals,
   hasCategoryTree,
-  indicators,
   orderPage,
   productCategoryCounts,
   ordersByClientRequest,
@@ -6397,6 +6399,17 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         'hasOlderMovements' | 'movements'
       >;
     });
+    /** The company totals a staff read asks for; only the groups it names are read and answered. */
+    const readCompanyTotals = Effect.fn('Merchandise.readCompanyTotals')(function* readCompanyTotals(
+      view: RecordsView,
+    ) {
+      const { companyTotals = CompanyTotalsGroupSchema.literals } = view;
+      const products = companyTotals.includes('products') ? yield* companyProductTotals(transaction, store) : undefined;
+      const orders = companyTotals.includes('orders') ? yield* companyOrderTotals(transaction, store) : undefined;
+      return products === undefined && orders === undefined
+        ? {}
+        : { ...products, ...orders, indicators: { ...products?.indicators, ...orders?.indicators } };
+    });
     /** Staff market data a read asks for: the company's markets, one market's exceptions, a product's markets. */
     const readMarketMetadata = Effect.fn('Merchandise.readMarketMetadata')(function* readMarketMetadata(
       view: RecordsView,
@@ -6620,9 +6633,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         ],
         { concurrency: 1 },
       );
-      // The storefront view never reveals staff totals: its indicators cover only what the view returns.
+      // The storefront view never reveals company totals: its indicators cover only what the view returns.
       const totals = staff
-        ? yield* indicators(transaction, store).pipe(Effect.mapError(unavailable))
+        ? yield* readCompanyTotals(view).pipe(Effect.mapError(unavailable))
         : {
             indicators: {
               lowStockCount: page.products.filter((record) => record.lowStock).length,
@@ -6639,26 +6652,19 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
         ...recordCapabilities(legalEntityId, storefront, grants, canWrite),
         canWrite,
-        indicators: totals.indicators,
+        ...totals,
         ...ledger,
         orders: [...orderList.orders],
         products: [...page.products],
         revision: head.revision,
-        symmyProductCount: totals.symmyProductCount,
         totalProducts: page.total,
       } satisfies RecordsResponse;
-      // Staff only: the storefront answer never says the detail variant budget cut its page short or how many orders
-      // the ERP integrator reported.
-      const staffResponse = staff ? withStaffPageFields(recordsResponse, page) : recordsResponse;
-      const pagedResponse = staffResponse;
-      const withErpReports: RecordsResponse =
-        'erpReportedOrderCount' in totals
-          ? { ...pagedResponse, erpReportedOrderCount: totals.erpReportedOrderCount }
-          : pagedResponse;
+      // Staff only: the storefront answer never says the detail variant budget cut its page short.
+      const pagedResponse = staff ? withStaffPageFields(recordsResponse, page) : recordsResponse;
       const withSettings =
         view.storefrontCatalogSettings === true
-          ? { ...withErpReports, storefrontCatalogSettings: head.storefrontCatalogSettings }
-          : withErpReports;
+          ? { ...pagedResponse, storefrontCatalogSettings: head.storefrontCatalogSettings }
+          : pagedResponse;
       const withAiChanges =
         canRead && head.aiChanges !== undefined ? { ...withSettings, aiChanges: head.aiChanges } : withSettings;
       const withTotalOrders =

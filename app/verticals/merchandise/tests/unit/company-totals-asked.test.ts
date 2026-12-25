@@ -1,0 +1,168 @@
+// @rstest-environment happy-dom
+// Which company totals each staff screen asks the records read for, against the real page stores and the owner's HTTP
+// contract. The owner here answers exactly the asked groups, as the real one does.
+import {
+  browserNetwork,
+  pinTestDocument,
+  serveApi,
+  shellGatewayIssuer,
+} from '@app/shared-contracts/testing/http-double';
+import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
+import { Effect, Schema } from 'effect';
+import { beforeEach, expect, it } from 'effect-rstest';
+import { OrderSchema, ProductRecordSchema, RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
+import type { RecordsResponse, RecordsView } from '../../shared/apis/records.ts';
+import { executeRecords, executeRecordsWithOrderTotals } from '../../src/api/records-consumer.ts';
+import { erpReportingOf } from '../../src/routes/[lang]/prodej/objednavky/order-erp-import.ts';
+import {
+  firstOrdersPage,
+  orderCountsData,
+  orderDetailData,
+  ordersPageData,
+} from '../../src/routes/[lang]/prodej/objednavky/orders-records.ts';
+import {
+  categoryChoicesData,
+  firstProductPage,
+  productDetailData,
+  productListData,
+} from '../../src/routes/[lang]/provoz/produkty/products-api.ts';
+
+const legalEntityId = 'company-1';
+const instant = '2026-10-15T10:00:00Z';
+const order = Schema.decodeSync(OrderSchema)({
+  createdAt: instant,
+  id: 'order-1',
+  lines: [
+    {
+      productId: 'product-1',
+      productName: 'Cable',
+      quantity: 1,
+      sku: 'CABLE',
+      taxClassificationCode: 'cz.vat.standard',
+      taxRuleRevisionId: 'tax-rule-revision-standard-21',
+      unitPriceMinor: 100,
+      vatRate: 21,
+    },
+  ],
+  number: 'ORD-1',
+  partyId: 'party-1',
+  status: 'NEW',
+  totalMinor: 100,
+  totalVatMinor: 21,
+  updatedAt: instant,
+});
+const product = Schema.decodeSync(ProductRecordSchema)({
+  active: true,
+  category: 'IT',
+  createdAt: instant,
+  currentPriceMinor: 100,
+  id: 'product-1',
+  lowStock: false,
+  lowStockThreshold: 0,
+  name: 'Cable',
+  priceHistory: [],
+  sku: 'CABLE',
+  stockOnHand: 10,
+  stockValueMinor: 1000,
+  taxClassificationCode: 'cz.vat.standard',
+  unit: 'ks',
+  updatedAt: instant,
+});
+const rows = Schema.decodeSync(RecordsResponseSchema)({
+  actorPrincipalRef: {
+    principalId: '20000000-0000-4000-8000-000000000002',
+    tenantId: '20000000-0000-4000-8000-000000000001',
+  },
+  canWrite: true,
+  movements: [],
+  orders: [],
+  products: [],
+  revision: 7,
+});
+const orderTotals = { erpReportedOrderCount: 3, indicators: { openOrderValueMinor: 500, orderCount: 8 } };
+const productTotals = {
+  indicators: { lowStockCount: 1, productCount: 9, stockValueMinor: 700 },
+  symmyProductCount: 2,
+};
+
+/** The company totals every records read named, in the order the reads arrived. */
+const asked: RecordsView['companyTotals'][] = [];
+/** What the owner answers with beside its rows; a test may replace it to answer less than it was asked for. */
+const owner = { totalsOf: (_view: RecordsView): Partial<RecordsResponse> => ({}) };
+const askedTotals = ({ companyTotals = [] }: RecordsView): Partial<RecordsResponse> => {
+  const orders = companyTotals.includes('orders') ? orderTotals : undefined;
+  const products = companyTotals.includes('products') ? productTotals : undefined;
+  return { ...orders, ...products, indicators: { ...orders?.indicators, ...products?.indicators } };
+};
+
+const OwnerRecordsApi = RecordsApi.prefix('/merchandise-api');
+const network = browserNetwork(
+  shellGatewayIssuer({ merchandise: '/merchandise-api' }).application,
+  serveApi(
+    OwnerRecordsApi,
+    HttpApiBuilder.group(OwnerRecordsApi, 'records', (group) =>
+      group.handle('execute', ({ payload: { view = {} } }) =>
+        Effect.sync(() => {
+          asked.push(view.companyTotals);
+          return { ...rows, orders: [order], products: [product], totalOrders: 1, ...owner.totalsOf(view) };
+        }),
+      ),
+    ),
+  ),
+);
+
+beforeEach(() => {
+  asked.length = 0;
+  owner.totalsOf = askedTotals;
+});
+
+it.live('the order list and the full order page ask for the order totals only', () =>
+  Effect.gen(function* orderList() {
+    yield* pinTestDocument;
+    const page = yield* ordersPageData.read({ legalEntityId, query: firstOrdersPage(1) });
+    expect(asked).toEqual([['orders']]);
+    expect(page.indicators).toEqual(orderTotals.indicators);
+    expect(erpReportingOf(page)).toBe(true);
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('the product list asks for the order and the product totals', () =>
+  Effect.gen(function* productList() {
+    yield* pinTestDocument;
+    const page = yield* productListData.read({ legalEntityId, query: firstProductPage(25) });
+    expect(asked).toEqual([['orders', 'products']]);
+    expect(page.indicators).toEqual({ ...orderTotals.indicators, ...productTotals.indicators });
+    expect(page.symmyProductCount).toBe(2);
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('opening an order or a product, the order counts and the category filter ask for no company totals', () =>
+  Effect.gen(function* detailReads() {
+    yield* pinTestDocument;
+    yield* orderDetailData.read({ orderId: order.id, scope: 'scope-1' });
+    yield* productDetailData.read({ legalEntityId, productId: product.id });
+    yield* orderCountsData.read(legalEntityId);
+    yield* categoryChoicesData.read(legalEntityId);
+    expect(asked.length).toBeGreaterThanOrEqual(7);
+    expect(asked.every((groups) => groups?.length === 0)).toBe(true);
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('an answer without the totals a screen asked for fails instead of reading as zero', () =>
+  Effect.gen(function* missingTotals() {
+    yield* pinTestDocument;
+    owner.totalsOf = () => ({ indicators: { orderCount: 8 } });
+    const failure = yield* executeRecordsWithOrderTotals({ view: { limit: 0 } }, 'missing').pipe(Effect.flip);
+    expect(Schema.isSchemaError(failure)).toBe(true);
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('a screen that reads without totals cannot show one', () =>
+  Effect.gen(function* forgottenTotals() {
+    yield* pinTestDocument;
+    const answer = yield* executeRecords({ view: { limit: 0 } }, 'forgotten');
+    // @ts-expect-error The answer of a read that asked for no totals is not an answer with order totals.
+    expect(erpReportingOf(answer)).toBe(false);
+    expect(answer).not.toHaveProperty('erpReportedOrderCount');
+  }).pipe(Effect.provide(network)),
+);

@@ -89,11 +89,13 @@ const recordsWith = (order: Order, revision: number) =>
       tenantId: '20000000-0000-4000-8000-000000000001',
     },
     canWrite: true,
+    erpReportedOrderCount: 0,
     indicators: { lowStockCount: 0, openOrderValueMinor: 200, orderCount: 1, productCount: 1, stockValueMinor: 1000 },
     movements: [],
     orders: [Schema.encodeSync(OrderSchema)(order)],
     products: [],
     revision,
+    symmyProductCount: 0,
   });
 
 const commands: (typeof ManageCatalogPayloadSchema.Encoded)[] = [];

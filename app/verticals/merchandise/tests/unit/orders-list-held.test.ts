@@ -88,11 +88,13 @@ const recordsOf = (numbers: readonly string[], revision: number, totalOrders: nu
       tenantId: '20000000-0000-4000-8000-000000000001',
     },
     canWrite: true,
+    erpReportedOrderCount: 0,
     indicators: { lowStockCount: 0, openOrderValueMinor: 200, orderCount: 4, productCount: 1, stockValueMinor: 1000 },
     movements: [],
     orders: numbers.map((number) => Schema.encodeSync(OrderSchema)(orderOf(number))),
     products: [],
     revision,
+    symmyProductCount: 0,
     taxRates: [],
     totalOrders,
   });

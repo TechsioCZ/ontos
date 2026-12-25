@@ -337,7 +337,7 @@ const entityData = {
   movements: sourceData(
     'movements',
     requestId('movements').pipe(
-      Effect.flatMap((id) => executeMerchandiseRecords({}, id)),
+      Effect.flatMap((id) => executeMerchandiseRecords({ view: { companyTotals: [] } }, id)),
       Effect.map(({ movements }) => movements.map(toMovement)),
     ),
   ),
@@ -351,14 +351,14 @@ const entityData = {
   orders: sourceData(
     'orders',
     requestId('orders').pipe(
-      Effect.flatMap((id) => executeMerchandiseRecords({}, id)),
+      Effect.flatMap((id) => executeMerchandiseRecords({ view: { companyTotals: [] } }, id)),
       Effect.map(({ orders }) => orders.map(toOrder)),
     ),
   ),
   products: sourceData(
     'products',
     requestId('products').pipe(
-      Effect.flatMap((id) => executeMerchandiseRecords({}, id)),
+      Effect.flatMap((id) => executeMerchandiseRecords({ view: { companyTotals: [] } }, id)),
       Effect.map(({ products }) => products.map(toProduct)),
     ),
   ),

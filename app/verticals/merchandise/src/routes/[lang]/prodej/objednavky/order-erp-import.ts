@@ -2,7 +2,7 @@ import { ERP_IMPORT_OVERDUE_AFTER } from '../../../../../shared/domain/erp-impor
 import { DateTime, Duration, Schema } from 'effect';
 import { OrderErpRejectedSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ErpImportRejectedLine } from '@app/merchandise-storefront-contracts/merchandise-model';
-import type { Order, RecordsResponse, RecordsView } from '../../../../../shared/apis/records.ts';
+import type { Order, OrderTotals, RecordsView } from '../../../../../shared/apis/records.ts';
 
 /** The list's ERP filter: what the integrator reported, as the records view reads it. */
 export type OrderErpImportFilter = NonNullable<RecordsView['orderErpImport']>;
@@ -11,7 +11,7 @@ export type OrderErpImportFilter = NonNullable<RecordsView['orderErpImport']>;
 export const orderErpImportFilters: readonly OrderErpImportFilter[] = ['WAITING', 'OVERDUE', 'REJECTED', 'IMPORTED'];
 
 /** The company's ERP integrator reports order imports: only then does an unreported order wait for the ERP. */
-export const erpReportingOf = (records: Pick<RecordsResponse, 'erpReportedOrderCount'> | undefined): boolean =>
+export const erpReportingOf = (records: Pick<OrderTotals, 'erpReportedOrderCount'> | undefined): boolean =>
   (records?.erpReportedOrderCount ?? 0) > 0;
 
 /**

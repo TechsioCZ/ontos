@@ -114,6 +114,22 @@ it.live(
         expect(stockedRead.revision).toBe(stockedRevision);
         expect(stockedRead.products.length).toBeGreaterThan(0);
 
+        // Company totals: a read that does not say gets all of them (a page of the previous release never says); one that
+        // names groups gets exactly those, with the same numbers and the same rows.
+        const { erpReportedOrderCount, indicators, symmyProductCount, ...rows } = stockedRead;
+        expect(indicators).toMatchObject({ orderCount: 1, productCount: stockedRead.totalProducts });
+        expect({ erpReportedOrderCount, symmyProductCount }).toEqual({
+          erpReportedOrderCount: 0,
+          symmyProductCount: 0,
+        });
+        expect(yield* readRecords(stocked, { view: { companyTotals: [] } })).toEqual(rows);
+        expect(yield* readRecords(stocked, { view: { companyTotals: ['orders'] } })).toEqual({
+          ...rows,
+          erpReportedOrderCount,
+          indicators: { openOrderValueMinor: indicators?.openOrderValueMinor, orderCount: indicators?.orderCount },
+        });
+        expect(yield* readRecords(stocked, { view: { companyTotals: ['products', 'orders'] } })).toEqual(stockedRead);
+
         // A company that never had a head: an empty catalog at revision 0 for staff and the storefront view alike.
         const emptyRead = yield* readRecords(empty, staffView);
         expect({ products: emptyRead.products, revision: emptyRead.revision }).toEqual({ products: [], revision: 0 });

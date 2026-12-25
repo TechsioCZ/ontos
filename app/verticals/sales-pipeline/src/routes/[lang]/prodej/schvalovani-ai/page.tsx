@@ -114,7 +114,7 @@ const orderPartiesOf = (changes: readonly AiChange<unknown>[]) => {
     (orderIds) =>
       correlation('order-parties').pipe(
         Effect.flatMap((key) =>
-          readMerchandiseRecords({ view: { limit: 0, orderIds, ordersLimit: ORDER_ID_BATCH } }, key),
+          readMerchandiseRecords({ view: { companyTotals: [], limit: 0, orderIds, ordersLimit: ORDER_ID_BATCH } }, key),
         ),
       ),
     { concurrency: 2 },
@@ -129,7 +129,7 @@ const orderPartiesOf = (changes: readonly AiChange<unknown>[]) => {
 };
 
 const loadOrders = correlation('orders').pipe(
-  Effect.flatMap((key) => executeMerchandiseRecords({ view: { limit: 0, ordersLimit: 0 } }, key)),
+  Effect.flatMap((key) => executeMerchandiseRecords({ view: { companyTotals: [], limit: 0, ordersLimit: 0 } }, key)),
   Effect.flatMap((response) =>
     orderPartiesOf(response.aiChanges?.changes ?? []).pipe(
       Effect.map((partyOf): ModuleSlice => ({
