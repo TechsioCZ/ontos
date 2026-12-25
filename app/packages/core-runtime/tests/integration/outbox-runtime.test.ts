@@ -1424,6 +1424,44 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       expect(behindTen.statements).toHaveLength(behindOne.statements.length);
     }),
   );
+  suite.effect('claims a running tenant behind a longer queue of a paused tenant, and polls idle without it', () =>
+    Effect.gen(function* passesPausedTenant() {
+      const { adminDatabase, database, tenantId: pausedTenant } = yield* tenantFixture;
+      const { compositionRevision, now, registration, repository } = yield* matchedWorker(
+        adminDatabase,
+        database,
+        pausedTenant,
+        'consumer.fixture.paused-tenant',
+      );
+      // More than the probe looks up one by one, so it must find the running tenant in the rest.
+      yield* adminDatabase.execute(
+        sql`with source as (select * from core.outbox_messages where tenant_id = ${pausedTenant}),
+          event as (insert into core.domain_events (tenant_id, producer_module_key, event_type, subject_module_key, subject_resource_type, subject_resource_id, payload_json)
+            select tenant_id, producer_module_key, topic, producer_module_key, 'outbox-test', n::text, payload_json from source, generate_series(1, 150) n returning domain_event_id),
+          message as (insert into core.outbox_messages (tenant_id, domain_event_id, producer_module_key, topic, payload_json, matched_at)
+            select tenant_id, event.domain_event_id, producer_module_key, topic, payload_json, matched_at from source, event returning outbox_message_id)
+          insert into core.outbox_deliveries (outbox_message_id, worker_key, consumer_module_key, available_at)
+            select outbox_message_id, ${registration.descriptor.workerKey}, 'consumer.fixture', timestamptz '2026-01-01' from message`,
+        'objects',
+      );
+      yield* database
+        .update(tenantModuleStates)
+        .set({ state: 'suspended' })
+        .where(eq(tenantModuleStates.tenantId, pausedTenant));
+      const runningTenant = yield* Effect.acquireRelease(insertTenant(database), (id) =>
+        cleanupTenant(database, id).pipe(Effect.orDie),
+      );
+      yield* activateConsumer(database, runningTenant);
+      const claim = repository.claimNext([registration], 'runtime', now, compositionRevision);
+      const idle = yield* statementsOf(claim);
+      expect(Exit.getSuccess(idle.exit)).toEqual(Option.some(Option.none()));
+      expect(fenced(idle.statements)).toBe(false);
+      const message = yield* insertMessage(database, runningTenant);
+      yield* repository.matchUnmatched(compositionRevision, now);
+      expect(Option.getOrThrow(yield* claim).messageId).toBe(message.messageId);
+      expect(Option.isNone(yield* claim)).toBe(true);
+    }),
+  );
   suite.effect('a completion waits for no lifecycle change and for no completion of the previous release', () =>
     Effect.gen(function* completionBesideOtherSessions() {
       const { adminDatabase, database, tenantId } = yield* tenantFixture;
