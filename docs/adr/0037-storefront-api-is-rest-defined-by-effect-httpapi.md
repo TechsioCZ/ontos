@@ -41,6 +41,9 @@ status: accepted
 > **Amendment of 20 December 2026 (OD2): [signed-in preview audiences](#amendment-20-december-2026-signed-in-preview-audiences-od2).**
 > The same route also serves a signed-in Retail shopper or business buyer through optional members only.
 
+> **Amendment accepted on 25 December 2026: [warehouse display](#amendment-25-december-2026-warehouse-display).**
+> The product owner approved two optional fields in the v1 contract.
+
 A storefront backend is the only system outside OntOS that this decision concerns. It connects through a standard
 REST API whose routes, fields, headers, errors and access facts are stated once, in Effect HttpApi definitions in
 code. The REST surface, its OpenAPI document and its documentation are artifacts derived from that definition,
@@ -491,6 +494,16 @@ Guest question.
   session that does not hold the selection answers the `403` `PROFILE_ACCESS_DENIED` of Full Search.
 - **Interface.** `search.preview` needs at least 3 owner attempts (Storefront Registry, the Customer Context proof,
   Commerce Search); a deployment set to 2 raises it before this release starts.
+
+## Amendment, 25 December 2026: warehouse display
+
+> **Status.** Accepted by the product owner on 25 December 2026 for the v1 OpenAPI definition and released baseline.
+
+The `storefront-catalog-reads.inventory-on-hand` request body gains an optional `display`. The shared catalogue
+answer used by `storefront-merchandise.records`, `records-currency`, `customer-orders` and `customer-orders-currency`
+gains an optional `warehouseDisplay` telling the storefront which display to request. Both fields accept only
+`availability` (show availability without counts), `quantity` (show counts) or `hidden` (omit warehouse stock).
+No route or required field changes. The catalogue reports the effective choice, not the shop's settings.
 
 ## Considered options
 

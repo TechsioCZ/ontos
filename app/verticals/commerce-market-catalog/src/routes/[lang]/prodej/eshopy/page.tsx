@@ -2,8 +2,15 @@ import { FederatedI18nBoundary } from '@modern-js/plugin-i18n/runtime';
 import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import { EmptyState, PageHeader, SectionCard, Toaster, useRecordDraft } from '@app/admin-ui';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
-import { mainSourceProductsOnlyFor } from '@app/merchandise-storefront-contracts/merchandise-model';
-import type { StorefrontCatalogSettings } from '@app/merchandise-storefront-contracts/merchandise-model';
+import {
+  mainSourceProductsOnlyFor,
+  WarehouseDisplaySchema,
+  warehouseDisplayFor,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+import type {
+  StorefrontCatalogSettings,
+  WarehouseDisplay,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { modulePagePreload } from '@app/shared-contracts/page-data';
 import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
@@ -16,6 +23,7 @@ import {
   FormBuilder,
   FormReact,
   FormRoot,
+  RadioField,
   useAtomSet,
   useAtomSubscribe,
   useAtomValue,
@@ -26,7 +34,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { commerceMarketCatalogI18nResources } from '../../../../i18n/resources.ts';
 import { useCompanyData } from '../../../../market-admin/use-company-data.ts';
-import { eshopsOverview } from '../../../../market-admin/eshops-model.ts';
+import { eshopsOverview, showsProductWarehouses } from '../../../../market-admin/eshops-model.ts';
 import type { EshopCard, MarketChip } from '../../../../market-admin/eshops-model.ts';
 import {
   failureText,
@@ -74,12 +82,19 @@ export const preloadPage = modulePagePreload(
  * Save sends it, so the form itself is never submitted.
  */
 const listingFormOf = Atom.family((_appId: string) => {
-  const form = FormReact.make(FormBuilder.empty.addField('mainSourceProductsOnly', Schema.Boolean), {
-    fields: { mainSourceProductsOnly: CheckboxSettingField },
-    onSubmit: () => Effect.void,
-    runtime: browserAtomRuntime,
-  });
-  return { form, preference: form.getFieldAtoms(form.fields.mainSourceProductsOnly) };
+  const form = FormReact.make(
+    FormBuilder.empty.addField('mainSourceProductsOnly', Schema.Boolean).addField('warehouseDisplay', Schema.String),
+    {
+      fields: { mainSourceProductsOnly: CheckboxSettingField, warehouseDisplay: RadioField },
+      onSubmit: () => Effect.void,
+      runtime: browserAtomRuntime,
+    },
+  );
+  return {
+    display: form.getFieldAtoms(form.fields.warehouseDisplay),
+    form,
+    preference: form.getFieldAtoms(form.fields.mainSourceProductsOnly),
+  };
 });
 
 /**
@@ -89,13 +104,30 @@ const listingFormOf = Atom.family((_appId: string) => {
 const ListingDraft = ({
   appId,
   draft,
+  onDisplay,
   onTick,
+  warehouseDisplay,
 }: {
   readonly appId: string;
   readonly draft: boolean;
+  readonly onDisplay: (value: WarehouseDisplay) => void;
   readonly onTick: (value: boolean) => void;
+  readonly warehouseDisplay: WarehouseDisplay;
 }) => {
-  const { preference } = listingFormOf(appId);
+  const { display, preference } = listingFormOf(appId);
+  const setDisplay = useAtomSet(display.setValue);
+  useAtomSubscribe(
+    display.value,
+    (next) => {
+      if (Option.isSome(next) && Schema.is(WarehouseDisplaySchema)(next.value)) {
+        onDisplay(next.value);
+      }
+    },
+    { immediate: false },
+  );
+  useEffect(() => {
+    setDisplay(warehouseDisplay);
+  }, [setDisplay, warehouseDisplay]);
   const ticked = useAtomValue(preference.value);
   const setTicked = useAtomSet(preference.setValue);
   useAtomSubscribe(
@@ -137,14 +169,21 @@ export const StorefrontListingSetting = ({
   const { text } = useMarketText();
   const toaster = useToast();
   const [failure, setFailure] = useState<WriteFailure | null>(null);
-  const record = useRecordDraft<boolean, never>({
+  const showsWarehouses = showsProductWarehouses(appId);
+  const catalog = settings.storefrontCatalogSettings ?? {};
+  const record = useRecordDraft<{ mainSourceProductsOnly: boolean; warehouseDisplay: WarehouseDisplay }, never>({
     isValid: () => settings.canManageCatalog === true,
     refresh,
     revision: settings.revision,
     runtime: browserRuntime,
     save: (value, revision) => {
       setFailure(null);
-      return saveStorefrontCatalog(appId, value, revision).pipe(
+      return saveStorefrontCatalog(
+        appId,
+        value.mainSourceProductsOnly,
+        revision,
+        showsWarehouses ? value.warehouseDisplay : undefined,
+      ).pipe(
         Effect.map((outcome) => {
           if (!outcome.ok) {
             setFailure(outcome.reason);
@@ -160,11 +199,15 @@ export const StorefrontListingSetting = ({
         }),
       );
     },
-    server: mainSourceProductsOnlyFor(settings.storefrontCatalogSettings ?? {}, appId),
+    server: {
+      mainSourceProductsOnly: mainSourceProductsOnlyFor(catalog, appId),
+      warehouseDisplay: warehouseDisplayFor(catalog, appId),
+    },
   });
   const saving = record.status === 'saving';
   const { form: listingForm } = listingFormOf(appId);
-  const handleTick = record.setDraft;
+  const handleTick = (mainSourceProductsOnly: boolean) =>
+    record.setDraft((draft) => ({ ...draft, mainSourceProductsOnly }));
   const handleSave = record.save;
   const handleReload = () => {
     setFailure(null);
@@ -172,12 +215,14 @@ export const StorefrontListingSetting = ({
   };
   return (
     <div className="flex flex-col items-start gap-150 border-border-primary border-t pt-200">
-      <FormRoot
-        defaultValues={{ mainSourceProductsOnly: record.draft }}
-        form={listingForm}
-        translateMessage={(message) => text(message)}
-      >
-        <ListingDraft appId={appId} draft={record.draft} onTick={handleTick} />
+      <FormRoot defaultValues={record.draft} form={listingForm} translateMessage={(message) => text(message)}>
+        <ListingDraft
+          appId={appId}
+          draft={record.draft.mainSourceProductsOnly}
+          onDisplay={(warehouseDisplay) => record.setDraft((draft) => ({ ...draft, warehouseDisplay }))}
+          onTick={handleTick}
+          warehouseDisplay={record.draft.warehouseDisplay}
+        />
         <listingForm.mainSourceProductsOnly
           disabled={saving}
           helpText={text('eshops.listing.help')}
@@ -185,6 +230,21 @@ export const StorefrontListingSetting = ({
           name={`main-source-products-${appId}`}
           readOnly={settings.canManageCatalog !== true}
         />
+        {showsWarehouses && settings.canManageCatalog === true && (
+          <listingForm.warehouseDisplay
+            disabled={saving}
+            items={WarehouseDisplaySchema.literals.map((value) => ({
+              label: text(`eshops.warehouses.${value}`),
+              value,
+            }))}
+            label={text('eshops.warehouses.label')}
+          />
+        )}
+        {showsWarehouses && settings.canManageCatalog !== true && (
+          <p>
+            {text('eshops.warehouses.label')}: {text(`eshops.warehouses.${record.draft.warehouseDisplay}`)}
+          </p>
+        )}
       </FormRoot>
       {settings.canManageCatalog === true && (
         <Button disabled={!record.canSave} onClick={handleSave} severity="primary" size="sm">

@@ -65,6 +65,7 @@ import {
   FeedNameSchema,
   FeedAccessSchema,
   StorefrontAppIdSchema,
+  WarehouseDisplaySchema,
   ProductUnitSchema,
   ShippingMethodSchema,
   StockObservationsSchema,
@@ -575,6 +576,7 @@ const ConfigureFeedCommandSchema = Schema.TaggedStruct('ConfigureFeed', {
 const ApplyConfigureStorefrontCatalogCommandSchema = Schema.TaggedStruct('ConfigureStorefrontCatalog', {
   mainSourceProductsOnly: Schema.Boolean,
   storefrontAppId: StorefrontAppIdSchema,
+  warehouseDisplay: Schema.optionalKey(WarehouseDisplaySchema),
 });
 
 const SourceIdTextSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120));

@@ -57,6 +57,7 @@ export interface CatalogPage {
   pageSize: number;
   products: CatalogProduct[];
   total: number;
+  warehouseDisplay?: ProductPage["warehouseDisplay"];
 }
 
 /** Category listing page size. */
@@ -268,7 +269,7 @@ export const readProducts = async (
       fresh ? undefined : catalogRevision(operation),
     ]);
     const key = productKey(market, query, fields);
-    const page = fresh
+    const result = fresh
       ? await loadProducts(key, operation)()
       : await sharedProducts(
           `products:${key}`,
@@ -276,6 +277,13 @@ export const readProducts = async (
           async (detached) => await loadProducts(key, detached)(),
           { caller: operation, generation: revision, stale: true, waitMs: waitMsOf(operation) },
         );
+    // A slow owner may leave a usable product from an older revision. Never reuse its permission to disclose stock.
+    const page =
+      !fresh &&
+      fields === "full" &&
+      revisionReads[await requestChannel()].latest(REVISION_TIMING) !== result.revision
+        ? { ...result, warehouseDisplay: "hidden" as const }
+        : result;
     const stocked = warehouses ? await withWarehouseStock(page, operation) : page;
     return shared ? stocked : await withCustomerPrices(stocked, operation, charged);
   });
@@ -540,6 +548,7 @@ export const getCatalogPage = async (
       pageSize: page.pageSize,
       products: page.products,
       total: page.total,
+      warehouseDisplay: page.warehouseDisplay,
     };
   });
 

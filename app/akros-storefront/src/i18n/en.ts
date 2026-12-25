@@ -1155,9 +1155,6 @@ export const en: Dictionary = {
     sendToFriend: "Send to a friend",
     sku: "Product code",
     stockLocations: "Warehouses",
-    stockLocationsSummary: (count: number) =>
-      count === 1 ? "at 1 warehouse" : `at ${formatCount(count)} warehouses`,
-    stockLocationUnknown: "Unknown",
     stockStatus: {
       "below-package": "Less than one package in stock",
       "in-stock": "In stock",

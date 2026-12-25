@@ -1,4 +1,5 @@
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
+import { ExactStockQuantityAmountSchema } from '@app/shared-contracts/stock-quantity';
 import { Effect, Match, Schema } from 'effect';
 import type { Result } from 'effect';
 
@@ -11,22 +12,8 @@ import type { StockPositionRef } from '../resources/stock-position.ts';
 
 const boundedIdentifier = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300));
 const stockPositionInstant = Schema.toEncoded(Schema.DateTimeUtcFromString);
-const STOCK_QUANTITY_PRECISION = 38;
-const STOCK_QUANTITY_SCALE = 9;
-const STOCK_QUANTITY_INTEGER_DIGITS = STOCK_QUANTITY_PRECISION - STOCK_QUANTITY_SCALE;
-const canonicalDecimalPattern = /^(?:0|[1-9]\d*)(?:\.\d*[1-9])?$/u;
 
-export const ExactStockQuantityAmountSchema = Schema.String.check(
-  Schema.makeFilter((value) => {
-    if (!canonicalDecimalPattern.test(value)) {
-      return 'Stock Quantity must be a canonical non-negative decimal without exponent, sign, leading zero, or trailing fractional zero';
-    }
-    const [integer = '', fraction = ''] = value.split('.');
-    return integer.length <= STOCK_QUANTITY_INTEGER_DIGITS && fraction.length <= STOCK_QUANTITY_SCALE
-      ? undefined
-      : `Stock Quantity must fit numeric(${STOCK_QUANTITY_PRECISION}, ${STOCK_QUANTITY_SCALE})`;
-  }),
-).pipe(Schema.brand('ExactStockQuantityAmount'));
+export { ExactStockQuantityAmountSchema } from '@app/shared-contracts/stock-quantity';
 export type ExactStockQuantityAmount = typeof ExactStockQuantityAmountSchema.Type;
 
 export const StockQuantitySchema = Schema.Struct({

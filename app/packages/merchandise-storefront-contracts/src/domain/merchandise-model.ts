@@ -4,7 +4,7 @@
 import { DealerDiscountSchema } from '@app/shared-contracts/order-line-amounts';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
-import { Option, Schema, SchemaGetter } from 'effect';
+import { Effect, Option, Schema, SchemaGetter } from 'effect';
 import {
   FormerSlugsSchema,
   LocalizedNamesSchema,
@@ -294,12 +294,19 @@ export const FeedLockSchema = Schema.Struct({
   marketId: Schema.optionalKey(MarketIdSchema),
   tokenDigest: FeedTokenDigestSchema,
 });
+export const WarehouseDisplaySchema = Schema.Literals(['availability', 'quantity', 'hidden']);
+export type WarehouseDisplay = typeof WarehouseDisplaySchema.Type;
+export const WarehouseDisplayReadSchema = WarehouseDisplaySchema.pipe(
+  Schema.catchDecoding(() => Effect.succeedSome('availability' as const)),
+);
+
 /** Catalog presentation settings, scoped to this company and keyed by registered storefront application id. */
 export const StorefrontCatalogSettingsSchema = Schema.Record(
   StorefrontAppIdSchema,
   Schema.Struct({
     feedLocks: Schema.optionalKey(Schema.Array(FeedLockSchema)),
     mainSourceProductsOnly: Schema.Boolean,
+    warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
   }),
 );
 export type StorefrontCatalogSettings = typeof StorefrontCatalogSettingsSchema.Type;
@@ -312,6 +319,11 @@ export const mainSourceProductsOnlyFor = (settings: StorefrontCatalogSettings, s
   Option.match(Schema.decodeUnknownOption(StorefrontAppIdSchema)(storefrontAppId), {
     onNone: () => false,
     onSome: (id) => settings[id]?.mainSourceProductsOnly ?? MAIN_SOURCE_PRODUCTS_ONLY_STOREFRONTS.has(id),
+  });
+export const warehouseDisplayFor = (settings: StorefrontCatalogSettings, storefrontAppId: string): WarehouseDisplay =>
+  Option.match(Schema.decodeUnknownOption(StorefrontAppIdSchema)(storefrontAppId), {
+    onNone: () => 'availability',
+    onSome: (id) => settings[id]?.warehouseDisplay ?? 'availability',
   });
 
 export const ProductMetadataSchema = Schema.Struct({

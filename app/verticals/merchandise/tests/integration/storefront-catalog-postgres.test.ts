@@ -706,7 +706,11 @@ it.live('takes the homepage order from the products featured positions, not from
       expect(yield* idsOf(fixture, { featured: true })).toEqual(['p3', 'p1']);
       const result = yield* catalogPage(fixture, { featured: true, fields: 'card' });
       // The head lists only products with a featured position; recommended ones follow in the listing, not in the list.
-      expect(result.head).toEqual({ homepageFeaturedProductIds: ['p3'], revision: fixture.revision });
+      expect(result.head).toEqual({
+        homepageFeaturedProductIds: ['p3'],
+        revision: fixture.revision,
+        storefrontCatalogSettings: {},
+      });
     }),
   ),
 );
@@ -1023,7 +1027,11 @@ it.live('pages results while keeping the total', () =>
       expect(result.total).toBe(3);
       expect(result.page).toBe(2);
       expect(result.pageSize).toBe(2);
-      expect(result.head).toEqual({ homepageFeaturedProductIds: ['p3'], revision: fixture.revision });
+      expect(result.head).toEqual({
+        homepageFeaturedProductIds: ['p3'],
+        revision: fixture.revision,
+        storefrontCatalogSettings: {},
+      });
       // A full page holds up to the requested size while the products' variants fit the budget.
       expect((yield* catalogPage(fixture, { pageSize: 10 })).products).toHaveLength(3);
       expect((yield* catalogPage(fixture, { fields: 'card', pageSize: 10 })).products).toHaveLength(3);

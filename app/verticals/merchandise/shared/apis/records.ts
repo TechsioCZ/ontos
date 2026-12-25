@@ -25,6 +25,7 @@ import {
   StockMovementSchema,
   ShippingMethodSchema,
   FeedAccessSchema,
+  WarehouseDisplayReadSchema,
   StorefrontCatalogSettingsSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
@@ -334,6 +335,7 @@ export const RecordsResponseSchema = Schema.Struct({
   /** Only an explicit public decision permits anonymous access. An absent decision must never authorize a feed request. */
   feedAccess: Schema.optionalKey(FeedAccessSchema),
   market: Schema.optionalKey(StorefrontMarketSchema),
+  warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
   /** Staff `markets: true`: the company's configured markets. */
   markets: Schema.optionalKey(Schema.Array(MarketSettingsSchema)),
   /** Staff `marketExceptions`: one page of the market's product exceptions. */

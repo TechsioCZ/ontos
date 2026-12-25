@@ -49,6 +49,7 @@ describe('Commerce Storefront released contract baseline', () => {
 
   // An addition reaches the baseline only with the product owner's approval recorded in an ADR amendment:
   // search.preview (ADR-0037, amendment of 20 December 2026).
+  // On-hand display and catalogue warehouseDisplay (ADR-0037, amendment of 25 December 2026).
   it.effect('keeps the complete published interface frozen during ADR-0041 alignment', () =>
     Effect.gen(function* frozenInterface() {
       expect(yield* currentContract).toStrictEqual(yield* releasedBaseline);

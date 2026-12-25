@@ -17,6 +17,8 @@ export type MarketChannel = CurrentMarket['channels'][number];
 const AKROS_STOREFRONT = 'akros-storefront';
 const KAVARNA_STOREFRONT = 'kavarna-doma-eshop';
 const SHOP_STOREFRONT = 'sroubshop-storefront';
+export const showsProductWarehouses = (appId: string) =>
+  appId === AKROS_STOREFRONT || appId === SHOP_STOREFRONT || appId === 'akros-b2b';
 const storefrontNames = new Map([
   [AKROS_STOREFRONT, 'AKROS e-shop'],
   [KAVARNA_STOREFRONT, 'Kavárna doma e-shop'],

@@ -26,6 +26,7 @@ import {
   ShippingMethodSchema,
   FeedNameSchema,
   FeedAccessSchema,
+  WarehouseDisplayReadSchema,
   StorefrontAppIdSchema,
   StorefrontPaymentMethodSchema,
   StorefrontPaymentProviderSchema,
@@ -250,6 +251,7 @@ export const StorefrontRecordsAnswerSchema = Schema.Struct({
   storefrontOrigin: Schema.optionalKey(Schema.String),
   total: Schema.optionalKey(Schema.Int),
   totalOrders: Schema.optionalKey(Schema.Int),
+  warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
 });
 export const CartRecordsAnswerSchema = Schema.Struct({ customerCarts: CartSnapshotSchema });
 export type StorefrontRecordsAnswer = typeof StorefrontRecordsAnswerSchema.Type;

@@ -3,11 +3,7 @@ import { describe, expect, it } from "@rstest/core";
 import { StockLocations } from "@/components/stock-locations";
 import { dictionaryFor } from "@/i18n";
 
-const locations = [
-  { name: "Sklad Praha", quantity: "3" },
-  { name: "Sklad Ostrava", quantity: "0" },
-  { name: "Sklad Brno" },
-];
+const locations = [{ name: "Sklad Praha" }, { name: "Sklad Brno" }];
 
 describe("StockLocations", () => {
   it("summarizes the in-stock warehouses on a variant row", () => {
@@ -20,11 +16,11 @@ describe("StockLocations", () => {
         unit="ks"
       />,
     );
-    expect(screen.getByRole("button")).toBeTruthy();
+    expect(screen.getByRole("button").textContent).toBe("Sklady");
     expect(screen.queryByRole("list")).toBeNull();
   });
 
-  it("lists every warehouse with its figure or unknown state in the variant detail", () => {
+  it("lists positive warehouses without digits in the variant detail", () => {
     render(
       <StockLocations
         dictionary={dictionaryFor("cs")}
@@ -34,7 +30,23 @@ describe("StockLocations", () => {
         unit="ks"
       />,
     );
-    expect(screen.getAllByRole("listitem")).toHaveLength(locations.length);
+    expect(screen.getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+      "Sklad Praha Skladem",
+      "Sklad Brno Skladem",
+    ]);
+  });
+
+  it("shows pieces only when the edge supplies a quantity", () => {
+    const { container } = render(
+      <StockLocations
+        dictionary={dictionaryFor("cs")}
+        locale="cs"
+        locations={[{ name: "Sklad Praha", quantity: "3" }]}
+        mode="detail"
+        unit="ks"
+      />,
+    );
+    expect(within(container).getByRole("listitem").textContent).toBe("Sklad Praha 3 ks");
   });
 
   it("renders nothing when no warehouse is known", () => {

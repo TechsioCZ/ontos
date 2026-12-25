@@ -97,6 +97,14 @@ const summary = (product: ReturnType<typeof projectProducts>["products"][number]
   ).toProductSummary(product);
 
 describe("OntOS source-of-truth boundary", () => {
+  it("keeps every product and shows availability for an unknown warehouse display", () => {
+    const products = [live(), { ...live(), id: "second", slug: "second" }];
+    const answer = { products, warehouseDisplay: "future-mode" };
+    const page = projectProducts(answer);
+    expect(page.products.map((product) => product.id)).toEqual([template.id, "second"]);
+    expect(page.warehouseDisplay).toBe("availability");
+  });
+
   it("does not impose parent minimum or packaging on an unpackaged variant", () => {
     const product = live();
     const [{ minimumQuantity: _minimum, packageQuantity: _pack, ...ownVariant }] =

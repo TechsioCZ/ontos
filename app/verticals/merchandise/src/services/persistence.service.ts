@@ -91,6 +91,7 @@ import {
   discountedNetMinor,
   grossUnitPriceMinor,
   mainSourceProductsOnlyFor,
+  warehouseDisplayFor,
   orderCurrency,
   paymentFitsShipping,
   sameSku,
@@ -4783,20 +4784,22 @@ const commandChange = (
     return configureFeed(state, command);
   }
   if (Predicate.isTagged(command, 'ConfigureStorefrontCatalog')) {
+    const current = state.storefrontCatalogSettings?.[command.storefrontAppId];
+    const listing = { ...current, mainSourceProductsOnly: command.mainSourceProductsOnly };
     return Effect.succeed({
       entityIds: [],
       state:
-        state.storefrontCatalogSettings?.[command.storefrontAppId]?.mainSourceProductsOnly ===
-        command.mainSourceProductsOnly
+        current?.mainSourceProductsOnly === command.mainSourceProductsOnly &&
+        (command.warehouseDisplay === undefined || current.warehouseDisplay === command.warehouseDisplay)
           ? state
           : {
               ...state,
               storefrontCatalogSettings: {
                 ...state.storefrontCatalogSettings,
-                [command.storefrontAppId]: {
-                  ...state.storefrontCatalogSettings?.[command.storefrontAppId],
-                  mainSourceProductsOnly: command.mainSourceProductsOnly,
-                },
+                [command.storefrontAppId]:
+                  command.warehouseDisplay === undefined
+                    ? listing
+                    : { ...listing, warehouseDisplay: command.warehouseDisplay },
               },
             },
     });
@@ -5364,6 +5367,14 @@ const withStorefrontOrderViews = (
   }
   return next;
 };
+
+const warehousePresentation = (
+  settings: CatalogHead['storefrontCatalogSettings'] | undefined,
+  query: RecordsView['storefrontCatalog'],
+) =>
+  query?.storefrontAppId === undefined
+    ? {}
+    : { warehouseDisplay: warehouseDisplayFor(settings ?? {}, query.storefrontAppId) };
 
 const feedDecision = (
   settings: CatalogHead['storefrontCatalogSettings'] | undefined,
@@ -6277,6 +6288,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const pageProducts = page?.products ?? [];
       const storefrontResponse = {
         ...feedDecision(head.storefrontCatalogSettings, catalogQuery),
+        ...warehousePresentation(head.storefrontCatalogSettings, catalogQuery),
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
         canCleanupDemo: false,
         canEditOrders: false,
