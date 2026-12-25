@@ -446,6 +446,47 @@ export const restartMayPublish = (input: {
   });
 
 /**
+ * How long the platform waits for a new container to report ready before it calls the deploy failed and stops the
+ * container: `deploy.readinessCheck.failureTimeout` of the app service (app/zerops.yaml; a test keeps the two equal).
+ */
+export const DEPLOY_READINESS_LIMIT = Duration.minutes(15);
+
+/**
+ * How long before that limit a takeover must be committed. The platform's clock starts before the host writes its
+ * first-boot marker (the release is unpacked first), its next probe comes up to 10 s after the host is ready, and a
+ * commit may take one statement timeout (30 s).
+ */
+const TAKEOVER_MARGIN = Duration.minutes(2);
+
+/**
+ * The last instant (this container's clock, milliseconds) at which this host may take the authority from another
+ * release, or none when its deploy is not what decides.
+ *
+ * The retiring host gives way for good as soon as it reads another revision: it relays for `SUPERSEDED_DRAIN`, closes
+ * its port and never publishes again. A container whose deploy the platform already gave up on is stopped seconds
+ * later, so a takeover it still commits leaves nobody serving (STABLE, 25 December 2026: deploy failed at 07:06:41,
+ * takeover at 07:06:52, stopped at 07:06:57, nothing served until 07:39). The platform has also let a deploy run past
+ * the limit (DEV, 20 December 2026); this host cannot tell which it will do, so it never bets the running release on it.
+ *
+ * The first boot is what counts, not this process: a restart inside the container does not restart the platform's
+ * clock. A host whose own release holds the row takes nothing from anyone, however old its container is, and an empty
+ * row has no release to replace.
+ */
+export const takeoverClosesAt = (input: {
+  readonly boot: Option.Option<ContainerBoot>;
+  readonly holder: Option.Option<AuthorityHolder>;
+  readonly ownRevision: string;
+}): Option.Option<number> =>
+  Option.isSome(input.holder) && input.holder.value.revision !== input.ownRevision
+    ? input.boot.pipe(
+        Option.map(
+          ({ firstBootMillis }) =>
+            firstBootMillis + Duration.toMillis(DEPLOY_READINESS_LIMIT) - Duration.toMillis(TAKEOVER_MARGIN),
+        ),
+      )
+    : Option.none();
+
+/**
  * Whether this host may write the authority row now. Never once it was superseded; after its first publication only
  * while the row still names its own revision (a failed read refuses: it cannot prove it still holds the authority).
  * A superseded host that published again would take the authority back from the newer release.

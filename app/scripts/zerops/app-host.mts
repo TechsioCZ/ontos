@@ -55,6 +55,7 @@ import {
   restartMayPublish,
   SupersedeDrains,
   SupersedeDrainsLive,
+  takeoverClosesAt,
 } from './supersede-drain.mts';
 import type { DrainPeer, SupersedeDrain } from './supersede-drain.mts';
 import { observeRuntimeJob } from '../../packages/core-runtime/src/observability/runtime-jobs.ts';
@@ -2735,7 +2736,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   );
   const demoCutover =
     demoFixtures.demoFixturesEnabled && (yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT')) === 'stage';
-  const publishSnapshot = (snapshot: ActiveApplicationCompositionSnapshot) =>
+  const publishSnapshot = (snapshot: ActiveApplicationCompositionSnapshot, closesAt: Option.Option<number>) =>
     Effect.gen(function* publishObservedComposition() {
       const allowed = yield* publicationAllowed({
         activeRevision,
@@ -2746,7 +2747,13 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
         return yield* failure(HOST_SUPERSEDED);
       }
       yield* writeAndHold(pointer, snapshot, (journal) =>
-        publishApplicationCompositionAuthoritySnapshot(snapshot, journal, Effect.void, demoCutover ? 'demo' : 'drain'),
+        publishApplicationCompositionAuthoritySnapshot(
+          snapshot,
+          journal,
+          Effect.void,
+          demoCutover ? 'demo' : 'drain',
+          Option.getOrUndefined(closesAt),
+        ),
       );
       yield* Ref.set(ownRevision, Option.some(snapshot.composition.revision));
       yield* Console.log(
@@ -2767,11 +2774,22 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       ),
       // A defect has no typed reason, and the stop line then only says "unclassified" (run 45840223941 failed its
       // publication in 195 ms with no typed reason logged and looped until the deploy failed): name its kind and SQLSTATE, never its text.
-      Effect.tapDefect((defect) =>
-        Console.error(
-          `[app-host] composition publication died: ${Predicate.hasProperty(defect, '_tag') ? String(defect._tag) : 'untagged'} sqlstate=${Option.match(findPostgresFailure(defect), { onNone: () => 'none', onSome: ({ code }) => code })}`,
-        ),
-      ),
+      // A typed refusal whose cleanup failed too (the publication's own database session was gone) arrives here as well;
+      // its reason is ours, and without it nobody could tell what the publication gave up on (STABLE, 25 December 2026).
+      Effect.tapDefect((defect) => {
+        const kind = Predicate.hasProperty(defect, '_tag') ? String(defect._tag) : 'untagged';
+        const sqlstate = Option.match(findPostgresFailure(defect), {
+          onNone: () => 'none',
+          onSome: ({ code }) => code,
+        });
+        const reasons = Option.match(decodeCompositionFailure(defect), {
+          onNone: () => 'none',
+          onSome: compositionFailureReasons,
+        });
+        return Console.error(
+          `[app-host] composition publication died: ${kind} sqlstate=${sqlstate} reasons=${reasons}`,
+        );
+      }),
       observeRuntimeJob('composition-publish'),
     );
   // The renewal only ever renews: under the publication lock it refuses when the row names another release.
@@ -2907,6 +2925,18 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       );
       return yield* Effect.never;
     }
+    // A container the platform is about to stop never takes the authority from the release that serves. It stays up and
+    // not ready, like a superseded one: an exit would only boot this release again inside the same lost deploy.
+    const closesAt = takeoverClosesAt({ boot, holder, ownRevision: releaseSnapshot.composition.revision });
+    const deployLost = Clock.currentTimeMillis.pipe(
+      Effect.map((now) => closesAt.pipe(Option.exists((closing) => now >= closing))),
+    );
+    const leaveRunningRelease = Console.error(
+      `[app-host] DEPLOY LOST: this container ran out of the platform's readiness time; composition ${releaseSnapshot.composition.revision} is not published and the running release keeps serving. What to do: start a new delivery once this one has ended`,
+    ).pipe(Effect.andThen(Effect.never));
+    if (yield* deployLost) {
+      return yield* leaveRunningRelease;
+    }
     // After migrations, the role bootstrap and schema verification (all inside the migrator) and before this host
     // serves anything: the observed release's keys are issued and handed to the owners.
     const release = hostReleaseOf(releaseSnapshot);
@@ -2970,11 +3000,11 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     const publishAgain = observeOwners(units, publicOrigin).pipe(
       Effect.flatMap((snapshot) =>
         snapshot.composition.revision === releaseSnapshot.composition.revision
-          ? publishSnapshot(snapshot)
+          ? publishSnapshot(snapshot, closesAt)
           : Effect.fail(failure('the observed composition changed while its publication waited for the drain')),
       ),
     );
-    const revision = yield* publishSnapshot(releaseSnapshot).pipe(
+    const revision = yield* publishSnapshot(releaseSnapshot, closesAt).pipe(
       Effect.catchIf(isDrainNotStartedRefusal, (refusal) =>
         Console.error('[app-host] composition publication refused before its drain; retrying in place').pipe(
           Effect.andThen(Effect.sleep(PUBLICATION_RETRY_SPACING)),
@@ -2992,6 +3022,8 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
           ),
         ),
       ),
+      // However it failed, once the time is over another boot in this container could not publish either.
+      Effect.tapCause(() => deployLost.pipe(Effect.flatMap((lost) => (lost ? leaveRunningRelease : Effect.void)))),
       Effect.tap(() =>
         Clock.currentTimeMillis.pipe(
           Effect.flatMap((now) =>

@@ -258,6 +258,23 @@ const claimAsRetiringHost = (f: DrainFixture) =>
     );
   });
 
+/**
+ * A matched core-system delivery written after the drain's last poll, like one an in-flight handler of the retiring
+ * release causes: the publication has not reserved it, so a host of that release can still claim it.
+ */
+const writeLateDelivery = (f: DrainFixture) =>
+  f.admin.executor.execute(
+    sql`with added as (
+      insert into core.outbox_messages (tenant_id, domain_event_id, producer_module_key, topic, payload_json, matched_at)
+      select tenant_id, domain_event_id, producer_module_key, topic, payload_json, clock_timestamp()
+      from core.outbox_messages where outbox_message_id = ${f.messageId} returning outbox_message_id
+    )
+    insert into core.outbox_deliveries (outbox_message_id, worker_key, consumer_module_key, available_at)
+    select outbox_message_id, ${corePrincipalLifecycleSubscription.workerKey},
+      ${corePrincipalLifecycleSubscription.consumerModuleKey}, clock_timestamp() - interval '1 second' from added`,
+    'objects',
+  );
+
 /** A second, matched delivery for a tenant module that is installed nowhere: work no host can ever claim. */
 const writeUnclaimableDelivery = (f: DrainFixture) =>
   Effect.gen(function* writeUnclaimableDeliveryEffect() {
@@ -754,58 +771,51 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
     }),
   );
 
-  suite.effect('promotes anyway when a live old host claims a carried-over row mid-promotion', () =>
-    Effect.gen(function* promotesThroughInterleavedClaim() {
-      const f = yield* fixture();
-      const next = yield* snapshotFor(`${FIXTURE_NAME}-new`, 7200);
-      const claims = yield* Ref.make(0);
-      const claimedWorkerKey = yield* Ref.make('');
-      // `verifyInitialCutover` is called once inside the drain (entering `draining`) and again immediately before
-      // the promote. Claiming on that second call puts the claim deterministically between the drain poll and the
-      // promote's own check — the interleaving a live host of the retiring release can really cause.
-      const claimBeforePromote = Effect.gen(function* claimOnSecondCall() {
-        if ((yield* Ref.updateAndGet(claims, (seen) => seen + 1)) !== 2) {
-          return;
-        }
-        const claim = yield* withWorkerRuntimeBinding(
-          {
-            authority: makeActiveApplicationCompositionService(Effect.succeed(f.old)),
-            expectedDeployment: f.old.composition.shell.deployment,
-            registrations: ALL_CORE_WORKERS,
-          },
-          f.repository.claimNext(ALL_CORE_WORKERS, CLAIM_OWNER, yield* DateTime.nowAsDate, f.old.composition.revision),
-        ).pipe(
-          Effect.provideService(
-            ActiveApplicationCompositionService,
-            makeActiveApplicationCompositionService(Effect.succeed(f.old)),
-          ),
-        );
-        // It must really be claimed, or this test would silently stop proving the retry.
-        expect(Option.isSome(claim)).toBe(true);
-        yield* Ref.set(claimedWorkerKey, Option.getOrThrow(claim).workerKey);
-        // The retiring host finishes it while the publisher re-drains, so the retry can succeed.
-        yield* f.repository
-          .complete(Option.getOrThrow(claim), yield* DateTime.nowAsDate)
-          .pipe(Effect.delay('500 millis'), Effect.forkChild);
-      });
+  suite.effect(
+    'promotes anyway when a live old host claims a late row mid-promotion, and keeps the rows that cross from it',
+    () =>
+      Effect.gen(function* promotesThroughInterleavedClaim() {
+        const f = yield* fixture();
+        const next = yield* snapshotFor(`${FIXTURE_NAME}-new`, 7200);
+        const claims = yield* Ref.make(0);
+        const claimedDeliveryId = yield* Ref.make('');
+        // `verifyInitialCutover` is called once inside the drain (entering `draining`) and again immediately before
+        // the promote. Claiming on that second call puts the claim deterministically between the drain poll and the
+        // promote's own check — the interleaving a live host of the retiring release can really cause.
+        const claimBeforePromote = Effect.gen(function* claimOnSecondCall() {
+          if ((yield* Ref.updateAndGet(claims, (seen) => seen + 1)) !== 2) {
+            return;
+          }
+          // Every row that crosses is reserved: with nothing else due, the retiring host gets none.
+          expect(Option.isNone(yield* claimAsRetiringHost(f))).toBe(true);
+          yield* writeLateDelivery(f);
+          const claim = yield* claimAsRetiringHost(f);
+          // It must really be claimed, or this test would silently stop proving the retry.
+          expect(Option.isSome(claim)).toBe(true);
+          yield* Ref.set(claimedDeliveryId, Option.getOrThrow(claim).deliveryId);
+          // The retiring host finishes it while the publisher re-drains, so the retry can succeed.
+          yield* f.repository
+            .complete(Option.getOrThrow(claim), yield* DateTime.nowAsDate)
+            .pipe(Effect.delay('500 millis'), Effect.forkChild);
+        });
 
-      yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, claimBeforePromote).pipe(
-        Effect.provide(f.layer),
-      );
-      // The claim happened where it was aimed, and the promotion still landed on the new revision.
-      expect(yield* Ref.get(claims)).toBeGreaterThanOrEqual(2);
-      expect(yield* authorityRow(f.runtime)).toMatchObject({
-        durableWorkAdmission: 'open',
-        phase: 'active',
-        revision: next.composition.revision,
-      });
-      // The very row the retiring host claimed mid-promotion finished, which is what let the retry through.
-      const [claimed] = yield* f.runtime
-        .select({ status: outboxDeliveries.status })
-        .from(outboxDeliveries)
-        .where(eq(outboxDeliveries.workerKey, yield* Ref.get(claimedWorkerKey)));
-      expect(claimed).toMatchObject({ status: 'done' });
-    }),
+        yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, claimBeforePromote).pipe(
+          Effect.provide(f.layer),
+        );
+        // The claim happened where it was aimed, and the promotion still landed on the new revision.
+        expect(yield* Ref.get(claims)).toBeGreaterThanOrEqual(2);
+        expect(yield* authorityRow(f.runtime)).toMatchObject({
+          durableWorkAdmission: 'open',
+          phase: 'active',
+          revision: next.composition.revision,
+        });
+        // The very row the retiring host claimed mid-promotion finished, which is what let the retry through.
+        const [claimed] = yield* f.runtime
+          .select({ status: outboxDeliveries.status })
+          .from(outboxDeliveries)
+          .where(eq(outboxDeliveries.outboxDeliveryId, yield* Ref.get(claimedDeliveryId)));
+        expect(claimed).toMatchObject({ status: 'done' });
+      }),
   );
 
   suite.effect('does not carry over a delivery an operator redrove on this release', () =>
@@ -1220,9 +1230,10 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         .update(applicationCompositionAuthority)
         .set({ validUntil: sql`clock_timestamp() + interval '85 seconds'` });
       const calls = yield* Ref.make(0);
-      // On the call right before the promote, a retiring host claims a carried-over row and never finishes it.
+      // On the call right before the promote, a retiring host claims a row written just then and never finishes it.
       const claimAndHold = Effect.gen(function* claimOnSecondCall() {
         if ((yield* Ref.updateAndGet(calls, (seen) => seen + 1)) === 2) {
+          yield* writeLateDelivery(f);
           expect(Option.isSome(yield* claimAsRetiringHost(f))).toBe(true);
         }
       });
