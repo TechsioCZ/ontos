@@ -16,7 +16,7 @@ import {
   tenantModuleStates,
 } from '../db/schema.ts';
 import type { CoreTransaction, CoreDbExecutor } from '../db/types.ts';
-import { activeMessageTenant, backgroundEligibleConsumer } from './consumer-eligibility.ts';
+import { activeMessageTenant, backgroundEligibleConsumer, consumerRunsForSomeTenant } from './consumer-eligibility.ts';
 import type { OutboxConsumerKey } from './consumer-eligibility.ts';
 import {
   ApplicationCompositionAuthorityError,
@@ -233,6 +233,7 @@ const nextDueInstant = Effect.fnUntraced(
         sql`${outboxDeliveries.workerKey} = worker.worker_key`,
         pendingStatus,
         lte(outboxDeliveries.availableAt, now),
+        consumerRunsForSomeTenant(coreSystemConsumers),
       ),
     ).as('pending');
     const instants = executor
