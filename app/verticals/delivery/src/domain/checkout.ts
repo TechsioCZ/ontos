@@ -8,7 +8,7 @@ import type { Configuration } from '../../shared/domain/configuration.ts';
 import { validatePurchase } from './applicability.ts';
 import { adoptCharge } from './charge.ts';
 import type { DeliverySources, CheckoutFacts, ServiceRequest, ServiceFacts } from './delivery-evidence.ts';
-import { evaluateOffer, permitted } from './offer.ts';
+import { evaluateOffer, permitted, serviceIssue } from './offer.ts';
 import type { Evaluated } from './offer.ts';
 
 import { inventoryIdentity, shippingIdentity } from './revision.ts';
@@ -219,18 +219,40 @@ const assessCurrentPurchase = Effect.fn('Delivery.assessCurrentPurchase')(functi
     return blocked('STALE');
   }
   // A later rejection supersedes an unexpired decision even when configuration did not change.
-  const current = yield* Effect.forEach(
+  const checks = yield* Effect.forEach(
     returnedOffers(result),
-    (offer) => {
-      const decision = decisions.get(offer.methodRef);
+    ({ methodRef }) => {
+      const decision = decisions.get(methodRef);
+      const stale = serviceIssue(methodRef, 'STALE');
       if (decision === undefined) {
-        return Effect.succeed(false);
+        return Effect.succeed(stale);
       }
-      return sources.service(decision.request).pipe(Effect.map((latest) => Equal.equals(decision.evidence, latest)));
+      const check = sources
+        .service(decision.request)
+        .pipe(Effect.map((latest) => (Equal.equals(decision.evidence, latest) ? undefined : stale)));
+      return Predicate.isTagged(result, 'DISCOVERY')
+        ? check.pipe(
+            Effect.catchTag('DeliveryEvidenceUnavailable', ({ reason }) =>
+              Effect.succeed(serviceIssue(methodRef, reason)),
+            ),
+          )
+        : check;
     },
     { concurrency: 4 },
   );
-  return current.every(Boolean) ? result : blocked('STALE');
+  const issues = checks.filter((check) => check !== undefined);
+  if (issues.length === 0) {
+    return result;
+  }
+  if (!Predicate.isTagged(result, 'DISCOVERY')) {
+    return blocked('STALE');
+  }
+  return {
+    ...result,
+    complete: false,
+    issues: [...result.issues, ...issues],
+    offers: result.offers.filter((_, index) => checks[index] === undefined),
+  };
 });
 
 export const checkoutDelivery = (

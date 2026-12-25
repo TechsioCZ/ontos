@@ -1,3 +1,6 @@
+import { CartHeldSelectionSchema } from '@app/commerce-cart-contracts/domain/cart-draft';
+import { DeliveryPostalSourceSchema } from '@app/commerce-customer-context-contracts/domain/destination-resolution';
+import { PostalAddressSchema } from '@app/commerce-customer-context-contracts/domain/saved-address-fields';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { Effect, Schema } from 'effect';
@@ -16,6 +19,12 @@ const revision =
       Effect.map((text) => `${prefix}:${Hex.encode(sha256(utf8ToBytes(text)))}`),
       Effect.mapError((cause) => new DeliveryEvidenceUnavailable({ cause, reason: 'UNVERIFIABLE' })),
     );
+// Bind the owner's full values without carrying raw configuration choices or addresses into service requests.
+export const catalogSelectionIdentity = revision('selection', CartHeldSelectionSchema.fields.selection);
+export const postalIdentity = revision(
+  'postal',
+  Schema.Struct({ postalAddress: PostalAddressSchema, source: DeliveryPostalSourceSchema }),
+);
 export const offerIdentity = revision(
   'offer',
   Schema.Struct({

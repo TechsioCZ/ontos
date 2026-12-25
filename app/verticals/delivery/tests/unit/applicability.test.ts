@@ -17,7 +17,7 @@ const half = { unit: 'm', value: '0.5' };
 const line = {
   availability: half,
   catalog: { ...proof, reason: 'step', selectionRef: 'cut' },
-  configurationRef: 'custom',
+  catalogSelectionIdentity: 'custom',
   occurrenceRef: 'one',
   package: { contentRevision: '1', optionRef: 'roll' },
   pricing: half,
@@ -33,6 +33,8 @@ const purchase = Schema.decodeUnknownSync(PurchaseSchema)({
   ...scope,
   ...binding,
   actor: { continuityVerified: true, guestContextRef: 'session', guestId: 'guest', kind: 'GUEST' },
+  cartRevisionId: '00000000-0000-4000-8000-000000000004',
+  contextRevision: '1',
   occurrences: [line, { ...line, occurrenceRef: 'two' }],
   preparation: 'VERIFIED',
   priceMode: { ...current, ...binding, mode: 'GROSS' },

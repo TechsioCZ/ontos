@@ -89,13 +89,14 @@ export const verifyPickup = (
   if (
     !Schema.is(PickupInstantSchema)(now) ||
     !Schema.is(PickupSelectionSchema)(selection) ||
-    !Schema.is(PickupProofSchema)(proof) ||
-    !current(proof, now) ||
-    !current(proof.point, now)
+    !Schema.is(PickupProofSchema)(proof)
   ) {
     return { _tag: 'RETRY' };
   }
   const { binding, point } = proof;
+  if (!current(proof, now) || !current(point, now)) {
+    return { _tag: 'STALE' };
+  }
   if (
     !sameBinding(selection, binding) ||
     point.destinationRef !== selection.destinationRef ||

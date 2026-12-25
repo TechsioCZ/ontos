@@ -714,6 +714,59 @@ const scope = {
   legalEntityId: '71000000-0000-4000-8000-000000000010',
 };
 import { home } from './verticals/delivery/tests/support/checkout.ts';
+const proveHomeBinding = Effect.fn('Delivery.proveHomeBinding')(function* proveHomeBinding(scope, now, validUntil) {
+  const { cart, bundle, checkout, request } = ownerFixture(scope, now, validUntil);
+  const { selection } = cart.occurrences[0];
+  const { productRef, variantRef } = selection;
+  const definition = { ...productRef, resourceType: 'commerce.catalog.configuration-definition', resourceId: crypto.randomUUID() };
+  selection.configuration = {
+    productRef, variantRef,
+    definition: { resourceRef: definition, revision: 1 },
+    choices: [{ choiceKey: 'width', value: '40' }],
+  };
+  const method = { tenantId: scope.tenantId, moduleId: 'commerce.delivery', resourceType: 'commerce.delivery.delivery-method', resourceId: 'home' };
+  bundle.proposal.deliveryMethodRef = method;
+  bundle.proposal.carrierRef = { ...method, resourceType: 'commerce.delivery.carrier', resourceId: 'PPL' };
+  const config = home();
+  const [{ method: service, tariffs }] = config.methods;
+  const { marketId, storefrontId } = cart.purchase;
+  Object.assign(service, { validUntil });
+  Object.assign(service.geography, { validUntil });
+  Object.assign(service.scopes[0], scope, { marketId, storefrontId });
+  Object.assign(tariffs[0], scope, { marketId, validUntil });
+  Object.assign(config.providers[0].route, service.scopes[0], { validUntil });
+  const sources = {
+    checkout,
+    service: ({ purchase, route, targetRef }) => Effect.succeed({
+      route, targetRef, collectionTermsRef: 'prepaid',
+      service: {
+        purchase: { ...scope, marketId, channel: 'B2C', cartRevision: purchase.cartRevision, purchaseRef: purchase.purchaseRef },
+        methodRef: 'home', country: 'CZ', kind: 'FIXED', status: 'SUPPORTED', revision: '1', sourceRef: 'fixture', validUntil,
+      },
+    }),
+  };
+  const run = (input) => checkoutDelivery({ ...scope, trustedStorefrontId: storefrontId }, input, config, sources, now);
+  const discovery = yield* run(request);
+  assert.equal(discovery.offers?.length, 1, JSON.stringify(discovery));
+  const verify = { ...request, _tag: 'VERIFY_PRICE', selection: discovery.offers[0] };
+  assert.equal((yield* run(verify))._tag, 'PRICE_VERIFIED');
+  for (const [object, key, change, reason] of [
+    [selection.configuration.choices[0], 'value', '60', 'MISMATCH'],
+    [selection.configuration.definition, 'revision', 2, 'MISMATCH'],
+    [method, 'resourceId', 'other', 'RESTRICTED'],
+    [method, 'moduleId', 'other', 'MISMATCH'],
+    [bundle.proposal.carrierRef, 'resourceId', 'DPD', 'RESTRICTED'],
+  ]) {
+    const original = object[key];
+    object[key] = change;
+    assert.equal((yield* run(verify)).reason, reason);
+    object[key] = original;
+  }
+  bundle.destination.postalAddress = { ...bundle.destination.postalAddress, addressLine1: 'Test 2' };
+  const destinationChoice = { ...request.destinationChoice, postalAddress: bundle.destination.postalAddress };
+  assert.equal((yield* run({ ...verify, destinationChoice })).reason, 'MISMATCH');
+  console.log('PASS #1938 #1941–1943 #1989 HOME configuration value, definition, method, carrier and same-ZIP move');
+});
 const proveLocations = Effect.fn('Delivery.proveLocations')(function* proveLocations(scope, now, validUntil) {
   for (const kind of ['PICKUP', 'MERCHANT']) {
     const local = kind === 'MERCHANT';
@@ -965,6 +1018,7 @@ await Effect.runPromise(
         const now = Date.now(),
           validUntil = method.validUntil;
         yield* proveProfiles(scope, now, validUntil);
+        yield* proveHomeBinding(scope, now, validUntil);
         yield* proveLocations(scope, now, validUntil);
         const fixture = ownerFixture(scope, now, validUntil);
         const facts = yield* fixture.checkout();

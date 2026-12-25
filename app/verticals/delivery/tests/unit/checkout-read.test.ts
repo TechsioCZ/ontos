@@ -4,6 +4,7 @@ import { TestClock } from 'effect/testing';
 import { it, expect } from 'effect-rstest';
 import { DeliveryCheckoutResponseSchema } from '../../shared/apis/delivery-checkout.ts';
 import { assessDeliveryCheckout, readPickupDirectory } from '../../src/api/delivery-services.ts';
+import { DeliveryEvidenceUnavailable } from '../../src/domain/delivery-evidence.ts';
 import { binding, home, scope, simulatedOwners } from '../support/checkout.ts';
 
 const request = { ...binding, _tag: 'DISCOVER' } as const;
@@ -94,25 +95,50 @@ it.effect('discards an offer when the exact Cart changes during the lookup', () 
   }),
 );
 
-it.effect('discards an offer superseded by a new service decision while the owner evidence is rechecked', () =>
+it.effect('isolates late service changes and failures in discovery and blocks the exact stale choice', () =>
   Effect.gen(function* decisionRace() {
     yield* TestClock.setTime(10);
     const sources = simulatedOwners();
-    let revision = 0;
-    const changing = {
-      ...sources,
-      service: (input: Parameters<typeof sources.service>[0]) =>
-        sources.service(input).pipe(
-          Effect.map((facts) => {
-            revision += 1;
-            return { ...facts, service: { ...facts.service, revision: String(revision) } };
-          }),
-        ),
+    const extra = home(7000, 'second');
+    const config = {
+      methods: [...home().methods, ...extra.methods],
+      providers: [...home().providers, ...extra.providers],
     };
-    const { result } = yield* assessDeliveryCheckout(request, {
-      ...context,
-      services: { ...context.services, sources: changing },
-    });
-    expect(Predicate.isTagged(result, 'BLOCKED') && result.reason).toBe('STALE');
+    const { result: initial } = yield* assessDeliveryCheckout(request, context);
+    if (!Predicate.isTagged(initial, 'DISCOVERY') || initial.offers[0] === undefined) {
+      yield* Effect.die(initial);
+      return;
+    }
+    const [selection] = initial.offers;
+    for (const status of ['UNAVAILABLE', 'STALE'] as const) {
+      let calls = 0;
+      const changing = {
+        ...sources,
+        service: (input: Parameters<typeof sources.service>[0]) => {
+          if (input.configuration.method.methodRef !== 'home') {
+            return sources.service(input);
+          }
+          calls += 1;
+          if (calls === 1) {
+            return sources.service(input);
+          }
+          return status === 'UNAVAILABLE'
+            ? Effect.fail(new DeliveryEvidenceUnavailable({ reason: status }))
+            : sources
+                .service(input)
+                .pipe(Effect.map((facts) => ({ ...facts, service: { ...facts.service, revision: '2' } })));
+        },
+      };
+      const read = { ...context, services: { current: () => Effect.succeed(config), sources: changing } };
+      const { result } = yield* assessDeliveryCheckout(request, read);
+      expect(yield* Schema.encodeEffect(DeliveryCheckoutResponseSchema)(result)).toMatchObject({
+        complete: false,
+        issues: [{ methodRef: 'home', reason: 'SERVICE', status }],
+        offers: [{ methodRef: 'second' }],
+      });
+      calls = 0;
+      const exact = yield* assessDeliveryCheckout({ ...request, _tag: 'SELECT', selection }, read);
+      expect(Predicate.isTagged(exact.result, 'BLOCKED') && exact.result.reason).toBe(status);
+    }
   }),
 );
