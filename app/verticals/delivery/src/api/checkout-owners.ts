@@ -453,6 +453,13 @@ const resolvedDestination = Effect.fn('Delivery.resolvedDestination')(function* 
   if (proposal.deliveryMethodRef !== undefined && !Schema.is(DeliveryMethodRefSchema)(proposal.deliveryMethodRef)) {
     return yield* rejected('MISMATCH');
   }
+  const { carrierRef } = proposal;
+  if (
+    carrierRef !== undefined &&
+    (carrierRef.moduleId !== 'commerce.delivery' || carrierRef.resourceType !== 'commerce.delivery.carrier')
+  ) {
+    return yield* rejected('MISMATCH');
+  }
   const validUntil = Math.min(end, instant(d.validUntil));
   if (destination.kind === 'PICKUP') {
     return yield* resolvePickup(destination.pickup, proposal, request, choice, now, validUntil, d.decisionRef);

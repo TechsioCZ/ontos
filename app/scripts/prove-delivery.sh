@@ -756,6 +756,8 @@ const proveHomeBinding = Effect.fn('Delivery.proveHomeBinding')(function* proveH
     [method, 'resourceId', 'other', 'RESTRICTED'],
     [method, 'moduleId', 'other', 'MISMATCH'],
     [bundle.proposal.carrierRef, 'resourceId', 'DPD', 'RESTRICTED'],
+    [bundle.proposal.carrierRef, 'moduleId', 'other', 'MISMATCH'],
+    [bundle.proposal.carrierRef, 'resourceType', 'commerce.delivery.delivery-method', 'MISMATCH'],
   ]) {
     const original = object[key];
     object[key] = change;
@@ -765,7 +767,7 @@ const proveHomeBinding = Effect.fn('Delivery.proveHomeBinding')(function* proveH
   bundle.destination.postalAddress = { ...bundle.destination.postalAddress, addressLine1: 'Test 2' };
   const destinationChoice = { ...request.destinationChoice, postalAddress: bundle.destination.postalAddress };
   assert.equal((yield* run({ ...verify, destinationChoice })).reason, 'MISMATCH');
-  console.log('PASS #1938 #1941–1943 #1989 HOME configuration value, definition, method, carrier and same-ZIP move');
+  console.log('PASS #1938 #1941–1943 #1989 HOME configuration value, definition, method, qualified carrier and same-ZIP move');
 });
 const proveLocations = Effect.fn('Delivery.proveLocations')(function* proveLocations(scope, now, validUntil) {
   for (const kind of ['PICKUP', 'MERCHANT']) {
