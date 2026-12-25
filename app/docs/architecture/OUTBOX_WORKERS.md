@@ -1,6 +1,6 @@
 # Outbox Worker Architecture
 
-Outbox Workers are module-owned asynchronous entrypoints for committed Outbox Messages. Core owns matching, delivery state, leases, attempts, retries, dead letters, and checkpoints. A MicroVertical owns only its generated descriptor and private Effect handler.
+Outbox Workers are module-owned asynchronous entrypoints for committed Outbox Messages. Core owns matching, delivery state, leases, attempts, retries, and dead letters. A MicroVertical owns only its generated descriptor and private Effect handler.
 
 ## Process and dependency ownership
 
@@ -60,6 +60,8 @@ Intrinsic provider eligibility is derived from the same admitted Composition as 
 
 Core claims an eligible delivery transactionally with a unique claim identity and expiry, changes it to `processing`, increments its attempt count, and creates one unfinished attempt before handler execution. Concurrent dispatchers use lock-safe selection so only one live claim executes. A later dispatcher may reclaim only an expired lease; reclaiming finishes the abandoned open attempt with a safe error before starting the next attempt. A stale claimant can never finalize a newer claim.
 
+A claim takes the earliest due time first, then the Tenant's event sequence, then the delivery id. An expired lease keeps the due time it was claimed at, so it competes in that same order and neither kind of work can starve the other. The cost of a claim does not grow with the queue behind it: an unfenced probe walks each worker's pending deliveries in due order and stops at the first one that may run, and the fenced claim locks one delivery at that due time. When other claimers hold everything there, one more statement steps over all rows they hold. The probe passes over the queue of a module no active Tenant runs without reading its messages; the queue of one paused Tenant costs it one message lookup per delivery on every poll, until that Tenant resumes. Only deliveries that share one exact due time are read together, to order them by sequence. Matching creates at most 100 of those per worker, because each matching transaction takes at most 100 messages.
+
 A claim lasts one lease, `leaseDurationMs`. Core cannot tell a handler that hangs from one that works, so by default it does not extend the claim: a handler still running when its lease ends loses the delivery to the next cycle that claims, and from then on it settles nothing. Choose a lease longer than the longest healthy run.
 
 A worker whose healthy run can outlive a reasonable crash-recovery lease declares `maxClaimDurationMs`, greater than its lease and at most one hour. Core then renews the claim every third of the lease while the handler runs, and never past that long after the claim was taken. The lease is then how long the delivery of a crashed worker waits, and the bound how long a hung handler can keep it. When the bound is reached, or a renewal cannot be confirmed within the lease or finds the claim taken, Core interrupts the handler and writes no outcome; the next claim finishes the abandoned attempt and starts a new one, as after a crash. The handler must therefore record each effect before it calls the effect's owner and recover it on redelivery. The Symmy job worker declares a 3 minute lease and a 12 minute bound.
@@ -98,7 +100,7 @@ The targeted Privacy dispatch consumer uses the separate finite human capability
 
 Worker execution is at-least-once. Handlers must be idempotent because a process can complete an external side effect and die before durable finalization. OntOS does not claim exactly-once external effects.
 
-- Success finishes the attempt, marks the still-owned delivery `done`, clears claim fields, and advances an eligible checkpoint in one transaction.
+- Success finishes the attempt, marks the still-owned delivery `done`, and clears claim fields in one transaction. It locks only that delivery, its attempt and, for a completion-bound message, the message, so completions wait for no other delivery of their stream and for no Tenant lifecycle change.
 - Failure finishes the attempt with bounded sanitized text and either returns the delivery to `pending` after descriptor-derived exponential backoff or marks it `dead` at the maximum attempt count.
 - Only an operator moves a `dead` delivery on. A redrive returns it to `pending` with a fresh attempt budget; a release marks it `released`, which settles its composition completion debt without delivery. Both append to `core.outbox_delivery_resolutions`. See [Dead Outbox deliveries during a composition drain](./DEPLOYMENT.md#dead-outbox-deliveries-during-a-composition-drain).
 - Payload decode failures, declared handler failures, unexpected defects, persistence failures, module-state failures, and lost claims remain distinct typed Effect failures. Stored errors and runtime telemetry contain no arbitrary payload, secret, raw Effect cause, stack, or database diagnostic. Core retains unexpected persistence causes only behind its private runtime boundary; they are not part of public failures or routine telemetry.
@@ -137,11 +139,9 @@ durably requested external projection.
 
 ## Checkpoints
 
-`worker_checkpoints` is mutable cursor state, not audit evidence. Its identity is tenant plus `consumer_name = workerKey` plus a stable producer/topic stream key. The cursor stores the linked Domain Event's `tenant_sequence_no` and advances only after successful delivery finalization.
+Core keeps no cursor per stream. The state of each delivery is the record of what is done, and nothing may infer it from order: a later delivery of a stream can finish before an earlier one.
 
-Completions of one Tenant, Worker and stream run one at a time. Each takes, in this order and to COMMIT, the Tenant row `FOR KEY SHARE` and the transaction advisory lock `core.outbox-checkpoint:<tenantId>:<workerKey>:<producerModuleKey>:<topic>`, before it reads or changes the delivery. It therefore reads what the completion before it committed, and the cursor never moves back. Completions of other Workers or streams, owner writes and inserts that reference the Tenant do not wait for it. A module state change still excludes it, and so does a completion of the previous release, because both hold the Tenant row `FOR UPDATE`.
-
-Checkpoint advancement must not skip an earlier matching delivery in `pending`, `processing`, `dead`, or `released` state. Matching, claiming, decoding failure, handler failure, lease expiry, and dead-lettering never create or advance a checkpoint. Delivery finalization and checkpoint advancement are one transaction so neither can be observed without the other.
+`core.worker_checkpoints` held such a cursor until December 2026. Nothing read it, and moving it made every completion read all later deliveries of its stream. The table and its rows remain, unmaintained, for a return to an earlier release, which still moves the cursor and catches up from its last value on the first completion of each stream.
 
 ## Authorization inventory
 
