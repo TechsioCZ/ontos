@@ -35,7 +35,7 @@ import { PRICING_ALLOCATION_PROFILE } from '@app/pricing-contracts/domain/exact-
 import type { PricingPromotionCompositionSelection } from '@app/pricing-contracts/domain/line-composition';
 import type { PricingDecision, PricingDecisionOutcome, PricingLine } from '@app/pricing-contracts/pricing-decision';
 import type { PricingUnitPriceCalculationAttempt } from '@app/pricing-contracts/domain/unit-price-calculation';
-import { DateTime, Effect, Match, Redacted, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Match, Redacted, Schema } from 'effect';
 import { assert, describe, expect, it } from 'effect-rstest';
 
 import type {
@@ -274,6 +274,14 @@ const exactPriceLineFor = (
   return value.lineQuantity === undefined ? exactPriceLine : { ...exactPriceLine, lineQuantity: value.lineQuantity };
 };
 
+const refusal = (ownerRef: string) =>
+  new CurrentPricingDecisionOwnerReadFailure({
+    kind: 'CONFLICT',
+    ownerRefs: [ownerRef, 'other'],
+    reason: ownerRef,
+  });
+const ownRefusal = () => Effect.yieldNow.pipe(Effect.andThen(Effect.fail(refusal('tier'))));
+
 describe('Current Pricing Decision whole evaluation source', () => {
   it.effect('closes an unavailable whole-attempt authority as a typed indeterminate result', () =>
     Effect.gen(function* unavailableWholeAttempt() {
@@ -415,6 +423,72 @@ describe('Current Pricing Decision whole evaluation source', () => {
         retryable: true,
       });
     }),
+  );
+
+  it.effect(
+    'asks owners beside its own reads, yet an earlier refusal of its own wins and ends what is still asked',
+    () =>
+      Effect.gen(function* ownRefusalWins() {
+        const unitPriceAttempt = yield* unitPriceCalculationAttempt();
+        const decision = decisionFor([unitPriceAttempt.line]);
+        const request = requestFor(decision);
+        const attempt = attemptFor(decision);
+        const requiredOwnerRefs = ['pricing:quantity-tier-set:790'] as const;
+        const evaluate = Effect.fnUntraced(function* evaluate(
+          answer: Effect.Effect<never, CurrentPricingDecisionOwnerReadFailure>,
+          tier: (asked: Deferred.Deferred<boolean>) => Effect.Effect<never, CurrentPricingDecisionOwnerReadFailure>,
+        ) {
+          const asked = yield* Deferred.make<boolean>();
+          let ended = 0;
+          const service = makeCurrentPricingDecisionWholeEvaluationService({
+            attemptSource: {
+              // The Price is not found before the owner has been asked.
+              loadFresh: () =>
+                Deferred.await(asked).pipe(
+                  Effect.as({
+                    attempt,
+                    exactPriceLines: [exactPriceLineFor(unitPriceAttempt, decision)],
+                    requiredOwnerRefs,
+                  }),
+                ),
+            },
+            composition: unavailableComposition,
+            discountReader: { loadCurrent: unexpected },
+            externalOwnerEvidence: {
+              loadFresh: () =>
+                Deferred.succeed(asked, true).pipe(
+                  Effect.andThen(answer),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      ended += 1;
+                    }),
+                  ),
+                ),
+            },
+            feeReader: { loadCurrent: unexpected },
+            floorReader: { loadCurrent: unexpected },
+            tierReader: { loadCurrent: () => tier(asked) },
+          });
+          const reading = yield* Effect.forkChild(
+            service.loadFresh(request, { ...trustedScopeFor(request), requestedAt: request.decision.operationTime }, 1),
+          );
+          return { asked, ended: () => ended, reading };
+        });
+        // An owner that never answers, one that has refused, and one that has died: the calculation is judged first.
+        for (const answer of [Effect.never, Effect.fail(refusal('owner')), Effect.die('owner defect')]) {
+          const { ended, reading } = yield* evaluate(answer, ownRefusal);
+          const { attempt: closed, outcome } = yield* Fiber.join(reading);
+          expect(closed).toMatchObject({ kind: 'KNOWN_INVALID_OR_CONFLICT', reason: 'tier' });
+          expect(outcome).toMatchObject({ currentTruthRefs: ['tier', 'other'], outcome: 'PRICING_CONFLICT' });
+          expect(ended()).toBe(1);
+        }
+        // Interrupting the evaluation leaves no owner read behind.
+        const abandoned = yield* evaluate(Effect.never, () => Effect.never);
+        yield* Deferred.await(abandoned.asked);
+        expect(abandoned.ended()).toBe(0);
+        yield* Fiber.interrupt(abandoned.reading);
+        expect(abandoned.ended()).toBe(1);
+      }),
   );
 
   it.effect('allows exact Price absence to close without fabricating a Price-backed Quantity basis', () =>

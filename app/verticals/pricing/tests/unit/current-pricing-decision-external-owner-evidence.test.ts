@@ -31,6 +31,7 @@ import {
   makeIssue788CommercialTotal,
   makeIssue788MaterialEvidence,
 } from './support/issue-788-confirmation.fixture.ts';
+import { afterCalculation } from './support/external-owner-evidence.fixture.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 
 const inputFixture = Effect.fn('test.currentPricingDecisionExternalOwnerEvidence.inputFixture')(
@@ -92,10 +93,10 @@ const allFailingDependencies = (
 ): CurrentPricingDecisionExternalOwnerEvidenceDependencies => {
   const fail = (context: CurrentPricingDecisionExternalOwnerEvidenceReadContext) => {
     observedContexts.push(context);
-    return Effect.fail(failure);
+    return Effect.yieldNow.pipe(Effect.andThen(Effect.fail(failure)));
   };
   return {
-    catalog: { loadFresh: fail },
+    catalog: { loadFresh: (_question, found) => found.pipe(Effect.flatMap(fail)) },
     customerContext: { loadFresh: fail },
     market: { loadFresh: fail },
     promotion: { loadFresh: fail },
@@ -117,7 +118,7 @@ describe('Current Pricing Decision external-owner evidence aggregation #790', ()
         allFailingDependencies(ownerFailure, observedContexts),
       );
 
-      const failure = yield* port.loadFresh(input).pipe(Effect.flip);
+      const failure = yield* port.loadFresh(afterCalculation(input)).pipe(Effect.flip);
 
       expect(failure).toBe(ownerFailure);
       expect(failure.kind).toBe('UNAVAILABLE');
@@ -134,29 +135,27 @@ describe('Current Pricing Decision external-owner evidence aggregation #790', ()
     }),
   );
 
-  it.effect('rejects a mixed candidate before invoking any external owner', () =>
+  it.effect('rejects a mixed candidate whatever the external owners answered', () =>
     Effect.gen(function* rejectsMixedCandidate() {
       const input = yield* inputFixture();
-      let readCount = 0;
-      const neverRead = () => {
-        readCount += 1;
-        return Effect.die('Mixed candidate must fail before external owner reads');
-      };
-      const port = makeCurrentPricingDecisionExternalOwnerEvidencePort({
-        catalog: { loadFresh: neverRead },
-        customerContext: { loadFresh: neverRead },
-        market: { loadFresh: neverRead },
-        promotion: { loadFresh: neverRead },
-        validation: makePricingExternalOwnerEvidenceValidationService(),
+      const ownerFailure = new CurrentPricingDecisionOwnerReadFailure({
+        kind: 'UNAVAILABLE',
+        ownerRefs: ['commerce.catalog'],
+        reason: 'Catalog owner is unavailable',
       });
+      const port = makeCurrentPricingDecisionExternalOwnerEvidencePort(allFailingDependencies(ownerFailure, []));
 
       const failure = yield* port
-        .loadFresh({ ...input, commercialTotal: { ...input.commercialTotal, candidateRef: 'candidate:mixed-790' } })
+        .loadFresh(
+          afterCalculation({
+            ...input,
+            commercialTotal: { ...input.commercialTotal, candidateRef: 'candidate:mixed-790' },
+          }),
+        )
         .pipe(Effect.flip);
 
       expect(failure.kind).toBe('UNVERIFIABLE');
       expect(failure.reason).toContain('exact coherent Pricing attempt');
-      expect(readCount).toBe(0);
     }),
   );
 });
@@ -249,12 +248,14 @@ describe('actual Catalog reader whole-candidate boundary #1225', () => {
           },
         );
         yield* port
-          .loadFresh({
-            ...input,
-            attempt: { ...input.attempt, snapshot: { ...input.attempt.snapshot, decision } },
-            commercialTotal: { ...input.commercialTotal, decision },
-            request,
-          })
+          .loadFresh(
+            afterCalculation({
+              ...input,
+              attempt: { ...input.attempt, snapshot: { ...input.attempt.snapshot, decision } },
+              commercialTotal: { ...input.commercialTotal, decision },
+              request,
+            }),
+          )
           .pipe(Effect.exit);
         expect(seen.length).toBeGreaterThan(0);
         expect(
@@ -380,7 +381,7 @@ it.effect('actual Catalog reader acquires a fresh credential for compatibility a
         validation: makePricingExternalOwnerEvidenceValidationService(),
       },
     );
-    yield* port.loadFresh(input).pipe(Effect.exit);
+    yield* port.loadFresh(afterCalculation(input)).pipe(Effect.exit);
     expect(observedCredentials).toEqual(['TEST:1', 'TEST:2']);
     expect(issued).toBe(2);
     return yield* Effect.void;
@@ -514,7 +515,7 @@ it.effect('actual Catalog reader reaches compatibility with a later unchanged ow
       },
     );
     let failureReason: string | undefined;
-    yield* port.loadFresh(input).pipe(
+    yield* port.loadFresh(afterCalculation(input)).pipe(
       Effect.tapError((failure) =>
         Effect.sync(() => {
           failureReason = failure.reason;

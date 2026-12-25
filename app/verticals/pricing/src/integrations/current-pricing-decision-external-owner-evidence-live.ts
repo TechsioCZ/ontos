@@ -49,12 +49,16 @@ import { openEvidenceOwnerReads } from './shared-owner-read.ts';
 
 import type { PricingExternalOwnerEvidenceValidationService } from '../services/external-owner-evidence-validation.service.ts';
 import { PricingExternalOwnerEvidenceValidation } from '../services/external-owner-evidence-validation.service.ts';
-import type { CurrentPricingDecisionOwnerReadFailure as CurrentPricingDecisionOwnerReadFailureType } from '../services/current-pricing-decision-whole-evaluation.service.ts';
+import type {
+  CurrentPricingDecisionCalculated,
+  CurrentPricingDecisionOwnerReadFailure as CurrentPricingDecisionOwnerReadFailureType,
+} from '../services/current-pricing-decision-whole-evaluation.service.ts';
 import { CurrentPricingDecisionOwnerReadFailure } from '../services/current-pricing-decision-whole-evaluation.service.ts';
 import { makeCurrentPricingDecisionExternalOwnerEvidencePort } from './current-pricing-decision-external-owner-evidence.ts';
 import type {
   CurrentPricingDecisionCatalogEvidenceRead,
   CurrentPricingDecisionCustomerContextEvidenceRead,
+  CurrentPricingDecisionExternalOwnerEvidenceQuestion,
   CurrentPricingDecisionExternalOwnerEvidenceReadContext,
   CurrentPricingDecisionMarketEvidenceRead,
   CurrentPricingDecisionPromotionEvidenceRead,
@@ -264,21 +268,22 @@ const makeCatalogReader = (
   dependencies: LiveDependencies['catalog'],
 ) => ({
   loadFresh: Effect.fn('CurrentPricingDecisionCatalogEvidence.loadFresh')(function* loadFresh(
-    context: CurrentPricingDecisionExternalOwnerEvidenceReadContext,
+    question: CurrentPricingDecisionExternalOwnerEvidenceQuestion,
+    found: Effect.Effect<CurrentPricingDecisionExternalOwnerEvidenceReadContext>,
   ) {
-    const [initialLine] = context.request.decision.lines;
+    const [initialLine] = question.request.decision.lines;
     if (initialLine === undefined) {
       return yield* failed('UNVERIFIABLE', CATALOG_OWNER, 'Catalog evidence requires at least one Pricing line');
     }
     const groups = yield* Effect.forEach(
-      context.request.decision.lines,
+      question.request.decision.lines,
       Effect.fn('CurrentPricingDecisionCatalogEvidence.readOccurrence')(function* readOccurrence(
         firstLine: CurrentPricingDecisionExternalOwnerEvidenceReadContext['request']['decision']['lines'][number],
         index: number,
       ) {
         const request = yield* Schema.decodeEffect(PricingPurposeEquivalenceRequestSchema)({
           anchorSelection: firstLine.catalog.selection,
-          effectiveAt: context.effectiveAt,
+          effectiveAt: question.effectiveAt,
           members: [{ handoff: firstLine.catalog, occurrenceId: firstLine.occurrenceId }],
         }).pipe(Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog equivalence request is invalid')));
         if (environment.requirements !== undefined) {
@@ -328,6 +333,7 @@ const makeCatalogReader = (
           return yield* failed('UNVERIFIABLE', CATALOG_OWNER, 'Catalog equivalence member is missing');
         }
         const { handoff } = assessment;
+        const context = yield* found;
         const basisFacts = handoff.evidence.basis.map(({ source }) => ({
           effectiveFrom: handoff.evidence.assessedAt,
           effectiveTo: handoff.evidence.validUntil ?? null,
@@ -349,11 +355,11 @@ const makeCatalogReader = (
           verificationRef: handoff.evidence.membership.attestationId,
         }).pipe(Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog line source proof is unverifiable')));
         const line = context.request.decision.lines[index];
-        const rawLine = context.commercialTotal.sourceEvidence.preRound.rawComposition.lines[index];
+        const exactPrice = context.exactPrices[index];
         if (line === undefined) {
           return yield* failed('UNVERIFIABLE', CATALOG_OWNER, 'Catalog line disappeared during evidence mapping');
         }
-        if (rawLine === undefined || !('usedPrice' in rawLine.unitPriceCalculation.input.exactPrice.path)) {
+        if (exactPrice === undefined || !('usedPrice' in exactPrice.path)) {
           return yield* failed(
             'UNVERIFIABLE',
             CATALOG_OWNER,
@@ -613,9 +619,7 @@ const profileGroupInput = (context: CurrentPricingDecisionExternalOwnerEvidenceR
   if (context.request.subject.kind !== 'PROFILE') {
     return Option.none();
   }
-  const resolutionInput =
-    context.commercialTotal.sourceEvidence.preRound.rawComposition.lines[0]?.unitPriceCalculation.input.exactPrice.path
-      .resolutionInput;
+  const resolutionInput = context.exactPrices[0]?.path.resolutionInput;
   if (resolutionInput === undefined) {
     return Option.none();
   }
@@ -909,8 +913,9 @@ const makePromotionReader = (
 ) => ({
   loadFresh: Effect.fn('CurrentPricingDecisionPromotionEvidence.loadFresh')(function* loadFresh(
     context: CurrentPricingDecisionExternalOwnerEvidenceReadContext,
+    { candidateRef, sourceEvidence: calculatedFrom }: CurrentPricingDecisionCalculated['commercialTotal'],
   ) {
-    const selected = context.commercialTotal.sourceEvidence.preRound.rawComposition.promotionComposition;
+    const selected = calculatedFrom.preRound.rawComposition.promotionComposition;
     if (selected.kind === 'PROMOTION_SELECTED') {
       return yield* readSelectedPromotion(environment, replayFor, context, selected.composition);
     }
@@ -928,13 +933,13 @@ const makePromotionReader = (
     );
     yield* gateway
       .verifyOpaqueProofsAgainstCurrentState({
-        candidateRef: context.commercialTotal.candidateRef,
+        candidateRef,
         compositionRevision: environment.compositionRevision,
         scope: environment.scope,
         sources: [],
         typedSources: [],
         verificationContext: {
-          candidateRef: context.commercialTotal.candidateRef,
+          candidateRef,
           decision: context.request.decision,
           effectiveAt: context.effectiveAt,
           evaluatedAt: checkedAt,
