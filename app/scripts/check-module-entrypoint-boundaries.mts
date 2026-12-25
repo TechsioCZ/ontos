@@ -53,7 +53,7 @@ import {
   provesPublicDataCodecExport,
   provesPublicDataCodecTypeExport,
 } from '../tools/oxlint/anti-slop/effect/rules/data-factory-proof.ts';
-import { topLevelSeparators } from './boundary-source-structure.mts';
+import { firstTopLevelSeparator, topLevelSeparators } from './boundary-source-structure.mts';
 import {
   assertPublishedCrossMicroVerticalContractUsage,
   isAllowedEffectClientAggregateImport,
@@ -5196,7 +5196,7 @@ const gatewayDeclaration = (source: string, name: string): string => {
     return '';
   }
   const start = declaration.index + declaration[0].length;
-  const end = topLevelSeparators(structure, ';', start)[0] ?? source.length;
+  const end = firstTopLevelSeparator(structure, ';', start) ?? source.length;
   return maskNonCode(source.slice(start, end), true).trim();
 };
 
