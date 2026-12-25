@@ -104,6 +104,7 @@ it.live('lists only main products by default on AKROS and SroubShop and on no ot
     ] as const) {
       yield* mount(true, appId);
       expect(input().checked).toBe(checked);
+      expect(text().includes(copy('eshops.warehouses.label'))).toBe(appId !== 'n1-storefront');
       unmountAll();
     }
   }).pipe(Effect.provide(network)),
@@ -127,6 +128,7 @@ it.live('sends the changed checkbox only after Save', () =>
           _tag: 'ConfigureStorefrontCatalog',
           mainSourceProductsOnly: false,
           storefrontAppId: 'akros-storefront',
+          warehouseDisplay: 'availability',
         },
         expectedRevision: 17,
       },
@@ -135,6 +137,23 @@ it.live('sends the changed checkbox only after Save', () =>
     expect(save().disabled).toBe(true);
   }).pipe(Effect.provide(network)),
 );
+
+for (const warehouseDisplay of ['quantity', 'hidden']) {
+  it.live(`saves ${warehouseDisplay} without changing the listing`, () =>
+    Effect.gen(function* saveWarehouses() {
+      yield* mount();
+      yield* acted(() => document.querySelector<HTMLInputElement>(`input[value="${warehouseDisplay}"]`)?.click());
+      yield* settle;
+      expect(commands).toHaveLength(0);
+      yield* clickSave();
+      yield* networkIdle;
+      yield* waitUntil(saved);
+      expect(commands).toMatchObject([
+        { command: { mainSourceProductsOnly: true, warehouseDisplay }, expectedRevision: 17 },
+      ]);
+    }).pipe(Effect.provide(network)),
+  );
+}
 
 it.live('reports an approval proposal without claiming the preference was saved', () =>
   Effect.gen(function* proposedSave() {
@@ -155,6 +174,9 @@ it.live('offers no Save action without catalog management permission', () =>
     yield* mount(false);
     expect(input().checked).toBe(true);
     expect(input().readOnly).toBe(true);
+    expect(text()).toContain(copy('eshops.warehouses.label'));
+    expect(text()).toContain(copy('eshops.warehouses.availability'));
+    expect(document.querySelector('input[type="radio"]')).toBeNull();
     expect(buttons(copy('eshops.listing.save'))).toEqual([]);
     yield* toggle();
     yield* networkIdle;

@@ -283,12 +283,9 @@ Commerce Search reads `COMMERCE_SEARCH_PREVIEW_KEYS` (secret, JSON `[{"id":"<key
 
 On DEV the delivery adds both itself, never replacing a stored value and never printing one. Before each `app` push `ops/zerops-stable/gha-bootstrap.mjs owner-keys` generates `COMMERCE_SEARCH_PREVIEW_KEYS` when the stored owner secrets lack it. After the access catalog publication `ops/zerops-dev/demo-storefront.mjs address-reader` creates `ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS` for the OntOS Demo tenant while it is missing; the `app` reads it from its next start. Entries for the AKROS and N1 Tenants are an operator step ([Workload setup](STOREFRONT_ADDRESS_CONSUMER_API.md#workload-setup)); until a Tenant has one, its Search hits answer their link as unavailable.
 
-Set the optional `ONTOS_STOREFRONT_WAREHOUSE_DISPLAY` service variable on Zerops `app`, then restart `app`
-so its owners process inherits the change. Do not set a run value in `zerops.yaml`: it would override the
-service variable. The `commerce-storefront-api` owner applies it to all storefronts on that deployment.
-`availability` (also unset or unrecognized) lists only warehouses with positive stock, without amounts.
-`quantity` includes their exact amounts. `hidden` skips Inventory and returns no items. This affects the
-warehouse list only, not purchase limits or checkout.
+Staff manage product warehouses per shop in Prodej → E-shopy → Sklady u produktu. The default lists
+warehouses with positive stock without amounts. Staff can show exact quantities or hide the list entirely
+(no Inventory request). Catalogue revision refresh applies the change without restarting any service.
 
 The Storefront API edge also reads two optional limits that its owner entry does not need to carry, so it
 runs on their defaults until they are set there:

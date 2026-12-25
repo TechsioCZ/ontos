@@ -56,7 +56,7 @@ interface ProductPageProps {
 /** The one `full` read: this product with its variants, parameters and description (metadata and page share it). */
 const getProductDetail = cache(async (slug: string) => {
   const page = await getCatalogPage({ pageSize: 1, slug }, { fields: "full" });
-  return page.model;
+  return { ...page.model, warehouseDisplay: page.warehouseDisplay };
 });
 
 export const generateMetadata = async ({ params }: ProductPageProps): Promise<Metadata> => {
@@ -307,7 +307,7 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
   // Recommendations come from the homepage selection (cards), read alongside the product detail.
   const [
     featuredCatalog,
-    { getCategoryById, getCategoryTrail, getProductBySlug, toProductSummary },
+    { getCategoryById, getCategoryTrail, getProductBySlug, toProductSummary, warehouseDisplay },
     cs,
     money,
   ] = await Promise.all([getCatalog(), getProductDetail(slug), getDictionary(), getMoney()]);
@@ -336,6 +336,7 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
   const withStock = pendingWarehouseStock(
     [purchase.purchaseItem, ...shownVariants],
     renderOperation(),
+    warehouseDisplay,
   );
   const related = await getRecommendations(product, featuredCatalog);
   const productDescriptionParagraphs = getProductDescriptionParagraphs(

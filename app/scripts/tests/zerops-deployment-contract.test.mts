@@ -330,20 +330,6 @@ it('declares no runtime variable that references its own name', () => {
   expect(selfReferences).toEqual([]);
 });
 
-it('preserves the optional app service warehouse setting for the Storefront API only', () => {
-  const key = 'ONTOS_STOREFRONT_WAREHOUSE_DISPLAY';
-  const owner = 'commerce-storefront-api';
-  const configuration = OWNER_RUNTIME_CONFIGURATIONS.find(({ unitId }) => unitId === owner);
-  expect(configuration?.operatorValues.map(({ variable }) => variable)).toContain(key);
-  const run = serviceEnvironments().get('app');
-  expect(run).toBeDefined();
-  // Zerops run values override service variables; the host extends that environment with its child overlay.
-  const edge = processEnvironment([owner], {}, {}).environment;
-  expect({ ...run, ...edge }).not.toHaveProperty(key);
-  expect({ [key]: 'hidden', ...run, ...edge }[key]).toBe('hidden');
-  expect({ [key]: 'hidden', ...processEnvironment(['shell-super-app'], {}, {}).environment }[key]).toBeUndefined();
-});
-
 it('gives each owner its shared values in both processes and restricts worker-only and request-only values', () => {
   for (const {
     credentialVariables,

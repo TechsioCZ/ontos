@@ -32,6 +32,7 @@ import {
   VariantIdSchema,
   VariantSummarySchema,
   mainSourceProductsOnlyFor,
+  StorefrontCatalogSettingsSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
   OrderPayment,
@@ -177,6 +178,7 @@ const variantSummarySql = (scope: StoreScope) => sql<VariantSummaryEncoded>`(sel
 const StorefrontHeadSchema = Schema.Struct({
   homepageFeaturedProductIds: Schema.Array(ProductIdReferenceSchema),
   revision: Schema.Int,
+  storefrontCatalogSettings: Schema.optionalKey(StorefrontCatalogSettingsSchema),
 });
 type StorefrontHead = typeof StorefrontHeadSchema.Type;
 type StorefrontHeadEncoded = typeof StorefrontHeadSchema.Encoded;
@@ -277,6 +279,7 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
       head:
         input.catalogHead === true
           ? sql<StorefrontHeadEncoded | null>`coalesce((select json_build_object(
+            'storefrontCatalogSettings', ${catalogHeads.storefrontCatalogSettings},
             'revision', ${catalogHeads.revision}, 'homepageFeaturedProductIds', ${featuredProductIdsOf(scope)})
           from ${catalogHeads} where ${whereScope(catalogHeads, scope)}
             and (${catalogHeads.bootstrapCheckpoint} is null

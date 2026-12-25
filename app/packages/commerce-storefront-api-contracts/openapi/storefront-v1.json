@@ -39147,6 +39147,14 @@
                         }
                       ]
                     },
+                    "warehouseDisplay": {
+                      "type": "string",
+                      "enum": [
+                        "availability",
+                        "quantity",
+                        "hidden"
+                      ]
+                    },
                     "market": {
                       "type": "object",
                       "properties": {
@@ -42693,6 +42701,14 @@
                           "type": "string",
                           "pattern": "^[a-f0-9]{64}$"
                         }
+                      ]
+                    },
+                    "warehouseDisplay": {
+                      "type": "string",
+                      "enum": [
+                        "availability",
+                        "quantity",
+                        "hidden"
                       ]
                     },
                     "market": {
@@ -48832,6 +48848,14 @@
                         }
                       ]
                     },
+                    "warehouseDisplay": {
+                      "type": "string",
+                      "enum": [
+                        "availability",
+                        "quantity",
+                        "hidden"
+                      ]
+                    },
                     "market": {
                       "type": "object",
                       "properties": {
@@ -52162,6 +52186,14 @@
                           "type": "string",
                           "pattern": "^[a-f0-9]{64}$"
                         }
+                      ]
+                    },
+                    "warehouseDisplay": {
+                      "type": "string",
+                      "enum": [
+                        "availability",
+                        "quantity",
+                        "hidden"
                       ]
                     },
                     "market": {
@@ -59047,6 +59079,14 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "display": {
+                    "type": "string",
+                    "enum": [
+                      "availability",
+                      "quantity",
+                      "hidden"
+                    ]
+                  },
                   "customerConfigurationId": {
                     "type": "string",
                     "minLength": 1,

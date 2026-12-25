@@ -204,13 +204,14 @@ describe('Storefront catalog reads (demo)', () => {
       }),
   );
 
-  for (const warehouseDisplay of ['invalid', 'availability', 'quantity', 'hidden']) {
+  for (const warehouseDisplay of ['availability', 'quantity', 'hidden']) {
     it.live(`RD-03 limits the public warehouse answer for ${warehouseDisplay}`, () =>
       Effect.gen(function* warehouseAnswer() {
-        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners, { warehouseDisplay });
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
         const answer = yield* wire.send(
           ask('/catalog-reads/inventory-on-hand', {
             customerConfigurationId: 'customer-config-1',
+            display: warehouseDisplay,
             variantIds: [variantId],
           }),
         );

@@ -89,6 +89,7 @@ const quantityText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLeng
 /** The Catalog Variants whose warehouses (Stock Locations) with on-hand quantities the storefront asks for. */
 export const StorefrontInventoryOnHandQuestionSchema = Schema.Struct({
   customerConfigurationId,
+  display: Schema.optionalKey(Schema.Literals(['availability', 'quantity', 'hidden'])),
   variantIds: Schema.Array(catalogVariantId).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(100),

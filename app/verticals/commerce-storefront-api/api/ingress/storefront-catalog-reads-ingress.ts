@@ -12,7 +12,7 @@ import type {
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { ExactStockQuantityAmountSchema } from '@app/shared-contracts/stock-quantity';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Config, Effect, Match, Schema } from 'effect';
+import { Effect, Match, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
@@ -136,9 +136,7 @@ const inventoryOnHand = Effect.fnUntraced(function* inventoryOnHand(
   { payload }: { readonly payload: StorefrontInventoryOnHandQuestion },
   channel: StorefrontChannelRequestContext,
 ) {
-  const display = yield* Config.schema(Schema.String, 'ONTOS_STOREFRONT_WAREHOUSE_DISPLAY').pipe(
-    Effect.catchTag('ConfigError', () => Effect.succeed('availability')),
-  );
+  const display = payload.display ?? 'availability';
   if (display === 'hidden') {
     return { items: [] };
   }

@@ -335,7 +335,6 @@ type OwnerSecrets = typeof OwnerSecretsSchema.Type;
  * own connection URLs, as it did as a separate service.
  */
 const OWNED_KEYS = {
-  'commerce-storefront-api': ['ONTOS_STOREFRONT_WAREHOUSE_DISPLAY'],
   // The Commerce receiver's key for its ERP membership decision attestation (symmy-demo-customer-authority.mts).
   'commerce-customer-context': ['ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY'],
   [OUTBOX_HOST_ID]: ['PARTY_REGISTRY_WORKER_DATABASE_URL'],

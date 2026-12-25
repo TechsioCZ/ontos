@@ -146,7 +146,7 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // list's cursor (32 random bytes in base64); without it that list answers unavailable.
     apiDependencies: [customerContextApi, shellGateway],
     credentialVariables: ['ONTOS_STOREFRONT_CURSOR_KEY'],
-    operatorValues: [reference('ONTOS_STOREFRONT_ROUTE_LIMITS'), reference('ONTOS_STOREFRONT_WAREHOUSE_DISPLAY')],
+    operatorValues: [reference('ONTOS_STOREFRONT_ROUTE_LIMITS')],
     unitId: STOREFRONT_API_UNIT,
   },
   {
