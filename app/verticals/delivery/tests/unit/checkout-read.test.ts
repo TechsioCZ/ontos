@@ -93,3 +93,26 @@ it.effect('discards an offer when the exact Cart changes during the lookup', () 
     expect(Predicate.isTagged(answer.result, 'BLOCKED') && answer.result.reason).toBe('STALE');
   }),
 );
+
+it.effect('discards an offer superseded by a new service decision while the owner evidence is rechecked', () =>
+  Effect.gen(function* decisionRace() {
+    yield* TestClock.setTime(10);
+    const sources = simulatedOwners();
+    let revision = 0;
+    const changing = {
+      ...sources,
+      service: (input: Parameters<typeof sources.service>[0]) =>
+        sources.service(input).pipe(
+          Effect.map((facts) => {
+            revision += 1;
+            return { ...facts, service: { ...facts.service, revision: String(revision) } };
+          }),
+        ),
+    };
+    const { result } = yield* assessDeliveryCheckout(request, {
+      ...context,
+      services: { ...context.services, sources: changing },
+    });
+    expect(Predicate.isTagged(result, 'BLOCKED') && result.reason).toBe('STALE');
+  }),
+);

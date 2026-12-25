@@ -89,9 +89,9 @@ const providerKeyIdOf = (name: string) =>
       : ProviderKeyIdSchema.make(row.id);
   });
 
-const issue = (modules: readonly string[], out: string) =>
-  Effect.gen(function* issueModuleCredentials() {
-    const configuration = yield* loadRootConfiguration();
+export const issueModuleCredentials = (modules: readonly string[], out: string, root = loadRootConfiguration()) =>
+  Effect.gen(function* issueCredentials() {
+    const configuration = yield* root;
     const session = yield* signIn('environment', configuration.authBaseUrl, {
       email: configuration.email,
       legalEntityId: LOCAL_DEVELOPMENT_CONTEXT.legalEntityId,
@@ -265,7 +265,7 @@ const issueCommand = Command.make(
     out: Flag.String('out').pipe(Flag.withDescription('Where the issued keys are written (outside the repository)')),
   },
   ({ modules, out }) =>
-    issue(
+    issueModuleCredentials(
       modules.split(',').filter((module) => module.length > 0),
       out,
     ),

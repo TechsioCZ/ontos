@@ -7,7 +7,7 @@ import type { Purchase } from '../../shared/domain/applicability.ts';
 import type { Configuration } from '../../shared/domain/configuration.ts';
 import { validatePurchase } from './applicability.ts';
 import { adoptCharge } from './charge.ts';
-import type { DeliverySources, CheckoutFacts } from './delivery-evidence.ts';
+import type { DeliverySources, CheckoutFacts, ServiceRequest, ServiceFacts } from './delivery-evidence.ts';
 import { evaluateOffer, permitted } from './offer.ts';
 import type { Evaluated } from './offer.ts';
 
@@ -156,7 +156,7 @@ const run = Effect.fn('Delivery.assess')(function* run(
   const evaluation = { configuration, destination, facts, now, sources };
   if (Predicate.isTagged(request, 'DISCOVER')) {
     const inventoryRevision = yield* inventoryIdentity({
-      methods: methods.map((c) => [c.method.methodRef, c.revision]),
+      methods: methods.map(({ method }) => [method.methodRef, method.revision]),
       scope: purchase.contextRef,
     });
     const results = yield* Effect.forEach(methods, (c) => evaluateOffer(evaluation, c), { concurrency: 4 });
@@ -180,6 +180,16 @@ const run = Effect.fn('Delivery.assess')(function* run(
   return yield* finalize(request, result, facts, sources, now);
 });
 
+const returnedOffers = (result: CheckoutResponse) => {
+  if ('offers' in result) {
+    return result.offers;
+  }
+  if ('offer' in result) {
+    return [result.offer];
+  }
+  return 'terms' in result && result.terms !== undefined ? [result.terms.offer] : [];
+};
+
 const assessCurrentPurchase = Effect.fn('Delivery.assessCurrentPurchase')(function* assessCurrentPurchase(
   scope: Scope,
   request: CheckoutRequest,
@@ -188,12 +198,36 @@ const assessCurrentPurchase = Effect.fn('Delivery.assessCurrentPurchase')(functi
   now: number,
 ) {
   const facts = yield* sources.checkout(request);
-  const result = yield* run(scope, request, configuration, sources, now, facts);
+  const decisions = new Map<string, { evidence: ServiceFacts; request: ServiceRequest }>();
+  const observed: DeliverySources = {
+    ...sources,
+    service: (target) =>
+      sources.service(target).pipe(
+        Effect.tap((evidence) =>
+          Effect.sync(() => {
+            decisions.set(target.configuration.method.methodRef, { evidence, request: target });
+          }),
+        ),
+      ),
+  };
+  const result = yield* run(scope, request, configuration, observed, now, facts);
   // The Cart or destination can change while service evidence is being read.
   if (!Predicate.isTagged(result, 'BLOCKED') && !Equal.equals(facts, yield* sources.checkout(request))) {
     return blocked('STALE');
   }
-  return result;
+  // A later rejection supersedes an unexpired decision even when configuration did not change.
+  const current = yield* Effect.forEach(
+    returnedOffers(result),
+    (offer) => {
+      const decision = decisions.get(offer.methodRef);
+      if (decision === undefined) {
+        return Effect.succeed(false);
+      }
+      return sources.service(decision.request).pipe(Effect.map((latest) => Equal.equals(decision.evidence, latest)));
+    },
+    { concurrency: 4 },
+  );
+  return current.every(Boolean) ? result : blocked('STALE');
 });
 
 export const checkoutDelivery = (

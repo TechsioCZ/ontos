@@ -48,16 +48,17 @@ const resolveContext = Effect.fn('Delivery.resolveContext')(function* resolveCon
   input: CheckoutRequest,
   { call, scope }: Owners,
 ) {
-  if (scope.legalEntityId === undefined || scope.trustedStorefrontId === undefined) {
+  if (scope.legalEntityId === undefined) {
     return yield* rejected('MISMATCH');
   }
+  // Only Customer Context can open this opaque reference for the relayed principal and storefront.
   const owner = yield* answer(yield* call('context', { contextRef: input.contextRef }));
   if (owner.outcome !== 'PURCHASE_CONTEXT_VERIFIED') {
     return yield* rejected('STALE');
   }
   const { purchasingContext: c, subject } = owner.request;
   const { currentness, subjectAuthority: a } = owner.evidence;
-  if (!sameContext(input, scope, owner)) {
+  if (scope.trustedStorefrontId === undefined || !sameContext(input, scope, owner)) {
     return yield* rejected('MISMATCH');
   }
   if (subject.kind !== 'GUEST' || owner.request.actor.kind !== 'GUEST' || c.channelId !== 'B2C' || a.kind !== 'GUEST') {
@@ -234,9 +235,10 @@ type Bundle = Extract<
   (typeof deliveryDestinationResolutionOperation.response.Type)['resolution'],
   { decisionBundle: object }
 >['decisionBundle'];
-const sameProposal = (input: CheckoutRequest, owner: Resolved, cart: Verified, bundle: Bundle) => {
+const sameProposal = (input: CheckoutRequest, owner: Resolved, cart: Verified, bundle: Bundle, now: number) => {
   const { proposal, purchasingContext: c, sourceRevisions, subject } = bundle;
   return !(
+    instant(c.decidedAt) > now ||
     c.cartId !== input.cartRef ||
     c.storefrontId !== owner.storefrontId ||
     c.tenantId !== owner.tenantId ||
@@ -272,6 +274,9 @@ const sameProposal = (input: CheckoutRequest, owner: Resolved, cart: Verified, b
     })
   );
 };
+const outsideValidity = (decidedAt: string, validUntil: string, now: number) =>
+  instant(decidedAt) > now || instant(validUntil) <= now;
+
 const destinationOf = Effect.fn('Delivery.destinationOf')(function* destinationOf(
   input: CheckoutRequest,
   owner: Resolved,
@@ -306,13 +311,17 @@ const destinationOf = Effect.fn('Delivery.destinationOf')(function* destinationO
     }
     return yield* rejected(resolution.kind === 'INCONSISTENT_CONFIGURATION' ? 'CONFLICT' : 'RESTRICTED');
   }
-  if (!sameProposal(input, owner, cart, resolution.decisionBundle)) {
+  const now = yield* Clock.currentTimeMillis;
+  if (!sameProposal(input, owner, cart, resolution.decisionBundle, now)) {
     return yield* rejected('MISMATCH');
   }
   const { fulfillmentEvidence } = resolution.decisionBundle;
   const end = fulfillmentEvidence.validUntil;
   if (end === undefined || fulfillmentEvidence.owner !== 'FULFILLMENT') {
     return yield* rejected('UNVERIFIABLE');
+  }
+  if (outsideValidity(fulfillmentEvidence.decidedAt, end, now)) {
+    return yield* rejected('STALE');
   }
   if (resolution.kind === 'DELIVERY_NOT_REQUIRED') {
     return {
@@ -337,6 +346,9 @@ const destinationOf = Effect.fn('Delivery.destinationOf')(function* destinationO
         })))
   ) {
     return yield* rejected('UNVERIFIABLE');
+  }
+  if (outsideValidity(d.decidedAt, d.validUntil, now)) {
+    return yield* rejected('STALE');
   }
   return {
     country: destination.postalAddress.countryCode,

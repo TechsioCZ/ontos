@@ -20,6 +20,7 @@ import {
   Match,
   Order,
   Path,
+  Predicate,
   Redacted,
   Schema,
 } from 'effect';
@@ -854,9 +855,9 @@ const SHELL_ONLY = 'shell-only';
 export type LocalStaffRole = typeof FULL_ACCESS | typeof SHELL_ONLY;
 
 /** The stable identity of the local role that holds the Shell's own reads and nothing of any module. */
-const localShellRoleIds = (tenantId: string) => ({
-  roleId: RoleIdSchema.make(stableUuid(['ontos.local.role', tenantId, SHELL_ONLY].join(':'))),
-  roleRevisionId: RoleRevisionIdSchema.make(stableUuid(['ontos.local.role-revision', tenantId, SHELL_ONLY].join(':'))),
+const localRoleIds = (tenantId: string, key: string = SHELL_ONLY) => ({
+  roleId: RoleIdSchema.make(stableUuid(['ontos.local.role', tenantId, key].join(':'))),
+  roleRevisionId: RoleRevisionIdSchema.make(stableUuid(['ontos.local.role-revision', tenantId, key].join(':'))),
 });
 
 /** The Shell's own capabilities: signing in to a company, the composition and the search box itself. */
@@ -926,48 +927,64 @@ const intentFailure = (error: { readonly code: string; readonly reason: string }
  * memberships, their assignments where `localStaffGrant` says, then one projection of that intent. A re-run
  * writes nothing new and revives nothing an administrator ended.
  */
+interface LocalCompanyRole {
+  readonly capabilities: readonly string[];
+  readonly legalEntityId: string;
+  readonly name: string;
+}
+
 const grantLocalStaffAccess = Effect.fn('LocalDevelopment.grantLocalStaffAccess')(function* grantStaffAccess(
   database: AccessIntentDatabase,
   scope: OperationalScope,
   bootstrapped: BootstrapTenantAccessResult,
+  companyRoles: readonly LocalCompanyRole[],
 ) {
   const changes = yield* AccessChangesStore;
   const memberships = yield* AccessMembershipStore;
   const writer = yield* AccessProjectionWriter;
   const validFrom = yield* DateTime.nowAsDate;
-  const shellRole = localShellRoleIds(bootstrapped.tenantId);
   const loaded = yield* changes.loadTenantChanges(scope).pipe(Effect.mapError(intentFailure));
-  const pinned = findRole(loaded.roles, shellRole.roleId);
-  const shellCells =
-    pinned?.revision.cells ??
-    bootstrapped.cells.filter(({ capabilityKey }) => capabilityKey.startsWith(SHELL_CAPABILITY_PREFIX));
-  if (pinned === undefined) {
-    yield* writeRoleCreation({
-      catalogSnapshotId: bootstrapped.catalogSnapshotId,
-      cells: shellCells,
-      decidedAt: validFrom,
-      name: 'Jen Shell (lokální)',
-      scope,
-      targetRevisionId: shellRole.roleRevisionId,
-      targetRoleId: shellRole.roleId,
-    }).pipe(Effect.mapError(intentFailure));
-  }
-  // A role grants its cells in a scope only through their grant incarnations (guarantee 9): the bootstrap wrote
-  // those of "Plný přístup"; the Shell-only role gets its own in every scope, and a re-run keeps the live ones.
-  yield* runScoped(database, scope, NO_UNIQUE_CONSTRAINTS, (transaction) =>
-    writeGrantIncarnations(transaction, {
-      addedCells: shellCells,
-      removedCells: [],
-      roleId: shellRole.roleId,
-      scopeIds: bootstrapped.scopes.map(({ scopeId }) => scopeId),
-      targetRevisionId: pinned?.revision.id ?? shellRole.roleRevisionId,
-      tenantId: bootstrapped.tenantId,
-    }),
-  ).pipe(Effect.mapError(intentFailure));
+  const provision = Effect.fn('LocalDevelopment.provisionRole')(function* provisionRole(
+    role: ReturnType<typeof localRoleIds>,
+    name: string,
+    selected: BootstrapTenantAccessResult['cells'],
+    scopes: readonly BootstrapScope[],
+  ) {
+    const pinned = findRole(loaded.roles, role.roleId);
+    const cells = pinned?.revision.cells ?? selected;
+    if (pinned === undefined) {
+      yield* writeRoleCreation({
+        catalogSnapshotId: bootstrapped.catalogSnapshotId,
+        cells,
+        decidedAt: validFrom,
+        name,
+        scope,
+        targetRevisionId: role.roleRevisionId,
+        targetRoleId: role.roleId,
+      }).pipe(Effect.mapError(intentFailure));
+    }
+    yield* runScoped(database, scope, NO_UNIQUE_CONSTRAINTS, (transaction) =>
+      writeGrantIncarnations(transaction, {
+        addedCells: cells,
+        removedCells: [],
+        roleId: role.roleId,
+        scopeIds: scopes.map(({ scopeId }) => scopeId),
+        targetRevisionId: pinned?.revision.id ?? role.roleRevisionId,
+        tenantId: bootstrapped.tenantId,
+      }),
+    ).pipe(Effect.mapError(intentFailure));
+  });
+  const shellRole = localRoleIds(bootstrapped.tenantId);
+  yield* provision(
+    shellRole,
+    'Jen Shell (lokální)',
+    bootstrapped.cells.filter(({ capabilityKey }) => capabilityKey.startsWith(SHELL_CAPABILITY_PREFIX)),
+    bootstrapped.scopes,
+  );
   const authorities = {
     [FULL_ACCESS]: { roleId: bootstrapped.roleId, roleRevisionId: bootstrapped.roleRevisionId },
     [SHELL_ONLY]: shellRole,
-  } satisfies Readonly<Record<LocalStaffRole, ReturnType<typeof localShellRoleIds>>>;
+  } satisfies Readonly<Record<LocalStaffRole, ReturnType<typeof localRoleIds>>>;
   const grants = LOCAL_DEVELOPMENT_STAFF_ACCOUNTS.map((staff) => ({
     grant: localStaffGrant(staff.access, bootstrapped.scopes),
     principalId: staff.principalId,
@@ -996,11 +1013,38 @@ const grantLocalStaffAccess = Effect.fn('LocalDevelopment.grantLocalStaffAccess'
       ),
     ),
   }).pipe(Effect.mapError(intentFailure));
+  // Optional disposable sandbox roles use the same release, grant incarnations and projection as local staff.
+  for (const { capabilities, legalEntityId, name } of companyRoles) {
+    const scopes = bootstrapped.scopes.filter(
+      (entry) => Predicate.isTagged(entry, 'LegalEntity') && entry.legalEntityId === legalEntityId,
+    );
+    const cells = bootstrapped.cells.filter(
+      ({ capabilityKey, mode }) => mode === 'run' && capabilities.includes(capabilityKey),
+    );
+    const role = localRoleIds(bootstrapped.tenantId, `company:${legalEntityId}:${name}`);
+    yield* provision(role, name, cells, scopes);
+    yield* writeStageAssignments(database, scope, {
+      assignedBy: bootstrapped.ownerPrincipalId,
+      holders: LOCAL_DEVELOPMENT_STAFF_ACCOUNTS.flatMap(({ access, principalId }) =>
+        access === 'none'
+          ? [
+              stageHolderOf({
+                authority: { ...role, tenantId: bootstrapped.tenantId },
+                principalId,
+                scopes,
+                validFrom,
+              }),
+            ]
+          : [],
+      ),
+    }).pipe(Effect.mapError(intentFailure));
+  }
   yield* writer.reconcileTenant({ scope }).pipe(Effect.mapError(intentFailure));
 });
 
 export const initializeLocalDevelopment = (
   environmentEffect?: Effect.Effect<LocalDevelopmentEnvironment, LocalDevelopmentInitializationError>,
+  companyRoles: readonly LocalCompanyRole[] = [],
 ): Effect.Effect<
   LocalDevelopmentInitializationResult,
   LocalDevelopmentInitializationError,
@@ -1112,7 +1156,7 @@ export const initializeLocalDevelopment = (
           scope,
         })
         .pipe(Effect.mapError((error) => failure('local_persistence_failed', `${error.code}: ${error.reason}`)));
-      yield* grantLocalStaffAccess(database, scope, bootstrapped);
+      yield* grantLocalStaffAccess(database, scope, bootstrapped, companyRoles);
       // The operator-declared workload of the local tenant: the shared Storefront client, registered
       // through Core's own registry so the gate admits it on the portal-enrollment carriers (O73).
       const storefrontClient = LOCAL_DEVELOPMENT_STOREFRONT_CLIENT;

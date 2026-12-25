@@ -8,9 +8,14 @@ export APP_ENV_PATH=/dev/null
 unset ULTRAMODERN_SOURCE_REVISION
 mkdir -p node_modules/.cache
 logs=$(mktemp -d node_modules/.cache/delivery-proof.XXXXXXXX)
+export TMPDIR="$PWD/$logs/tmp"
+mkdir "$TMPDIR"
+echo "Local Shell, PostgreSQL, SpiceDB, Chromium. Revision $(git rev-parse HEAD), tracked changes $(git diff HEAD --name-only |wc -l)"
+echo "Fixtures only: #2007 guest, TEST carrier and price-mode inputs. No live carrier, TAX, Promotion, payment or order."
 servers=()
 containers=()
 cleanup() {
+  rm -f "$logs/key.json"
   for pid in "${servers[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || true; done
   for id in "${containers[@]}"; do docker rm -f "$id" >/dev/null 2>&1 || true; done
 }
@@ -75,22 +80,71 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { initializeLocalDevelopment } from './scripts/initialize-local-development.mts';
 console.log(
   await Effect.runPromise(
-    initializeLocalDevelopment(Effect.succeed(process.env)).pipe(
-      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom)),
-    ),
+    initializeLocalDevelopment(Effect.succeed(process.env), [
+      {
+        name: 'Delivery tariffs',
+        legalEntityId: '71000000-0000-4000-8000-000000000010',
+        capabilities: [
+          'commerce.delivery.delivery-configuration.read',
+          'commerce.delivery.method.configure',
+          'commerce.delivery.tariffs.view',
+        ],
+      },
+      {
+        name: 'Delivery health',
+        legalEntityId: '71000000-0000-4000-8000-000000000011',
+        capabilities: ['commerce.delivery.delivery-health.read', 'commerce.delivery.diagnostics.view'],
+      },
+    ]).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom))),
   ),
 );
 JS
 start cart pnpm --filter @app/commerce-cart dev
 start context pnpm dev:commerce-customer-context
-start delivery pnpm dev:delivery
 start shell pnpm dev:shell
-wait_http http://localhost:4125/mf-manifest.json
+shell_pid=$!
 wait_http http://localhost:3020/en
 wait_http http://localhost:4101/.well-known/ontos-module-manifest.json
 wait_http http://localhost:4115/.well-known/ontos-module-manifest.json
+start bootstrap node scripts/search-local/composition.mts --owners commerce-cart,commerce-customer-context --port 6041
+bootstrap_pid=$!
+wait_http http://127.0.0.1:6041/active
+# Provision Delivery as a managed module through Shell, then pin its credential to this exact composition.
+node --input-type=module - "$logs/key.json" <<'JS'
+import { Effect, Layer } from 'effect';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { FetchHttpClient } from 'effect/http';
+import { issueModuleCredentials } from './scripts/search-local/module-credentials.mts';
+import { parseLocalDevelopmentConfiguration } from './scripts/initialize-local-development.mts';
+import { ApplicationCompositionAuthorityAdminDatabaseLive } from './scripts/application-composition-authority-publication.mts';
+await Effect.runPromise(
+  issueModuleCredentials(['delivery'], process.argv[2], parseLocalDevelopmentConfiguration(process.env)).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ApplicationCompositionAuthorityAdminDatabaseLive,
+        FetchHttpClient.layer,
+        NodeServices.layer,
+        NodeCrypto.layer,
+      ),
+    ),
+  ),
+);
+JS
+# Observe Delivery only after starting its credentialed process. Restarting it changes its browser manifest.
+kill -TERM -- "-$bootstrap_pid"
+wait "$bootstrap_pid" || true
+key=$(node -p "require('./$logs/key.json').modules[0].secret")
+ONTOS_GATEWAY_MODULE_API_KEY="$key" start delivery pnpm dev:delivery
+unset key
+wait_http http://localhost:4125/mf-manifest.json
 start composition node scripts/search-local/composition.mts --owners delivery,commerce-cart,commerce-customer-context --port 6041
 wait_http http://127.0.0.1:6041/active
+bindings=$(node scripts/search-local/module-credentials.mts bindings --in "$logs/key.json")
+rm "$logs/key.json"
+kill -TERM -- "-$shell_pid"
+wait "$shell_pid" || true
+ONTOS_GATEWAY_MODULE_BINDINGS="$bindings" start shell pnpm dev:shell
+wait_http http://localhost:3020/en
 node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
 import { executeCartDeliveryBasisWithAuthorization as cartBasis } from './packages/commerce-cart-contracts/src/api/cart-delivery-basis-client.ts';
@@ -98,6 +152,7 @@ import { executePurchasingContextResolutionWithAuthorization as resolveContext }
 import { executeDeliveryCheckoutWithAuthorization as checkout } from './verticals/delivery/src/api/delivery-checkout-client.ts';
 import { Effect, Redacted } from 'effect';
 import { FetchHttpClient } from 'effect/http';
+import { executeDeliveryHealthWithAuthorization as health } from './verticals/delivery/src/api/delivery-health-client.ts';
 import { signIn, ownerCallContext } from './scripts/search-local/session.mts';
 import { executeDeliveryConfigurationWithAuthorization as read } from './verticals/delivery/src/api/delivery-configuration-client.ts';
 import { home } from './verticals/delivery/tests/support/checkout.ts';
@@ -113,7 +168,7 @@ await Effect.runPromise(
     });
 
     const c = home();
-    const sc = { tenantId: session.tenantId, legalEntityId };
+    const sc = { tenantId: session.tenantId, legalEntityId, marketId: '74000000-0000-4000-8000-000000000010' };
     const end = Date.now() + 86400000;
     const m = c.methods[0],
       r = c.providers[0];
@@ -122,7 +177,7 @@ await Effect.runPromise(
     Object.assign(m.method.scopes[0], sc);
     m.method.scopes.push({ ...m.method.scopes[0], channel: 'B2B' });
     Object.assign(m.tariffs[0], sc, { validUntil: end, validFrom: Date.now() - 60000 });
-    Object.assign(r.route, sc, { validUntil: end });
+    Object.assign(r.route, sc, { accountRef: 'test-account', validUntil: end });
     for (const [op, configuration] of [
       [method, m],
       [provider, r],
@@ -156,6 +211,57 @@ await Effect.runPromise(
         .revision,
       1,
     );
+    for (const tariff of [false, true]) {
+      const entity = tariff ? legalEntityId : '71000000-0000-4000-8000-000000000011';
+      const limited = yield* signIn('seed', 'http://localhost:3020', {
+        email: 'nolist@test.com',
+        password: Redacted.make('password1234'),
+        legalEntityId: entity,
+      });
+      const target = yield* ownerCallContext(limited, 'seed', 'limited', 'delivery', entity);
+      const opts = { baseUrl: target.baseUrl, compositionRevision: target.compositionRevision };
+      const token = Redacted.value(target.credential);
+      if (tariff) {
+        const view = yield* read({}, token, crypto.randomUUID(), opts);
+        assert.equal(view.canConfigureMethod, true);
+      } else {
+        assert.deepEqual((yield* health({}, token, crypto.randomUUID(), opts)).alerts, []);
+      }
+      for (const [op, config] of tariff
+        ? [[provider, r]]
+        : [
+            [provider, r],
+            [method, m],
+          ]) {
+        const attempt = yield* ownerCallContext(limited, 'seed', 'denied', 'delivery', entity);
+        const refusal = yield* Effect.flip(
+          op(
+            {
+              configuration: JSON.parse(
+                JSON.stringify({ ...config, revision: tariff ? 2 : 1 }).replaceAll(legalEntityId, entity),
+              ),
+              expectedRevision: tariff ? 1 : 0,
+              legalEntityId: entity,
+            },
+            Redacted.value(attempt.credential),
+            crypto.randomUUID(),
+            { ...opts, idempotencyKey: crypto.randomUUID() },
+          ),
+        );
+        assert.equal(refusal.status, 403, JSON.stringify(refusal));
+      }
+      console.log(
+        tariff
+          ? 'PASS tariff role allowed by Core, provider write HTTP 403'
+          : 'PASS diagnostics role read allowed, both writes HTTP 403',
+      );
+    }
+    const check = yield* ownerCallContext(session, 'seed', 'unchanged', 'delivery', legalEntityId);
+    const after = yield* read({}, Redacted.value(check.credential), crypto.randomUUID(), {
+      baseUrl,
+      compositionRevision,
+    });
+    assert.deepEqual([after.methods[0].revision, after.providers[0].revision], [1, 1]);
     const ctx = yield* ownerCallContext(session, 'seed', 'checkout', 'delivery', legalEntityId);
     const response = yield* checkout(
       { _tag: 'DISCOVER', cartRef: 'opaque', cartRevision: '1', purchaseRef: 'purchase', contextRef: 'unissued' },
@@ -163,8 +269,11 @@ await Effect.runPromise(
       crypto.randomUUID(),
       { baseUrl: ctx.baseUrl, compositionRevision: ctx.compositionRevision },
     );
-    assert.deepEqual(response, { _tag: 'BLOCKED', reason: 'MISMATCH' });
-    console.log('PASS governed method and route revision 1. Staff without storefront DISCOVER', response);
+    assert.deepEqual(response, { _tag: 'BLOCKED', reason: 'STALE' });
+    console.log(
+      'PASS governed method and route revision 1. Delivery → Customer Context unissued reference DISCOVER',
+      response,
+    );
     const customer = yield* ownerCallContext(session, 'seed', 'context', 'commerce-customer-context', legalEntityId);
     const resolved = yield* resolveContext(
       { contextRef: 'unissued' },
@@ -199,6 +308,9 @@ await Effect.runPromise(
   }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
 JS
+grep -Fq '/auth/delegated/gateway-context' "$logs/shell.log"
+test "$(grep -Fc '/reads/purchasing-context-resolution' "$logs/context.log")" -eq 2
+echo 'PASS delegated gateway exchange and two Customer Context HTTP reads (Delivery and direct control)'
 # Use the actual Shell session and remote. Keep a second editor open on the same revision.
 node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
@@ -282,7 +394,7 @@ const save = async (page, amount, expected) => {
   assert.equal((await response).status(), expected);
 };
 try {
-  const page = await login('demo@test.com');
+  const page = await login('nolist@test.com');
   const stale = await page.context().newPage();
   for (const editor of [page, stale]) {
     await tariffs(editor);
@@ -304,10 +416,10 @@ try {
   await page.getByText(/Method revision 3/).waitFor();
   await page.getByText(/Common price.*99.00/).waitFor();
   assert.equal(await page.getByRole('button', { name: 'End B2B price' }).count(), 0);
-  const restricted = await login('nolist@test.com');
+  const restricted = await login('nolist@test.com', entity.slice(0, -1) + '1');
   await restricted.goto(origin + '/en/delivery/tariffs');
   await restricted.getByText('You do not have permission to open this module.').waitFor();
-  console.log('PASS Shell-only role denied tariff page');
+  console.log('PASS diagnostics-only role denied tariff page');
   const other = await login('demo@test.com', entity.slice(0, -1) + '1');
   await tariffs(other);
   await other.getByText('No fixed tariffs for B2B markets.').waitFor();
@@ -330,11 +442,157 @@ import { Reactivity } from 'effect/reactivity';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { deliveryConfigurationForTransaction } from './verticals/delivery/src/persistence/configuration.ts';
-import { guest } from './verticals/delivery/tests/support/checkout.ts';
+import { Schema } from 'effect';
+import { checkoutCalls } from './verticals/delivery/src/api/delivery-checkout.read.ts';
+import { checkoutFacts } from './verticals/delivery/src/api/checkout-owners.ts';
+import { CheckoutRequestSchema } from './verticals/delivery/shared/domain/checkout.ts';
+// #2007 contract fixture. Decode both directions at every simulated owner boundary.
+const ownerFixture = (scope, now, validUntil) => {
+  const { tenantId, legalEntityId } = scope;
+  const id = () => crypto.randomUUID();
+  const cartRef = id(),
+    cartRevisionId = id(),
+    selectionId = id();
+  const contextRef = 'context',
+    purchaseRef = 'purchase',
+    marketId = '74000000-0000-4000-8000-000000000010',
+    storefrontId = 'shop',
+    channelId = 'B2C';
+  const at = new Date(now).toISOString(),
+    until = new Date(validUntil).toISOString();
+  const guestSessionRef = 'session',
+    guestEvidenceRef = 'guest';
+  const subject = { kind: 'GUEST', guestSessionRef, guestEvidenceRef };
+  const authority = {
+    guestSessionAuthorityRef: guestSessionRef,
+    guestEvidenceAuthorityRef: guestEvidenceRef,
+    subject,
+    kind: 'GUEST',
+    subjectAuthorityRevisionRef: '1',
+  };
+  const core = { tenantId, marketId, channelId };
+  const context = {
+    outcome: 'PURCHASE_CONTEXT_VERIFIED',
+    request: {
+      tenantId,
+      actor: { kind: 'GUEST' },
+      subject,
+      operationTime: at,
+      purchasingContext: { marketId, channelId, contextRef, contextRevision: '1', sellingLegalEntityId: legalEntityId },
+    },
+    evidence: {
+      ownerRef: contextRef,
+      ownerRevisionRef: '1',
+      verificationRef: 'verify',
+      subjectAuthority: authority,
+      verifiedScope: { ...core, legalEntityId },
+      currentness: { validFrom: at, observedAt: at, evaluatedAt: at, validTo: until },
+    },
+  };
+  const ref = (type) => ({
+    tenantId,
+    moduleId: 'commerce.catalog',
+    resourceType: 'commerce.catalog.' + type,
+    resourceId: id(),
+  });
+  const unitRef = ref('product-unit'),
+    productRef = ref('product'),
+    variantRef = ref('variant');
+  const proof = { sourceRef: 'proof', revision: '1', validUntil };
+  const quantity = { unit: unitRef.resourceId, value: '1' };
+  const sourceRevisions = [{ source: 'cart', revision: '1' }];
+  const purchase = {
+    ...proof,
+    contextRef,
+    contextRevision: '1',
+    guestSessionRef,
+    purchaseRef,
+    marketId,
+    storefrontId,
+    sourceRevisions,
+    goods: { ...proof, currency: 'CZK', displayBasis: 'GROSS', sellerVatPayer: true },
+    quantities: [
+      { ...proof, selectionId, selectionRef: 'stock', resulting: quantity, pricing: quantity, availability: quantity },
+    ],
+  };
+  const cart = {
+    purpose: 'DELIVERY_OFFER',
+    source: {
+      resourceRef: { moduleId: 'commerce.cart', resourceType: 'commerce.cart.cart', resourceId: cartRef, tenantId },
+      revision: 1,
+      revisionId: cartRevisionId,
+    },
+    legalEntityId,
+    verification: 'VERIFIED',
+    purchase,
+    occurrences: [
+      {
+        originRevisionId: cartRevisionId,
+        selectionId,
+        selection: { productRef, variantRef },
+        quantity: { amount: '1', unitRef },
+      },
+    ],
+  };
+  const postalAddress = { addressLine1: 'Test 1', city: 'Praha', postalCode: '11000', countryCode: 'CZ' };
+  const choiceEvidenceRef = 'one-time';
+  const decision = (owner) => ({ owner, decisionRef: owner, revision: '1', decidedAt: at, validUntil: until });
+  const bundle = {
+    subject,
+    acceptedHandoff: 'ORDER_ACCEPTANCE_DELIVERY_DESTINATION_V1',
+    sourceRevisions,
+    purchasingContext: {
+      ...core,
+      cartId: cartRef,
+      storefrontId,
+      decidedAt: at,
+      proposalRevision: 1,
+      actor: subject,
+      sellingLegalEntityRef: {
+        tenantId,
+        moduleId: 'core.identity',
+        resourceType: 'core.identity.legal-entity',
+        resourceId: legalEntityId,
+      },
+    },
+    proposal: {
+      proposalRevision: 1,
+      productQuantities: [{ productRef, configurationRevision: '1', quantity: '1', unitOfMeasure: quantity.unit }],
+    },
+    destination: { kind: 'POSTAL', postalAddress, source: { kind: 'ONE_TIME', choiceEvidenceRef } },
+    deliveryEvidence: decision('DELIVERY_AVAILABILITY'),
+    fulfillmentEvidence: decision('FULFILLMENT'),
+  };
+  const destination = {
+    resolution: { kind: 'DELIVERY_DESTINATION_RESOLVED', source: 'EXPLICIT', decisionBundle: bundle },
+  };
+  const request = Schema.decodeUnknownSync(CheckoutRequestSchema)({
+    _tag: 'DISCOVER',
+    cartRef,
+    cartRevisionId,
+    cartRevision: '1',
+    purchaseRef,
+    contextRef,
+    destinationChoice: { choiceEvidenceRef, postalAddress },
+  });
+  const checkout = (input = request) =>
+    checkoutFacts(input, {
+      scope: { ...scope, trustedStorefrontId: storefrontId },
+      call: (name, payload) => {
+        const { operation } = checkoutCalls[name];
+        Schema.decodeUnknownSync(operation.request)(payload);
+        return Effect.succeed({
+          _tag: 'Ok',
+          value: Schema.decodeUnknownSync(operation.response)({ cart, context, destination }[name]),
+        });
+      },
+    });
+  return { cart, bundle, request, checkout };
+};
+
 import { checkoutDelivery } from './verticals/delivery/src/domain/checkout.ts';
-import { adoptCharge } from './verticals/delivery/src/domain/charge.ts';
 import { offerIdentity } from './verticals/delivery/src/domain/revision.ts';
-import { evaluateOffer, chargePurchase } from './verticals/delivery/src/domain/offer.ts';
+import { evaluateOffer } from './verticals/delivery/src/domain/offer.ts';
 import { ownerEvidence } from './verticals/delivery/src/api/owner-evidence.ts';
 import { deliveryServices } from './verticals/delivery/src/api/delivery-services.ts';
 const scope = {
@@ -361,22 +619,26 @@ await Effect.runPromise(
         // Explicit #2007 purchase fixture. Never supplied to the public API or persisted as owner facts.
         const now = Date.now(),
           validUntil = method.validUntil;
-        const purchase = {
-          ...guest,
-          ...scope,
-          validUntil,
-          priceMode: { ...guest.priceMode, validUntil },
-          occurrences: guest.occurrences.map((o) => ({ ...o, catalog: { ...o.catalog, validUntil } })),
-        };
-        const destination = {
-          kind: 'HOME',
-          country: 'CZ',
-          destinationRef: 'proof-address',
-          sourceRef: 'proof',
-          state: 'CURRENT',
-          revision: '1',
-          validUntil,
-        };
+        const fixture = ownerFixture(scope, now, validUntil);
+        const facts = yield* fixture.checkout();
+        const { destination, purchase } = facts;
+        const { cart, bundle } = fixture;
+        cart.source.revision = 2;
+        assert.equal((yield* Effect.flip(fixture.checkout())).reason, 'MISMATCH');
+        cart.source.revision = 1;
+        const { postalAddress } = bundle.destination;
+        bundle.destination.postalAddress = { ...postalAddress, postalCode: '99999' };
+        assert.equal((yield* Effect.flip(fixture.checkout())).reason, 'UNVERIFIABLE');
+        bundle.destination.postalAddress = postalAddress;
+        for (const decision of [bundle.deliveryEvidence, bundle.fulfillmentEvidence]) {
+          const { decidedAt } = decision;
+          decision.decidedAt = new Date(now + 3600000).toISOString();
+          assert.equal((yield* Effect.flip(fixture.checkout())).reason, 'STALE');
+          decision.decidedAt = decidedAt;
+        }
+        console.log(
+          'PASS #2007 simulated owner contracts through checkoutFacts, wrong Cart revision, different address and future decisions blocked',
+        );
         const targetRef = yield* offerIdentity({
           destination,
           methodRef: method.methodRef,
@@ -384,19 +646,6 @@ await Effect.runPromise(
           purchase,
           serviceRef: method.serviceRef,
         });
-        const facts = {
-          purchase,
-          destination,
-          promotionRequired: true,
-          goods: {
-            displayBasis: 'GROSS',
-            purchase: chargePurchase(purchase),
-            sellerVatPayer: true,
-            sourceRef: 'proof',
-            revision: '1',
-            validUntil,
-          },
-        };
         const check = { operation: 'SERVICE', route, targetRef, now };
         const result = yield* store.recordProviderResult(
           check,
@@ -428,13 +677,13 @@ await Effect.runPromise(
           assert.equal(evaluated.offer?.amountMinor, 9900, JSON.stringify(evaluated));
           assert.equal(evaluated.offer.displayBasis, 'GROSS');
           // Exercise the E30 selection contract with the same explicit fixture and saved TEST configuration.
-          const { cartRef, cartRevision, contextRef, purchaseRef, storefrontId } = purchase;
+          const { storefrontId } = purchase;
           const choose = (_tag, selection) =>
             checkoutDelivery(
               { ...scope, trustedStorefrontId: storefrontId },
-              { _tag, cartRef, cartRevision, contextRef, purchaseRef, selection },
+              { ...fixture.request, _tag, selection },
               configuration,
-              { ...sources, checkout: () => Effect.succeed(facts) },
+              { ...sources, checkout: fixture.checkout },
               now,
             );
           const discovery = yield* choose('DISCOVER');
@@ -446,19 +695,10 @@ await Effect.runPromise(
           assert.equal(verified.offer.amountMinor, 9900);
           assert.equal((yield* choose('VERIFY_PRICE', { ...selection, offerRevision: 'stale' }))._tag, 'RECONFIRM');
           assert.equal((yield* choose('VERIFY_PRICE', { ...selection, offerRef: 'other' })).reason, 'MISMATCH');
-          assert.equal((yield* choose('SELECT', selection))._tag, 'BLOCKED');
+          assert.deepEqual(yield* choose('SELECT', selection), { _tag: 'BLOCKED', reason: 'UNAVAILABLE' });
           console.log(
             'PASS #2007 fixture DISCOVERY to PRICE_VERIFIED, stale RECONFIRM, wrong offer MISMATCH, SELECT blocked. TEST provider excluded from customer reads',
           );
-          const adoption = {
-            current: evaluated.input,
-            selected: evaluated.price,
-            promotionRequired: true,
-            shippingAmountId: 'fixture',
-            revision: 1,
-          };
-          assert.equal(adoptCharge(adoption).reason, 'PROMOTION_UNVERIFIED');
-          console.log('PASS fixed offer requires SHIPPING proof even without a voucher');
           assert.equal((yield* assess({ ...destination, destinationRef: 'uncovered' })).status, 'UNAVAILABLE');
           console.log(
             'PASS #2007 guest input fixture, persisted common price 9900 minor, other destination unavailable',
@@ -487,7 +727,13 @@ try {
       200,
     );
   }
+  const payload = page.waitForResponse((r) => r.status() === 200 && r.url().endsWith('/reads/delivery-health'));
   await page.goto(origin + '/en/delivery/diagnostics');
+  const {
+    alerts: [alert],
+  } = await (await payload).json();
+  assert.ok(!('credentialRef' in alert));
+  await page.getByText(alert.accountRef, { exact: false }).first().waitFor();
   const title = process.argv[2] === 'SUPPORTED' ? 'Recovered' : 'Outage';
   await page.getByRole('heading', { name: title + ' · home · Service availability' }).waitFor();
   await page.getByText('Correlation ID proof-' + process.argv[2]).waitFor();

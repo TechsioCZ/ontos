@@ -59,7 +59,7 @@ export const shippingIdentity = revision(
 export const inventoryIdentity = revision(
   'inventory',
   Schema.Struct({
-    methods: Schema.Array(Schema.Tuple([Schema.String, Schema.Int])),
+    methods: Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
     scope: Schema.String,
   }),
 );
