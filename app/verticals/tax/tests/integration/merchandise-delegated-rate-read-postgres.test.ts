@@ -1,4 +1,4 @@
-import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
+import { provisionFixtureStaffSearch, testActionAccessScopeIds } from '@app/core-runtime/testing/actions';
 // @effect-diagnostics strictEffectProvide:off -- Integration test entrypoint composes its layers once; expires: 2027-03-31.
 /*
  * Merchandise prices goods with the VAT rates Tax publishes for the selling company. This proves that call
@@ -400,12 +400,21 @@ it.live(
           ...(yield* environmentTestAccessTarget),
           holders: [
             {
-              capabilityKeys: ['commerce.tax.tax-rule.create', 'commerce.tax.seller-vat-regime-declaration.declare'],
+              capabilityKeys: ['commerce.tax.seller-vat-regime-declaration.declare'],
               principalId: realm.author.principalId,
             },
             { capabilityKeys: ['demo.merchandise.api-records.read'], principalId: realm.staff.principalId },
           ],
           legalEntityIds: [realm.payerCompanyId, realm.nonPayerCompanyId],
+          tenantId: realm.tenantId,
+        });
+
+        const createCapability = 'commerce.tax.tax-rule.create';
+        yield* grantTestTenantRoleAccess({
+          ...(yield* environmentTestAccessTarget),
+          assignmentScope: 'companies',
+          holders: [{ capabilityKeys: [createCapability], principalId: realm.author.principalId }],
+          legalEntityIds: [realm.payerCompanyId],
           tenantId: realm.tenantId,
         });
 
@@ -433,6 +442,8 @@ it.live(
         const createRule = Effect.fn('TaxMerchandiseDelegation.createRule')(function* createRule(
           code: string,
           ratePercent: string,
+          credential: string,
+          correlationId: string,
         ) {
           return yield* throughTax(
             executeCreateTaxRuleWithAuthorization(
@@ -450,14 +461,39 @@ it.live(
                 reason: 'Czech VAT rate for the selling company',
                 stableCode: code,
               },
-              yield* asAuthor(realm.payerCompanyId),
-              yield* correlation,
+              credential,
+              correlationId,
               yield* write,
             ),
           );
         });
-        const standard = yield* createRule(STANDARD, '21');
-        const reduced = yield* createRule(REDUCED, '12');
+        expect(
+          yield* statusOf(createRule(STANDARD, '21', yield* asStaff(realm.payerCompanyId), yield* correlation)),
+        ).toBe(403);
+        const refused = yield* correlation;
+        const allowed = yield* correlation;
+        expect(yield* statusOf(createRule(STANDARD, '21', yield* asAuthor(realm.nonPayerCompanyId), refused))).toBe(
+          403,
+        );
+        const standard = yield* createRule(STANDARD, '21', yield* asAuthor(realm.payerCompanyId), allowed);
+        const { principalId } = realm.author;
+        const { legalEntityScopeIds } = testActionAccessScopeIds({
+          legalEntityIds: [realm.payerCompanyId, realm.nonPayerCompanyId],
+          principalId,
+          tenantId: realm.tenantId,
+        });
+        const evidence = yield* admin.unsafe(
+          'select correlation_id, outcome, actor_principal_id, capability_key, scope_id from core.access_decision_logs where tenant_id = $1 and correlation_id in ($2, $3) order by correlation_id = $3',
+          [realm.tenantId, refused, allowed],
+        );
+        const actor = { actor_principal_id: principalId, capability_key: createCapability };
+        const admitted = { ...actor, correlation_id: allowed, outcome: 'ALLOWED', scope_id: legalEntityScopeIds[0] };
+        expect(evidence).toEqual([
+          { ...actor, correlation_id: refused, outcome: 'DENIED', scope_id: legalEntityScopeIds[1] },
+          admitted,
+          admitted,
+        ]);
+        const reduced = yield* createRule(REDUCED, '12', yield* asAuthor(realm.payerCompanyId), yield* correlation);
         expect([standard.created, reduced.created]).toEqual([true, true]);
         const declare = Effect.fn('TaxMerchandiseDelegation.declare')(function* declare(
           companyId: string,
