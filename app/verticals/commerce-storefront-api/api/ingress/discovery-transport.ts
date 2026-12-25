@@ -19,6 +19,17 @@ export class RetailReadWindow {
     this.until = until;
   }
 
+  /** A window for reads that run beside this one's: each window judges only its own dispatch and receipt. */
+  beside() {
+    return new RetailReadWindow(this.checkedAt, this.until);
+  }
+
+  /** Takes the clock and the leases of a window beside this one, once its answer is used. */
+  join({ checkedAt, until }: RetailReadWindow) {
+    this.checkedAt = Math.max(this.checkedAt, checkedAt);
+    this.until = Math.min(this.until, until);
+  }
+
   shorten(end: DateTime.Utc) {
     this.until = Math.min(this.until, DateTime.toEpochMillis(end));
     return this.checkedAt < this.until;

@@ -113,17 +113,20 @@ import { AdmittedRouteDeadline, channelRouteOwnerAttempts, listingQuestionOwnerA
 import { discoveryTransport, listingRoute, RetailReadWindow } from './discovery-transport.ts';
 import type { SearchRouteKey } from './discovery-transport.ts';
 import { mapSearchReadFailure, searchStateRefusals, searchUnavailable } from './search-outcome-mapping.ts';
-import { readListingStock } from './listing-stock.ts';
+import { readListingStock, stockAnsweredBy } from './listing-stock.ts';
+import type { NamedRoster } from './listing-stock.ts';
 import { passingListing, stockedRetailListing } from './listing-live-filters.ts';
 import { inStockCount, liveFacets } from './listing-metric-facets.ts';
 import type { LiveCounting, LiveFacets } from './listing-metric-facets.ts';
 import type { StockedRetailListing } from './listing-live-filters.ts';
 import { stockedFullSearch, stockedListing, stockQuestionTooLarge, withInStockCount } from './listing-stock-answer.ts';
 import type { ListingStockInput, StockRefusal } from './listing-stock-answer.ts';
+import { beginOwnerWork } from './overlapped-owner-work.ts';
 import { purchaseContextFor } from './purchasing-context.ts';
 import { attachRetailPrices, orderRetailPrices, rangedProducts, retailPriceDomains } from './retail-display-prices.ts';
 import { sameRetailListing } from './retail-listing-identity.ts';
 import {
+  customerPriceContext,
   PRICING_ANSWER_RESERVE_MILLIS,
   readRetailPricingAlternatives,
   retailHop,
@@ -815,12 +818,24 @@ const audienceOf = (selected: Effect.Success<ReturnType<typeof audienceSelection
 
 type SearchListing = Effect.Success<ReturnType<typeof executeStorefrontProductSearchWithAuthorization>>;
 
-/** Private first-page read. Pricing is consumed once, between two independently authorized observations. */
+/** What is known of a priced listing while its renewed observation still runs: nothing of it may be answered yet. */
+interface UnconfirmedListing {
+  readonly listing: Extract<SearchListing, { readonly state: 'results' }>;
+  readonly market: StorefrontPurchasingContextView;
+  readonly until: number;
+}
+
+/**
+ * Private first-page read. Pricing is consumed once, between two independently authorized observations. The customer's
+ * price context is read beside the first observation and taken only after it. `besideRenewal` starts what the caller
+ * reads beside the renewed observation, which decides alone whether any of it may be used.
+ */
 export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRetailListing')(
-  function* readVerifiedRetailListing(
+  function* readVerifiedRetailListing<Begun, Requirements>(
     payload: StorefrontProductSearchRequest,
     channel: StorefrontCustomerChannelContext,
     finishBy: number,
+    besideRenewal: (priced: UnconfirmedListing) => Effect.Effect<Begun, never, Requirements>,
   ) {
     const unavailable = () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
     if (
@@ -862,7 +877,6 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
     const unpricedAnswer = Effect.fnUntraced(function* unpricedAnswer(
       listing: Extract<SearchListing, { readonly state: 'results' }>,
       first: boolean,
-      discoveryProof: string,
     ) {
       const { hits, next, total } = listing.products;
       if (
@@ -874,7 +888,7 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
         (intent.facets === 'include') === (listing.facets !== undefined) &&
         window.accepts(yield* Clock.currentTimeMillis)
       ) {
-        return { empty: true, listing, proof: discoveryProof } as const;
+        return { empty: true, listing } as const;
       }
       if (
         listing.retailPricingDeclined !== undefined ||
@@ -885,7 +899,7 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
       }
       return yield* unavailable();
     });
-    const observe = Effect.fnUntraced(function* observe(renewal?: {
+    const prove = Effect.fnUntraced(function* prove(renewal?: {
       readonly proof: string;
       readonly validUntil: DateTime.Utc;
     }) {
@@ -897,12 +911,18 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
       if (!window.shorten(proof.expiresAt)) {
         return yield* unavailable();
       }
+      return proof;
+    });
+    const observe = Effect.fnUntraced(function* observe(
+      proof: Effect.Success<ReturnType<typeof prove>>,
+      first: boolean,
+    ) {
       // Only the first observation reads the facet hypotheses: the renewed one confirms the same page.
       const { metricFacets: _hypotheses, ...confirmed } = intent;
       const question = yield* ownerQuestion(
         SearchListingRequestSchema,
         {
-          ...(renewal === undefined ? intent : confirmed),
+          ...(first ? intent : confirmed),
           retail: { discoveryProof: proof.discoveryProof, marketId: retail.marketId, pricing: 'one_unit' as const },
         },
         channel,
@@ -920,7 +940,7 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
         return yield* unavailable();
       }
       if (listing.retailPricing === undefined) {
-        return yield* unpricedAnswer(listing, renewal === undefined, proof.discoveryProof);
+        return yield* unpricedAnswer(listing, first);
       }
       const { catalog, context, validUntil } = listing.retailPricing;
       if (
@@ -938,9 +958,15 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
       ) {
         return yield* unavailable();
       }
-      return { empty: false, listing, proof: proof.discoveryProof } as const;
+      return { empty: false, listing } as const;
     });
-    const original = yield* observe();
+    const proof = yield* prove();
+    // The profile is proven and the context names no Product, so it need not wait for the page. It runs on a window of
+    // its own; its answer or refusal counts only once the page is verified, exactly where it was asked before.
+    const contextWindow = window.beside();
+    const begunContext = yield* beginOwnerWork(customerPriceContext(channel, retail, contextWindow));
+    const customerContext = begunContext.answer.pipe(Effect.ensuring(Effect.sync(() => window.join(contextWindow))));
+    const original = yield* observe(proof, true);
     if (original.empty) {
       return { kind: 'empty' as const, listing: original.listing, pairs: [], window, withoutPrice: [] };
     }
@@ -949,8 +975,8 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
       original.listing,
       retail,
       languageTag,
-      window.until,
       window,
+      customerContext,
     ).pipe(
       Effect.catchTag('RetailPricesUnavailable', ({ reason }) =>
         notePartialReason(reason).pipe(Effect.andThen(Effect.undefined)),
@@ -969,11 +995,22 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
       }
       return { kind: 'unpriced' as const, listing: original.listing, pairs: [], window, withoutPrice: [] };
     }
-    const renewed = yield* observe({ proof: original.proof, validUntil: priced.validUntil });
+    const { begun, renewed } = yield* besideRenewal({
+      listing: original.listing,
+      market: priced.market,
+      until: window.until,
+    }).pipe(
+      Effect.bindTo('begun'),
+      Effect.bind('renewed', () =>
+        prove({ proof: proof.discoveryProof, validUntil: priced.validUntil }).pipe(
+          Effect.flatMap((renewedProof) => observe(renewedProof, false)),
+        ),
+      ),
+    );
     if (!sameRetailListing(original.listing, renewed.listing) || !window.accepts(yield* Clock.currentTimeMillis)) {
       return yield* unavailable();
     }
-    return { ...priced, kind: 'priced' as const, validUntil: DateTime.makeUnsafe(window.until), window };
+    return { ...priced, begun, kind: 'priced' as const, validUntil: DateTime.makeUnsafe(window.until), window };
   },
 );
 
@@ -1180,19 +1217,33 @@ const stockFinishBy = Effect.fnUntraced(function* stockFinishBy(
   );
 });
 
-/**
- * The stock question of a released page (#1687, #1696, #1767). It is refused before Availability is asked when it is
- * too large; otherwise Availability is asked once for the Variants of Search's Catalog roster, in the Market's display
- * purchasing context. A stocked answer without a roster is Search's failure.
- */
-const readPageStock = Effect.fnUntraced(function* readPageStock(
+/** Availability asked once for a named roster, in the Market's display purchasing context. */
+const askPageStock = Effect.fnUntraced(function* askPageStock(
   channel: StorefrontChannelRequestContext,
   marketId: string,
+  products: NamedRoster,
+  finishBy: number,
+  issued?: StorefrontPurchasingContextView,
+) {
+  // A context this request already issued for the Market is asked in, never asked for again.
+  const purchasingContext =
+    issued === undefined
+      ? (yield* purchaseContextFor(channel, marketId, finishBy)).purchasingContext
+      : Effect.succeed(issued);
+  return yield* readListingStock(channel, marketId, products, purchasingContext, finishBy);
+});
+
+/**
+ * The stock question of a released page (#1687, #1696, #1767). It is refused before Availability is asked when it is
+ * too large; otherwise `answerOf` answers it for the Variants of Search's Catalog roster. A stocked answer without a
+ * roster is Search's failure.
+ */
+const readPageStock = Effect.fnUntraced(function* readPageStock<Failure, Requirements>(
+  channel: StorefrontChannelRequestContext,
   roster: StorefrontStockRoster | undefined,
   page: Parameters<typeof stockQuestionTooLarge>[0],
   filter: StorefrontSearchStockFilter | undefined,
-  finishBy: number,
-  issued?: StorefrontPurchasingContextView,
+  answerOf: (products: NamedRoster) => Effect.Effect<ListingStockInput['answered'], Failure, Requirements>,
 ) {
   if (roster === undefined) {
     return yield* refuseOwnerFailure(channel, searchUnavailable);
@@ -1204,20 +1255,27 @@ const readPageStock = Effect.fnUntraced(function* readPageStock(
     const unasked: ListingStockInput = { answered: Option.none(), filter, roster };
     return unasked;
   }
-  // A context this request already issued for the Market is asked in, never asked for again.
-  const purchasingContext =
-    issued === undefined
-      ? (yield* purchaseContextFor(channel, marketId, finishBy)).purchasingContext
-      : Effect.succeed(issued);
-  const answered = yield* readListingStock(channel, marketId, roster.products, purchasingContext, finishBy);
-  const input: ListingStockInput = { answered, filter, roster };
+  const input: ListingStockInput = { answered: yield* answerOf(roster.products), filter, roster };
   return input;
 });
 
+/** The roster Availability may be asked about before the page is confirmed: none where the question will be refused. */
+const askableRoster = (
+  { hits, next, stock: roster, total }: ProductPage,
+  filter: StorefrontSearchStockFilter | undefined,
+  tenantId: string,
+) =>
+  roster?.state === 'named' &&
+  !stockQuestionTooLarge({ items: hits, nextCursor: next, total: total?.value }, roster, filter) &&
+  hits.every(({ identity }) => identity.productRef.tenantId === tenantId)
+    ? roster.products
+    : undefined;
+
 /**
  * A signed-in priced listing (#1687, #1767): the verified page, its prices and, when asked, its stock. Stock is read
- * once for the Variants of the priced roster, after the renewed observation and within the priced answer's window, in
- * the Market's purchasing context the pricing already issued. A priced listing that asks no stock needs one owner
+ * once for the Variants of the priced roster, beside the renewed observation and within the priced answer's window, in
+ * the Market's purchasing context the pricing already issued. Only a renewal that confirms the page releases that
+ * stock; otherwise its answer, failure and delay are dropped. A priced listing that asks no stock needs one owner
  * attempt fewer.
  */
 const answerPricedList = Effect.fnUntraced(function* answerPricedList(
@@ -1236,36 +1294,48 @@ const answerPricedList = Effect.fnUntraced(function* answerPricedList(
   if (admitted.value.maxOwnerAttempts < attempts) {
     return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
   }
+  const stockRequest = payload.stock;
+  const stockFilter = payload.filters?.stock;
+  /** Availability shares Pricing's absolute cutoff, not the earlier optional-work cutoff of a standalone stock lookup. */
+  const askStock = (
+    marketId: string,
+    products: NamedRoster,
+    finishBy: number,
+    issued?: StorefrontPurchasingContextView,
+  ) =>
+    discoveryTransport(listingRoute).pipe(
+      Effect.flatMap((transport) =>
+        askPageStock(channel, marketId, products, finishBy, issued).pipe(Effect.provideContext(transport)),
+      ),
+      Effect.updateService(RequestDeadline, () => Option.some(finishBy)),
+    );
   const verified = yield* readVerifiedRetailListing(
     payload,
     { ...channel, customer: channel.customer },
     channel.startedAtMillis + admitted.value.deadlineMillis,
+    ({ listing, market, until }) => {
+      const products =
+        stockRequest === undefined ? undefined : askableRoster(listing.products, stockFilter, channel.tenantId);
+      return stockRequest === undefined || products === undefined
+        ? Effect.undefined
+        : beginOwnerWork(askStock(stockRequest.marketId, products, until - PRICING_ANSWER_RESERVE_MILLIS, market));
+    },
   );
   const { listing, window } = verified;
   const projected = yield* projectProductSearchAnswer(listing, channel, payload);
   if (listing.state !== 'results' || projected.state !== 'results') {
     return yield* unavailable();
   }
-  // Availability must wait for renewal. It shares Pricing's absolute cutoff, not the earlier
-  // optional-work cutoff of a standalone stock lookup. Renewal may have shortened the lease.
+  // The renewal may have shortened the lease. An answer without prices had no renewal, so its stock is asked only now.
   const stockFinish = window.until - PRICING_ANSWER_RESERVE_MILLIS;
-  const stockRequest = payload.stock;
+  const begunStock = verified.kind === 'priced' ? verified.begun : undefined;
   const stock =
     stockRequest === undefined
       ? undefined
-      : yield* discoveryTransport(listingRoute).pipe(
-          Effect.flatMap((transport) =>
-            readPageStock(
-              channel,
-              stockRequest.marketId,
-              listing.products.stock,
-              projected,
-              payload.filters?.stock,
-              stockFinish,
-              verified.kind === 'priced' ? verified.market : undefined,
-            ).pipe(Effect.provideContext(transport)),
-          ),
-          Effect.updateService(RequestDeadline, () => Option.some(stockFinish)),
+      : yield* readPageStock(channel, listing.products.stock, projected, stockFilter, (products) =>
+          begunStock === undefined
+            ? askStock(stockRequest.marketId, products, stockFinish)
+            : stockAnsweredBy(begunStock.answer, stockFinish),
         );
   const answer = retailAnswer(projected, verified, listing.retailPricing, payload, {
     context: { ...stated('metricFacets', listing.metricFacets), scope: listing.metricScope },
@@ -1283,7 +1353,7 @@ const answerPricedList = Effect.fnUntraced(function* answerPricedList(
     return yield* unavailable();
   }
   return response;
-});
+}, Effect.scoped);
 
 /** The Product listing: a query, a browse of filters, or both, with sort, facets and a page. */
 export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* answerSearchList(
@@ -1321,13 +1391,9 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
   ) {
     return yield* answerable(StorefrontProductSearchResponseSchema, channel)(projected);
   }
-  const stock = yield* readPageStock(
-    channel,
-    payload.stock.marketId,
-    answer.products.stock,
-    projected,
-    payload.filters?.stock,
-    finishBy,
+  const { marketId } = payload.stock;
+  const stock = yield* readPageStock(channel, answer.products.stock, projected, payload.filters?.stock, (products) =>
+    askPageStock(channel, marketId, products, finishBy),
   );
   const live: LiveQuestion = {
     context: { ...stated('metricFacets', answer.metricFacets), scope: answer.metricScope },
@@ -1373,15 +1439,11 @@ export const answerSearchFull = Effect.fn('StorefrontSearch.full')(function* ans
   ) {
     return yield* answerable(StorefrontSearchResponseSchema, channel)(projected);
   }
+  const { marketId } = payload.stock;
   const stocked = stockedFullSearch(
     projected,
-    yield* readPageStock(
-      channel,
-      payload.stock.marketId,
-      answer.products.stock,
-      projected.products,
-      payload.filters?.stock,
-      finishBy,
+    yield* readPageStock(channel, answer.products.stock, projected.products, payload.filters?.stock, (products) =>
+      askPageStock(channel, marketId, products, finishBy),
     ),
   );
   if (stocked.kind === 'refuse') {

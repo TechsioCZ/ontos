@@ -20,7 +20,8 @@ import {
   channelOutboundTransport,
   refuseOwnerFailure,
 } from './channel-gateway.ts';
-import { discoveryTransport, listingRoute, RetailReadWindow } from './discovery-transport.ts';
+import { discoveryTransport, listingRoute } from './discovery-transport.ts';
+import type { RetailReadWindow } from './discovery-transport.ts';
 import { StorefrontPartialReasonSchema } from './channel-telemetry.ts';
 import type { StorefrontPartialReason } from './channel-telemetry.ts';
 import { mapOwnerReadFailure } from './owner-outcome-mapping.ts';
@@ -68,10 +69,9 @@ const pricesUnavailable = (reason: StorefrontPartialReason) => Effect.fail(new R
  * checked by Customer Context alone. A context that cannot be issued is a declared refusal: this read has no price to
  * state without it.
  */
-const customerPriceContext = Effect.fn('RetailPricingAlternatives.context')(function* customerContext(
+const issueCustomerPriceContext = Effect.fn('RetailPricingAlternatives.context')(function* customerContext(
   channel: StorefrontCustomerChannelContext,
-  marketId: string,
-  profileId: string,
+  { marketId, retailProfileId: profileId }: StorefrontProductSearchRetail,
   window: RetailReadWindow,
 ) {
   const workload = yield* retailHop(
@@ -84,8 +84,8 @@ const customerPriceContext = Effect.fn('RetailPricingAlternatives.context')(func
     window,
     callStorefrontOwner(channel, storefrontContextCall(channel, marketId, workload)),
   );
-  // Search already verified the Retail page. Only Pricing's currency-support outage can
-  // leave that page unpriced here; a failed Customer Context call still refuses the request.
+  // Only Pricing's currency-support outage can leave the page Search verified unpriced here; a failed Customer Context
+  // call still refuses the request.
   if (market.outcome === 'PRICING_CURRENCY_SUPPORT_UNAVAILABLE') {
     return yield* pricesUnavailable('pricing_unavailable');
   }
@@ -135,6 +135,18 @@ const customerPriceContext = Effect.fn('RetailPricingAlternatives.context')(func
   }
   return { customerExpiry: customerExpiry.value, market, view };
 });
+
+/** The customer's price context over the listing's own transport. It names no Product, so it may run beside Search. */
+export const customerPriceContext = (
+  channel: StorefrontCustomerChannelContext,
+  retail: StorefrontProductSearchRetail,
+  window: RetailReadWindow,
+) =>
+  discoveryTransport(listingRoute, undefined, window).pipe(
+    Effect.flatMap((transport) =>
+      issueCustomerPriceContext(channel, retail, window).pipe(Effect.provideContext(transport)),
+    ),
+  );
 
 type Listing = typeof StorefrontProductSearchResponseSchema.Type;
 const isListing = Schema.is(StorefrontProductSearchResponseSchema);
@@ -393,13 +405,11 @@ const dispatchPricing = Effect.fnUntraced(function* dispatchPricing(
 const askPricing = Effect.fnUntraced(function* askPricing(
   channel: StorefrontCustomerChannelContext,
   retailPricing: RetailListingPricing,
-  retail: StorefrontProductSearchRetail,
   window: RetailReadWindow,
+  customerContext: ReturnType<typeof customerPriceContext>,
 ) {
   const unavailable = () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
-  const context = yield* customerPriceContext(channel, retail.marketId, retail.retailProfileId, window).pipe(
-    Effect.provideContext(yield* discoveryTransport(listingRoute, undefined, window)),
-  );
+  const context = yield* customerContext;
   const nowAtRequest = yield* DateTime.now;
   if (!window.accepts(DateTime.toEpochMillis(nowAtRequest))) {
     return yield* unavailable();
@@ -424,22 +434,24 @@ const askPricing = Effect.fnUntraced(function* askPricing(
   return { answer, checkedAt, dispatchedAt, market, pairs, request, retailPricing, validUntil: expires, withoutPrice };
 });
 
-/** Three single-use grants from the listing budget: storefront Market, customer context, customer Pricing. */
+/**
+ * The customer's prices of one verified listing: one Pricing grant and call, in the customer's price context
+ * (`customerPriceContext`), which is taken only once the listing is admitted.
+ */
 export const readRetailPricingAlternatives = Effect.fn('RetailPricingAlternatives.read')(function* read(
   channel: StorefrontCustomerChannelContext,
   listing: Listing,
   retail: StorefrontProductSearchRetail,
   languageTag: string,
-  finishBy: number,
-  window: RetailReadWindow = new RetailReadWindow(channel.startedAtMillis, finishBy),
+  window: RetailReadWindow,
+  customerContext: ReturnType<typeof customerPriceContext>,
 ) {
   const unavailable = () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   const inherited = yield* RequestDeadline;
   const deadline = DateTime.make(
     Math.min(
-      finishBy,
       window.until,
-      Option.getOrElse(inherited, () => finishBy),
+      Option.getOrElse(inherited, () => window.until),
     ),
   );
   const start = yield* DateTime.now;
@@ -472,7 +484,7 @@ export const readRetailPricingAlternatives = Effect.fn('RetailPricingAlternative
   if (!window.shorten(cutoff)) {
     return yield* unavailable();
   }
-  const priced = yield* askPricing(channel, retailPricing, retail, window).pipe(
+  const priced = yield* askPricing(channel, retailPricing, window, customerContext).pipe(
     Effect.timeoutOrElse({ duration: DateTime.distance(start, cutoff), orElse: unavailable }),
   );
   return { ...priced, listing };

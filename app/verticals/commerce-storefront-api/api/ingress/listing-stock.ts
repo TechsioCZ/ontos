@@ -9,7 +9,7 @@ import { Clock, Duration, Effect, Option, Redacted, Schema } from 'effect';
 import { channelOutboundTransport } from './channel-gateway.ts';
 import { millis, sameContext, sameGuest } from './product-availability.ts';
 
-type NamedRoster = Extract<StorefrontStockRoster, { readonly state: 'named' }>['products'];
+export type NamedRoster = Extract<StorefrontStockRoster, { readonly state: 'named' }>['products'];
 type IssuedView = Extract<StorefrontPurchasingContextView, { outcome: 'ISSUED' }>;
 type SetItems = readonly AvailabilitySetItem[];
 
@@ -76,6 +76,26 @@ const askListingStock = Effect.fn('StorefrontSearch.askListingStock')(function* 
 });
 
 /**
+ * Availability's answer when it came by `finishBy`: any refusal, failure or lateness leaves no stock. Stock begun beside
+ * the renewed observation is taken after it under the cutoff the renewal left, so a lease the renewal shortened ends
+ * that read exactly as it ends one asked only now.
+ */
+export const stockAnsweredBy = Effect.fnUntraced(function* stockAnsweredBy<
+  Failure extends { readonly _tag: string },
+  Requirements,
+>(answer: Effect.Effect<Option.Option<SetItems>, Failure, Requirements>, finishBy: number) {
+  const remaining = finishBy - (yield* Clock.currentTimeMillis);
+  if (remaining <= 0) {
+    return Option.none<SetItems>();
+  }
+  return yield* answer.pipe(
+    Effect.timeout(Duration.millis(remaining)),
+    Effect.tapError(({ _tag }) => Effect.logWarning('The listing stock was not answered', { failure: _tag })),
+    Effect.orElseSucceed(() => Option.none<SetItems>()),
+  );
+});
+
+/**
  * The stock of one listed page: one Availability set read for every Variant Search's Catalog roster names, informational
  * and live, in the storefront's display purchasing context of the Market. Any refusal, failure or lateness leaves no
  * stock, never a negative. A roster without Variants asks nothing.
@@ -100,7 +120,6 @@ export const readListingStock = Effect.fn('StorefrontSearch.listingStock')(funct
   if (!(channel.startedAtMillis <= started && started < finishBy)) {
     return Option.none<SetItems>();
   }
-  const remaining = finishBy - started;
   return yield* purchasingContext.pipe(
     Effect.flatMap((view) =>
       view.outcome === 'ISSUED'
@@ -109,8 +128,6 @@ export const readListingStock = Effect.fn('StorefrontSearch.listingStock')(funct
             outcome: view.outcome,
           }).pipe(Effect.as(Option.none<SetItems>())),
     ),
-    Effect.timeout(Duration.millis(remaining)),
-    Effect.tapError(({ _tag }) => Effect.logWarning('The listing stock was not answered', { failure: _tag })),
-    Effect.orElseSucceed(() => Option.none<SetItems>()),
+    (answer) => stockAnsweredBy(answer, finishBy),
   );
 });
