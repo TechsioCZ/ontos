@@ -211,6 +211,21 @@ afterEach(async () => {
 });
 
 describe("warehouse stock on a product detail read", () => {
+  it("never asks Inventory for a variant supplied only in the chooser URL", async () => {
+    const { GET } = await import("@/app/api/ontos/product-variants/[slug]/route");
+    const foreign = "33333333-3333-4333-8333-333333333333";
+    const request = new Request(
+      `http://shop.test/api/ontos/product-variants/p1?variantIds=${foreign}&variantDetail=${foreign}`,
+    );
+    const response = await inRequest(() =>
+      GET(request, { params: Promise.resolve({ slug: "p1" }) }),
+    );
+    expect(response.status).toBe(200);
+    expect(
+      inventoryReads.flatMap(({ body }) => body.variantRefs.map((ref) => ref.resourceId)),
+    ).toEqual([variantId]);
+  });
+
   it("attaches every warehouse of a linked Catalog Variant in Inventory order", async () => {
     const page = await inRequest(() =>
       readProducts({ pageSize: 1, slug: "p1" }, "full", false, { warehouses: true }),

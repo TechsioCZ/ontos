@@ -57,6 +57,10 @@ const onHand = {
           onHand: { _tag: 'SOURCE_REPORTED', quantity: { amount: '0', unitRef } },
           stockLocation: location('Sklad Brno', 'location-3'),
         },
+        ...['0x10', '1e3'].map((amount) => ({
+          onHand: { _tag: 'SOURCE_REPORTED', quantity: { amount, unitRef } },
+          stockLocation: location('Invalid', amount),
+        })),
         {
           onHand: { _tag: 'NOT_ESTABLISHED', state: 'UNKNOWN' },
           positionRef: { resourceId: 'position-2' },

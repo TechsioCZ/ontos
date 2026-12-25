@@ -283,7 +283,9 @@ Commerce Search reads `COMMERCE_SEARCH_PREVIEW_KEYS` (secret, JSON `[{"id":"<key
 
 On DEV the delivery adds both itself, never replacing a stored value and never printing one. Before each `app` push `ops/zerops-stable/gha-bootstrap.mjs owner-keys` generates `COMMERCE_SEARCH_PREVIEW_KEYS` when the stored owner secrets lack it. After the access catalog publication `ops/zerops-dev/demo-storefront.mjs address-reader` creates `ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS` for the OntOS Demo tenant while it is missing; the `app` reads it from its next start. Entries for the AKROS and N1 Tenants are an operator step ([Workload setup](STOREFRONT_ADDRESS_CONSUMER_API.md#workload-setup)); until a Tenant has one, its Search hits answer their link as unavailable.
 
-Set `ONTOS_STOREFRONT_WAREHOUSE_DISPLAY` on `commerce-storefront-api` for all storefronts on that deployment.
+Set the optional `ONTOS_STOREFRONT_WAREHOUSE_DISPLAY` service variable on Zerops `app`, then restart `app`
+so its owners process inherits the change. Do not set a run value in `zerops.yaml`: it would override the
+service variable. The `commerce-storefront-api` owner applies it to all storefronts on that deployment.
 `availability` (also unset or unrecognized) lists only warehouses with positive stock, without amounts.
 `quantity` includes their exact amounts. `hidden` skips Inventory and returns no items. This affects the
 warehouse list only, not purchase limits or checkout.

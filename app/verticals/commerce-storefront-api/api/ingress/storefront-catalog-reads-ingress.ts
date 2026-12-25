@@ -10,6 +10,7 @@ import type {
   StorefrontInventoryOnHandSchema,
 } from '@app/commerce-storefront-api-contracts/storefront-catalog-reads';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ExactStockQuantityAmountSchema } from '@app/shared-contracts/stock-quantity';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Config, Effect, Match, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
@@ -51,6 +52,8 @@ const ownerItemSchema = Schema.Struct({
 });
 const ownerAnswerSchema = Schema.Struct({ items: Schema.Array(ownerItemSchema) });
 
+const isStockAmount = Schema.is(ExactStockQuantityAmountSchema);
+
 const quantityOf = (onHand: (typeof ownerPositionSchema.Type)['onHand']): string | null =>
   Match.value(onHand).pipe(
     Match.tag('SOURCE_REPORTED', 'OWNER_RECORDED', ({ quantity }) => quantity.amount),
@@ -66,7 +69,7 @@ const inventoryAnswer = (
   items: answer.items.map((item) => ({
     positions: (item.positions ?? []).flatMap(({ onHand, stockLocation }) => {
       const quantity = quantityOf(onHand);
-      if (quantity === null || !Number.isFinite(Number(quantity)) || Number(quantity) <= 0) {
+      if (!isStockAmount(quantity) || quantity === '0') {
         return [];
       }
       return display === 'quantity'
