@@ -21,7 +21,17 @@ import type { CheckoutContext, DeliveryServices } from './owner-evidence.ts';
 
 export const deliveryServices = (transaction: ScopedTransactionExecutor) => {
   const { current, serviceDecision } = deliveryConfigurationForTransaction(transaction);
-  return Effect.succeed({ current, serviceDecision });
+  // The staff configuration can include test accounts. Customer reads must never use those routes.
+  return Effect.succeed({
+    current: () =>
+      current().pipe(
+        Effect.map(({ providers, ...configuration }) => ({
+          ...configuration,
+          providers: providers.filter(({ route }) => route.environment === 'PRODUCTION'),
+        })),
+      ),
+    serviceDecision,
+  });
 };
 type DeliveryContext = ReadHandlerContext<{
   current: () => Effect.Effect<

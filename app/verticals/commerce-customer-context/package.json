@@ -79,7 +79,6 @@
     "./api/pricing-purchase-context-verification/client": "./src/api/pricing-purchase-context-verification-client.ts",
     "./api/privacy-retention-obligations": "./shared/apis/privacy-retention-obligations.ts",
     "./api/privacy-retention-obligations/client": "./src/api/privacy-retention-obligations-client.ts",
-    "./api/purchasing-context-resolution": "./shared/purchasing-context-resolution.ts",
     "./api/purchase-proposal-basis": "./shared/apis/purchase-proposal-basis.ts",
     "./api/purchase-proposal-basis/client": "./src/api/purchase-proposal-basis-client.ts",
     "./api/remove-saved-address-action": "./shared/apis/remove-saved-address-action.ts",

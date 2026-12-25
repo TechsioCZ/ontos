@@ -1,4 +1,4 @@
-import { Effect, Schema } from 'effect';
+import { Effect, Predicate, Schema } from 'effect';
 import { DeliveryConfigurationUnavailable } from '../../shared/domain/configuration-unavailable.ts';
 import { TestClock } from 'effect/testing';
 import { it, expect } from 'effect-rstest';
@@ -69,5 +69,27 @@ it.effect('rejects configuration races and expires offers while an owner lookup 
     expect(yield* Effect.flip(assessDeliveryCheckout(request, { ...context, services: racing }))).toMatchObject({
       code: 'read_handler_unavailable',
     });
+  }),
+);
+
+it.effect('discards an offer when the exact Cart changes during the lookup', () =>
+  Effect.gen(function* cartRace() {
+    yield* TestClock.setTime(10);
+    const sources = simulatedOwners();
+    const before = yield* sources.checkout(request);
+    let { purchase } = before;
+    const changing = {
+      ...sources,
+      checkout: () => Effect.succeed({ ...before, purchase }),
+      service: (input: Parameters<typeof sources.service>[0]) => {
+        purchase = { ...purchase, cartRevision: '2' };
+        return sources.service(input);
+      },
+    };
+    const answer = yield* assessDeliveryCheckout(request, {
+      ...context,
+      services: { ...context.services, sources: changing },
+    });
+    expect(Predicate.isTagged(answer.result, 'BLOCKED') && answer.result.reason).toBe('STALE');
   }),
 );

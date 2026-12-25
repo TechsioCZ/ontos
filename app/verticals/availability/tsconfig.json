@@ -36,6 +36,9 @@
       "path": "../../packages/core-runtime"
     },
     {
+      "path": "../../packages/commerce-customer-context-contracts"
+    },
+    {
       "path": "../commerce-customer-context"
     },
     {
