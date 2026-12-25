@@ -65,7 +65,8 @@ import {
   PricingLineSchema,
   PricingUnitBasisSchema,
 } from '@app/pricing-contracts/pricing-decision';
-import { Context, DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Context, DateTime, Deferred, Effect, Fiber, Match, Option, Schema } from 'effect';
+import type { Scope } from 'effect';
 
 import type {
   InterpretPricingDiscountApplicabilityInput,
@@ -155,6 +156,12 @@ export interface CurrentPricingDecisionAttemptSourceResult {
   readonly requiredOwnerRefs: CurrentPricingDecisionRequiredOwnerRefs;
 }
 
+/** The Prices an attempt found for every ordered line, and when that attempt was requested. */
+export interface CurrentPricingDecisionFoundPrices {
+  readonly exactPrices: readonly ExactPriceFoundResolution[];
+  readonly requestedAt: PricingEvaluationAttempt['snapshot']['requestedAt'];
+}
+
 /**
  * Opens one fresh owner snapshot for the whole candidate. Implementations must reread every line;
  * a second ordinal cannot patch or reuse any part of the first result.
@@ -164,6 +171,8 @@ export interface CurrentPricingDecisionAttemptSourcePort {
     request: CurrentPricingDecisionRequest,
     trustedScope: CurrentPricingDecisionTrustedScope,
     ordinal: 1 | 2,
+    /** Told once, as soon as every line has its Price; what that Price still has to prove goes on meanwhile. */
+    onFound?: (found: CurrentPricingDecisionFoundPrices) => Effect.Effect<void>,
   ) => Effect.Effect<CurrentPricingDecisionAttemptSourceResult, CurrentPricingDecisionOwnerReadFailure>;
 
   /** Rebinds an applied Tier through a new genuine Catalog compatibility receipt. */
@@ -272,10 +281,21 @@ export interface CurrentPricingDecisionExternalOwnerEvidenceSnapshot {
   readonly retained: PricingRetainedExternalOwnerEvidence;
 }
 
+/** What the calculation the evidence is read for came to. */
+export interface CurrentPricingDecisionCalculated {
+  readonly attempt: PricingEvaluationAttempt;
+  readonly commercialTotal: PricingCommercialTotalReady;
+}
+
+/**
+ * Owners are asked while Pricing still calculates, each as soon as its question is known: about the request itself at
+ * once, about a found Price when it is `found`. The snapshot closes, and any refusal is given, only after
+ * `calculated`, so its one validation instant is never earlier than an internal read of the same attempt.
+ */
 export interface CurrentPricingDecisionExternalOwnerEvidencePort {
   readonly loadFresh: (input: {
-    readonly attempt: PricingEvaluationAttempt;
-    readonly commercialTotal: PricingCommercialTotalReady;
+    readonly calculated: Effect.Effect<CurrentPricingDecisionCalculated>;
+    readonly found: Effect.Effect<CurrentPricingDecisionFoundPrices>;
     readonly purchaseContextEvidence: CurrentPricingDecisionSubjectAuthorityEvidence;
     readonly request: CurrentPricingDecisionRequest;
   }) => Effect.Effect<CurrentPricingDecisionExternalOwnerEvidenceSnapshot, CurrentPricingDecisionOwnerReadFailure>;
@@ -859,8 +879,26 @@ const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.lo
     request: CurrentPricingDecisionRequest,
     trustedScope: CurrentPricingDecisionTrustedScope,
     ordinal: 1 | 2,
-  ): Effect.fn.Return<CurrentPricingDecisionWholeAttempt> {
-    const opened = yield* effectEither(dependencies.attemptSource.loadFresh(request, trustedScope, ordinal));
+  ): Effect.fn.Return<CurrentPricingDecisionWholeAttempt, never, Scope.Scope> {
+    const found = yield* Deferred.make<CurrentPricingDecisionFoundPrices>();
+    const calculated = yield* Deferred.make<CurrentPricingDecisionCalculated>();
+    const ownerEvidence = dependencies.externalOwnerEvidence.loadFresh({
+      calculated: Deferred.await(calculated),
+      found: Deferred.await(found),
+      purchaseContextEvidence: trustedScope.purchaseContextEvidence,
+      request,
+    });
+    // An owner may answer only a request made before it is asked. When the caller made it, owners are asked beside
+    // Pricing's own reads; otherwise the attempt source makes it, and a purchase without a Price asks nobody.
+    // Whatever they answer, or refuse, waits until the calculation is done: an earlier outcome of this attempt wins
+    // and ends the reads.
+    const requested = ordinal === 1 && trustedScope.requestedAt !== undefined;
+    const reading = yield* (requested ? ownerEvidence : Deferred.await(found).pipe(Effect.andThen(ownerEvidence))).pipe(
+      Effect.forkScoped,
+    );
+    const opened = yield* effectEither(
+      dependencies.attemptSource.loadFresh(request, trustedScope, ordinal, (prices) => Deferred.succeed(found, prices)),
+    );
     if (opened.failed) {
       const [ownerRef, ...remainingOwnerRefs] = opened.failure.ownerRefs;
       if (ownerRef === undefined) {
@@ -976,6 +1014,7 @@ const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.lo
       return yield* closeFailure(resolvedLines.failure);
     }
     const readyExactPriceLines = resolvedLines.success;
+    yield* Deferred.succeed(found, { exactPrices: exactFoundPrices, requestedAt: attempt.snapshot.requestedAt });
     const sameFoundPrice = Schema.toEquivalence(ExactPriceFoundResolutionSchema);
     const tierRequests = yield* Effect.forEach(
       readyExactPriceLines,
@@ -1193,14 +1232,8 @@ const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.lo
     if (commercialTotal.outcome !== 'COMMERCIAL_TOTAL_READY') {
       return yield* closeFailure(malformed(requiredOwnerRefs, commercialTotal.failure.message));
     }
-    const externalOwnerEvidence = yield* dependencies.externalOwnerEvidence
-      .loadFresh({
-        attempt,
-        commercialTotal,
-        purchaseContextEvidence: trustedScope.purchaseContextEvidence,
-        request,
-      })
-      .pipe(effectEither);
+    yield* Deferred.succeed(calculated, { attempt, commercialTotal });
+    const externalOwnerEvidence = yield* Fiber.join(reading).pipe(effectEither);
     if (externalOwnerEvidence.failed) {
       return yield* closeFailure(externalOwnerEvidence.failure);
     }
@@ -1269,6 +1302,7 @@ const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.lo
       requiredOwnerRefs,
     };
   },
+  Effect.scoped,
 );
 
 export const makeCurrentPricingDecisionWholeEvaluationService = (dependencies: {

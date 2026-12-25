@@ -21,7 +21,7 @@ import type {
   PricingDecisionOutcome,
   PricingNoApplicablePrice,
 } from '@app/pricing-contracts/pricing-decision';
-import { Context, Effect, Layer, Match, Schema } from 'effect';
+import { Context, Effect, Layer, Match, Option, Schema } from 'effect';
 
 import {
   PricingCatalogMaterialEvidenceFenceGateway,
@@ -531,6 +531,16 @@ const requirePromotionFenceOperation = (key: PricingWholeEvaluationRequirements[
     ),
   );
 
+/** What a first attempt proved, and when its owner proofs were verified together; nothing if it must be repeated. */
+const provenByReady = (ready: CurrentPricingDecisionReadyPublication) =>
+  ready.kind === 'PRICE_RESOLVED'
+    ? { at: ready.materialEvidence.validatedAt, kind: ready.kind }
+    : { at: ready.outcome.proof.currentness.verifiedAt, kind: ready.kind };
+const provenByFirst = ({ attempt }: CurrentPricingDecisionWholeAttempt) =>
+  attempt.kind === 'READY_FOR_FINAL_PUBLICATION'
+    ? Option.some(provenByReady(attempt.publicationRequest))
+    : Option.none();
+
 // Load every first attempt before starting the ordinary publication fences. A retry still
 // loads a wholly new attempt and can move the set's cut past another purchase's fence.
 const prepareAlternative = (
@@ -569,7 +579,7 @@ const prepareAlternative = (
       const result = yield* evaluation.evaluate(request, trusted);
       return { confirmedThrough: result.kind === 'PRICE_RESOLVED' ? confirmedThrough : undefined, result };
     });
-    return { publish };
+    return { proven: provenByFirst(first), publish };
   });
 
 /** Capture the owner's operation guards and local transaction gateway once for publication and replay. */

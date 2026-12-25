@@ -32,7 +32,19 @@ import { GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { NodeCrypto } from '@effect/platform-node';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { Clock, ConfigProvider, Context, DateTime, Effect, Layer, Predicate, Redacted, Ref, Schema } from 'effect';
+import {
+  Clock,
+  ConfigProvider,
+  Context,
+  DateTime,
+  Effect,
+  Layer,
+  Option,
+  Predicate,
+  Redacted,
+  Ref,
+  Schema,
+} from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
@@ -624,7 +636,7 @@ it.live(
                         projection,
                       };
                       const publish = confirm(occurrenceId, result);
-                      return { publish };
+                      return { proven: Option.some({ at: validatedAt, kind: 'PRICE_RESOLVED' as const }), publish };
                     }),
                   ),
               };

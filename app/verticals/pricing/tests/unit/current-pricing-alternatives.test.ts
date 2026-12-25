@@ -2,15 +2,8 @@ import {
   PricingPurchaseContextVerificationRequestSchema,
   PricingPurchaseContextVerificationResponseSchema,
 } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
-import {
-  buildInstalledModuleCatalog,
-  defineTenantModuleEntrypoint,
-  projectOntosModuleOperationContracts,
-} from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
-import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
+import { scriptedPgClientLayer } from '@app/core-runtime/testing/scripted-pg-client';
 import {
   CurrentPricingAlternativesResponseSchema,
   currentPricingAlternativesOperation,
@@ -23,8 +16,7 @@ import { PricingSourceEvidenceVerifiedPresentSchema } from '@app/pricing-contrac
 import { PricingLineSchema } from '@app/pricing-contracts/pricing-decision';
 import type { PricingLine } from '@app/pricing-contracts/pricing-decision';
 import { NodeCrypto } from '@effect/platform-node';
-import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { DateTime, Deferred, Effect, Layer, Redacted, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
@@ -36,8 +28,6 @@ import {
   currentPricingAlternativesRead,
 } from '../../src/api/current-pricing-alternatives.read.ts';
 import { currentPricingDecisionRead } from '../../src/api/current-pricing-decision.read.ts';
-import { pricingManifest } from '../../vertical.manifest.ts';
-import { pricingRegistration } from '../../vertical.registration.ts';
 import {
   CurrentPricingDecisionCustomerContextGatewayIssuer,
   CurrentPricingDecisionSubjectAuthority,
@@ -74,84 +64,18 @@ import { projectPricingCommercialTotal } from '../../src/services/commercial-tot
 import { calculatePricingCommercialTotals } from '../../src/services/commercial-totals.service.ts';
 import { readExactPriceCandidateSetRoutine } from '../../src/services/price-persistence.service.ts';
 import { publishPricingLineValues } from '../../src/services/line-value-publication.service.ts';
+import {
+  connection,
+  execution,
+  scope,
+  sellingLegalEntityId,
+  withTransaction,
+} from './support/alternatives-execution.fixture.ts';
 import { candidateRef, makeIssue779PreRoundScenario } from './support/issue-779-line-value.fixture.ts';
 import { makeIssue788MaterialEvidence } from './support/issue-788-confirmation.fixture.ts';
 import { makeProvenAbsentOutcome } from './support/proven-absence.fixture.ts';
 import { testCompositionRevision, verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
-import {
-  unitPriceCalculationAttempt,
-  unitPriceFixtureEffectiveAt,
-  unitPriceFixtureTenantId,
-} from './support/unit-price-calculation.fixture.ts';
-
-const sellingLegalEntityId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-const scope = verifiedTestScope({
-  correlationId: 'alternatives:1696',
-  legalEntityId: sellingLegalEntityId,
-  principalId: '11111111-2222-4333-8444-555555555555',
-  tenantId: unitPriceFixtureTenantId,
-});
-// Use the registered Pricing Read and its own declared contract, not a stand-in requirement checker.
-const pricing = makeModuleContractFixture({ appId: 'pricing', moduleId: pricingManifest.module.id });
-const operations = projectOntosModuleOperationContracts(pricingManifest);
-const customer = makeModuleContractFixture({
-  appId: 'commerce-customer-context',
-  moduleId: 'commerce.customer-context',
-});
-const verificationApi = 'commerce.customer-context.api.pricing-purchase-context-verification';
-const verificationOperation = 'pricingPurchaseContextVerification.execute';
-const catalog = buildInstalledModuleCatalog([
-  {
-    contract: {
-      ...pricing,
-      manifest: {
-        ...pricing.manifest,
-        publicSurface: {
-          ...pricing.manifest.publicSurface,
-          api: operations.map(({ apiKey, operationKey }) => ({ key: apiKey, operationKeys: [operationKey] })),
-          operationContracts: operations,
-        },
-        requirements: pricingManifest.requirements,
-      },
-    },
-    expectedAppId: pricing.deployment.appId,
-  },
-  {
-    contract: {
-      ...customer,
-      manifest: {
-        ...customer.manifest,
-        publicSurface: {
-          ...customer.manifest.publicSurface,
-          api: [{ key: verificationApi, operationKeys: [verificationOperation] }],
-          operationContracts: [
-            {
-              apiKey: verificationApi,
-              entrypoint: defineTenantModuleEntrypoint({
-                access: 'read',
-                authorization: { kind: 'protected' },
-                entrypointKey: verificationApi,
-                moduleKey: customer.manifest.module.id,
-                role: 'api',
-              }),
-              operationKey: verificationOperation,
-              schemaVersion: '1',
-            },
-          ],
-        },
-      },
-    },
-    expectedAppId: customer.deployment.appId,
-  },
-]);
-const execution = {
-  loadCatalog: Effect.succeed(catalog),
-  ownerRegistration: pricingRegistration,
-  phase: 'execution' as const,
-  registration: currentPricingAlternativesRead,
-  revision: testCompositionRevision,
-  scope,
-};
+import { unitPriceCalculationAttempt, unitPriceFixtureEffectiveAt } from './support/unit-price-calculation.fixture.ts';
 
 const decodeVerification = Schema.decodeUnknownSync(
   Schema.fromJsonString(PricingPurchaseContextVerificationRequestSchema),
@@ -286,23 +210,6 @@ const owners = Layer.mergeAll(
   Layer.succeed(PricingMarketMaterialEvidenceFenceGateway, noOwner),
   Layer.succeed(PricingPromotionMaterialEvidenceFenceGateway, noOwner),
 );
-// Install a real Core-scoped executor on a scripted in-memory connection. No Pricing SQL or owner calls.
-const connection = testSqlConnection((sql) => {
-  if (sql.includes('current_user')) {
-    return Effect.succeed([
-      { legal_entity_id: sellingLegalEntityId, role: 'pricing_test_admin', tenant_id: scope.tenantId },
-    ]);
-  }
-  return sql.includes('set_config') || /^(?:begin|commit|rollback)/iu.test(sql) ? Effect.succeed([]) : unexpected();
-});
-const withTransaction = <E, R>(run: (tx: ScopedTransactionExecutor) => Effect.Effect<void, E, R>) =>
-  Effect.gen(function* transactionForPurchase() {
-    const db = yield* makeWithDefaults();
-    return yield* db.transaction((transaction) =>
-      installOperationalScope(transaction, scope).pipe(Effect.flatMap(run)),
-    );
-  });
-
 const choice = (occurrenceId: string) =>
   unitPriceCalculationAttempt({
     occurrenceId,
@@ -838,6 +745,8 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
           }),
         prepare: ({ decision, subject }, { purchaseContextEvidence }) =>
           Effect.as(duringPreparation, {
+            // What the first attempt proved is not foreseen here, so every replay waits for the cut.
+            proven: Option.none(),
             publish: Effect.gen(function* resolve() {
               evaluations += 1;
               const occurrenceId = decision.lines[0]?.occurrenceId;

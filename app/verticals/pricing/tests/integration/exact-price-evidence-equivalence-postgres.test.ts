@@ -696,7 +696,9 @@ type DeclaredFenceSource1279 = typeof PricingMaterialEvidenceFenceSourceSchema.T
 const declaredExternal1279 = Effect.fn('test.1279.declaredExternal')(function* declaredExternal1279(
   input: IntegratedExternalInput1279,
 ) {
-  const { attempt, commercialTotal, purchaseContextEvidence, request } = input;
+  const { purchaseContextEvidence, request } = input;
+  // This declared owner answers at one instant, after every native Pricing read it must cover.
+  const { attempt, commercialTotal } = yield* input.calculated;
   const { decision, subject } = request;
   const at = decision.operationTime;
   const { requestedAt } = attempt.snapshot;

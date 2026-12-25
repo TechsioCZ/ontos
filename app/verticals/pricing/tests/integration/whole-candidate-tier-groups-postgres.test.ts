@@ -1379,8 +1379,10 @@ const exerciseRealCatalogConsumer1262 = Effect.fn('CatalogConsumer1262.exercise'
           Effect.gen(function* consumeRealCatalogInput1262() {
             retainedInputs.push(retainedInput);
             expect(retainedInput.request.decision.lines.map(({ catalog }) => catalog)).toEqual([input.handoff]);
-            expect(retainedInput.commercialTotal.decision).toEqual(request.decision);
-            return yield* live.loadFresh(retainedInput).pipe(Effect.tapError(recordFailure));
+            const snapshot = yield* live.loadFresh(retainedInput).pipe(Effect.tapError(recordFailure), Effect.exit);
+            const { commercialTotal } = yield* retainedInput.calculated;
+            expect(commercialTotal.decision).toEqual(request.decision);
+            return yield* snapshot;
           }),
       },
       feeReader: {
