@@ -203,12 +203,22 @@ const evaluateOnce = Effect.fn('StorefrontPurchase.evaluateOnce')(function* eval
   const storefront = yield* anonymousStorefront(context.scope);
   const { marketId } = question;
   const operationTime = yield* DateTime.now;
-  const established = yield* establishOwners(context, storefront, operationTime, marketId);
-  if (Result.isFailure(established) || !isPlainVariant(question.selection)) {
+  const plainVariant = isPlainVariant(question.selection);
+  // Registry, Market and Catalog are asked at once: no question needs another owner's answer. Their answers are judged
+  // in one fixed order, and each is asked again after the decision.
+  const [ownersAnswer, meaningAnswer] = yield* Effect.all(
+    [
+      Effect.exit(establishOwners(context, storefront, operationTime, marketId)),
+      Effect.exit(plainVariant ? statedMeaning(context, question) : Effect.succeed(Option.none<Stated>())),
+    ],
+    { concurrency: 2 },
+  );
+  const established = yield* ownersAnswer;
+  if (Result.isFailure(established) || !plainVariant) {
     return Option.some(INDETERMINATE);
   }
   const owners = established.success;
-  const stated = yield* statedMeaning(context, question);
+  const stated = yield* meaningAnswer;
   if (Option.isNone(stated)) {
     return Option.some(INDETERMINATE);
   }
