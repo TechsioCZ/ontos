@@ -12,7 +12,7 @@ import { DATABASE_IDENTITIES, gatewayScopeGrantRoleForAudience } from './databas
 import type { DatabaseScopeAuthority } from './database-identities.ts';
 import { scopedRoutineInvokerFromTransaction } from './scoped-routine.ts';
 import type { ScopedRoutineInvoker } from './scoped-routine.ts';
-import type { CoreTransaction } from './types.ts';
+import type { CoreDatabaseExecutor, CoreTransaction } from './types.ts';
 
 const scopedTransaction: unique symbol = Symbol('@app/core-runtime/db/scoped-transaction');
 type ScopedRoutineRawRow = Record<string, never>;
@@ -277,17 +277,191 @@ export const installOperationalScopeFromTransactionService = Effect.fn('installO
   },
 );
 
-export const installOperationalScope = (
+/** The context key under which a SQL client keeps the transaction level its statements run on. */
+export type TransactionLevelKey = CoreDatabaseExecutor['$client']['transactionService'];
+
+/** One BEGIN or SAVEPOINT of one connection; the client makes a new value for each. */
+type TransactionLevel = TransactionLevelKey['Service'];
+
+/** The last scope an admission installed and read back, and the transaction level it did that on. */
+interface ProvenScope extends SettingRow {
+  readonly level: TransactionLevel;
+}
+
+/**
+ * What the admission phase of ONE governed transaction knows about its own connection: the role its fence
+ * statement reported and the last scope installed and read back. It exists so the identity, scope and
+ * decision reads of one admission do not install the same scope again before every statement.
+ *
+ * It is trusted only while nothing but Core's own admission code runs on that connection:
+ *
+ * - it exists only for a session-setting role; a gateway grant and a role without scope authority never
+ *   get one, so they install exactly as outside an admission;
+ * - `set_config(..., true)` reverts when the savepoint it ran in rolls back, and outlives that savepoint
+ *   when it is released. A scope is therefore trusted on the level that installed it, or below the root
+ *   level when the root installed it, and every install forgets the previous proof first: after an install
+ *   inside a savepoint the enclosing level trusts nothing, however that savepoint ended;
+ * - owner code that runs during the admission runs outside it (`outsideScopeAdmission`), and the admission
+ *   ends for good when the governed opener opens the body.
+ */
+interface ScopeAdmission {
+  /** Counts installs, so an install that was overtaken by another fiber's never records its proof. */
+  installs: number;
+  readonly levelKey: TransactionLevelKey;
+  live: boolean;
+  proven: Option.Option<ProvenScope>;
+  readonly role: string;
+  readonly root: TransactionLevel;
+  readonly session: CoreTransaction['_']['session'];
+}
+
+const CurrentScopeAdmission = Context.Reference<Option.Option<ScopeAdmission>>(
+  '@app/core-runtime/db/scoped-transaction/CurrentScopeAdmission',
+  { defaultValue: Option.none },
+);
+
+/** The driver session a transaction issues its statements through; absent on a narrowed executor. */
+const sessionOf = (transaction: OperationalScopeRawTransaction & Partial<Pick<CoreTransaction, '_'>>) =>
+  transaction._?.session;
+
+interface AdmittedLevel {
+  readonly admission: ScopeAdmission;
+  readonly level: TransactionLevel;
+}
+
+/** Whether `level` is `root` or a savepoint below it; another transaction, wherever it runs, is neither. */
+const isWithin = (root: TransactionLevel, level: TransactionLevel) =>
+  level === root || (level[0] === root[0] && level[1] > root[1]);
+
+/** The live admission whose connection `transaction` runs on in this fiber, with the current level; otherwise none. */
+const admittedLevelOf = Effect.fnUntraced(function* admittedLevelOf(transaction: OperationalScopeRawTransaction) {
+  const current = yield* CurrentScopeAdmission;
+  if (Option.isNone(current) || !current.value.live || current.value.session !== sessionOf(transaction)) {
+    return Option.none<AdmittedLevel>();
+  }
+  const admission = current.value;
+  const level = yield* Effect.serviceOption(admission.levelKey);
+  return Option.isSome(level) && isWithin(admission.root, level.value)
+    ? Option.some<AdmittedLevel>({ admission, level: level.value })
+    : Option.none<AdmittedLevel>();
+});
+
+/**
+ * Whether `transaction` is in the live admission phase of its governed transaction. Only a session-setting role
+ * has one, so a gateway-grant role keeps every savepoint, install and read it had without one.
+ */
+export const isInScopeAdmission = (transaction: OperationalScopeRawTransaction): Effect.Effect<boolean> =>
+  admittedLevelOf(transaction).pipe(Effect.map(Option.isSome));
+
+/** Whether exactly `scope` is known to be in force on this level. */
+const isProven = ({ admission, level }: AdmittedLevel, scope: OperationalScope) =>
+  Option.isSome(admission.proven) &&
+  (admission.proven.value.level === level || admission.proven.value.level === admission.root) &&
+  settingMatchesScope(admission.proven.value, scope);
+
+/** Installs and reads back `scope` for the role the admission already read; the read-back must report that role. */
+const installAdmittedScope = Effect.fn('OperationalScope.installAdmitted')(function* installAdmittedScope(
   transaction: OperationalScopeRawTransaction,
   scope: OperationalScope,
-): Effect.Effect<ScopedTransactionExecutor, OperationContextUnavailable> =>
-  installOperationalScopeFromTransactionService(scope).pipe(
-    Effect.updateContext((context: Context.Context<never>) =>
-      Context.add(
-        context,
-        OperationalScopeTransaction,
-        operationalScopeTransactionFromCoreTransaction(transaction, scope),
+  { admission, level }: AdmittedLevel,
+) {
+  admission.proven = Option.none();
+  admission.installs += 1;
+  const install = admission.installs;
+  const authority = sessionSettingScopeAuthority(transaction);
+  yield* authority.install(scope);
+  const readBack = yield* authority.readBack(sql.empty());
+  if (
+    Option.isNone(readBack) ||
+    readBack.value.role !== admission.role ||
+    !settingMatchesScope(readBack.value, scope)
+  ) {
+    return yield* operationContextUnavailable();
+  }
+  if (admission.installs === install) {
+    admission.proven = Option.some({ ...settingOf(readBack.value), level });
+  }
+  return yield* Effect.void;
+});
+
+/**
+ * Puts `scope` in force on `transaction` with an install and a read-back of its own. Inside the admission
+ * phase of a governed transaction the same scope, already installed and read back there, is not installed
+ * again (`ScopeAdmission`); another tenant or legal entity always is.
+ */
+export const installOperationalScope = Effect.fnUntraced(function* installOperationalScope(
+  transaction: OperationalScopeRawTransaction,
+  scope: OperationalScope,
+): Effect.fn.Return<ScopedTransactionExecutor, OperationContextUnavailable> {
+  const admitted = yield* admittedLevelOf(transaction);
+  const service = operationalScopeTransactionFromCoreTransaction(transaction, scope);
+  if (Option.isNone(admitted)) {
+    return yield* installOperationalScopeFromTransactionService(scope).pipe(
+      Effect.updateContext((context: Context.Context<never>) =>
+        Context.add(context, OperationalScopeTransaction, service),
       ),
+    );
+  }
+  if (!isProven(admitted.value, scope)) {
+    yield* installAdmittedScope(transaction, scope, admitted.value);
+  }
+  return scopedTransactionExecutor(service, scope);
+});
+
+/**
+ * Runs `body` as the admission phase of the governed transaction this fiber just entered with `role`.
+ * `body` receives `end`, which ends the phase for good; the phase also ends when `body` does.
+ */
+export const withScopeAdmission = Effect.fnUntraced(function* withScopeAdmission<A, E, R>(
+  transaction: OperationalScopeRawTransaction,
+  role: string,
+  levelKey: TransactionLevelKey,
+  body: (end: Effect.Effect<void>) => Effect.Effect<A, E, R>,
+): Effect.fn.Return<A, E, R> {
+  const root = yield* Effect.serviceOption(levelKey);
+  const session = sessionOf(transaction);
+  if (Option.isNone(root) || session === undefined || scopeAuthorityOfRole(role) !== 'session_setting') {
+    return yield* body(Effect.void);
+  }
+  const admission: ScopeAdmission = {
+    installs: 0,
+    levelKey,
+    live: true,
+    proven: Option.none(),
+    role,
+    root: root.value,
+    session,
+  };
+  const end = Effect.sync(() => {
+    admission.live = false;
+    admission.proven = Option.none();
+  });
+  return yield* body(end).pipe(
+    Effect.updateService(CurrentScopeAdmission, () => Option.some(admission)),
+    Effect.ensuring(end),
+  );
+});
+
+/**
+ * Runs owner code outside the admission around it: its scope installs are its own, and whatever it left on
+ * the connection is never trusted, so the next scope of the admission is installed and read back again.
+ */
+export const outsideScopeAdmission = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  CurrentScopeAdmission.pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => effect,
+        onSome: (admission) => {
+          const forget = Effect.sync(() => {
+            admission.installs += 1;
+            admission.proven = Option.none();
+          });
+          return forget.pipe(
+            Effect.andThen(effect.pipe(Effect.updateService(CurrentScopeAdmission, Option.none<ScopeAdmission>))),
+            Effect.ensuring(forget),
+          );
+        },
+      }),
     ),
   );
 
@@ -307,11 +481,30 @@ export interface GovernedOperationalScope<Observed> {
   readonly observed: Observed;
 }
 
+/** Installs `scope` through `authority`, unless this transaction's admission already did; answers whether it had. */
+const installUnlessProven = Effect.fnUntraced(function* installUnlessProven(
+  transaction: OperationalScopeRawTransaction,
+  scope: OperationalScope,
+  role: string,
+  authority: OperationalScopeAuthority,
+) {
+  const admitted = yield* admittedLevelOf(transaction);
+  if (Option.isSome(admitted) && admitted.value.admission.role === role && isProven(admitted.value, scope)) {
+    return true;
+  }
+  yield* authority.install(scope);
+  return false;
+});
+
 /**
  * The scope steps of the governed transaction opener: the install through the authority of `role` (the
  * connected role the opener already read in its first statement), then ONE read-back statement that
  * verifies the installed scope under the role's own authority and also returns `observation`. Install and read-back stay two
  * statements: the read-back is what proves the install took effect for this role.
+ *
+ * Inside an admission that already installed and read back exactly this scope (`ScopeAdmission`), only the
+ * read-back runs: it proves again, right before the body, that the scope and the role are the admitted ones,
+ * and any difference fails closed.
  */
 export const installGovernedOperationalScope = Effect.fn('OperationalScope.installGoverned')(
   function* installGovernedOperationalScopeEffect<Observed>(
@@ -321,9 +514,13 @@ export const installGovernedOperationalScope = Effect.fn('OperationalScope.insta
     observation: ScopeReadBackObservation<Observed>,
   ): Effect.fn.Return<GovernedOperationalScope<Observed>, OperationContextUnavailable> {
     const authority = yield* operationalScopeAuthorityOfRole(transaction, scope, role);
-    yield* authority.install(scope);
+    const proven = yield* installUnlessProven(transaction, scope, role, authority);
     const readBack = yield* authority.readBack(observation.columns);
-    if (Option.isNone(readBack) || !settingMatchesScope(readBack.value, scope)) {
+    if (
+      Option.isNone(readBack) ||
+      !settingMatchesScope(readBack.value, scope) ||
+      (proven && readBack.value.role !== role)
+    ) {
       return yield* operationContextUnavailable();
     }
     const { legal_entity_id: _legalEntityId, role: _role, tenant_id: _tenantId, ...columns } = readBack.value;

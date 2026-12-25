@@ -1,8 +1,9 @@
 import { and, eq } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { Context, DateTime, Effect, Layer, Option, Struct } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Predicate, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
+import { rememberPrincipalKind } from '../access/enforcement/actor.ts';
 import type { TrustedPrincipalContext } from '../actions/principal-context.ts';
 import { recoverSqlTransactionError } from '../actions/repository.ts';
 import {
@@ -21,7 +22,7 @@ import {
   readVerifiedGatewayRouteScope,
 } from '../auth/system-principal-context-provenance.ts';
 import { CoreDatabase } from '../db/client.ts';
-import { installOperationalScope } from '../db/scoped-transaction.ts';
+import { installOperationalScope, isInScopeAdmission, outsideScopeAdmission } from '../db/scoped-transaction.ts';
 import { legalEntities, principalAuthBindings, principals, tenants } from '../db/schema.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import { decodeProtectedAccessDeclaration } from '../authorization/access-declaration.ts';
@@ -70,7 +71,19 @@ export interface OperationalScope extends Readonly<TrustedPrincipalContext>, Rea
  */
 export type OperationalScopeAccess = Pick<BoundAccessGate, 'decide' | 'selectableLegalEntities'>;
 
+/**
+ * The governed transaction a scope is resolved for. The resolution reads in it directly instead of opening a
+ * savepoint for every read, so a read that fails leaves it unusable: `onUnusable` then tells the owner of the
+ * transaction that only ROLLBACK may follow. Nothing was written by then (see `joinedTransactionOf`), so that
+ * ROLLBACK loses nothing.
+ */
+export interface ScopeResolutionTransaction {
+  readonly onUnusable: () => void;
+  readonly transaction: CoreTransaction;
+}
+
 export interface ResolveOperationalScopeInput extends Readonly<OperationalScopeRequest> {
+  readonly joined?: ScopeResolutionTransaction;
   readonly legalEntityScope: LegalEntityScope;
   readonly principal: TrustedPrincipalContext;
 }
@@ -107,26 +120,30 @@ const selectPersistedScope = <Row, E>(
   database: { readonly executor: Pick<CoreDatabaseExecutor, 'select' | 'transaction'> },
   principal: TrustedPrincipalContext,
   select: (executor: Pick<CoreTransaction, 'select'>) => Effect.Effect<readonly Row[], E>,
+  joined?: CoreTransaction,
 ) =>
-  Effect.suspend(() =>
-    readVerifiedGatewayScopeAssertion(principal) === undefined
-      ? select(database.executor)
-      : database.executor.transaction((transaction) =>
-          installOperationalScope(
-            transaction,
-            preserveSystemPrincipalContextTrust(principal, { ...principal, correlationId: '' }),
-          ).pipe(Effect.andThen(() => select(transaction))),
-        ),
-  );
+  Effect.suspend(() => {
+    if (readVerifiedGatewayScopeAssertion(principal) === undefined) {
+      return select(database.executor);
+    }
+    const inScope = (transaction: CoreTransaction) =>
+      installOperationalScope(
+        transaction,
+        preserveSystemPrincipalContextTrust(principal, { ...principal, correlationId: '' }),
+      ).pipe(Effect.andThen(() => select(transaction)));
+    return joined === undefined ? database.executor.transaction(inScope) : inScope(joined);
+  });
 
 export const makeOperationalScopeRepository = (database: {
   readonly executor: Pick<CoreDatabaseExecutor, 'select' | 'transaction'>;
 }): OperationalScopeRepository => ({
-  load: (principal) =>
-    selectPersistedScope(database, principal, (executor) => {
-      const impersonators = alias(principals, 'impersonators');
-      return executor
-        .select({
+  load: (principal, joined) =>
+    selectPersistedScope(
+      database,
+      principal,
+      (executor) => {
+        const impersonators = alias(principals, 'impersonators');
+        const profile = {
           bindingAuthenticationNamespaceId: principalAuthBindings.authenticationNamespaceId,
           bindingPrincipalId: principalAuthBindings.principalId,
           bindingRevision: principalAuthBindings.bindingRevision,
@@ -141,42 +158,46 @@ export const makeOperationalScopeRepository = (database: {
           principalStatus: principals.status,
           principalTenantId: principals.tenantId,
           tenantStatus: tenants.status,
-        })
-        .from(tenants)
-        .innerJoin(
-          principals,
-          and(eq(principals.tenantId, tenants.tenantId), eq(principals.principalId, principal.principalId)),
-        )
-        .leftJoin(
-          impersonators,
-          principal.impersonatedByPrincipalId === undefined
-            ? eq(impersonators.principalId, '00000000-0000-0000-0000-000000000000')
-            : and(
-                eq(impersonators.tenantId, principal.tenantId),
-                eq(impersonators.principalId, principal.impersonatedByPrincipalId),
-              ),
-        )
-        .leftJoin(
-          principalAuthBindings,
-          principal.authBindingId === undefined
-            ? eq(principalAuthBindings.principalAuthBindingId, '00000000-0000-0000-0000-000000000000')
-            : and(
-                eq(principalAuthBindings.tenantId, principal.tenantId),
-                eq(principalAuthBindings.principalAuthBindingId, principal.authBindingId),
-              ),
-        )
-        .leftJoin(
-          legalEntities,
-          principal.legalEntityId === undefined
-            ? eq(legalEntities.legalEntityId, '00000000-0000-0000-0000-000000000000')
-            : and(
-                eq(legalEntities.tenantId, principal.tenantId),
-                eq(legalEntities.legalEntityId, principal.legalEntityId),
-              ),
-        )
-        .where(eq(tenants.tenantId, principal.tenantId))
-        .limit(1);
-    }).pipe(
+        };
+        return executor
+          .select(joined === undefined ? profile : { ...profile, principalKind: principals.kind })
+          .from(tenants)
+          .innerJoin(
+            principals,
+            and(eq(principals.tenantId, tenants.tenantId), eq(principals.principalId, principal.principalId)),
+          )
+          .leftJoin(
+            impersonators,
+            principal.impersonatedByPrincipalId === undefined
+              ? eq(impersonators.principalId, '00000000-0000-0000-0000-000000000000')
+              : and(
+                  eq(impersonators.tenantId, principal.tenantId),
+                  eq(impersonators.principalId, principal.impersonatedByPrincipalId),
+                ),
+          )
+          .leftJoin(
+            principalAuthBindings,
+            principal.authBindingId === undefined
+              ? eq(principalAuthBindings.principalAuthBindingId, '00000000-0000-0000-0000-000000000000')
+              : and(
+                  eq(principalAuthBindings.tenantId, principal.tenantId),
+                  eq(principalAuthBindings.principalAuthBindingId, principal.authBindingId),
+                ),
+          )
+          .leftJoin(
+            legalEntities,
+            principal.legalEntityId === undefined
+              ? eq(legalEntities.legalEntityId, '00000000-0000-0000-0000-000000000000')
+              : and(
+                  eq(legalEntities.tenantId, principal.tenantId),
+                  eq(legalEntities.legalEntityId, principal.legalEntityId),
+                ),
+          )
+          .where(eq(tenants.tenantId, principal.tenantId))
+          .limit(1);
+      },
+      joined,
+    ).pipe(
       recoverSqlTransactionError,
       Effect.mapError(operationContextUnavailable),
       Effect.map(
@@ -386,6 +407,7 @@ const validateLegalEntity = Effect.fn('OperationalScopeResolver.validateLegalEnt
     principal: TrustedPrincipalContext,
     persisted: PersistedScopeRecord,
     request: OperationalScopeRequest,
+    joined: ScopeResolutionTransaction | undefined,
   ) {
     const { legalEntityId } = principal;
     if (legalEntityId === undefined) {
@@ -419,15 +441,19 @@ const validateLegalEntity = Effect.fn('OperationalScopeResolver.validateLegalEnt
     // keeps the principal's provenance: a gateway-grant identity reads Core only through the scope
     // its redeemed assertion establishes.
     const selectable = yield* Effect.option(
-      access.selectableLegalEntities({
-        now,
-        scope: preserveSystemPrincipalContextTrust(
-          principal,
-          Object.freeze({ ...principal, correlationId: request.correlationId }),
-        ),
-      }),
+      access.selectableLegalEntities(
+        {
+          now,
+          scope: preserveSystemPrincipalContextTrust(
+            principal,
+            Object.freeze({ ...principal, correlationId: request.correlationId }),
+          ),
+        },
+        joined?.transaction,
+      ),
     );
     if (Option.isNone(selectable)) {
+      joined?.onUnusable();
       return yield* new OperationContextUnavailable({
         code: 'operation_context_unavailable',
         reason: 'Legal-entity authorization is temporarily unavailable',
@@ -442,6 +468,26 @@ const validateLegalEntity = Effect.fn('OperationalScopeResolver.validateLegalEnt
     return yield* Effect.void;
   },
 );
+
+/**
+ * The governed transaction this resolution may read in directly. Only a resolution that writes nothing may:
+ * a support impersonation records its own access decision, and an external admission runs an adapter Core does
+ * not own, so both keep a savepoint for every read. So does a gateway-grant role, which has no scope admission,
+ * and a principal without a gateway scope, which installs none to read in.
+ */
+const joinedTransactionOf = Effect.fnUntraced(function* joinedTransactionOf(
+  input: ResolveOperationalScopeInput,
+  principal: TrustedPrincipalContext,
+  externallyAdmitted: boolean,
+) {
+  const { joined } = input;
+  const mayJoin =
+    joined !== undefined &&
+    !externallyAdmitted &&
+    principal.authMethod !== 'support_impersonation' &&
+    readVerifiedGatewayScopeAssertion(principal) !== undefined;
+  return mayJoin && (yield* isInScopeAdmission(joined.transaction)) ? joined : undefined;
+});
 
 export const makeOperationalScopeResolver = Effect.fnUntraced(function* makeOperationalScopeResolver(
   repository: Pick<OperationalScopeRepository, 'load'>,
@@ -528,7 +574,8 @@ export const makeOperationalScopeResolver = Effect.fnUntraced(function* makeOper
         subjectType,
         tenantId: TenantIdSchema.make(principal.tenantId),
       };
-      const admission = yield* authenticationOption.value.verify(request);
+      // The adapter is owner code: it never runs inside Core's own admission of the scope.
+      const admission = yield* outsideScopeAdmission(authenticationOption.value.verify(request));
       return Option.some({
         admission,
         audience: input.audience,
@@ -565,9 +612,12 @@ export const makeOperationalScopeResolver = Effect.fnUntraced(function* makeOper
 
     const externalAdmission = yield* prepareExternalAdmission(input);
 
-    // P must complete before C so provider HTTP never shares the Core load's transaction.
-    // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- Admission ordering is the security contract.
-    const persisted = yield* repository.load(principal);
+    // P must complete before C so provider HTTP never shares the Core load's transaction. Admission ordering is the
+    // security contract.
+    const joined = yield* joinedTransactionOf(input, principal, Option.isSome(externalAdmission));
+    const persisted = yield* repository
+      .load(principal, joined?.transaction)
+      .pipe(Effect.tapError(() => Effect.sync(() => joined?.onUnusable())));
     const supportRecovery = isTrustedSupportRecoveryPrincipalContext(principal);
     const persistedFailure = validatePersistedPrincipal(principal, persisted, supportRecovery);
     if (persistedFailure !== undefined) {
@@ -599,9 +649,7 @@ export const makeOperationalScopeResolver = Effect.fnUntraced(function* makeOper
       );
     }
 
-    yield* validateSupportImpersonation(access, principal, persisted, input);
-    yield* validateLegalEntity(access, principal, persisted, input);
-    return preserveSystemPrincipalContextTrust(
+    const scope: OperationalScope = preserveSystemPrincipalContextTrust(
       principal,
       Object.freeze(
         withOptionalProperty(
@@ -616,6 +664,12 @@ export const makeOperationalScopeResolver = Effect.fnUntraced(function* makeOper
         ),
       ),
     );
+    if (joined !== undefined && Predicate.isString(persisted.principalKind)) {
+      yield* rememberPrincipalKind(scope, joined.transaction, persisted.principalKind);
+    }
+    yield* validateSupportImpersonation(access, principal, persisted, input);
+    yield* validateLegalEntity(access, principal, persisted, input, joined);
+    return scope;
   });
 
   return { resolve: resolveOperationalScope };

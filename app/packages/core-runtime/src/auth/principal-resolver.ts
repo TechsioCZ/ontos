@@ -474,7 +474,7 @@ export const makePrincipalResolver = (
       rememberedAdmissionRead(
         BetterAuthApiKeyQuestion,
         [betterAuthApiKeyId],
-        false,
+        undefined,
         loadRecords({
           provider: 'better_auth',
           providerSubjectId: betterAuthApiKeyId,

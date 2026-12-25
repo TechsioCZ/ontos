@@ -78,10 +78,12 @@ export interface BoundAccessGate {
   ) => Effect.Effect<readonly UnitListAccess[]>;
   /**
    * The companies whose context this actor may select (O28). An unreadable authority stays a typed
-   * failure, so the caller answers a retryable 503 and never "none".
+   * failure, so the caller answers a retryable 503 and never "none". `transaction` joins a transaction
+   * the caller already owns, exactly as for `decide`: a read that fails there leaves it unusable.
    */
   readonly selectableLegalEntities: (
     input: SelectableLegalEntitiesInput,
+    transaction?: CoreTransaction,
   ) => Effect.Effect<readonly LegalEntityId[], AccessDecisionUnavailable>;
 }
 
@@ -158,6 +160,17 @@ export const AccessEnforcementPortsLive = Effect.gen(function* resolveAccessEnfo
 });
 
 /**
+ * The company selection reader, only when it was built together with the identity source and the registry
+ * these ports hold. A replaced identity source or registry must always decide through its own port.
+ */
+const pairedSelectionOf = ({ candidates: { selection }, principalKinds, workloadBindings }: AccessEnforcementPorts) =>
+  selection !== undefined &&
+  selection.principalKinds === principalKinds &&
+  selection.workloadBindings === workloadBindings
+    ? selection
+    : undefined;
+
+/**
  * The same ports, over a transaction a caller already owns (O75). Every read that can join does:
  * the intent loader is rebuilt over the transaction through its own `callerTransactions` factory, and
  * the actor, evidence and company ports are asked with that transaction, so an owner-phase decision
@@ -177,10 +190,31 @@ export const joinAccessEnforcementPorts = (
   operationAt?: DateTime.Utc,
 ): AccessEnforcementPorts => {
   const { privacyDispatchLiveness, workloadBindings } = ports;
+  const principalKinds = Object.freeze({
+    readKind: (query: PrincipalKindQuery) => ports.principalKinds.readKind(query, transaction),
+  });
+  const joinedBindings =
+    workloadBindings === undefined
+      ? undefined
+      : Object.freeze({
+          readActiveWorkloadKeys: (query: WorkloadBindingQuery) =>
+            workloadBindings.readActiveWorkloadKeys(query, transaction),
+        });
+  const selection = pairedSelectionOf(ports);
   const joined = {
-    candidates: Object.freeze({
-      listCandidateIds: (scope: OperationalScope) => ports.candidates.listCandidateIds(scope, transaction),
-    }),
+    candidates: Object.freeze(
+      withOptional(
+        { listCandidateIds: (scope: OperationalScope) => ports.candidates.listCandidateIds(scope, transaction) },
+        'selection',
+        selection === undefined || joinedBindings === undefined
+          ? undefined
+          : Object.freeze({
+              principalKinds,
+              read: (scope: OperationalScope) => selection.read(scope, transaction),
+              workloadBindings: joinedBindings,
+            }),
+      ),
+    ),
     check: ports.check,
     decisionLog: Object.freeze({
       record: (entry: AccessDecisionLogEntry) => ports.decisionLog.record(entry, transaction),
@@ -189,9 +223,7 @@ export const joinAccessEnforcementPorts = (
     // The intent source joins through its own factory: a composition whose loader can join answers
     // over the transaction, and one whose loader cannot keeps the request source it already has.
     intent: ports.intent.joined?.(transaction, operationAt) ?? ports.intent,
-    principalKinds: Object.freeze({
-      readKind: (query: PrincipalKindQuery) => ports.principalKinds.readKind(query, transaction),
-    }),
+    principalKinds,
   };
   const withLiveness = withOptional(
     joined,
@@ -203,17 +235,7 @@ export const joinAccessEnforcementPorts = (
             privacyDispatchLiveness.read(scope, dispatch, transaction),
         }),
   );
-  return Object.freeze(
-    workloadBindings === undefined
-      ? withLiveness
-      : {
-          ...withLiveness,
-          workloadBindings: Object.freeze({
-            readActiveWorkloadKeys: (query: WorkloadBindingQuery) =>
-              workloadBindings.readActiveWorkloadKeys(query, transaction),
-          }),
-        },
-  );
+  return Object.freeze(withOptional(withLiveness, 'workloadBindings', joinedBindings));
 };
 
 const contextOf = (ports: AccessEnforcementPorts) => {
@@ -256,25 +278,19 @@ export const bindAccessGate = (gate: UnboundAccessGate, ports: AccessEnforcement
   const context = contextOf(ports);
   // The request read isolation is the default: only a caller that hands its own transaction gets the
   // joined ports, so a preflight or a standalone decision keeps opening its own scoped read.
-  const boundTo = (transaction: CoreTransaction | undefined, operationAt: DateTime.Utc | undefined) => {
+  const boundTo = (transaction: CoreTransaction | undefined, operationAt?: DateTime.Utc) => {
     if (transaction === undefined) {
       return { context, seam: gate };
     }
     const joinedPorts = joinAccessEnforcementPorts(ports, transaction, operationAt);
     // A gate that can rebind is proved from the caller's transaction; a scripted gate that cannot
     // keeps answering itself, because it reads no ports at all.
-    // Only the readers built together can answer one another's questions. A replaced
-    // identity source or registry must always decide through its own joined port.
-    const { selection } = ports.candidates;
     const decisionPorts = decisionPortsOf(joinedPorts);
-    const paired =
-      selection !== undefined &&
-      selection.principalKinds === ports.principalKinds &&
-      selection.workloadBindings === ports.workloadBindings;
+    // Only the readers built together can answer one another's questions.
     const seam = gate.rebind?.(
-      paired
-        ? { ...decisionPorts, delegatedSubject: (scope) => readDelegatedSubject(transaction, scope) }
-        : decisionPorts,
+      pairedSelectionOf(ports) === undefined
+        ? decisionPorts
+        : { ...decisionPorts, delegatedSubject: (scope) => readDelegatedSubject(transaction, scope) },
     );
     return { context: contextOf(joinedPorts), seam: seam ?? gate };
   };
@@ -295,8 +311,10 @@ export const bindAccessGate = (gate: UnboundAccessGate, ports: AccessEnforcement
       const bound = boundTo(transaction, operationAt);
       return bound.seam.listMany(input).pipe(Effect.provideContext(bound.context));
     },
-    selectableLegalEntities: (input: SelectableLegalEntitiesInput) =>
-      gate.selectableLegalEntities(input).pipe(Effect.provideContext(context)),
+    selectableLegalEntities: (input: SelectableLegalEntitiesInput, transaction?: CoreTransaction) => {
+      const bound = boundTo(transaction);
+      return bound.seam.selectableLegalEntities(input).pipe(Effect.provideContext(bound.context));
+    },
   });
 };
 
