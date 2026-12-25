@@ -33,10 +33,10 @@ const principal = (overrides: Readonly<Record<string, string>>) =>
  */
 export const verifiedScope = (
   overrides: Readonly<Record<string, string>> = {},
-  options: { readonly actor?: VerifiedGatewayActor; readonly verified?: boolean } = {},
+  options: { readonly actor?: VerifiedGatewayActor; readonly revision?: string; readonly verified?: boolean } = {},
 ) => {
   const context = { ...principal(overrides), correlationId: 'order-module-call-fixture' };
   return options.verified === false
     ? context
-    : trustVerifiedGatewayPrincipalContext(context, 'a'.repeat(64), undefined, options.actor);
+    : trustVerifiedGatewayPrincipalContext(context, options.revision ?? 'a'.repeat(64), undefined, options.actor);
 };

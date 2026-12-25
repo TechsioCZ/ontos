@@ -6,6 +6,8 @@ import {
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { prepareOrderCommitmentAction } from '../../src/actions/prepare-order-commitment.action.ts';
+import { commitOrderAction } from '../../src/actions/commit-order.action.ts';
 import { directBundleHash } from '../../src/services/direct-order-persistence.ts';
 import { orderDetailRows } from '../../src/services/order-staff-records.ts';
 import { directOrderInput } from '../support/direct-order.ts';
@@ -45,6 +47,9 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         const scope = yield* freshScope;
         const { commit, prepare } = yield* directOrderInput(scope, 'RETAIL', 'mixed', basis);
         expect(yield* request(scope, (s) => s.prepare(prepare))).toMatchObject({ status: 'READY' });
+        const governed = { currency: 'CZK', minor: 20_000 };
+        expect(prepareOrderCommitmentAction.descriptor.accessAmount?.(prepare, scope)).toEqual(governed);
+        expect(commitOrderAction.descriptor.accessAmount?.(commit, scope)).toEqual(governed);
         for (const amountMinor of [20_000, 29_900]) {
           const { payment } = commit.proofs;
           const short = { ...payment, amountMinor, condition: { ...payment.condition, coveredMinor: amountMinor } };

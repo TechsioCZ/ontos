@@ -48,6 +48,7 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
   kind: 'GUEST' | 'RETAIL' | 'COUNTERPARTY' = 'GUEST',
   key = 'one',
   scenario: 'card' | 'NET' | 'GROSS' | 'free' = 'card',
+  channelId = 'channel-1',
 ) {
   const { legalEntityId, tenantId } = scope;
   if (legalEntityId === undefined) {
@@ -67,6 +68,7 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
       expiresAt: DateTime.add(now, { minutes: 2 }),
       proof: { ...base.authority.proof, id: continuityId },
     },
+    channel: { ...base.channel, id: channelId },
     lines: scenario === 'NET' || scenario === 'GROSS' ? mixedLines(base) : base.lines,
     operationTime: DateTime.subtract(now, { seconds: 7 }),
   });

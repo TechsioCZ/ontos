@@ -328,6 +328,77 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     );
   }
 
+  suite.effect('admits only one of two concurrent attempt identities for the same guest submission', () =>
+    Effect.gen(function* competingAttempts() {
+      const scope = yield* freshScope;
+      const { prepare } = yield* directOrderInput(scope);
+      const competing = {
+        ...prepare.binding,
+        attemptId: DirectBindingSchema.fields.attemptId.make(yield* uuid),
+      };
+      const outcomes = yield* Effect.forEach(
+        [prepare.binding, competing],
+        (binding) =>
+          request(scope, (s) => s.prepare({ ...prepare, binding })).pipe(
+            Effect.map((outcome) => outcome.status),
+            Effect.catchTag('OrderCommitmentRejected', (failure) => Effect.succeed(failure.code)),
+          ),
+        { concurrency: 2 },
+      );
+      expect(new Set(outcomes)).toEqual(new Set(['READY', 'order_commitment_conflict']));
+      const states = yield* Effect.forEach([prepare.binding, competing], (binding) =>
+        request(scope, (s) => s.outcome(binding)),
+      );
+      expect(states.map((state) => state.status).toSorted((a, b) => a.localeCompare(b))).toEqual(['READY', 'UNKNOWN']);
+    }),
+  );
+
+  suite.effect('retries a failed attempt with a new proof revision and keeps the accepted result after expiry', () =>
+    Effect.gen(function* retryable() {
+      const scope = yield* freshScope;
+      const { commit, prepare } = yield* directOrderInput(scope);
+      const { binding, proofs } = commit;
+      yield* request(scope, (s) => s.prepare(prepare));
+      yield* request(scope, (s) => s.record(proofs));
+      const failed = yield* request(scope, (s) => s.fail(commit));
+      expect(failed).toEqual({ revision: 2, status: 'RETRYABLE' });
+      expect(yield* request(scope, (s) => s.outcome(binding))).toEqual(failed);
+      expect(yield* request(scope, (s) => s.commit(commit)).pipe(Effect.flip)).toMatchObject({
+        code: 'order_commitment_conflict',
+      });
+      const revised = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema))({
+        ...commit,
+        authority: { ...commit.authority, expectedRevision: 2 },
+        expectedRevision: 2,
+        proofs: { ...proofs, expectedRevision: 2, proofSetId: 'replacement-proofs', requestId: 'replacement-request' },
+      });
+      yield* request(scope, (s) => s.record(revised.proofs));
+      const { result } = yield* request(scope, (s) => s.commit(revised));
+      yield* TestClock.adjust('3 minutes');
+      expect(yield* request(scope, (s) => s.fail(revised))).toEqual(result);
+      expect(yield* request(scope, (s) => s.outcome(binding))).toEqual(result);
+      expect(yield* request(scope, (s) => s.commit(revised))).toEqual({ first: false, result });
+      expect(yield* history(scope)).toMatchObject([{ bundle: prepare.bundle, orderRef: result.orderRef }]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  suite.effect('continues the same seller sequence across a new year and a different channel', () =>
+    Effect.gen(function* sellerSequence() {
+      const scope = yield* freshScope;
+      yield* TestClock.setTime(Date.parse('2026-12-31T12:00:00Z'));
+      for (const [channel, number] of [
+        ['web', '0000000001'],
+        ['mobile', '0000000002'],
+      ] as const) {
+        const { commit, prepare } = yield* directOrderInput(scope, 'GUEST', channel, 'card', channel);
+        yield* request(scope, (s) => s.prepare(prepare));
+        yield* request(scope, (s) => s.record(commit.proofs));
+        expect((yield* request(scope, (s) => s.commit(commit))).result.orderNumber).toBe(number);
+        yield* TestClock.adjust('1 day');
+      }
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   suite.effect('rolls back the order and its number before racing two independent purchases', () =>
     Effect.gen(function* rollback() {
       const scope = yield* freshScope;
