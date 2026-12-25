@@ -138,7 +138,24 @@ const nativeInputs = (
   };
 };
 
-const nativeReadCases = [
+const runCompatibility = (runtime: ReadRuntimeService, principal: TrustedPrincipalContext, inputs: NativeReadInputs) =>
+  runtime.runRead({
+    input: inputs.compatibility,
+    principal,
+    registration: quantityBasisCompatibilityRead,
+    transport: { correlationId: 'catalog-native-targets' },
+  });
+
+const runEquivalence = (runtime: ReadRuntimeService, principal: TrustedPrincipalContext, inputs: NativeReadInputs) =>
+  runtime.runRead({
+    input: inputs.equivalence,
+    principal,
+    registration: pricingPurposeEquivalenceRead,
+    transport: { correlationId: 'catalog-native-targets' },
+  });
+
+/** The reads about one record: a record the owner cannot find fails the whole read. */
+const singleRecordReadCases = [
   (runtime: ReadRuntimeService, principal: TrustedPrincipalContext, inputs: NativeReadInputs) =>
     runtime
       .runRead({
@@ -149,37 +166,6 @@ const nativeReadCases = [
       })
       .pipe(
         Effect.tap((result) => Effect.sync(() => expect(result.status).toBe('INVALID'))),
-        Effect.asVoid,
-      ),
-  (runtime: ReadRuntimeService, principal: TrustedPrincipalContext, inputs: NativeReadInputs) =>
-    runtime
-      .runRead({
-        input: inputs.compatibility,
-        principal,
-        registration: quantityBasisCompatibilityRead,
-        transport: { correlationId: 'catalog-native-targets' },
-      })
-      .pipe(
-        Effect.tap(({ answers }) =>
-          Effect.sync(() => expect(answers.map(({ outcome }) => outcome)).toEqual(['INVALID'])),
-        ),
-        Effect.asVoid,
-      ),
-  (runtime: ReadRuntimeService, principal: TrustedPrincipalContext, inputs: NativeReadInputs) =>
-    runtime
-      .runRead({
-        input: inputs.equivalence,
-        principal,
-        registration: pricingPurposeEquivalenceRead,
-        transport: { correlationId: 'catalog-native-targets' },
-      })
-      .pipe(
-        Effect.tap(({ answers }) =>
-          Effect.sync(() => {
-            expect(answers).toHaveLength(1);
-            expect(answers[0]?.outcome).not.toBe('CATALOG_EQUIVALENCE_CONFIRMED');
-          }),
-        ),
         Effect.asVoid,
       ),
   (runtime: ReadRuntimeService, principal: TrustedPrincipalContext, inputs: NativeReadInputs) =>
@@ -199,6 +185,28 @@ const nativeReadCases = [
         ),
         Effect.asVoid,
       ),
+];
+
+const nativeReadCases = [
+  ...singleRecordReadCases,
+  (runtime: ReadRuntimeService, principal: TrustedPrincipalContext, inputs: NativeReadInputs) =>
+    runCompatibility(runtime, principal, inputs).pipe(
+      Effect.tap(({ answers }) =>
+        Effect.sync(() => expect(answers.map(({ outcome }) => outcome)).toEqual(['INVALID'])),
+      ),
+      Effect.asVoid,
+    ),
+  (runtime: ReadRuntimeService, principal: TrustedPrincipalContext, inputs: NativeReadInputs) =>
+    runEquivalence(runtime, principal, inputs).pipe(
+      Effect.tap(({ answers }) =>
+        Effect.sync(() => {
+          expect(answers).toHaveLength(1);
+          expect(answers[0]?.outcome).not.toBe('CATALOG_EQUIVALENCE_CONFIRMED');
+          expect(answers[0]?.outcome).not.toBe('NOT_FOUND');
+        }),
+      ),
+      Effect.asVoid,
+    ),
 ];
 
 /** Every read in turn, each asserting the owner result its real handler produces for these inputs. */
@@ -319,10 +327,18 @@ const assertCatalogReadMatrix = Effect.fn('CatalogReadPermission.assertMatrix')(
     }
   }
 
-  // 7. A foreign-Tenant record reference is never found by the owner, so it is not read.
+  // 7. A foreign-Tenant record reference is never found by the owner, so it is not read. A set read
+  //    says so for that question alone, because its other questions keep their answers.
   const foreignInputs = nativeInputs({ ...created.product.productRef, tenantId: randomUUID() }, created.variantId, at);
-  for (const failure of yield* collectReadFailures(fixture, fixture.principal, foreignInputs)) {
+  for (const run of singleRecordReadCases) {
+    const failure = yield* run(fixture.runtime, fixture.principal, foreignInputs).pipe(Effect.flip);
     expect(Schema.is(ReadHandlerNotFound)(failure)).toBe(true);
+  }
+  for (const { answers } of [
+    yield* runCompatibility(fixture.runtime, fixture.principal, foreignInputs),
+    yield* runEquivalence(fixture.runtime, fixture.principal, foreignInputs),
+  ]) {
+    expect(answers.map(({ outcome }) => outcome)).toEqual(['NOT_FOUND']);
   }
 
   // A Variant target resolves through the same declaration as its Product (no per-record grant).
