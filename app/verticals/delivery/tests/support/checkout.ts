@@ -19,11 +19,14 @@ export const guest: Purchase = {
   ...proof,
   ...binding,
   actor: { continuityVerified: true, guestContextRef: 'session', guestId: 'guest', kind: 'GUEST' },
+  cartRevisionId: '00000000-0000-4000-8000-000000000004',
   channel: 'B2C',
+  contextRevision: '1',
   occurrences: [
     {
       availability: quantity,
       catalog: { ...proof, selectionRef: 'stock' },
+      catalogSelectionIdentity: 'stock',
       occurrenceRef: 'line',
       pricing: quantity,
       requested: quantity,

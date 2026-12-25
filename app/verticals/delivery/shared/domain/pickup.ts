@@ -98,6 +98,7 @@ export const PickupSnapshotSchema = Schema.Struct({
 export const PickupVerificationSchema = Schema.Union([
   Schema.TaggedStruct('VERIFIED', { snapshot: PickupSnapshotSchema, validUntil: PickupInstantSchema }),
   Schema.TaggedStruct('RETRY', {}),
+  Schema.TaggedStruct('STALE', {}),
   Schema.TaggedStruct('RESELECT', {}),
   Schema.TaggedStruct('RECONFIRM', {}),
   Schema.TaggedStruct('INELIGIBLE', {}),

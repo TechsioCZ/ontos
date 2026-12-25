@@ -14,6 +14,7 @@ import type { Purchase } from '../../shared/domain/applicability.ts';
 import { DeliveryEvidenceUnavailable, optionalField } from '../domain/delivery-evidence.ts';
 import type { CheckoutFacts } from '../domain/delivery-evidence.ts';
 import { validatePurchase } from '../domain/applicability.ts';
+import { catalogSelectionIdentity, postalIdentity } from '../domain/revision.ts';
 import { chargePurchase } from '../domain/offer.ts';
 
 type Owners = Pick<ReadRunContext<unknown, typeof checkoutCalls, NoAccessQuestions>, 'call' | 'scope'>;
@@ -243,7 +244,6 @@ const occurrence = (line: Verified['occurrences'][number], prepared: Verified['p
     selectionRef,
     variantRef: selection.variantRef.resourceId,
     ...optionalField('weight', weight),
-    ...optionalField('configurationRef', selection.configuration === undefined ? undefined : selectionRef),
     ...optionalField(
       'package',
       selection.packageOption === undefined
@@ -278,7 +278,9 @@ const purchaseOf = Effect.fn('Delivery.purchaseOf')(function* purchaseOf(
       ) {
         return Effect.fail(rejected('MISMATCH'));
       }
-      return Effect.succeed(occurrence(line, prepared));
+      return catalogSelectionIdentity(line.selection).pipe(
+        Effect.map((identity) => ({ ...occurrence(line, prepared), catalogSelectionIdentity: identity })),
+      );
     },
     { concurrency: 1 },
   );
@@ -287,7 +289,9 @@ const purchaseOf = Effect.fn('Delivery.purchaseOf')(function* purchaseOf(
     ...binding,
     ...optionalField('finalCandidate', candidateRef === undefined ? undefined : { ...binding, candidateRef }),
     actor: owner.actor,
+    cartRevisionId: cart.source.revisionId,
     channel: owner.context.channelId,
+    contextRevision: p.contextRevision,
     legalEntityId: cart.legalEntityId,
     marketId: p.marketId,
     occurrences: [first, ...rest],
@@ -395,9 +399,6 @@ const resolvePickup = Effect.fn('Delivery.resolvePickup')(function* resolvePicku
   validUntil: number,
   sourceRef: string,
 ) {
-  if (proposal.deliveryMethodRef !== undefined && !Schema.is(DeliveryMethodRefSchema)(proposal.deliveryMethodRef)) {
-    return yield* rejected('MISMATCH');
-  }
   const pickup = yield* Schema.decodeUnknownEffect(PickupSnapshotSchema)(snapshot).pipe(
     Effect.mapError((cause) => new DeliveryEvidenceUnavailable({ cause, reason: 'UNVERIFIABLE' })),
   );
@@ -449,6 +450,9 @@ const resolvedDestination = Effect.fn('Delivery.resolvedDestination')(function* 
   if (outsideValidity(d.decidedAt, d.validUntil, now)) {
     return yield* rejected('STALE');
   }
+  if (proposal.deliveryMethodRef !== undefined && !Schema.is(DeliveryMethodRefSchema)(proposal.deliveryMethodRef)) {
+    return yield* rejected('MISMATCH');
+  }
   const validUntil = Math.min(end, instant(d.validUntil));
   if (destination.kind === 'PICKUP') {
     return yield* resolvePickup(destination.pickup, proposal, request, choice, now, validUntil, d.decisionRef);
@@ -471,6 +475,9 @@ const resolvedDestination = Effect.fn('Delivery.resolvedDestination')(function* 
     country: destination.postalAddress.countryCode,
     destinationRef: d.decisionRef,
     kind: 'HOME',
+    postalIdentity: yield* postalIdentity(destination),
+    ...optionalField('proposedMethodRef', proposal.deliveryMethodRef?.resourceId),
+    ...optionalField('proposedCarrierRef', proposal.carrierRef?.resourceId),
     postalCode: destination.postalAddress.postalCode,
     revision: d.revision,
     sourceRef: fulfillmentEvidence.decisionRef,

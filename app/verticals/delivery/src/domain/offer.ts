@@ -10,7 +10,13 @@ import type { ProviderRoute } from '../../shared/domain/provider.ts';
 import { evaluateApplicability } from './applicability.ts';
 import { priceCharge } from './charge.ts';
 import { optionalField } from './delivery-evidence.ts';
-import type { DeliverySources, ServiceRequest, CheckoutFacts, ServiceFacts } from './delivery-evidence.ts';
+import type {
+  DeliveryEvidenceUnavailable,
+  DeliverySources,
+  ServiceRequest,
+  CheckoutFacts,
+  ServiceFacts,
+} from './delivery-evidence.ts';
 import { verifyPickup } from './pickup.ts';
 import { currentProviderRoute, sameProviderRoute } from './provider.ts';
 
@@ -228,7 +234,11 @@ const checkPoint = Effect.fn('Delivery.checkPoint')(function* checkPoint(
   if (Predicate.isTagged(point, 'RETRY')) {
     return issue(method.methodRef, 'UNAVAILABLE', 'PICKUP');
   }
-  return issue(method.methodRef, Predicate.isTagged(point, 'RECONFIRM') ? 'STALE' : 'RESTRICTED', 'PICKUP');
+  return issue(
+    method.methodRef,
+    Predicate.isTagged(point, 'RECONFIRM') || Predicate.isTagged(point, 'STALE') ? 'STALE' : 'RESTRICTED',
+    'PICKUP',
+  );
 });
 const commercialReference = ({ configuration: { method }, destination, purchase, targetRef }: ServiceRequest) => {
   if (method.kind === 'HOME' || destination.pickup === undefined) {
@@ -385,15 +395,16 @@ const assess = Effect.fn('Delivery.evaluateOffer')(function* assess(e: Evaluatio
     ...optionalField('weight', applicability.weight),
   });
 });
+export const serviceIssue = (methodRef: string, reason: DeliveryEvidenceUnavailable['reason']) => {
+  const status = reason === 'EXPIRED' ? 'STALE' : reason;
+  return issue(methodRef, status === 'MISMATCH' ? 'UNVERIFIABLE' : status, 'SERVICE');
+};
 export const evaluateOffer = (
   e: Evaluation,
   configuration: MethodConfiguration,
 ): Effect.Effect<MethodIssue | Evaluated> =>
   assess(e, configuration).pipe(
-    Effect.catchTag('DeliveryEvidenceUnavailable', ({ reason }) => {
-      const status = reason === 'EXPIRED' ? 'STALE' : reason;
-      return Effect.succeed(
-        issue(configuration.method.methodRef, status === 'MISMATCH' ? 'UNVERIFIABLE' : status, 'SERVICE'),
-      );
-    }),
+    Effect.catchTag('DeliveryEvidenceUnavailable', ({ reason }) =>
+      Effect.succeed(serviceIssue(configuration.method.methodRef, reason)),
+    ),
   );

@@ -27,7 +27,7 @@ const occurrence = Schema.Struct({
     reason: Schema.optionalKey(ref),
     selectionRef: ref,
   }),
-  configurationRef: Schema.optionalKey(ref),
+  catalogSelectionIdentity: ref,
   occurrenceRef: ref,
   package: Schema.optionalKey(Schema.Struct({ contentRevision: ref, optionRef: ref })),
   pricing: measure,
@@ -64,6 +64,11 @@ export const PurchaseSchema = Schema.Struct({
       kind: Schema.Literal('GUEST'),
     }),
   ]),
+  cartRevisionId: Schema.String.check(Schema.isUUID()).pipe(
+    Schema.brand('CartRevisionId'),
+    Schema.decodeTo(Schema.String),
+  ),
+  contextRevision: ref,
   finalCandidate: Schema.optionalKey(Schema.Struct({ ...binding, candidateRef: ref })),
   occurrences: Schema.NonEmptyArray(occurrence),
   preparation: Schema.Literal('VERIFIED'),
@@ -86,6 +91,7 @@ export const DestinationSchema = Schema.Struct({
   destinationRef: Schema.optionalKey(ref),
   kind,
   postalCode: Schema.optionalKey(ref),
+  postalIdentity: Schema.optionalKey(ref),
   ...proof,
   pickup: Schema.optionalKey(PickupSnapshotSchema),
   point: Schema.optionalKey(

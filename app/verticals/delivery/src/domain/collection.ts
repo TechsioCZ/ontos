@@ -79,7 +79,7 @@ export const verifyCollection = (
     return denied(selection, 'DISABLED');
   }
   const { accountRef, amountMinor, environment, sourceSystem } = selection;
-  if (amountMinor === 0 || (!merchant && outsideLimits(amountMinor, proof))) {
+  if (amountMinor === 0 || outsideLimits(amountMinor, proof)) {
     return denied(selection, 'LIMIT');
   }
   if (merchant) {

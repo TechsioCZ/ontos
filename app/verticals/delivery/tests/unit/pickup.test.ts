@@ -90,7 +90,9 @@ it('keeps stale discovery informational while exact independent evidence remains
     },
     validUntil: 20,
   });
-  expect(Schema.is(Schema.TaggedStruct('RETRY', {}))(verifyPickup(selection, proof, 20))).toBe(true);
+  const stale = Schema.is(Schema.TaggedStruct('STALE', {}));
+  expect(stale(verifyPickup(selection, proof, 20))).toBe(true);
+  expect(stale(verifyPickup(selection, { ...proof, point: { ...proof.point, validUntil: 12 } }, 12))).toBe(true);
 });
 it('isolates guest discovery and preserves explicit coverage and closure', () => {
   for (const key of ['tenantId', 'accountRef', 'environment', 'serviceRef', 'area', 'storefrontId', 'sourceSystem']) {

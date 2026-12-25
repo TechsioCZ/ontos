@@ -148,6 +148,33 @@ it('honours the method veto, source authority, actual limits and zero payable', 
     Schema.is(Schema.TaggedStruct('SUPPORTED', {}))(verifyCollection(home, { ...proof, selection: home }, 10)),
   ).toBe(true);
 });
+it.effect('applies inclusive POS limits to each listed variant and the exact Payment request', () =>
+  Effect.gen(function* posLimits() {
+    const limited = { ...card, maximumMinor: 34_851, minimumMinor: 101 };
+    for (const amountMinor of [100, 101, 34_851, 34_852]) {
+      const selection = { ...local, amountMinor };
+      const evidence = { ...limited, selection };
+      const allowed = amountMinor === 101 || amountMinor === 34_851;
+      const decision = yield* verifyPaymentRequest(
+        {
+          amount: { amountMinor, currency: 'CZK' },
+          pickupCapabilityRef: local.pickupCapabilityRef,
+          scope: { legalEntityId: local.legalEntityId, tenantId: local.tenantId },
+        },
+        selection,
+        evidence,
+        10,
+      );
+      expect(decision).toMatchObject(
+        allowed ? { _tag: 'SUPPORTED' } : { _tag: 'NOT_SUPPORTED', reason: 'AMOUNT_OUTSIDE_COLLECTION_CONSTRAINTS' },
+      );
+      expect(merchantOptions(selection, [evidence], 10)).toHaveLength(allowed ? 1 : 0);
+    }
+    expect(merchantOptions(local, [{ ...card, maximumMinor: 34_850 }, cash], 10)).toMatchObject([
+      { variants: [{ variant: 'CASH' }] },
+    ]);
+  }),
+);
 it('returns one on-site method with independently verified variants', () => {
   expect(merchantOptions(local, [card, cash], 10)).toEqual([
     {
