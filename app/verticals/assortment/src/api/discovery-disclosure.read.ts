@@ -55,6 +55,7 @@ import { readDecisionSetFenceToken } from '../services/decision-set-proof.ts';
 import {
   discoveryDisclosureUnavailable,
   discoveryNeedsClassification,
+  lockDisclosurePolicy,
   produceDiscoveryDisclosure,
   readRetailPolicyWindow,
 } from '../services/discovery-disclosure.service.ts';
@@ -91,6 +92,7 @@ const denied = () =>
   });
 
 type Admission = GuestStorefrontDiscoveryContext | SignedInStorefrontDiscoveryContext;
+const isRequestCorrelation = Schema.is(Schema.String.check(Schema.isUUID()));
 const isSignedInRequest = Schema.is(SignedInDiscoveryDisclosureRequestSchema);
 
 const matchesDiscoverySubject = (admitted: Admission, signedIn: SignedInDiscoveryDisclosureRequest | undefined) => {
@@ -301,7 +303,7 @@ const isTrustedSearchRelay = (input: DiscoveryDisclosureRequest, context: Discov
     (!isSignedInRequest(input) ||
       (readVerifiedGatewayWorkload(scope) === undefined &&
         readVerifiedGatewayCompositionRevision(scope) === context.execution.compositionRevision &&
-        Schema.is(Schema.String.check(Schema.isUUID()))(scope.correlationId)))
+        isRequestCorrelation(scope.correlationId)))
   );
 };
 
@@ -331,16 +333,21 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
   const productRefs = yield* Schema.decodeUnknownEffect(Schema.Array(CatalogProductRefSchema))(input.productRefs).pipe(
     Effect.mapError(discoveryDisclosureUnavailable),
   );
+  /** The admitted context at this transaction's time, and the policy it decides by, locked before it is first read. */
+  const openPolicy = (transaction: ScopedTransactionExecutor, operationAt: DateTime.Utc) =>
+    admittedContext(admitted, operationAt).pipe(
+      Effect.flatMap((resolved) =>
+        lockDisclosurePolicy(transaction).pipe(Effect.map((policy) => ({ policy, resolved }))),
+      ),
+    );
   /** One policy snapshot of the owner transaction it runs in: every Product decided and persisted under its fence. */
   const decide = Effect.fn('AssortmentDiscoveryDisclosureRead.persist')(function* persist(
     transaction: ScopedTransactionExecutor,
     operationAt: DateTime.Utc,
-    products: Parameters<typeof produceDiscoveryDisclosure>[3],
+    { policy, resolved }: Effect.Success<ReturnType<typeof openPolicy>>,
+    products: Parameters<typeof produceDiscoveryDisclosure>[4],
   ) {
-    const [resolved, generation] = yield* Effect.all(
-      [admittedContext(admitted, operationAt), readDecisionSetFenceToken(transaction)],
-      { concurrency: 1 },
-    );
+    const { generation } = policy;
     // Validate every current SHARED scope before exact SQL filtering can hide a legacy DENY.
     // The population is not an eligibility decision: Retail still resolves its full identified set.
     const population = yield* readAssortmentGuestVisibilityPopulationV1(transaction, {
@@ -358,10 +365,11 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
       retail === undefined
         ? undefined
         : yield* readRetailPolicyWindow(transaction, operationAt, retail.subject.profileId);
-    const disclosure = yield* produceDiscoveryDisclosure(transaction, scope, resolved, products, retail);
+    const disclosure = yield* produceDiscoveryDisclosure(transaction, scope, resolved, policy, products, retail);
     return { policyBoundary: nextChange, policyGeneration: generation, result: disclosure };
   });
-  // Only a policy that names a Category needs Catalog. Any other is decided in the transaction that found that out.
+  // Only a policy that names a Category needs Catalog. Any other is decided in the transaction that found that out, from
+  // the same reads.
   const [firstProduct] = productRefs;
   const unclassified = yield* context
     .transaction(
@@ -369,16 +377,18 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
         { transaction },
         { operationAt },
       ) {
-        if (firstProduct !== undefined) {
-          const resolved = yield* admittedContext(admitted, operationAt);
-          if (yield* discoveryNeedsClassification(transaction, scope, resolved, firstProduct)) {
-            return Option.none();
-          }
+        const opened = yield* openPolicy(transaction, operationAt);
+        if (
+          firstProduct !== undefined &&
+          (yield* discoveryNeedsClassification(transaction, scope, opened.resolved, firstProduct, opened.policy))
+        ) {
+          return Option.none();
         }
         return Option.some(
           yield* decide(
             transaction,
             operationAt,
+            opened,
             productRefs.map((productRef) => ({ facts: {}, productRef })),
           ),
         );
@@ -395,7 +405,11 @@ const runDiscoveryDisclosure = Effect.fn('AssortmentDiscoveryDisclosureRead.run'
   const { policyBoundary, policyGeneration, result } = Option.isSome(unclassified)
     ? unclassified.value
     : yield* context
-        .transaction(({ transaction }, { operationAt }) => decide(transaction, operationAt, classified))
+        .transaction(({ transaction }, { operationAt }) =>
+          openPolicy(transaction, operationAt).pipe(
+            Effect.flatMap((opened) => decide(transaction, operationAt, opened, classified)),
+          ),
+        )
         .pipe(Effect.mapError(discoveryDisclosureUnavailable));
   // Recheck the foreign revisions after the persisted policy evaluation, never while a local transaction is open.
   yield* Effect.forEach(

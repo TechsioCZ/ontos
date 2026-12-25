@@ -428,12 +428,17 @@ const queryBoundaryRows = (transaction: DecisionSetReadTransaction, query: Appli
     .orderBy(asc(closedBoundaries.closedBoundaryId), asc(admissionSetEntries.ordinal));
 };
 
+/** The generation the caller already locked in this transaction, or the fence locked now. The lock lasts until it ends. */
+const lockedFence = (transaction: DecisionSetReadTransaction, lockedGeneration?: string) =>
+  lockedGeneration === undefined ? readDecisionSetFenceToken(transaction) : Effect.succeed(lockedGeneration);
+
 /** One locked read of the effective Closed Boundaries of one subject and Commercial Scope, with their proof material. */
 const readBoundaryPopulation = Effect.fn('AssortmentDecisionSetReader.readBoundaryPopulation')(function* readPopulation(
   transaction: DecisionSetReadTransaction,
   query: ApplicableBoundaryScope,
+  callerGeneration?: string,
 ) {
-  const { fenceToken, rows } = yield* readDecisionSetFenceToken(transaction).pipe(
+  const { fenceToken, rows } = yield* lockedFence(transaction, callerGeneration).pipe(
     Effect.flatMap((lockedGeneration) =>
       queryBoundaryRows(transaction, query).pipe(
         Effect.map((selectedRows) => ({ fenceToken: lockedGeneration, rows: selectedRows })),
@@ -652,18 +657,22 @@ const readBoundaries = Effect.fn('AssortmentDecisionSetReader.readBoundaries')(f
   return yield* boundaryDecisionSet(query, yield* proofRefFor(fenceToken, query, materialRows), boundaries);
 });
 
-// A v1 proof binds one fixed query, the fence token and all material rows. Both populations
-// have deterministic SQL order. Comparing the complete, freshly materialized inputs once
-// confirms every target's proof without rebuilding the same decision sets for each Product.
-const sameMaterial = Schema.toEquivalence(Schema.Array(Schema.Json));
-
 /**
  * One locked read of the Closed Boundaries of one identified subject and Commercial Scope. Every Product target then
- * gets exactly the set and proof a single-target `readAssortmentDecisionSetV1` would answer, without another read.
+ * gets exactly the set and proof a single-target `readAssortmentDecisionSetV1` would answer, without another read. A
+ * caller that already locked the fence in this transaction passes its generation, and the fence is not locked again.
  */
 export const readApplicableBoundaryPopulation = Effect.fn('AssortmentDecisionSetReader.readBoundaryPopulationV1')(
-  function* readApplicableBoundaryPopulation(transaction: DecisionSetReadTransaction, scope: ApplicableBoundaryScope) {
-    const { boundaries, fenceToken, materialRows } = yield* readBoundaryPopulation(transaction, scope);
+  function* readApplicableBoundaryPopulation(
+    transaction: DecisionSetReadTransaction,
+    scope: ApplicableBoundaryScope,
+    lockedGeneration?: string,
+  ) {
+    const { boundaries, fenceToken, materialRows } = yield* readBoundaryPopulation(
+      transaction,
+      scope,
+      lockedGeneration,
+    );
     const prove = yield* prepareProofRefFor(fenceToken, materialRows);
     const setFor = Effect.fnUntraced(function* setFor(productRef: CatalogProductRef) {
       const query = yield* decode(Schema.toType(AssortmentApplicableBoundaryQueryV1Schema), {
@@ -673,10 +682,7 @@ export const readApplicableBoundaryPopulation = Effect.fn('AssortmentDecisionSet
       yield* assertQueryScope(transaction, query);
       return yield* boundaryDecisionSet(query, yield* prove(query), boundaries);
     });
-    const isCurrent = readBoundaryPopulation(transaction, scope).pipe(
-      Effect.map((fresh) => fresh.fenceToken === fenceToken && sameMaterial(materialRows, fresh.materialRows)),
-    );
-    return { fenceToken, isCurrent, setFor };
+    return { boundaries, fenceToken, setFor };
   },
 );
 
@@ -926,8 +932,12 @@ export const ordinaryDecisionSet = Effect.fn('AssortmentDecisionSetReader.ordina
 
 /** One locked read of the ordinary candidates of one subject and Commercial Scope, materialized once. */
 const readOrdinaryPopulation = Effect.fn('AssortmentDecisionSetReader.readOrdinaryPopulation')(
-  function* readOrdinaryPopulation(transaction: DecisionSetReadTransaction, query: OrdinaryCandidateScope) {
-    const { fenceToken, rows } = yield* readDecisionSetFenceToken(transaction).pipe(
+  function* readOrdinaryPopulation(
+    transaction: DecisionSetReadTransaction,
+    query: OrdinaryCandidateScope,
+    callerGeneration?: string,
+  ) {
+    const { fenceToken, rows } = yield* lockedFence(transaction, callerGeneration).pipe(
       Effect.flatMap((lockedGeneration) =>
         queryOrdinaryCandidateRows(transaction, query).pipe(
           Effect.map((selectedRows) => ({ fenceToken: lockedGeneration, rows: selectedRows })),
@@ -958,13 +968,20 @@ const readOrdinaryCandidates = Effect.fn('AssortmentDecisionSetReader.readOrdina
 /**
  * One locked read of the ordinary candidates of one subject and Commercial Scope (an identified subject reads its own
  * exact SUBJECT Bindings beside the SHARED ones). Every Product target then gets exactly the set and proof a
- * single-target `readAssortmentDecisionSetV1` would answer, without another read.
+ * single-target `readAssortmentDecisionSetV1` would answer, without another read. A caller that already locked the
+ * fence in this transaction passes its generation, and the fence is not locked again.
  */
 export const readOrdinaryCandidatePopulation = Effect.fn('AssortmentDecisionSetReader.readOrdinaryPopulationV1')(
-  function* readOrdinaryCandidatePopulation(transaction: DecisionSetReadTransaction, scope: OrdinaryCandidateScope) {
-    const { fenceToken, materialized } = yield* readOrdinaryPopulation(transaction, scope);
-    const rows = materialized.map(({ materialRow }) => materialRow);
-    const prove = yield* prepareProofRefFor(fenceToken, rows);
+  function* readOrdinaryCandidatePopulation(
+    transaction: DecisionSetReadTransaction,
+    scope: OrdinaryCandidateScope,
+    lockedGeneration?: string,
+  ) {
+    const { fenceToken, materialized } = yield* readOrdinaryPopulation(transaction, scope, lockedGeneration);
+    const prove = yield* prepareProofRefFor(
+      fenceToken,
+      materialized.map(({ materialRow }) => materialRow),
+    );
     const setFor = Effect.fnUntraced(function* setFor(productRef: CatalogProductRef) {
       const query = yield* decode(Schema.toType(AssortmentOrdinaryCandidateQueryV1Schema), {
         ...scope,
@@ -973,17 +990,7 @@ export const readOrdinaryCandidatePopulation = Effect.fn('AssortmentDecisionSetR
       yield* assertQueryScope(transaction, query);
       return yield* ordinaryDecisionSet(query, yield* prove(query), materialized);
     });
-    const isCurrent = readOrdinaryPopulation(transaction, scope).pipe(
-      Effect.map(
-        (fresh) =>
-          fresh.fenceToken === fenceToken &&
-          sameMaterial(
-            rows,
-            fresh.materialized.map(({ materialRow }) => materialRow),
-          ),
-      ),
-    );
-    return { candidates: materialized.map(({ candidate }) => candidate), fenceToken, isCurrent, setFor };
+    return { candidates: materialized.map(({ candidate }) => candidate), fenceToken, setFor };
   },
 );
 

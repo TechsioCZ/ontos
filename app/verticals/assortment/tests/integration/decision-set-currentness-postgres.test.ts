@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { sql } from 'drizzle-orm';
 import { DateTime, Effect, Match, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -47,7 +48,9 @@ import { assortmentDecisionExplanationReadService } from '../../src/services/dec
 
 import { AssortmentDiscoveryDisclosureContextSchema } from '../../shared/domain/disclosure-contracts.ts';
 import {
+  lockDisclosurePolicy,
   produceDiscoveryDisclosure,
+  readRetailPolicyWindow,
   resolveDiscoveryVisibility,
 } from '../../src/services/discovery-disclosure.service.ts';
 
@@ -117,6 +120,7 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
   Effect.scoped(
     Effect.gen(function* decisionSetCurrentnessPostgres() {
       const { admin: adminClient } = yield* testDatabaseClients;
+      const { admin: writerClient } = yield* testDatabaseClients;
       const ownerDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
       const runScoped = <Value, Failure>(
         operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure>,
@@ -356,15 +360,52 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
       }).productRef;
       expect(
         yield* runScoped((transaction) =>
-          produceDiscoveryDisclosure(transaction, scope, guestContext, [
-            { facts: {}, productRef: target },
-            { facts: {}, productRef: sibling },
-          ]),
+          lockDisclosurePolicy(transaction).pipe(
+            Effect.flatMap((policy) =>
+              produceDiscoveryDisclosure(transaction, scope, guestContext, policy, [
+                { facts: {}, productRef: target },
+                { facts: {}, productRef: sibling },
+              ]),
+            ),
+          ),
         ),
       ).toEqual({
         context: guestContext,
         inclusions: [expect.objectContaining({ decision: 'INCLUDE', productRef: sibling })],
       });
+
+      // One disclosure reads its policy once: until its transaction ends, no policy write can commit beside it.
+      const writerDatabase = yield* makeTestDatabaseFromClient(writerClient, coreRelations);
+      const lateRule = {
+        ...Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+          effect: 'ALLOW',
+          provenanceRef: 'decision-set-currentness:late-rule',
+          purpose: 'VISIBILITY',
+          reason: 'Written beside a disclosure that holds the policy',
+          selector: { kind: 'ALL' },
+          stableCode: `decision-set-late.${tenantId}`,
+        }),
+        actionInvocationId: randomUUID(),
+        actorPrincipalId: principalId,
+        tenantId,
+      };
+      const writeLateRule = writerDatabase.transaction((transaction) =>
+        transaction.execute(sql`set local lock_timeout = '100ms'`).pipe(
+          Effect.andThen(installOperationalScope(transaction, scope)),
+          Effect.flatMap((scoped) => assortmentPolicyPersistenceForScope(scoped, scope).createRule(lateRule)),
+        ),
+      );
+      const locked = yield* runScoped((transaction) =>
+        Effect.gen(function* writeBesideDisclosure() {
+          const policy = yield* lockDisclosurePolicy(transaction);
+          const refused = yield* Effect.result(writeLateRule);
+          return { policy, refused };
+        }),
+      );
+      expect(Result.isFailure(locked.refused)).toBe(true);
+      expect(yield* writeLateRule).toMatchObject({ initialRuleRevisionId: expect.any(String) });
+      const afterWrite = yield* runScoped(lockDisclosurePolicy);
+      expect(afterWrite.generation).not.toBe(locked.policy.generation);
 
       const boundaryQuery = Schema.decodeUnknownSync(AssortmentApplicableBoundaryQueryV1Schema)({
         decisionPurpose: 'VISIBILITY',
@@ -841,6 +882,15 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
         }),
       ),
     ).toEqual({ ended: true });
+    const windowAt = (instant: string) =>
+      runScoped((transaction) =>
+        readRetailPolicyWindow(transaction, DateTime.makeUnsafe(instant), scenarioProfile.resourceId),
+      ).pipe(Effect.map((boundary) => (boundary === undefined ? 'OPEN' : DateTime.formatIso(boundary))));
+    // A disclosure ends at the first later start or end of the seller, whichever audience it is for.
+    expect(yield* windowAt('2029-12-31T00:00:00.000Z')).toBe(startedAt);
+    expect(yield* windowAt(startedAt)).toBe(endedAt);
+    expect(yield* windowAt(beforeEndAt)).toBe(endedAt);
+    expect(yield* windowAt(endedAt)).toBe('OPEN');
     expect(yield* verify(afterRetirement)).toEqual({ state: 'STALE', version: 1 });
     const justBeforeEnd = yield* readAt(beforeEndAt);
     expect(justBeforeEnd.candidates).toEqual(before.candidates);

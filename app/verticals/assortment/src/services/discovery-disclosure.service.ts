@@ -42,12 +42,11 @@ import {
   assortmentDecisionEvidenceRepositoryForScope,
   persistDisclosureDecisions,
 } from './decision-evidence.repository.ts';
+import { readDecisionSetFenceToken } from './decision-set-proof.ts';
 import {
   assertQueryScope,
   readApplicableBoundaryPopulation,
   readOrdinaryCandidatePopulation,
-  readAssortmentDecisionSetV1,
-  verifyAssortmentDecisionSetV1,
 } from './decision-set-reader.ts';
 
 export const discoveryDisclosureUnavailable = (cause?: unknown) => {
@@ -66,52 +65,59 @@ type ProductFacts = Readonly<{
   memberships?: AssortmentCustomerGroupMembershipSet;
 }>;
 
-type DecisionSet = Effect.Success<ReturnType<typeof readAssortmentDecisionSetV1>>;
-
-// One admitted context under one transaction's shared policy lock. Only the target varies.
-interface DisclosurePopulations {
+/**
+ * What one transaction has read of the policy of one admitted context, under the fence lock it took first. Only the
+ * target varies, so each population is read once for every Product. It cannot change before the transaction ends: the
+ * fence is locked FOR SHARE until then, and every write of a policy table updates the same fence row in its own
+ * transaction, so none can commit beside it.
+ */
+interface DisclosurePolicy {
   boundaries?: Effect.Success<ReturnType<typeof readApplicableBoundaryPopulation>>;
+  readonly generation: string;
   ordinary?: Effect.Success<ReturnType<typeof readOrdinaryCandidatePopulation>>;
 }
 
-const readOrdinaryDiscoverySet = Effect.fn('AssortmentDiscovery.readOrdinarySet')(function* readOrdinarySet(
-  transaction: ScopedTransactionExecutor,
-  scope: OperationalScope,
-  context: AssortmentDiscoveryDisclosureContext,
-  productRef: CatalogProductRef,
-  populations?: DisclosurePopulations,
-) {
-  const { decisionPurpose, subject, trustedContext } = context;
-  const query = yield* unavailable(
-    Schema.decodeUnknownEffect(Schema.toType(AssortmentOrdinaryCandidateQueryV1Schema))({
-      decisionPurpose,
-      kind: 'ORDINARY_CANDIDATES',
-      legalEntityId: scope.legalEntityId,
-      operationTime: trustedContext.operationTime,
-      subject,
-      target: { kind: 'PRODUCT', productRef },
-      tenantId: trustedContext.tenantId,
-      trustedContext,
-      version: 1,
-    }),
-  );
-  let set: DecisionSet;
-  if (populations === undefined) {
-    set = yield* unavailable(readAssortmentDecisionSetV1(transaction, query));
-  } else {
+/** Locks the decision-set fence for the rest of the transaction. Every later read of the policy follows it. */
+export const lockDisclosurePolicy = (transaction: ScopedTransactionExecutor) =>
+  readDecisionSetFenceToken(transaction).pipe(Effect.map((generation): DisclosurePolicy => ({ generation })));
+
+const readOrdinaryDiscoveryCandidates = Effect.fn('AssortmentDiscovery.readOrdinaryCandidates')(
+  function* readOrdinaryCandidates(
+    transaction: ScopedTransactionExecutor,
+    scope: OperationalScope,
+    context: AssortmentDiscoveryDisclosureContext,
+    productRef: CatalogProductRef,
+    policy: DisclosurePolicy,
+  ) {
+    if (policy.ordinary !== undefined) {
+      return policy.ordinary;
+    }
+    const { decisionPurpose, subject, trustedContext } = context;
+    const query = yield* unavailable(
+      Schema.decodeUnknownEffect(Schema.toType(AssortmentOrdinaryCandidateQueryV1Schema))({
+        decisionPurpose,
+        kind: 'ORDINARY_CANDIDATES',
+        legalEntityId: scope.legalEntityId,
+        operationTime: trustedContext.operationTime,
+        subject,
+        target: { kind: 'PRODUCT', productRef },
+        tenantId: trustedContext.tenantId,
+        trustedContext,
+        version: 1,
+      }),
+    );
     yield* unavailable(assertQueryScope(transaction, query));
     const { target: _target, ...populationScope } = query;
-    populations.ordinary ??= yield* unavailable(readOrdinaryCandidatePopulation(transaction, populationScope));
-    set = yield* unavailable(populations.ordinary.setFor(productRef));
-  }
-  if (
-    set.kind !== 'COMPLETE_ORDINARY_CANDIDATE_SET' ||
-    !set.candidates.every(({ selector }) => hasCanonicalAssortmentSelectorReference(selector))
-  ) {
-    return yield* discoveryDisclosureUnavailable();
-  }
-  return set;
-});
+    const population = yield* unavailable(
+      readOrdinaryCandidatePopulation(transaction, populationScope, policy.generation),
+    );
+    if (!population.candidates.every(({ selector }) => hasCanonicalAssortmentSelectorReference(selector))) {
+      return yield* discoveryDisclosureUnavailable();
+    }
+    policy.ordinary = population;
+    return population;
+  },
+);
 
 // Exact comparisons in the decision-set queries cannot see legacy spellings of a narrowed DENY.
 // Drizzle has no PostgreSQL regex predicate. Bind the same canonical spelling as the owner check,
@@ -132,6 +138,31 @@ const incomparableIdentifiedScope = (
     ),
   );
 
+/** The first instant after the operation at which a row of one policy table of the seller starts or ends. */
+const nextSellerEdge = (
+  transaction: ScopedTransactionExecutor,
+  table:
+    | typeof applicabilityBindingEndFacts
+    | typeof applicabilityBindings
+    | typeof closedBoundaries
+    | typeof closedBoundaryEndFacts,
+  legalEntityId: string,
+  after: Date,
+) => {
+  const at = 'effectiveFrom' in table ? table.effectiveFrom : table.effectiveAt;
+  return transaction
+    .select({ at })
+    .from(table)
+    .where(and(eq(table.tenantId, transaction.scope.tenantId), eq(table.legalEntityId, legalEntityId), gt(at, after)))
+    .orderBy(asc(at))
+    .limit(1);
+};
+
+/**
+ * The policy window of one Retail profile's discovery decision at `operationAt`, or unavailable when a Current Binding
+ * or Boundary of the seller cannot be compared with certainty. One statement asks both checks and the four edges, each
+ * of at most one row.
+ */
 export const readRetailPolicyWindow = Effect.fn('AssortmentDiscovery.readRetailPolicyWindow')(function* readWindow(
   transaction: ScopedTransactionExecutor,
   operationAt: DateTime.Utc,
@@ -144,102 +175,101 @@ export const readRetailPolicyWindow = Effect.fn('AssortmentDiscovery.readRetailP
   const after = DateTime.toDateUtc(operationAt);
   const bindings = applicabilityBindings;
   const ends = applicabilityBindingEndFacts;
-  const [binding] = yield* unavailable(
-    transaction
-      .select({ id: bindings.applicabilityBindingId })
-      .from(bindings)
-      .innerJoin(
-        ruleRevisions,
-        and(eq(ruleRevisions.tenantId, bindings.tenantId), eq(ruleRevisions.ruleRevisionId, bindings.ruleRevisionId)),
-      )
-      .leftJoin(
-        ends,
-        and(
-          eq(ends.tenantId, bindings.tenantId),
-          eq(ends.legalEntityId, bindings.legalEntityId),
-          eq(ends.applicabilityBindingId, bindings.applicabilityBindingId),
-        ),
-      )
-      .where(
-        and(
-          eq(bindings.tenantId, tenantId),
-          eq(bindings.legalEntityId, legalEntityId),
-          eq(ruleRevisions.purpose, 'VISIBILITY'),
-          lte(bindings.effectiveFrom, after),
-          or(isNull(ends.effectiveAt), gt(ends.effectiveAt, after)),
-          or(
-            and(eq(bindings.bindingKind, 'SUBJECT'), eq(bindings.subjectKind, 'RETAIL_CUSTOMER_PROFILE')),
-            and(
-              eq(bindings.bindingKind, 'COMMERCE_CUSTOMER_GROUP'),
-              or(
-                isNotNull(bindings.fixtureScopeVersion),
-                ne(bindings.actionInvocationId, ruleRevisions.actionInvocationId),
-              ),
+  const incomparableBinding = transaction
+    .select({ id: bindings.applicabilityBindingId })
+    .from(bindings)
+    .innerJoin(
+      ruleRevisions,
+      and(eq(ruleRevisions.tenantId, bindings.tenantId), eq(ruleRevisions.ruleRevisionId, bindings.ruleRevisionId)),
+    )
+    .leftJoin(
+      ends,
+      and(
+        eq(ends.tenantId, bindings.tenantId),
+        eq(ends.legalEntityId, bindings.legalEntityId),
+        eq(ends.applicabilityBindingId, bindings.applicabilityBindingId),
+      ),
+    )
+    .where(
+      and(
+        eq(bindings.tenantId, tenantId),
+        eq(bindings.legalEntityId, legalEntityId),
+        eq(ruleRevisions.purpose, 'VISIBILITY'),
+        lte(bindings.effectiveFrom, after),
+        or(isNull(ends.effectiveAt), gt(ends.effectiveAt, after)),
+        or(
+          and(eq(bindings.bindingKind, 'SUBJECT'), eq(bindings.subjectKind, 'RETAIL_CUSTOMER_PROFILE')),
+          and(
+            eq(bindings.bindingKind, 'COMMERCE_CUSTOMER_GROUP'),
+            or(
+              isNotNull(bindings.fixtureScopeVersion),
+              ne(bindings.actionInvocationId, ruleRevisions.actionInvocationId),
             ),
           ),
-          incomparableIdentifiedScope(bindings, profileId),
         ),
-      )
-      .limit(1),
-  );
-  if (binding !== undefined) {
-    return yield* discoveryDisclosureUnavailable();
-  }
+        incomparableIdentifiedScope(bindings, profileId),
+      ),
+    )
+    .limit(1)
+    .as('incomparable_binding');
   const boundaries = closedBoundaries;
   const boundaryEnds = closedBoundaryEndFacts;
-  const [boundary] = yield* unavailable(
-    transaction
-      .select({ id: boundaries.closedBoundaryId })
-      .from(boundaries)
-      .leftJoin(
-        boundaryEnds,
-        and(
-          eq(boundaryEnds.tenantId, boundaries.tenantId),
-          eq(boundaryEnds.legalEntityId, boundaries.legalEntityId),
-          eq(boundaryEnds.closedBoundaryId, boundaries.closedBoundaryId),
-        ),
-      )
-      .where(
-        and(
-          eq(boundaries.tenantId, tenantId),
-          eq(boundaries.legalEntityId, legalEntityId),
-          eq(boundaries.purpose, 'VISIBILITY'),
-          eq(boundaries.subjectKind, 'RETAIL_CUSTOMER_PROFILE'),
-          lte(boundaries.effectiveFrom, after),
-          or(isNull(boundaryEnds.effectiveAt), gt(boundaryEnds.effectiveAt, after)),
-          incomparableIdentifiedScope(boundaries, profileId),
-        ),
-      )
-      .limit(1),
-  );
-  if (boundary !== undefined) {
-    return yield* discoveryDisclosureUnavailable();
-  }
+  const incomparableBoundary = transaction
+    .select({ id: boundaries.closedBoundaryId })
+    .from(boundaries)
+    .leftJoin(
+      boundaryEnds,
+      and(
+        eq(boundaryEnds.tenantId, boundaries.tenantId),
+        eq(boundaryEnds.legalEntityId, boundaries.legalEntityId),
+        eq(boundaryEnds.closedBoundaryId, boundaries.closedBoundaryId),
+      ),
+    )
+    .where(
+      and(
+        eq(boundaries.tenantId, tenantId),
+        eq(boundaries.legalEntityId, legalEntityId),
+        eq(boundaries.purpose, 'VISIBILITY'),
+        eq(boundaries.subjectKind, 'RETAIL_CUSTOMER_PROFILE'),
+        lte(boundaries.effectiveFrom, after),
+        or(isNull(boundaryEnds.effectiveAt), gt(boundaryEnds.effectiveAt, after)),
+        incomparableIdentifiedScope(boundaries, profileId),
+      ),
+    )
+    .limit(1)
+    .as('incomparable_boundary');
   // A scheduled start or end can change the decision without a write advancing the Tenant fence.
   // A conservative seller-wide bound also covers a Boundary or a Binding that is not active yet.
-  return yield* Effect.reduce(
-    [applicabilityBindings, applicabilityBindingEndFacts, closedBoundaries, closedBoundaryEndFacts],
-    (): DateTime.Utc | undefined => undefined,
-    (first, table) => {
-      const at = 'effectiveFrom' in table ? table.effectiveFrom : table.effectiveAt;
-      return transaction
-        .select({ at })
-        .from(table)
-        .where(and(eq(table.tenantId, tenantId), eq(table.legalEntityId, legalEntityId), gt(at, after)))
-        .orderBy(asc(at))
-        .limit(1)
-        .pipe(
-          Effect.mapError(discoveryDisclosureUnavailable),
-          Effect.map(([row]) => {
-            if (row === undefined) {
-              return first;
-            }
-            const next = DateTime.makeUnsafe(row.at);
-            return first === undefined ? next : DateTime.min(first, next);
-          }),
-        );
-    },
+  const bindingStart = nextSellerEdge(transaction, bindings, legalEntityId, after).as('next_binding_start');
+  const bindingEnd = nextSellerEdge(transaction, ends, legalEntityId, after).as('next_binding_end');
+  const boundaryStart = nextSellerEdge(transaction, boundaries, legalEntityId, after).as('next_boundary_start');
+  const boundaryEnd = nextSellerEdge(transaction, boundaryEnds, legalEntityId, after).as('next_boundary_end');
+  const always = sql`true`;
+  const [window] = yield* unavailable(
+    transaction
+      .select({
+        bindingEnd: bindingEnd.at,
+        bindingStart: bindingStart.at,
+        boundaryEnd: boundaryEnd.at,
+        boundaryStart: boundaryStart.at,
+        incomparableBindingId: incomparableBinding.id,
+        incomparableBoundaryId: incomparableBoundary.id,
+      })
+      .from(sql`(values (1)) as retail_policy_window(value)`)
+      .leftJoin(incomparableBinding, always)
+      .leftJoin(incomparableBoundary, always)
+      .leftJoin(bindingStart, always)
+      .leftJoin(bindingEnd, always)
+      .leftJoin(boundaryStart, always)
+      .leftJoin(boundaryEnd, always),
   );
+  if (window === undefined || window.incomparableBindingId !== null || window.incomparableBoundaryId !== null) {
+    return yield* discoveryDisclosureUnavailable();
+  }
+  const edges = [window.bindingStart, window.bindingEnd, window.boundaryStart, window.boundaryEnd].flatMap((at) =>
+    at === null ? [] : [at.getTime()],
+  );
+  return edges.length === 0 ? undefined : DateTime.makeUnsafe(Math.min(...edges));
 });
 
 /** The earlier of a window end and a stored instant; an absent instant adds no end. */
@@ -364,56 +394,41 @@ export const readCounterpartyPolicyWindow = Effect.fn('AssortmentDiscovery.readC
   },
 );
 
-const verifySet = (transaction: ScopedTransactionExecutor, set: DecisionSet) =>
-  unavailable(
-    verifyAssortmentDecisionSetV1(transaction, {
-      expectedProofRef: set.completeness.evidence.proof.evidenceRef,
-      query: set.query,
-      version: 1,
-    }),
-  ).pipe(
-    Effect.flatMap(({ state }) => (state === 'CURRENT' ? Effect.void : Effect.fail(discoveryDisclosureUnavailable()))),
-  );
-
 const readDiscoveryBoundaries = Effect.fn('AssortmentDiscovery.readBoundaries')(function* readBoundaries(
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
-  request: typeof AssortmentVisibilityRequestSchema.Type,
+  context: AssortmentDiscoveryDisclosureContext,
+  productRef: CatalogProductRef,
   subject: (typeof AssortmentApplicableBoundaryQueryV1Schema.Type)['subject'],
-  populations?: DisclosurePopulations,
+  policy: DisclosurePolicy,
 ) {
-  const { decisionPurpose, productRef, trustedContext } = request;
-  const { operationTime, tenantId } = trustedContext;
-  const target = { kind: 'PRODUCT', productRef } as const;
+  if (policy.boundaries !== undefined) {
+    return policy.boundaries;
+  }
+  const { decisionPurpose, trustedContext } = context;
   const query = yield* unavailable(
     Schema.decodeUnknownEffect(Schema.toType(AssortmentApplicableBoundaryQueryV1Schema))({
       decisionPurpose,
       kind: 'APPLICABLE_BOUNDARIES',
       legalEntityId: scope.legalEntityId,
-      operationTime,
+      operationTime: trustedContext.operationTime,
       subject,
-      target,
-      tenantId,
+      target: { kind: 'PRODUCT', productRef },
+      tenantId: trustedContext.tenantId,
       trustedContext,
       version: 1,
     }),
   );
-  let set: DecisionSet;
-  if (populations === undefined) {
-    set = yield* unavailable(readAssortmentDecisionSetV1(transaction, query));
-  } else {
-    yield* unavailable(assertQueryScope(transaction, query));
-    const { target: _target, ...populationScope } = query;
-    populations.boundaries ??= yield* unavailable(readApplicableBoundaryPopulation(transaction, populationScope));
-    set = yield* unavailable(populations.boundaries.setFor(productRef));
-  }
-  if (
-    set.kind !== 'COMPLETE_BOUNDARY_SET' ||
-    !set.boundaries.every(({ admissionSet }) => admissionSet.every(hasCanonicalAssortmentSelectorReference))
-  ) {
+  yield* unavailable(assertQueryScope(transaction, query));
+  const { target: _target, ...populationScope } = query;
+  const population = yield* unavailable(
+    readApplicableBoundaryPopulation(transaction, populationScope, policy.generation),
+  );
+  if (!population.boundaries.every(({ admissionSet }) => admissionSet.every(hasCanonicalAssortmentSelectorReference))) {
     return yield* discoveryDisclosureUnavailable();
   }
-  return set;
+  policy.boundaries = population;
+  return population;
 });
 
 // Neither SQL population is filtered by Product. A closed Boundary can need Catalog facts even with only ALL rules.
@@ -423,8 +438,9 @@ export const discoveryNeedsClassification = Effect.fn('AssortmentDiscovery.needs
     scope: OperationalScope,
     context: AssortmentDiscoveryDisclosureContext,
     productRef: CatalogProductRef,
+    policy: DisclosurePolicy,
   ) {
-    const { candidates } = yield* readOrdinaryDiscoverySet(transaction, scope, context, productRef);
+    const { candidates } = yield* readOrdinaryDiscoveryCandidates(transaction, scope, context, productRef, policy);
     if (candidates.some(({ selector }) => selector.kind === 'CATEGORY')) {
       return true;
     }
@@ -434,8 +450,10 @@ export const discoveryNeedsClassification = Effect.fn('AssortmentDiscovery.needs
     const { boundaries } = yield* readDiscoveryBoundaries(
       transaction,
       scope,
-      { ...context, productRef },
+      context,
+      productRef,
       context.subject.subject,
+      policy,
     );
     return boundaries.some(({ admissionSet }) => admissionSet.some(({ kind }) => kind === 'CATEGORY'));
   },
@@ -447,10 +465,14 @@ const resolveDiscoveryBoundary = Effect.fn('AssortmentDiscovery.resolveBoundary'
   request: typeof AssortmentVisibilityRequestSchema.Type,
   subject: (typeof AssortmentApplicableBoundaryQueryV1Schema.Type)['subject'],
   facts: ProductFacts,
-  populations?: DisclosurePopulations,
+  policy: DisclosurePolicy,
 ) {
-  const set = yield* readDiscoveryBoundaries(transaction, scope, request, subject, populations);
   const { decisionPurpose, productRef, trustedContext } = request;
+  const population = yield* readDiscoveryBoundaries(transaction, scope, request, productRef, subject, policy);
+  const set = yield* unavailable(population.setFor(productRef));
+  if (set.kind !== 'COMPLETE_BOUNDARY_SET') {
+    return yield* discoveryDisclosureUnavailable();
+  }
   const target = { kind: 'PRODUCT', productRef } as const;
   const path = resolveAssortmentBoundary({
     ...facts,
@@ -464,9 +486,6 @@ const resolveDiscoveryBoundary = Effect.fn('AssortmentDiscovery.resolveBoundary'
   });
   if (path.kind === 'INDETERMINATE') {
     return yield* discoveryDisclosureUnavailable();
-  }
-  if (populations === undefined) {
-    yield* verifySet(transaction, set);
   }
   return path;
 });
@@ -527,10 +546,10 @@ const resolveDiscoveryProductVisibility = Effect.fn('AssortmentDiscovery.resolve
     transaction: ScopedTransactionExecutor,
     scope: OperationalScope,
     context: AssortmentDiscoveryDisclosureContext,
+    policy: DisclosurePolicy,
     productRef: CatalogProductRef,
     facts: ProductFacts = {},
     retail?: SignedInStorefrontDiscoveryContext,
-    populations?: DisclosurePopulations,
   ) {
     if (!matchesAdmission(context, retail)) {
       return yield* discoveryDisclosureUnavailable();
@@ -549,7 +568,7 @@ const resolveDiscoveryProductVisibility = Effect.fn('AssortmentDiscovery.resolve
     const commonEvidence = { operationTime, subject, target, trustedContext };
     const boundary =
       subject.kind === 'IDENTIFIED'
-        ? yield* resolveDiscoveryBoundary(transaction, scope, request, subject.subject, facts, populations)
+        ? yield* resolveDiscoveryBoundary(transaction, scope, request, subject.subject, facts, policy)
         : undefined;
     if (boundary?.kind === 'BOUNDARY_CONFIGURATION_CONFLICT') {
       return { outcome: 'UNESTABLISHED' } as const;
@@ -567,7 +586,8 @@ const resolveDiscoveryProductVisibility = Effect.fn('AssortmentDiscovery.resolve
       );
       return { outcome: 'INELIGIBLE', owned: { decision: { evidence, outcome: 'INELIGIBLE' }, request } } as const;
     }
-    const set = yield* readOrdinaryDiscoverySet(transaction, scope, context, productRef, populations);
+    const population = yield* readOrdinaryDiscoveryCandidates(transaction, scope, context, productRef, policy);
+    const set = yield* unavailable(population.setFor(productRef));
     // Narrow the generic owner target to a Catalog target. The resolver already validates
     // the entire input, including every candidate and fact, before deciding.
     const completeness = yield* unavailable(
@@ -595,9 +615,6 @@ const resolveDiscoveryProductVisibility = Effect.fn('AssortmentDiscovery.resolve
         resolution.evidence.maximalCandidates.some(({ audience }) => audience.kind !== 'SHARED'))
     ) {
       return { outcome: 'UNESTABLISHED' } as const;
-    }
-    if (populations === undefined) {
-      yield* verifySet(transaction, set);
     }
     const evidence = yield* unavailable(
       Schema.decodeUnknownEffect(Schema.toType(AssortmentDecisionEvidenceSchema))({
@@ -628,7 +645,16 @@ export const resolveDiscoveryVisibility = Effect.fn('AssortmentDiscovery.persist
     facts: ProductFacts = {},
     retail?: SignedInStorefrontDiscoveryContext,
   ) {
-    const resolved = yield* resolveDiscoveryProductVisibility(transaction, scope, context, productRef, facts, retail);
+    const policy = yield* unavailable(lockDisclosurePolicy(transaction));
+    const resolved = yield* resolveDiscoveryProductVisibility(
+      transaction,
+      scope,
+      context,
+      policy,
+      productRef,
+      facts,
+      retail,
+    );
     if (resolved.outcome === 'UNESTABLISHED') {
       return resolved;
     }
@@ -643,15 +669,15 @@ export const produceDiscoveryDisclosure = Effect.fn('AssortmentDiscovery.disclos
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
   context: AssortmentDiscoveryDisclosureContext,
+  policy: DisclosurePolicy,
   products: readonly { readonly facts: ProductFacts; readonly productRef: CatalogProductRef }[],
   retail?: SignedInStorefrontDiscoveryContext,
 ) {
-  const populations: DisclosurePopulations | undefined = retail === undefined ? undefined : {};
   const excludedProductRefs: CatalogProductRef[] = [];
   const results = yield* Effect.forEach(
     products,
     ({ facts, productRef }) =>
-      resolveDiscoveryProductVisibility(transaction, scope, context, productRef, facts, retail, populations),
+      resolveDiscoveryProductVisibility(transaction, scope, context, policy, productRef, facts, retail),
     { concurrency: 1 },
   );
   const established = results.flatMap((result) => (result.outcome === 'UNESTABLISHED' ? [] : [result.owned]));
@@ -687,7 +713,7 @@ export const produceDiscoveryDisclosure = Effect.fn('AssortmentDiscovery.disclos
     { concurrency: 1 },
   );
   const disclosure = { context, inclusions: inclusions.flat() };
-  if (populations === undefined) {
+  if (retail === undefined) {
     return disclosure;
   }
   // Every Product needs its own persisted decision. A failed projection is not an exclusion.
@@ -697,16 +723,5 @@ export const produceDiscoveryDisclosure = Effect.fn('AssortmentDiscovery.disclos
   ) {
     return yield* discoveryDisclosureUnavailable();
   }
-  // A closed Boundary may deny every Product before any ordinary candidates are needed.
-  yield* Effect.forEach(
-    [populations.boundaries, populations.ordinary],
-    (population) =>
-      population === undefined
-        ? Effect.void
-        : unavailable(population.isCurrent).pipe(
-            Effect.flatMap((current) => (current ? Effect.void : Effect.fail(discoveryDisclosureUnavailable()))),
-          ),
-    { concurrency: 1, discard: true },
-  );
   return { ...disclosure, excludedProductRefs };
 });
