@@ -571,11 +571,17 @@ const resourceTargetInputs = (tenantId = targetTenantId, productType = 'commerce
     unitRef,
   };
   return {
-    compatibility: { effectiveAt: targetEffectiveAt, handoff, price: { quantity: '1', quantityBasis } },
+    compatibility: {
+      questions: [{ effectiveAt: targetEffectiveAt, handoff, price: { quantity: '1', quantityBasis } }],
+    },
     equivalence: {
-      anchorSelection: selection,
-      effectiveAt: targetEffectiveAt,
-      members: [{ handoff, occurrenceId: 'single-member' }],
+      questions: [
+        {
+          anchorSelection: selection,
+          effectiveAt: targetEffectiveAt,
+          members: [{ handoff, occurrenceId: 'single-member' }],
+        },
+      ],
     },
     media: { target: productRef },
     preparation: { amount: '2', purpose: 'PRICING', selection },
@@ -649,6 +655,9 @@ const targetReadCases = [
   },
 ];
 
+/** These reads take several questions, so a foreign Tenant refuses one question and not the read. */
+const answeredByQuestion = new Set(['basis compatibility', 'pricing equivalence N=1']);
+
 it.layer(NodeCrypto.layer)('Catalog registered resource target agreement', (suite) => {
   for (const read of targetReadCases) {
     suite.effect(`${read.name} reaches its original owner handler and commits governed evidence`, () =>
@@ -719,26 +728,6 @@ it.layer(NodeCrypto.layer)('Catalog registered resource target agreement', (suit
       }),
     );
 
-    suite.effect(`${read.name} rejects a foreign Tenant before owner SQL`, () =>
-      Effect.gen(function* foreignResourceTenant() {
-        const harness = yield* makeReadTestHarness({
-          access: 'allowed',
-          executeOwnerQuery: () => Effect.die('No owner SQL is authorized'),
-          operationTime: DateTime.toDateUtc(DateTime.makeUnsafe(targetEffectiveAt)),
-          ownerAuthorizationDecision: 'allowed',
-          ownerRegistration: catalogRegistration,
-          scope: targetScope,
-        });
-        const failure = yield* read
-          .run(harness.runtime, targetScope, resourceTargetInputs('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'))
-          .pipe(Effect.flip);
-        expect(Schema.is(ReadHandlerNotFound)(failure)).toBe(true);
-        expect(harness.snapshot().ownerQueries).toEqual([]);
-        expect(harness.snapshot().stages).toContain('scope_installed');
-        expect(harness.snapshot().stages).not.toContain('handler_executed');
-      }),
-    );
-
     suite.effect(`${read.name} requires a selected Legal Entity before permission or owner resolution`, () =>
       Effect.gen(function* missingLegalEntity() {
         const harness = yield* makeReadTestHarness({
@@ -758,7 +747,63 @@ it.layer(NodeCrypto.layer)('Catalog registered resource target agreement', (suit
         expect(harness.snapshot().stages).not.toContain('permission_checked');
       }),
     );
+
+    if (answeredByQuestion.has(read.name)) {
+      continue;
+    }
+
+    suite.effect(`${read.name} rejects a foreign Tenant before owner SQL`, () =>
+      Effect.gen(function* foreignResourceTenant() {
+        const harness = yield* makeReadTestHarness({
+          access: 'allowed',
+          executeOwnerQuery: () => Effect.die('No owner SQL is authorized'),
+          operationTime: DateTime.toDateUtc(DateTime.makeUnsafe(targetEffectiveAt)),
+          ownerAuthorizationDecision: 'allowed',
+          ownerRegistration: catalogRegistration,
+          scope: targetScope,
+        });
+        const failure = yield* read
+          .run(harness.runtime, targetScope, resourceTargetInputs('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'))
+          .pipe(Effect.flip);
+        expect(Schema.is(ReadHandlerNotFound)(failure)).toBe(true);
+        expect(harness.snapshot().ownerQueries).toEqual([]);
+        expect(harness.snapshot().stages).toContain('scope_installed');
+        expect(harness.snapshot().stages).not.toContain('handler_executed');
+      }),
+    );
   }
+
+  suite.effect('answers a question about a foreign Tenant as not found, without owner SQL', () =>
+    Effect.gen(function* foreignQuestions() {
+      const { compatibility, equivalence } = resourceTargetInputs('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+      const harness = yield* makeReadTestHarness({
+        access: 'allowed',
+        executeOwnerQuery: () => Effect.die('No owner SQL is authorized'),
+        operationTime: DateTime.toDateUtc(DateTime.makeUnsafe(targetEffectiveAt)),
+        ownerAuthorizationDecision: 'allowed',
+        ownerRegistration: catalogRegistration,
+        scope: targetScope,
+      });
+      const transport = { correlationId: targetScope.correlationId };
+      const answers = [
+        yield* harness.runtime.runRead({
+          input: compatibility,
+          principal: targetScope,
+          registration: quantityBasisCompatibilityRead,
+          transport,
+        }),
+        yield* harness.runtime.runRead({
+          input: equivalence,
+          principal: targetScope,
+          registration: pricingPurposeEquivalenceRead,
+          transport,
+        }),
+      ];
+      expect(answers).toEqual([{ answers: [{ outcome: 'NOT_FOUND' }] }, { answers: [{ outcome: 'NOT_FOUND' }] }]);
+      expect(harness.snapshot().ownerQueries).toEqual([]);
+      expect(harness.snapshot().stages).toContain('scope_installed');
+    }),
+  );
 
   suite.effect('current media reads the exact Variant target through the one access gate', () =>
     Effect.gen(function* exactMediaVariant() {

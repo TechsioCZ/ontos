@@ -12,8 +12,8 @@ import {
   PackageDefinitionSelectionRevisionSchema,
   VariantSelectionRevisionSchema,
 } from '@app/catalog-selection-contracts/catalog-selection';
-import { resolvePricingPurposeEquivalence } from '../../src/api/pricing-purpose-equivalence.read.ts';
-import { PricingPurposeEquivalenceRequestSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import { resolveAlone } from '../support/pricing-equivalence-alone.ts';
+import { PricingPurposeEquivalenceQuestionSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 
 import {
   assembleCatalogQuantityHandoff,
@@ -505,7 +505,7 @@ it.effect('revalidates freshly assembled finite handoffs with stable real equiva
     if (supplied.status !== 'READY') {
       return;
     }
-    const request = Schema.decodeUnknownSync(PricingPurposeEquivalenceRequestSchema)({
+    const request = Schema.decodeUnknownSync(PricingPurposeEquivalenceQuestionSchema)({
       anchorSelection: supplied.selection,
       effectiveAt: '2026-10-01T12:00:01.000Z',
       members: [{ handoff: supplied, occurrenceId: 'line-1' }],
@@ -518,8 +518,8 @@ it.effect('revalidates freshly assembled finite handoffs with stable real equiva
           configuredMaterialInput(`2026-10-01T12:00:0${serial + 1}.000Z`, `fresh-observation-${serial}`),
         );
       });
-    const first = yield* resolvePricingPurposeEquivalence(request, { prepare });
-    const replay = yield* resolvePricingPurposeEquivalence(request, { prepare });
+    const first = yield* resolveAlone(request, { prepare });
+    const replay = yield* resolveAlone(request, { prepare });
     expect(serial).toBe(4);
     expect(first.outcome).toBe('CATALOG_EQUIVALENCE_CONFIRMED');
     expect(replay.outcome).toBe('CATALOG_EQUIVALENCE_CONFIRMED');
@@ -538,7 +538,7 @@ it.effect('revalidates freshly assembled finite handoffs with stable real equiva
           : fact,
       ),
     };
-    const stale = yield* resolvePricingPurposeEquivalence(request, {
+    const stale = yield* resolveAlone(request, {
       prepare: () => Effect.succeed(assembleCatalogQuantityHandoff(revised)),
     });
     expect(stale.outcome).toBe('CATALOG_EQUIVALENCE_STALE');
@@ -548,14 +548,14 @@ it.effect('revalidates freshly assembled finite handoffs with stable real equiva
       current: { ...withoutEnd, basis: original.current.basis },
     });
     expect(unbounded.status).toBe('READY');
-    const noInterval = yield* resolvePricingPurposeEquivalence(request, { prepare: () => Effect.succeed(unbounded) });
+    const noInterval = yield* resolveAlone(request, { prepare: () => Effect.succeed(unbounded) });
     // No scheduled end: Catalog states its own short lease, so that Pricing never holds the meaning longer.
     expect(noInterval.outcome).toBe('CATALOG_EQUIVALENCE_CONFIRMED');
     const expired = configuredMaterialInput('2026-10-02T00:00:00.000Z', 'boundary-observation');
     expect(assembleCatalogQuantityHandoff(expired).status).toBe('UNVERIFIABLE');
     expect(
       Option.isNone(
-        Schema.decodeUnknownOption(PricingPurposeEquivalenceRequestSchema)({
+        Schema.decodeUnknownOption(PricingPurposeEquivalenceQuestionSchema)({
           ...request,
           effectiveAt: original.current.validUntil,
         }),

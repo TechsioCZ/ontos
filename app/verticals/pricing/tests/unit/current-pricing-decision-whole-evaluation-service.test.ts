@@ -1,11 +1,11 @@
 import { TestClock } from 'effect/testing';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import {
-  PricingPurposeEquivalenceRequestSchema,
-  PricingPurposeEquivalenceResponseSchema,
+  PricingPurposeEquivalenceQuestionSchema,
+  PricingPurposeEquivalenceAnswerSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
-import type { PricingPurposeEquivalenceRequest } from '@app/catalog/api/pricing-purpose-equivalence';
-import type { QuantityBasisCompatibilityRequest } from '@app/catalog/api/quantity-basis-compatibility';
+import type { PricingPurposeEquivalenceQuestion } from '@app/catalog/api/pricing-purpose-equivalence';
+import type { QuantityBasisCompatibilityQuestion } from '@app/catalog/api/quantity-basis-compatibility';
 import { CatalogQuantityHandoffReadySchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import {
   PricingCurrentMarketEvidenceRequestSchema,
@@ -61,6 +61,7 @@ import {
   unitPriceFixtureEffectiveAt,
   unitPriceFixtureTenantId,
 } from './support/unit-price-calculation.fixture.ts';
+import { answeringEach } from '../support/catalog-question-set.fixture.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 
 const unexpected = () => Effect.die('The pipeline must stop at the unavailable Tier owner read');
@@ -845,14 +846,14 @@ describe('Current Pricing Decision whole evaluation source', () => {
 // Explicit owner-contract fixtures exercise the actual repaired reader and whole math.
 // Native owner authenticity and public provider reach are separate integration evidence.
 const catalogContract1225 = (
-  questions: PricingPurposeEquivalenceRequest[],
+  questions: PricingPurposeEquivalenceQuestion[],
   inputs: readonly PricingUnitPriceCalculationAttempt[],
 ) => ({
   acquire: () =>
     Effect.succeed({ baseUrl: new URL('http://127.0.0.1:1225'), credential: Redacted.make('TEST:1225:catalog-only') }),
-  execute: (payload: PricingPurposeEquivalenceRequest) =>
+  execute: answeringEach((payload: PricingPurposeEquivalenceQuestion) =>
     Effect.gen(function* declaredCatalogEquivalence1225() {
-      expect(Schema.is(PricingPurposeEquivalenceRequestSchema)(payload)).toBe(true);
+      expect(Schema.is(PricingPurposeEquivalenceQuestionSchema)(payload)).toBe(true);
       expect(payload.members).toHaveLength(1);
       const [member] = payload.members;
       assert(member !== undefined);
@@ -873,7 +874,7 @@ const catalogContract1225 = (
         requestedQuantity: handoff.quantity.requested,
         selection: handoff.selection,
       };
-      return yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)({
+      return yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)({
         assessments: [
           { handoff, role: 'ANCHOR' },
           { handoff, occurrenceId: member.occurrenceId, role: 'MEMBER' },
@@ -918,7 +919,8 @@ const catalogContract1225 = (
         },
       });
     }).pipe(Effect.orDie),
-  executeCompatibility: (payload: QuantityBasisCompatibilityRequest) =>
+  ),
+  executeCompatibility: answeringEach((payload: QuantityBasisCompatibilityQuestion) =>
     Effect.sync(() => {
       const matching = inputs.find(({ line }) =>
         Schema.toEquivalence(CatalogQuantityHandoffReadySchema)(line.catalog, payload.handoff),
@@ -928,6 +930,7 @@ const catalogContract1225 = (
       assert(matching.quantityBasis.outcome === 'NO_CONVERSION_REQUIRED');
       return matching.quantityBasis.evidence;
     }),
+  ),
   issuer: {
     issue: () =>
       Effect.succeed({
@@ -1041,7 +1044,7 @@ for (const variant of [
       const attempt = attemptFor(decision);
       const trusted = trustedScopeFor(request);
       const composition = makeCurrentPricingDecisionWholeComposition();
-      const questions: PricingPurposeEquivalenceRequest[] = [];
+      const questions: PricingPurposeEquivalenceQuestion[] = [];
       const activeComposition = yield* makeApplicationCompositionSnapshotFixture(
         ['catalog', 'pricing'],
         'TEST:1225:build',

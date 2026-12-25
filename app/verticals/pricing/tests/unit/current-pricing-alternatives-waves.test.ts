@@ -19,6 +19,7 @@ import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 
 import { withModuleOperationExecution } from '../../../../packages/core-runtime/src/modules/module-operation-execution.ts';
+import { makeCatalogQuantityBasisCompatibilityPort } from '../../src/integrations/catalog-quantity-basis-compatibility.ts';
 import { resolveAlternativeAssignments } from '../../src/integrations/commerce-price-group-resolution.ts';
 import { makeCurrentPricingDecisionExternalOwnerEvidenceLivePort } from '../../src/integrations/current-pricing-decision-external-owner-evidence-live.ts';
 import {
@@ -230,7 +231,17 @@ const readAlternatives = Effect.fn('test.readAlternatives')(function* readAltern
   const isAbsent = (key: typeof usedPrice.request.exactKey) =>
     key.catalogSelection.variantRef.resourceId === unpricedVariantId;
   const attemptSource = makeCurrentPricingDecisionAttemptSource({
-    catalogQuantity: { assess: (input) => owners.quantity(input) },
+    catalogQuantity: makeCatalogQuantityBasisCompatibilityPort({
+      acquire: owners.acquire,
+      context: {
+        compositionRevision: testCompositionRevision,
+        legalEntityId: sellingLegalEntityId,
+        requestCorrelation: scope.correlationId,
+        scope,
+        tenantId: scope.tenantId,
+      },
+      execute: owners.quantity,
+    }),
     exactPrice: makeExactPriceResolutionService({
       loadCurrencySupport,
       lookupExact: (request) =>
@@ -499,7 +510,8 @@ const lastOf = (calls: readonly PacedCall[], call: PacedCall['call']) =>
 
 it.layer(services)('owner waves of one alternatives Read', (suite) => {
   // Before the owners were asked beside the calculation, and absences beside the price fences, this Read waited for
-  // nine answers one after another (33 calls). The unpriced purchase is now asked one equivalence more.
+  // nine answers one after another. Before Catalog took the questions of one step together, it was called 22 times here
+  // and all owners 34 times.
   suite.effect('answers three prices and one absence after five waves, with both fences for every price', () =>
     scenario({ absent: ['D'], priced: ['A', 'B', 'C'] }, ({ calls, result }) => {
       assert(result.kind === 'verified');
@@ -511,15 +523,17 @@ it.layer(services)('owner waves of one alternatives Read', (suite) => {
       expect(result.noApplicablePrice.map(({ occurrenceId }) => occurrenceId)).toEqual(['D']);
       expect(byWave(calls)).toEqual([
         { 'purchase-context': 1 },
-        { equivalence: 4, 'price-group': 1 },
-        { market: 1, 'price-group': 1, quantity: 6 },
+        { equivalence: 1, 'price-group': 1 },
+        // The first attempts ask their quantities in one call, the evidence of the prices in another.
+        { market: 1, 'price-group': 1, quantity: 2 },
         // Every price is verified, and D is proven absent again.
-        { equivalence: 3, market: 1, 'price-group': 2, 'purchase-context': 1, quantity: 3 },
+        { equivalence: 1, market: 1, 'price-group': 2, 'purchase-context': 1, quantity: 1 },
         // Pricing verifies last; then every owner confirms, and D's subject with them.
-        { equivalence: 3, market: 1, 'price-group': 1, 'pricing-verify': 3, 'purchase-context': 2, quantity: 3 },
+        { equivalence: 1, market: 1, 'price-group': 1, 'pricing-verify': 3, 'purchase-context': 2, quantity: 1 },
         { 'pricing-confirm': 3 },
       ]);
-      expect(calls.filter(({ call }) => !call.startsWith('pricing-'))).toHaveLength(34);
+      expect(calls.filter(({ call }) => call === 'equivalence' || call === 'quantity')).toHaveLength(7);
+      expect(calls.filter(({ call }) => !call.startsWith('pricing-'))).toHaveLength(19);
     }),
   );
 
@@ -530,7 +544,7 @@ it.layer(services)('owner waves of one alternatives Read', (suite) => {
       expect(result.noApplicablePrice.map(({ occurrenceId }) => occurrenceId)).toEqual(['D', 'E']);
       expect(byWave(calls)).toEqual([
         { 'purchase-context': 1 },
-        { equivalence: 2, 'price-group': 1 },
+        { equivalence: 1, 'price-group': 1 },
         { 'purchase-context': 1 },
       ]);
     }),

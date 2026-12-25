@@ -1,6 +1,6 @@
 import { pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { DateTime, Effect } from 'effect';
+import { DateTime, Effect, Result } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import type { CatalogQuantityHandoff } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
@@ -93,11 +93,68 @@ const normalizeForHandoff = (preparation: CatalogQuantityPreparation): QuantityN
   return { reason: preparation.reason, status: 'UNVERIFIABLE' };
 };
 
-/** Exact Catalog quantity facts for Commerce #333; customer-specific quantity rules stay outside Catalog. */
-export const catalogQuantityHandoffWith = (readers: CatalogQuantityHandoffReaders) => ({
-  prepare: Effect.fn('CatalogQuantityHandoff.prepare')(function* prepare(
+/** What a step gives when Catalog cannot hand the selection off: the answer, instead of a next step. */
+interface EndedHandoff {
+  readonly answer: CatalogQuantityHandoff;
+}
+
+interface AssessedHandoff {
+  readonly current: CatalogSelectionCurrentFacts;
+  readonly input: CatalogQuantityHandoffRequest;
+  readonly validUntil: Extract<ReturnType<typeof assessCatalogSelection>, { readonly status: 'VALID' }>['validUntil'];
+}
+
+interface MeasuredHandoff extends AssessedHandoff {
+  readonly basis: Extract<PackageUnitBasisResult, { readonly status: 'CURRENT' }>;
+}
+
+/** One handoff of several: under way, ended, or left without an answer because Catalog could not read its rows. */
+type HandoffProgress<Step> = Result.Result<EndedHandoff | Step, CatalogPersistenceUnavailable>;
+
+const ended = (status: 'INVALID' | 'STALE' | 'UNVERIFIABLE', reason: string): EndedHandoff => ({
+  answer: { reason, status },
+});
+
+/** Takes each handoff still under way one step further. What ends one of them does not end another. */
+const takeStep = <Step extends object, Next, Services>(
+  handoffs: readonly HandoffProgress<Step>[],
+  step: (handoff: Step) => Effect.Effect<EndedHandoff | Next, CatalogPersistenceUnavailable, Services>,
+): Effect.Effect<readonly HandoffProgress<Next>[], never, Services> =>
+  Effect.forEach(
+    handoffs,
+    (handoff) =>
+      Effect.fromResult(handoff).pipe(
+        Effect.flatMap((reached): ReturnType<typeof step> =>
+          'answer' in reached ? Effect.succeed(reached) : step(reached),
+        ),
+        Effect.result,
+      ),
+    { concurrency: 1 },
+  );
+
+/** Several handoffs at once: one settled answer per request, in the order asked. */
+type PrepareTogether = (
+  inputs: readonly CatalogQuantityHandoffRequest[],
+) => Effect.Effect<
+  readonly Result.Result<CatalogQuantityHandoff, CatalogPersistenceUnavailable>[],
+  never,
+  SecureRandom.SecureRandom
+>;
+
+/** A handoff prepared on its own is a set of one. */
+const prepareAlone = (prepareTogether: PrepareTogether) =>
+  Effect.fn('CatalogQuantityHandoff.prepare')(function* prepare(
     input: CatalogQuantityHandoffRequest,
   ): Effect.fn.Return<CatalogQuantityHandoff, CatalogPersistenceUnavailable, SecureRandom.SecureRandom> {
+    const [prepared] = yield* prepareTogether([input]);
+    return prepared === undefined
+      ? yield* Effect.die('A handoff prepared on its own was not answered')
+      : yield* Effect.fromResult(prepared);
+  });
+
+/** Exact Catalog quantity facts for Commerce #333; customer-specific quantity rules stay outside Catalog. */
+export const catalogQuantityHandoffWith = (readers: CatalogQuantityHandoffReaders) => {
+  const assess = Effect.fnUntraced(function* assessSelection(input: CatalogQuantityHandoffRequest) {
     const current = yield* readers.readCurrent({ purpose: input.purpose, selection: input.selection });
     const evidence = assessCatalogSelection({
       assessedAt: current.assessedAt,
@@ -105,21 +162,22 @@ export const catalogQuantityHandoffWith = (readers: CatalogQuantityHandoffReader
       purpose: input.purpose,
       selection: input.selection,
     });
-    if (evidence.status !== 'VALID') {
-      return evidence.status === 'INVALID'
-        ? { reason: evidence.reason, status: 'INVALID' }
-        : { reason: evidence.reason, status: 'UNVERIFIABLE' };
-    }
+    return evidence.status === 'VALID'
+      ? { current, input, validUntil: evidence.validUntil }
+      : ended(evidence.status === 'INVALID' ? 'INVALID' : 'UNVERIFIABLE', evidence.reason);
+  });
+  const measure = Effect.fnUntraced(function* measureSelection(handoff: AssessedHandoff) {
+    const {
+      current,
+      input: { purpose, selection },
+      validUntil,
+    } = handoff;
     const at = DateTime.toDateUtc(DateTime.makeUnsafe(current.assessedAt));
-    const basis = yield* readers.readPackageUnitBasis(input.selection, at);
+    const basis = yield* readers.readPackageUnitBasis(selection, at);
     if (basis.status !== 'CURRENT') {
-      return basis.status === 'INVALID'
-        ? { reason: basis.reason, status: 'INVALID' }
-        : { reason: basis.reason, status: 'UNVERIFIABLE' };
+      return ended(basis.status === 'INVALID' ? 'INVALID' : 'UNVERIFIABLE', basis.reason);
     }
-    const { selection } = input;
-    if (input.purpose === 'PRICING' && isPlainPackageSelection(selection)) {
-      const { validUntil } = evidence;
+    if (purpose === 'PRICING' && isPlainPackageSelection(selection)) {
       const { pricingSchedule } = basis;
       if (
         validUntil === undefined ||
@@ -127,21 +185,39 @@ export const catalogQuantityHandoffWith = (readers: CatalogQuantityHandoffReader
         pricingSchedule === undefined ||
         (pricingSchedule.nextBoundary !== undefined && DateTime.formatIso(pricingSchedule.nextBoundary) < validUntil)
       ) {
-        return { reason: 'Package schedule does not prove the Current Pricing lease', status: 'UNVERIFIABLE' };
+        return ended('UNVERIFIABLE', 'Package schedule does not prove the Current Pricing lease');
       }
     }
-    const preparation = yield* readers.prepareQuantity({ amount: input.amount, selection: input.selection });
-    if (preparation.status === 'PREPARED' && !matchesPreparedSources(basis, preparation)) {
-      return { reason: 'Prepared Quantity sources do not match the exact Current basis', status: 'STALE' };
-    }
-    return assembleCatalogQuantityHandoff({
-      basis,
-      current,
-      quantity: normalizeForHandoff(preparation),
-      selection: input.selection,
-    });
-  }),
-});
+    return { ...handoff, basis };
+  });
+  const normalize = Effect.fnUntraced(function* normalizeQuantity({
+    basis,
+    current,
+    input: { amount, selection },
+  }: MeasuredHandoff) {
+    const preparation = yield* readers.prepareQuantity({ amount, selection });
+    return preparation.status === 'PREPARED' && !matchesPreparedSources(basis, preparation)
+      ? ended('STALE', 'Prepared Quantity sources do not match the exact Current basis')
+      : {
+          answer: assembleCatalogQuantityHandoff({
+            basis,
+            current,
+            quantity: normalizeForHandoff(preparation),
+            selection,
+          }),
+        };
+  });
+  /** One answer per request, in the order asked. No step begins before the step before it has ended for all of them. */
+  const prepareTogether = Effect.fn('CatalogQuantityHandoff.prepareTogether')(function* prepareTogether(
+    inputs: readonly CatalogQuantityHandoffRequest[],
+  ) {
+    const assessed = yield* takeStep(inputs.map(Result.succeed), assess);
+    const measured = yield* takeStep(assessed, measure);
+    const normalized = yield* takeStep(measured, normalize);
+    return normalized.map(Result.map(({ answer }) => answer));
+  });
+  return { prepare: prepareAlone(prepareTogether), prepareTogether };
+};
 
 /** The quantity rows one handoff step reads for a plain Variant selection. */
 type ObserveQuantity = (selection: CatalogSelection) => ReturnType<typeof loadVariantQuantityRows>;
@@ -173,20 +249,42 @@ const handoffReader = (
   });
 };
 
-/** Each replay, including the anchor and member of an equivalence check, gets a fresh load. */
+/**
+ * Requests prepared together share one load of selection rows and, for each of the two quantity steps, one observation
+ * of their own. Every call loads and observes afresh, so a caller that needs a second look at a selection, as an
+ * equivalence check does at its anchor and at each member, asks for it in another call.
+ */
 export const catalogQuantityHandoffForScope = (transaction: ScopedTransaction, scope: OperationalScope) => {
-  const observe: ObserveQuantity = (selection) => loadVariantQuantityRows(transaction, scope.tenantId, [selection]);
-  return handoffReader(
-    transaction,
-    scope,
-    (input) =>
-      input.purpose === 'PRICING'
-        ? loadCatalogSelectionRows(transaction, scope, [input]).pipe(
-            Effect.flatMap((rows) => catalogSelectionCurrentBasisForScope(transaction, scope, rows).read(input)),
-          )
-        : catalogSelectionCurrentBasisForScope(transaction, scope).read(input),
-    { basis: observe, normalization: observe },
-  );
+  const prepareTogether = Effect.fnUntraced(function* prepareForScope(
+    inputs: readonly CatalogQuantityHandoffRequest[],
+  ) {
+    const loaded = yield* Effect.cached(
+      loadCatalogSelectionRows(
+        transaction,
+        scope,
+        inputs.filter(({ purpose }) => purpose === 'PRICING'),
+      ),
+    );
+    const observe = loadVariantQuantityRows(
+      transaction,
+      scope.tenantId,
+      inputs.flatMap(({ selection }) => (selection.packageOption === undefined ? [selection] : [])),
+    );
+    const basis = yield* Effect.cached(observe);
+    const normalization = yield* Effect.cached(observe);
+    return yield* handoffReader(
+      transaction,
+      scope,
+      (input) =>
+        input.purpose === 'PRICING'
+          ? loaded.pipe(
+              Effect.flatMap((rows) => catalogSelectionCurrentBasisForScope(transaction, scope, rows).read(input)),
+            )
+          : catalogSelectionCurrentBasisForScope(transaction, scope).read(input),
+      { basis: () => basis, normalization: () => normalization },
+    ).prepareTogether(inputs);
+  });
+  return { prepare: prepareAlone(prepareTogether), prepareTogether };
 };
 
 /**

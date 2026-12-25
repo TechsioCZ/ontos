@@ -1,6 +1,10 @@
 import { Schema } from 'effect';
 
-import { CatalogQuantityBasisSchema, CatalogQuantityHandoffReadySchema } from './catalog-quantity-handoff.ts';
+import {
+  CATALOG_PRICING_QUESTIONS_MAXIMUM,
+  CatalogQuantityBasisSchema,
+  CatalogQuantityHandoffReadySchema,
+} from './catalog-quantity-handoff.ts';
 import { CatalogResourceRefSchema, CatalogRevisionInstantSchema } from './catalog-resource-reference.ts';
 import { CatalogSelectionSchema } from './catalog-selection.ts';
 
@@ -31,7 +35,8 @@ export const CatalogPricingPurposeEquivalenceRequestMemberSchema = Schema.Struct
 export type CatalogPricingPurposeEquivalenceRequestMember =
   typeof CatalogPricingPurposeEquivalenceRequestMemberSchema.Type;
 
-export const PricingPurposeEquivalenceRequestSchema = Schema.Struct({
+/** Whether some selections mean the same as one anchor selection of the same Product. */
+export const PricingPurposeEquivalenceQuestionSchema = Schema.Struct({
   anchorSelection: CatalogSelectionSchema,
   effectiveAt: CatalogRevisionInstantSchema,
   members: Schema.Array(CatalogPricingPurposeEquivalenceRequestMemberSchema).check(
@@ -59,6 +64,21 @@ export const PricingPurposeEquivalenceRequestSchema = Schema.Struct({
       : 'Supplied Quantity handoffs must cover the requested effective time',
   ),
 );
+
+/** How many members one read revalidates, whatever the number of questions they belong to. */
+const PRICING_PURPOSE_EQUIVALENCE_MEMBERS_MAXIMUM = 500;
+
+export const PricingPurposeEquivalenceRequestSchema = Schema.Struct({
+  questions: Schema.Array(PricingPurposeEquivalenceQuestionSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(CATALOG_PRICING_QUESTIONS_MAXIMUM),
+    Schema.makeFilter((questions) =>
+      questions.reduce((total, { members }) => total + members.length, 0) <= PRICING_PURPOSE_EQUIVALENCE_MEMBERS_MAXIMUM
+        ? undefined
+        : 'One Pricing-purpose equivalence read revalidates at most 500 members',
+    ),
+  ),
+});
 
 export const CatalogPricingPurposeEquivalenceAssessmentSchema = Schema.Union([
   Schema.Struct({ handoff: CatalogQuantityHandoffReadySchema, role: Schema.Literal('ANCHOR') }),
@@ -174,7 +194,7 @@ const observedFailureFields = {
   reason,
 };
 
-export const PricingPurposeEquivalenceResponseSchema = Schema.Union([
+export const PricingPurposeEquivalenceAnswerSchema = Schema.Union([
   Schema.Struct({
     assessments: Schema.Array(CatalogPricingPurposeEquivalenceAssessmentSchema).check(Schema.isMinLength(2)),
     currentness: CatalogPricingPurposeEquivalenceCurrentnessSchema,
@@ -249,3 +269,14 @@ export const PricingPurposeEquivalenceResponseSchema = Schema.Union([
     retryable: Schema.Boolean,
   }),
 ]);
+
+export const PricingPurposeEquivalenceResponseSchema = Schema.Struct({
+  /** One answer per question, in the order asked. A question Catalog refuses says nothing about the others. */
+  answers: Schema.Array(
+    Schema.Union([
+      ...PricingPurposeEquivalenceAnswerSchema.members,
+      /** The anchor is no Product of the trusted Tenant. */
+      Schema.Struct({ outcome: Schema.Literal('NOT_FOUND') }),
+    ]),
+  ),
+});

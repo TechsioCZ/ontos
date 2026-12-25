@@ -286,7 +286,7 @@ describe('Pricing Catalog Pricing-purpose equivalence adapter', () => {
         (payload, credential, requestCorrelation, options) =>
           Effect.sync(() => {
             calls.push({ credential: Redacted.value(credential), options, payload, requestCorrelation });
-            return confirmedResponse;
+            return { answers: [confirmedResponse] };
           }),
       );
 
@@ -301,9 +301,7 @@ describe('Pricing Catalog Pricing-purpose equivalence adapter', () => {
           credential: 'Bearer catalog-owner-assertion',
           options: { baseUrl: new URL('https://catalog.example.test'), compositionRevision },
           payload: {
-            anchorSelection: selection,
-            effectiveAt: evaluatedAt,
-            members: [{ handoff, occurrenceId }],
+            questions: [{ anchorSelection: selection, effectiveAt: evaluatedAt, members: [{ handoff, occurrenceId }] }],
           },
           requestCorrelation: 'pricing-purpose-equivalence',
         },
@@ -326,11 +324,15 @@ describe('Pricing Catalog Pricing-purpose equivalence adapter', () => {
           { compositionRevision, legalEntityId, requestCorrelation: 'pricing-purpose-equivalence', tenantId },
           () =>
             Effect.succeed({
-              assessments: confirmedResponse.assessments,
-              currentness: { effectiveAt: evaluatedAt, observedAt: ownerObservedAt, status, validThrough },
-              evidenceRef: `catalog-pricing-purpose-equivalence:${outcome}`,
-              outcome,
-              reason: 'Catalog owner did not confirm equivalence',
+              answers: [
+                {
+                  assessments: confirmedResponse.assessments,
+                  currentness: { effectiveAt: evaluatedAt, observedAt: ownerObservedAt, status, validThrough },
+                  evidenceRef: `catalog-pricing-purpose-equivalence:${outcome}`,
+                  outcome,
+                  reason: 'Catalog owner did not confirm equivalence',
+                },
+              ],
             }),
         );
         expect(yield* port.resolve(attempt)).toEqual({
@@ -347,10 +349,14 @@ describe('Pricing Catalog Pricing-purpose equivalence adapter', () => {
         { compositionRevision, legalEntityId, requestCorrelation: 'pricing-purpose-equivalence', tenantId },
         () =>
           Effect.succeed({
-            currentness: { effectiveAt: evaluatedAt, status: 'UNAVAILABLE' as const },
-            outcome: 'CATALOG_EQUIVALENCE_UNAVAILABLE' as const,
-            reason: 'Catalog Current facts are unavailable',
-            retryable: true,
+            answers: [
+              {
+                currentness: { effectiveAt: evaluatedAt, status: 'UNAVAILABLE' as const },
+                outcome: 'CATALOG_EQUIVALENCE_UNAVAILABLE' as const,
+                reason: 'Catalog Current facts are unavailable',
+                retryable: true,
+              },
+            ],
           }),
       );
       expect(yield* port.resolve(attempt)).toEqual({ outcome: 'CATALOG_EQUIVALENCE_UNAVAILABLE' });
@@ -368,10 +374,14 @@ describe('Pricing Catalog Pricing-purpose equivalence adapter', () => {
         { compositionRevision, legalEntityId, requestCorrelation: 'pricing-purpose-equivalence', tenantId },
         () =>
           Effect.succeed({
-            ...confirmedResponse,
-            assessments: [
-              confirmedResponse.assessments[0],
-              { handoff: substituted, occurrenceId, role: 'MEMBER' as const },
+            answers: [
+              {
+                ...confirmedResponse,
+                assessments: [
+                  confirmedResponse.assessments[0],
+                  { handoff: substituted, occurrenceId, role: 'MEMBER' as const },
+                ],
+              },
             ],
           }),
       );
@@ -388,10 +398,14 @@ describe('Pricing Catalog Pricing-purpose equivalence adapter', () => {
         { compositionRevision, legalEntityId, requestCorrelation: 'pricing-purpose-equivalence', tenantId },
         () =>
           Effect.succeed({
-            ...confirmedResponse,
-            assessments: [
-              confirmedResponse.assessments[0],
-              { handoff: substitutedTopLevelUnit, occurrenceId, role: 'MEMBER' as const },
+            answers: [
+              {
+                ...confirmedResponse,
+                assessments: [
+                  confirmedResponse.assessments[0],
+                  { handoff: substitutedTopLevelUnit, occurrenceId, role: 'MEMBER' as const },
+                ],
+              },
             ],
           }),
       );
@@ -413,10 +427,14 @@ describe('Pricing Catalog Pricing-purpose equivalence adapter', () => {
         { compositionRevision, legalEntityId, requestCorrelation: 'pricing-purpose-equivalence', tenantId },
         () =>
           Effect.succeed({
-            ...confirmedResponse,
-            assessments: [
-              confirmedResponse.assessments[0],
-              { handoff: boundaryless, occurrenceId, role: 'MEMBER' as const },
+            answers: [
+              {
+                ...confirmedResponse,
+                assessments: [
+                  confirmedResponse.assessments[0],
+                  { handoff: boundaryless, occurrenceId, role: 'MEMBER' as const },
+                ],
+              },
             ],
           }),
       );
@@ -438,10 +456,14 @@ describe('Pricing Catalog Pricing-purpose equivalence adapter', () => {
         { compositionRevision, legalEntityId, requestCorrelation: 'pricing-purpose-equivalence', tenantId },
         () =>
           Effect.succeed({
-            ...confirmedResponse,
-            assessments: [
-              confirmedResponse.assessments[0],
-              { handoff: substituted, occurrenceId, role: 'MEMBER' as const },
+            answers: [
+              {
+                ...confirmedResponse,
+                assessments: [
+                  confirmedResponse.assessments[0],
+                  { handoff: substituted, occurrenceId, role: 'MEMBER' as const },
+                ],
+              },
             ],
           }),
       );
@@ -478,7 +500,7 @@ describe('Pricing Catalog Pricing-purpose equivalence adapter', () => {
         () =>
           Effect.sync(() => {
             transported = true;
-            return confirmedResponse;
+            return { answers: [confirmedResponse] };
           }),
       );
 
@@ -544,7 +566,7 @@ describe('Pricing Catalog Pricing-purpose equivalence adapter', () => {
         const port = yield* portFromEnvironment(context, () =>
           Effect.sync(() => {
             transported = true;
-            return confirmedResponse;
+            return { answers: [confirmedResponse] };
           }),
         );
         expect(yield* port.resolve(attempt).pipe(Effect.flip)).toMatchObject({

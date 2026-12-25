@@ -2,7 +2,7 @@ import { DateTime, Deferred, Effect, Exit, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
 import { assert, describe, expect, it } from 'effect-rstest';
 
-import { openSharedOwnerRead } from '../../src/integrations/shared-owner-read.ts';
+import { catalogAnswers, openOwnerSetRead, openSharedOwnerRead } from '../../src/integrations/shared-owner-read.ts';
 import type { OwnerQuestion } from '../../src/integrations/shared-owner-read.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 
@@ -168,6 +168,171 @@ describe('one owner read shared by the purchases of one Read', () => {
       yield* Deferred.succeed(owner.release, true);
       expect(yield* Fiber.join(sender)).toBe(yield* Fiber.join(joiners[1]));
       expect(owner.reads).toHaveLength(1);
+    }),
+  );
+});
+
+/** What an owner of sets does with one call, and everything it was asked. */
+const setOwner = (answer: (payloads: readonly string[]) => Effect.Effect<readonly string[], string>) => {
+  const calls: (readonly string[])[] = [];
+  const read = <Connection>(_connection: Connection, payloads: readonly string[]) =>
+    Effect.suspend(() => {
+      calls.push([...payloads]);
+      return answer(payloads);
+    });
+  return { calls, read };
+};
+const answerOf = (payload: string) => `answer to ${payload}`;
+const answerAll = (payloads: readonly string[]) => Effect.succeed(payloads.map(answerOf));
+const refuseB = (payload: string) =>
+  payload === 'B' ? Effect.fail('B is refused') : Effect.succeed([answerOf(payload)]);
+const openSet = (maximum = 16) =>
+  openOwnerSetRead<string, string>(maximum, (answer) => !answer.startsWith('unavailable'));
+const ofPayload = (payload: string) => ({ ...question, payload });
+
+describe('one owner call that carries the different questions of one Read', () => {
+  it.effect('gives everyone the answer to its own question and puts a late question in the next call', () =>
+    Effect.gen(function* answersInOrder() {
+      const ask = openSet();
+      const credential = yield* Deferred.make<string>();
+      const release = yield* Deferred.make<boolean>();
+      const owner = setOwner((payloads) => Deferred.await(release).pipe(Effect.andThen(answerAll(payloads))));
+      const put = Effect.fnUntraced(function* put(payload: string) {
+        const fiber = yield* Effect.forkChild(ask(ofPayload(payload), Deferred.await(credential), owner.read));
+        yield* Effect.yieldNow;
+        return fiber;
+      });
+      const early = [yield* put('A'), yield* put('B'), yield* put('A')];
+      expect(owner.calls).toEqual([]);
+      yield* Deferred.succeed(credential, 'granted');
+      yield* Effect.yieldNow;
+      expect(owner.calls).toEqual([['A', 'B', 'A']]);
+
+      // The first call is still open. It began before this question was asked, so it cannot carry it.
+      const late = yield* put('C');
+      expect(owner.calls).toEqual([['A', 'B', 'A'], ['C']]);
+      yield* Deferred.succeed(release, true);
+      expect(yield* Effect.forEach([...early, late], (fiber) => Fiber.join(fiber), { concurrency: 1 })).toEqual(
+        ['A', 'B', 'A', 'C'].map(answerOf),
+      );
+      // Nothing is kept: the same question is asked again.
+      expect(yield* ask(ofPayload('A'), Effect.void, owner.read)).toBe(answerOf('A'));
+      expect(owner.calls).toHaveLength(3);
+    }),
+  );
+
+  it.effect('starts another call when one is full, and never mixes phases, scopes, compositions or Reads', () =>
+    Effect.gen(function* keepsCallsApart() {
+      const ask = openSet(2);
+      const otherRead = openSet(2);
+      const owner = setOwner(answerAll);
+      const asked = [
+        [ask, ofPayload('A')],
+        [ask, ofPayload('B')],
+        [ask, ofPayload('C')],
+        [ask, { ...ofPayload('phase'), phase: 'CONFIRM' }],
+        [ask, { ...ofPayload('scope'), scope: verifiedTestScope(identity) }],
+        [ask, { ...ofPayload('candidate'), correlation: 'candidate:two' }],
+        [ask, { ...ofPayload('composition'), compositionRevision: 'revision:two' }],
+        [otherRead, ofPayload('read')],
+      ] as const;
+      const answers = yield* Effect.forEach(asked, ([through, put]) => through(put, Effect.yieldNow, owner.read), {
+        concurrency: 8,
+      });
+      expect(answers).toEqual(asked.map(([, { payload }]) => answerOf(payload)));
+      expect(owner.calls).toEqual([['A', 'B'], ['C'], ['phase'], ['scope'], ['candidate'], ['composition'], ['read']]);
+    }),
+  );
+
+  it.effect('asks each question alone when the call for several fails, dies, or answers only some of them', () =>
+    Effect.gen(function* asksAlone() {
+      const payloads = ['A', 'B', 'C'];
+      const brokenSets = {
+        dies: () => Effect.die('crashed'),
+        fails: () => Effect.fail('unreachable'),
+        incomplete: () =>
+          Effect.succeed({ answers: ['first', 'second'] }).pipe(
+            catalogAnswers(payloads),
+            Effect.map((answers) => answers.map(String)),
+            Effect.mapError(() => 'incomplete'),
+          ),
+      };
+      for (const broken of Object.values(brokenSets)) {
+        const ask = openSet();
+        const owner = setOwner((asked) => (asked.length > 1 ? broken() : refuseB(asked[0] ?? '')));
+        const exits = yield* Effect.forEach(
+          payloads,
+          (payload) => Effect.exit(ask(ofPayload(payload), Effect.yieldNow, owner.read)),
+          { concurrency: 3 },
+        );
+        expect(exits).toEqual([Exit.succeed(answerOf('A')), Exit.fail('B is refused'), Exit.succeed(answerOf('C'))]);
+        expect(owner.calls[0]).toEqual(payloads);
+        expect(owner.calls).toHaveLength(4);
+        expect(owner.calls.slice(1).flat().toSorted()).toEqual(payloads);
+      }
+    }),
+  );
+
+  it.effect('decides a mixed set as it decides each question alone', () =>
+    Effect.gen(function* comparesWithAlone() {
+      // An owner whose rows are unreadable for a set and for D alone: only D may be told so.
+      const decide = (asked: readonly string[]) =>
+        Effect.succeed(
+          asked.map((payload) => {
+            if (payload === 'D' || (payload === 'C' && asked.length > 1)) {
+              return `unavailable ${payload}`;
+            }
+            return payload === 'B' ? 'refused B' : answerOf(payload);
+          }),
+        );
+      const payloads = ['A', 'B', 'C', 'D'];
+      const together = setOwner(decide);
+      const separate = setOwner(decide);
+      const ask = openSet();
+      const answers = yield* Effect.forEach(
+        payloads,
+        (payload) => ask(ofPayload(payload), Effect.yieldNow, together.read),
+        { concurrency: 4 },
+      );
+      expect(answers).toEqual(
+        yield* Effect.forEach(payloads, (payload) => openSet()(ofPayload(payload), Effect.void, separate.read), {
+          concurrency: 1,
+        }),
+      );
+      expect(answers).toEqual([answerOf('A'), 'refused B', answerOf('C'), 'unavailable D']);
+      // The answers that stand are kept; only the two that say nothing are asked again.
+      expect(together.calls[0]).toEqual(payloads);
+      expect(together.calls).toHaveLength(3);
+      expect(together.calls.slice(1).flat().toSorted()).toEqual(['C', 'D']);
+    }),
+  );
+
+  it.effect('leaves the others their own answers when the sender or a joiner is interrupted', () =>
+    Effect.gen(function* survivesInterruption() {
+      for (const interrupted of ['sender', 'joiner'] as const) {
+        const ask = openSet();
+        const credential = yield* Deferred.make<string>();
+        const release = yield* Deferred.make<boolean>();
+        const owner = setOwner((payloads) => Deferred.await(release).pipe(Effect.andThen(answerAll(payloads))));
+        const put = Effect.fnUntraced(function* put(payload: string) {
+          const fiber = yield* Effect.forkChild(ask(ofPayload(payload), Deferred.await(credential), owner.read));
+          yield* Effect.yieldNow;
+          return fiber;
+        });
+        const sender = yield* put('A');
+        const joiner = yield* put('B');
+        const other = yield* put('C');
+        yield* Deferred.succeed(credential, 'granted');
+        yield* Effect.yieldNow;
+        expect(owner.calls).toEqual([['A', 'B', 'C']]);
+        const stopped = interrupted === 'sender' ? sender : joiner;
+        yield* Fiber.interrupt(stopped);
+        yield* Deferred.succeed(release, true);
+        expect(yield* Fiber.join(other)).toBe(answerOf('C'));
+        expect(Exit.hasInterrupts(yield* Fiber.await(stopped))).toBe(true);
+        // Whoever was interrupted asks nothing more.
+        expect(owner.calls.slice(1).some(([payload]) => payload === (stopped === sender ? 'A' : 'B'))).toBe(false);
+      }
     }),
   );
 });

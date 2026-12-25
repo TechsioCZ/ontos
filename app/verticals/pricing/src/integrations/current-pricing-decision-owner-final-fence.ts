@@ -27,7 +27,7 @@ import { DateTime, Effect, Layer, Match, Option, Redacted, Schema } from 'effect
 import { SecureRandom } from 'effect/crypto';
 import { acquireOwnerGatewayConnection } from './owner-gateway-connection.ts';
 import type { OwnerGatewayConnectionAcquire } from './owner-gateway-connection.ts';
-import { separateFenceOwnerReads } from './shared-owner-read.ts';
+import { catalogAnswers, separateFenceOwnerReads } from './shared-owner-read.ts';
 import type { PricingFenceOwnerReads } from './shared-owner-read.ts';
 import { PriceIdentityKeySchema } from '@app/pricing-contracts/domain/price-definition';
 import { PriceRefSchema } from '@app/pricing-contracts/resources/price';
@@ -97,10 +97,10 @@ import {
   PriceGroupAssignmentResolutionSchema,
 } from '@app/pricing-contracts/domain/price-group-interpretation';
 import { executeQuantityBasisCompatibilityWithAuthorization } from '@app/catalog/api/quantity-basis-compatibility-client';
-import { QuantityBasisCompatibilityResponseSchema } from '@app/catalog/api/quantity-basis-compatibility';
+import { QuantityBasisCompatibilityAnswerSchema } from '@app/catalog/api/quantity-basis-compatibility';
 import type { QuantityBasisCompatibilityRequest } from '@app/catalog/api/quantity-basis-compatibility';
 import { executePricingPurposeEquivalenceWithAuthorization } from '@app/catalog/api/pricing-purpose-equivalence-client';
-import { PricingPurposeEquivalenceResponseSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import { PricingPurposeEquivalenceAnswerSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import type { PricingPurposeEquivalenceRequest } from '@app/catalog/api/pricing-purpose-equivalence';
 
 type PricingSetBackedFenceSource = Extract<PricingMaterialEvidenceFenceSource, { readonly sourceEvidence: unknown }>;
@@ -2143,25 +2143,38 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     candidateRef,
     compositionRevision,
     expected,
+    ownerReads,
+    phase,
     scope,
     source,
   }: {
     readonly candidateRef: string;
     readonly compositionRevision: string;
     readonly expected: Pick<PricingMaterialEvidenceFenceExpectation, 'ownerSetRevisionRef' | 'predicateRef'>;
+    readonly ownerReads: PricingFenceOwnerReads;
+    readonly phase: 'CONFIRM' | 'VERIFY';
     readonly scope: OperationalScope;
     readonly source: PricingSetBackedFenceSource;
   }): Effect.fn.Return<CatalogOwnerReplay, PricingOwnerMaterialEvidenceFenceGatewayUnavailable> {
-    const connection = yield* credential(candidateRef, compositionRevision, scope);
+    const connect = credential(candidateRef, compositionRevision, scope);
+    const correlation = ownerCorrelationOf(candidateRef);
     const material = source.verificationMaterial;
     if (material.kind === 'CATALOG_LINE_AUTHORITY') {
-      const raw = yield* dependencies
-        .quantity(material.compatibilityRequest, connection.credential, ownerCorrelationOf(candidateRef), {
-          baseUrl: connection.baseUrl,
-          compositionRevision,
-        })
-        .pipe(Effect.mapError((cause) => catalogGatewayUnavailable('Catalog Quantity replay is unavailable', cause)));
-      const response = yield* Schema.decodeUnknownEffect(QuantityBasisCompatibilityResponseSchema)(raw).pipe(
+      const raw = yield* ownerReads.catalogQuantity(
+        { compositionRevision, correlation, payload: material.compatibilityRequest, phase, scope },
+        connect,
+        (connection, questions) =>
+          dependencies
+            .quantity({ questions }, connection.credential, correlation, {
+              baseUrl: connection.baseUrl,
+              compositionRevision,
+            })
+            .pipe(
+              catalogAnswers(questions),
+              Effect.mapError((cause) => catalogGatewayUnavailable('Catalog Quantity replay is unavailable', cause)),
+            ),
+      );
+      const response = yield* Schema.decodeUnknownEffect(QuantityBasisCompatibilityAnswerSchema)(raw).pipe(
         Effect.mapError((cause) =>
           catalogGatewayUnavailable('Catalog Quantity replay response is unverifiable', cause),
         ),
@@ -2184,15 +2197,21 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
       };
     }
     if (material.kind === 'CATALOG_EQUIVALENCE_AUTHORITY') {
-      const raw = yield* dependencies
-        .equivalence(material.request, connection.credential, ownerCorrelationOf(candidateRef), {
-          baseUrl: connection.baseUrl,
-          compositionRevision,
-        })
-        .pipe(
-          Effect.mapError((cause) => catalogGatewayUnavailable('Catalog equivalence replay is unavailable', cause)),
-        );
-      const response = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)(raw).pipe(
+      const raw = yield* ownerReads.catalogEquivalence(
+        { compositionRevision, correlation, payload: material.request, phase, scope },
+        connect,
+        (connection, questions) =>
+          dependencies
+            .equivalence({ questions }, connection.credential, correlation, {
+              baseUrl: connection.baseUrl,
+              compositionRevision,
+            })
+            .pipe(
+              catalogAnswers(questions),
+              Effect.mapError((cause) => catalogGatewayUnavailable('Catalog equivalence replay is unavailable', cause)),
+            ),
+      );
+      const response = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)(raw).pipe(
         Effect.mapError((cause) =>
           catalogGatewayUnavailable('Catalog equivalence replay response is unverifiable', cause),
         ),
@@ -2221,6 +2240,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     candidateRef,
     compositionRevision,
     observation,
+    ownerReads,
     scope,
     source,
     through,
@@ -2228,6 +2248,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     readonly candidateRef: string;
     readonly compositionRevision: string;
     readonly observation: PricingFenceObservation;
+    readonly ownerReads: PricingFenceOwnerReads;
     readonly scope: OperationalScope;
     readonly source: PricingSetBackedFenceSource | undefined;
     readonly through: string;
@@ -2242,6 +2263,8 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
         ownerSetRevisionRef: observation.currentOwnerSetRevisionRef,
         predicateRef: observation.predicateRef,
       },
+      ownerReads,
+      phase: 'CONFIRM',
       scope,
       source,
     }).pipe(
@@ -2265,19 +2288,21 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     candidateRef,
     compositionRevision,
     expected,
+    ownerReads,
     scope,
     source,
   }: {
     readonly candidateRef: string;
     readonly compositionRevision: string;
     readonly expected: PricingMaterialEvidenceFenceExpectation;
+    readonly ownerReads: PricingFenceOwnerReads;
     readonly scope: OperationalScope;
     readonly source: PricingSetBackedFenceSource | undefined;
   }) => {
     if (source === undefined) {
       return Effect.fail(catalogGatewayUnavailable('Catalog retained source is missing'));
     }
-    return read({ candidateRef, compositionRevision, expected, scope, source }).pipe(
+    return read({ candidateRef, compositionRevision, expected, ownerReads, phase: 'VERIFY', scope, source }).pipe(
       Effect.map((replay) => ({
         currentFacts: expected.currentFacts,
         currentInvalidationGenerationRef: replay.generation,
@@ -2301,6 +2326,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
       candidateRef,
       compositionRevision,
       observations,
+      ownerReads = separateFenceOwnerReads,
       scope,
       through,
       typedSources,
@@ -2321,6 +2347,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
             candidateRef,
             compositionRevision,
             observation,
+            ownerReads,
             scope,
             source: catalogSourceFor(typedSources[index], observation),
             through,
@@ -2334,6 +2361,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
     )(function* verifyCatalogProofs({
       candidateRef,
       compositionRevision,
+      ownerReads = separateFenceOwnerReads,
       scope,
       sources,
       typedSources,
@@ -2354,6 +2382,7 @@ export const makePricingCurrentDecisionCatalogOwnerFinalFenceGateway = (dependen
             candidateRef,
             compositionRevision,
             expected,
+            ownerReads,
             scope,
             source: catalogSourceFor(typedSources[index], expected),
           }),

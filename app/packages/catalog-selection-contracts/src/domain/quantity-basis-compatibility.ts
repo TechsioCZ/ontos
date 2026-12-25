@@ -1,6 +1,10 @@
 import { Match, Schema } from 'effect';
 
-import { CatalogQuantityBasisSchema, CatalogQuantityHandoffReadySchema } from './catalog-quantity-handoff.ts';
+import {
+  CATALOG_PRICING_QUESTIONS_MAXIMUM,
+  CatalogQuantityBasisSchema,
+  CatalogQuantityHandoffReadySchema,
+} from './catalog-quantity-handoff.ts';
 import { CatalogResourceRefSchema, CatalogRevisionInstantSchema } from './catalog-resource-reference.ts';
 import { sameCatalogRevisionReference } from './catalog-revision-reference.ts';
 import { CatalogSelectionRevisionSchema, CatalogSelectionSchema } from './catalog-selection.ts';
@@ -27,7 +31,8 @@ export const CatalogQuantityBasisCompatibilityEndpointSchema = Schema.Struct({
 });
 export type CatalogQuantityBasisCompatibilityEndpoint = typeof CatalogQuantityBasisCompatibilityEndpointSchema.Type;
 
-export const QuantityBasisCompatibilityRequestSchema = Schema.Struct({
+/** Whether the quantities one prepared handoff is priced in share its Product Unit basis. */
+export const QuantityBasisCompatibilityQuestionSchema = Schema.Struct({
   effectiveAt: CatalogRevisionInstantSchema,
   handoff: CatalogQuantityHandoffReadySchema,
   price: CatalogQuantityBasisCompatibilityEndpointSchema,
@@ -48,6 +53,13 @@ export const QuantityBasisCompatibilityRequestSchema = Schema.Struct({
       : 'Quantity-basis compatibility request must stay inside the trusted Tenant';
   }),
 );
+
+export const QuantityBasisCompatibilityRequestSchema = Schema.Struct({
+  questions: Schema.Array(QuantityBasisCompatibilityQuestionSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(CATALOG_PRICING_QUESTIONS_MAXIMUM),
+  ),
+});
 
 export const CatalogQuantityBasisCompatibilityEndpointsSchema = Schema.Struct({
   price: CatalogQuantityBasisCompatibilityEndpointSchema,

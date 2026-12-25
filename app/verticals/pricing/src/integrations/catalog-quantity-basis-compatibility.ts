@@ -1,7 +1,10 @@
 import type { OperationalScope } from '@app/core-runtime';
-import type { QuantityBasisCompatibilityRequest } from '@app/catalog/api/quantity-basis-compatibility';
-import { QuantityBasisCompatibilityRequestSchema } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
-import { QuantityBasisCompatibilityResponseSchema } from '@app/catalog/api/quantity-basis-compatibility';
+import type {
+  QuantityBasisCompatibilityQuestion,
+  QuantityBasisCompatibilityRequest,
+} from '@app/catalog/api/quantity-basis-compatibility';
+import { QuantityBasisCompatibilityQuestionSchema } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
+import { QuantityBasisCompatibilityAnswerSchema } from '@app/catalog/api/quantity-basis-compatibility';
 import { executeQuantityBasisCompatibilityWithAuthorization } from '@app/catalog/api/quantity-basis-compatibility-client';
 import { CatalogQuantityBasisSchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
@@ -14,6 +17,7 @@ import { SecureRandom } from 'effect/crypto';
 import { PricingCatalogSelectionUnavailable } from '../../shared/domain/pricing-catalog-selection-unavailable.ts';
 import { acquireOwnerGatewayConnection } from './owner-gateway-connection.ts';
 import type { OwnerGatewayConnectionAcquire } from './owner-gateway-connection.ts';
+import { catalogAnswers, openCatalogQuantityRead } from './shared-owner-read.ts';
 
 type QuantityBasisCompatibilityClientEffect = ReturnType<typeof executeQuantityBasisCompatibilityWithAuthorization>;
 type QuantityBasisCompatibilityClientFailure =
@@ -27,7 +31,7 @@ type QuantityBasisCompatibilityExecutor = (
 
 export interface CatalogQuantityBasisCompatibilityPort {
   readonly assess: (
-    request: QuantityBasisCompatibilityRequest,
+    request: QuantityBasisCompatibilityQuestion,
   ) => Effect.Effect<PricingCatalogQuantityBasisDecision, PricingCatalogSelectionUnavailable>;
 }
 
@@ -68,7 +72,7 @@ const sameEndpoint = (
 
 const ownerEvidenceBindsRequest = (
   decision: Exclude<PricingCatalogQuantityBasisDecision, { readonly outcome: 'UNAVAILABLE' }>,
-  request: QuantityBasisCompatibilityRequest,
+  request: QuantityBasisCompatibilityQuestion,
 ): boolean => {
   if (!('selection' in decision)) {
     return decision.effectiveAt === request.effectiveAt;
@@ -88,7 +92,7 @@ const successBindsRequest = (
     PricingCatalogQuantityBasisDecision,
     { readonly outcome: 'COMPATIBLE_CONVERSION' | 'NO_CONVERSION_REQUIRED' }
   >,
-  request: QuantityBasisCompatibilityRequest,
+  request: QuantityBasisCompatibilityQuestion,
 ): boolean => {
   const expectedTier = request.tier;
   const decidedTier = decision.endpoints.tier;
@@ -111,6 +115,7 @@ const successBindsRequest = (
   );
 };
 
+/** Create one per Read: the lines and purchases it evaluates together put their questions in one Catalog call. */
 export const makeCatalogQuantityBasisCompatibilityPort = (dependencies: {
   readonly acquire: OwnerGatewayConnectionAcquire;
   readonly context: {
@@ -121,31 +126,35 @@ export const makeCatalogQuantityBasisCompatibilityPort = (dependencies: {
     readonly tenantId: string;
   };
   readonly execute: QuantityBasisCompatibilityExecutor;
-}): CatalogQuantityBasisCompatibilityPort =>
-  CatalogQuantityBasisCompatibilityService.of({
+}): CatalogQuantityBasisCompatibilityPort => {
+  const ask = openCatalogQuantityRead();
+  return CatalogQuantityBasisCompatibilityService.of({
     assess: Effect.fn('CatalogQuantityBasisCompatibilityPort.assess')(function* assess(request) {
-      const payload = yield* Schema.decodeEffect(QuantityBasisCompatibilityRequestSchema)(request).pipe(
+      const payload = yield* Schema.decodeEffect(QuantityBasisCompatibilityQuestionSchema)(request).pipe(
         Effect.mapError((cause) => unavailable('Catalog Quantity-basis request is invalid', cause)),
       );
       if (payload.handoff.selection.productRef.tenantId !== dependencies.context.tenantId) {
         return yield* unavailable('Catalog Quantity-basis request is outside the trusted Tenant');
       }
-      const { baseUrl, credential } = yield* dependencies
-        .acquire({
-          audience: 'catalog',
-          compositionRevision: dependencies.context.compositionRevision,
-          legalEntityScope: 'subject',
-          requestCorrelation: dependencies.context.requestCorrelation,
-          scope: dependencies.context.scope,
-        })
-        .pipe(Effect.mapError((cause) => unavailable('Catalog Quantity-basis compatibility is unavailable', cause)));
-      const ownerResponse = yield* dependencies
-        .execute(payload, credential, dependencies.context.requestCorrelation, {
-          baseUrl,
-          compositionRevision: dependencies.context.compositionRevision,
-        })
-        .pipe(Effect.mapError((cause) => unavailable('Catalog Quantity-basis compatibility is unavailable', cause)));
-      const decodedOwner = yield* Schema.decodeUnknownEffect(QuantityBasisCompatibilityResponseSchema, {
+      const { compositionRevision, requestCorrelation, scope } = dependencies.context;
+      const ownerResponse = yield* ask(
+        { compositionRevision, correlation: requestCorrelation, payload, phase: 'ATTEMPT', scope },
+        dependencies
+          .acquire({
+            audience: 'catalog',
+            compositionRevision,
+            legalEntityScope: 'subject',
+            requestCorrelation,
+            scope,
+          })
+          .pipe(Effect.mapError((cause) => unavailable('Catalog Quantity-basis compatibility is unavailable', cause))),
+        ({ baseUrl, credential }, questions) =>
+          dependencies.execute({ questions }, credential, requestCorrelation, { baseUrl, compositionRevision }).pipe(
+            catalogAnswers(questions),
+            Effect.mapError((cause) => unavailable('Catalog Quantity-basis compatibility is unavailable', cause)),
+          ),
+      );
+      const decodedOwner = yield* Schema.decodeUnknownEffect(QuantityBasisCompatibilityAnswerSchema, {
         onExcessProperty: 'error',
       })(ownerResponse).pipe(
         Effect.mapError((cause) => unavailable('Catalog returned malformed Quantity-basis evidence', cause)),
@@ -187,6 +196,7 @@ export const makeCatalogQuantityBasisCompatibilityPort = (dependencies: {
       return decision;
     }),
   });
+};
 
 export const catalogQuantityBasisCompatibilityPortFromEnvironment = Effect.fn(
   'catalogQuantityBasisCompatibilityPortFromEnvironment',

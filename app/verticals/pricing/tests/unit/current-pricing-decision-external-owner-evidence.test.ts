@@ -5,10 +5,11 @@ import {
   PricingCurrentMarketEvidenceResponseSchema,
 } from '@app/commerce-market-catalog/api/pricing-current-market-evidence';
 import {
-  PricingPurposeEquivalenceRequestSchema,
-  PricingPurposeEquivalenceResponseSchema,
+  PricingPurposeEquivalenceQuestionSchema,
+  PricingPurposeEquivalenceAnswerSchema,
 } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
-import type { PricingPurposeEquivalenceRequest } from '@app/catalog/api/pricing-purpose-equivalence';
+import type { PricingPurposeEquivalenceQuestion } from '@app/catalog/api/pricing-purpose-equivalence';
+import type { QuantityBasisCompatibilityQuestion } from '@app/catalog/api/quantity-basis-compatibility';
 import { PricingLineSchema } from '@app/pricing-contracts/pricing-decision';
 import {
   executeMarket,
@@ -32,6 +33,7 @@ import {
   makeIssue788MaterialEvidence,
 } from './support/issue-788-confirmation.fixture.ts';
 import { afterCalculation } from './support/external-owner-evidence.fixture.ts';
+import { answeringEach } from '../support/catalog-question-set.fixture.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 
 const inputFixture = Effect.fn('test.currentPricingDecisionExternalOwnerEvidence.inputFixture')(
@@ -210,7 +212,7 @@ describe('actual Catalog reader whole-candidate boundary #1225', () => {
         });
         const decision = { ...input.request.decision, lines: variant === 'singleton' ? [first] : [first, second] };
         const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({ ...input.request, decision });
-        const seen: PricingPurposeEquivalenceRequest[] = [];
+        const seen: PricingPurposeEquivalenceQuestion[] = [];
         const port = makeCurrentPricingDecisionExternalOwnerEvidenceLivePort(
           {
             compositionRevision: 'test:1225',
@@ -228,9 +230,9 @@ describe('actual Catalog reader whole-candidate boundary #1225', () => {
             catalog: {
               acquire: () =>
                 Effect.succeed({ baseUrl: new URL('http://127.0.0.1:1225'), credential: Redacted.make('TEST-only') }),
-              execute: (payload) =>
+              execute: answeringEach((payload: PricingPurposeEquivalenceQuestion) =>
                 Effect.sync(() => {
-                  expect(Schema.is(PricingPurposeEquivalenceRequestSchema)(payload)).toBe(true);
+                  expect(Schema.is(PricingPurposeEquivalenceQuestionSchema)(payload)).toBe(true);
                   seen.push(payload);
                   return {
                     currentness: { effectiveAt: payload.effectiveAt, status: 'UNAVAILABLE' },
@@ -239,6 +241,7 @@ describe('actual Catalog reader whole-candidate boundary #1225', () => {
                     retryable: true,
                   };
                 }),
+              ),
               executeCompatibility: () => Effect.die('Compatibility must not execute after owner unavailability'),
             },
             customerContext: { acquire: () => Effect.never, execute: () => Effect.never },
@@ -317,10 +320,10 @@ it.effect('actual Catalog reader acquires a fresh credential for compatibility a
               issued += 1;
               return { baseUrl: new URL('http://127.0.0.1:1225'), credential: Redacted.make(`TEST:${issued}`) };
             }),
-          execute: (request, credential) =>
+          execute: answeringEach((request: PricingPurposeEquivalenceQuestion, credential: Redacted.Redacted) =>
             Effect.gen(function* confirmedSingleton() {
               observedCredentials.push(Redacted.value(credential));
-              return yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)({
+              return yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)({
                 assessments: [
                   { handoff: line.catalog, role: 'ANCHOR' },
                   ...request.members.map(({ handoff, occurrenceId }) => ({ handoff, occurrenceId, role: 'MEMBER' })),
@@ -368,12 +371,15 @@ it.effect('actual Catalog reader acquires a fresh credential for compatibility a
                 },
               });
             }).pipe(Effect.orDie),
-          executeCompatibility: (request, credential) =>
-            Effect.gen(function* observeCompatibilityCredential() {
-              expect(request.handoff.selection).toEqual(line.catalog.selection);
-              observedCredentials.push(Redacted.value(credential));
-              return yield* Effect.die('TEST stop after both actual owner-client attempt boundaries');
-            }),
+          ),
+          executeCompatibility: answeringEach(
+            (request: QuantityBasisCompatibilityQuestion, credential: Redacted.Redacted) =>
+              Effect.gen(function* observeCompatibilityCredential() {
+                expect(request.handoff.selection).toEqual(line.catalog.selection);
+                observedCredentials.push(Redacted.value(credential));
+                return yield* Effect.die('TEST stop after both actual owner-client attempt boundaries');
+              }),
+          ),
         },
         customerContext: { acquire: () => Effect.never, execute: () => Effect.never },
         market: { acquire: () => Effect.never, execute: () => Effect.never },
@@ -445,10 +451,10 @@ it.effect('actual Catalog reader reaches compatibility with a later unchanged ow
               issued += 1;
               return { baseUrl: new URL('http://127.0.0.1:1225'), credential: Redacted.make(`TEST:${issued}`) };
             }),
-          execute: (request, credential) =>
+          execute: answeringEach((request: PricingPurposeEquivalenceQuestion, credential: Redacted.Redacted) =>
             Effect.gen(function* confirmedSingleton() {
               observedCredentials.push(Redacted.value(credential));
-              return yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceResponseSchema)({
+              return yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)({
                 assessments: [
                   { handoff: freshHandoff, role: 'ANCHOR' },
                   ...request.members.map(({ occurrenceId }) => ({
@@ -500,13 +506,16 @@ it.effect('actual Catalog reader reaches compatibility with a later unchanged ow
                 },
               });
             }).pipe(Effect.orDie),
-          executeCompatibility: (request, credential) =>
-            Effect.gen(function* observeCompatibilityCredential() {
-              expect(request.handoff.selection).toEqual(freshHandoff.selection);
-              expect(request.effectiveAt).toBe(observedAt);
-              observedCredentials.push(Redacted.value(credential));
-              return yield* Effect.die('TEST stop after both actual owner-client attempt boundaries');
-            }),
+          ),
+          executeCompatibility: answeringEach(
+            (request: QuantityBasisCompatibilityQuestion, credential: Redacted.Redacted) =>
+              Effect.gen(function* observeCompatibilityCredential() {
+                expect(request.handoff.selection).toEqual(freshHandoff.selection);
+                expect(request.effectiveAt).toBe(observedAt);
+                observedCredentials.push(Redacted.value(credential));
+                return yield* Effect.die('TEST stop after both actual owner-client attempt boundaries');
+              }),
+          ),
         },
         customerContext: { acquire: () => Effect.never, execute: () => Effect.never },
         market: { acquire: () => Effect.never, execute: () => Effect.never },
