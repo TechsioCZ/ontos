@@ -3,7 +3,7 @@ import type { StorefrontPurchaseEligibilityAnswer } from '@app/assortment-storef
 import { AvailabilitySetRequestSchema } from '@app/availability-contracts/current-availability-values';
 import { SelectionStockMeaningAnswerSchema } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import type { SelectionStockMeaningAnswer } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
-import { purchasingContextResolutionOperation } from '@app/commerce-customer-context/api/purchasing-context-resolution';
+import { purchasingContextResolutionOperation } from '@app/commerce-customer-context-contracts/purchasing-context-resolution';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
