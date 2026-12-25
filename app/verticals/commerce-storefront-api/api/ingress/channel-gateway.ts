@@ -208,22 +208,21 @@ const noteOwnerFailed = (owners: Ref.Ref<OwnerTrail>, { code }: StorefrontProble
 const noteOwnerDelay = (retryAfter: Ref.Ref<number | null> | undefined, { retryAfterSeconds }: OwnerCause) =>
   retryAfter === undefined || retryAfterSeconds === undefined ? Effect.void : Ref.set(retryAfter, retryAfterSeconds);
 
+/** Notes on the record of the request this effect runs for, or of the work begun beside it (`beginOwnerWork`). */
+const onRequestState = (note: (state: typeof ChannelRequestState.Service) => Effect.Effect<void>) =>
+  Effect.serviceOption(ChannelRequestState).pipe(
+    Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: note })),
+  );
+
 /** A refusal that an owner's answer caused: the owner is named before the refusal is made. */
 export const refuseOwnerFailure = (
   channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
   cause: OwnerCause,
   capability?: string,
 ) =>
-  Effect.serviceOption(ChannelRequestState).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.void,
-        onSome: ({ owners, retryAfter }) =>
-          noteOwnerFailed(owners, cause, capability).pipe(Effect.andThen(noteOwnerDelay(retryAfter, cause))),
-      }),
-    ),
-    Effect.andThen(channel.refuse(cause)),
-  );
+  onRequestState(({ owners, retryAfter }) =>
+    noteOwnerFailed(owners, cause, capability).pipe(Effect.andThen(noteOwnerDelay(retryAfter, cause))),
+  ).pipe(Effect.andThen(channel.refuse(cause)));
 
 /**
  * Marks the answer of a repeat of a change its owner had already recorded, success or refusal alike: the boundary
@@ -475,12 +474,9 @@ interface DelegationInput {
    * business buyer (`b2b`) are customers: each request asks every owner itself, under the customer's own session.
    */
   readonly discovery: 'guest' | 'retail' | 'b2b' | undefined;
-  readonly owners: Ref.Ref<OwnerTrail>;
   readonly refuse: Refuse;
   /** Runs the renewal of a shared search answer as work of its own, never under this request's identity. */
   readonly renewal: OwnWork;
-  /** The delay a Shell throttle stated, for the refusal to state in its turn. */
-  readonly retryAfter: Ref.Ref<number | null>;
   readonly token: VerifiedToken;
 }
 
@@ -557,18 +553,21 @@ const searchDelegationKey = (token: VerifiedToken) =>
   ].join('\u0000');
 
 /** Shell could not issue the credential an owner is called with: that owner could not be reached. */
-const refuseUnreachableOwner = ({ owners, refuse }: DelegationInput, cause: StorefrontProblemCause) =>
-  (cause.code === 'AUTHORIZATION_UNAVAILABLE' ? noteOwnerFailed(owners, cause) : Effect.void).pipe(
-    Effect.andThen(refuse(cause)),
-  );
+const refuseUnreachableOwner = ({ refuse }: DelegationInput, cause: StorefrontProblemCause) =>
+  (cause.code === 'AUTHORIZATION_UNAVAILABLE'
+    ? onRequestState(({ owners }) => noteOwnerFailed(owners, cause))
+    : Effect.void
+  ).pipe(Effect.andThen(refuse(cause)));
 
 const refuseExchange = (input: DelegationInput, failure: { readonly _tag: string }) => {
-  const { retryAfter } = input;
   const cause = exchangeCause(failure);
-  const delay = cause.code === 'REQUEST_LIMIT_EXCEEDED' ? retryAfterSecondsOf(failure) : undefined;
-  return (delay === undefined ? Effect.void : Ref.set(retryAfter, delay)).pipe(
-    Effect.andThen(refuseUnreachableOwner(input, cause)),
-  );
+  // The delay a Shell throttle stated, for the refusal to state in its turn.
+  const retryAfterSeconds = cause.code === 'REQUEST_LIMIT_EXCEEDED' ? retryAfterSecondsOf(failure) : undefined;
+  return (
+    retryAfterSeconds === undefined
+      ? Effect.void
+      : onRequestState(({ retryAfter }) => noteOwnerDelay(retryAfter, { ...cause, retryAfterSeconds }))
+  ).pipe(Effect.andThen(refuseUnreachableOwner(input, cause)));
 };
 
 const ownerDelegation = (
@@ -593,13 +592,13 @@ const ownerDelegation = (
  * stated in the answer of that request. It runs as `renewal`, so nothing of it is named on that request either.
  */
 const detachedFrom = Effect.fnUntraced(function* detachedFrom(input: DelegationInput) {
-  const detached: DelegationInput = {
-    ...input,
-    claimAttempt: yield* makeAttemptBudget(1, input.refuse),
+  const delegation: DelegationInput = { ...input, claimAttempt: yield* makeAttemptBudget(1, input.refuse) };
+  const state = ChannelRequestState.of({
+    answered: yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 }),
     owners: yield* Ref.make<OwnerTrail>({ called: [] }),
     retryAfter: yield* Ref.make<number | null>(null),
-  };
-  return detached;
+  });
+  return { delegation, state };
 });
 
 /**
@@ -618,10 +617,10 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
     audience: string,
     legalEntityScope: StorefrontDelegationScope = 'subject',
   ) {
-    const { claimAttempt, owners, refuse, token } = input;
+    const { claimAttempt, refuse, token } = input;
     const searchRead = input.discovery === 'guest';
     yield* claimAttempt;
-    yield* noteOwnerCalled(owners, audience);
+    yield* onRequestState(({ owners }) => noteOwnerCalled(owners, audience));
     const configuration = yield* ownerCallConfiguration.pipe(
       Effect.catchTag('ConfigError', () => refuse(configurationUnavailable)),
     );
@@ -661,7 +660,10 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
         issue(input, storefrontRequest).pipe(Effect.provideContext(identity)),
         input.renewal(
           Effect.gen(function* renewSearchDelegation() {
-            return yield* issue(yield* detachedFrom(input), yield* crypto.uuidV4());
+            const { delegation, state } = yield* detachedFrom(input);
+            return yield* issue(delegation, yield* crypto.uuidV4()).pipe(
+              Effect.provideContext(Context.make(ChannelRequestState, state)),
+            );
           }),
         ),
       );
@@ -683,9 +685,9 @@ const makeCustomerDelegate = Effect.fnUntraced(function* makeCustomerDelegate(
     audience: string,
     operation?: GatewayOperation,
   ) {
-    const { change, claimAttempt, owners, refuse, session, token } = input;
+    const { change, claimAttempt, refuse, session, token } = input;
     yield* claimAttempt;
-    yield* noteOwnerCalled(owners, audience);
+    yield* onRequestState(({ owners }) => noteOwnerCalled(owners, audience));
     const configuration = yield* ownerCallConfiguration.pipe(
       Effect.catchTag('ConfigError', () => refuse(configurationUnavailable)),
     );
@@ -812,14 +814,11 @@ const renewCurrentApplication = (channel: StorefrontChannelRequestContext, deleg
     Effect.gen(function* renewApplication() {
       const { correlationId } = yield* ChannelRequestIdentity;
       const detached = yield* detachedFrom(delegation);
-      const state = {
-        answered: yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 }),
-        owners: detached.owners,
-        retryAfter: detached.retryAfter,
-      };
-      return yield* askCurrentApplication({ ...channel, correlationId, delegate: yield* makeDelegate(detached) }).pipe(
-        Effect.provideContext(Context.make(ChannelRequestState, state)),
-      );
+      return yield* askCurrentApplication({
+        ...channel,
+        correlationId,
+        delegate: yield* makeDelegate(detached.delegation),
+      }).pipe(Effect.provideContext(Context.make(ChannelRequestState, detached.state)));
     }),
   );
 
@@ -1067,7 +1066,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
       const claimAttempt = yield* makeAttemptBudget(requestOwnerAttempts(routeKey, limits.maxOwnerAttempts), fail);
-      const delegation = { claimAttempt, discovery, owners, refuse: fail, renewal, retryAfter, token };
+      const delegation = { claimAttempt, discovery, refuse: fail, renewal, token };
       const delegate = yield* makeDelegate(delegation);
       const application = {
         channel,

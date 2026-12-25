@@ -188,8 +188,16 @@ type SearchAnswer =
 /** Scripted owner answers, changed before sending a request. */
 interface OwnerAnswers {
   /** Shell's declared problem for the customer exchange of this audience. */
-  exchangeProblem?: { readonly audience: string; readonly body: Schema.JsonObject; readonly status: number };
+  exchangeProblem?: {
+    /** Only the storefront workload's exchange of the audience, never the customer's. */
+    readonly actor?: 'workload';
+    readonly audience: string;
+    readonly body: Schema.JsonObject;
+    readonly status: number;
+  };
   failedExchange?: string;
+  /** Listing reads held after they reached their owner, by their step (`listingSteps`). */
+  gates?: ReadonlyMap<number, Gate>;
   listingReads?: ListingRead[];
   /** Completed when a listing read that never answers has been sent. */
   noAnswer?: Deferred.Deferred<boolean>;
@@ -197,7 +205,7 @@ interface OwnerAnswers {
   /** Customer Context's answer for the selection the proof request names, when it depends on it. */
   proofFor?: (body: string) => Schema.JsonObject;
   registry: 'CURRENT' | 'NOT_CURRENT';
-  renewalPause?: { readonly reached: Deferred.Deferred<boolean>; readonly resume: PromiseWithResolvers<boolean> };
+  renewalPause?: Gate;
   search: SearchAnswer;
   /** Search's answer for the question it was asked, when it depends on the audience the question names. */
   searchFor?: (body: string) => SearchAnswer;
@@ -216,6 +224,39 @@ const limited = (headers: Readonly<Record<string, string>>): SearchAnswer => ({
 });
 
 const decodeExchange = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ audience: Schema.String })));
+
+/**
+ * The owner reads of a priced and stocked listing, as `listingReads` scripts them. Reads that run side by side reach
+ * their owners in no stated order, so each takes the script of its own path.
+ */
+const listingSteps = [
+  'issue-storefront-discovery-proof',
+  'storefront-product-search',
+  'storefront-purchasing-context',
+  'customer-purchasing-context',
+  'current-pricing-alternatives',
+  'issue-storefront-discovery-proof',
+  'storefront-product-search',
+  'current-availability-set',
+] as const;
+const readNameOf = (url: string) => new URL(url).pathname.split('/reads/')[1];
+const scriptedStep = (calls: readonly Outbound[], url: string) => {
+  const name = readNameOf(url);
+  const asked = calls.filter((call) => call.kind === 'read' && readNameOf(call.url) === name).length;
+  return listingSteps.flatMap((step, index) => (step === name ? [index] : []))[asked] ?? -1;
+};
+
+interface Gate {
+  readonly reached: Deferred.Deferred<boolean>;
+  readonly resume: PromiseWithResolvers<boolean>;
+}
+/** Tells that a call reached its owner; the call is then held until the gate resumes. */
+const reachGate = (gate: Gate | undefined) => {
+  if (gate !== undefined) {
+    Deferred.doneUnsafe(gate.reached, Exit.succeed(true));
+  }
+  return gate?.resume.promise;
+};
 
 /** One scripted listing read: its JSON, a declared problem, a transport failure, or no answer until abandoned. */
 const listingAnswer = (
@@ -260,6 +301,13 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
   const proofAnswerOf = (body: string, scripted: Schema.JsonObject) => answers.proofFor?.(body) ?? scripted;
   const searchAnswerOf = (body: string) => answers.searchFor?.(body) ?? answers.search;
   const stalledGrant = (audience: string) => (audience === 'pricing' ? answers.stalledPricingGrant : undefined);
+  const exchangeProblemOf = (audience: string, pathname: string) => {
+    const problem = answers.exchangeProblem;
+    return problem?.audience === audience &&
+      (problem.actor === undefined || pathname.endsWith('/auth/delegated/gateway-context'))
+      ? problem
+      : undefined;
+  };
   const pauseFor = (pathname: string, body: string) =>
     answers.renewalPause !== undefined &&
     pathname.startsWith('/commerce-search-api/') &&
@@ -271,11 +319,7 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
     const body = await request.text();
     const sent = { body, headers: [...request.headers.entries()], signal: request.signal, url: request.url };
     const { pathname } = new URL(request.url);
-    const pause = pauseFor(pathname, body);
-    if (pause !== undefined) {
-      Deferred.doneUnsafe(pause.reached, Exit.succeed(true));
-      await pause.resume.promise;
-    }
+    await reachGate(pauseFor(pathname, body));
     if (pathname.endsWith('/api/portal-auth/get-session')) {
       calls.push({ ...sent, kind: 'session' });
       if (answers.session === 'network failure') {
@@ -298,8 +342,9 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
       if (answers.failedExchange === audience) {
         throw new TypeError(`gateway ${body}`);
       }
-      if (answers.exchangeProblem?.audience === audience) {
-        return json(answers.exchangeProblem.status, answers.exchangeProblem.body);
+      const problem = exchangeProblemOf(audience, pathname);
+      if (problem !== undefined) {
+        return json(problem.status, problem.body);
       }
       return json(200, {
         apiBaseUrl: `/${audience}-api`,
@@ -313,8 +358,10 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
       pathname.includes('/reads/') &&
       !pathname.startsWith('/storefront-registry-api/')
     ) {
+      const step = scriptedStep(calls, request.url);
       calls.push({ ...sent, kind: 'read' });
-      return await listingAnswer(answers.listingReads.shift(), request, body, answers.noAnswer);
+      await reachGate(answers.gates?.get(step));
+      return await listingAnswer(answers.listingReads[step], request, body, answers.noAnswer);
     }
     if (pathname === '/commerce-customer-context-api/reads/issue-storefront-discovery-proof') {
       calls.push({ ...sent, kind: 'proof' });
@@ -322,6 +369,10 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
         throw new TypeError(`${discoveryProof} ${body}`);
       }
       return json(200, proofAnswerOf(body, answers.proof));
+    }
+    if (pathname === '/commerce-customer-context-api/reads/storefront-purchasing-context') {
+      calls.push({ ...sent, kind: 'read' });
+      return new Response(null, { status: 404 });
     }
     if (request.url.startsWith(`${issuer}/storefront-registry-api/`)) {
       calls.push({ ...sent, kind: 'registry' });
@@ -581,6 +632,9 @@ const decodeProblem = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Stru
 const problemCode = (text: string) => decodeProblem(text).code;
 
 const kindsOf = (calls: readonly Outbound[]) => calls.map(({ audience, kind }) => audience ?? kind);
+
+/** The same owners in one order: which of two calls made side by side comes first is no part of the contract. */
+const sortedKinds = (calls: readonly Outbound[]) => kindsOf(calls).toSorted();
 
 const spanText = (spans: readonly Tracer.NativeSpan[]) =>
   JSON.stringify(spans.map(({ attributes, name }) => ({ attributes: Object.fromEntries(attributes), name })));
@@ -1509,6 +1563,7 @@ describe('Retail public Product listing', () => {
         const answer = yield* edge.send('search.list', { body: priced.body, headers: signedHeaders });
         const proof = [customerAudience, 'issue-storefront-discovery-proof', 'customer'] as const;
         const search = [searchAudience, 'storefront-product-search', 'workload'] as const;
+        // As `listingSteps` names them; the first Search and the two purchasing contexts run side by side.
         const steps = [
           proof,
           search,
@@ -1518,12 +1573,34 @@ describe('Retail public Product listing', () => {
           proof,
           search,
         ] as const;
-        expect(kindsOf(calls)).toEqual([
-          'storefront-registry',
-          'registry',
-          'session',
-          ...steps.flatMap(([audience]) => [audience, 'read']),
-        ]);
+        expect(sortedKinds(calls)).toEqual(
+          [
+            'storefront-registry',
+            'registry',
+            'session',
+            ...steps.flatMap(([audience]) => [audience, 'read']),
+          ].toSorted(),
+        );
+        const reads = calls.filter(({ kind }) => kind === 'read');
+        const readAt = (step: number) => {
+          const [, path] = steps[step] ?? [];
+          const occurrence = steps.slice(0, step).filter(([, name]) => name === path).length;
+          return Option.getOrThrow(
+            Option.fromNullishOr(reads.filter(({ url }) => readNameOf(url) === path)[occurrence]),
+          );
+        };
+        // The contexts wait for the proof and for each other; Pricing waits for them and for Search; renewal for Pricing.
+        for (const [earlier, later] of [
+          [0, 1],
+          [0, 2],
+          [2, 3],
+          [1, 4],
+          [3, 4],
+          [4, 5],
+          [5, 6],
+        ] as const) {
+          expect(calls.indexOf(readAt(earlier))).toBeLessThan(calls.indexOf(readAt(later)));
+        }
         const discovery = {
           channel: 'B2C',
           languageTag: locale,
@@ -1538,7 +1615,7 @@ describe('Retail public Product listing', () => {
           query: canary,
           retail: { discoveryProof: proofValue, marketId, pricing: 'one_unit' },
         });
-        expect(calls.filter(({ kind }) => kind === 'read').map(({ body }) => JSON.parse(body))).toStrictEqual([
+        expect(steps.map((_step, index) => JSON.parse(readAt(index).body))).toStrictEqual([
           discovery,
           question(discoveryProof),
           { channel: 'B2C', marketId },
@@ -1563,9 +1640,11 @@ describe('Retail public Product listing', () => {
           }
         }
         for (const [index, [audience, path, actor]] of steps.entries()) {
-          const offset = 3 + 2 * index;
-          const grant = Option.getOrThrow(Option.fromNullishOr(calls[offset]));
-          const read = Option.getOrThrow(Option.fromNullishOr(calls[offset + 1]));
+          const read = readAt(index);
+          // Each read spends the one grant issued for it: `grant-N` is the Nth recorded call.
+          const [, issuedAs = ''] = headerOf(read.headers, 'authorization')?.split('Bearer grant-') ?? [];
+          const grant = Option.getOrThrow(Option.fromNullishOr(calls[Number(issuedAs) - 1]));
+          expect(grant.audience).toBe(audience);
           expect(grant.url).toBe(
             `${shellBaseUrl}/auth/${actor === 'customer' ? 'identity/external' : 'delegated'}/gateway-context`,
           );
@@ -1574,7 +1653,6 @@ describe('Retail public Product listing', () => {
             expect(JSON.parse(grant.body)).not.toHaveProperty('providerSubjectId');
           }
           expect(new URL(read.url).pathname).toBe(`/${audience}-api/reads/${path}`);
-          expect(headerOf(read.headers, 'authorization')).toBe(`Bearer grant-${offset + 1}`);
           expect(JSON.parse(grant.body)).toMatchObject({
             audience,
             compositionRevision,
@@ -1588,6 +1666,7 @@ describe('Retail public Product listing', () => {
             expect(headerOf(hop.headers, 'cookie')).toBeUndefined();
           }
         }
+        expect(new Set(reads.map(({ headers }) => headerOf(headers, 'authorization'))).size).toBe(steps.length);
         expect(recordsOf(edge.logs)).toMatchObject([{ correlationId: correlation, routeKey: 'search.list' }]);
         expect(edge.spans.length).toBeGreaterThan(0);
         expectPrivate(edge, { ...answer, text: '' }, ['12.50', '25.75']);
@@ -1816,12 +1895,10 @@ describe('Retail public Product listing', () => {
         expect(guest.status).toBe(200);
         calls.length = 0;
         const answer = yield* edge.send('search.list', { body: pricedBody, headers: signedHeaders });
-        expect(kindsOf(calls)).toEqual([
-          'storefront-registry',
-          'registry',
-          'session',
-          customerAudience,
-          'proof',
+        const called = kindsOf(calls);
+        expect(called.slice(0, 5)).toEqual(['storefront-registry', 'registry', 'session', customerAudience, 'proof']);
+        // One Search, beside it at most the storefront's purchasing context, and never Pricing.
+        expect(called.slice(5).filter((kind) => kind !== customerAudience && kind !== 'read')).toEqual([
           searchAudience,
           'search',
         ]);
@@ -2209,7 +2286,7 @@ it.effect('refuses 25 visible matches before Pricing, even if a range might leav
       const { answer, called } = yield* ask([issued, page], { ...listing.body, ...question });
       expect([answer.status, problemCode(answer.text)]).toEqual([413, 'REQUEST_TOO_LARGE']);
       expect(JSON.parse(answer.text)).not.toHaveProperty('items');
-      expect(called.slice(-4)).toEqual([customerAudience, 'read', searchAudience, 'read']);
+      expect(called.filter((kind) => kind === searchAudience)).toHaveLength(1);
       expect(called).not.toContain('pricing');
     }
   }),
@@ -2352,22 +2429,25 @@ describe('Retail priced listing beside stock (#1687, #1767 §D.3, §D.4)', () =>
       const script = stockedPricedScript('MATCHING_SELECTIONS', 'IN_STOCK');
       const { answer, called } = yield* askStocked(script);
       expect(answer.status).toBe(200);
-      // Availability is asked once, last, in the Market context the pricing issued: never a second context.
-      expect(called).toEqual([
-        'storefront-registry',
-        'registry',
-        'session',
-        ...[
-          customerAudience,
-          searchAudience,
-          customerAudience,
-          customerAudience,
-          'pricing',
-          customerAudience,
-          searchAudience,
-          'availability',
-        ].flatMap((audience) => [audience, 'read']),
-      ]);
+      // Availability is asked once, after Pricing, in the Market context the pricing issued: never a second context.
+      expect(called.toSorted()).toEqual(
+        [
+          'storefront-registry',
+          'registry',
+          'session',
+          ...[
+            customerAudience,
+            searchAudience,
+            customerAudience,
+            customerAudience,
+            'pricing',
+            customerAudience,
+            searchAudience,
+            'availability',
+          ].flatMap((audience) => [audience, 'read']),
+        ].toSorted(),
+      );
+      expect(called.indexOf('availability')).toBeGreaterThan(called.indexOf('pricing'));
       const { wire } = script;
       expect(JSON.parse(answer.text)).toStrictEqual({
         items: [
@@ -2397,7 +2477,7 @@ describe('Retail priced listing beside stock (#1687, #1767 §D.3, §D.4)', () =>
   );
 
   it.effect.each(['available', 'stalled', 'shorter lease'] as const)(
-    'gives stock the time left after a slow renewal, reserving the answer once (%s)',
+    'ends stock begun beside a slow renewal at the cutoff the renewal left, reserving the answer once (%s)',
     (outcome) =>
       Effect.gen(function* lateRenewal() {
         const edge = yield* makeEdge(Effect.void, 9, 10_000);
@@ -2406,39 +2486,46 @@ describe('Retail priced listing beside stock (#1687, #1767 §D.3, §D.4)', () =>
         const resume = Promise.withResolvers<boolean>();
         edge.owners.answers.renewalPause = { reached, resume };
         const availability = yield* Deferred.make<boolean>();
-        edge.owners.answers.noAnswer = availability;
         const lease =
           outcome === 'shorter lease'
             ? new Date(frozenMillis + 9000).toISOString()
             : script.renewed.retailPricing.validUntil;
+        edge.owners.answers.gates = new Map([
+          [
+            7,
+            { reached: availability, resume: { ...Promise.withResolvers<boolean>(), promise: Promise.resolve(true) } },
+          ],
+        ]);
         edge.owners.answers.listingReads = [
           ...script.reads.slice(0, -2),
           script.stocked({ ...script.renewed, retailPricing: { ...script.renewed.retailPricing, validUntil: lease } }),
-          outcome === 'available'
-            ? { ...script.availability, evaluatedAt: new Date(frozenMillis + 8000).toISOString() }
-            : failedRead('no answer'),
+          outcome === 'available' ? script.availability : failedRead('no answer'),
         ];
         const request = yield* Effect.forkChild(
           edge.send('search.list', { body: script.body, headers: signedHeaders }),
         );
         yield* Deferred.await(reached);
+        // Stock is asked while the renewed Search has not answered, with the time the priced answer has left.
+        yield* Deferred.await(availability);
+        const call = edge.owners.calls.find(({ url }) => readNameOf(url) === 'current-availability-set');
+        expect(headerOf(call?.headers ?? [], 'x-ontos-deadline-ms')).toBe('9750');
         yield* TestClock.adjust(8000);
         resume.resolve(true);
         if (outcome !== 'available') {
           const remaining = outcome === 'shorter lease' ? 750 : 1750;
-          yield* Deferred.await(availability);
-          const call = edge.owners.calls.at(-1);
-          expect(headerOf(call?.headers ?? [], 'x-ontos-deadline-ms')).toBe(String(remaining));
+          // The renewal's answer is received at 8000 ms before the clock moves on.
+          yield* TestClock.withLive(Effect.sleep(50));
           yield* TestClock.adjust(remaining - 1);
           expect(call?.signal.aborted).toBe(false);
           yield* TestClock.adjust(1);
-          expect(call?.signal.aborted).toBe(true);
         }
         const answer = yield* Fiber.join(request);
         if (outcome === 'available') {
           expect(answer.status).toBe(200);
           expect(JSON.parse(answer.text)).toMatchObject({ items: [{ stock: { state: 'IN_STOCK' } }] });
         } else {
+          expect(call?.signal.aborted).toBe(true);
+          expect(recordsOf(edge.logs).at(-1)?.['latencyMillis']).toBe(outcome === 'shorter lease' ? 8750 : 9750);
           expect([answer.status, problemCode(answer.text)]).toEqual([503, 'PRODUCT_DATA_UNAVAILABLE']);
         }
       }),
@@ -2479,9 +2566,9 @@ describe('Retail priced listing beside stock (#1687, #1767 §D.3, §D.4)', () =>
       const edge = yield* makeEdge(Effect.void, 9);
       edge.owners.answers.listingReads = script.reads.map((read, index) => (index === 6 ? moved : read));
       const refused = yield* edge.send('search.list', { body: script.body, headers: signedHeaders });
+      // Stock begun for a page the renewal does not confirm is never answered.
       expect([refused.status, problemCode(refused.text)]).toEqual([503, 'CUSTOMER_DATA_UNAVAILABLE']);
-      // Stock is never read for a page the renewal did not confirm.
-      expect(kindsOf(edge.owners.calls)).not.toContain('availability');
+      expect(refused.text).not.toContain('IN_STOCK');
     }),
   );
 
@@ -2531,6 +2618,267 @@ describe('Retail priced listing beside stock (#1687, #1767 §D.3, §D.4)', () =>
   );
 });
 
+/** Shell throttling the storefront workload's exchange for one owner, with a delay. */
+const throttledExchange = (audience: string) => ({
+  actor: 'workload' as const,
+  audience,
+  body: {
+    _tag: 'GatewayRateLimitedProblem',
+    detail: 'Slow down',
+    retryAfterSeconds: 7,
+    status: 429,
+    title: 'Too many requests',
+    type: 'about:blank',
+  },
+  status: 429,
+});
+
+const makeGate = Effect.gen(function* listingGate() {
+  return { reached: yield* Deferred.make<boolean>(), resume: Promise.withResolvers<boolean>() };
+});
+
+describe('Retail priced listing: reads that run side by side', () => {
+  /** The proof, first Search, contexts, Pricing, renewed proof and Search, and stock, by their step. */
+  const step = { context: 2, customer: 3, renewedProof: 5, renewedSearch: 6, search: 1, stock: 7 } as const;
+
+  interface Question {
+    readonly body: Schema.JsonObject;
+    readonly problem?: OwnerAnswers['exchangeProblem'];
+    readonly reads: readonly ListingRead[];
+  }
+  /**
+   * One question whose step `held` answers only once `beside` reached its owner, or, without `beside`, once everything
+   * else that can run has run.
+   */
+  const askHeld = Effect.fnUntraced(function* askHeld(
+    { body, problem, reads }: Question,
+    held: number,
+    beside?: number,
+  ) {
+    const edge = yield* makeEdge(Effect.void, 9);
+    const { answers, calls } = edge.owners;
+    const holding = yield* makeGate;
+    const running = yield* makeGate;
+    running.resume.resolve(true);
+    answers.listingReads = [...reads];
+    answers.gates = new Map([[held, holding], ...(beside === undefined ? [] : [[beside, running] as const])]);
+    if (problem !== undefined) {
+      answers.exchangeProblem = problem;
+    }
+    const request = yield* Effect.forkChild(edge.send('search.list', { body, headers: signedHeaders }));
+    yield* Deferred.await(holding.reached);
+    if (beside !== undefined) {
+      yield* Deferred.await(running.reached);
+    }
+    yield* TestClock.withLive(Effect.sleep(20));
+    const besideHeld = calls.filter(({ kind }) => kind === 'read').map(({ url }) => readNameOf(url));
+    holding.resume.resolve(true);
+    const answer = yield* Fiber.join(request);
+    expectPrivate(edge, answer);
+    return { answer, besideHeld, calls, record: recordsOf(edge.logs).at(-1) };
+  });
+
+  it.effect('reads both purchasing contexts while the first Search runs, and Pricing only after it', () =>
+    Effect.gen(function* contextsBesideSearch() {
+      const script = stockedPricedScript('MATCHING_SELECTIONS', 'IN_STOCK');
+      const { answer, besideHeld, calls } = yield* askHeld(script, step.search, step.customer);
+      expect(besideHeld).toHaveLength(4);
+      expect(new Set(besideHeld)).toEqual(new Set(listingSteps.slice(0, 4)));
+      expect(answer.status).toBe(200);
+      expect(calls.filter(({ kind }) => kind === 'read')).toHaveLength(8);
+    }),
+  );
+
+  it.effect.each([
+    ['denied', 403, 'PROFILE_ACCESS_DENIED'],
+    ['outage', 503, 'SEARCH_UNAVAILABLE'],
+    ['tooMany', 413, 'REQUEST_TOO_LARGE'],
+    ['empty', 200, undefined],
+  ] as const)(
+    'takes the first Search answer alone, whatever became of the contexts beside it (%s)',
+    ([kind, status, code]) =>
+      Effect.gen(function* droppedContexts() {
+        const script = stockedPricedScript('MATCHING_SELECTIONS', 'IN_STOCK');
+        const { retailPricing: _priced, ...unpricedPage } = script.stocked(script.original);
+        const empty = {
+          ...unpricedPage,
+          products: { hits: [], stock: { products: [], state: 'named' }, total: { kind: 'exact', value: 0 } },
+        };
+        const denied = failedRead({
+          body: decodeJsonObject(
+            Schema.encodeUnknownSync(StorefrontProductSearchDomainPolicyProblemSchema)({
+              _tag: 'StorefrontProductSearchDomainPolicyProblem',
+              detail: 'Refused by Commerce Search',
+              reasonCode: 'SIGNED_IN_SELECTION_DENIED',
+              status: 422,
+              title: 'Selection denied',
+              type: 'about:blank',
+            }),
+          ),
+          status: 422,
+        });
+        const outage = failedRead({ body: declaredProblem('search.list', 503), status: 503 });
+        const tooMany = { ...unpricedPage, retailPricingDeclined: 'TOO_MANY_SELECTIONS' };
+        const searched = { denied, empty, outage, tooMany }[kind];
+        const withContexts = (market: ListingRead, customer: ListingRead) => ({
+          ...script,
+          reads: script.reads.map((read, index): ListingRead => {
+            if (index === step.search) {
+              return searched;
+            }
+            if (index === step.context) {
+              return market;
+            }
+            return index === step.customer ? customer : read;
+          }),
+        });
+        const healthy = withContexts(script.market, script.customerContext);
+        const observed = [];
+        for (const [question, beside] of [
+          [healthy, step.customer],
+          [withContexts(script.market, { outcome: 'PROFILE_NOT_AVAILABLE' }), step.customer],
+          [withContexts({ outcome: 'PRICING_CURRENCY_SUPPORT_UNAVAILABLE' }, script.customerContext), step.context],
+          [withContexts(failedRead('network failure'), script.customerContext), step.context],
+          [withContexts(failedRead('no answer'), script.customerContext), step.context],
+          [{ ...healthy, problem: throttledExchange(customerAudience) }, undefined],
+        ] as const) {
+          const { answer, calls, record } = yield* askHeld(question, step.search, beside);
+          expect(kindsOf(calls)).not.toContain('pricing');
+          expect(kindsOf(calls)).not.toContain('availability');
+          expect(headerOf(answer.headers, 'retry-after')).toBeUndefined();
+          observed.push({
+            ...comparable(answer),
+            failedOwner: record?.['failedOwner'],
+            outcomeCode: record?.['outcomeCode'],
+            partialReason: record?.['partialReason'],
+          });
+        }
+        const [expected, ...others] = observed;
+        expect(expected?.status).toBe(status);
+        if (code !== undefined) {
+          expect(expected?.body).toMatchObject({ code });
+        }
+        for (const other of others) {
+          expect(other).toStrictEqual(expected);
+        }
+      }),
+  );
+
+  it.effect('abandons a context still unanswered when Search decides the request', () =>
+    Effect.gen(function* abandonedContext() {
+      const script = stockedPricedScript('MATCHING_SELECTIONS', 'IN_STOCK');
+      const reads = script.reads.map((read, index): ListingRead => {
+        if (index === step.search) {
+          return failedRead('network failure');
+        }
+        return index === step.context ? failedRead('no answer') : read;
+      });
+      const { answer, calls } = yield* askHeld({ ...script, reads }, step.search, step.context);
+      expect([answer.status, problemCode(answer.text)]).toEqual([503, 'SEARCH_UNAVAILABLE']);
+      const context = calls.find(({ url }) => readNameOf(url) === 'storefront-purchasing-context');
+      expect(context?.signal.aborted).toBe(true);
+    }),
+  );
+
+  it.effect('reads stock while the renewed Search runs, once and only after Pricing released its prices', () =>
+    Effect.gen(function* stockBesideRenewal() {
+      const script = stockedPricedScript('MATCHING_SELECTIONS', 'IN_STOCK');
+      const { answer, besideHeld, calls } = yield* askHeld(script, step.renewedSearch, step.stock);
+      expect(besideHeld).toContain('current-availability-set');
+      expect(answer.status).toBe(200);
+      expect(JSON.parse(answer.text)).toMatchObject({ items: [{ stock: { state: 'IN_STOCK' } }], total: 1 });
+      const names = calls.filter(({ kind }) => kind === 'read').map(({ url }) => readNameOf(url));
+      expect(names.filter((name) => name === 'current-availability-set')).toHaveLength(1);
+      expect(names.indexOf('current-availability-set')).toBeGreaterThan(names.indexOf('current-pricing-alternatives'));
+    }),
+  );
+
+  it.effect.each([
+    // The Product is no longer disclosed, Search is out, or the profile is no longer this customer's.
+    ['hidden', step.renewedSearch, 503, 'CUSTOMER_DATA_UNAVAILABLE'],
+    ['outage', step.renewedSearch, 503, 'SEARCH_UNAVAILABLE'],
+    ['denied', step.renewedProof, 403, 'PROFILE_ACCESS_DENIED'],
+  ] as const)(
+    'withholds a page the renewal does not confirm identically for every stock beside it (%s)',
+    ([kind, held, status, code]) =>
+      Effect.gen(function* withheldStock() {
+        const script = stockedPricedScript('MATCHING_SELECTIONS', 'IN_STOCK');
+        const outOfStock = stockedPricedScript('MATCHING_SELECTIONS', 'OUT_OF_STOCK').availability;
+        const { retailPricing: _priced, ...unpricedPage } = script.stocked(script.renewed);
+        const hidden = {
+          ...unpricedPage,
+          products: { hits: [], stock: { products: [], state: 'named' }, total: { kind: 'exact', value: 0 } },
+        };
+        const outage = failedRead({ body: declaredProblem('search.list', 503), status: 503 });
+        const recheck = { denied: { outcome: 'DENIED' }, hidden, outage }[kind];
+        for (const filters of [{ stock: { inStock: true } }, {}]) {
+          const observed = [];
+          for (const [stock, beside, problem] of [
+            [script.availability, step.stock, undefined],
+            [outOfStock, step.stock, undefined],
+            [failedRead('network failure'), step.stock, undefined],
+            [failedRead('no answer'), step.stock, undefined],
+            [script.availability, undefined, throttledExchange('availability')],
+          ] as const) {
+            const reads = script.reads.map((read, index): ListingRead => {
+              if (index === held) {
+                return recheck;
+              }
+              return index === step.stock ? stock : read;
+            });
+            const { answer, record } = yield* askHeld(
+              { body: { ...script.body, filters }, reads, ...(problem === undefined ? undefined : { problem }) },
+              held,
+              beside,
+            );
+            for (const withheld of ['Drill', '12.50', 'IN_STOCK', 'OUT_OF_STOCK', script.wire.productRef.resourceId]) {
+              expect(answer.text).not.toContain(withheld);
+            }
+            expect(headerOf(answer.headers, 'retry-after')).toBeUndefined();
+            observed.push({ ...comparable(answer), failedOwner: record?.['failedOwner'] });
+          }
+          const [expected, ...others] = observed;
+          expect(expected).toMatchObject({ body: { code }, status });
+          for (const other of others) {
+            expect(other).toStrictEqual(expected);
+          }
+        }
+      }),
+  );
+
+  it.effect('states the stock failure and its delay once the renewal confirms the page', () =>
+    Effect.gen(function* confirmedOutage() {
+      const script = stockedPricedScript('MATCHING_SELECTIONS', 'IN_STOCK');
+      const problem = throttledExchange('availability');
+      const filtered = yield* askHeld({ ...script, problem }, step.renewedSearch);
+      expect([filtered.answer.status, problemCode(filtered.answer.text)]).toEqual([503, 'PRODUCT_DATA_UNAVAILABLE']);
+      expect(headerOf(filtered.answer.headers, 'retry-after')).toBe('7');
+      const open = yield* askHeld({ ...script, body: { ...script.body, filters: {} }, problem }, step.renewedSearch);
+      expect(open.answer.status).toBe(200);
+      expect(JSON.parse(open.answer.text)).toMatchObject({
+        items: [{ name: 'Drill' }],
+        stock: { state: 'unavailable' },
+      });
+    }),
+  );
+
+  it.effect('asks no stock beside the renewal for a question it will refuse as too large', () =>
+    Effect.gen(function* tooManyVariants() {
+      const script = stockedPricedScript('MATCHING_SELECTIONS', 'IN_STOCK');
+      const reads = script.reads.map((read, index): ListingRead => {
+        if (index !== step.search && index !== step.renewedSearch) {
+          return read;
+        }
+        const page = script.stocked(index === step.search ? script.original : script.renewed);
+        return { ...page, products: { ...page.products, stock: { state: 'too_many' } } };
+      });
+      const { answer, calls } = yield* askHeld({ ...script, reads }, step.renewedSearch);
+      expect([answer.status, problemCode(answer.text)]).toEqual([413, 'REQUEST_TOO_LARGE']);
+      expect(kindsOf(calls)).not.toContain('availability');
+    }),
+  );
+});
+
 describe('Retail priced listing when Pricing alone releases no price', () => {
   it.effect('answers the verified page without prices, identically whether Pricing refused or failed', () =>
     Effect.gen(function* pricesUnavailable() {
@@ -2551,13 +2899,16 @@ describe('Retail priced listing when Pricing alone releases no price', () => {
           total: 1,
         });
         // Never a renewed observation without prices to bracket, and never Pricing's delay.
-        expect(called).toEqual([
-          ...steps,
-          ...[customerAudience, searchAudience, customerAudience, customerAudience, 'pricing'].flatMap((audience) => [
-            audience,
-            'read',
-          ]),
-        ]);
+        expect(called.toSorted()).toEqual(
+          [
+            ...steps,
+            ...[customerAudience, searchAudience, customerAudience, customerAudience, 'pricing'].flatMap((audience) => [
+              audience,
+              'read',
+            ]),
+          ].toSorted(),
+        );
+        expect(called.slice(-2)).toEqual(['pricing', 'read']);
         expect(headerOf(answer.headers, 'retry-after')).toBeUndefined();
         // The operator learns why, as a closed reason: never a search word or an identifier.
         expect(record).toMatchObject({ outcomeClass: 'partial', outcomeCode: 'PARTIAL', partialReason, status: 200 });
