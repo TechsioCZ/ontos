@@ -77,8 +77,8 @@ export const runCurrentAvailabilitySet = Effect.fn('CurrentAvailabilitySetRead.r
   input: CurrentAvailabilitySetRequest,
   context: ReadRunContext<CurrentAvailabilitySetServices, CurrentAvailabilitySetCalls, NoAccessQuestions>,
 ) {
-  const { ports, purchasingContext } = yield* availabilityOwnerPorts(context);
-  const result = yield* availabilitySetService(input, purchasingContext, context.scope).pipe(
+  const { ports, purchasingContext, rounds } = yield* availabilityOwnerPorts(context);
+  const result = yield* availabilitySetService(input, { purchasingContext, rounds }, context.scope).pipe(
     Effect.provideContext(ports),
   );
   return readAnswer(result, { resultCount: result.items.length });

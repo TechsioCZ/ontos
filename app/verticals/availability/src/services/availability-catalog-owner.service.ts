@@ -1,6 +1,6 @@
 import { selectionStockMeaningOperation } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { CatalogToStockBindingResolutionRequestSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
+import { CatalogStockDemandSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
 import { Effect, Schema } from 'effect';
 
 import type { AvailabilityCatalogOwner } from '../../shared/domain/availability-catalog-owner.ts';
@@ -19,9 +19,7 @@ export type AvailabilityCatalogRead = (
 const owner = 'CATALOG' as const;
 const { answerOf, unverifiable } = ownerFailures(owner);
 
-const decodeMeaning = Schema.decodeUnknownEffect(
-  Schema.toType(CatalogToStockBindingResolutionRequestSchema.fields.demand.fields.exactSelectionMeaning),
-);
+const decodeMeaning = Schema.decodeUnknownEffect(Schema.toType(CatalogStockDemandSchema.fields.exactSelectionMeaning));
 
 /**
  * Commerce Catalog of one governed execution. It is asked again for every use, so an earlier answer never stands for a

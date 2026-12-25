@@ -7,12 +7,12 @@ import {
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
 import type { ReadHandlerContext } from '@app/core-runtime';
-import type { RelevantStockPositionSetRequest } from '../../shared/domain/current-relevant-stock-position-set.ts';
 import { Effect, Schema } from 'effect';
 import {
   CurrentRelevantStockPositionSetRequestSchema,
   CurrentRelevantStockPositionSetResponseSchema,
 } from '../../shared/apis/current-relevant-stock-position-set.ts';
+import type { CurrentRelevantStockPositionSetRequest } from '../../shared/apis/current-relevant-stock-position-set.ts';
 
 import { observeRelevantStockPositionSet } from '../persistence/current-relevant-stock-position-set-repository.ts';
 import { currentRelevantStockPositionSetService } from '../services/current-relevant-stock-position-set.service.ts';
@@ -75,14 +75,19 @@ export const currentRelevantStockPositionSetRead = defineRead(
     schemaVersion: '1',
   },
   (
-    input: RelevantStockPositionSetRequest,
+    input: CurrentRelevantStockPositionSetRequest,
     context: ReadHandlerContext<ReturnType<typeof currentRelevantStockPositionSetService>>,
   ) =>
     onlyThroughAvailability(context.scope, () =>
-      context.services.read(input).pipe(
-        Effect.map((result) => ({
-          evidence: { resultCount: result.outcome === 'COMPLETE' ? result.positionRefs.length : 0 },
-          result,
+      Effect.forEach(input.questions, (question) => context.services.read(question), { concurrency: 1 }).pipe(
+        Effect.map((answers) => ({
+          evidence: {
+            resultCount: answers.reduce(
+              (count, answer) => count + (answer.outcome === 'COMPLETE' ? answer.positionRefs.length : 0),
+              0,
+            ),
+          },
+          result: { answers },
         })),
         Effect.mapError(mapPositionSetReadFailure),
       ),

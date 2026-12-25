@@ -13,6 +13,7 @@ import {
 import type { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
 import { AvailabilityStockInputSchema } from '../../shared/domain/availability-source-authority.ts';
 import { availabilityConsumerCurrentnessLive } from '../../src/services/availability-consumer-contract.service.ts';
+import { openAvailabilitySetRounds } from '../../src/services/availability-set-rounds.ts';
 import { availabilitySetService } from '../../src/services/availability-set.service.ts';
 import { makeCurrentnessInput } from '../support/availability-currentness.ts';
 
@@ -155,7 +156,7 @@ const run = (
   owner: typeof AvailabilityConsumerOwner.Service,
   executionScope = scope,
 ) =>
-  availabilitySetService(request, purchasingContext, executionScope).pipe(
+  availabilitySetService(request, { purchasingContext, rounds: openAvailabilitySetRounds() }, executionScope).pipe(
     Effect.provide(
       availabilityConsumerCurrentnessLive.pipe(Layer.provide(Layer.succeed(AvailabilityConsumerOwner, owner))),
     ),

@@ -6,7 +6,7 @@ import type { AvailabilityOwnerFailure } from './availability-owner-ports.ts';
 
 /** Catalog's opaque identity of what exactly is selected. Inventory binds Stock Items to it; nobody may derive it. */
 export type AvailabilityExactSelectionMeaning =
-  CatalogToStockBindingResolutionRequest['demand']['exactSelectionMeaning'];
+  CatalogToStockBindingResolutionRequest['demands'][number]['exactSelectionMeaning'];
 
 type AvailabilityCatalogAttestation =
   | Extract<AvailabilityOwnerAttestation, { _tag: 'NOT_CURRENT' }>

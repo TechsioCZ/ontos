@@ -13,7 +13,7 @@ import type {
 import type { OperationalScope } from '@app/core-runtime';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { CatalogToStockBindingResolutionRequestSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
+import { CatalogStockDemandSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
 import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 
 import type { AvailabilityOwnerFailure } from '../../shared/domain/availability-owner-ports.ts';
@@ -186,7 +186,7 @@ const stockConclusion = Effect.fnUntraced(function* stockConclusion(
   ).pipe(Effect.orDie);
   const quantity = { amount: request.quantity.amount, unitRef };
   const exactSelectionMeaning = yield* Schema.decodeUnknownEffect(
-    CatalogToStockBindingResolutionRequestSchema.fields.demand.fields.exactSelectionMeaning,
+    CatalogStockDemandSchema.fields.exactSelectionMeaning,
   )(meaning).pipe(Effect.orDie);
   const refs = marketRefs(request, seller, tenantId);
   const snapshot = yield* availabilityInventoryEvidenceService(inventory, {

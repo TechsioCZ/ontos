@@ -11,11 +11,11 @@ import { ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-r
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { OperationalScope } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { CatalogToStockBindingResolutionResponseSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
-import { CurrentRelevantStockPositionSetResponseSchema } from '@app/inventory/api/current-relevant-stock-position-set';
-import { CurrentStockEvidenceForAvailabilityResponseSchema } from '@app/inventory/api/current-stock-evidence-for-availability';
+import { CatalogToStockBindingAnswerSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
+import { CurrentRelevantStockPositionSetAnswerSchema } from '@app/inventory/api/current-relevant-stock-position-set';
+import { CurrentStockEvidenceForAvailabilityAnswerSchema } from '@app/inventory/api/current-stock-evidence-for-availability';
 import { CustomerConfigurationIdSchema } from '@app/inventory/launch-scope';
-import { StockSharingEligibilityResolutionResponseSchema } from '@app/inventory/api/stock-sharing-eligibility-resolution';
+import { StockSharingEligibilityAnswerSchema } from '@app/inventory/api/stock-sharing-eligibility-resolution';
 import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { DateTime, Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -23,6 +23,8 @@ import { describe, expect, it } from 'effect-rstest';
 import { admitsStorefront, runPublicationAvailability } from '../../src/api/publication-availability.read.ts';
 import { publicationAvailabilityService } from '../../src/services/publication-availability.service.ts';
 import type { PublicationAvailabilityExecution } from '../../src/services/publication-availability.service.ts';
+import { inventoryReadsOf } from '../support/availability-inventory-reads.ts';
+import type { InventoryItemReads } from '../support/availability-inventory-reads.ts';
 import { configuration, position, subject, tenantId, unitRef } from '../support/availability-decision.ts';
 
 /*
@@ -136,7 +138,7 @@ const purchase = (outcome: 'ELIGIBLE' | 'INDETERMINATE' | 'NOT_ELIGIBLE') =>
     variantId,
   });
 
-const positionSet = Schema.decodeUnknownSync(CurrentRelevantStockPositionSetResponseSchema)({
+const positionSet = Schema.decodeUnknownSync(CurrentRelevantStockPositionSetAnswerSchema)({
   completeness: {
     observedAt: at,
     ownerRevision: 'set-1',
@@ -153,7 +155,7 @@ const positionSet = Schema.decodeUnknownSync(CurrentRelevantStockPositionSetResp
   verificationRule: 'OWNER_REVALIDATION_REQUIRED_AT_EACH_USE',
 });
 
-const shared = Schema.decodeUnknownSync(StockSharingEligibilityResolutionResponseSchema)({
+const shared = Schema.decodeUnknownSync(StockSharingEligibilityAnswerSchema)({
   decision: {
     applicableRelationRefs: [
       {
@@ -168,12 +170,13 @@ const shared = Schema.decodeUnknownSync(StockSharingEligibilityResolutionRespons
     positionRef: position.position.ref,
     rule: 'POSITIVE_CURRENT_RELATION_UNION',
   },
+  outcome: 'ELIGIBLE',
 });
 
 const stocked = (
   amount: string,
   meaning: { readonly id: string; readonly kind: 'PACKAGE_OPTION' | 'PRODUCT_VARIANT' } = stated.exactSelectionMeaning,
-): PublicationAvailabilityExecution['inventory'] => {
+): InventoryItemReads => {
   const onHand = { ...position.position.onHand, quantity: { amount, unitRef } };
   // The evidence binds the exact Selection Inventory was asked to hold.
   let held: unknown = position.binding.catalogSelection;
@@ -182,9 +185,8 @@ const stocked = (
     binding: ({ customerConfigurationId, demand }) => {
       held = demand.catalogSelection;
       return Effect.succeed(
-        ok(
-          Schema.decodeUnknownSync(Schema.toType(CatalogToStockBindingResolutionResponseSchema))({
-            customerConfigurationId,
+        ok({
+          answer: Schema.decodeUnknownSync(Schema.toType(CatalogToStockBindingAnswerSchema))({
             outcome: 'RESOLVED',
             resolution: {
               bindingRef: position.binding.bindingRef,
@@ -199,7 +201,8 @@ const stocked = (
               unitRef,
             },
           }),
-        ),
+          customerConfigurationId,
+        }),
       );
     },
     positionSet: () => Effect.succeed(ok(positionSet)),
@@ -207,7 +210,7 @@ const stocked = (
     stockEvidence: () =>
       Effect.succeed(
         ok(
-          Schema.decodeUnknownSync(Schema.toType(CurrentStockEvidenceForAvailabilityResponseSchema))({
+          Schema.decodeUnknownSync(Schema.toType(CurrentStockEvidenceForAvailabilityAnswerSchema))({
             evidence: {
               ...position,
               binding: {
@@ -222,6 +225,7 @@ const stocked = (
                 exactSelectionMeaning: { ...position.stockItem.exactSelectionMeaning, ...meaning },
               },
             },
+            outcome: 'EVIDENCE',
           }),
         ),
       ),
@@ -242,7 +246,7 @@ const execution = ({
   catalog: () => Effect.succeed(ok(catalog)),
   customerConfigurationId: Option.some(Schema.decodeUnknownSync(CustomerConfigurationIdSchema)('customer')),
   disclosure: () => Effect.succeed(ok(answer)),
-  inventory: stocked('5'),
+  inventory: inventoryReadsOf(stocked('5')),
   market: () => Effect.succeed(market),
   scope: sessionScope,
 });
@@ -313,7 +317,7 @@ describe('Publication availability', () => {
         [
           {
             ...execution(),
-            inventory: { ...stocked('5'), backendConfiguration: () => Effect.succeed(unavailable) },
+            inventory: inventoryReadsOf({ ...stocked('5'), backendConfiguration: () => Effect.succeed(unavailable) }),
           },
           'OWNER_UNAVAILABLE',
         ],
@@ -331,7 +335,7 @@ describe('Publication availability', () => {
       const covered = yield* answerOf(execution());
       expect(covered).toMatchObject({ outcome: 'AVAILABLE', reason: 'STOCK_COVERS_QUANTITY' });
       expect(covered.validUntil).toEqual(DateTime.makeUnsafe(boundary));
-      expect(yield* conclusion({ ...execution(), inventory: stocked('1') })).toEqual({
+      expect(yield* conclusion({ ...execution(), inventory: inventoryReadsOf(stocked('1')) })).toEqual({
         outcome: 'UNAVAILABLE',
         reason: 'STOCK_INSUFFICIENT',
       });
@@ -339,18 +343,16 @@ describe('Publication availability', () => {
       expect(
         yield* conclusion({
           ...execution(),
-          inventory: {
+          inventory: inventoryReadsOf({
             ...stocked('5'),
             // Only Inventory's "no applicable relation" proves that a Position is not shared into this context.
             sharing: ({ commerceContextEvidence }) => {
               contexts.push(commerceContextEvidence);
-              return Effect.succeed({
-                _tag: 'Rejected',
-                code: 'NO_APPLICABLE_CURRENT_RELATION',
-                reason: 'not shared',
-              });
+              return Effect.succeed(
+                ok({ outcome: 'NOT_ESTABLISHED' as const, reasonCode: 'NO_APPLICABLE_CURRENT_RELATION' as const }),
+              );
             },
-          },
+          }),
         }),
       ).toEqual({ outcome: 'UNAVAILABLE', reason: 'STOCK_INSUFFICIENT' });
       expect(contexts).toEqual([
@@ -429,13 +431,13 @@ describe('Publication availability', () => {
             ),
           );
         },
-        inventory: {
+        inventory: inventoryReadsOf({
           ...inventory,
           binding: (question) => {
             demanded.push(question.demand);
             return inventory.binding(question);
           },
-        },
+        }),
       });
       expect(answer).toMatchObject({ outcome: 'AVAILABLE', reason: 'STOCK_COVERS_QUANTITY' });
       expect(asked).toEqual([expect.objectContaining({ packageOptionId: packageDefinitionId })]);
