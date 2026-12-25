@@ -1,5 +1,6 @@
 import { PgClient } from '@effect/sql-pg';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { Context } from 'effect';
 import { Clock, DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Schema, Tracer, pipe } from 'effect';
@@ -18,7 +19,6 @@ import {
   outboxMessages,
   tenantModuleStates,
   tenants,
-  workerCheckpoints,
 } from '../../src/db/schema.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../../src/db/types.ts';
 import {
@@ -192,7 +192,6 @@ const insertMessage = (
   });
 const cleanupTenant = (database: CoreDatabaseExecutor, tenantId: string) =>
   Effect.gen(function* cleanupTenantEffect() {
-    yield* database.delete(workerCheckpoints).where(eq(workerCheckpoints.tenantId, tenantId));
     const messageRows = yield* database
       .select({ messageId: outboxMessages.outboxMessageId })
       .from(outboxMessages)
@@ -299,6 +298,22 @@ const statementsOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
     );
     return { exit, statements };
   });
+/** Runs `effect` while another session holds the row locks of the Tenant's `held` earliest pending deliveries. */
+const whileDueWorkIsHeld = <Value, Failure>(
+  adminDatabase: CoreDatabaseExecutor,
+  tenantId: string,
+  held: number,
+  effect: Effect.Effect<Value, Failure>,
+) =>
+  adminDatabase.transaction((transaction) =>
+    transaction
+      .execute(
+        sql`select d.outbox_delivery_id from core.outbox_deliveries d join core.outbox_messages m using (outbox_message_id)
+          where m.tenant_id = ${tenantId} and d.status = 'pending' order by d.available_at limit ${held} for update of d`,
+        'objects',
+      )
+      .pipe(Effect.andThen(effect)),
+  );
 /** Whether these statements took the composition fence. */
 const fenced = (statements: readonly string[]) =>
   statements.some(
@@ -1347,125 +1362,139 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       expect(Option.isSome(Option.fromNullishOr(attempt?.finishedAt))).toBe(true);
     }),
   );
-  suite.effect('finalizes success atomically and advances only through contiguous done deliveries', () =>
-    Effect.gen(function* finalizesSuccessAtomicallyAndAdvances() {
+  suite.effect('claims by due time, then tenant sequence, and an expired lease in its own place', () =>
+    Effect.gen(function* claimsInOrder() {
       const { adminDatabase, database, tenantId } = yield* tenantFixture;
       const { compositionRevision, messages, now, registration, repository } = yield* matchedWorker(
         adminDatabase,
         database,
         tenantId,
-        'consumer.fixture.checkpoint-proof',
-        { messages: 2 },
+        'consumer.fixture.claim-order',
+        { messages: 6 },
       );
-      const firstMessage = Option.getOrThrow(Option.fromNullishOr(messages[0]));
-      const secondMessage = Option.getOrThrow(Option.fromNullishOr(messages[1]));
-      const first = Option.getOrThrow(
-        yield* repository.claimNext([registration], 'runtime-a', now, compositionRevision),
+      const dueAt = (index: number, instant: SQL, status: SQL = sql`'pending'`) =>
+        adminDatabase.execute(
+          sql`update core.outbox_deliveries set available_at = ${instant}, status = ${status},
+              claim_expires_at = case when ${status} = 'processing' then ${instant} + interval '1 second' end
+            where outbox_message_id = ${messages[index]?.messageId}`,
+          'objects',
+        );
+      const early = sql`timestamptz '2026-01-01 00:00:00.123456+00'`;
+      const late = sql`timestamptz '2026-01-01 00:00:00.123457+00'`;
+      // One microsecond apart: a due time cut to milliseconds would match no row or mix the two instants.
+      yield* dueAt(0, late);
+      yield* dueAt(1, late, sql`'processing'`);
+      yield* dueAt(2, early);
+      yield* dueAt(3, early);
+      yield* dueAt(4, sql`timestamptz '2025-12-31 00:00:00+00'`, sql`'processing'`);
+      yield* dueAt(5, sql`timestamptz '2025-12-30 00:00:00+00'`);
+      const claims = yield* Effect.forEach(
+        messages,
+        () => repository.claimNext([registration], 'runtime', now, compositionRevision),
+        { concurrency: 1 },
       );
-      const second = Option.getOrThrow(
-        yield* repository.claimNext([registration], 'runtime-b', now, compositionRevision),
+      expect(claims.map((claim) => Option.getOrThrow(claim).messageId)).toEqual(
+        [5, 4, 2, 3, 1, 0].map((index) => messages[index]?.messageId),
       );
-      expect(first).toBeDefined();
-      expect(second).toBeDefined();
-      yield* repository.complete(second, advanceDate(now, 1));
-      expect(yield* database.select().from(workerCheckpoints).where(eq(workerCheckpoints.tenantId, tenantId))).toEqual(
-        [],
-      );
-      yield* repository.complete(first, advanceDate(now, 2));
-      const checkpoint = Option.getOrThrow(
-        Option.fromNullishOr(
-          (yield* database.select().from(workerCheckpoints).where(eq(workerCheckpoints.tenantId, tenantId)))[0],
-        ),
-      );
-      expect(checkpoint).toBeDefined();
-      expect(checkpoint.consumerName).toBe(registration.descriptor.workerKey);
-      expect(checkpoint.streamKey).toBe('producer.fixture:producer.fixture.message-created');
-      expect(checkpoint.lastTenantSequenceNo).toBe(secondMessage.tenantSequenceNo);
-      expect(
-        Option.getOrThrow(Option.fromNullishOr(checkpoint.lastTenantSequenceNo)) > firstMessage.tenantSequenceNo,
-      ).toBe(true);
-      const deliveries = yield* database
-        .select()
-        .from(outboxDeliveries)
-        .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
-        .where(eq(outboxMessages.tenantId, tenantId));
-      expect(deliveries.every((row) => row.outbox_deliveries.status === 'done')).toBe(true);
-      expect(deliveries.every((row) => row.outbox_deliveries.claimedBy === null)).toBe(true);
     }),
   );
-  suite.effect('concurrent completions of one stream leave its checkpoint at the last delivery, never behind', () =>
-    Effect.gen(function* concurrentCompletionsNeverMoveBack() {
+  suite.effect('a claim steps over every instant other sessions hold in a fixed number of statements', () =>
+    Effect.gen(function* stepsOverHeldInstants() {
       const { adminDatabase, database, tenantId } = yield* tenantFixture;
       const { compositionRevision, messages, now, registration, repository } = yield* matchedWorker(
         adminDatabase,
         database,
         tenantId,
-        'consumer.fixture.concurrent-checkpoint',
+        'consumer.fixture.held-instants',
         { messages: 12 },
       );
       yield* adminDatabase.execute(
-        sql`create function core.fixture_checkpoint_forward() returns trigger language plpgsql as $$ begin
-          if new.last_tenant_sequence_no < old.last_tenant_sequence_no then raise exception 'checkpoint moved back'; end if;
-          return new; end $$`,
+        sql`update core.outbox_deliveries d set available_at = timestamptz '2026-01-01' + e.tenant_sequence_no * interval '1 second'
+          from core.outbox_messages m join core.domain_events e using (domain_event_id)
+          where m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}`,
         'objects',
       );
-      yield* adminDatabase.execute(
-        sql`create trigger fixture_checkpoint_forward before update on core.worker_checkpoints
-          for each row execute function core.fixture_checkpoint_forward()`,
-        'objects',
-      );
-      const claims = yield* Effect.forEach(
-        messages,
-        () =>
-          repository
-            .claimNext([registration], 'runtime', now, compositionRevision)
-            .pipe(Effect.map((claim) => Option.getOrThrow(claim))),
-        { concurrency: 1 },
-      );
-      // The latest first, so the earliest delivery is the one that lets the checkpoint pass the others.
-      yield* Effect.forEach(claims.toReversed(), (claim) => repository.complete(claim, advanceDate(now, 1)), {
-        concurrency: 'unbounded',
-        discard: true,
-      });
-      const [checkpoint] = yield* database
-        .select({ last: workerCheckpoints.lastTenantSequenceNo })
-        .from(workerCheckpoints)
-        .where(eq(workerCheckpoints.tenantId, tenantId));
-      expect(checkpoint?.last).toBe(messages.at(-1)?.tenantSequenceNo);
+      const claim = statementsOf(repository.claimNext([registration], 'runtime', now, compositionRevision));
+      const behindOne = yield* whileDueWorkIsHeld(adminDatabase, tenantId, 1, claim);
+      const behindTen = yield* whileDueWorkIsHeld(adminDatabase, tenantId, 10, claim);
+      const messageOf = (exit: typeof behindOne.exit) =>
+        Option.getOrThrow(Exit.getSuccess(exit).pipe(Option.flatten)).messageId;
+      expect(messageOf(behindOne.exit)).toBe(messages[1]?.messageId);
+      expect(messageOf(behindTen.exit)).toBe(messages[11]?.messageId);
+      expect(behindTen.statements).toHaveLength(behindOne.statements.length);
     }),
   );
-  suite.effect('a completion waits for one of the previous release and for no owner write', () =>
+  suite.effect('claims a running tenant behind a longer queue of a paused tenant, and polls idle without it', () =>
+    Effect.gen(function* passesPausedTenant() {
+      const { adminDatabase, database, tenantId: pausedTenant } = yield* tenantFixture;
+      const { compositionRevision, now, registration, repository } = yield* matchedWorker(
+        adminDatabase,
+        database,
+        pausedTenant,
+        'consumer.fixture.paused-tenant',
+      );
+      // More than the probe looks up one by one, so it must find the running tenant in the rest.
+      yield* adminDatabase.execute(
+        sql`with source as (select * from core.outbox_messages where tenant_id = ${pausedTenant}),
+          event as (insert into core.domain_events (tenant_id, producer_module_key, event_type, subject_module_key, subject_resource_type, subject_resource_id, payload_json)
+            select tenant_id, producer_module_key, topic, producer_module_key, 'outbox-test', n::text, payload_json from source, generate_series(1, 150) n returning domain_event_id),
+          message as (insert into core.outbox_messages (tenant_id, domain_event_id, producer_module_key, topic, payload_json, matched_at)
+            select tenant_id, event.domain_event_id, producer_module_key, topic, payload_json, matched_at from source, event returning outbox_message_id)
+          insert into core.outbox_deliveries (outbox_message_id, worker_key, consumer_module_key, available_at)
+            select outbox_message_id, ${registration.descriptor.workerKey}, 'consumer.fixture', timestamptz '2026-01-01' from message`,
+        'objects',
+      );
+      yield* database
+        .update(tenantModuleStates)
+        .set({ state: 'suspended' })
+        .where(eq(tenantModuleStates.tenantId, pausedTenant));
+      const runningTenant = yield* Effect.acquireRelease(insertTenant(database), (id) =>
+        cleanupTenant(database, id).pipe(Effect.orDie),
+      );
+      yield* activateConsumer(database, runningTenant);
+      const claim = repository.claimNext([registration], 'runtime', now, compositionRevision);
+      const idle = yield* statementsOf(claim);
+      expect(Exit.getSuccess(idle.exit)).toEqual(Option.some(Option.none()));
+      expect(fenced(idle.statements)).toBe(false);
+      const message = yield* insertMessage(database, runningTenant);
+      yield* repository.matchUnmatched(compositionRevision, now);
+      expect(Option.getOrThrow(yield* claim).messageId).toBe(message.messageId);
+      expect(Option.isNone(yield* claim)).toBe(true);
+    }),
+  );
+  suite.effect('a completion waits for no lifecycle change and for no completion of the previous release', () =>
     Effect.gen(function* completionBesideOtherSessions() {
       const { adminDatabase, database, tenantId } = yield* tenantFixture;
-      const { compositionRevision, messages, now, registration, repository } = yield* matchedWorker(
+      const { compositionRevision, now, registration, repository } = yield* matchedWorker(
         adminDatabase,
         database,
         tenantId,
-        'consumer.fixture.mixed-checkpoint',
+        'consumer.fixture.mixed-completion',
         { messages: 3 },
       );
       const claim = repository
         .claimNext([registration], 'runtime', now, compositionRevision)
         .pipe(Effect.map((claimed) => Option.getOrThrow(claimed)));
       const [first, second, third] = [yield* claim, yield* claim, yield* claim];
-      const lastCheckpoint = database
-        .select({ last: workerCheckpoints.lastTenantSequenceNo })
-        .from(workerCheckpoints)
-        .where(eq(workerCheckpoints.tenantId, tenantId))
-        .pipe(Effect.map((rows) => rows[0]?.last));
-      const previousCompletion = yield* Deferred.make<number>();
-      const waiting = yield* Deferred.await(previousCompletion).pipe(
-        Effect.andThen(repository.complete(first, advanceDate(now, 2))),
-        Effect.forkScoped,
+      // The latest first: neither waits for the other either.
+      const completions = Effect.all(
+        [repository.complete(third, advanceDate(now, 2)), repository.complete(first, advanceDate(now, 2))],
+        { concurrency: 'unbounded', discard: true },
       );
       yield* adminDatabase.transaction((transaction) =>
         Effect.gen(function* previousReleaseCompletes() {
-          // The previous release holds the Tenant row FOR UPDATE for its whole completion.
+          // The Tenant lock of a lifecycle change, which a completion of the previous release also shares, and that
+          // release's lock on the stream.
           yield* transaction
             .select({ tenantId: tenants.tenantId })
             .from(tenants)
             .where(eq(tenants.tenantId, tenantId))
             .for('update');
+          const stream = ['core.outbox-checkpoint', tenantId, second.workerKey, second.producerModuleKey, second.topic];
+          yield* transaction.execute(
+            sql`select pg_advisory_xact_lock(hashtextextended(${stream.join(':')}, 0))`,
+            'objects',
+          );
           yield* transaction
             .update(outboxAttempts)
             .set({ finishedAt: now })
@@ -1474,37 +1503,17 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
             .update(outboxDeliveries)
             .set({ claimedAt: null, claimedBy: null, claimExpiresAt: null, status: 'done' })
             .where(eq(outboxDeliveries.outboxDeliveryId, second.deliveryId));
-          const [session] = yield* transaction.execute<{ readonly pid: number }>(
-            sql`select pg_backend_pid() as pid`,
-            'objects',
-          );
-          const { pid } = Option.getOrThrow(Option.fromNullishOr(session));
-          yield* Deferred.succeed(previousCompletion, pid);
-          let blocked = false;
-          for (let observation = 0; observation < 2000 && !blocked; observation += 1) {
-            const [status] = yield* transaction.execute<{ readonly blocked: boolean }>(
-              sql`select exists (select 1 from pg_locks where not granted and ${pid}::integer = any(pg_blocking_pids(pid))) as blocked`,
-              'objects',
-            );
-            blocked = status?.blocked === true;
-          }
-          expect(blocked).toBe(true);
+          yield* completions.pipe(Effect.timeout('5 seconds'));
         }),
       );
-      yield* Fiber.join(waiting);
-      // It read what the previous release committed, so the checkpoint passes both deliveries.
-      expect(yield* lastCheckpoint).toBe(messages[1]?.tenantSequenceNo);
-      yield* adminDatabase.transaction((transaction) =>
-        Effect.gen(function* ownerWriteInProgress() {
-          yield* transaction
-            .select({ tenantId: tenants.tenantId })
-            .from(tenants)
-            .where(eq(tenants.tenantId, tenantId))
-            .for('no key update');
-          yield* repository.complete(third, advanceDate(now, 3)).pipe(Effect.timeout('5 seconds'));
-        }),
-      );
-      expect(yield* lastCheckpoint).toBe(messages[2]?.tenantSequenceNo);
+      const settled = yield* database
+        .select({ claimedBy: outboxDeliveries.claimedBy, status: outboxDeliveries.status })
+        .from(outboxDeliveries)
+        .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+        .where(eq(outboxMessages.tenantId, tenantId));
+      expect(settled).toEqual(Array.from({ length: 3 }, () => ({ claimedBy: null, status: 'done' })));
+      const attempts = yield* database.select({ finishedAt: outboxAttempts.finishedAt }).from(outboxAttempts);
+      expect(attempts.filter(({ finishedAt }) => finishedAt === null)).toEqual([]);
     }),
   );
   suite.effect(
@@ -1551,9 +1560,6 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
           'safe retry message',
           'terminal safe failure',
         ]);
-        expect(
-          yield* database.select().from(workerCheckpoints).where(eq(workerCheckpoints.tenantId, tenantId)),
-        ).toEqual([]);
       }),
   );
   suite.effect(
@@ -1703,7 +1709,6 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       const {
         claimFixture,
         compositionRevision,
-        messages,
         now,
         registration: descriptorWorker,
         repository,
@@ -1780,13 +1785,6 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       expect(attempts.map((row) => row.outbox_deliveries.updatedAt.getTime())).toEqual(
         [8000, 16_000, 24_000, 32_000, 40_000].map((offset) => now.getTime() + offset),
       );
-      const [checkpoint] = yield* database
-        .select()
-        .from(workerCheckpoints)
-        .where(eq(workerCheckpoints.tenantId, tenantId));
-      expect(checkpoint?.lastTenantSequenceNo).toBe(messages.at(-1)?.tenantSequenceNo);
-      expect(checkpoint?.lastProcessedAt?.getTime()).toBe(now.getTime() + 40_000);
-      expect(checkpoint?.updatedAt.getTime()).toBe(now.getTime() + 40_000);
     }),
   );
 
