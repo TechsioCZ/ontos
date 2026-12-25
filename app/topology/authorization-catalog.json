@@ -16430,6 +16430,12 @@
             "moduleKey": "commerce.order",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-order"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -16478,6 +16484,12 @@
             "moduleKey": "commerce.order",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-order"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -16504,6 +16516,12 @@
             "moduleKey": "commerce.order",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-order"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -16531,6 +16549,12 @@
             "moduleKey": "commerce.order",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-order"
+            ],
+            "subject": "rights"
           }
         },
         {
@@ -16680,6 +16704,12 @@
             "moduleKey": "commerce.order",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-order"
+            ],
+            "subject": "rights"
           }
         },
         {
