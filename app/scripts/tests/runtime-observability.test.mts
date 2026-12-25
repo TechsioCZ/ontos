@@ -2,9 +2,9 @@ import { channel, tracingChannel } from 'node:diagnostics_channel';
 import { format } from 'node:util';
 
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
-import { Console, Effect, Logger, Scope } from 'effect';
+import { Console, Effect, Logger, Schema, Scope } from 'effect';
 import { TestConsole } from 'effect/testing';
-import { expect, it } from 'effect-rstest';
+import { expect, it, rstest } from 'effect-rstest';
 
 import { runtimeObservabilityCapabilities, startProcessObservability } from '../zerops/process-observability.mts';
 import { createRuntimeSummary, isRuntimeStall, isSlowRuntimeJob } from '../zerops/runtime-observability-model.mts';
@@ -86,6 +86,64 @@ it.effect('registers one process hook and releases it with the host scope', () =
     expect(serverRequests.hasSubscribers).toBe(false);
     expect(globalThis.ontosSpiceDbClientObserver).toBeUndefined();
     expect(globalThis.ontosSpiceDbFirstRpcStarted).toBeUndefined();
+  }),
+);
+
+const LoggedEvent = Schema.fromJsonString(
+  Schema.Struct({ event: Schema.String, fields: Schema.Record(Schema.String, Schema.Json) }),
+);
+
+/** One request to an owner's server, from start to settle, as the server runtime traces it. */
+const serve = (owner: string, path: string) => {
+  const trace = { distDirectory: `/srv/app/verticals/${owner}/dist`, path };
+  serverRequests.start.publish(trace);
+  serverRequests.asyncEnd.publish(trace);
+};
+
+it.effect("logs each owner's first request and first read once and keeps them out of a readable summary", () =>
+  Effect.gen(function* ownerFirsts() {
+    // The monitor samples on native intervals; only those are driven by hand.
+    yield* Effect.acquireRelease(
+      Effect.sync(() => rstest.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })),
+      () => Effect.sync(() => rstest.useRealTimers()),
+    );
+    const output = yield* TestConsole.make;
+    yield* startProcessObservability('owners').pipe(Effect.provideService(Console.Console, output));
+    const owners = Array.from({ length: 32 }, (_, index) => `commerce-customer-context-${String(index)}`);
+    for (const owner of owners) {
+      serve(owner, '/.well-known/ontos-module-manifest.json?private=1');
+      for (let read = 0; read < 1000; read += 1) {
+        serve(owner, `/${owner}-api/reads/records`);
+      }
+    }
+    rstest.advanceTimersByTime(20_000);
+
+    const lines = (yield* output.logLines).map(String);
+    const events = yield* Effect.all(lines.map((line) => Schema.decodeEffect(LoggedEvent)(line)));
+    const pathsOf = (event: string) =>
+      events.filter((logged) => logged.event === event).map(({ fields }) => [fields['owner'], fields['path']]);
+    expect(pathsOf('owner.first-request')).toEqual(
+      owners.map((owner) => [owner, '/.well-known/ontos-module-manifest.json']),
+    );
+    expect(pathsOf('owner.first-read')).toEqual(owners.map((owner) => [owner, `/${owner}-api/reads/records`]));
+
+    // The log platform cuts a message at 8192 bytes, which leaves a longer summary unreadable.
+    const summaries = lines.filter((line) => line.includes('"event":"runtime.summary"'));
+    expect(summaries).toHaveLength(2);
+    for (const summary of summaries) {
+      expect(Buffer.byteLength(summary)).toBeLessThan(5000);
+      expect(summary).not.toContain('first');
+    }
+    const { fields } = events[lines.indexOf(summaries[1] ?? '')] ?? {};
+    expect(fields?.['ownerWarmState']).toEqual(
+      owners.map((owner) => ({
+        owner,
+        requests: 1001,
+        ssrBundleFailures: 0,
+        ssrBundleLoads: 0,
+        ssrBundleTotalMs: 0,
+      })),
+    );
   }),
 );
 

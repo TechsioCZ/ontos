@@ -314,20 +314,21 @@ const ClientsList = ({
 }) => {
   const { t } = useModernI18n();
   const search = useRouterState({ select: (state) => state.location.searchStr });
+  const [createOpen, setCreateOpen] = useState(false);
+  const [teamOpen, setTeamOpen] = useState(false);
+  const toaster = useToast();
+  // Every hook stays above this line: React Compiler reuses the filtered rows between renders only then.
   const query = clientQueryForViewer(parseClientQuery(search), records.viewer);
   const manager = canSeeEverything(records.viewer);
   const canCreate = records.viewer.writeAll || records.viewer.writeAssigned;
-  const [createOpen, setCreateOpen] = useState(false);
-  const [teamOpen, setTeamOpen] = useState(false);
-  const rows = buildClientRows(records);
-  const visible = filterClientRows(records, rows, query.filters);
-  const contacts = filterContactRows(records, buildContactRows(records), query.filters);
+  const visible = query.entity === 'client' ? filterClientRows(records, buildClientRows(records), query.filters) : [];
+  const contacts =
+    query.entity === 'contact' ? filterContactRows(records, buildContactRows(records), query.filters) : [];
   const visibleCount = query.entity === 'contact' ? contacts.length : visible.length;
   const filtered = !sameClientFilters(query.filters, defaultClientFilters);
   const activeCount = metricCount(records, 'activeClients');
   const linkedCount = metricCount(records, 'linkedActive');
   const pendingCorrelations = uncorrelatedCustomerLinks(records.state);
-  const toaster = useToast();
   const emptyDescription = filtered
     ? t('crm.clientFilters.table.adjustFilters')
     : t(manager ? 'crm.clientFilters.table.emptyManager' : 'crm.clientFilters.table.emptyAssigned');
@@ -346,7 +347,7 @@ const ClientsList = ({
         : [],
     ),
   }));
-  const exportCsv =
+  const exportCsv = () =>
     query.entity === 'contact'
       ? toCsv(
           [
@@ -377,7 +378,7 @@ const ClientsList = ({
               appearance="outline"
               disabled={visibleCount === 0}
               icon="icon-[mdi--download]"
-              onClick={() => downloadCsv(exportCsv, `kontakty-${DateTime.formatIsoDateUtc(records.now)}.csv`)}
+              onClick={() => downloadCsv(exportCsv(), `kontakty-${DateTime.formatIsoDateUtc(records.now)}.csv`)}
               severity="secondary"
               size="sm"
               title={t('crm.ciClientsVisits.clients.exportDescription')}

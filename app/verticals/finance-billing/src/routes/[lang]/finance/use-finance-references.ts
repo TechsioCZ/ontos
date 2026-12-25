@@ -44,7 +44,7 @@ const loadDirectory = Effect.fn('Finance.referenceDirectory')(function* loadDire
   const access = yield* financeReferenceAccess;
   const [customers, opportunities] = yield* Effect.all(
     [
-      executeCustomerList({ includeArchived: true }, 'finance-billing.customers').pipe(
+      executeCustomerList({ includeArchived: true, stats: false }, 'finance-billing.customers').pipe(
         Effect.map(({ items }) => items),
         Effect.result,
       ),

@@ -56,6 +56,7 @@ import { counterpartyOrderHistoryRead } from './src/api/counterparty-order-histo
 import { createApprovalHierarchyAction } from './src/actions/create-approval-hierarchy.action.ts';
 import { createCounterpartyAccessInvitationAction } from './src/actions/create-counterparty-access-invitation.action.ts';
 import { createCounterpartyPurchasingProfileAction } from './src/actions/create-counterparty-purchasing-profile.action.ts';
+import { createCounterpartyPurchasingProfilesBulkAction } from './src/actions/create-counterparty-purchasing-profiles-bulk.action.ts';
 import { createCustomerGroupAction } from './src/actions/create-customer-group.action.ts';
 import { createPurchaseProposalRevisionAction } from './src/actions/create-purchase-proposal-revision.action.ts';
 import { customerArchiveRead } from './src/api/customer-archive.read.ts';
@@ -233,6 +234,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     createApprovalHierarchyAction,
     createCounterpartyAccessInvitationAction,
     createCounterpartyPurchasingProfileAction,
+    createCounterpartyPurchasingProfilesBulkAction,
     createCustomerGroupAction,
     createPurchaseProposalRevisionAction,
     decidePurchaseApprovalRequestAction,

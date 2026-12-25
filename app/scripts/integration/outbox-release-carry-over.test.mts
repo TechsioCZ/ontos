@@ -546,7 +546,7 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
   );
 
   suite.effect(
-    're-drains when a live retiring host claims the row before the promote, and runs it exactly once more',
+    're-drains when a live retiring host claims work written after the last poll, and leaves it the row that crosses',
     () =>
       Effect.gen(function* redrainsClaimedCarryOver() {
         const f = yield* fixture;
@@ -559,8 +559,19 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
           3600,
         );
         const calls = yield* Ref.make(0);
-        // The publication observes legacy absence once at the enter-draining fence and once right before the promote:
-        // between the drained poll and the promote, the retiring host claims the carried-over row.
+        // The publication observes legacy absence once at the enter-draining fence and once right before the promote.
+        // Between the drained poll and the promote both rows are due, but the retiring host gets only the new one: the
+        // row that crosses is reserved.
+        const written = Ref.makeUnsafe<string>('');
+        const attemptsOf = (messageId: string) =>
+          f.admin.executor
+            .select({
+              attemptsCount: outboxDeliveries.attemptsCount,
+              claimedBy: outboxDeliveries.claimedBy,
+              status: outboxDeliveries.status,
+            })
+            .from(outboxDeliveries)
+            .where(eq(outboxDeliveries.outboxMessageId, messageId));
         const claimBeforePromote = Effect.gen(function* claimBeforePromoteEffect() {
           if ((yield* Ref.updateAndGet(calls, (seen) => seen + 1)) !== 2) {
             return;
@@ -569,11 +580,23 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
             .update(outboxDeliveries)
             .set({ availableAt: sql`clock_timestamp() - interval '1 second'` })
             .where(eq(outboxDeliveries.outboxMessageId, f.messageId));
+          const [late] = yield* f.admin.executor.execute<{ readonly id: string }>(
+            sql`with added as (
+              insert into core.outbox_messages (tenant_id, domain_event_id, producer_module_key, topic, payload_json, matched_at)
+              select tenant_id, domain_event_id, producer_module_key, topic, payload_json, matched_at
+              from core.outbox_messages where outbox_message_id = ${f.messageId} returning outbox_message_id
+            )
+            insert into core.outbox_deliveries (outbox_message_id, worker_key, consumer_module_key)
+            select added.outbox_message_id, worker_key, consumer_module_key from added, core.outbox_deliveries d
+            where d.outbox_message_id = ${f.messageId} returning outbox_message_id as id`,
+            'objects',
+          );
+          yield* Ref.set(written, late?.id ?? '');
           yield* runHostCycle(f.runtime, { ...retiringHost, snapshot: f.retiring.snapshot }).pipe(Effect.forkDetach);
-          yield* f.delivery.pipe(
+          yield* attemptsOf(late?.id ?? '').pipe(
             Effect.repeat({
               schedule: Schedule.spaced('50 millis'),
-              until: (row) => row.status === 'processing',
+              until: ([row]) => row?.status === 'processing',
             }),
             Effect.timeout('10 seconds'),
           );
@@ -588,13 +611,10 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
           phase: 'active',
           revision: next.snapshot.composition.revision,
         });
-        // The retiring host ran it exactly once more, and it crossed again idle, for the next release to run.
-        expect(yield* f.delivery).toMatchObject({
-          attemptRows: 2,
-          attemptsCount: 2,
-          claimedBy: null,
-          status: 'pending',
-        });
+        // The promote waited for the attempt the retiring host had begun, and both rows crossed idle.
+        const crossed = { attemptsCount: 1, claimedBy: null, status: 'pending' };
+        expect(yield* attemptsOf(yield* Ref.get(written))).toEqual([crossed]);
+        expect(yield* f.delivery).toMatchObject({ ...crossed, attemptRows: 1 });
       }),
   );
 });

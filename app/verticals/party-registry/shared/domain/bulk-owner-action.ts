@@ -2,7 +2,8 @@ import { Schema } from 'effect';
 
 /**
  * The one shape every bulk customer owner Action shares (`party.registry.create-parties-bulk`,
- * `party.registry.onboard-counterparty-customers-bulk`, `commerce.customer-context.ensure-retail-customer-profiles-bulk`).
+ * `party.registry.onboard-counterparty-customers-bulk`, `commerce.customer-context.ensure-retail-customer-profiles-bulk`,
+ * `commerce.customer-context.create-counterparty-purchasing-profiles-bulk`).
  *
  * - The payload is a list of one to `BULK_OWNER_ACTION_ITEM_LIMIT` items. An item is the single Action's own payload
  *   under the caller's stable key for it; no two items share a key.

@@ -19,7 +19,7 @@ const owners = {
   create: createParty,
   customers: Effect.all([Random.nextInt, Random.nextInt], { concurrency: 1 }).pipe(
     Effect.flatMap(([first, second]) =>
-      executeCustomerList({ limit: 500 }, `party-registry:customer-list:${first}:${second}`),
+      executeCustomerList({ limit: 500, stats: false }, `party-registry:customer-list:${first}:${second}`),
     ),
     Effect.map(({ items }) => items),
   ),

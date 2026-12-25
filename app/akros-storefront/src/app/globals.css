@@ -460,10 +460,11 @@ body {
   background: var(--color-base);
 }
 
+/* A column, not a grid: a grid here makes Chrome 159 lay out a page with the variant table for seconds. */
 .sf-product-detail__gallery {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   width: min(100%, var(--sf-product-detail-gallery-max-width));
-  align-content: start;
   gap: var(--dimension-16);
   overflow: hidden;
 }

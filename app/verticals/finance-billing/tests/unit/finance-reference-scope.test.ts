@@ -260,7 +260,10 @@ it.layer(network, { excludeTestServices: true })('finance reference caches per v
       expect(names(other())).toEqual(['Beta s.r.o.']);
       expect(names(company())).toEqual(['Alfa a.s.']);
       // Each scope read once per list; the reads themselves carry no scope.
-      expect(customerReads).toEqual([{ includeArchived: true }, { includeArchived: true }]);
+      expect(customerReads).toEqual([
+        { includeArchived: true, stats: false },
+        { includeArchived: true, stats: false },
+      ]);
     }),
   );
 

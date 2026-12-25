@@ -1235,7 +1235,7 @@ const verifyOrganizationBusinessNameUpdate = Effect.fn('OrganizationSourceCustom
     });
     expect(yield* fixture.submitFor('INTERNAL_ORGANIZATION_COMPANY_NAME_UPDATE', plan)).toEqual(accepted);
     const counts =
-      yield* fixture.admin`select action_key as "actionKey",count(*)::integer as count from core.action_invocations where tenant_id=${fixture.tenantId} and status='succeeded' and action_key in ('party.registry.create-party','party.registry.update-party','party.registry.counterparty-customer-onboard','commerce.customer-context.create-counterparty-purchasing-profile') group by action_key order by action_key`;
+      yield* fixture.admin`select action_key as "actionKey",count(*)::integer as count from core.action_invocations where tenant_id=${fixture.tenantId} and status='succeeded' and action_key in ('party.registry.create-parties-bulk','party.registry.update-party','party.registry.onboard-counterparty-customers-bulk','commerce.customer-context.create-counterparty-purchasing-profiles-bulk') group by action_key order by action_key`;
     expect(counts).toHaveLength(4);
     expect(counts.every((row) => row['count'] === 1)).toBe(true);
     yield* Effect.logInfo({ phase: 'company-name-updated-and-readback-under-fresh-governance' });
@@ -1245,21 +1245,15 @@ const verifyOrganizationBusinessNameUpdate = Effect.fn('OrganizationSourceCustom
 const PARTY_RECEIPT_READ = 'party.registry.party-source-effect-receipt.read';
 const PROFILE_SOURCE_READ = 'commerce.customer-context.customer-profile-source.read';
 const PROFILE_ICO_READ = 'commerce.customer-context.organization-customer-profile-ico.read';
-const PROFILE_CREATE_ACTION = 'commerce.customer-context.create-counterparty-purchasing-profile';
+const PARTY_CREATE_BULK_ACTION = 'party.registry.create-parties-bulk';
+const PROFILE_CREATE_BULK_ACTION = 'commerce.customer-context.create-counterparty-purchasing-profiles-bulk';
 const ICO_CHANGE_ACTION = 'commerce.customer-context.change-organization-customer-profile-ico';
 const originalInvocationIdSchema = Schema.String.check(Schema.isUUID()).pipe(
   Schema.brand('LostResponseOriginalInvocationId'),
   Schema.decodeTo(Schema.String),
 );
 const lostResponseRecoveries = [
-  { actionKey: 'party.registry.create-party', audience: PARTY_APP, declarationKey: PARTY_RECEIPT_READ },
   { actionKey: 'party.registry.update-party', audience: PARTY_APP, declarationKey: PARTY_RECEIPT_READ },
-  {
-    actionKey: 'party.registry.counterparty-customer-onboard',
-    audience: PARTY_APP,
-    declarationKey: PARTY_RECEIPT_READ,
-  },
-  { actionKey: PROFILE_CREATE_ACTION, audience: COMMERCE_APP, declarationKey: PROFILE_SOURCE_READ },
   { actionKey: ICO_CHANGE_ACTION, audience: COMMERCE_APP, declarationKey: PROFILE_ICO_READ },
 ] as const;
 const readKeyOf = {
@@ -1269,23 +1263,22 @@ const readKeyOf = {
 } as const;
 
 /**
- * Each Organization write the Symmy worker delivered can lose its response; the worker then reads its receipt under a
- * recovery assertion. The real Shell seals that exact original invocation for the read Symmy declares for the write,
- * and refuses a read Symmy does not declare for it.
+ * Each Organization write the Symmy worker delivered can lose its response. For a write sent alone the worker then reads
+ * its receipt under a recovery assertion: the real Shell seals that exact original invocation for the read Symmy
+ * declares for the write, and refuses a read Symmy does not declare for it. A bulk call is recovered by sending it
+ * again under its own key, so no read recovers one.
  */
 const verifyLostResponseRecoveryAuthority = Effect.fn('OrganizationSourceCustomer.lostResponseRecovery')(
   function* lostResponseRecovery(fixture: OrganizationFixture) {
-    const invocations = new Map<string, string>();
+    const originalOf = (actionKey: string) =>
+      fixture.admin`select distinct a.action_invocation_id::text as "actionInvocationId" from core.action_invocations a join symmy_integration.job_effects e on e.owner_invocation_id=a.action_invocation_id and e.tenant_id=a.tenant_id where a.tenant_id=${fixture.tenantId} and a.action_key=${actionKey} and a.status='succeeded'`.pipe(
+        Effect.flatMap(
+          Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ actionInvocationId: originalInvocationIdSchema })])),
+        ),
+        Effect.map(([original]) => original),
+      );
     for (const recovery of lostResponseRecoveries) {
-      const [original] =
-        yield* fixture.admin`select a.action_invocation_id::text as "actionInvocationId" from core.action_invocations a join symmy_integration.job_effects e on e.owner_invocation_id=a.action_invocation_id and e.tenant_id=a.tenant_id where a.tenant_id=${fixture.tenantId} and a.action_key=${recovery.actionKey} and a.status='succeeded'`.pipe(
-          Effect.flatMap(
-            Schema.decodeUnknownEffect(
-              Schema.Tuple([Schema.Struct({ actionInvocationId: originalInvocationIdSchema })]),
-            ),
-          ),
-        );
-      invocations.set(recovery.actionKey, original.actionInvocationId);
+      const original = yield* originalOf(recovery.actionKey);
       const issued = yield* fixture.issueOriginalRecovery({
         ...recovery,
         actionInvocationId: original.actionInvocationId,
@@ -1294,13 +1287,13 @@ const verifyLostResponseRecoveryAuthority = Effect.fn('OrganizationSourceCustome
       });
       expect(issued.recovery?.originalActionInvocationId, recovery.actionKey).toBe(original.actionInvocationId);
     }
-    // A read Symmy declares for another write recovers nothing.
+    // A read Symmy declares for another write recovers nothing, and none recovers a bulk call.
     for (const [actionKey, declarationKey, audience] of [
-      [PROFILE_CREATE_ACTION, PROFILE_ICO_READ, COMMERCE_APP],
+      [PROFILE_CREATE_BULK_ACTION, PROFILE_SOURCE_READ, COMMERCE_APP],
       [ICO_CHANGE_ACTION, PROFILE_SOURCE_READ, COMMERCE_APP],
-      [PROFILE_CREATE_ACTION, PARTY_RECEIPT_READ, PARTY_APP],
+      [PARTY_CREATE_BULK_ACTION, PARTY_RECEIPT_READ, PARTY_APP],
     ] as const) {
-      const actionInvocationId = invocations.get(actionKey) ?? '';
+      const { actionInvocationId } = yield* originalOf(actionKey);
       const refused = yield* fixture
         .issueOriginalRecovery({
           actionInvocationId,
@@ -1349,7 +1342,7 @@ export const runOrganizationConformance = Effect.fn('runOrganizationConformance'
       }
       const [native] = yield* fixture.admin<{
         count: number;
-      }>`select count(*)::integer as count from core.action_invocations a join symmy_integration.job_effects e on e.owner_invocation_id=a.action_invocation_id and e.tenant_id=a.tenant_id where a.action_invocation_id=${invocationId} and a.tenant_id=${fixture.tenantId} and a.legal_entity_id=${fixture.legalEntityId} and a.principal_id=${fixture.systemId} and a.status='succeeded' and e.effect_id=${effect.effectId} and e.owner_executor_principal_id=a.principal_id and e.owner_auth_context_ref=a.auth_context_ref and e.owner_request_hash=a.request_hash and a.idempotency_key=e.effect_id::text`;
+      }>`select count(*)::integer as count from core.action_invocations a join symmy_integration.job_effects e on e.owner_invocation_id=a.action_invocation_id and e.tenant_id=a.tenant_id where a.action_invocation_id=${invocationId} and a.tenant_id=${fixture.tenantId} and a.legal_entity_id=${fixture.legalEntityId} and a.principal_id=${fixture.systemId} and a.status='succeeded' and e.effect_id=${effect.effectId} and e.owner_executor_principal_id=a.principal_id and e.owner_auth_context_ref=a.auth_context_ref and e.owner_request_hash=a.request_hash and a.idempotency_key=e.owner_call->>'idempotencyKey' and e.owner_call->'effectIds'=jsonb_build_array(e.effect_id::text)`;
       expect(native?.count).toBe(1);
     }
     const groupEffect = rows.find((row) => row.effectKey === 'organization-group-create');
@@ -1381,7 +1374,7 @@ export const runOrganizationConformance = Effect.fn('runOrganizationConformance'
     expect(yield* fixture.submit).toEqual(fixture.accepted);
     const [count] = yield* fixture.admin<{
       count: number;
-    }>`select count(*)::integer as count from core.action_invocations where tenant_id=${fixture.tenantId} and principal_id=${fixture.systemId} and action_key in ('party.registry.create-party','party.registry.counterparty-customer-onboard','commerce.customer-context.create-counterparty-purchasing-profile') and status='succeeded'`;
+    }>`select count(*)::integer as count from core.action_invocations where tenant_id=${fixture.tenantId} and principal_id=${fixture.systemId} and action_key in ('party.registry.create-parties-bulk','party.registry.onboard-counterparty-customers-bulk','commerce.customer-context.create-counterparty-purchasing-profiles-bulk') and status='succeeded'`;
     expect(count?.count).toBe(3);
     expect(fixture.prepared.every((value) => value.intent.kind === 'SOURCE_ASSERTED')).toBe(true);
     if (Option.isNone(group)) {

@@ -14,10 +14,10 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { applicationCompositionContentRevision, DATABASE_POOLS } from '@app/core-runtime';
+import { applicationCompositionContentRevision, DATABASE_POOLS, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq, inArray, sql } from 'drizzle-orm';
-import { DateTime, Deferred, Duration, Effect, Layer, Option, Schedule, Schema } from 'effect';
+import { Clock, DateTime, Deferred, Duration, Effect, Fiber, Layer, Option, Schedule, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -101,20 +101,22 @@ const symmyWorker = (handle: Effect.Effect<void, StableCarryOverFailure>) =>
   defineOutboxWorker(executeSymmyJobWorker.descriptor, () => handle);
 const refused = Effect.fail(new StableCarryOverFailure({ reason: 'workload_binding_not_active' }));
 
-/** A release whose one module is Symmy, publishing exactly what the contract generator derives for its worker. */
+/** A release whose one module is Symmy, publishing exactly what the contract generator derives for its workers. */
 const symmyRelease = Effect.fn('stableCarryOverRelease')(function* symmyRelease(
   buildMarker: string,
   worker: AnyOutboxWorkerRegistration,
   validitySeconds: number,
+  alongside: readonly AnyOutboxWorkerRegistration[] = [],
 ) {
   const base = yield* makeApplicationCompositionSnapshotFixture([FIXTURE_NAME], buildMarker);
-  const subscriptions = extractOutboxWorkerSubscriptions([worker]);
+  const workers = [worker, ...alongside];
+  const subscriptions = extractOutboxWorkerSubscriptions(workers);
   const contract = yield* Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema)(
     makeModuleContractFixture({
       appId: FIXTURE_NAME,
       buildMarker,
       moduleId: SYMMY,
-      outboxDeliveryContracts: [outboxDeliveryContractOf(worker.descriptor)],
+      outboxDeliveryContracts: workers.map(({ descriptor }) => outboxDeliveryContractOf(descriptor)),
       outboxSubscriptions: subscriptions,
     }),
   );
@@ -178,22 +180,27 @@ const runHostCycle = Effect.fn('stableCarryOverHostCycle')(function* runHostCycl
   );
 });
 
-const fixture = Effect.fn('stableCarryOverFixture')(function* stableCarryOverFixture(state: 'due' | 'backoff') {
+const fixture = Effect.fn('stableCarryOverFixture')(function* stableCarryOverFixture(
+  state: 'due' | 'backoff',
+  alongside: readonly AnyOutboxWorkerRegistration[] = [],
+) {
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
     mode: 'empty',
     purpose: 'publication-release-carry-over',
   });
   yield* isolated.migrateCoreSchema();
   const retiringWorker = symmyWorker(refused);
-  const retiring = yield* symmyRelease(`${FIXTURE_NAME}-93a8c77fa3`, retiringWorker, 3600);
+  const retiring = yield* symmyRelease(`${FIXTURE_NAME}-93a8c77fa3`, retiringWorker, 3600, alongside);
   yield* isolated.publishInitialComposition(retiring.snapshot);
   const admin = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
   const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest);
-  // The authority row as STABLE held it: release 93a8c77fa3's own subscriptions_json, all 71 entries.
-  yield* admin.executor
-    .update(applicationCompositionAuthority)
-    .set({ subscriptionsJson: sql`${JSON.stringify(retiringSubscriptionsJson)}::jsonb` })
-    .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+  if (alongside.length === 0) {
+    // The authority row as STABLE held it: release 93a8c77fa3's own subscriptions_json, all 71 entries.
+    yield* admin.executor
+      .update(applicationCompositionAuthority)
+      .set({ subscriptionsJson: sql`${JSON.stringify(retiringSubscriptionsJson)}::jsonb` })
+      .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+  }
   const [identity] = yield* admin.executor.execute<{
     readonly databaseName: string;
     readonly databaseOid: string;
@@ -419,6 +426,86 @@ const contendedDemoFence = (kind: 'replacement' | 'restart' | 'renewal') =>
     );
   });
 
+/** Lets the lease of an interrupted import, and the time its handler has to stop, pass at once. */
+const passInterruptedLease = (admin: { readonly executor: CoreDbExecutor }) =>
+  admin.executor
+    .update(outboxDeliveries)
+    .set({ availableAt: sql`clock_timestamp() - interval '1 second'` })
+    .where(eq(outboxDeliveries.status, 'pending'));
+
+/** An ordinary import projection: no completion debt, no renewal, the same worker in both releases. */
+const PROJECTION_TOPIC = 'integration.symmy.row-imported.v1';
+const PROJECTION_WORKER = 'integration.symmy.project-imported-row';
+const ProjectionSchema = Schema.Struct({ row: Schema.Int });
+const projectionWorker = (run: (row: number) => Effect.Effect<void>) =>
+  defineOutboxWorker(
+    {
+      consumerModuleKey: SYMMY,
+      entrypoint: defineTenantModuleEntrypoint({
+        access: 'background',
+        authorization: { kind: 'owner_local_background' },
+        entrypointKey: PROJECTION_WORKER,
+        moduleKey: SYMMY,
+        role: 'worker',
+      }),
+      leaseDurationMs: 30_000,
+      legalEntityScope: 'forbidden',
+      payloadSchema: ProjectionSchema,
+      producerModuleKey: SYMMY,
+      retryPolicy: { initialBackoffMs: 100, maxAttempts: 5, maxBackoffMs: 1000, multiplier: 2 },
+      topic: PROJECTION_TOPIC,
+      workerKey: PROJECTION_WORKER,
+    },
+    ({ row }) => run(row),
+  );
+
+/** Symmy's own worker with its clocks shortened: still renewed every third of its lease and bounded far past a drain. */
+const LEASE_MS = 3000;
+const importWorker = (handle: (jobId: string) => Effect.Effect<void>) =>
+  defineOutboxWorker({ ...executeSymmyJobWorker.descriptor, leaseDurationMs: LEASE_MS }, ({ jobId }) => handle(jobId));
+
+type ImportingWorker = ReturnType<typeof importWorker> | ReturnType<typeof projectionWorker>;
+
+const noteTime = (times: Map<string, number>, jobId: string) =>
+  Clock.currentTimeMillis.pipe(
+    Effect.map((now) => times.set(jobId, now)),
+    Effect.asVoid,
+  );
+
+/** The Outbox Worker host of `release`: `loops` polling loops over the runtime's own claim, renewal and settlement. */
+const runHost = Effect.fn('releaseDuringImportHost')(function* runHost(
+  runtime: CoreDbExecutor,
+  release: SymmyRelease,
+  loops: readonly (readonly ImportingWorker[])[],
+) {
+  const repository = makeOutboxRepository(runtime, yield* SecureRandom.SecureRandom);
+  const authority = makeActiveApplicationCompositionService(Effect.succeed(release.snapshot));
+  const outbox = makeOutboxRuntime(repository);
+  const { revision } = release.snapshot.composition;
+  yield* Effect.forEach(
+    loops,
+    (registrations, index) =>
+      withWorkerRuntimeBinding(
+        { authority, expectedDeployment: release.contract.deployment, registrations },
+        outbox
+          .runCycle({
+            claimOwner: `${release.contract.deployment.buildMarker}-${String(index)}`,
+            compositionRevision: revision,
+            maxDeliveries: 1,
+            registrations,
+            subscriptions: extractOutboxWorkerSubscriptions(registrations),
+          })
+          .pipe(
+            // A refused admission or a lost claim ends the cycle, not the loop, as in `runOutboxPollingLoop`.
+            Effect.matchCause({ onFailure: () => 0, onSuccess: ({ claimed }) => claimed }),
+            Effect.flatMap((claimed) => (claimed === 0 ? Effect.sleep('250 millis') : Effect.void)),
+            Effect.forever,
+          ),
+      ).pipe(Effect.provideService(ActiveApplicationCompositionService, authority)),
+    { concurrency: 'unbounded', discard: true },
+  );
+});
+
 it.layer(services, { excludeTestServices: true })('the STABLE Symmy release deadlock of 17 December 2026', (suite) => {
   suite.effect('counts unrelated work even when its id resembles a transferable message', () =>
     Effect.gen(function* distinguishOwnerWork() {
@@ -542,6 +629,10 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
       ).pipe(Effect.provide(f.layer), Effect.flip);
       expect(refusal).toBe('refused');
       expect((yield* f.deliveries).find((row) => row.status === 'processing')?.claimedBy).toBe(owned.claimId);
+      const [held] = yield* f.admin.executor
+        .select({ claimExpiresAt: outboxDeliveries.claimExpiresAt })
+        .from(outboxDeliveries)
+        .where(eq(outboxDeliveries.outboxDeliveryId, owned.deliveryId));
       yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void, 'demo').pipe(
         Effect.provide(f.layer),
       );
@@ -555,11 +646,206 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
       expect(attempt?.finishedAt).toBeTruthy();
       expect(attempt?.errorMessage).toContain('interrupted by demo release');
       yield* repository.complete(owned, yield* DateTime.nowAsDate).pipe(Effect.flip);
+      // The interrupted handler may still run until its lease ends, so the next release waits for that and runs the rest.
+      const [waiting] = yield* f.admin.executor
+        .select({ availableAt: outboxDeliveries.availableAt })
+        .from(outboxDeliveries)
+        .where(eq(outboxDeliveries.outboxDeliveryId, owned.deliveryId));
+      expect(waiting?.availableAt.getTime()).toBe((held?.claimExpiresAt?.getTime() ?? 0) + 10_000);
+      yield* runHostCycle(f.runtime, next, worker);
+      const afterFirstCycle = yield* f.deliveries;
+      expect(afterFirstCycle.filter((row) => row.status === 'done')).toHaveLength(2);
+      expect(afterFirstCycle.find((row) => row.outboxDeliveryId === owned.deliveryId)?.status).toBe('pending');
+      yield* passInterruptedLease(f.admin);
       yield* runHostCycle(f.runtime, next, worker);
       expect((yield* f.deliveries).every((row) => row.status === 'done')).toBe(true);
       expect(yield* f.durableWork).toEqual([]);
     }),
   );
+
+  suite.effect(
+    'publishes while the retiring host works off a projection queue and holds a Symmy job longer than any drain',
+    () =>
+      Effect.gen(function* releaseDuringImport() {
+        // Half a minute of work for the retiring host's three loops: far more than this publication may take.
+        const ROWS = 600;
+        const projected: number[] = [];
+        const record = (row: number) => Effect.sync(() => projected.push(row)).pipe(Effect.asVoid);
+        const project = projectionWorker((row) => Effect.sleep('150 millis').pipe(Effect.andThen(record(row))));
+        const projectNext = projectionWorker(record);
+        const f = yield* fixture('due', [project]);
+        const next = yield* symmyRelease(`${FIXTURE_NAME}-during-import`, symmyWorker(Effect.void), 7200, [
+          projectNext,
+        ]);
+        yield* f.admin.executor.execute(
+          sql`
+          with added as (
+            insert into core.outbox_messages (tenant_id, domain_event_id, producer_module_key, topic, payload_json, matched_at)
+            select tenant_id, domain_event_id, producer_module_key, ${PROJECTION_TOPIC}, jsonb_build_object('row', n), matched_at
+            from core.outbox_messages cross join generate_series(1, ${ROWS}::int) n
+            where outbox_message_id = ${f.messageIds[0]} returning outbox_message_id
+          )
+          insert into core.outbox_deliveries (outbox_message_id, worker_key, consumer_module_key)
+          select outbox_message_id, ${PROJECTION_WORKER}, ${SYMMY} from added`,
+          'objects',
+        );
+
+        // The retiring host: three loops project rows, one runs a Symmy job whose handler never ends by itself.
+        const started = yield* Deferred.make<string>();
+        const stoppedAt = new Map<string, number>();
+        const hung = importWorker((jobId) =>
+          Deferred.succeed(started, jobId).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => noteTime(stoppedAt, jobId)),
+          ),
+        );
+        const old = yield* runHost(f.runtime, f.retiring, [[project], [project], [project], [hung]]).pipe(
+          Effect.forkScoped,
+        );
+        const job = yield* Deferred.await(started);
+
+        yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void, 'demo').pipe(
+          Effect.provide(f.layer),
+          Effect.timeout('15 seconds'),
+        );
+        // The queue crossed instead of being worked off first.
+        expect(projected.length).toBeLessThan(ROWS);
+
+        // The next release's host starts at once, beside a retiring host that has not noticed yet.
+        const finished = new Map<string, number>();
+        const working = importWorker((jobId) => noteTime(finished, jobId));
+        const fresh = yield* runHost(f.runtime, next, [[projectNext], [projectNext], [projectNext], [working]]).pipe(
+          Effect.forkScoped,
+        );
+        const unfinished = f.admin.executor.execute<{ readonly left: number }>(
+          sql`select count(*)::int as left from core.outbox_deliveries where status <> 'done'`,
+          'objects',
+        );
+        yield* unfinished.pipe(
+          Effect.repeat({ schedule: Schedule.spaced('200 millis'), until: ([row]) => row?.left === 0 }),
+          Effect.timeout('90 seconds'),
+        );
+        yield* Fiber.interrupt(fresh);
+        yield* Fiber.interrupt(old);
+
+        // Nobody ran the job again before the old handler had stopped, and every job ran to its end exactly once.
+        expect(finished.size).toBe(f.messageIds.length);
+        expect(stoppedAt.get(job)).toBeLessThan(finished.get(job) ?? 0);
+        const rows = yield* f.deliveries;
+        expect(rows.every(({ status }) => status === 'done')).toBe(true);
+        expect(rows.filter(({ attemptRows }) => attemptRows === 2)).toHaveLength(1);
+        // The interrupted attempt cost the job nothing of its budget beyond having been tried.
+        expect(rows.every(({ attemptsCount }) => attemptsCount <= 2)).toBe(true);
+        expect(projected.toSorted((left, right) => left - right)).toEqual(
+          Array.from({ length: ROWS }, (_, index) => index + 1),
+        );
+        expect(yield* f.durableWork).toEqual([]);
+      }),
+    180_000,
+  );
+
+  suite.effect('takes back an import the retiring host claimed after the release began to drain', () =>
+    Effect.gen(function* interruptWhileDraining() {
+      const f = yield* fixture('due');
+      const worker = symmyWorker(Effect.void);
+      const next = yield* symmyRelease(`${FIXTURE_NAME}-late-claim`, worker, 7200);
+      const [late] = yield* f.deliveries;
+      const deliveryId = Option.getOrThrow(Option.fromUndefinedOr(late)).outboxDeliveryId;
+      // An owner's durable workflow forces the drain; it ends, and once the phase is `draining` an import is claimed.
+      yield* f.admin.executor.insert(applicationCompositionDurableWork).values({
+        originalRevision: f.retiring.snapshot.composition.revision,
+        ownerModuleKey: 'fixture.owner',
+        workId: 'late-claim',
+      });
+      const authority = f.admin.executor.select().from(applicationCompositionAuthority);
+      yield* authority.pipe(
+        Effect.repeat({
+          schedule: Schedule.spaced('50 millis'),
+          until: ([row]) => row?.durableWorkAdmission === 'closed',
+        }),
+        Effect.andThen(
+          f.admin.executor
+            .delete(applicationCompositionDurableWork)
+            .where(eq(applicationCompositionDurableWork.workId, 'late-claim')),
+        ),
+        Effect.forkScoped,
+      );
+      let claims = 0;
+      const claimLate = Effect.gen(function* claimLateEffect() {
+        const [row] = yield* authority;
+        if (row?.phase === 'draining') {
+          claims += 1;
+          yield* f.admin.executor
+            .update(outboxDeliveries)
+            .set({
+              attemptsCount: 1,
+              claimedAt: sql`clock_timestamp()`,
+              claimedBy: 'retiring-host',
+              claimExpiresAt: sql`clock_timestamp() + interval '3 minutes'`,
+              status: 'processing',
+            })
+            .where(eq(outboxDeliveries.outboxDeliveryId, deliveryId));
+          yield* f.admin.executor.insert(outboxAttempts).values({ outboxDeliveryId: deliveryId });
+        }
+      });
+      yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, claimLate, 'demo').pipe(
+        Effect.provide(f.layer),
+        Effect.timeout('15 seconds'),
+      );
+      expect(claims).toBe(1);
+      expect((yield* f.deliveries).find((row) => row.outboxDeliveryId === deliveryId)).toMatchObject({
+        attemptsCount: 1,
+        claimedBy: null,
+        debtRevision: next.snapshot.composition.revision,
+        status: 'pending',
+      });
+    }),
+  );
+
+  for (const cutover of ['demo', 'drain'] as const) {
+    suite.effect(`a release whose deploy ran out of time leaves the running one serving (${cutover})`, () =>
+      Effect.gen(function* lostDeploy() {
+        const f = yield* fixture('due');
+        const worker = symmyWorker(Effect.void);
+        const next = yield* symmyRelease(`${FIXTURE_NAME}-lost-${cutover}`, worker, 7200);
+        const attempt = (journal: Effect.Effect<void>, closesInMs: number) =>
+          Clock.currentTimeMillis.pipe(
+            Effect.flatMap((now) =>
+              publishApplicationCompositionAuthoritySnapshot(
+                next.snapshot,
+                journal,
+                Effect.void,
+                cutover,
+                now + closesInMs,
+              ),
+            ),
+            Effect.provide(f.layer),
+          );
+        // Already too late, and too late only once the takeover is about to commit.
+        for (const [journal, closesInMs] of [
+          [Effect.void, 0],
+          [Effect.sleep('4 seconds'), 3000],
+        ] as const) {
+          const failure = yield* attempt(journal, closesInMs).pipe(Effect.flip);
+          expect(Schema.is(ApplicationCompositionAuthorityError)(failure) ? failure.reason : failure).toContain(
+            'The deploy of this release ran out of time',
+          );
+          const [row] = yield* f.admin.executor.select().from(applicationCompositionAuthority);
+          expect(row).toMatchObject({
+            durableWorkAdmission: 'open',
+            phase: 'active',
+            revision: f.retiring.snapshot.composition.revision,
+          });
+        }
+        // The running release still works its own jobs, and the next deploy takes over as usual.
+        yield* runHostCycle(f.runtime, f.retiring, worker);
+        expect((yield* f.deliveries).every(({ status }) => status === 'done')).toBe(true);
+        yield* attempt(Effect.void, 60_000);
+        const [taken] = yield* f.admin.executor.select().from(applicationCompositionAuthority);
+        expect(taken?.revision).toBe(next.snapshot.composition.revision);
+      }),
+    );
+  }
 
   suite.effect('drains a Search projection without waiting for a simultaneous demo import', () =>
     Effect.gen(function* mixedDemoHandover() {
@@ -618,6 +904,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
         (yield* f.deliveries).every(({ debtRevision }) => debtRevision === next.snapshot.composition.revision),
       ).toBe(true);
       yield* repository.complete(owned, yield* DateTime.nowAsDate).pipe(Effect.flip);
+      yield* passInterruptedLease(f.admin);
       yield* runHostCycle(f.runtime, next, worker);
       expect(yield* f.durableWork).toEqual([]);
     }),

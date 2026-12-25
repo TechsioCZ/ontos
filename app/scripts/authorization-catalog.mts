@@ -520,6 +520,24 @@ export const ownerLocalImportTargets = (source: string, file: string): readonly 
   ...new Set(namedImports(tokenize(source), file).map((binding) => binding.target)),
 ];
 
+const exportedConstantsByModule = new WeakMap<ReadonlyMap<string, string>, Map<string, ReadonlyMap<string, string>>>();
+
+/** The exported string constants of one module source, read once however many files import from it. */
+const moduleStringConstants = (
+  moduleSources: ReadonlyMap<string, string>,
+  target: string,
+): ReadonlyMap<string, string> | undefined => {
+  const source = moduleSources.get(target);
+  if (source === undefined) {
+    return undefined;
+  }
+  const byModule = exportedConstantsByModule.get(moduleSources) ?? new Map<string, ReadonlyMap<string, string>>();
+  exportedConstantsByModule.set(moduleSources, byModule);
+  const constants = byModule.get(target) ?? exportedStringConstants(tokenize(source));
+  byModule.set(target, constants);
+  return constants;
+};
+
 /** Imported string constants, keyed by the local name, read from the exports of the same-module files. */
 const importedStringConstants = (
   tokens: readonly CatalogToken[],
@@ -528,9 +546,7 @@ const importedStringConstants = (
 ): ReadonlyMap<string, string> => {
   const constants = new Map<string, string>();
   for (const binding of namedImports(tokens, file)) {
-    const targetSource = moduleSources.get(binding.target);
-    const value =
-      targetSource === undefined ? undefined : exportedStringConstants(tokenize(targetSource)).get(binding.imported);
+    const value = moduleStringConstants(moduleSources, binding.target)?.get(binding.imported);
     if (value !== undefined) {
       constants.set(binding.local, value);
     }

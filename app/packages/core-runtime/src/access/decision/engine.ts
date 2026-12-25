@@ -1329,70 +1329,6 @@ const decisionFromSnapshot = (params: {
   });
 };
 
-const decideAccessEffect: (
-  authority: DecisionAuthorityPort,
-  check: DecisionCheckPort,
-  input: DecisionInput,
-) => Effect.Effect<AccessDecision> = Effect.fn('AccessDecision.decide')(function* decideAccessProgram(
-  authority: DecisionAuthorityPort,
-  check: DecisionCheckPort,
-  input: DecisionInput,
-) {
-  const { actor, now, request } = input;
-  const resolution = yield* resolveActorContext(authority, actor, now);
-  if (resolution.unavailable !== undefined || resolution.resolved === undefined) {
-    if (resolution.refusal !== undefined) {
-      return deniedDecision(resolution.refusal);
-    }
-    return unavailableIntentDecision();
-  }
-  const { resolved } = resolution;
-  const guard = guardRequest(resolved, request);
-  if (guard.decision !== undefined) {
-    return guard.decision;
-  }
-  if (guard.modes === undefined) {
-    return deniedDecision([INSUFFICIENT_GRANT]);
-  }
-  const structural = yield* structuralAdminDecision(authority, resolved, request, now);
-  if (Option.isSome(structural)) {
-    return structural.value;
-  }
-  const inputs = Option.getOrUndefined(yield* readInputs(authority, resolved, request, guard.modes, guard.parentRead));
-  if (inputs === undefined) {
-    return unavailableIntentDecision();
-  }
-  const plans = plansOf({
-    inputs,
-    modes: guard.modes,
-    now,
-    parentRead: guard.parentRead,
-    request,
-    resolved,
-  });
-  const { engineFailed, evaluation } = yield* runSnapshot(
-    checkAsOf(check, resolved.scope.projectionToken),
-    planList(plans),
-  );
-  // A per-item engine error or a missing answer is an unavailable engine, never a denial (L1).
-  if (engineFailed || evaluation === undefined) {
-    return unavailableDecision();
-  }
-  return yield* withMemberBaseline(
-    check,
-    resolved,
-    request,
-    decisionFromSnapshot({ evaluation, modes: guard.modes, plans, request, resolved }),
-  );
-});
-
-/**
- * The single decision function (D22). Every path asks the same question: the person's authority
- * intersected with the agent's authority and the connection ceiling, resolved from one
- * `CheckBulkPermissions` snapshot. Only an engine/transport failure is UNAVAILABLE, never a denial.
- */
-export const decideAccess = decideAccessEffect;
-
 /**
  * Many decisions against one engine snapshot (CUTOVER-PLAN §5.3 risk 6). A navigation page asks
  * about dozens of declarations for one actor: the intent of each distinct holder and scope is
@@ -1655,6 +1591,73 @@ const preloadedAuthority = (
     ...withOptional({}, 'readsThroughCallerTransaction', authority.readsThroughCallerTransaction),
   };
 };
+
+const decideAccessEffect: (
+  authority: DecisionAuthorityPort,
+  check: DecisionCheckPort,
+  input: DecisionInput,
+) => Effect.Effect<AccessDecision> = Effect.fn('AccessDecision.decide')(function* decideAccessProgram(
+  authority: DecisionAuthorityPort,
+  check: DecisionCheckPort,
+  input: DecisionInput,
+) {
+  const { actor, now, request } = input;
+  const resolution = yield* resolveActorContext(authority, actor, now);
+  if (resolution.unavailable !== undefined || resolution.resolved === undefined) {
+    if (resolution.refusal !== undefined) {
+      return deniedDecision(resolution.refusal);
+    }
+    return unavailableIntentDecision();
+  }
+  const { resolved } = resolution;
+  const guard = guardRequest(resolved, request);
+  if (guard.decision !== undefined) {
+    return guard.decision;
+  }
+  if (guard.modes === undefined) {
+    return deniedDecision([INSUFFICIENT_GRANT]);
+  }
+  const structural = yield* structuralAdminDecision(authority, resolved, request, now);
+  if (Option.isSome(structural)) {
+    return structural.value;
+  }
+  const { modes, parentRead } = guard;
+  const queries = requiredCellQueries({ modes, parentRead, request, resolved });
+  const snapshot = preloadedAuthority(authority, yield* readCellSets(authority, queries));
+  const inputs = Option.getOrUndefined(yield* readInputs(snapshot, resolved, request, modes, parentRead));
+  if (inputs === undefined) {
+    return unavailableIntentDecision();
+  }
+  const plans = plansOf({
+    inputs,
+    modes,
+    now,
+    parentRead,
+    request,
+    resolved,
+  });
+  const { engineFailed, evaluation } = yield* runSnapshot(
+    checkAsOf(check, resolved.scope.projectionToken),
+    planList(plans),
+  );
+  // A per-item engine error or a missing answer is an unavailable engine, never a denial (L1).
+  if (engineFailed || evaluation === undefined) {
+    return unavailableDecision();
+  }
+  return yield* withMemberBaseline(
+    check,
+    resolved,
+    request,
+    decisionFromSnapshot({ evaluation, modes, plans, request, resolved }),
+  );
+});
+
+/**
+ * The single decision function (D22). Every path asks the same question: the person's authority
+ * intersected with the agent's authority and the connection ceiling, resolved from one
+ * `CheckBulkPermissions` snapshot. Only an engine/transport failure is UNAVAILABLE, never a denial.
+ */
+export const decideAccess = decideAccessEffect;
 
 interface GuardedRequest {
   readonly index: number;

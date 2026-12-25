@@ -11,7 +11,7 @@ import { identity } from 'effect';
 // <generated-governed-http-api-imports>
 import { AcknowledgePrivacyNoticeActionApi } from './apis/acknowledge-privacy-notice-action.ts';
 import { AddProcessingPurposeVersionActionApi } from './apis/add-processing-purpose-version-action.ts';
-import { AdmitSourceProcessingSubjectActionApi } from './apis/admit-source-processing-subject-action.ts';
+import { AdmitSourceProcessingSubjectsActionApi } from './apis/admit-source-processing-subjects-action.ts';
 import { ApplicabilityDecisionsApi } from './apis/applicability-decisions.ts';
 import { AssignDsrResolverActionApi } from './apis/assign-dsr-resolver-action.ts';
 import { AssignLegalBasisActionApi } from './apis/assign-legal-basis-action.ts';
@@ -276,7 +276,7 @@ export const privacyApi = HttpApi.make('PrivacyApi')
   // <generated-governed-http-api-additions>
   .addHttpApi(AcknowledgePrivacyNoticeActionApi)
   .addHttpApi(AddProcessingPurposeVersionActionApi)
-  .addHttpApi(AdmitSourceProcessingSubjectActionApi)
+  .addHttpApi(AdmitSourceProcessingSubjectsActionApi)
   .addHttpApi(ApplicabilityDecisionsApi)
   .addHttpApi(AssignDsrResolverActionApi)
   .addHttpApi(AssignLegalBasisActionApi)

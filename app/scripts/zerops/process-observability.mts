@@ -84,13 +84,19 @@ const observeOwnerServers = (emit: Emit) => {
         return;
       }
       const owner = ownerOf(OWNER_DIST, trace.distDirectory);
-      const finish =
-        owner === undefined
-          ? undefined
-          : ownerWarmState.request(owner, trace.path, performance.timeOrigin + performance.now());
-      if (finish !== undefined) {
+      const firsts = owner === undefined ? [] : ownerWarmState.request(owner, trace.path);
+      if (firsts.length > 0) {
         const started = performance.now();
-        inFlight.set(trace, () => finish(performance.now() - started));
+        inFlight.set(trace, () => {
+          const finished = performance.now();
+          for (const first of firsts) {
+            emit(first, performance.timeOrigin + finished, {
+              durationMs: roundMillis(finished - started),
+              owner,
+              path: trace.path.replace(/\?.*/su, ''),
+            });
+          }
+        });
       }
     },
   };

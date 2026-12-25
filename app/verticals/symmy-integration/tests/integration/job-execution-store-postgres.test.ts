@@ -29,6 +29,7 @@ import { assert, expect, it } from 'effect-rstest';
 import type { SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
 import {
   SymmyFixtureExecutionPlanSchema,
+  SymmyOwnerCallSchema,
   SymmyPinnedEffectSchema,
   SymmyPinnedJobPlanSchema,
 } from '../../shared/domain/symmy-job-execution.ts';
@@ -1606,6 +1607,136 @@ it.effect('polls items[n] as request item n when a customer plans a contact item
       ['unavailable'],
     ]);
     return yield* Effect.void;
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
+);
+
+const callOf = (effectIds: readonly string[]) =>
+  Schema.decodeUnknownSync(SymmyOwnerCallSchema)({ effectIds, idempotencyKey: crypto.randomUUID() });
+it.effect('pins one bulk owner call on its effects, and an effect its owner rolled back leaves it', () =>
+  Effect.gen(function* verifyOwnerCall() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* openDatabase(connections.admin.connectionString);
+    const runtime = yield* openDatabase(connections.runtime.connectionString);
+    const tenantId = crypto.randomUUID();
+    const scope = makeScope(tenantId, crypto.randomUUID());
+    yield* Effect.addFinalizer(() =>
+      admin
+        .delete(symmyJobEffects)
+        .where(eq(symmyJobEffects.tenantId, tenantId))
+        .pipe(
+          Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
+          Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
+          Effect.orDie,
+        ),
+    );
+    const planItem = (itemKey: string, entrypointKey: string) => ({
+      effects: [
+        {
+          effectKey: 'party-create',
+          operation: { entrypointKey, moduleId: 'integration.symmy', schemaVersion: '1' },
+          originalTarget: {
+            moduleId: 'integration.symmy',
+            resourceId: crypto.randomUUID(),
+            resourceType: 'integration.symmy.fixture-target',
+            tenantId,
+          },
+        },
+      ],
+      itemKey,
+      source: {
+        entityKind: 'customer',
+        issuerId: 'internal-issuer',
+        sourceNamespace: 'internal-fixtures',
+        sourceRecordId: itemKey,
+      },
+    });
+    const fixturePlan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+      items: [
+        planItem('customer-0', 'integration.symmy.fixture-effect'),
+        planItem('customer-1', 'integration.symmy.fixture-effect'),
+        planItem('customer-2', 'integration.symmy.other-effect'),
+      ],
+    });
+    yield* admin.insert(symmyJobRoutes).values({
+      active: true,
+      fixtureIds: ['internal-call'],
+      fixturePlan,
+      mappingVersion: 'mapping-original',
+      principalId: scope.principalId,
+      routeKey: 'productsBatch',
+      routeRevision: 'route-original',
+      tenantId,
+    });
+    const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
+      withScopedStores(runtime, scope, run);
+    const { jobId } = yield* scoped((admission) =>
+      admission.admit({ fixtureId: 'internal-call', idempotencyKey: 'internal-call-key', routeKey: 'productsBatch' }),
+    );
+    const { effects } = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(jobId)));
+    const idOf = (sourceRecordId: string) =>
+      Option.getOrThrow(
+        Option.fromUndefinedOr(
+          effects.find(({ effect }) => effect.ref.occurrence.record.sourceRecordId === sourceRecordId),
+        ),
+      ).effect.ref.effectId;
+    const [first, second, other] = [idOf('customer-0'), idOf('customer-1'), idOf('customer-2')];
+    const identity = {
+      authContextRef: 'fixture-source-owner-request',
+      executorPrincipalId: crypto.randomUUID(),
+      requestHash: 'a'.repeat(64),
+    };
+    const claim = (effectId: string) => {
+      const token = crypto.randomUUID();
+      return scoped((_admission, execution) => execution.claim(jobId, effectId, token)).pipe(
+        Effect.map(({ mode, version }) => ({ effectId, mode, token, version })),
+      );
+    };
+    type Claimed = Effect.Success<ReturnType<typeof claim>>;
+    const pin = ({ effectId, token, version }: Claimed, ownerCall: ReturnType<typeof callOf>) =>
+      scoped((_admission, execution) =>
+        execution.recordOwnerRequest(jobId, effectId, token, version, { ...identity, ownerCall }),
+      );
+    const release = ({ effectId, token, version }: Claimed) =>
+      scoped((_admission, execution) => execution.releaseOwnerCall(jobId, effectId, token, version));
+    const read = (effectId: string) =>
+      scoped((_admission, execution) => execution.readEffect(jobId, effectId)).pipe(Effect.map(Option.getOrThrow));
+
+    const claimed = yield* claim(first);
+    // The call names this effect, only effects of the job, and only effects of the same owner operation.
+    for (const effectIds of [[second], [first, crypto.randomUUID()], [first, other]]) {
+      expect(yield* pin(claimed, callOf(effectIds)).pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+    }
+    const call = callOf([second, first]);
+    yield* pin(claimed, call);
+    yield* pin(claimed, call);
+    expect(yield* pin(claimed, callOf([first])).pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+    expect(yield* read(first)).toMatchObject({
+      ownerCall: Option.some(call),
+      ownerRequestHash: Option.some(identity.requestHash),
+    });
+
+    expect(yield* release(claimed)).toBe(true);
+    expect(yield* release(claimed)).toBe(false);
+    expect(yield* read(first)).toMatchObject({
+      outcome: Option.some({ effectId: first, owner: 'integration.symmy', status: 'unavailable' }),
+      ownerCall: Option.none(),
+      ownerExecutorPrincipalId: Option.none(),
+      ownerRequestHash: Option.none(),
+      state: 'indeterminate',
+    });
+    const again = yield* claim(first);
+    expect(again.version).toBeGreaterThan(claimed.version);
+    const next = callOf([first]);
+    yield* pin(again, next);
+    expect(yield* read(first)).toMatchObject({ ownerCall: Option.some(next), state: 'attempting' });
+
+    // An effect sent alone holds no call to leave.
+    const alone = yield* claim(second);
+    yield* scoped((_admission, execution) =>
+      execution.recordOwnerRequest(jobId, second, alone.token, alone.version, identity),
+    );
+    expect(yield* release(alone)).toBe(false);
+    expect(yield* read(second)).toMatchObject({ ownerRequestHash: Option.some(identity.requestHash) });
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
 );
 

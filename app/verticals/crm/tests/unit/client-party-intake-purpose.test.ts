@@ -133,8 +133,7 @@ it.layer(intakeTestLayer)('CRM native intake purpose', (suite) => {
           const harness = yield* makeActionTestHarness({
             access: 'allowed',
             accessDecision: {
-              decide: gate.decide,
-              list: gate.list,
+              ...gate,
               selectableLegalEntities: () => Effect.succeed([LegalEntityIdSchema.make(companyId)]),
             },
             applicationComposition: ownerFixture.owner.applicationComposition,
@@ -221,8 +220,7 @@ it.layer(intakeTestLayer)('CRM native intake purpose', (suite) => {
             const harness = yield* makeActionTestHarness({
               access: 'allowed',
               accessDecision: {
-                decide: gate.decide,
-                list: gate.list,
+                ...gate,
                 selectableLegalEntities: () => Effect.succeed([LegalEntityIdSchema.make(companyId)]),
               },
               applicationComposition: ownerFixture.owner.applicationComposition,

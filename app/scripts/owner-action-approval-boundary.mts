@@ -13,12 +13,8 @@ import {
   firstTopLevelSeparator,
 } from './boundary-source-structure.mts';
 import { hasExactSourceTokens, tokenizeGovernedClient } from './generated-module-api-boundary.mts';
-import {
-  GOVERNED_HTTP_API_CLOSING_ANNOTATION,
-  isCodePosition,
-  maskNonCode,
-  codePositions,
-} from './scaffolding/shared.mts';
+import { GOVERNED_HTTP_API_CLOSING_ANNOTATION, isCodePosition, maskNonCode } from './scaffolding/shared.mts';
+import { analyzedOncePerSource } from './source-analysis.mts';
 
 const GOVERNED_API_SLOT_END = '// </generated-governed-http-api-additions>';
 
@@ -63,20 +59,11 @@ const matchingDelimiterEnd = (source: string, start: number, opening: string, cl
 
 interface SourceDepthAnalysis {
   readonly code: string;
-  readonly codePositions: Map<number, boolean>;
   readonly comments: string;
   readonly prefixDepths: Int32Array;
 }
 
-const sourceDepthAnalyses = new Map<string, SourceDepthAnalysis>();
-
-const MAX_SOURCE_DEPTH_ANALYSES = 32;
-
-const sourceDepthAnalysis = (source: string): SourceDepthAnalysis => {
-  const cached = sourceDepthAnalyses.get(source);
-  if (cached !== undefined) {
-    return cached;
-  }
+const sourceDepthAnalysis = analyzedOncePerSource((source): SourceDepthAnalysis => {
   const code = maskNonCode(source);
   const prefixDepths = new Int32Array(code.length + 1);
   let depth = 0;
@@ -89,21 +76,8 @@ const sourceDepthAnalysis = (source: string): SourceDepthAnalysis => {
     }
     prefixDepths[index + 1] = depth;
   }
-  if (sourceDepthAnalyses.size >= MAX_SOURCE_DEPTH_ANALYSES) {
-    const oldest = sourceDepthAnalyses.keys().next().value;
-    if (oldest !== undefined) {
-      sourceDepthAnalyses.delete(oldest);
-    }
-  }
-  const analysis: SourceDepthAnalysis = {
-    code,
-    codePositions: new Map(),
-    comments: maskNonCode(source, true),
-    prefixDepths,
-  };
-  sourceDepthAnalyses.set(source, analysis);
-  return analysis;
-};
+  return { code, comments: maskNonCode(source, true), prefixDepths };
+});
 
 const maskComments = (source: string): string => sourceDepthAnalysis(source).comments;
 
@@ -206,15 +180,8 @@ const wholeCallArguments = (
 const codeDepthBeforePosition = (source: string, target: number): number =>
   sourceDepthAnalysis(source).prefixDepths[target] ?? 0;
 
-const codeDepthAtPosition = (source: string, target: number): number | undefined => {
-  const analysis = sourceDepthAnalysis(source);
-  let codePosition = analysis.codePositions.get(target);
-  if (codePosition === undefined) {
-    codePosition = isCodePosition(source, target);
-    analysis.codePositions.set(target, codePosition);
-  }
-  return codePosition ? codeDepthBeforePosition(source, target) : undefined;
-};
+const codeDepthAtPosition = (source: string, target: number): number | undefined =>
+  isCodePosition(source, target) ? codeDepthBeforePosition(source, target) : undefined;
 
 const isTopLevelCodePosition = (source: string, target: number): boolean => codeDepthAtPosition(source, target) === 0;
 
@@ -239,7 +206,7 @@ const assignedExpressionRange = (source: string, declaration: RegExp): SourceRan
     return undefined;
   }
   const start = match.index + match[0].length;
-  const [index] = topLevelSeparators(structure, ';', start);
+  const index = firstTopLevelSeparator(structure, ';', start);
   if (index === undefined) {
     return undefined;
   }
@@ -273,7 +240,7 @@ const constInitializerRange = (source: string, name: string): SourceRange | unde
   if (equals === undefined) {
     return undefined;
   }
-  const [end] = topLevelSeparators(structure, ';', equals + 1);
+  const end = firstTopLevelSeparator(structure, ';', equals + 1);
   if (end === undefined) {
     return undefined;
   }
@@ -624,7 +591,7 @@ const slotIsInsideMountedLayer = (
 };
 
 const apiStatementEnd = (source: string, start: number): number | undefined => {
-  const [semicolon] = topLevelSeparators(maskNonCode(source), ';', start);
+  const semicolon = firstTopLevelSeparator(maskNonCode(source), ';', start);
   const nextExport = [...maskComments(source).matchAll(/\bexport\s/gu)].find(
     (match) => match.index > start && isTopLevelCodePosition(source, match.index),
   )?.index;
@@ -2372,137 +2339,17 @@ export type OwnerActionApprovalMount =
   | { readonly kind: 'invalid'; readonly reason: string }
   | { readonly kind: 'mounted' };
 
-interface SourceDepthAnalysisStaged {
-  readonly code: string;
-  codePositions: Uint8Array | null;
-  readonly comments: string;
-  readonly prefixDepths: Int32Array;
-}
-
-const sourceDepthAnalysesStaged = new Map<string, SourceDepthAnalysisStaged>();
-
-const sourceDepthAnalysisStaged = (source: string): SourceDepthAnalysisStaged => {
-  const cached = sourceDepthAnalysesStaged.get(source);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const code = maskNonCode(source);
-  const prefixDepths = new Int32Array(code.length + 1);
-  let depth = 0;
-  for (let index = 0; index < code.length; index += 1) {
-    const character = code.charAt(index);
-    if ('{(['.includes(character)) {
-      depth += 1;
-    } else if ('})]'.includes(character)) {
-      depth -= 1;
-    }
-    prefixDepths[index + 1] = depth;
-  }
-  if (sourceDepthAnalyses.size >= MAX_SOURCE_DEPTH_ANALYSES) {
-    const oldest = sourceDepthAnalyses.keys().next().value;
-    if (oldest !== undefined) {
-      sourceDepthAnalyses.delete(oldest);
-    }
-  }
-  const analysis: SourceDepthAnalysisStaged = {
-    code,
-    codePositions: null,
-    comments: maskNonCode(source, true),
-    prefixDepths,
-  };
-  sourceDepthAnalysesStaged.set(source, analysis);
-  return analysis;
-};
-
-const isAnalyzedCodePosition = (source: string, target: number): boolean => {
-  if (!Number.isInteger(target) || target < 0) {
-    return isCodePosition(source, target);
-  }
-  const analysis = sourceDepthAnalysisStaged(source);
-  analysis.codePositions ??= codePositions(source);
-  return analysis.codePositions[Math.min(target, source.length)] === 1;
-};
-
-const generatedSlotRangeStaged = (
-  source: string,
-  startMarker: string,
-  endMarker: string,
-): GeneratedSlotRange | undefined => {
-  const markerStart = source.indexOf(startMarker);
-  const markerEnd = source.indexOf(endMarker);
-  const depth = markerStart === -1 ? undefined : codeDepthBeforePosition(source, markerStart);
-  if (
-    markerStart === -1 ||
-    markerEnd <= markerStart ||
-    depth === undefined ||
-    !isAnalyzedCodePosition(source, markerStart) ||
-    !isAnalyzedCodePosition(source, markerEnd) ||
-    codeDepthBeforePosition(source, markerEnd) !== depth ||
-    source.includes(startMarker, markerStart + startMarker.length) ||
-    source.includes(endMarker, markerEnd + endMarker.length)
-  ) {
-    return undefined;
-  }
-  return {
-    bodyEnd: markerEnd,
-    bodyStart: markerStart + startMarker.length,
-    depth,
-    markerEnd,
-    markerStart,
-  };
-};
-
-const assignedExpressionRangeStaged = (source: string, declaration: RegExp): SourceRange | undefined => {
-  const code = maskComments(source);
-  const structure = sourceDepthAnalysisStaged(source).code;
-  const flags = declaration.flags.includes('g') ? declaration.flags : `${declaration.flags}g`;
-  const declarations = [...structure.matchAll(new RegExp(declaration.source, flags))].filter(
-    (candidate) => candidate.index !== undefined && isTopLevelCodePosition(source, candidate.index),
-  );
-  if (declarations.length !== 1) {
-    return undefined;
-  }
-  const [match] = declarations;
-  if (match?.index === undefined) {
-    return undefined;
-  }
-  const start = match.index + match[0].length;
-  const index = firstTopLevelSeparator(structure, ';', start);
-  if (index === undefined) {
-    return undefined;
-  }
-  const value = code.slice(start, index);
-  const valueStart = start + value.length - value.trimStart().length;
-  const valueEnd = start + value.trimEnd().length;
-  return {
-    end: valueEnd,
-    start: valueStart,
-    value: code.slice(valueStart, valueEnd),
-  };
-};
-
-const apiStatementEndStaged = (source: string, start: number): number | undefined => {
-  const semicolon = firstTopLevelSeparator(maskNonCode(source), ';', start);
-  const nextExport = [...maskComments(source).matchAll(/\bexport\s/gu)].find(
-    (match) => match.index > start && isTopLevelCodePosition(source, match.index),
-  )?.index;
-  if (semicolon === undefined) {
-    return nextExport;
-  }
-  return nextExport === undefined ? semicolon : Math.min(semicolon, nextExport);
-};
-
 const governedSharedApiRootStaged = (source: string): SourceRange | undefined => {
   const binding = governedApiBinding(source);
   const apiRoot =
     binding === undefined
       ? undefined
-      : assignedExpressionRangeStaged(source, new RegExp(governedApiDeclarationPrefix(escapeRegExp(binding)), 'u'));
-  const slot = generatedSlotRangeStaged(source, GOVERNED_API_SLOT_START, GOVERNED_API_SLOT_END);
+      : assignedExpressionRange(source, new RegExp(governedApiDeclarationPrefix(escapeRegExp(binding)), 'u'));
+  const slot = generatedSlotRange(source, GOVERNED_API_SLOT_START, GOVERNED_API_SLOT_END);
   if (apiRoot === undefined || slot === undefined) {
     return undefined;
   }
-  const statementEnd = apiStatementEndStaged(source, apiRoot.start);
+  const statementEnd = apiStatementEnd(source, apiRoot.start);
   if (statementEnd === undefined) {
     return undefined;
   }
@@ -2681,10 +2528,10 @@ const runtimeFactoryDeclarationStaged = (source: string, factory: string): Runti
     `export const ${escapeRegExp(factory)}${TYPED_RUNTIME_FACTORY_DECLARATION_STAGED}`,
     'u',
   );
-  const untyped = assignedExpressionRangeStaged(source, untypedDeclaration);
-  const typed = assignedExpressionRangeStaged(source, typedDeclaration);
+  const untyped = assignedExpressionRange(source, untypedDeclaration);
+  const typed = assignedExpressionRange(source, typedDeclaration);
   const declarationType =
-    typed === undefined ? undefined : typedDeclaration.exec(sourceDepthAnalysisStaged(source).code)?.groups?.['type'];
+    typed === undefined ? undefined : typedDeclaration.exec(sourceDepthAnalysis(source).code)?.groups?.['type'];
   const range = typed ?? untyped;
   return range === undefined || (typed !== undefined && (untyped !== undefined || declarationType === undefined))
     ? undefined
@@ -2724,9 +2571,6 @@ const exportedRuntimeFactoryStaged = (source: string): RuntimeFactoryRange | und
   return factoryExpression;
 };
 
-const codeDepthAtPositionStaged = (source: string, target: number): number | undefined =>
-  isAnalyzedCodePosition(source, target) ? codeDepthBeforePosition(source, target) : undefined;
-
 const hasInjectedGovernedReadRuntimeStaged = (source: string): boolean => {
   const factory = exportedRuntimeFactoryStaged(source);
   if (factory === undefined) {
@@ -2742,7 +2586,7 @@ const hasInjectedGovernedReadRuntimeStaged = (source: string): boolean => {
   if (
     args === undefined ||
     injection?.index === undefined ||
-    codeDepthAtPositionStaged(factory.value, injection.index) !== 1
+    codeDepthAtPosition(factory.value, injection.index) !== 1
   ) {
     return false;
   }
@@ -3083,15 +2927,12 @@ const hasGovernedSupportSlotsStaged = (handlerRoot: string): boolean => {
   const supportImportStart = '// <generated-governed-http-handler-support-imports>';
   const supportLayerStart = '// <generated-governed-http-handler-support-layers>';
   const supportImports = handlerRoot.includes(supportImportStart)
-    ? generatedSlotRangeStaged(handlerRoot, supportImportStart, '// </generated-governed-http-handler-support-imports>')
+    ? generatedSlotRange(handlerRoot, supportImportStart, '// </generated-governed-http-handler-support-imports>')
     : null;
   const supportLayers = handlerRoot.includes(supportLayerStart)
-    ? generatedSlotRangeStaged(handlerRoot, supportLayerStart, '// </generated-governed-http-handler-support-layers>')
+    ? generatedSlotRange(handlerRoot, supportLayerStart, '// </generated-governed-http-handler-support-layers>')
     : null;
-  const generatedHandlers = assignedExpressionRangeStaged(
-    handlerRoot,
-    /export const governedReadApiHandlersLive\s*=\s*/u,
-  );
+  const generatedHandlers = assignedExpressionRange(handlerRoot, /export const governedReadApiHandlersLive\s*=\s*/u);
   return (
     (supportImports === null || supportImports?.depth === 0) &&
     (supportLayers === null ||
@@ -3109,12 +2950,12 @@ export const hasValidGovernedHttpCompositionRootStaged = (
 ): boolean => {
   const sharedRoot = governedSharedApiRootStaged(sharedApi);
   const expectedApi = governedApiBinding(sharedApi);
-  const sharedImports = generatedSlotRangeStaged(
+  const sharedImports = generatedSlotRange(
     sharedApi,
     '// <generated-governed-http-api-imports>',
     '// </generated-governed-http-api-imports>',
   );
-  const handlerImports = generatedSlotRangeStaged(
+  const handlerImports = generatedSlotRange(
     handlerRoot,
     GOVERNED_HANDLER_IMPORT_SLOT_START,
     GOVERNED_HANDLER_IMPORT_SLOT_END,

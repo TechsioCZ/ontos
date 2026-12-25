@@ -94,6 +94,22 @@ const ensureRequirements: SourceProfileEnsureRequirements = {
   privacy: 'commerce.customer-context.requirement.ensure-retail-profile-source-privacy',
 };
 
+/** The declared owner calls of one entrypoint that creates source Counterparty Profiles. */
+export interface SourceCounterpartyRequirements {
+  readonly currentOrganization: string;
+  readonly organization: string;
+  readonly person: string;
+  readonly privacy: string;
+  readonly role: string;
+}
+const createCounterpartyRequirements: SourceCounterpartyRequirements = {
+  currentOrganization: 'commerce.customer-context.requirement.customer-profile-source-organization',
+  organization: 'commerce.customer-context.requirement.create-counterparty-profile-source-organization',
+  person: 'commerce.customer-context.requirement.create-counterparty-profile-source-person',
+  privacy: 'commerce.customer-context.requirement.create-counterparty-profile-source-privacy',
+  role: 'commerce.customer-context.requirement.create-counterparty-profile-source-role',
+};
+
 /** The exact Privacy request of one source Profile effect on its Party or on the Profile it already has. */
 export const sourceProfileEffectPrivacyRequest = (
   source: CustomerProfileSourceAssertion,
@@ -122,6 +138,7 @@ const sourceProfileDependencies = (
   sourcePrivacy: Option.Option<typeof CommerceSourceProcessingEligibility.Service>,
   sourceProof: Option.Option<typeof CommerceSourceProfileOwnerProof.Service>,
   retailRequirements: SourceProfileEnsureRequirements = ensureRequirements,
+  counterpartyPrivacy: string = createCounterpartyRequirements.privacy,
 ): Pick<ProfilePersistenceDependencies, 'checkSourceProfile' | 'resolveSourceRetailParty'> => ({
   checkSourceProfile: (
     source: CustomerProfileSourceAssertion,
@@ -137,10 +154,7 @@ const sourceProfileDependencies = (
         new ProfilePersistenceDependencyFailure({ reason: 'Current source processing authority is unavailable' }),
       );
     }
-    const requirement =
-      profileKind === 'RETAIL'
-        ? retailRequirements.privacy
-        : 'commerce.customer-context.requirement.create-counterparty-profile-source-privacy';
+    const requirement = profileKind === 'RETAIL' ? retailRequirements.privacy : counterpartyPrivacy;
     const profileCreate = profileKind === 'RETAIL' && target.kind === 'PARTY';
     const baseRequest = sourceProfileEffectPrivacyRequest(
       source,
@@ -190,6 +204,254 @@ const sourceProfileDependencies = (
       ),
     );
   },
+});
+
+/** The owners a source Counterparty Profile is proved by. */
+export interface SourceCounterpartyOwners {
+  readonly organizationBusiness: Option.Option<typeof CommerceOrganizationBusinessEligibility.Service>;
+  readonly sourcePrivacy: Option.Option<typeof CommerceSourceProcessingEligibility.Service>;
+  readonly sourceProof: Option.Option<typeof CommerceSourceProfileOwnerProof.Service>;
+}
+
+/** A witness must be the genuine one of this admitted source effect; source-sync needs none. */
+export const genuineSourceSyncWitness = (
+  scope: OperationalScope,
+  { source, sourceOrganizationWitness: witness }: CreateCounterpartyPurchasingProfilePayload,
+): boolean =>
+  witness === undefined ||
+  (witness.semanticProjectionVersion === ORGANIZATION_PROFILE_SOURCE_CREATE_TEMPLATE_VERSION &&
+    witness.effectId === source?.effectId &&
+    witness.originalAdmissionInvocationId === readVerifiedGatewayWorkload(scope)?.admissionInvocationId);
+
+/** Privacy's request about creating a source Counterparty Profile for the Party behind it. */
+export const sourceCounterpartyPrivacyRequest = (source: CustomerProfileSourceAssertion, partyResourceId: string) =>
+  sourceProfileEffectPrivacyRequest(
+    source,
+    { kind: 'PARTY', resourceId: partyResourceId },
+    PROFILE_SOURCE_WRITE_OPERATION,
+  );
+
+/** The proofs of a source Counterparty Profile: its Party-owned customer role and, for an organization, its Profile. */
+export const sourceCounterpartyDependencies = (
+  scope: OperationalScope,
+  { organizationBusiness, sourcePrivacy, sourceProof }: SourceCounterpartyOwners,
+  requirements: SourceCounterpartyRequirements = createCounterpartyRequirements,
+): Required<
+  Pick<ProfilePersistenceDependencies, 'checkOrganizationSourceProfile' | 'resolveSourceCounterpartyRole'>
+> => ({
+  checkOrganizationSourceProfile: Effect.fn('ProfileSource.checkOrganizationProfile')(
+    function* checkKnownOrganizationProfile(
+      payload: CreateCounterpartyPurchasingProfilePayload,
+      result: CreateCounterpartyPurchasingProfileResult,
+      proof: typeof CurrentOrganizationCustomerRecordFactsSchema.Type,
+    ) {
+      if (
+        Option.isNone(organizationBusiness) ||
+        payload.source === undefined ||
+        payload.partySourceReference === undefined
+      ) {
+        return yield* new ProfilePersistenceDependencyFailure({
+          reason: 'Current Organization Profile authority is unavailable',
+        });
+      }
+      const current = yield* Schema.decodeUnknownEffect(OrganizationProfileSourceCurrentSchema)({
+        partyRef: proof.partyRef,
+        partySourceReference: payload.partySourceReference,
+        profile: {
+          profileRef: { ...result.profileRef, kind: 'COUNTERPARTY' },
+          revision: result.revision,
+          state: result.state,
+          subject: { counterpartyRef: payload.subject.counterpartyRef, kind: 'COUNTERPARTY' },
+        },
+        source: payload.source,
+      }).pipe(Effect.mapError(sourceDependencyFailure));
+      yield* organizationBusiness.value
+        .check(
+          scope,
+          {
+            consumerModuleId: COMMERCE_MODULE_KEY,
+            expectedProfileRevision: result.revision,
+            fields: ORGANIZATION_PROFILE_SOURCE_CURRENT_FIELDS,
+            inputDigest: computeCanonicalValueHash(
+              yield* Schema.encodeEffect(OrganizationProfileSourceCurrentSchema)(current).pipe(
+                Effect.mapError(sourceDependencyFailure),
+              ),
+            ),
+            kind: 'COUNTERPARTY_PROFILE',
+            operation: PROFILE_SOURCE_WRITE_OPERATION,
+            profileRef: result.profileRef,
+            profileSource: payload.source,
+            projectionVersion: ORGANIZATION_PROFILE_SOURCE_CURRENT_VERSION,
+            sourceReference: payload.partySourceReference,
+          },
+          requirements.currentOrganization,
+        )
+        .pipe(Effect.mapError(sourceDependencyFailure));
+      return yield* Effect.void;
+    },
+  ),
+  resolveSourceCounterpartyRole: Effect.fn('ProfileSource.resolveCounterparty')(function* resolveSourceCounterparty(
+    input: { readonly counterpartyResourceId: string; readonly tenantId: string },
+    source: CustomerProfileSourceAssertion,
+    partySourceReference: CustomerProfilePartySourceReference,
+    payload: CreateCounterpartyPurchasingProfilePayload,
+  ) {
+    if (yield* sourceSyncProcessingSelected.pipe(Effect.mapError(sourceDependencyFailure))) {
+      if (Option.isNone(sourcePrivacy) || Option.isNone(sourceProof)) {
+        return yield* sourceDependencyFailure('Missing native source-sync processing dependencies');
+      }
+      if (!genuineSourceSyncWitness(scope, payload)) {
+        return yield* sourceDependencyFailure('Source-sync processing requires the genuine admitted source witness');
+      }
+      const roleKey = requirements.role;
+      yield* requireModuleOperation(roleKey).pipe(Effect.mapError(sourceDependencyFailure));
+      const role = yield* sourceProof.value.counterparty(
+        scope,
+        input.counterpartyResourceId,
+        source,
+        partySourceReference,
+        roleKey,
+      );
+      if (role.outcome !== 'ELIGIBLE' || role.partyResourceId === undefined) {
+        return role;
+      }
+      const requirement = requirements.privacy;
+      yield* requireModuleOperation(requirement).pipe(Effect.mapError(sourceDependencyFailure));
+      const { value: privacy } = sourcePrivacy;
+      const request = sourceCounterpartyPrivacyRequest(source, role.partyResourceId);
+      const sourceSyncPermit = yield* acquireSourceSyncProcessingPermit(
+        scope,
+        request,
+        Effect.suspend(() => privacy.check(scope, request, requirement)),
+      ).pipe(Effect.mapError(sourceDependencyFailure));
+      return role.outcome === 'ELIGIBLE' ? { ...role, sourceSyncPermit } : role;
+    }
+    if (payload.sourceOrganizationWitness !== undefined) {
+      if (
+        Option.isNone(organizationBusiness) ||
+        payload.sourceOrganizationWitness.semanticProjectionVersion !==
+          ORGANIZATION_PROFILE_SOURCE_CREATE_TEMPLATE_VERSION
+      ) {
+        return yield* new ProfilePersistenceDependencyFailure({
+          reason: 'Current source Organization materialization authority is unavailable',
+        });
+      }
+      const witness = payload.sourceOrganizationWitness;
+      const authority = yield* organizationBusiness.value
+        .check(
+          scope,
+          {
+            consumerModuleId: COMMERCE_MODULE_KEY,
+            fields: ORGANIZATION_PROFILE_SOURCE_CREATE_FIELDS,
+            inputDigest: witness.semanticInputDigest,
+            kind: 'SOURCE_ASSERTED',
+            operation: 'COUNTERPARTY_PROFILE_CREATE',
+            processingWitness: {
+              effectId: witness.effectId,
+              materializationWitness: {
+                inputDigest: yield* fingerprintOrganizationProfileSourceCreate(payload).pipe(
+                  Effect.mapError(sourceDependencyFailure),
+                ),
+                projectionVersion: ORGANIZATION_PROFILE_SOURCE_CREATE_VERSION,
+              },
+              originalAdmissionInvocationId: witness.originalAdmissionInvocationId,
+              purpose: 'PROCESSING',
+            },
+            profileSource: source,
+            projectionVersion: ORGANIZATION_PROFILE_SOURCE_CREATE_TEMPLATE_VERSION,
+            resolvedTarget: { counterpartyRef: payload.subject.counterpartyRef, kind: 'COUNTERPARTY_CUSTOMER' },
+            sourceReference: partySourceReference,
+          },
+          requirements.organization,
+        )
+        .pipe(Effect.mapError(sourceDependencyFailure));
+      if (
+        authority.liveProof.kind !== 'SOURCE_ASSERTED' ||
+        authority.liveProof.resolvedOwner.kind !== 'COUNTERPARTY_CUSTOMER'
+      ) {
+        return yield* new ProfilePersistenceDependencyFailure({
+          reason: 'The exact materialized Organization CUSTOMER authority is required',
+        });
+      }
+      return organizationSourceEligibility(authority.liveProof.resolvedOwner.organization);
+    }
+    const person = Effect.gen(function* currentPersonCounterparty() {
+      if (Option.isNone(sourceProof)) {
+        return yield* new ProfilePersistenceDependencyFailure({
+          reason: 'Current source Counterparty admission is unavailable',
+        });
+      }
+      const roleKey = requirements.role;
+      yield* requireModuleOperation(roleKey).pipe(Effect.mapError(sourceDependencyFailure));
+      const role = yield* sourceProof.value.counterparty(
+        scope,
+        input.counterpartyResourceId,
+        source,
+        partySourceReference,
+        roleKey,
+      );
+      if (role.outcome !== 'ELIGIBLE' || role.partyResourceId === undefined) {
+        return role;
+      }
+      const personKey = requirements.person;
+      yield* requireModuleOperation(personKey).pipe(Effect.mapError(sourceDependencyFailure));
+      const admission = yield* sourceProof.value.retail(
+        scope,
+        {
+          moduleId: 'party.registry',
+          resourceId: role.partyResourceId,
+          resourceType: 'party.registry.party',
+          tenantId: scope.tenantId,
+        },
+        source,
+        partySourceReference,
+        personKey,
+      );
+      if (admission.outcome !== 'CURRENT_PARTY_RESOLVED' || admission.partyResourceId !== role.partyResourceId) {
+        return yield* new ProfilePersistenceDependencyFailure({
+          reason: 'Current source PERSON classification is required for personal Counterparty admission',
+        });
+      }
+      return role;
+    });
+    if (Option.isNone(organizationBusiness)) {
+      return yield* person;
+    }
+    return yield* organizationBusiness.value
+      .check(
+        scope,
+        {
+          consumerModuleId: COMMERCE_MODULE_KEY,
+          counterpartyRef: payload.subject.counterpartyRef,
+          fields: ORGANIZATION_PROFILE_SOURCE_CREATE_FIELDS,
+          inputDigest: yield* fingerprintOrganizationProfileSourceCreate(payload).pipe(
+            Effect.mapError(sourceDependencyFailure),
+          ),
+          kind: 'COUNTERPARTY_CUSTOMER',
+          operation: 'COUNTERPARTY_PROFILE_CREATE',
+          profileSource: source,
+          projectionVersion: ORGANIZATION_PROFILE_SOURCE_CREATE_VERSION,
+          sourceReference: partySourceReference,
+        },
+        requirements.organization,
+      )
+      .pipe(
+        Effect.matchEffect({
+          onFailure: (organizationFailure) =>
+            person.pipe(Effect.mapError(preserveOrganizationFallbackFailure(organizationFailure))),
+          onSuccess: (authority) => {
+            if (authority.liveProof.kind !== 'COUNTERPARTY_CUSTOMER') {
+              return Effect.fail(
+                new ProfilePersistenceDependencyFailure({
+                  reason: 'Exact Organization CUSTOMER authority is required',
+                }),
+              );
+            }
+            return Effect.succeed(organizationSourceEligibility(authority.liveProof.organization));
+          },
+        }),
+      );
+  }),
 });
 
 /**
@@ -293,6 +555,15 @@ export const preparedRetailProfileEnsureServices = (
     ).ensureRetailCustomerProfile,
   );
 
+/**
+ * Where one item of a bulk source command runs. The scope is the call's own verified scope object: its workload
+ * admission is bound to that object, so a copy would ask Privacy inside the transaction without it.
+ */
+export interface SourceProfileItemScope {
+  readonly legalEntityId: string;
+  readonly scope: OperationalScope;
+}
+
 /** The owners' answers for one item of a bulk source command, given before its transaction opened. */
 export interface PreparedSourceProfileAnswers {
   readonly party: ReturnType<NonNullable<ProfilePersistenceDependencies['resolveSourceRetailParty']>>;
@@ -306,7 +577,7 @@ export interface PreparedSourceProfileAnswers {
  */
 export const sourceProfileItemEnsureServices = (
   transaction: ProfileScopedRoutineInvoker,
-  scope: OperationalScope & { readonly legalEntityId: string },
+  { legalEntityId, scope }: SourceProfileItemScope,
   prepared: PreparedSourceProfileAnswers,
   owners: Readonly<{
     requirements: SourceProfileEnsureRequirements;
@@ -321,7 +592,7 @@ export const sourceProfileItemEnsureServices = (
   );
   return profilePersistenceServicesForTransaction(
     transaction,
-    { legalEntityId: scope.legalEntityId, principalId: scope.principalId, tenantId: scope.tenantId },
+    { legalEntityId, principalId: scope.principalId, tenantId: scope.tenantId },
     {
       checkSourceProfile: (source, target, ...rest) =>
         target.kind === 'PARTY' || checkSourceProfile === undefined
@@ -330,6 +601,46 @@ export const sourceProfileItemEnsureServices = (
       resolveSourceRetailParty: () => prepared.party,
     },
   ).ensureRetailCustomerProfile;
+};
+
+/** The owners' answers for one company of a bulk source command, given before its transaction opened. */
+export interface PreparedSourceCounterpartyAnswers {
+  readonly privacy: Effect.Effect<void, ProfilePersistenceDependencyFailure>;
+  readonly role: ReturnType<NonNullable<ProfilePersistenceDependencies['resolveSourceCounterpartyRole']>>;
+}
+
+/**
+ * The create services of one item of a bulk source command: the single command's own, except that the Counterparty's
+ * role and Privacy's decision about its Party are the prepared ones. The decision about the Profile itself needs the
+ * Profile's id, so it is asked for in the transaction, as the single command asks.
+ */
+export const sourceCounterpartyItemCreateServices = (
+  transaction: ProfileScopedRoutineInvoker,
+  { legalEntityId, scope }: SourceProfileItemScope,
+  prepared: PreparedSourceCounterpartyAnswers,
+  owners: SourceCounterpartyOwners,
+  requirements: SourceCounterpartyRequirements,
+): ProfilePersistenceServices['createCounterpartyPurchasingProfile'] => {
+  const { checkSourceProfile } = sourceProfileDependencies(
+    scope,
+    owners.sourcePrivacy,
+    Option.none(),
+    ensureRequirements,
+    requirements.privacy,
+  );
+  const { checkOrganizationSourceProfile } = sourceCounterpartyDependencies(scope, owners, requirements);
+  return profilePersistenceServicesForTransaction(
+    transaction,
+    { legalEntityId, principalId: scope.principalId, tenantId: scope.tenantId },
+    {
+      checkOrganizationSourceProfile,
+      checkSourceProfile: (source, target, ...rest) =>
+        target.kind === 'PARTY' || checkSourceProfile === undefined
+          ? prepared.privacy
+          : checkSourceProfile(source, target, ...rest),
+      resolveSourceCounterpartyRole: () => prepared.role,
+    },
+  ).createCounterpartyPurchasingProfile;
 };
 
 const profileServicesFor = (
@@ -434,244 +745,13 @@ const profileServicesFor = (
         ? resolveEnrollmentTargetBinding
         : undefined;
     let dependencies: ProfilePersistenceDependencies = {
-      checkOrganizationSourceProfile: Effect.fn('ProfileSource.checkOrganizationProfile')(
-        function* checkKnownOrganizationProfile(
-          payload: CreateCounterpartyPurchasingProfilePayload,
-          result: CreateCounterpartyPurchasingProfileResult,
-          proof: typeof CurrentOrganizationCustomerRecordFactsSchema.Type,
-        ) {
-          if (
-            Option.isNone(organizationBusiness) ||
-            payload.source === undefined ||
-            payload.partySourceReference === undefined
-          ) {
-            return yield* new ProfilePersistenceDependencyFailure({
-              reason: 'Current Organization Profile authority is unavailable',
-            });
-          }
-          const current = yield* Schema.decodeUnknownEffect(OrganizationProfileSourceCurrentSchema)({
-            partyRef: proof.partyRef,
-            partySourceReference: payload.partySourceReference,
-            profile: {
-              profileRef: { ...result.profileRef, kind: 'COUNTERPARTY' },
-              revision: result.revision,
-              state: result.state,
-              subject: { counterpartyRef: payload.subject.counterpartyRef, kind: 'COUNTERPARTY' },
-            },
-            source: payload.source,
-          }).pipe(Effect.mapError(sourceDependencyFailure));
-          yield* organizationBusiness.value
-            .check(
-              scope,
-              {
-                consumerModuleId: COMMERCE_MODULE_KEY,
-                expectedProfileRevision: result.revision,
-                fields: ORGANIZATION_PROFILE_SOURCE_CURRENT_FIELDS,
-                inputDigest: computeCanonicalValueHash(
-                  yield* Schema.encodeEffect(OrganizationProfileSourceCurrentSchema)(current).pipe(
-                    Effect.mapError(sourceDependencyFailure),
-                  ),
-                ),
-                kind: 'COUNTERPARTY_PROFILE',
-                operation: PROFILE_SOURCE_WRITE_OPERATION,
-                profileRef: result.profileRef,
-                profileSource: payload.source,
-                projectionVersion: ORGANIZATION_PROFILE_SOURCE_CURRENT_VERSION,
-                sourceReference: payload.partySourceReference,
-              },
-              'commerce.customer-context.requirement.customer-profile-source-organization',
-            )
-            .pipe(Effect.mapError(sourceDependencyFailure));
-          return yield* Effect.void;
-        },
-      ),
+      ...sourceCounterpartyDependencies(scope, { organizationBusiness, sourcePrivacy, sourceProof }),
       ...sourceProfileDependencies(scope, sourcePrivacy, sourceProof),
       evaluateReactivation,
       reconciliationOwnerVerifier,
       resolveCounterpartyRole,
       resolveGuestParty,
       resolveRetailParty,
-      resolveSourceCounterpartyRole: Effect.fn('ProfileSource.resolveCounterparty')(function* resolveSourceCounterparty(
-        input: { readonly counterpartyResourceId: string; readonly tenantId: string },
-        source: CustomerProfileSourceAssertion,
-        partySourceReference: CustomerProfilePartySourceReference,
-        payload: CreateCounterpartyPurchasingProfilePayload,
-      ) {
-        if (yield* sourceSyncProcessingSelected.pipe(Effect.mapError(sourceDependencyFailure))) {
-          if (Option.isNone(sourcePrivacy) || Option.isNone(sourceProof)) {
-            return yield* sourceDependencyFailure('Missing native source-sync processing dependencies');
-          }
-          const witness = payload.sourceOrganizationWitness;
-          if (
-            witness !== undefined &&
-            (witness.semanticProjectionVersion !== ORGANIZATION_PROFILE_SOURCE_CREATE_TEMPLATE_VERSION ||
-              witness.effectId !== source.effectId ||
-              witness.originalAdmissionInvocationId !== readVerifiedGatewayWorkload(scope)?.admissionInvocationId)
-          ) {
-            return yield* sourceDependencyFailure(
-              'Source-sync processing requires the genuine admitted source witness',
-            );
-          }
-          const roleKey = 'commerce.customer-context.requirement.create-counterparty-profile-source-role';
-          yield* requireModuleOperation(roleKey).pipe(Effect.mapError(sourceDependencyFailure));
-          const role = yield* sourceProof.value.counterparty(
-            scope,
-            input.counterpartyResourceId,
-            source,
-            partySourceReference,
-            roleKey,
-          );
-          if (role.outcome !== 'ELIGIBLE' || role.partyResourceId === undefined) {
-            return role;
-          }
-          const requirement = 'commerce.customer-context.requirement.create-counterparty-profile-source-privacy';
-          yield* requireModuleOperation(requirement).pipe(Effect.mapError(sourceDependencyFailure));
-          const { value: privacy } = sourcePrivacy;
-          const request: CommerceSourceProcessingRequest = {
-            operation: PROFILE_SOURCE_WRITE_OPERATION,
-            source: {
-              issuer: source.issuer,
-              namespace: source.namespace,
-              occurrenceId: source.occurrenceId,
-              recordId: source.recordId,
-              recordType: source.recordType,
-              routeRef: source.route.id,
-            },
-            target: { kind: 'PARTY', resourceId: role.partyResourceId },
-          };
-          const sourceSyncPermit = yield* acquireSourceSyncProcessingPermit(
-            scope,
-            request,
-            Effect.suspend(() => privacy.check(scope, request, requirement)),
-          ).pipe(Effect.mapError(sourceDependencyFailure));
-          return role.outcome === 'ELIGIBLE' ? { ...role, sourceSyncPermit } : role;
-        }
-        if (payload.sourceOrganizationWitness !== undefined) {
-          if (
-            Option.isNone(organizationBusiness) ||
-            payload.sourceOrganizationWitness.semanticProjectionVersion !==
-              ORGANIZATION_PROFILE_SOURCE_CREATE_TEMPLATE_VERSION
-          ) {
-            return yield* new ProfilePersistenceDependencyFailure({
-              reason: 'Current source Organization materialization authority is unavailable',
-            });
-          }
-          const witness = payload.sourceOrganizationWitness;
-          const authority = yield* organizationBusiness.value
-            .check(
-              scope,
-              {
-                consumerModuleId: COMMERCE_MODULE_KEY,
-                fields: ORGANIZATION_PROFILE_SOURCE_CREATE_FIELDS,
-                inputDigest: witness.semanticInputDigest,
-                kind: 'SOURCE_ASSERTED',
-                operation: 'COUNTERPARTY_PROFILE_CREATE',
-                processingWitness: {
-                  effectId: witness.effectId,
-                  materializationWitness: {
-                    inputDigest: yield* fingerprintOrganizationProfileSourceCreate(payload).pipe(
-                      Effect.mapError(sourceDependencyFailure),
-                    ),
-                    projectionVersion: ORGANIZATION_PROFILE_SOURCE_CREATE_VERSION,
-                  },
-                  originalAdmissionInvocationId: witness.originalAdmissionInvocationId,
-                  purpose: 'PROCESSING',
-                },
-                profileSource: source,
-                projectionVersion: ORGANIZATION_PROFILE_SOURCE_CREATE_TEMPLATE_VERSION,
-                resolvedTarget: { counterpartyRef: payload.subject.counterpartyRef, kind: 'COUNTERPARTY_CUSTOMER' },
-                sourceReference: partySourceReference,
-              },
-              'commerce.customer-context.requirement.create-counterparty-profile-source-organization',
-            )
-            .pipe(Effect.mapError(sourceDependencyFailure));
-          if (
-            authority.liveProof.kind !== 'SOURCE_ASSERTED' ||
-            authority.liveProof.resolvedOwner.kind !== 'COUNTERPARTY_CUSTOMER'
-          ) {
-            return yield* new ProfilePersistenceDependencyFailure({
-              reason: 'The exact materialized Organization CUSTOMER authority is required',
-            });
-          }
-          return organizationSourceEligibility(authority.liveProof.resolvedOwner.organization);
-        }
-        const person = Effect.gen(function* currentPersonCounterparty() {
-          if (Option.isNone(sourceProof)) {
-            return yield* new ProfilePersistenceDependencyFailure({
-              reason: 'Current source Counterparty admission is unavailable',
-            });
-          }
-          const roleKey = 'commerce.customer-context.requirement.create-counterparty-profile-source-role';
-          yield* requireModuleOperation(roleKey).pipe(Effect.mapError(sourceDependencyFailure));
-          const role = yield* sourceProof.value.counterparty(
-            scope,
-            input.counterpartyResourceId,
-            source,
-            partySourceReference,
-            roleKey,
-          );
-          if (role.outcome !== 'ELIGIBLE' || role.partyResourceId === undefined) {
-            return role;
-          }
-          const personKey = 'commerce.customer-context.requirement.create-counterparty-profile-source-person';
-          yield* requireModuleOperation(personKey).pipe(Effect.mapError(sourceDependencyFailure));
-          const admission = yield* sourceProof.value.retail(
-            scope,
-            {
-              moduleId: 'party.registry',
-              resourceId: role.partyResourceId,
-              resourceType: 'party.registry.party',
-              tenantId: scope.tenantId,
-            },
-            source,
-            partySourceReference,
-            personKey,
-          );
-          if (admission.outcome !== 'CURRENT_PARTY_RESOLVED' || admission.partyResourceId !== role.partyResourceId) {
-            return yield* new ProfilePersistenceDependencyFailure({
-              reason: 'Current source PERSON classification is required for personal Counterparty admission',
-            });
-          }
-          return role;
-        });
-        if (Option.isNone(organizationBusiness)) {
-          return yield* person;
-        }
-        return yield* organizationBusiness.value
-          .check(
-            scope,
-            {
-              consumerModuleId: COMMERCE_MODULE_KEY,
-              counterpartyRef: payload.subject.counterpartyRef,
-              fields: ORGANIZATION_PROFILE_SOURCE_CREATE_FIELDS,
-              inputDigest: yield* fingerprintOrganizationProfileSourceCreate(payload).pipe(
-                Effect.mapError(sourceDependencyFailure),
-              ),
-              kind: 'COUNTERPARTY_CUSTOMER',
-              operation: 'COUNTERPARTY_PROFILE_CREATE',
-              profileSource: source,
-              projectionVersion: ORGANIZATION_PROFILE_SOURCE_CREATE_VERSION,
-              sourceReference: partySourceReference,
-            },
-            'commerce.customer-context.requirement.create-counterparty-profile-source-organization',
-          )
-          .pipe(
-            Effect.matchEffect({
-              onFailure: (organizationFailure) =>
-                person.pipe(Effect.mapError(preserveOrganizationFallbackFailure(organizationFailure))),
-              onSuccess: (authority) => {
-                if (authority.liveProof.kind !== 'COUNTERPARTY_CUSTOMER') {
-                  return Effect.fail(
-                    new ProfilePersistenceDependencyFailure({
-                      reason: 'Exact Organization CUSTOMER authority is required',
-                    }),
-                  );
-                }
-                return Effect.succeed(organizationSourceEligibility(authority.liveProof.organization));
-              },
-            }),
-          );
-      }),
     };
     if (targetBinding !== undefined) {
       dependencies = { ...dependencies, resolveEnrollmentTargetBinding: targetBinding };

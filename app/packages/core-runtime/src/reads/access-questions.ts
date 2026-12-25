@@ -299,7 +299,7 @@ interface AskedDecision {
   readonly question: MaterializedAccessQuestion;
 }
 
-/** Every `decide` and field question in one batch where the gate offers it, else one by one. */
+/** Every `decide` and field question in one batch. */
 const decideAll = (
   gate: BoundAccessGate,
   asked: readonly AskedDecision[],
@@ -308,18 +308,17 @@ const decideAll = (
   if (asked.length === 0) {
     return Effect.succeed([]);
   }
-  const inputs = asked.map(({ input }) => input);
-  const { decideMany } = gate;
-  const decisions =
-    decideMany === undefined
-      ? Effect.forEach(inputs, (input) => gate.decide(input, transaction), { concurrency: 1 })
-      : decideMany(inputs, transaction);
   // A batch that answers fewer questions than it was asked leaves the rest unanswered: unavailable.
-  return decisions.pipe(
-    Effect.map((answers) =>
-      asked.map(({ question }, index) => [question.name, decisionAnswerOf(question, answers[index])] as const),
-    ),
-  );
+  return gate
+    .decideMany(
+      asked.map(({ input }) => input),
+      transaction,
+    )
+    .pipe(
+      Effect.map((answers) =>
+        asked.map(({ question }, index) => [question.name, decisionAnswerOf(question, answers[index])] as const),
+      ),
+    );
 };
 
 const listAll = (

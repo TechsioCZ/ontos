@@ -61,7 +61,7 @@ const readNames = (kind: SubjectKind, ids: readonly SubjectId[]) =>
   Match.value(kind).pipe(
     Match.when('customer', () =>
       correlation('customer').pipe(
-        Effect.flatMap((id) => executeCustomerList({ includeArchived: true, limit: 500 }, id)),
+        Effect.flatMap((id) => executeCustomerList({ includeArchived: true, limit: 500, stats: false }, id)),
         Effect.map(({ items }) =>
           toNames(
             items,

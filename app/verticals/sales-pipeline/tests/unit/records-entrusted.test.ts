@@ -1,9 +1,12 @@
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { NodeCrypto } from '@effect/platform-node';
-import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
+import { ReadPermissionDenied } from '@app/core-runtime';
+import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
+import type { TestGateAnswer } from '@app/core-runtime/access/enforcement';
 import { PrincipalIdSchema, RecordKeySchema } from '@app/core-runtime/access/ids';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
+import { makeTestBoundAccessGate } from '@app/core-runtime/testing/access-gate';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { SalesPipelineStateSchema } from '../../shared/apis/records.ts';
 import { salesPipelineRecordsGrants, finishSalesPipelineRecords } from '../../src/services/persistence.service.ts';
@@ -74,17 +77,90 @@ const predicate: ListAccessPredicate = {
     },
   ],
 };
-const gateFor = (p = predicate) =>
-  makeTestAccessDecision({ answers: { 'demo.sales-pipeline.api-records.read': { outcome: 'ALLOWED', predicate: p } } });
+const recordsCapability = 'demo.sales-pipeline.api-records.read';
+/** One gate for Core's own decision and for the owner's questions, as a deployment binds it. */
+const gateAnswering = (answer: TestGateAnswer) => makeTestBoundAccessGate({ answers: { [recordsCapability]: answer } });
+const gateFor = (p = predicate) => gateAnswering({ outcome: 'ALLOWED', predicate: p }).accessDecision;
+
+/** The registered read through Core's runtime, with how often its owner SQL ran. */
+const readThrough = Effect.fn('Test.readThrough')(function* readThrough(gate: ReturnType<typeof gateAnswering>) {
+  let queries = 0;
+  const harness = yield* makeReadTestHarness({
+    accessDecision: gate.bound,
+    executeOwnerQuery: () => {
+      queries += 1;
+      return Effect.succeed([{ revision: 3, state: encoded }]);
+    },
+    operationTime: new Date('2026-11-07T00:00:00Z'),
+    ownerAuthorizationDecision: 'allowed',
+    ownerRegistration: salesPipelineRegistration,
+    scope: principal,
+  });
+  const outcome = yield* harness.runtime
+    .runRead({
+      input: {},
+      principal,
+      registration: recordsRead,
+      transport: { correlationId: principal.correlationId },
+    })
+    .pipe(Effect.provideService(AccessDecisionGate, gate.accessDecision), Effect.result);
+  return { outcome, queries };
+});
+
+const listedCapabilities = (gate: ReturnType<typeof gateAnswering>) =>
+  gate.accessDecision.askedLists.map((question) => question.carrier.accessDeclaration?.key);
+
+it.effect('a reader of every opportunity gets all rows from the one row decision of the request', () =>
+  Effect.gen(function* everyRow() {
+    const gate = gateAnswering({ outcome: 'ALLOWED', predicate: { groups: [] } });
+    const { outcome } = yield* readThrough(gate);
+    expect(Result.getOrThrow(outcome).items.map((item) => item.title)).toEqual([
+      'Own entrusted',
+      'Other partner',
+      'Unbound',
+      'Foreign tenant',
+    ]);
+    expect(listedCapabilities(gate)).toEqual([recordsCapability]);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect('a person without the records right is refused before any owner SQL', () =>
+  Effect.gen(function* noRow() {
+    const gate = gateAnswering({ outcome: 'DENIED' });
+    const { outcome, queries } = yield* readThrough(gate);
+    expect(Result.isFailure(outcome) && Schema.is(ReadPermissionDenied)(outcome.failure)).toBe(true);
+    expect(queries).toBe(0);
+    expect(listedCapabilities(gate)).toEqual([recordsCapability]);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect('reuses only the records read’s own row filter, never one decided for another read', () =>
+  Effect.gen(function* otherRead() {
+    const listAccess: ListAccessPredicate = { groups: [] };
+    const own = gateFor();
+    const reused = yield* salesPipelineRecordsGrants(principal, {
+      listAccess,
+      readKey: recordsRead.descriptor.readKey,
+    }).pipe(Effect.provideService(AccessDecisionGate, own));
+    expect(reused).toMatchObject({ predicate: listAccess, readAll: true });
+    expect(own.askedLists).toHaveLength(0);
+    const asked = yield* salesPipelineRecordsGrants(principal, {
+      listAccess,
+      readKey: 'demo.sales-pipeline.api.other-list',
+    }).pipe(Effect.provideService(AccessDecisionGate, own));
+    expect(asked).toMatchObject({ predicate, readAll: false });
+    expect(own.askedLists).toHaveLength(1);
+  }),
+);
 
 it.effect(
   'uses LIST, preserves entrusted predicate, narrows actual owner SQL and output without ALL or a write grant',
   () =>
     Effect.gen(function* entrustedRecords() {
-      const gate = gateFor();
+      const { accessDecision: gate, bound } = gateAnswering({ outcome: 'ALLOWED', predicate });
       let queries = 0;
       const harness = yield* makeReadTestHarness({
-        access: 'allowed',
+        accessDecision: bound,
         executeOwnerQuery: ({ params, scope: sqlScope }) => {
           queries += 1;
           expect(sqlScope).toEqual({ legalEntityId: principal.legalEntityId, tenantId: principal.tenantId });

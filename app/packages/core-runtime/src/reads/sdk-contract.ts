@@ -64,7 +64,7 @@ export type MaterializeAccessQuestions = (
 /**
  * Request time, only after the read's own decision is ALLOWED (never for a denied or unavailable read,
  * so no question can change the read's own answer). Asks every question not `sameAsOwnDecision` in one
- * `decideMany` where the gate has it, lists separately, with the same `now` and scope as the read's
+ * `decideMany`, lists separately, with the same `now` and scope as the read's
  * decision. `transaction` is the transaction the read's own decision used (the governed `{ load }`
  * path, and a governed `{ run }` read inside its fenced admission transaction, pass the same
  * `ownedTransaction` as `authorizeThroughGate`, so no second pooled connection is opened while the

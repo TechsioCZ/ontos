@@ -1,5 +1,5 @@
 import { governedFieldGroups } from '../../src/access/enforcement/released-field-group-paths.ts';
-import { Effect, Result, Schema } from 'effect';
+import { Cause, Effect, Exit, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type {
@@ -7,7 +7,11 @@ import type {
   AccessFieldGroupInput,
   AccessDeclarationInput,
 } from '../../src/authorization/access-declaration.ts';
-import { decodeAccessDeclaration, decodeAccessFieldGroups } from '../../src/authorization/access-declaration.ts';
+import {
+  AccessFieldGroupSchema,
+  decodeAccessDeclaration,
+  decodeAccessFieldGroups,
+} from '../../src/authorization/access-declaration.ts';
 import type { AccessAmount, AccessRecordTarget, DecisionCapabilityPolicy } from '../../src/access/decision/contract.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
 import { decideAccess } from '../../src/access/decision/engine.ts';
@@ -17,11 +21,17 @@ import { makeTestAccessDecision } from '../../src/access/enforcement/testing.ts'
 import { ModuleKeySchema, PrincipalIdSchema, RecordKeySchema, TenantIdSchema } from '../../src/access/ids.ts';
 import { buildAccessCatalogRelease } from '../../src/access/catalog/release.ts';
 import { defineAction } from '../../src/actions/definition.ts';
+import { ActionPermissionDenied } from '../../src/actions/errors.ts';
 import { authorizeDeclaredFieldWrites, writtenFieldPaths } from '../../src/actions/field-write-authorization.ts';
+import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { defineSystemModuleEntrypoint, defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { defineRead } from '../../src/reads/definition.ts';
 import { StoredCatalogEntrySchema } from '../../src/access/model.ts';
+import type { BoundAccessGate } from '../../src/operations/access-gate.ts';
+import { makeScriptedBoundAccessGate } from '../../src/testing/access-gate.ts';
+import { makeActionTestHarness } from '../../src/testing/actions.ts';
+import { makeTestOperationOwner } from '../support/action-runtime-options.ts';
 import { amount, at, capability, cell, makeAuthority, makeCheck, person, tenant } from './access-decision-support.ts';
 
 /*
@@ -232,8 +242,14 @@ const scope: OperationalScope = Object.freeze({
   tenantId: TenantIdSchema.make(uuid(1)),
 });
 
+/** The governed paths one gate question names; none for the Action's own question. */
+const isFieldGroup = Schema.is(AccessFieldGroupSchema);
+const askedFields = ({ carrier }: GateInput): readonly string[] =>
+  isFieldGroup(carrier.accessDeclaration) ? carrier.accessDeclaration.fields : [];
+
 const authorize = (input: {
   readonly answers: Readonly<Record<string, 'ALLOWED' | 'DENIED' | 'NEEDS_APPROVAL' | 'UNAVAILABLE'>>;
+  readonly fields?: readonly string[];
   readonly payload: unknown;
   readonly target?: AccessRecordTarget;
 }) => {
@@ -252,7 +268,7 @@ const authorize = (input: {
         {
           accessDecision: gate,
           declaration: decodedActionDeclaration(input.target === undefined ? [] : ['assigned']),
-          groups: writeGroups([writeGroup()]),
+          groups: writeGroups([writeGroup(input.fields === undefined ? {} : { fields: input.fields })]),
           legalEntityScope: 'optional',
           now,
           payload: input.payload,
@@ -308,6 +324,7 @@ it.effect('refuses a payload that writes a governed field the caller may not wri
     });
     expect(otherField.authorization.outcome).toBe('allowed');
     expect(otherField.authorization.failure).toBeUndefined();
+    expect(otherField.asked).toHaveLength(0);
 
     // Negative control: a caller holding the group writes it.
     const granted = yield* authorize({
@@ -336,10 +353,136 @@ it.effect('refuses a payload that writes a governed field the caller may not wri
 it.effect('carries the record target of a record-scoped Action into its field parent read (O74)', () =>
   Effect.gen(function* carriesRecordScopedParent() {
     const target = { moduleKey: ModuleKeySchema.make('test.fields'), recordKey: RecordKeySchema.make('price-list-1') };
-    const allowed = yield* authorize({ answers: {}, payload: {}, target });
+    const allowed = yield* authorize({ answers: {}, payload: { derived: { purchasePrice: 1 } }, target });
     expect(allowed.authorization.outcome).toBe('allowed');
     expect(allowed.asked[0]?.parentRead?.target).toStrictEqual(target);
     expect(allowed.asked[0]?.target).toStrictEqual(target);
+  }),
+);
+
+interface PricedPayload {
+  readonly lines?: readonly { readonly derived: { readonly purchasePrice?: number; readonly sellingPrice?: number } }[];
+  readonly owner?: Option.Option<string>;
+  readonly purchasePrice?: number | null;
+}
+
+it.effect('asks about exactly the governed paths a payload writes, and about all of them when it cannot tell', () =>
+  Effect.gen(function* asksWrittenPathsOnly() {
+    const fields = ['purchasePrice', 'lines.derived.purchasePrice'];
+    const run = (outcome: 'DENIED' | 'UNAVAILABLE', payload: PricedPayload) =>
+      authorize({ answers: { [WRITE_GROUP_KEY]: outcome }, fields, payload }).pipe(
+        Effect.map(({ asked, authorization }) => ({
+          asked: asked.flatMap(askedFields),
+          outcome: authorization.outcome,
+        })),
+      );
+
+    // A denied group refuses its field wherever the payload names it: at the root, or in any row of an array.
+    expect(yield* run('DENIED', { purchasePrice: null })).toEqual({ asked: ['purchasePrice'], outcome: 'denied' });
+    expect(yield* run('DENIED', { lines: [{ derived: {} }, { derived: { purchasePrice: 1 } }] })).toEqual({
+      asked: ['lines.derived.purchasePrice'],
+      outcome: 'denied',
+    });
+    // An authority nobody can read matters only for a field the payload writes.
+    expect(yield* run('UNAVAILABLE', { purchasePrice: 1 })).toEqual({
+      asked: ['purchasePrice'],
+      outcome: 'unavailable',
+    });
+    expect(yield* run('UNAVAILABLE', { lines: [{ derived: { sellingPrice: 1 } }] })).toEqual({
+      asked: [],
+      outcome: 'allowed',
+    });
+    // A decoded payload that is not JSON data cannot be shown to leave a field out.
+    expect(yield* run('DENIED', { owner: Option.none() })).toEqual({ asked: fields, outcome: 'denied' });
+  }),
+);
+
+const defaultedAction = defineAction(
+  {
+    accessDeclaration: actionDeclaration([]),
+    accessEvidencePolicy: { captureMode: 'metadata_only', policyKey: 'test.fields.action.price-change.v1' },
+    accessFieldGroups: [writeGroup({ fields: ['purchasePrice', 'margin'] })],
+    actionKey: ACTION_KEY,
+    auditProfile: 'standard',
+    domainErrorSchema: Schema.Never,
+    domainEvents: {},
+    entrypoint: actionEntrypoint,
+    idempotency: 'required',
+    legalEntityScope: 'optional',
+    owningModuleKey: 'test.fields',
+    payloadSchema: Schema.Struct({
+      margin: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(5))),
+      purchasePrice: Schema.optionalKey(Schema.Finite),
+    }),
+    policies: [],
+    resultSchema: Schema.Void,
+    schemaVersion: '1',
+  },
+  () => Effect.void,
+  () => Effect.succeed(Object.freeze({})),
+);
+
+/** Runs the defaulted Action with an empty payload, the field right optionally gone once its transaction is open. */
+const runDefaultedAction = (revokedInTransaction: boolean) =>
+  Effect.gen(function* runWithEmptyPayload() {
+    const granted = makeScriptedBoundAccessGate({ [ACTION_KEY]: 'allowed', [WRITE_GROUP_KEY]: 'allowed' }).bound;
+    const revoked = makeScriptedBoundAccessGate({ [ACTION_KEY]: 'allowed', [WRITE_GROUP_KEY]: 'denied' }).bound;
+    const asked: { readonly fields: readonly string[]; readonly inTransaction: boolean }[] = [];
+    const accessDecision: BoundAccessGate = {
+      ...granted,
+      decide: (question, transaction) => {
+        const inTransaction = transaction !== undefined;
+        const fields = askedFields(question);
+        if (fields.length > 0) {
+          asked.push({ fields, inTransaction });
+        }
+        return (inTransaction && revokedInTransaction ? revoked : granted).decide(question, transaction);
+      },
+    };
+    const owner = makeTestOperationOwner({ actions: [defaultedAction], moduleId: 'test.fields' });
+    const harness = yield* makeActionTestHarness({
+      accessDecision,
+      applicationComposition: owner.applicationComposition,
+      expectedDeployment: owner.expectedDeployment,
+      ownerRegistration: owner.ownerRegistration,
+    });
+    const exit = yield* Effect.exit(
+      harness.runtime.runAction({
+        payload: {},
+        principal: yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+          authBindingId: uuid(4),
+          authContextRef: 'session:defaulted-field',
+          authMethod: 'session',
+          principalId: uuid(2),
+          tenantId: uuid(1),
+        }),
+        registration: defaultedAction,
+        transport: { correlationId: 'defaulted-field', idempotencyKey: 'defaulted-field' },
+      }),
+    );
+    return { asked, committed: harness.snapshot().committed.length, exit };
+  });
+
+it.effect('asks for a defaulted field and again in the write transaction, where a revoked right stops the write', () =>
+  Effect.gen(function* recheckedDefaultedField() {
+    // The caller sent neither field; decoding filled in `margin`, so that one alone is asked, twice.
+    const asked = [
+      { fields: ['margin'], inTransaction: false },
+      { fields: ['margin'], inTransaction: true },
+    ];
+
+    const kept = yield* runDefaultedAction(false);
+    expect(Exit.isSuccess(kept.exit)).toBe(true);
+    expect(kept.asked).toEqual(asked);
+    expect(kept.committed).toBe(1);
+
+    const revoked = yield* runDefaultedAction(true);
+    const failure = Exit.isFailure(revoked.exit)
+      ? revoked.exit.cause.reasons.find(Cause.isFailReason)?.error
+      : undefined;
+    expect(Schema.is(ActionPermissionDenied)(failure)).toBe(true);
+    expect(revoked.asked).toEqual(asked);
+    expect(revoked.committed).toBe(0);
   }),
 );
 

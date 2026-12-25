@@ -51,6 +51,8 @@ export const CustomerListRequestSchema = Schema.Struct({
    * Phone-shaped text also matches phone digits regardless of grouping or the country prefix.
    */
   search: Schema.optionalKey(CustomerSearchSchema),
+  /** `false` leaves `stats` out: counting the whole register is wasted on a caller that shows no tiles. */
+  stats: Schema.optionalKey(Schema.Boolean),
   /** `ACTIVE`, `ARCHIVED` or `ALL`; when present it overrides `includeArchived`. */
   status: Schema.optionalKey(CustomerListStatusFilterSchema),
 });
@@ -88,7 +90,7 @@ export type CustomerListStats = typeof CustomerListStatsSchema.Type;
 
 export const CustomerListResponseSchema = Schema.Struct({
   items: Schema.Array(CustomerListItemSchema).check(Schema.isMaxLength(CUSTOMER_LIST_MAX_LIMIT)),
-  /** Whole-register counts; optional for older callers that only read `items`. */
+  /** Whole-register counts; present unless the request asked for `stats: false`. */
   stats: Schema.optionalKey(CustomerListStatsSchema),
   /** Total customers matching the same filters as `items`, for offset pagination. */
   total: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),

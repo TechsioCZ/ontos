@@ -10791,6 +10791,35 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.customer-context.counterparty-purchasing-profile.create-bulk",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "customer-profiles",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.create-counterparty-purchasing-profiles-bulk",
+            "moduleKey": "commerce.customer-context",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.counterparty.list-customer-group-memberships",
             "kind": "read",
             "modes": [
@@ -32761,7 +32790,7 @@
             "authorization": {
               "kind": "protected"
             },
-            "entrypointKey": "privacy.core.admit-source-processing-subject",
+            "entrypointKey": "privacy.core.admit-source-processing-subjects",
             "moduleKey": "privacy.core",
             "role": "action",
             "scope": "tenant"

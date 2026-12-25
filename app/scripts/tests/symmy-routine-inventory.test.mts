@@ -50,7 +50,7 @@ read_symmy_job_effect_states read_symmy_job_execution read_symmy_job_lifecycle r
 read_symmy_job_outcomes read_symmy_job_request read_symmy_job_staff_facts read_symmy_privacy_execution
 read_symmy_sync_lifecycle
 record_symmy_owner_executor record_symmy_owner_invocation record_symmy_owner_receipt record_symmy_owner_request
-record_symmy_privacy_execution record_symmy_resolved_effect settle_symmy_job_effect settle_symmy_job_notification
+record_symmy_privacy_execution record_symmy_resolved_effect release_symmy_owner_call settle_symmy_job_effect settle_symmy_job_notification
 symmy_original_route_active symmy_source_selector_code guard_symmy_membership_route lock_membership_pin_authority
 record_symmy_membership_orders require_membership_order_binding require_membership_order_reservation
 require_symmy_effect_pins reserve_symmy_membership_order reserve_symmy_membership_orders restrict_membership_pin_retirement settle_fenced_membership_orders
@@ -71,7 +71,7 @@ find_symmy_media_asset record_symmy_media_asset replace_symmy_media_asset
   }));
 
 it('accepts the joined migration inventory including the private definer materialization trigger', () => {
-  expect(routines).toHaveLength(56);
+  expect(routines).toHaveLength(57);
   expect(symmyExecutionRoutineMismatches(routines)).toEqual([]);
 });
 

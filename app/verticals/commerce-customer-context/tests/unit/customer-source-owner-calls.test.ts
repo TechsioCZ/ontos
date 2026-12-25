@@ -628,6 +628,21 @@ const compareWithAlone = Effect.fn('OwnerCallsTest.compareWithAlone')(function* 
   return { results, single };
 });
 
+/** Proves the set calls for a caller other than the job, under the one `carrier` its requests travel with. */
+const provesCarrier = Effect.fn('OwnerCallsTest.provesCarrier')(function* provesCarrier(
+  caller: Caller,
+  carrier: string,
+) {
+  const recordIds = recordsOf(['person', 'company']);
+  const together = owners();
+  const { results, single } = yield* compareWithAlone(recordIds, together, caller);
+  expect(results.every(Predicate.isTagged('CURRENT'))).toBe(true);
+  expect(single.cost()).toEqual({ party: UNIT, privacy: UNIT });
+  expect(together.cost()).toEqual({ party: 2, privacy: 1 });
+  expect(together.carriers).toEqual(new Set([carrier]));
+  yield* compareWithAlone(recordsOf(mixed), owners(), caller);
+});
+
 describe('the governed calls a read of many source customers makes to Party and Privacy', () => {
   it.effect('proves 128 eligible customers with 2 Party calls and 1 Privacy call instead of 128 of each', () =>
     Effect.gen(function* eligible() {
@@ -649,23 +664,12 @@ describe('the governed calls a read of many source customers makes to Party and 
     }).pipe(Effect.provide(layers)),
   );
 
-  it.effect('proves them so for the Shell under the membership route and for a job that recovers', () =>
-    Effect.gen(function* otherCallers() {
-      const recordIds = recordsOf(['person', 'company']);
-      const partly = recordsOf(mixed);
-      for (const [caller, carrier] of [
-        ['membership route', 'NativeRouteRead of one request'],
-        ['recovery', 'RegisteredAssertion of one request'],
-      ] as const) {
-        const together = owners();
-        const { results, single } = yield* compareWithAlone(recordIds, together, caller);
-        expect(results.every(Predicate.isTagged('CURRENT'))).toBe(true);
-        expect(single.cost()).toEqual({ party: UNIT, privacy: UNIT });
-        expect(together.cost()).toEqual({ party: 2, privacy: 1 });
-        expect(together.carriers).toEqual(new Set([carrier]));
-        yield* compareWithAlone(partly, owners(), caller);
-      }
-    }).pipe(Effect.provide(layers)),
+  it.effect('proves them so for the Shell under the membership route', () =>
+    provesCarrier('membership route', 'NativeRouteRead of one request').pipe(Effect.provide(layers)),
+  );
+
+  it.effect('proves them so for a job that recovers', () =>
+    provesCarrier('recovery', 'RegisteredAssertion of one request').pipe(Effect.provide(layers)),
   );
 
   it.effect('answers every customer of a mixed unit as a read of that customer alone', () =>

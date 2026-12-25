@@ -29,6 +29,12 @@ A green website or legacy catalog relay alone is not proof. No accounts, binding
 
 ## Preserved STABLE: the Commerce portal converges on every release
 
+Before the app push the same script prepares the portal's settings (`STAGE_PORTAL_PHASE=prepare`), which needs a sign-in
+to the running app. When no app answers for a whole minute (502, 503, 504 or no answer), there is nothing to prepare
+against and the push is what ends the outage: the step prints a warning, changes nothing, and the app keeps the portal
+settings it already holds. The activation after the push proves them against the new app as always. If the portal still
+needed a change, that activation fails the delivery although the app serves; deliver once more and it is prepared.
+
 A customer's enrollment that ends FAILED right after a successful sign-in can mean Core refused the portal's binding
 read (HTTP 403) because the tenant's portal key belongs to a legacy portal principal of an earlier release (or to no
 live key at all). `zerops-stage.yml` therefore runs `stage-commerce-portal.mjs` after every delivery, the same reconcile DEV's

@@ -34,6 +34,7 @@ import { hostApplication, PUBLIC_PORT_FINISH_BUDGET, PUBLIC_PORT_FORCE_CLOSE_AFT
 import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
 import {
   containerBoot,
+  DEPLOY_READINESS_LIMIT,
   DRAIN_FORWARDED_HEADER,
   DRAIN_REFUSED_HEADER,
   drainSupersededHost,
@@ -42,6 +43,7 @@ import {
   publicationAllowed,
   renewWhileHolding,
   restartMayPublish,
+  takeoverClosesAt,
 } from '../zerops/supersede-drain.mts';
 import type { DrainPeer, SupersedeDrain } from '../zerops/supersede-drain.mts';
 import { PROCESS_PORT_STRIDE, balanceProcesses } from '../zerops/http-processes.mts';
@@ -1004,6 +1006,41 @@ it.effect('a first-boot marker that cannot be read or written costs one WARN and
     const lines = (yield* console.errorLines).map(String);
     expect(lines).toHaveLength(2);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+const minutes = (count: number) => count * 60_000;
+
+it('a container whose deploy ran out of time never takes the authority from the release that serves', () => {
+  // STABLE, 25 December 2026: the container started at 06:51:41, its fifth boot published at 07:06:52, 11 s after the
+  // platform had failed the deploy and 5 s before it stopped the container.
+  const started = Date.UTC(2026, 11, 25, 6, 51, 41);
+  const boot = Option.some({ firstBootMillis: started, restart: true });
+  const running = Option.some({ activatedAtMillis: started - minutes(480), revision: 'running' });
+  const closesAt = takeoverClosesAt({ boot, holder: running, ownRevision: 'new' });
+  expect(closesAt).toEqual(Option.some(started + minutes(13)));
+  expect(Date.UTC(2026, 11, 25, 7, 6, 52)).toBeGreaterThan(Option.getOrThrow(closesAt));
+  // The first boot of the same container had all the time it needed.
+  expect(Date.UTC(2026, 11, 25, 6, 53, 31)).toBeLessThan(Option.getOrThrow(closesAt));
+});
+
+it('only a takeover from another release is bound to the deploy', () => {
+  const old = Option.some({ firstBootMillis: 0, restart: true });
+  const holder = Option.some({ activatedAtMillis: minutes(3), revision: 'own' });
+  // A crash months later: the release that holds the row renews and serves again.
+  expect(takeoverClosesAt({ boot: old, holder, ownRevision: 'own' })).toEqual(Option.none());
+  // The first release of an environment replaces nobody, and a local run has no first-boot marker.
+  expect(takeoverClosesAt({ boot: old, holder: Option.none(), ownRevision: 'own' })).toEqual(Option.none());
+  expect(takeoverClosesAt({ boot: Option.none(), holder, ownRevision: 'other' })).toEqual(Option.none());
+});
+
+it.effect('the host counts with the readiness limit the platform applies to the app service', () =>
+  Effect.gen(function* readinessLimit() {
+    const fs = yield* FileSystem.FileSystem;
+    const zerops = yield* fs.readFileString(path.join(import.meta.dirname, '../../zerops.yaml'));
+    const app = zerops.slice(zerops.indexOf('- setup: app\n'));
+    const limit = /readinessCheck:[\s\S]*?failureTimeout: (?<minutes>\d+)m\n/u.exec(app)?.groups?.['minutes'];
+    expect(Duration.minutes(Number(limit))).toEqual(DEPLOY_READINESS_LIMIT);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect('a host publishes first freely, then only while the authority still names its own revision', () =>
