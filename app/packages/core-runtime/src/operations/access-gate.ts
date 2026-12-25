@@ -79,7 +79,7 @@ export interface BoundAccessGate {
    * as `decide` would give them one at a time. `transaction` joins a transaction the caller already
    * owns, exactly as for `decide`; without it the batch reads in a transaction of the request scope.
    */
-  readonly decideMany?: (
+  readonly decideMany: (
     input: readonly GateInput[],
     transaction?: CoreTransaction,
     operationAt?: DateTime.Utc,
@@ -95,10 +95,10 @@ export interface BoundAccessGate {
   ) => Effect.Effect<ListAccessResolution>;
   /**
    * Many list questions of one request (one search over many row-scoped units), one answer per unit
-   * in input order, for a composition that supplies a gate with batch support. `transaction` and
-   * `operationAt` join a transaction the caller already owns, exactly as for `list`.
+   * in input order. `transaction` and `operationAt` join a transaction the caller already owns, exactly
+   * as for `list`.
    */
-  readonly listMany?: (
+  readonly listMany: (
     input: readonly ListManyInput[],
     transaction?: CoreTransaction,
     operationAt?: DateTime.Utc,

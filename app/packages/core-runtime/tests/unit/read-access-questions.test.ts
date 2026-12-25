@@ -150,36 +150,30 @@ interface GateCall {
 
 /** A recording gate double: scripted outcomes by key, every call and its transaction kept. */
 const recordingGate = (script: {
-  readonly batch?: boolean;
   readonly decisions?: Readonly<Record<string, DecisionOutcome>>;
   readonly lists?: Readonly<Record<string, ListAccessResolution>>;
 }) => {
   const calls: GateCall[] = [];
   const decideOne = (input: GateInput) => decisionOf(script.decisions?.[keyOf(input.carrier)] ?? 'DENIED');
-  const base = {
+  const gate: BoundAccessGate = {
     decide: (input: GateInput, transaction?: CoreTransaction) =>
       Effect.sync(() => {
         calls.push({ input, method: 'decide', transaction });
         return decideOne(input);
+      }),
+    decideMany: (inputs: readonly GateInput[], transaction?: CoreTransaction) =>
+      Effect.sync(() => {
+        calls.push({ input: inputs, method: 'decideMany', transaction });
+        return inputs.map(decideOne);
       }),
     list: (input: ListGateInput, transaction?: CoreTransaction) =>
       Effect.sync(() => {
         calls.push({ input, method: 'list', transaction });
         return script.lists?.[keyOf(input.carrier)] ?? { decision: decisionOf('DENIED') };
       }),
+    listMany: () => Effect.die('access questions ask each list on its own'),
     selectableLegalEntities: () => Effect.succeed([]),
   };
-  const gate: BoundAccessGate =
-    script.batch === false
-      ? base
-      : {
-          ...base,
-          decideMany: (inputs: readonly GateInput[], transaction?: CoreTransaction) =>
-            Effect.sync(() => {
-              calls.push({ input: inputs, method: 'decideMany', transaction });
-              return inputs.map(decideOne);
-            }),
-        };
   return { calls, gate };
 };
 
@@ -504,18 +498,6 @@ describe('answerAccessQuestions', () => {
     }),
   );
 
-  it.effect('asks one by one when the gate has no batch', () =>
-    Effect.gen(function* accessQuestionCase() {
-      const { calls, gate } = recordingGate({ batch: false, decisions: { [APPLY_KEY]: 'ALLOWED' } });
-      const answers = yield* answer({
-        gate,
-        questions: { assign: canRun(assignAction), write: canRun(applyAction) },
-      });
-      expect(answers).toEqual({ assign: 'denied', write: 'allowed' });
-      expect(calls.map((call) => call.method)).toEqual(['decide', 'decide']);
-    }),
-  );
-
   it.effect('maps every outcome of a run question', () =>
     Effect.gen(function* accessQuestionCase() {
       const outcomes: readonly DecisionOutcome[] = ['ALLOWED', 'DENIED', 'NEEDS_APPROVAL', 'UNAVAILABLE'];
@@ -604,16 +586,13 @@ describe('answerAccessQuestions', () => {
     }),
   );
 
-  it.effect('passes the given transaction to decide, decideMany and list, and none when absent', () =>
+  it.effect('passes the given transaction to decideMany and list, and none when absent', () =>
     Effect.gen(function* accessQuestionCase() {
       const questions = { rows: canList(recordsRead), write: canRun(applyAction) };
       const batched = recordingGate({});
       yield* answer({ gate: batched.gate, questions, transaction: ownedTransaction });
-      const sequential = recordingGate({ batch: false });
-      yield* answer({ gate: sequential.gate, questions, transaction: ownedTransaction });
-      const calls = [...batched.calls, ...sequential.calls];
-      expect(calls.map((call) => call.method)).toEqual(['decideMany', 'list', 'decide', 'list']);
-      expect(calls.every((call) => call.transaction === ownedTransaction)).toBe(true);
+      expect(batched.calls.map((call) => call.method)).toEqual(['decideMany', 'list']);
+      expect(batched.calls.every((call) => call.transaction === ownedTransaction)).toBe(true);
       const runForm = recordingGate({});
       yield* answer({ gate: runForm.gate, questions });
       expect(runForm.calls.map((call) => call.transaction)).toEqual([undefined, undefined]);

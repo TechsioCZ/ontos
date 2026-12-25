@@ -231,8 +231,7 @@ export const ActionAuthorityLive: Layer.Layer<
   ActionAuthority,
   Effect.gen(function* makeActionAuthorityLive() {
     const gate = yield* bindLiveAccessGate;
-    const batchGate =
-      gate.decideMany === undefined ? { decide: gate.decide } : { decide: gate.decide, decideMany: gate.decideMany };
+    const batchGate = { decide: gate.decide, decideMany: gate.decideMany };
     const composition = yield* ActiveApplicationCompositionService;
     const withDeclared = <Value, Failure, Requirements>(
       body: (declared: ReadonlyMap<string, DeclaredActionAuthority>) => Effect.Effect<Value, Failure, Requirements>,
