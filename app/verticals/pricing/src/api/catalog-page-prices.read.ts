@@ -11,7 +11,10 @@ import {
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { PriceGroupAssignmentResolutionRequestSchema } from '@app/pricing-contracts/domain/price-group-interpretation';
-import { CurrentSupportedCurrenciesSuccessSchema } from '@app/pricing-contracts/current-supported-currencies';
+import {
+  CurrentSupportedCurrenciesRequestSchema,
+  CurrentSupportedCurrenciesSuccessSchema,
+} from '@app/pricing-contracts/current-supported-currencies';
 import { ExactPriceLookupRequestSchema } from '@app/pricing-contracts/domain/exact-price-lookup';
 import { ValidatePriceGroupCompatibilityRequestSchema } from '@app/price-group-catalog-contracts/validate-price-group-compatibility';
 import { DateTime, Effect, Match, Schema } from 'effect';
@@ -35,7 +38,7 @@ import {
   readCatalogPagePrices,
 } from '../services/catalog-page-prices.service.ts';
 import type { CatalogPagePricesOwnerReads, CatalogPageVariant } from '../services/catalog-page-prices.service.ts';
-import { exactPriceResolutionServiceForScope } from '../services/exact-price-resolution.service.ts';
+import { makeExactPriceResolutionService } from '../services/exact-price-resolution.service.ts';
 import type {
   ExactPriceResolutionTrustedContext,
   ExactPriceResolutionDependencies,
@@ -78,40 +81,7 @@ const legalEntityRequired = () =>
     reason: 'Catalogue page Prices require a trusted Legal Entity scope',
   });
 
-/** Owner-local governed-read composition over the same scoped exact resolution production uses. */
-const catalogPagePricesServiceForScope: ReadServiceFactory<CatalogPagePricesReadServices> = (
-  transaction,
-  scope,
-  compositionRevision,
-) => {
-  const { legalEntityId } = scope;
-  if (legalEntityId === undefined) {
-    return Effect.fail(legalEntityRequired());
-  }
-  return Effect.all(
-    {
-      currencySupport: currencySupportPersistenceForScope(transaction, scope, compositionRevision),
-      exactPrice: exactPriceResolutionServiceForScope(transaction, scope, compositionRevision),
-      price: pricePersistenceForScope(transaction, scope),
-      quantityTiers: quantityTierPersistenceForScope(transaction, scope),
-    },
-    { concurrency: 4 },
-  ).pipe(
-    Effect.map(({ currencySupport, exactPrice, price, quantityTiers }): CatalogPagePricesReadServices => ({
-      legalEntityId,
-      loadCurrencySupport: currencySupport.loadCurrent,
-      lookupExact: price.exactLookup,
-      readCurrentQuantityTierSet: quantityTiers.readCurrentSet,
-      resolveExactPrice: exactPrice.resolve,
-      tenantId: scope.tenantId,
-    })),
-  );
-};
-
-/**
- * Every variant of one page shares the customer's one Commerce assignment and its one Price Group, so each owner is
- * asked once per page and every variant is interpreted from that same answer. A different question is asked anew.
- */
+/** Ask each owner once per distinct question within this page. */
 const oncePerPage = <Input, Success, Failure>(
   same: (left: Input, right: Input) => boolean,
   ask: (input: Input) => Effect.Effect<Success, Failure>,
@@ -125,6 +95,42 @@ const oncePerPage = <Input, Success, Failure>(
   return (input: Input): Effect.Effect<Success, Failure> =>
     Effect.suspend(() => known(input) ?? Effect.flatten(Effect.map(Effect.cached(ask(input)), remember(input))));
 };
+const sameCurrencySupportRequest = Schema.toEquivalence(CurrentSupportedCurrenciesRequestSchema);
+
+/** Owner-local governed-read composition over the same scoped exact resolution production uses. */
+const catalogPagePricesServiceForScope: ReadServiceFactory<CatalogPagePricesReadServices> = (
+  transaction,
+  scope,
+  compositionRevision,
+) => {
+  const { legalEntityId } = scope;
+  if (legalEntityId === undefined) {
+    return Effect.fail(legalEntityRequired());
+  }
+  return Effect.all(
+    {
+      currencySupport: currencySupportPersistenceForScope(transaction, scope, compositionRevision),
+      price: pricePersistenceForScope(transaction, scope),
+      quantityTiers: quantityTierPersistenceForScope(transaction, scope),
+    },
+    { concurrency: 3 },
+  ).pipe(
+    Effect.map(({ currencySupport, price, quantityTiers }): CatalogPagePricesReadServices => {
+      // The page and its exact lookups use one Currency Support proof at the same trusted instant.
+      const loadCurrencySupport = oncePerPage(sameCurrencySupportRequest, currencySupport.loadCurrent);
+      const lookupExact = price.exactLookup;
+      return {
+        legalEntityId,
+        loadCurrencySupport,
+        lookupExact,
+        readCurrentQuantityTierSet: quantityTiers.readCurrentSet,
+        resolveExactPrice: makeExactPriceResolutionService({ loadCurrencySupport, lookupExact }).resolve,
+        tenantId: scope.tenantId,
+      };
+    }),
+  );
+};
+
 const sameAssignmentRequest = Schema.toEquivalence(PriceGroupAssignmentResolutionRequestSchema);
 const sameCompatibilityRequest = Schema.toEquivalence(ValidatePriceGroupCompatibilityRequestSchema);
 
