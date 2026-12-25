@@ -19,11 +19,17 @@ import {
 import { EntityIdSchema, PrincipalIdSchema } from '../../shared/domain/common.ts';
 import { PrincipalIdSchema as AccessPrincipalIdSchema, RecordKeySchema } from '@app/core-runtime/access/ids';
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
-import { Effect, Option, Schema } from 'effect';
+import { makeTestAccessGateLayers, makeTestBoundAccessGate } from '@app/core-runtime/testing/access-gate';
+import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
+import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
+import { NodeCrypto } from '@effect/platform-node';
+import { Effect, Option, Result, Schema } from 'effect';
 import { crmRecordsGrants, finishCrmRecords } from '../../src/services/persistence.service.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
+import { agentReviewRead } from '../../src/api/agent-review.read.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { CrmStateSchema } from '../../shared/domain/state.ts';
+import { crmRegistration } from '../../vertical.registration.ts';
 import { scope, state } from './crm-fixtures.ts';
 
 const principal = (id: string) => PrincipalIdSchema.make(id);
@@ -250,5 +256,103 @@ it.effect('never treats an allowed list without its predicate as whole-company C
     expect(records.state.clients.contacts).toEqual([]);
     expect(records.viewer.readAll).toBe(false);
     expect(records.viewer.writeAll).toBe(false);
+  }),
+);
+
+const everyRow: ListAccessPredicate = { groups: [] };
+const ownRows: ListAccessPredicate = {
+  groups: [
+    {
+      clauses: [
+        {
+          conditions: [
+            {
+              _tag: 'AssignedTo',
+              holder: { _tag: 'Principal', principalId: AccessPrincipalIdSchema.make(scope.principalId) },
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+for (const viewer of [
+  { answer: { outcome: 'ALLOWED', predicate: everyRow }, name: 'every client', rows: ['client-1', 'foreign-client'] },
+  { answer: { outcome: 'ALLOWED', predicate: ownRows }, name: 'their own clients', rows: ['client-1'] },
+  { answer: { outcome: 'DENIED' }, name: 'no client', rows: 'ReadPermissionDenied' },
+] as const) {
+  it.effect(`a reader of ${viewer.name} is answered from the one row decision of the request`, () =>
+    Effect.gen(function* oneRowDecision() {
+      const [original] = state.clients.items;
+      const encoded = yield* Schema.encodeEffect(CrmStateSchema)(
+        Schema.decodeUnknownSync(Schema.toType(CrmStateSchema))({
+          ...state,
+          clients: {
+            ...state.clients,
+            items: [
+              { ...original, ownerSalespersonId: 'own-rep' },
+              { ...original, id: 'foreign-client', ownerSalespersonId: 'other-rep' },
+            ],
+          },
+          salespeople: [{ active: true, id: 'own-rep', name: 'Own rep', principalId: scope.principalId }],
+        }),
+      );
+      const principalScope = {
+        ...scope,
+        authBindingId: '40000000-0000-4000-8000-000000000001',
+        authContextRef: 'session:crm-reach',
+        authMethod: 'session' as const,
+      };
+      // One gate for Core's own decision and for the owner's questions, as a deployment binds it.
+      const gate = makeTestBoundAccessGate({ answers: { [crmRecordsReadDeclaration.key]: viewer.answer } });
+      const harness = yield* makeReadTestHarness({
+        accessDecision: gate.bound,
+        executeOwnerQuery: ({ sql }) =>
+          Effect.succeed(sql.includes('"crm_states"') ? [{ revision: 3, state: encoded }] : []),
+        operationTime: new Date('2026-11-07T00:00:00Z'),
+        ownerAuthorizationDecision: 'allowed',
+        ownerRegistration: crmRegistration,
+        scope: principalScope,
+      });
+      const outcome = yield* harness.runtime
+        .runRead({
+          input: {},
+          principal: principalScope,
+          registration: recordsRead,
+          transport: { correlationId: scope.correlationId },
+        })
+        .pipe(
+          Effect.provideService(AccessDecisionGate, gate.accessDecision),
+          // The colleague directory asks for the enforcement ports; it is empty here, so none is read.
+          Effect.provide(makeTestAccessGateLayers()),
+          Effect.result,
+        );
+      expect(
+        Result.match(outcome, {
+          onFailure: (failure) => failure._tag,
+          onSuccess: (records) => records.state.clients.items.map((item) => item.id),
+        }),
+      ).toEqual(viewer.rows);
+      expect(gate.accessDecision.askedLists.map((question) => question.carrier.accessDeclaration?.key)).toEqual([
+        crmRecordsReadDeclaration.key,
+      ]);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+}
+
+it.effect('reuses only the records read’s own row filter, never one decided for another read', () =>
+  Effect.gen(function* otherRead() {
+    const gate = makeTestAccessDecision({
+      answers: { [crmRecordsReadDeclaration.key]: { outcome: 'ALLOWED', predicate: ownRows } },
+    });
+    const grantsOf = (readKey: string) =>
+      crmRecordsGrants(scope, { listAccess: everyRow, readKey }).pipe(Effect.provideService(AccessDecisionGate, gate));
+    expect((yield* grantsOf(recordsRead.descriptor.readKey)).readSelector).toBe('all');
+    expect(gate.askedLists).toHaveLength(0);
+    expect((yield* grantsOf(agentReviewRead.descriptor.readKey)).readSelector).toBe('assigned');
+    expect(gate.askedLists.map((question) => question.carrier.accessDeclaration?.key)).toEqual([
+      crmRecordsReadDeclaration.key,
+    ]);
   }),
 );

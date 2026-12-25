@@ -10,7 +10,12 @@ import {
   isConnectionWriteAllowed,
   OperationContextUnavailable,
 } from '@app/core-runtime';
-import type { ActionServicePreparationContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type {
+  ActionServicePreparationContext,
+  OperationalScope,
+  ReadPrepareContext,
+  ScopedTransactionExecutor,
+} from '@app/core-runtime';
 import { AccessDecisionGate, capabilityPolicyOf } from '@app/core-runtime/access/enforcement';
 import type { GateCarrier } from '@app/core-runtime/access/enforcement';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
@@ -167,12 +172,19 @@ const readSelectorOf = (
   principalId: string,
 ): CrmRecordSelector | undefined => (predicate === undefined ? undefined : crmRecordSelectorOf(predicate, principalId));
 
+/** The one read whose own row decision answers `crmRecordsReadCarrier`: it declares that same capability. */
+const crmRecordsReadKey = 'demo.crm.api.records';
+
 /**
  * The one access gate's answer about this principal in this company: the reach over the records read,
  * whether it may change CRM at all, and whether it may reassign a client owner. An engine that cannot
- * answer is retryable, never an allow (O48b).
+ * answer is retryable, never an allow (O48b). `listAccess` is the row filter Core already decided for the
+ * records read in this request; without it the gate is asked.
  */
-const crmGrants = Effect.fn('Crm.grants')(function* crmGrants(scope: OperationalScope) {
+const crmGrants = Effect.fn('Crm.grants')(function* crmGrants(
+  scope: OperationalScope,
+  listAccess?: ListAccessPredicate,
+) {
   if (scope.legalEntityId === undefined) {
     return yield* referenceUnavailable();
   }
@@ -182,7 +194,7 @@ const crmGrants = Effect.fn('Crm.grants')(function* crmGrants(scope: Operational
     now: DateTime.toDateUtc(yield* DateTime.now),
     scope,
   };
-  // One bounded batch: the write and reassignment decisions and the records read's row predicate.
+  // One bounded batch: the write and reassignment decisions, and the records read's row predicate unless decided.
   const [decisions, listing] = yield* Effect.all(
     [
       gate.decideMany([
@@ -193,7 +205,7 @@ const crmGrants = Effect.fn('Crm.grants')(function* crmGrants(scope: Operational
           parentRead: { capability: capabilityPolicyOf(crmApplyCommandCarrier.accessDeclaration) },
         },
       ]),
-      gate.list({ ...question, carrier: crmRecordsReadCarrier }),
+      listAccess === undefined ? gate.list({ ...question, carrier: crmRecordsReadCarrier }) : Effect.undefined,
     ],
     { concurrency: 1 },
   );
@@ -204,14 +216,14 @@ const crmGrants = Effect.fn('Crm.grants')(function* crmGrants(scope: Operational
   if (
     write.outcome === 'UNAVAILABLE' ||
     assign.outcome === 'UNAVAILABLE' ||
-    listing.decision.outcome === 'UNAVAILABLE'
+    listing?.decision.outcome === 'UNAVAILABLE'
   ) {
     return yield* referenceUnavailable();
   }
   const assignAllowed = assign.outcome === 'ALLOWED';
   const writeAllowed = write.outcome === 'ALLOWED';
-  const readSelector =
-    listing.decision.outcome === 'ALLOWED' ? readSelectorOf(listing.predicate, scope.principalId) : undefined;
+  const predicate = listAccess ?? (listing?.decision.outcome === 'ALLOWED' ? listing.predicate : undefined);
+  const readSelector = readSelectorOf(predicate, scope.principalId);
   return readSelector === undefined
     ? { assign: assignAllowed, write: writeAllowed }
     : { assign: assignAllowed, readSelector, write: writeAllowed };
@@ -562,9 +574,15 @@ export const persistenceService = Effect.fn('Crm.persistenceService')(
   ),
 );
 
-/** What a records read knows before its transaction opens: every CRM permission, in one bulk check. */
-export const crmRecordsGrants = Effect.fn('Crm.recordsGrants')(function* crmRecordsGrants(scope: OperationalScope) {
-  return yield* crmGrants(scope);
+/**
+ * What a CRM read knows before its transaction opens: every CRM permission. Core names the read beside the row filter
+ * it decided for it, so only the records read's own filter is reused; any other read asks the gate about the records.
+ */
+export const crmRecordsGrants = Effect.fn('Crm.recordsGrants')(function* crmRecordsGrants(
+  scope: OperationalScope,
+  decided?: Pick<ReadPrepareContext, 'listAccess' | 'readKey'>,
+) {
+  return yield* crmGrants(scope, decided?.readKey === crmRecordsReadKey ? decided.listAccess : undefined);
 });
 
 /** The stored CRM row as the owner transaction read it (still encoded). */

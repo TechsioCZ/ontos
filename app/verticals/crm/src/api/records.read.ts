@@ -91,7 +91,7 @@ export const recordsRead = defineRead(
   },
   {
     // oxlint-disable perfectionist/sort-objects -- Read steps stay in execution order; each step's types infer from the previous one.
-    prepare: (_input, context) => crmRecordsGrants(context.scope).pipe(Effect.mapError(readFailure)),
+    prepare: (_input, context) => crmRecordsGrants(context.scope, context).pipe(Effect.mapError(readFailure)),
     load: (input, context) =>
       Effect.all(
         {
