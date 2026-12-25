@@ -2,6 +2,7 @@ import { DateTime, Effect, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 
+import { withAdmissionReads } from '../../src/access/enforcement/admission-reads.ts';
 import type { PrincipalResolutionRecord } from '../../src/auth/principal-resolver.ts';
 import {
   classifyApiKeyPrincipal,
@@ -279,5 +280,26 @@ it.effect('resolves a current human through a select-only database port', () =>
       principalKind: activeRecord.principalKind,
       tenantId: activeRecord.tenantId,
     });
+  }),
+);
+
+it.effect('resolves one API key once per admission and again outside it', () =>
+  Effect.gen(function* resolvesKeyOncePerAdmission() {
+    let reads = 0;
+    const executor = yield* makeTestDatabase(() =>
+      Effect.sync(() => {
+        reads += 1;
+        return [activeRecord];
+      }),
+    );
+    const resolve = makePrincipalResolver(
+      { executor },
+      { authenticationNamespaceId: 'test.staff.better-auth.v1' },
+    ).resolveBetterAuthApiKey('api-key');
+    const asked = Effect.all([resolve, resolve], { concurrency: 1 });
+    yield* withAdmissionReads(asked);
+    expect(reads).toBe(1);
+    yield* asked;
+    expect(reads).toBe(3);
   }),
 );

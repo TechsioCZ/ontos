@@ -2,6 +2,7 @@ import { Context } from 'effect';
 import type { Effect } from 'effect';
 
 import type { TrustedPrincipalContext } from '../actions/principal-context.ts';
+import type { CoreTransaction } from '../db/types.ts';
 import type { OperationContextUnavailable } from './errors.ts';
 
 export interface PersistedScopeRecord {
@@ -28,8 +29,13 @@ export interface PersistedScopeRecord {
 }
 
 export interface OperationalScopeRepository {
+  /**
+   * `transaction` is a transaction the caller already owns, for a principal whose verified gateway scope the
+   * load installs: it reads there and carries `principalKind`. A load that fails there leaves it unusable.
+   */
   readonly load: (
     principal: TrustedPrincipalContext,
+    transaction?: CoreTransaction,
   ) => Effect.Effect<PersistedScopeRecord, OperationContextUnavailable>;
 }
 

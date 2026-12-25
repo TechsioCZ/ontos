@@ -8,11 +8,16 @@ import {
   outboxDeliveries,
   outboxMessages,
 } from '../db/schema.ts';
-import { installGovernedOperationalScope, requireConnectedDatabaseRole } from '../db/scoped-transaction.ts';
+import {
+  installGovernedOperationalScope,
+  requireConnectedDatabaseRole,
+  withScopeAdmission,
+} from '../db/scoped-transaction.ts';
 import type {
   ConnectedRoleRow,
   OperationalScopeRawTransaction,
   ScopedTransactionExecutor,
+  TransactionLevelKey,
 } from '../db/scoped-transaction.ts';
 import type { CoreTransaction } from '../db/types.ts';
 import type { OperationalScope } from '../operations/context.ts';
@@ -264,12 +269,17 @@ export interface GovernedTransactionEntry {
  * that outlived its transaction would install scope in another one under this one's admission. `use` runs
  * inside the transaction that took the fence, and the entry is revoked when `use` ends, before that
  * transaction can commit; it cannot be opened later.
+ *
+ * With `admissionLevelKey`, the statements of `use` before the entry opens are this transaction's admission
+ * phase (`withScopeAdmission`): they reuse the role of the fence and never install one scope twice. The
+ * phase ends when the entry opens, before the body runs.
  */
 export const enterGovernedTransaction = Effect.fn('ApplicationCompositionAuthority.enterGovernedTransaction')(
   function* enterGovernedTransactionEffect<A, E, R>(
     transaction: OperationalScopeRawTransaction,
     fence: GovernedTransactionFence,
     use: (entry: GovernedTransactionEntry) => Effect.Effect<A, E, R>,
+    admissionLevelKey?: TransactionLevelKey,
   ): Effect.fn.Return<A, E | ApplicationCompositionAuthorityError | OperationContextUnavailable, R> {
     const entered = yield* transaction
       .execute<FenceEntryRow>(
@@ -284,22 +294,27 @@ export const enterGovernedTransaction = Effect.fn('ApplicationCompositionAuthori
     // Set once `use` ended (the entry outlived its transaction), and once the entry opened.
     let ended = false;
     let opened = false;
-    const entry: GovernedTransactionEntry = Object.freeze({
-      open: (scope: OperationalScope) =>
-        Effect.suspend(() => {
-          if (ended) {
-            return Effect.fail(
-              openerFailure('A governed transaction entry opens only inside the transaction it entered'),
-            );
-          }
-          if (opened) {
-            return Effect.fail(openerFailure('A governed transaction entry opens one scope, once'));
-          }
-          opened = true;
-          return openWithConnectedRole(transaction, scope, role);
-        }),
-    });
-    return yield* Effect.suspend(() => use(entry)).pipe(
+    const entryOf = (endAdmission: Effect.Effect<void>): GovernedTransactionEntry =>
+      Object.freeze({
+        open: (scope: OperationalScope) =>
+          Effect.suspend(() => {
+            if (ended) {
+              return Effect.fail(
+                openerFailure('A governed transaction entry opens only inside the transaction it entered'),
+              );
+            }
+            if (opened) {
+              return Effect.fail(openerFailure('A governed transaction entry opens one scope, once'));
+            }
+            opened = true;
+            return openWithConnectedRole(transaction, scope, role).pipe(Effect.ensuring(endAdmission));
+          }),
+      });
+    return yield* Effect.suspend(() =>
+      admissionLevelKey === undefined
+        ? use(entryOf(Effect.void))
+        : withScopeAdmission(transaction, role, admissionLevelKey, (endAdmission) => use(entryOf(endAdmission))),
+    ).pipe(
       Effect.ensuring(
         Effect.sync(() => {
           ended = true;

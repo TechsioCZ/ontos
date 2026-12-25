@@ -113,7 +113,7 @@ export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindin
       const keys = yield* rememberedAdmissionRead(
         WorkloadKeysQuestion,
         parameters,
-        transaction !== undefined,
+        transaction,
         (transaction === undefined ? database.executor.transaction(read) : read(transaction)).pipe(
           Effect.mapError(readUnavailable),
         ),

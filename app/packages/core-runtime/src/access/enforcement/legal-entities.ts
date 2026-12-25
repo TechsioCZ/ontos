@@ -40,18 +40,25 @@ export interface AccessLegalEntityCandidates {
   /** Only the three readers built together can answer their questions from a single snapshot. */
   readonly selection?: {
     readonly principalKinds: AccessPrincipalKinds;
-    readonly read: (scope: OperationalScope) => Effect.Effect<SelectionFacts, AccessDecisionUnavailable>;
+    /** `transaction` is a transaction the caller already owns, exactly as for `listCandidateIds`. */
+    readonly read: (
+      scope: OperationalScope,
+      transaction?: CoreTransaction,
+    ) => Effect.Effect<SelectionFacts, AccessDecisionUnavailable>;
     readonly workloadBindings: AccessWorkloadBindings;
   };
 }
 
 /**
- * The tenant's companies, and the engine token of its last committed projection write read in the same snapshot:
+ * The tenant's companies, and the engine token of its last committed projection write read in the same statement:
  * the engine decides which of them may be selected at least as fresh as that write, with no read of its own.
  */
 export interface AccessLegalEntityCandidateList {
   readonly legalEntityIds: readonly LegalEntityId[];
-  /** Absent before the tenant's first projection write: the engine then answers fully consistent. */
+  /**
+   * Absent before the tenant's first projection write: the engine then answers fully consistent. A tenant without a
+   * company names none either, because no company is left to ask the engine about.
+   */
   readonly projectionToken?: string;
 }
 
@@ -73,26 +80,21 @@ const listCandidateIdsEffect = Effect.fn('AccessLegalEntityCandidates.listCandid
   const read = (opened: CoreTransaction) =>
     installOperationalScope(opened, scope).pipe(
       Effect.andThen(() =>
-        Effect.all(
-          [
-            opened
-              .select({ legalEntityId: legalEntities.legalEntityId })
-              .from(legalEntities)
-              .where(eq(legalEntities.tenantId, tenantId)),
-            opened
-              .select({ projectionToken: accessProjectionTokens.projectionToken })
-              .from(accessProjectionTokens)
-              .where(eq(accessProjectionTokens.tenantId, tenantId)),
-          ],
-          { concurrency: 1 },
-        ),
+        opened
+          .select({
+            legalEntityId: legalEntities.legalEntityId,
+            projectionToken: accessProjectionTokens.projectionToken,
+          })
+          .from(legalEntities)
+          .leftJoin(accessProjectionTokens, eq(accessProjectionTokens.tenantId, legalEntities.tenantId))
+          .where(eq(legalEntities.tenantId, tenantId)),
       ),
     );
-  const [rows, tokens] = yield* transaction === undefined ? database.executor.transaction(read) : read(transaction);
+  const rows = yield* transaction === undefined ? database.executor.transaction(read) : read(transaction);
   const list: AccessLegalEntityCandidateList = withOptional(
     { legalEntityIds: rows.map(({ legalEntityId }) => LegalEntityIdSchema.make(legalEntityId)) },
     'projectionToken',
-    tokens[0]?.projectionToken,
+    rows[0]?.projectionToken ?? undefined,
   );
   return list;
 });
@@ -117,54 +119,56 @@ export const LegalEntityCandidatesLive: Layer.Layer<LegalEntityCandidates, never
 
 // Company selection needs only existence, not the workload keys. Keep the principal and tenant
 // predicates explicit beside RLS. EXISTS avoids multiplying companies by the number of bindings.
-const selectionFacts = (database: AccessLegalEntityCandidateDatabase, scope: OperationalScope) => {
+const selectionFacts = (
+  database: AccessLegalEntityCandidateDatabase,
+  scope: OperationalScope,
+  transaction?: CoreTransaction,
+) => {
   const tenantId = TenantIdSchema.make(scope.tenantId);
   const principalId = PrincipalIdSchema.make(scope.principalId);
-  return database.executor
-    .transaction((transaction) =>
-      installOperationalScope(transaction, scope).pipe(
-        Effect.flatMap((scoped) =>
-          scoped
-            .select({
-              bound: exists(
-                scoped
-                  .select({ id: accessWorkloadBindings.bindingId })
-                  .from(accessWorkloadBindings)
-                  .where(
-                    and(
-                      eq(accessWorkloadBindings.tenantId, tenantId),
-                      eq(accessWorkloadBindings.principalId, principalId),
-                      eq(accessWorkloadBindings.status, 'active'),
-                    ),
+  const read = (opened: CoreTransaction) =>
+    installOperationalScope(opened, scope).pipe(
+      Effect.flatMap((scoped) =>
+        scoped
+          .select({
+            bound: exists(
+              scoped
+                .select({ id: accessWorkloadBindings.bindingId })
+                .from(accessWorkloadBindings)
+                .where(
+                  and(
+                    eq(accessWorkloadBindings.tenantId, tenantId),
+                    eq(accessWorkloadBindings.principalId, principalId),
+                    eq(accessWorkloadBindings.status, 'active'),
                   ),
-              ),
-              kind: principals.kind,
-              legalEntityId: legalEntities.legalEntityId,
-              projectionToken: accessProjectionTokens.projectionToken,
-            })
-            .from(principals)
-            .innerJoin(legalEntities, eq(legalEntities.tenantId, principals.tenantId))
-            .leftJoin(accessProjectionTokens, eq(accessProjectionTokens.tenantId, principals.tenantId))
-            .where(and(eq(principals.tenantId, tenantId), eq(principals.principalId, principalId))),
-        ),
+                ),
+            ),
+            kind: principals.kind,
+            legalEntityId: legalEntities.legalEntityId,
+            projectionToken: accessProjectionTokens.projectionToken,
+          })
+          .from(principals)
+          .innerJoin(legalEntities, eq(legalEntities.tenantId, principals.tenantId))
+          .leftJoin(accessProjectionTokens, eq(accessProjectionTokens.tenantId, principals.tenantId))
+          .where(and(eq(principals.tenantId, tenantId), eq(principals.principalId, principalId))),
       ),
-    )
-    .pipe(
-      recoverSqlTransactionError,
-      Effect.mapError((cause) => accessDecisionUnavailable('Company selection facts could not be read', cause)),
-      Effect.map((rows): SelectionFacts => {
-        const [first] = rows;
-        return withOptional(
-          {
-            bound: first?.bound === true,
-            kind: ACCESS_PRINCIPAL_KINDS.find((kind) => kind === first?.kind),
-            legalEntityIds: rows.map(({ legalEntityId }) => LegalEntityIdSchema.make(legalEntityId)),
-          },
-          'projectionToken',
-          first?.projectionToken ?? undefined,
-        );
-      }),
     );
+  return (transaction === undefined ? database.executor.transaction(read) : read(transaction)).pipe(
+    recoverSqlTransactionError,
+    Effect.mapError((cause) => accessDecisionUnavailable('Company selection facts could not be read', cause)),
+    Effect.map((rows): SelectionFacts => {
+      const [first] = rows;
+      return withOptional(
+        {
+          bound: first?.bound === true,
+          kind: ACCESS_PRINCIPAL_KINDS.find((kind) => kind === first?.kind),
+          legalEntityIds: rows.map(({ legalEntityId }) => LegalEntityIdSchema.make(legalEntityId)),
+        },
+        'projectionToken',
+        first?.projectionToken ?? undefined,
+      );
+    }),
+  );
 };
 
 export const CompanySelectionReadersLive = Layer.mergeAll(
@@ -179,7 +183,7 @@ export const CompanySelectionReadersLive = Layer.mergeAll(
             ...makeDrizzleLegalEntityCandidates(database),
             selection: {
               principalKinds: Context.get(readers, AccessPrincipalKindSource),
-              read: (scope) => selectionFacts(database, scope),
+              read: (scope, transaction) => selectionFacts(database, scope, transaction),
               workloadBindings: Context.get(readers, AccessWorkloadBindingSource),
             },
           }),

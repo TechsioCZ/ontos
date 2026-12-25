@@ -12,7 +12,7 @@ import {
   readVerifiedStorefrontSearchRead,
 } from '../auth/system-principal-context-provenance.ts';
 import type { VerifiedStorefrontSearchRead } from '../auth/system-principal-context-provenance.ts';
-import { withAdmissionReads } from '../access/enforcement/admission-reads.ts';
+import { admitReadsWithin, withAdmissionReads } from '../access/enforcement/admission-reads.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
   loadModuleOperationAdmission,
@@ -86,6 +86,7 @@ import type { ActionPolicyTarget } from '../actions/policy.ts';
 import { transportIdentifier } from '../actions/string-schemas.ts';
 import { computeCanonicalValueHash } from '../actions/repository.ts';
 import { CoreDatabase } from '../db/client.ts';
+import { isInScopeAdmission, outsideScopeAdmission } from '../db/scoped-transaction.ts';
 import type { CoreDbExecutor, CoreTransaction } from '../db/types.ts';
 import {
   ApplicationCompositionAuthorityError,
@@ -95,7 +96,11 @@ import {
 import type { GovernedTransactionEntry } from '../modules/application-composition-authority.ts';
 import type { ModuleEntrypointGatewayService } from '../modules/module-entrypoint-gateway.ts';
 import { ModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
-import type { OperationalScope, OperationalScopeResolverService } from '../operations/context.ts';
+import type {
+  OperationalScope,
+  OperationalScopeResolverService,
+  ScopeResolutionTransaction,
+} from '../operations/context.ts';
 import { OperationalScopeResolver } from '../operations/context.ts';
 import {
   ContextAccess,
@@ -2035,24 +2040,29 @@ const readRuntimeFromDependencies = <
       executor: CoreDbExecutor,
       ownedTransaction?: CoreTransaction,
       governedEntry?: GovernedTransactionEntry,
+      joined?: ScopeResolutionTransaction,
     ) {
       const scope = yield* scopeResolver.resolve(
-        withOptionalProperty(
+        withOptional(
           withOptionalProperty(
-            {
-              correlationId: transport.correlationId,
-              legalEntityScope: input.registration.descriptor.legalEntityScope,
-              principal,
-            },
-            transport.traceId !== undefined,
-            'traceId',
-            transport.traceId,
+            withOptionalProperty(
+              {
+                correlationId: transport.correlationId,
+                legalEntityScope: input.registration.descriptor.legalEntityScope,
+                principal,
+              },
+              transport.traceId !== undefined,
+              'traceId',
+              transport.traceId,
+              {},
+            ),
+            input.audience !== undefined,
+            'audience',
+            input.audience,
             {},
           ),
-          input.audience !== undefined,
-          'audience',
-          input.audience,
-          {},
+          'joined',
+          joined,
         ),
       );
       stage('scope_validated');
@@ -2139,7 +2149,7 @@ const readRuntimeFromDependencies = <
       const admittedCompositionRevision = yield* admitReadComposition(earlyCompositionRevision);
       const executionRevision = admittedCompositionRevision ?? '';
       const policies = getReadPolicyImplementations(input.registration);
-      yield* withReadExecution(
+      const evaluatePolicies = withReadExecution(
         {
           loadCatalog: operationCatalogLoader(operationAuthority, executionRevision),
           ownerRegistration: options.ownerRegistration,
@@ -2220,6 +2230,8 @@ const readRuntimeFromDependencies = <
           { concurrency: 1, discard: true },
         ),
       );
+      // A Policy is owner code: it never runs inside Core's own admission of the scope.
+      yield* descriptor.policies.length === 0 ? evaluatePolicies : outsideScopeAdmission(evaluatePolicies);
       stage('policies_checked');
       // Only now, with the read's own decision ALLOWED (and its policies passed), Core asks the
       // descriptor's extra access questions.
@@ -2489,10 +2501,26 @@ const readRuntimeFromDependencies = <
             // an owner's typed answer commits it and the caller still receives that same failure below.
             // Defects and interrupts roll back, and so do an owner outage and a failed evidence write, either
             // of which may leave the transaction unusable.
+            // A scope resolution read that failed in this transaction itself left it unusable before anything was
+            // written, so it rolls back too and the caller still receives that failure.
+            let usable = true;
             const executionExit = yield* enterGovernedTransaction(
               transaction,
               { expectedRevision: governedRevision, kind: 'read' },
-              (entry) => Effect.exit(executeTrustedRead(transaction, transaction, entry)),
+              (entry) =>
+                isInScopeAdmission(transaction).pipe(
+                  Effect.flatMap((admitted) => (admitted ? admitReadsWithin(transaction) : Effect.void)),
+                  Effect.andThen(
+                    executeTrustedRead(transaction, transaction, entry, {
+                      onUnusable: () => {
+                        usable = false;
+                      },
+                      transaction,
+                    }),
+                  ),
+                  Effect.exit,
+                ),
+              database.executor.$client.transactionService,
             ).pipe(
               Effect.mapError((cause) =>
                 Schema.is(ApplicationCompositionAuthorityError)(cause)
@@ -2508,12 +2536,13 @@ const readRuntimeFromDependencies = <
             );
             if (
               Exit.isFailure(executionExit) &&
-              !executionExit.cause.reasons.every(
-                (reason) =>
-                  Cause.isFailReason(reason) &&
-                  !Schema.is(ReadEvidencePersistenceError)(reason.error) &&
-                  !Schema.is(ReadHandlerUnavailable)(reason.error),
-              )
+              (!usable ||
+                !executionExit.cause.reasons.every(
+                  (reason) =>
+                    Cause.isFailReason(reason) &&
+                    !Schema.is(ReadEvidencePersistenceError)(reason.error) &&
+                    !Schema.is(ReadHandlerUnavailable)(reason.error),
+                ))
             ) {
               return yield* Effect.failCause(executionExit.cause);
             }

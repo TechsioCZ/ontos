@@ -15,7 +15,7 @@ import { accessDecisionUnavailable } from '../decision/errors.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
 import type { PrincipalId, TenantId } from '../ids.ts';
 import { PrincipalIdSchema, TenantIdSchema } from '../ids.ts';
-import { admissionQuestion, rememberedAdmissionRead } from './admission-reads.ts';
+import { admissionQuestion, rememberAdmissionAnswer, rememberedAdmissionRead } from './admission-reads.ts';
 
 /**
  * The principal kinds `core.principals` holds. v2 has exactly one acting subject kind — a verified
@@ -87,7 +87,26 @@ const kindsIn = (transaction: CoreTransaction, query: PrincipalKindQuery) =>
   installOperationalScope(transaction, query.scope).pipe(Effect.andThen((scoped) => selectKind(scoped, query)));
 
 /** The kind of the queried principal, read in its scope. */
-const PrincipalKindQuestion = admissionQuestion<Effect.Success<ReturnType<typeof kindsIn>>>('principal-kind');
+const PrincipalKindQuestion = admissionQuestion<readonly { readonly kind: string }[]>('principal-kind');
+
+const principalKindParameters = (tenantId: string, principalId: string, scope: OperationalScope) => [
+  tenantId,
+  principalId,
+  scope.tenantId,
+  scope.legalEntityId ?? '',
+];
+
+/**
+ * Keeps the kind the scope resolution read with the acting principal's own row, in the same governed transaction
+ * and scope, so the gate does not read that row again. It is decoded as every other kind read is.
+ */
+export const rememberPrincipalKind = (scope: OperationalScope, transaction: CoreTransaction, kind: string) =>
+  rememberAdmissionAnswer(
+    PrincipalKindQuestion,
+    principalKindParameters(scope.tenantId, scope.principalId, scope),
+    transaction,
+    [{ kind }],
+  );
 
 const principalKindUnavailable = (cause?: unknown) =>
   accessDecisionUnavailable('The acting principal could not be read from Core identity', cause);
@@ -152,8 +171,8 @@ const readKindEffect = Effect.fn('AccessPrincipalKinds.readKind')(function* read
   // One admission asks this once (`rememberedAdmissionRead`): the kind of the queried principal, read in its scope.
   const rows = yield* rememberedAdmissionRead(
     PrincipalKindQuestion,
-    [query.tenantId, query.principalId, query.scope.tenantId, query.scope.legalEntityId ?? ''],
-    transaction !== undefined,
+    principalKindParameters(query.tenantId, query.principalId, query.scope),
+    transaction,
     transaction === undefined
       ? database.executor.transaction((opened) => kindsIn(opened, query))
       : kindsIn(transaction, query),
