@@ -1,6 +1,6 @@
 import { OperationContextUnavailable, requireModuleOperation } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { Array as EffectArray, Effect, Option, Result, Schema } from 'effect';
+import { Array as EffectArray, Effect, Option, Result } from 'effect';
 
 import type {
   EnsureRetailCustomerProfilePayload,
@@ -18,11 +18,18 @@ import type {
 import { CommerceSourceProcessingEligibility } from '../integrations/source-processing-eligibility.ts';
 import { CommerceSourceProfileOwnerProof } from '../integrations/source-profile-owner-proof.ts';
 import { sourceSyncProcessingSelected } from '../integrations/source-sync-processing.ts';
-import { ProfilePersistenceDependencyFailure } from '../persistence/profile-persistence.ts';
-import type { ProfilePersistenceServices } from '../persistence/profile-persistence.ts';
+import type {
+  ProfilePersistenceDependencyFailure,
+  ProfilePersistenceServices,
+} from '../persistence/profile-persistence.ts';
 import { sourceProfileEffectPrivacyRequest, sourceProfileItemEnsureServices } from '../profile-service-factory.ts';
 import type { PreparedSourceProfileAnswers, SourceProfileEnsureRequirements } from '../profile-service-factory.ts';
-import { stableRevision } from '../stable-revision.ts';
+import {
+  ITEM_QUESTION_CONCURRENCY,
+  itemDependencyFailure,
+  itemRevision,
+  runSourceProfileItems,
+} from './source-profile-item-answers.service.ts';
 import { SourceProfileItemSavepoints } from './source-profile-item-savepoints.service.ts';
 
 /** The declared owner calls of a bulk source command: the single command's two and their set forms. */
@@ -51,21 +58,6 @@ interface AskedItems {
   readonly scope: OperationalScope;
 }
 
-/** How many items one owner is asked about at a time where no set call can answer for them all. */
-const ITEM_QUESTION_CONCURRENCY = 4;
-
-/**
- * The invocation id the Profile rows of one item carry: the items of a bulk call share one Core invocation, so each gets
- * an id of its own that only this invocation and this item can have.
- */
-const itemInvocationId = (actionInvocationId: string, itemKey: string): string => {
-  const digest = stableRevision({ actionInvocationId, itemKey });
-  const variant = ['8', '9', 'a', 'b'][Number.parseInt(digest[16] ?? '0', 16) % 4] ?? '8';
-  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-5${digest.slice(13, 16)}-${variant}${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
-};
-
-const itemRevision = ({ itemKey, payload }: BulkItem) => stableRevision({ itemKey, payload });
-
 const askedItems = (scope: OperationalScope, items: readonly BulkItem[]): readonly AskedItem[] =>
   items.flatMap((item) => {
     const { partySourceReference, source, subject } = item.payload;
@@ -77,13 +69,6 @@ const askedItems = (scope: OperationalScope, items: readonly BulkItem[]): readon
       ? [{ partyRef: subject.partyRef, partySourceReference, revision: itemRevision(item), source }]
       : [];
   });
-
-const dependencyFailure = (cause: unknown) =>
-  Object.defineProperty(
-    new ProfilePersistenceDependencyFailure({ reason: 'Current source owner authority is unavailable' }),
-    'cause',
-    { configurable: true, value: cause },
-  );
 
 /** Nothing was decided about any item, so the whole call may be sent again. */
 const callUnavailable = (cause?: unknown) =>
@@ -107,11 +92,11 @@ const admittedParties = Effect.fn('SourceProfileBulkItems.admittedParties')(func
 ) {
   const admittedAlone = ({ partyRef, partySourceReference, source }: AskedItem) =>
     requireModuleOperation(requirements.person).pipe(
-      Effect.mapError(dependencyFailure),
+      Effect.mapError(itemDependencyFailure),
       Effect.andThen(proof.retail(scope, partyRef, source, partySourceReference, requirements.person)),
     );
   const admittedTogether = Effect.gen(function* admittedTogether() {
-    yield* requireModuleOperation(requirements.admissions).pipe(Effect.mapError(dependencyFailure));
+    yield* requireModuleOperation(requirements.admissions).pipe(Effect.mapError(itemDependencyFailure));
     const admissions = yield* proof.admissionSet(
       scope,
       items.map(({ partyRef, partySourceReference }) => ({ kind: 'RETAIL', partyRef, partySourceReference })),
@@ -120,7 +105,7 @@ const admittedParties = Effect.fn('SourceProfileBulkItems.admittedParties')(func
     const parties = admissions.flatMap((admission) => (admission.kind === 'RETAIL' ? [admission.proof] : []));
     return parties.length === items.length
       ? parties.map((party): Result.Result<AdmittedParty, ProfilePersistenceDependencyFailure> => Result.succeed(party))
-      : yield* dependencyFailure('Party answered another set');
+      : yield* itemDependencyFailure('Party answered another set');
   });
   return yield* admittedTogether.pipe(
     Effect.catchTag('ProfilePersistenceDependencyFailure', () =>
@@ -193,7 +178,7 @@ export const prepareSourceProfileAnswers = Effect.fn('SourceProfileBulkItems.pre
     for (const { item, party } of notAdmitted) {
       prepared.set(item.revision, {
         party: Effect.fromResult(party),
-        privacy: Effect.fail(dependencyFailure('unasked')),
+        privacy: Effect.fail(itemDependencyFailure('unasked')),
       });
     }
     const decisions = yield* createDecisions(sourcePrivacy.value, {
@@ -204,7 +189,7 @@ export const prepareSourceProfileAnswers = Effect.fn('SourceProfileBulkItems.pre
     for (const [{ item, party }, decision] of EffectArray.zip(admitted, decisions)) {
       prepared.set(item.revision, {
         party: Effect.fromResult(party),
-        privacy: Effect.fromResult(decision).pipe(Effect.mapError(dependencyFailure), Effect.asVoid),
+        privacy: Effect.fromResult(decision).pipe(Effect.mapError(itemDependencyFailure), Effect.asVoid),
       });
     }
   }
@@ -214,8 +199,8 @@ export const prepareSourceProfileAnswers = Effect.fn('SourceProfileBulkItems.pre
 
 /** An item nobody was asked about: the single command's own checks refuse it before either answer is needed. */
 const unprepared: PreparedSourceProfileAnswers = {
-  party: Effect.fail(dependencyFailure('unasked')),
-  privacy: Effect.fail(dependencyFailure('unasked')),
+  party: Effect.fail(itemDependencyFailure('unasked')),
+  privacy: Effect.fail(itemDependencyFailure('unasked')),
 };
 
 /** One item as the single command runs it: its payload, the id its rows carry and its own Ensure services. */
@@ -230,30 +215,19 @@ export type RunSourceProfileBulkItems = <Failure, Requirements>(
   attempt: (item: SourceProfileBulkAttempt) => Effect.Effect<EnsureRetailCustomerProfileResult, Failure, Requirements>,
 ) => Effect.Effect<readonly BulkAnswer[], Failure | EnsureRetailCustomerProfileRejected, Requirements>;
 
-/** One item's end as its answer; a failure that is not the single command's own rejection ends the call. */
-const answerItem = Effect.fn('SourceProfileBulkItems.answer')(function* answerItem<Failure>(
-  itemKey: string,
-  end: Result.Result<EnsureRetailCustomerProfileResult, Failure>,
-): Effect.fn.Return<BulkAnswer, Failure> {
-  if (Result.isSuccess(end)) {
-    return { itemKey, outcome: 'COMPLETED', result: end.success };
-  }
-  const { failure } = end;
-  if (!Schema.is(EnsureRetailCustomerProfileRejected)(failure)) {
-    return yield* Effect.fail(failure);
-  }
-  if (!failure.retryable) {
-    return { itemKey, outcome: 'REFUSED', refusal: failure };
-  }
-  yield* Effect.logWarning('An item of a bulk Profile command was rolled back', { code: failure.code, itemKey });
-  return { itemKey, outcome: 'UNAVAILABLE' };
-});
+/** The call could not keep its items apart; nothing was written. */
+const persistenceUnavailable = (cause: ProfilePersistenceDependencyFailure) =>
+  Object.defineProperty(
+    new EnsureRetailCustomerProfileRejected({
+      code: 'PERSISTENCE_UNAVAILABLE',
+      reason: cause.reason,
+      retryable: true,
+    }),
+    'cause',
+    { configurable: true, value: cause },
+  );
 
-/**
- * Each register the items name is locked once, before the first item, and every item then runs in its own savepoint with
- * the answers prepared for it. A call that settled no item fails with the first item's own rejection, so nothing is
- * committed under its key.
- */
+/** Runs the items of one call on the answers prepared for them, each as the single command runs it. */
 export const sourceProfileBulkItemsForTransaction = Effect.fn('SourceProfileBulkItems.forTransaction')(
   function* forTransaction(
     transaction: Pick<ScopedTransactionExecutor, 'invoke'>,
@@ -277,48 +251,21 @@ export const sourceProfileBulkItemsForTransaction = Effect.fn('SourceProfileBulk
         item: SourceProfileBulkAttempt,
       ) => Effect.Effect<EnsureRetailCustomerProfileResult, Failure, Requirements>,
     ) {
-      const ended = yield* savepoints
-        .attemptEach(
-          scope.tenantId,
-          items.flatMap(({ payload: { source } }) => (source === undefined ? [] : [source])),
-          items,
-          (item) =>
-            attempt({
-              actionInvocationId: itemInvocationId(actionInvocationId, item.itemKey),
-              payload: item.payload,
-              services: sourceProfileItemEnsureServices(
-                transaction,
-                { ...scope, legalEntityId },
-                prepared.get(itemRevision(item)) ?? unprepared,
-                { requirements, sourcePrivacy },
-              ),
-            }),
-        )
-        .pipe(
-          Effect.catchTag('ProfilePersistenceDependencyFailure', (cause) =>
-            Effect.fail(
-              Object.defineProperty(
-                new EnsureRetailCustomerProfileRejected({
-                  code: 'PERSISTENCE_UNAVAILABLE',
-                  reason: cause.reason,
-                  retryable: true,
-                }),
-                'cause',
-                { configurable: true, value: cause },
-              ),
+      return yield* runSourceProfileItems(
+        { actionInvocationId, items, savepoints, tenantId: scope.tenantId },
+        { persistenceUnavailable, rejection: EnsureRetailCustomerProfileRejected },
+        (item, itemInvocation) =>
+          attempt({
+            actionInvocationId: itemInvocation,
+            payload: item.payload,
+            services: sourceProfileItemEnsureServices(
+              transaction,
+              { legalEntityId, scope },
+              prepared.get(itemRevision(item)) ?? unprepared,
+              { requirements, sourcePrivacy },
             ),
-          ),
-        );
-      const answers = yield* Effect.forEach(
-        EffectArray.zip(items, ended),
-        ([{ itemKey }, end]) => answerItem(itemKey, end),
-        { concurrency: 1 },
+          }),
       );
-      const [first] = ended;
-      if (first !== undefined && Result.isFailure(first) && answers.every(({ outcome }) => outcome === 'UNAVAILABLE')) {
-        return yield* Effect.fail(first.failure);
-      }
-      return answers;
     });
     return run;
   },

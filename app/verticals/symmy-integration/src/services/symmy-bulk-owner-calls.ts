@@ -1,0 +1,253 @@
+import { CreateCounterpartyPurchasingProfilesBulkPayloadSchema } from '@app/commerce-customer-context/actions/create-counterparty-purchasing-profiles-bulk';
+import type { CreateCounterpartyPurchasingProfilesBulkResult } from '@app/commerce-customer-context/actions/create-counterparty-purchasing-profiles-bulk';
+import { EnsureRetailCustomerProfilesBulkPayloadSchema } from '@app/commerce-customer-context/actions/ensure-retail-customer-profiles-bulk';
+import type { EnsureRetailCustomerProfilesBulkResult } from '@app/commerce-customer-context/actions/ensure-retail-customer-profiles-bulk';
+import { executeCreateCounterpartyPurchasingProfilesBulkWithAuthorization } from '@app/commerce-customer-context/api/create-counterparty-purchasing-profiles-bulk-action/client';
+import { executeEnsureRetailCustomerProfilesBulkWithAuthorization } from '@app/commerce-customer-context/api/ensure-retail-customer-profiles-bulk-action/client';
+import { CreatePartiesBulkPayloadSchema } from '@app/party-registry/actions/create-parties-bulk';
+import type { CreatePartiesBulkResult } from '@app/party-registry/actions/create-parties-bulk';
+import { OnboardCounterpartyCustomersBulkPayloadSchema } from '@app/party-registry/actions/onboard-counterparty-customers-bulk';
+import type { OnboardCounterpartyCustomersBulkResult } from '@app/party-registry/actions/onboard-counterparty-customers-bulk';
+import {
+  createPartiesBulkWithAuthorization,
+  onboardCounterpartyCustomersBulkWithAuthorization,
+} from '@app/party-registry/api/client';
+import type { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
+import { Effect, Match, Option, Redacted, Schema } from 'effect';
+
+import type { SymmyBulkOwnerOperation } from '../../shared/domain/symmy-bulk-owner-operations.ts';
+import type { SymmyBulkOwnerItem } from '../../shared/domain/symmy-bulk-owner-request.ts';
+import type { SymmyPartyCommerceOwnerReceiptSchema } from '../../shared/domain/symmy-party-commerce-intents.ts';
+
+/** What one owner answer of a customer command settles an effect as, whether it was asked alone or in a bulk call. */
+export type SymmyOwnerStatus = Exclude<
+  (typeof SymmyEffectOutcomeSchema.Type)['status'],
+  'duplicate' | 'unsupported' | 'unavailable'
+>;
+type OwnerReceipt = typeof SymmyPartyCommerceOwnerReceiptSchema.Encoded;
+
+export const changedStatus = (changed: boolean): SymmyOwnerStatus =>
+  changed ? 'accepted_change' : 'accepted_no_change';
+export const createdPartyStatus = (value: 'CREATED' | 'MATCHED_EXISTING' | 'AMBIGUOUS'): SymmyOwnerStatus =>
+  Match.value(value).pipe(
+    Match.when('CREATED', () => 'accepted_change' as const),
+    Match.when('MATCHED_EXISTING', () => 'accepted_no_change' as const),
+    Match.when('AMBIGUOUS', () => 'ambiguous' as const),
+    Match.exhaustive,
+  );
+
+export type SymmyBulkOwnerItemAnswer =
+  | {
+      /** The owner completed the command; false for one it refused, which wrote nothing. */
+      readonly completed: boolean;
+      readonly itemKey: string;
+      readonly receipt: Option.Option<OwnerReceipt>;
+      readonly settledAs: SymmyOwnerStatus;
+      readonly status: 'settled';
+    }
+  | { readonly itemKey: string; readonly status: 'unavailable' };
+type ItemKey = SymmyBulkOwnerItemAnswer['itemKey'];
+
+const completed = (
+  itemKey: ItemKey,
+  settledAs: SymmyOwnerStatus,
+  receipt: Option.Option<OwnerReceipt>,
+): SymmyBulkOwnerItemAnswer => ({ completed: true, itemKey, receipt, settledAs, status: 'settled' });
+const refused = (itemKey: ItemKey, settledAs: SymmyOwnerStatus): SymmyBulkOwnerItemAnswer => ({
+  completed: false,
+  itemKey,
+  receipt: Option.none(),
+  settledAs,
+  status: 'settled',
+});
+const unavailable = (itemKey: ItemKey): SymmyBulkOwnerItemAnswer => ({ itemKey, status: 'unavailable' });
+
+type PartyRefusal =
+  | Extract<CreatePartiesBulkResult['items'][number], { readonly outcome: 'REFUSED' }>['refusal']
+  | Extract<OnboardCounterpartyCustomersBulkResult['items'][number], { readonly outcome: 'REFUSED' }>['refusal'];
+/** Party states a single command's refusal as a Problem: 409 is a conflict, 404 unresolved, 403 and 422 a denial. */
+const partyRefusalStatus = (refusal: PartyRefusal): SymmyOwnerStatus =>
+  Match.value(refusal).pipe(
+    Match.tags({
+      ClaimOwnedByDifferentParty: () => 'conflict' as const,
+      CounterpartyEvidenceInsufficient: () => 'denied' as const,
+      CounterpartyNotFound: () => 'unresolved' as const,
+      CounterpartyPartyArchived: () => 'conflict' as const,
+      CounterpartyPartyNotFound: () => 'unresolved' as const,
+      CounterpartyRoleOverlap: () => 'conflict' as const,
+      CounterpartyScopeMismatch: () => 'denied' as const,
+      CounterpartyTemporalConflict: () => 'conflict' as const,
+      DuplicateCandidateConflict: () => 'conflict' as const,
+      PartyAliasWriteRejected: () => 'conflict' as const,
+      PartyEvidenceInsufficient: ({ reason }) =>
+        reason === 'client_source_effect_identity_conflict' ? ('conflict' as const) : ('denied' as const),
+    }),
+    Match.exhaustive,
+  );
+
+type ProfileRefusal =
+  | Extract<EnsureRetailCustomerProfilesBulkResult['items'][number], { readonly outcome: 'REFUSED' }>['refusal']
+  | Extract<
+      CreateCounterpartyPurchasingProfilesBulkResult['items'][number],
+      { readonly outcome: 'REFUSED' }
+    >['refusal'];
+const isProfileConflict = Schema.is(
+  Schema.Literals(['CURRENT_STATE_CONFLICT', 'PROFILE_KIND_OR_SUBJECT_CONFLICT', 'SOURCE_CONFLICT']),
+);
+/** Commerce answers the conflicts of a single command with 409 and its other refusals with 422. */
+const profileRefusalStatus = ({ code }: ProfileRefusal): SymmyOwnerStatus => {
+  if (code === 'SOURCE_STALE') {
+    return 'stale';
+  }
+  return isProfileConflict(code) ? 'conflict' : 'denied';
+};
+
+const createdParty = (item: CreatePartiesBulkResult['items'][number]): SymmyBulkOwnerItemAnswer => {
+  if (item.outcome === 'UNAVAILABLE') {
+    return unavailable(item.itemKey);
+  }
+  if (item.outcome === 'REFUSED') {
+    return refused(item.itemKey, partyRefusalStatus(item.refusal));
+  }
+  const { result } = item;
+  const receipt = Match.value(result).pipe(
+    Match.when({ outcome: 'CREATED' }, ({ partyRef }) => Option.some<OwnerReceipt>({ _tag: 'PartyCreated', partyRef })),
+    Match.when({ outcome: 'MATCHED_EXISTING' }, ({ partyRef }) =>
+      Option.some<OwnerReceipt>({ _tag: 'PartyMatched', partyRef }),
+    ),
+    Match.orElse(() => Option.none<OwnerReceipt>()),
+  );
+  return completed(item.itemKey, createdPartyStatus(result.outcome), receipt);
+};
+const onboardedCustomer = (item: OnboardCounterpartyCustomersBulkResult['items'][number]): SymmyBulkOwnerItemAnswer => {
+  if (item.outcome === 'UNAVAILABLE') {
+    return unavailable(item.itemKey);
+  }
+  if (item.outcome === 'REFUSED') {
+    return refused(item.itemKey, partyRefusalStatus(item.refusal));
+  }
+  const { counterpartyCreated, counterpartyRef, legalEntityRef, partyRef, rolePeriodCreated, rolePeriodRef } =
+    item.result;
+  return completed(
+    item.itemKey,
+    changedStatus(counterpartyCreated || rolePeriodCreated),
+    Option.some({ _tag: 'CounterpartyCustomerOnboarded', counterpartyRef, legalEntityRef, partyRef, rolePeriodRef }),
+  );
+};
+
+/** How a call reaches its owner: the delegated credential and where the owner answers. */
+export interface SymmyBulkOwnerTransport {
+  readonly authorization: Redacted.Redacted;
+  readonly baseUrl: string;
+  readonly compositionRevision: string;
+  readonly idempotencyKey: string;
+  readonly requestCorrelation: string;
+}
+
+const sendCreateParties = Effect.fn('SymmyBulkOwnerCalls.createParties')(function* createParties(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(CreatePartiesBulkPayloadSchema)({ items });
+  const reply = yield* createPartiesBulkWithAuthorization(payload, Redacted.value(authorization), {
+    ...options,
+    correlationId: requestCorrelation,
+  });
+  return Option.some(reply.items.map(createdParty));
+});
+const sendOnboardCustomers = Effect.fn('SymmyBulkOwnerCalls.onboardCustomers')(function* onboardCustomers(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(OnboardCounterpartyCustomersBulkPayloadSchema)({ items });
+  const reply = yield* onboardCounterpartyCustomersBulkWithAuthorization(payload, Redacted.value(authorization), {
+    ...options,
+    correlationId: requestCorrelation,
+  });
+  return Option.some(reply.items.map(onboardedCustomer));
+});
+const sendEnsureRetailProfiles = Effect.fn('SymmyBulkOwnerCalls.ensureRetailProfiles')(function* ensureRetailProfiles(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(EnsureRetailCustomerProfilesBulkPayloadSchema)({ items });
+  const reply = yield* executeEnsureRetailCustomerProfilesBulkWithAuthorization(
+    payload,
+    Redacted.value(authorization),
+    requestCorrelation,
+    options,
+  );
+  if (!('items' in reply)) {
+    return Option.none();
+  }
+  const subjects = new Map(payload.items.map((item) => [item.itemKey, item.payload.subject]));
+  return Option.some(
+    reply.items.map((item): SymmyBulkOwnerItemAnswer => {
+      if (item.outcome === 'UNAVAILABLE') {
+        return unavailable(item.itemKey);
+      }
+      if (item.outcome === 'REFUSED') {
+        return refused(item.itemKey, profileRefusalStatus(item.refusal));
+      }
+      const { outcome, profileRef } = item.result;
+      const receipt = Option.fromUndefinedOr(subjects.get(item.itemKey)).pipe(
+        Option.map(({ partyRef }): OwnerReceipt => ({ _tag: 'RetailProfileEnsured', partyRef, profileRef })),
+      );
+      return completed(item.itemKey, changedStatus(outcome === 'PROFILE_CREATED'), receipt);
+    }),
+  );
+});
+const sendCreateCounterpartyProfiles = Effect.fn('SymmyBulkOwnerCalls.createCounterpartyProfiles')(
+  function* createCounterpartyProfiles(
+    items: readonly SymmyBulkOwnerItem[],
+    { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+  ) {
+    const payload = yield* Schema.decodeUnknownEffect(CreateCounterpartyPurchasingProfilesBulkPayloadSchema)({ items });
+    const reply = yield* executeCreateCounterpartyPurchasingProfilesBulkWithAuthorization(
+      payload,
+      Redacted.value(authorization),
+      requestCorrelation,
+      options,
+    );
+    if (!('items' in reply)) {
+      return Option.none();
+    }
+    const subjects = new Map(payload.items.map((item) => [item.itemKey, item.payload.subject]));
+    return Option.some(
+      reply.items.map((item): SymmyBulkOwnerItemAnswer => {
+        if (item.outcome === 'UNAVAILABLE') {
+          return unavailable(item.itemKey);
+        }
+        if (item.outcome === 'REFUSED') {
+          return refused(item.itemKey, profileRefusalStatus(item.refusal));
+        }
+        const { outcome, profileRef } = item.result;
+        const receipt = Option.fromUndefinedOr(subjects.get(item.itemKey)).pipe(
+          Option.map(({ counterpartyRef }): OwnerReceipt => ({
+            _tag: 'CounterpartyProfileCreated',
+            counterpartyRef,
+            profileRef,
+          })),
+        );
+        return completed(item.itemKey, changedStatus(outcome === 'PROFILE_CREATED'), receipt);
+      }),
+    );
+  },
+);
+
+/**
+ * Sends one bulk call and reads its answers, each as the single command of the item would be read. None is a reply that
+ * holds no answers: Core parked the call as a proposal, which this worker never asks for.
+ */
+export const sendSymmyBulkOwnerCall = (
+  { intentTag }: SymmyBulkOwnerOperation,
+  items: readonly SymmyBulkOwnerItem[],
+  transport: SymmyBulkOwnerTransport,
+) =>
+  Match.value(intentTag).pipe(
+    Match.when('PartyCreate', () => sendCreateParties(items, transport)),
+    Match.when('OnboardCounterpartyCustomer', () => sendOnboardCustomers(items, transport)),
+    Match.when('EnsureRetailProfile', () => sendEnsureRetailProfiles(items, transport)),
+    Match.when('CreateCounterpartyProfile', () => sendCreateCounterpartyProfiles(items, transport)),
+    Match.exhaustive,
+  );

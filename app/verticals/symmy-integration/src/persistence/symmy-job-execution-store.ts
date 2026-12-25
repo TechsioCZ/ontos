@@ -23,6 +23,7 @@ import type {
   SymmyExecutionJob,
   SymmyExecutionOutcome,
   SymmyPinnedEffect,
+  SymmyOwnerCall,
   SymmyOwnerReceipt,
   SymmyJobStaffFacts,
 } from '../../shared/domain/symmy-job-execution.ts';
@@ -241,6 +242,13 @@ const recordRequest = defineScopedRoutine({
   resultSchema: changed,
   routineKey: 'symmy-job.record-owner-request',
 });
+const releaseOwnerCall = defineScopedRoutine({
+  ...routineBase,
+  name: 'release_symmy_owner_call',
+  parameters: changeParameters,
+  resultSchema: changed,
+  routineKey: 'symmy-job.release-owner-call',
+});
 
 const accepted = (outcome: SymmyExecutionOutcome): boolean =>
   outcome.status === 'accepted_change' || outcome.status === 'accepted_no_change' || outcome.status === 'duplicate';
@@ -404,6 +412,14 @@ export interface SymmyPartOutcomes extends SymmyJobExecutionProjection {
   readonly origin: Option.Option<Pick<SymmyExecutionJob, 'originalPrincipalId' | 'routeId'>>;
 }
 
+/** The request of an owner call as pinned before it is sent: the effect's alone, or that of the bulk call it is in. */
+export interface SymmyOwnerRequest {
+  readonly authContextRef: string;
+  readonly executorPrincipalId: string;
+  readonly ownerCall?: SymmyOwnerCall;
+  readonly requestHash: string;
+}
+
 interface SymmyJobExecutionStore {
   readonly canExecute: (
     jobId: string,
@@ -474,7 +490,7 @@ interface SymmyJobExecutionStore {
     effectId: string,
     claimToken: string,
     version: number,
-    identity: { readonly authContextRef: string; readonly executorPrincipalId: string; readonly requestHash: string },
+    identity: SymmyOwnerRequest,
   ) => Effect.Effect<void, SymmyJobExecutionStoreError>;
   readonly recordResolvedEffect: (
     jobId: string,
@@ -482,6 +498,16 @@ interface SymmyJobExecutionStore {
     claimToken: string,
     version: number,
     effect: SymmyPinnedEffect,
+  ) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
+  /**
+   * Takes an effect out of the bulk call it is pinned to and leaves it unavailable, to be sent again in another call.
+   * Only for an effect its owner is proven to have rolled back, or to recognise as applied under any other key.
+   */
+  readonly releaseOwnerCall: (
+    jobId: string,
+    effectId: string,
+    claimToken: string,
+    version: number,
   ) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
   readonly settle: (
     jobId: string,
@@ -657,7 +683,7 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
     effectId: string,
     claimToken: string,
     version: number,
-    { authContextRef, executorPrincipalId, requestHash },
+    { authContextRef, executorPrincipalId, ownerCall, requestHash }: SymmyOwnerRequest,
   ) {
     // Both pins share the worker's transaction. A failure in either routine rolls back the pair.
     const [executor] = yield* transaction
@@ -666,8 +692,10 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
     if (executor?.applied !== true) {
       return yield* unavailable();
     }
+    const single = { authContextRef, requestHash };
+    const identity = ownerCall === undefined ? single : { ...single, ownerCall };
     const [request] = yield* transaction
-      .invoke(recordRequest, [jobId, effectId, claimToken, version, { authContextRef, requestHash }])
+      .invoke(recordRequest, [jobId, effectId, claimToken, version, identity])
       .pipe(Effect.mapError(unavailable));
     if (request?.applied !== true) {
       return yield* unavailable();
@@ -684,6 +712,17 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
     const encoded = yield* Schema.encodeEffect(SymmyPinnedEffectSchema)(effect).pipe(Effect.mapError(unavailable));
     const [row] = yield* transaction
       .invoke(recordResolved, [jobId, effectId, claimToken, version, encoded])
+      .pipe(Effect.mapError(unavailable));
+    return row?.applied ?? false;
+  }),
+  releaseOwnerCall: Effect.fn('SymmyJobExecution.releaseOwnerCall')(function* release(
+    jobId: string,
+    effectId: string,
+    claimToken: string,
+    version: number,
+  ) {
+    const [row] = yield* transaction
+      .invoke(releaseOwnerCall, [jobId, effectId, claimToken, version])
       .pipe(Effect.mapError(unavailable));
     return row?.applied ?? false;
   }),

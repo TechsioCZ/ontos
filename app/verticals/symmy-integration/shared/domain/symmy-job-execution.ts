@@ -361,12 +361,31 @@ export const SymmyExecutionEffectPhaseSchema = Schema.Literals([
 ]);
 export type SymmyExecutionEffectPhase = typeof SymmyExecutionEffectPhaseSchema.Type;
 
+/**
+ * The bulk owner call an effect was sent in, pinned on every effect of the call before it is sent: the key Core knows
+ * the call by, and the effects of the call in the order of its items. A resend repeats exactly this list under this
+ * key, so its request hash is the pinned one and Core answers what it committed. An effect without one was sent alone,
+ * under its own id, or was not sent.
+ */
+export const SymmyOwnerCallSchema = Schema.Struct({
+  effectIds: Schema.Array(SymmyEffectIdSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(16),
+    Schema.makeFilter((effectIds) =>
+      new Set(effectIds).size === effectIds.length ? undefined : 'A bulk owner call names each effect once',
+    ),
+  ),
+  idempotencyKey: Schema.String.check(Schema.isUUID()).pipe(Schema.brand('SymmyOwnerCallKey')),
+});
+export type SymmyOwnerCall = typeof SymmyOwnerCallSchema.Type;
+
 export const SymmyExecutionEffectStateSchema = Schema.Struct({
   effect: SymmyPinnedEffectSchema,
   outcome: Schema.OptionFromNullOr(SymmyEffectOutcomeSchema),
   ownerAuthContextRef: Schema.optionalKey(
     Schema.OptionFromNullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   ),
+  ownerCall: Schema.optionalKey(Schema.OptionFromNullOr(SymmyOwnerCallSchema)),
   ownerExecutorPrincipalId: Schema.optionalKey(Schema.OptionFromNullOr(PrincipalIdSchema)),
   ownerInvocationId: Schema.optionalKey(
     Schema.OptionFromNullOr(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('SymmyOwnerActionInvocationId'))),

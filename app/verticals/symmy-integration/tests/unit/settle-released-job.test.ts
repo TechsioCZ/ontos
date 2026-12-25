@@ -31,6 +31,7 @@ const effect = (
   Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema)({
     actionKey: `fixture.${effectKey}`,
     authContextRef: null,
+    bulkCallKey: null,
     dependsOn,
     effectId: id(index),
     effectKey,
@@ -98,6 +99,7 @@ const pinnedConfirm = (ownerInvocationId: string | null = invocationId) =>
   Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema)({
     actionKey: 'commerce.catalog.confirm-variant-combination',
     authContextRef: null,
+    bulkCallKey: null,
     dependsOn: [],
     effectId: id(1),
     effectKey: 'readiness-confirm',
@@ -118,6 +120,7 @@ const ownerCall = (overrides: Partial<typeof SymmyReleasedJobInvocationSchema.En
     actionKey: 'commerce.catalog.confirm-variant-combination',
     authContextRef: null,
     changed: false,
+    effectId: id(1),
     idempotencyKey: id(1),
     noReply: false,
     principalId: executor,
@@ -222,6 +225,67 @@ describe('a dead customer import after Core rejected Party creation', () => {
       [{ ...rejected, noReply: false }],
     ]) {
       expect(Option.isNone(releasedJobOwnerCalls([create], calls))).toBe(true);
+    }
+  });
+});
+
+describe('a released customer import whose owner calls carried several effects', () => {
+  const actionKey = 'party.registry.create-party';
+  const bulkActionKey = 'party.registry.create-parties-bulk';
+  const bulkCallKey = '1fb8ab6d-5c38-5f3e-9d53-4d2f7f7f4c11';
+  const member = (index: number) =>
+    Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema)({
+      actionKey,
+      authContextRef: 'pinned-authority',
+      bulkCallKey,
+      dependsOn: [],
+      effectId: id(index),
+      effectKey: 'party-create',
+      executorPrincipalId: executor,
+      expiredClaim: false,
+      itemId: customer,
+      noReceipt: true,
+      ownerInvocationId: null,
+      requestHash: ownerRequest,
+      state: 'indeterminate',
+      status: null,
+      unclaimed: true,
+      version: 2,
+    });
+  const answered = (index: number, overrides: Partial<typeof SymmyReleasedJobInvocationSchema.Encoded> = {}) =>
+    ownerCall({
+      actionKey: bulkActionKey,
+      authContextRef: 'pinned-authority',
+      changed: true,
+      effectId: id(index),
+      idempotencyKey: bulkCallKey,
+      ...overrides,
+    });
+  const refusal = { changed: null, noReply: true, status: 'rejected' };
+
+  it('settles each effect from its own item of the one committed call', () => {
+    // The third item was rolled back, so the call is no invocation of its effect.
+    const calls = releasedJobOwnerCalls([member(1), member(2), member(3)], [answered(1), answered(2, refusal)]);
+    const read = Option.getOrThrow(calls);
+    expect(Object.fromEntries(read.reconciled)).toEqual({ [id(1)]: { invocationId, status: 'accepted_change' } });
+    expect(read.rejectedInvocationIds).toEqual([invocationId]);
+    expect(read.uncommitted).toEqual([]);
+  });
+
+  it('names a call that is still open once and keeps it behind the cancelled fence', () => {
+    const open = { changed: null, noReply: true, status: 'received', uncompleted: true };
+    const calls = releasedJobOwnerCalls([member(1), member(2)], [answered(1, open), answered(2, open)]);
+    expect(Option.getOrThrow(calls).uncommitted).toEqual([invocationId]);
+  });
+
+  it('refuses a committed call that is not the pinned one or states no answer', () => {
+    for (const invocation of [
+      answered(1, { idempotencyKey: id(1) }),
+      answered(1, { actionKey }),
+      answered(1, { requestHash: '8'.repeat(64) }),
+      answered(1, { changed: null }),
+    ]) {
+      expect(Option.isNone(releasedJobOwnerCalls([member(1)], [invocation]))).toBe(true);
     }
   });
 });

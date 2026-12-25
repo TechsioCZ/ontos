@@ -12,7 +12,10 @@ import {
   ModuleEntrypointGatewayLive,
   ModuleStateGateLive,
 } from '@app/core-runtime/actions/runtime-wiring';
-import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import {
+  isVerifiedGatewayPrincipalContext,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import { makeScriptedBoundAccessGate } from '@app/core-runtime/testing/access-gate';
 import { ActionRepository, makeActionRuntime } from '@app/core-runtime/testing/actions';
@@ -41,11 +44,12 @@ import {
 } from '../../src/integrations/source-processing-eligibility.ts';
 import type { CommerceSourceProcessingRequest } from '../../src/integrations/source-processing-eligibility.ts';
 import { CommerceSourceProfileOwnerProof } from '../../src/integrations/source-profile-owner-proof.ts';
+import type { SourceProfileAdmission } from '../../src/integrations/source-profile-owner-proof.ts';
 import { ProfilePersistenceDependencyFailure } from '../../src/persistence/profile-persistence.ts';
 import { ProfileCounterpartyRoleEligibilityResolverFactory } from '../../src/profile-counterparty-role-eligibility.ts';
 import { sourceProfileItemSavepointsLive } from '../../src/services/source-profile-item-savepoints.service.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
-import { allowFixtureSourceProcessing } from './source-processing-allowance.fixture.ts';
+import { allowFixtureSourceProcessing, allowFixtureSourceSync } from './source-processing-allowance.fixture.ts';
 
 /** The events an owner call leaves among the statements, one per call over the wire. */
 export const OWNER_CALLS = ['party', 'party-set', 'privacy', 'privacy-set'] as const;
@@ -200,13 +204,59 @@ export const makeSourceProfileActionRuntime = Effect.fn('SourceProfileActionRunt
             partyResourceRevision: '1',
           })
         : Effect.fail(new ProfilePersistenceDependencyFailure({ reason: 'scripted' }));
+    /** Party answers for a Counterparty whose record it admits as this company's current customer. */
+    const admittedCounterparty = (
+      counterpartyResourceId: string,
+      recordId: string,
+    ): ReturnType<(typeof CommerceSourceProfileOwnerProof.Service)['counterparty']> => {
+      const partyResourceId = `party-${counterpartyResourceId}`;
+      const roleResourceId = `role-${counterpartyResourceId}`;
+      const partyResource = <const Type extends string>(resourceType: Type, resourceId: string) => ({
+        moduleId: PARTY_MODULE,
+        resourceId,
+        resourceType,
+        tenantId,
+      });
+      return partyAdmits(recordId)
+        ? Effect.succeed({
+            counterpartyResourceRevision: '1',
+            currentAdmission: {
+              counterpartyRef: partyResource('party.registry.counterparty', counterpartyResourceId),
+              counterpartyRevision: '1',
+              currentCustomerRoleRef: partyResource('party.registry.counterparty-role-period', roleResourceId),
+              currentCustomerRoleRevision: '1',
+              legalEntityRef: {
+                moduleId: 'core.identity' as const,
+                resourceId: legalEntityId,
+                resourceType: 'core.identity.legal-entity' as const,
+                tenantId,
+              },
+              outcome: 'CUSTOMER_CURRENT' as const,
+              partyRef: partyResource('party.registry.party', partyResourceId),
+              partyRevision: 1,
+              sourceReference: {
+                occurrenceId: `${recordId}-a`,
+                recordId,
+                source: { issuer: 'party', namespace: 'party', recordType: 'organization', routeRef: 'party' },
+              },
+            },
+            managedLegalEntityId: legalEntityId,
+            outcome: 'ELIGIBLE' as const,
+            partyResourceId,
+            partyResourceRevision: '1',
+            roleResourceId,
+            roleResourceRevision: '1',
+          })
+        : Effect.fail(new ProfilePersistenceDependencyFailure({ reason: 'scripted' }));
+    };
+    /** Privacy knows the workload by the call's verified scope object; a copy of it proves nothing, as on the wire. */
     const decide = (
       scope: Parameters<typeof allowFixtureSourceProcessing>[0],
       input: CommerceSourceProcessingRequest,
       requirementKey: string,
     ) =>
-      privacyAllows(input.source?.recordId ?? '')
-        ? allowFixtureSourceProcessing(scope, input, requirementKey)
+      isVerifiedGatewayPrincipalContext(scope) && privacyAllows(input.source?.recordId ?? '')
+        ? (sourceSync ? allowFixtureSourceSync : allowFixtureSourceProcessing)(scope, input, requirementKey)
         : Effect.fail(new CommerceSourceProcessingRejected({ code: 'DENIED', reason: 'scripted' }));
     const services = yield* Layer.build(
       Layer.mergeAll(
@@ -224,17 +274,20 @@ export const makeSourceProfileActionRuntime = Effect.fn('SourceProfileActionRunt
               Effect.andThen(
                 Effect.forEach(
                   items,
-                  (item) =>
+                  (item): Effect.Effect<SourceProfileAdmission, ProfilePersistenceDependencyFailure> =>
                     item.kind === 'RETAIL'
                       ? admittedPerson(item.partyRef.resourceId, item.partySourceReference.recordId).pipe(
                           Effect.map((proof) => ({ kind: 'RETAIL' as const, proof })),
                         )
-                      : Effect.die('A Retail Profile proves no Counterparty'),
+                      : admittedCounterparty(item.counterpartyResourceId, item.partySourceReference.recordId).pipe(
+                          Effect.map((proof) => ({ kind: 'COUNTERPARTY' as const, proof })),
+                        ),
                   { concurrency: 1 },
                 ),
               ),
             ),
-          counterparty: unused('Counterparty admission'),
+          counterparty: (_scope, counterpartyResourceId, _source, { recordId }) =>
+            called('party').pipe(Effect.andThen(admittedCounterparty(counterpartyResourceId, recordId))),
           retail: (_scope, partyRef, _source, { recordId }) =>
             called('party').pipe(Effect.andThen(admittedPerson(partyRef.resourceId, recordId))),
         }),

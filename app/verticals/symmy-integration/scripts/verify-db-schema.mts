@@ -278,6 +278,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'record_symmy_owner_request',
     'record_symmy_privacy_execution',
     'record_symmy_resolved_effect',
+    'release_symmy_owner_call',
     'replace_symmy_media_asset',
     'require_membership_order_binding',
     'require_membership_order_reservation',
