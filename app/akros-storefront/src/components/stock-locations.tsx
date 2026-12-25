@@ -25,40 +25,25 @@ const StockLocationList = ({
   if (locations === undefined || locations.length === 0) {
     return null;
   }
+  const rows = locations.map((location) => (
+    <li key={`${location.name}-${location.quantity ?? "in-stock"}`}>
+      <span>{location.name}</span>{" "}
+      <strong>
+        {location.quantity === undefined
+          ? cs.product.stockStatus["in-stock"]
+          : `${quantityText(location.quantity, locale)} ${unit}`}
+      </strong>
+    </li>
+  ));
   if (mode === "row") {
-    const inStock = locations.flatMap((location) => {
-      if (location.quantity === undefined) {
-        return [];
-      }
-      const amount = Number(location.quantity);
-      return Number.isFinite(amount) && amount > 0
-        ? [{ name: location.name, quantity: location.quantity }]
-        : [];
-    });
-    if (inStock.length === 0) {
-      return null;
-    }
     return (
       <Tooltip
         appearance="outline"
-        content={
-          <ul className="sf-variant-table__stock-tooltip">
-            {locations.map((location) => (
-              <li key={`${location.name}-${location.quantity ?? "unknown"}`}>
-                <span>{location.name}</span>{" "}
-                <strong>
-                  {location.quantity === undefined
-                    ? cs.product.stockLocationUnknown
-                    : `${quantityText(location.quantity, locale)} ${unit}`}
-                </strong>
-              </li>
-            ))}
-          </ul>
-        }
+        content={<ul className="sf-variant-table__stock-tooltip">{rows}</ul>}
         placement="bottom"
       >
         <button className="sf-variant-table__stock-summary" type="button">
-          {cs.product.stockLocationsSummary(inStock.length)}
+          {cs.product.stockLocations}
         </button>
       </Tooltip>
     );
@@ -68,18 +53,7 @@ const StockLocationList = ({
       <div>
         <dt>{cs.product.stockLocations}</dt>
         <dd>
-          <ul>
-            {locations.map((location) => (
-              <li key={`${location.name}-${location.quantity ?? "unknown"}`}>
-                <span>{location.name}</span>{" "}
-                <strong>
-                  {location.quantity === undefined
-                    ? cs.product.stockLocationUnknown
-                    : `${quantityText(location.quantity, locale)} ${unit}`}
-                </strong>
-              </li>
-            ))}
-          </ul>
+          <ul>{rows}</ul>
         </dd>
       </div>
     </dl>

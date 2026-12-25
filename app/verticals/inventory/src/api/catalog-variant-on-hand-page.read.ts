@@ -61,6 +61,12 @@ const catalogVariantOnHandPageEntrypoint = defineTenantModuleEntrypoint({
 
 export const catalogVariantOnHandPageRead = defineRead(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason: 'The Storefront API edge reads warehouse stock for the registered storefront',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.inventory.catalog-variant-on-hand-page.read',
       kind: 'read',

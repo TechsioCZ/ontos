@@ -184,7 +184,13 @@ export const createFreshReader = <A>() => {
     }
     return state;
   };
-  const latest = () => kept(currentState())?.value;
+  const latest = (timing?: FreshReadTiming) => {
+    const answer = kept(currentState());
+    return answer !== undefined &&
+      (timing === undefined || holds(timing, answer.startedAt, Date.now()))
+      ? answer.value
+      : undefined;
+  };
   const read = async (
     timing: FreshReadTiming,
     load: (operation: Operation) => Promise<A>,

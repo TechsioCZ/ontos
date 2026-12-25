@@ -89,6 +89,7 @@ const quantityText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLeng
 /** The Catalog Variants whose warehouses (Stock Locations) with on-hand quantities the storefront asks for. */
 export const StorefrontInventoryOnHandQuestionSchema = Schema.Struct({
   customerConfigurationId,
+  display: Schema.optionalKey(Schema.Literals(['availability', 'quantity', 'hidden'])),
   variantIds: Schema.Array(catalogVariantId).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(100),
@@ -97,7 +98,7 @@ export const StorefrontInventoryOnHandQuestionSchema = Schema.Struct({
 });
 export type StorefrontInventoryOnHandQuestion = typeof StorefrontInventoryOnHandQuestionSchema.Type;
 
-/** One warehouse (Stock Location) and its informational on-hand figure; the figure is absent when none is established. */
+/** One warehouse (Stock Location) and its informational on-hand figure; only positive stock is listed; the figure is optional by deployment policy. */
 export const StorefrontInventoryOnHandPositionSchema = Schema.Struct({
   locationName: text,
   quantity: Schema.optionalKey(quantityText),
@@ -163,7 +164,7 @@ export const StorefrontCatalogReadsChannelApi = HttpApi.make('StorefrontCatalogR
           ownerOperations: [INVENTORY_ON_HAND],
           positive: [edgeTest(TEST_FILE, 'RD-03')],
           purpose:
-            'The warehouses (Stock Locations) and their informational on-hand figures of the requested Catalog Variants of the storefront’s Tenant, in request order under the Customer Configuration Inventory names; `quantity` is absent when Inventory holds no established figure and `positions` is empty when Inventory has no bound, located Stock Item. Promises no Reservation and no Availability.',
+            'The warehouses (Stock Locations) and their informational on-hand figures of the requested Catalog Variants of the storefront’s Tenant, in request order under the Customer Configuration Inventory names; only positive positions are listed, `quantity` is included only in quantity mode and hidden mode returns no items. Promises no Reservation and no Availability.',
         }),
         'market-catalog': publicRead({
           audience,

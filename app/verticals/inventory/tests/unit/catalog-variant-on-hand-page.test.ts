@@ -525,16 +525,36 @@ const gateFor = (options: { readonly boundWorkloadKeys?: readonly string[]; read
 };
 
 const question = {
-  carrier: {
-    accessDeclaration: catalogVariantOnHandPageRead.descriptor.accessDeclaration,
-    accessWorkload: catalogVariantOnHandPageRead.descriptor.accessWorkload,
-  },
+  carrier: catalogVariantOnHandPageRead.descriptor,
   legalEntityScope: 'required' as const,
   now: new Date('2026-11-21T00:00:00.000Z'),
   scope: storefrontScope,
 };
 
 describe('Catalog Variant on-hand page admission', () => {
+  it.effect('admits only the storefront edge relaying the storefront workload', () =>
+    Effect.gen(function* delegated() {
+      expect(question.carrier.accessActor?.callers).toEqual(['commerce-storefront-api']);
+      expect(question.carrier.accessActor?.subjectWorkloads).toEqual([storefrontWorkload]);
+      for (const [appId, workload, outcome] of [
+        ['commerce-storefront-api', storefrontWorkload, 'ALLOWED'],
+        ['availability', storefrontWorkload, 'DENIED'],
+        ['commerce-storefront-api', 'commerce.symmy-demo-catalog-copy', 'DENIED'],
+      ] as const) {
+        const scope = trustVerifiedGatewayPrincipalContext({ ...storefrontScope }, 'a'.repeat(64), undefined, {
+          appId,
+          buildMarker: 'storefront-build',
+          principalId: '55555555-5555-4555-8555-555555555555',
+        });
+        const decision = yield* gateFor({ boundWorkloadKeys: [workload], kind: 'service' }).decide({
+          ...question,
+          scope,
+        });
+        expect(decision.outcome).toBe(outcome);
+      }
+    }),
+  );
+
   it.effect('admits the service principal bound to the storefront workload', () =>
     Effect.gen(function* bound() {
       const decision = yield* gateFor({ boundWorkloadKeys: [storefrontWorkload], kind: 'service' }).decide(question);

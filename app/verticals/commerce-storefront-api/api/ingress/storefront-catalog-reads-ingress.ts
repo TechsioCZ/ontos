@@ -10,6 +10,7 @@ import type {
   StorefrontInventoryOnHandSchema,
 } from '@app/commerce-storefront-api-contracts/storefront-catalog-reads';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ExactStockQuantityAmountSchema } from '@app/shared-contracts/stock-quantity';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Match, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
@@ -51,6 +52,8 @@ const ownerItemSchema = Schema.Struct({
 });
 const ownerAnswerSchema = Schema.Struct({ items: Schema.Array(ownerItemSchema) });
 
+const isStockAmount = Schema.is(ExactStockQuantityAmountSchema);
+
 const quantityOf = (onHand: (typeof ownerPositionSchema.Type)['onHand']): string | null =>
   Match.value(onHand).pipe(
     Match.tag('SOURCE_REPORTED', 'OWNER_RECORDED', ({ quantity }) => quantity.amount),
@@ -58,14 +61,20 @@ const quantityOf = (onHand: (typeof ownerPositionSchema.Type)['onHand']): string
     Match.exhaustive,
   );
 
-/** The public answer: one item per requested variant, only the warehouses and whether each has a figure. */
-const inventoryAnswer = (answer: typeof ownerAnswerSchema.Type): typeof StorefrontInventoryOnHandSchema.Type => ({
+/** Membership in positions means positive stock. Only an explicit deployment opt-in discloses amounts. */
+const inventoryAnswer = (
+  answer: typeof ownerAnswerSchema.Type,
+  display: string,
+): typeof StorefrontInventoryOnHandSchema.Type => ({
   items: answer.items.map((item) => ({
-    positions: (item.positions ?? []).map(({ onHand, stockLocation }) => {
+    positions: (item.positions ?? []).flatMap(({ onHand, stockLocation }) => {
       const quantity = quantityOf(onHand);
-      return quantity === null
-        ? { locationName: stockLocation.displayName }
-        : { locationName: stockLocation.displayName, quantity };
+      if (!isStockAmount(quantity) || quantity === '0') {
+        return [];
+      }
+      return display === 'quantity'
+        ? [{ locationName: stockLocation.displayName, quantity }]
+        : [{ locationName: stockLocation.displayName }];
     }),
     variantId: item.variantRef.resourceId,
   })),
@@ -123,11 +132,15 @@ const media = (
   );
 
 /** The warehouses of the requested Catalog Variants of the storefront's own Tenant: refs are built from its Tenant. */
-const inventoryOnHand = (
+const inventoryOnHand = Effect.fnUntraced(function* inventoryOnHand(
   { payload }: { readonly payload: StorefrontInventoryOnHandQuestion },
   channel: StorefrontChannelRequestContext,
-) =>
-  callStorefrontOwner(
+) {
+  const display = payload.display ?? 'availability';
+  if (display === 'hidden') {
+    return { items: [] };
+  }
+  return yield* callStorefrontOwner(
     channel,
     ownerJson(channel, {
       answer: ownerAnswerSchema,
@@ -145,7 +158,8 @@ const inventoryOnHand = (
       path: '/reads/catalog-variant-on-hand-page',
     }),
     inventoryOnHandCause,
-  ).pipe(Effect.map(inventoryAnswer));
+  ).pipe(Effect.map((answer) => inventoryAnswer(answer, display)));
+});
 
 export const storefrontCatalogReadsChannelIngressLive = HttpApiBuilder.group(
   commerceStorefrontApiApi,

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
 import type { readProducts as ReadProducts } from "@/ontos/catalog-server";
 import type { CatalogProductVariant } from "@/ontos/catalog-types";
@@ -25,6 +26,8 @@ const inventoryRequestSchema = Schema.Struct({
     }),
   ),
 });
+let revision = 1;
+let warehouseDisplay: string | null;
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let requestContext: typeof nextRequest;
 let readProducts: typeof ReadProducts;
@@ -84,6 +87,8 @@ const inRequest = async <T>(action: () => T): Promise<Awaited<T>> => {
 };
 
 beforeEach(async () => {
+  revision = 1;
+  warehouseDisplay = null;
   inventoryReads = [];
   answerInventory = true;
   inventoryGate = null;
@@ -124,9 +129,8 @@ beforeEach(async () => {
           items: [
             {
               positions: [
-                { locationName: "Sklad Praha", quantity: "3" },
-                { locationName: "Sklad Ostrava", quantity: "0" },
-                { locationName: "Sklad Brno" },
+                { locationName: "Sklad Praha", quantity: "837" },
+                { locationName: "Sklad Brno", quantity: "19" },
               ],
               variantId,
             },
@@ -166,7 +170,7 @@ beforeEach(async () => {
               slug: "srouby",
             },
           ],
-          revision: 1,
+          revision,
         });
       }
       if (view.storefrontCatalog.featured === true) {
@@ -184,8 +188,9 @@ beforeEach(async () => {
         page: 1,
         pageSize: 1,
         products: [product()],
-        revision: 1,
+        revision,
         total: 1,
+        warehouseDisplay: warehouseDisplay ?? undefined,
       });
     }),
   );
@@ -214,14 +219,54 @@ afterEach(async () => {
   }
 });
 
+const visit = async () =>
+  await inRequest(async () => {
+    const page = await readProducts({ pageSize: 1, slug: "p1" }, "full");
+    const [unit] = page.products[0].detail.variants;
+    return await pendingWarehouseStock([unit], renderOperation(), page.warehouseDisplay)(unit)
+      .pendingStockLocations?.locations;
+  });
+const saveAndVisit = async (choice: string) => {
+  warehouseDisplay = choice;
+  revision += 1;
+  await delay(1550);
+  return await visit();
+};
+
 describe("warehouse stock on a product detail read", () => {
+  it("never asks Inventory for a variant supplied only in the chooser URL", async () => {
+    const { GET } = await import("@/app/api/ontos/product-variants/[slug]/route");
+    const foreign = "33333333-3333-4333-8333-333333333333";
+    const request = new Request(
+      `http://shop.test/api/ontos/product-variants/p1?display=quantity&warehouseDisplay=quantity&variantIds=${foreign}&variantDetail=${foreign}`,
+    );
+    const response = await inRequest(() =>
+      GET(request, { params: Promise.resolve({ slug: "p1" }) }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toContain("837");
+    expect(
+      inventoryReads.flatMap(({ body }) => body.variantRefs.map((ref) => ref.resourceId)),
+    ).toEqual([variantId]);
+  });
+
+  it("refreshes the same cached product and its streamed warehouses after each saved revision", async () => {
+    expect(await visit()).toEqual([{ name: "Sklad Praha" }, { name: "Sklad Brno" }]);
+    const quantity = await saveAndVisit("quantity");
+    expect(quantity?.[0]).toEqual({ name: "Sklad Praha", quantity: "837" });
+    const calls = inventoryReads.length;
+    expect(await saveAndVisit("hidden")).toBeUndefined();
+    expect(inventoryReads).toHaveLength(calls);
+    const availability = await saveAndVisit("availability");
+    expect(availability?.[0]).toEqual({ name: "Sklad Praha" });
+  }, 15_000);
+
   it("attaches every warehouse of a linked Catalog Variant in Inventory order", async () => {
     const page = await inRequest(() =>
       readProducts({ pageSize: 1, slug: "p1" }, "full", false, { warehouses: true }),
     );
     expect(page.products[0]?.detail.variants[0]?.stockLocations).toEqual([
-      { name: "Sklad Praha", quantity: "3" },
-      { name: "Sklad Ostrava", quantity: "0" },
+      { name: "Sklad Praha" },
       { name: "Sklad Brno" },
     ]);
     expect(inventoryReads).toHaveLength(1);
@@ -269,8 +314,7 @@ describe("warehouse stock on a product detail read", () => {
       expect(offer).toEqual(variant);
       gate.resolve(true);
       expect(await pendingStockLocations?.locations).toEqual([
-        { name: "Sklad Praha", quantity: "3" },
-        { name: "Sklad Ostrava", quantity: "0" },
+        { name: "Sklad Praha" },
         { name: "Sklad Brno" },
       ]);
     });
@@ -293,7 +337,7 @@ describe("warehouse stock on a product detail read", () => {
     await read();
     answerInventory = false;
     // The place the last list needed is held; the refusal leaves no gap on the pages after it.
-    expect(await read()).toEqual({ lines: 3, locations: [] });
+    expect(await read()).toEqual({ lines: 2, locations: [] });
     expect(await read()).toEqual({ lines: 0, locations: [] });
   });
 });

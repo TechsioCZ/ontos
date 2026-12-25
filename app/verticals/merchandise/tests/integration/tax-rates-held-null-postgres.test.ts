@@ -155,6 +155,16 @@ it.layer(nativeServices, { excludeTestServices: true })(
         yield* migrate(db, migrationOptions(yield* folderUpTo(HELD_NULL_REPAIR, true)));
         expect(yield* headOf(held)).toEqual({ hasKey: true, held: { 'book-it': 10 }, revision: 0 });
         expect(yield* headOf(notHeld)).toEqual({ hasKey: false, held: null, revision: 1 });
+
+        // Run again (a database already repaired, as stage after a manual repair): nothing changes.
+        yield* client.unsafe('delete from drizzle.__drizzle_migrations_demo_merchandise where name = $1', [
+          HELD_NULL_REPAIR,
+        ]);
+        yield* migrate(db, migrationOptions(yield* folderUpTo(HELD_NULL_REPAIR, true)));
+        expect(yield* headOf(notHeld)).toEqual({ hasKey: false, held: null, revision: 1 });
+
+        // Today's storefront query also reads storefront_catalog_settings, added after the repair.
+        yield* migrate(db, migrationOptions(migrations));
         const [heldPricing, heldStaff, heldStorefront] = yield* reads(held);
         expect(heldPricing.held).toEqual({ 'book-it': 10 });
         expect([heldStaff.products.length, heldStorefront.products.length]).toEqual([0, 0]);
@@ -170,15 +180,7 @@ it.layer(nativeServices, { excludeTestServices: true })(
         const [, noCatalogueStaff, noCatalogueStorefront] = yield* reads(noCatalogue);
         expect([noCatalogueStaff.products.length, noCatalogueStorefront.products.length]).toEqual([0, 0]);
 
-        // Run again (a database already repaired, as stage after a manual repair): nothing changes.
-        yield* client.unsafe('delete from drizzle.__drizzle_migrations_demo_merchandise where name = $1', [
-          HELD_NULL_REPAIR,
-        ]);
-        yield* migrate(db, migrationOptions(yield* folderUpTo(HELD_NULL_REPAIR, true)));
-        expect(yield* headOf(notHeld)).toEqual({ hasKey: false, held: null, revision: 1 });
-
         // The functions the expand step leaves in place now write the key as Merchandise decodes it.
-        yield* migrate(db, migrationOptions(migrations));
         yield* insertProduct(held, 'book-it', 10);
         const migratedState = (company: typeof held) =>
           client
