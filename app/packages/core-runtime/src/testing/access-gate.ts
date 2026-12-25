@@ -215,7 +215,9 @@ export const makeTestOperationalScopeAccess = (
 /** A bound gate that never answers: the composition that forgot to install one (fail closed). */
 export const unavailableBoundAccessGate: BoundAccessGate = Object.freeze({
   decide: () => Effect.succeed(scopeDecisionOf('unavailable')),
+  decideMany: (input: readonly GateInput[]) => Effect.succeed(input.map(() => scopeDecisionOf('unavailable'))),
   list: () => Effect.succeed({ decision: scopeDecisionOf('unavailable') }),
+  listMany: listManyOverList(() => Effect.succeed({ decision: scopeDecisionOf('unavailable') })),
   selectableLegalEntities: () => Effect.succeed([]),
 });
 

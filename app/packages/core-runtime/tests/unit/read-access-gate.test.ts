@@ -2,14 +2,17 @@ import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { AccessDecision } from '../../src/access/decision/contract.ts';
+import type { DecisionCheckPort } from '../../src/access/decision/engine.ts';
 import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
 import { evaluateListAccessPredicate } from '../../src/access/decision/list-access.ts';
 import type { ListAccessPredicate, ListRowProjection } from '../../src/access/decision/list-access.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
+import type { AccessDecisionLogEntry } from '../../src/access/enforcement/decision-log.ts';
 import { governedFieldGroups, isPendingFieldGroup } from '../../src/access/enforcement/released-field-group-paths.ts';
 import type { ReleasedFieldEntry } from '../../src/access/enforcement/released-field-group-paths.ts';
 import type { ReleasedFieldPathsService } from '../../src/access/enforcement/released-field-paths.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
+import { listManyOverList } from '../../src/access/enforcement/testing.ts';
 import type { TestGateAnswer } from '../../src/access/enforcement/testing.ts';
 import { CapabilityKeySchema, RecordKeySchema } from '../../src/access/ids.ts';
 import {
@@ -232,8 +235,20 @@ const personRead = (input: {
     () => ({ kind: 'module', moduleId: 'core.shell' }),
   );
 
+/** What a live gate asked the engine and kept as evidence, filled in while a read runs. */
+interface GateObservation {
+  engineCalls: number;
+  readonly rows: AccessDecisionLogEntry[];
+}
+
+const observation = (): GateObservation => ({ engineCalls: 0, rows: [] });
+
 /** The real gate over faked ports: the engine resolves the predicate, nothing is scripted. */
-const liveGate = (spec: AuthoritySpec): BoundAccessGate => {
+const liveGate = (spec: AuthoritySpec, observed: GateObservation = observation()): BoundAccessGate => {
+  const keep = (entries: readonly AccessDecisionLogEntry[]) =>
+    Effect.sync(() => {
+      observed.rows.push(...entries);
+    });
   const authority = makeAuthority(spec);
   const check = makeCheck({
     authority: spec,
@@ -241,8 +256,14 @@ const liveGate = (spec: AuthoritySpec): BoundAccessGate => {
   });
   const ports = {
     candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
-    check: check.port,
-    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
+    check: {
+      checkBulk: (items) =>
+        Effect.suspend(() => {
+          observed.engineCalls += 1;
+          return check.port.checkBulk(items);
+        }),
+    } satisfies DecisionCheckPort,
+    decisionLog: { record: (entry: AccessDecisionLogEntry) => keep([entry]), recordAll: keep },
     intent: { authorityFor: () => authority.port },
     principalKinds: { readKind: () => Effect.succeed(Option.some('human' as const)) },
   };
@@ -263,9 +284,12 @@ const scriptedGate = (answers: Readonly<Record<string, TestGateAnswer>>): BoundA
 /** One gate answer, including the list answer that carries no predicate at all (the gate contract). */
 const answerOf = (outcome: AccessDecision['outcome'], predicate?: ListAccessPredicate): BoundAccessGate => {
   const decision: AccessDecision = { evidence: [], outcome, reasons: [{ code: 'allow.granted' }], selectors: [] };
+  const list = () => Effect.succeed(withOptional({ decision }, 'predicate', predicate));
   return {
     decide: () => Effect.succeed(decision),
-    list: () => Effect.succeed(withOptional({ decision }, 'predicate', predicate)),
+    decideMany: (input) => Effect.succeed(input.map(() => decision)),
+    list,
+    listMany: listManyOverList(list),
     selectableLegalEntities: () => Effect.succeed([]),
   };
 };
@@ -486,6 +510,14 @@ const releasedEntry = (
   };
 };
 
+/** What a grant of the salary group was reviewed to mean under this parent. */
+const salaryMeaning = (parentKey: string, fields: readonly string[]) => ({
+  ...releasedEntry(SALARY_KEY, parentKey, fields),
+  fieldClass: 'salaries',
+  moduleKey: RECORD_MODULE,
+  selectors: [],
+});
+
 /** A published release that names these paths for the salary group, as the runtime reads it (T1-2). */
 const releaseNaming = (...paths: readonly string[]): ReleasedFieldPathsService => ({
   governed: (parentKey, groups) =>
@@ -677,15 +709,30 @@ it.effect('hands the handler the gate\u2019s own field answer, never the request
 
 it.effect('answers a retryable unavailability when a field group cannot be decided (O48b)', () =>
   Effect.gen(function* fieldUnavailable() {
-    const runtime = yield* makeRuntime(
-      scriptedGate({ [PERSON_KEY]: { outcome: 'ALLOWED' }, [SALARY_KEY]: { outcome: 'UNAVAILABLE' } }),
-      evidenceCapture(),
+    const gate = scriptedGate({
+      [LIST_KEY]: { outcome: 'ALLOWED' },
+      [PERSON_KEY]: { outcome: 'ALLOWED' },
+      [SALARY_KEY]: { outcome: 'UNAVAILABLE' },
+    });
+    // A batch that loses an answer decided nothing for that path either.
+    const short: BoundAccessGate = {
+      ...gate,
+      decideMany: () => Effect.succeed([]),
+      listMany: () => Effect.succeed([]),
+    };
+    const failures = yield* Effect.forEach(
+      [gate, short],
+      (accessDecision) =>
+        Effect.gen(function* fieldFailures() {
+          const runtime = yield* makeRuntime(accessDecision, evidenceCapture());
+          return [
+            failureOf(yield* Effect.exit(runRead(runtime, personRead({ withFieldGroup: true })))),
+            failureOf(yield* Effect.exit(runRead(runtime, listRead({ withFieldGroup: true })))),
+          ];
+        }),
+      { concurrency: 1 },
     );
-    expect(
-      Schema.is(ReadPermissionUnavailable)(
-        failureOf(yield* Effect.exit(runRead(runtime, personRead({ withFieldGroup: true })))),
-      ),
-    ).toBe(true);
+    expect(failures.flat().map(Schema.is(ReadPermissionUnavailable))).toEqual([true, true, true, true]);
   }),
 );
 
@@ -840,23 +887,112 @@ it('refuses a record-scoped read that declares field groups without the record t
 
 it.effect('projects a newly published path out until the holder adopts its meaning, retaining the old path', () =>
   Effect.gen(function* pinnedFieldChange() {
-    const field = (fields: readonly string[]) => ({
-      ...releasedEntry(SALARY_KEY, PERSON_KEY, fields),
-      fieldClass: 'salaries',
-      moduleKey: RECORD_MODULE,
-      selectors: [],
-    });
     const holder = liveGate({
       cells: [
         cell({ capability: PERSON_KEY, selector: { _tag: 'all' } }),
         {
           ...cell({ capability: SALARY_KEY, selector: { _tag: 'all' } }),
-          meaning: { current: field(['salary', 'bonus']), pinned: field(['salary']) },
+          meaning: {
+            current: salaryMeaning(PERSON_KEY, ['salary', 'bonus']),
+            pinned: salaryMeaning(PERSON_KEY, ['salary']),
+          },
         },
       ],
     });
     const runtime = yield* makeRuntime(holder, evidenceCapture(), scope, releaseNaming('salary', 'bonus'));
     const read = personRead({ groupFields: ['salary', 'bonus'], withFieldGroup: true });
     expect(yield* runRead(runtime, read)).toEqual({ name: 'Ada', salary: 120_000 });
+  }),
+);
+
+it.effect('decides every field path on its own in one engine call, with one evidence row each', () =>
+  Effect.gen(function* batchedFieldPaths() {
+    const BONUS_KEY = 'core.shell.person.read-bonus';
+    const paths = ['reviewed', 'unreviewed', 'pending', 'withheld'] as const;
+    const groups = [
+      salaryGroup({ fields: ['reviewed', 'unreviewed', 'pending'] }),
+      salaryGroup({ fields: ['withheld'], key: BONUS_KEY }),
+    ];
+    const cases = [
+      { accessKind: 'detail', key: PERSON_KEY },
+      { accessKind: 'list', key: LIST_KEY },
+    ] as const;
+    for (const { accessKind, key } of cases) {
+      const observed: GateObservation = observation();
+      const denied: (readonly (readonly string[])[] | undefined)[] = [];
+      // One held key whose reviewed grant names a single path, one path no release names, and one key not held.
+      const gate = liveGate(
+        {
+          cells: [
+            cell({ capability: key, selector: { _tag: 'all' } }),
+            {
+              ...cell({ capability: SALARY_KEY, selector: { _tag: 'all' } }),
+              meaning: {
+                current: salaryMeaning(key, ['reviewed', 'unreviewed']),
+                pinned: salaryMeaning(key, ['reviewed']),
+              },
+            },
+          ],
+        },
+        observed,
+      );
+      const runtime = yield* makeRuntime(gate, evidenceCapture(), scope, {
+        governed: (parentKey, declared) =>
+          Effect.succeed(
+            governedFieldGroups(parentKey, declared, [
+              releasedEntry(SALARY_KEY, parentKey, ['reviewed', 'unreviewed']),
+              releasedEntry(BONUS_KEY, parentKey, ['withheld']),
+            ]),
+          ),
+      });
+      const registration = defineRead(
+        {
+          accessDeclaration: declarationOf(key),
+          accessFieldGroups: groups,
+          accessKind,
+          entrypoint: entrypointFor(key),
+          evidencePolicy: { captureMode: 'metadata_only', policyKey: `${key}.v1` },
+          inputSchema: Schema.Struct({}),
+          legalEntityScope: 'forbidden',
+          owningModuleKey: 'core.shell',
+          permissionTarget: 'module',
+          policies: [],
+          readKey: key,
+          resultSchema: Schema.Struct({
+            pending: Schema.optionalKey(Schema.String),
+            reviewed: Schema.optionalKey(Schema.String),
+            unreviewed: Schema.optionalKey(Schema.String),
+            withheld: Schema.optionalKey(Schema.String),
+          }),
+          schemaVersion: '1',
+        },
+        (_input, context) => {
+          denied.push(context.deniedFieldPaths);
+          return Effect.succeed({
+            evidence: { resultCount: 1 },
+            result: { pending: 'p', reviewed: 'r', unreviewed: 'u', withheld: 'w' },
+          });
+        },
+        () => Effect.succeed(Object.freeze({})),
+        () => ({ kind: 'module', moduleId: 'core.shell' }),
+      );
+
+      expect(yield* runRead(runtime, registration)).toEqual({ reviewed: 'r' });
+      expect(denied).toEqual([paths.filter((path) => path !== 'reviewed').map((path) => [path])]);
+      // The read's own decision, then one call for all of its paths.
+      expect(observed.engineCalls).toBe(2);
+      expect(
+        observed.rows.map(({ capability, outcome, reasons }) => [
+          capability.capabilityKey,
+          capability.fields,
+          outcome,
+          reasons.map(({ code }) => code),
+        ]),
+      ).toEqual([
+        [SALARY_KEY, ['reviewed'], 'ALLOWED', ['allow.granted']],
+        [SALARY_KEY, ['unreviewed'], 'DENIED', ['deny.insufficient_grant']],
+        [BONUS_KEY, ['withheld'], 'DENIED', ['deny.insufficient_grant']],
+      ]);
+    }
   }),
 );

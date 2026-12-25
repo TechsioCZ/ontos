@@ -164,8 +164,7 @@ it.layer(NodeCrypto.layer)('CRM intake workload admission', (suite) => {
         ] as const) {
           const gate = gateFor(kind, bound);
           const accessDecision = {
-            decide: gate.decide,
-            list: gate.list,
+            ...gate,
             selectableLegalEntities: () => Effect.succeed([legalEntityId]),
           };
           const harness = yield* makeActionTestHarness({
@@ -292,8 +291,7 @@ it.layer(NodeCrypto.layer)('CRM intake workload admission', (suite) => {
           ...owner,
           access: 'allowed',
           accessDecision: {
-            decide: gate.decide,
-            list: gate.list,
+            ...gate,
             selectableLegalEntities: () => Effect.succeed([legalEntityId]),
           },
           services: [

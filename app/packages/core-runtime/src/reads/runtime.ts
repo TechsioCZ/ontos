@@ -88,11 +88,7 @@ import type { BoundAccessGate } from '../operations/access-gate.ts';
 import { bindLiveAccessGate } from '../operations/access-gate.ts';
 import { governByRelease } from '../access/enforcement/released-field-paths.ts';
 import type { ReleasedFieldPathsService } from '../access/enforcement/released-field-paths.ts';
-import {
-  individualFieldPaths,
-  isPendingFieldGroup,
-  pendingFieldDecision,
-} from '../access/enforcement/released-field-group-paths.ts';
+import { individualFieldPaths, isPendingFieldGroup } from '../access/enforcement/released-field-group-paths.ts';
 import type { ActionPolicyTarget } from '../actions/policy.ts';
 import { transportIdentifier } from '../actions/string-schemas.ts';
 import { recoverSqlTransactionError } from '../actions/repository.ts';
@@ -1293,18 +1289,14 @@ const unavailableReadComposition = (cause?: unknown) =>
  * instant, whatever scope or `now` the caller put on it, and the joined intent reads it triggers
  * (memberships, assignments, delegations, connections) are evaluated at the same instant. The instant
  * is captured as epoch milliseconds, so each question and each `now` read gets its own fresh `Date`:
- * a caller that mutates one cannot move another. A gate without batch support binds no Shell access.
+ * a caller that mutates one cannot move another.
  */
 export const bindShellSystemReadAccess = (
   gate: BoundAccessGate,
   transaction: CoreTransaction,
   scope: OperationalScope,
   operationAt: DateTime.Utc,
-): ShellSystemReadAccess | undefined => {
-  const { decideMany, listMany } = gate;
-  if (decideMany === undefined || listMany === undefined) {
-    return undefined;
-  }
+): ShellSystemReadAccess => {
   const trustedMillis = DateTime.toEpochMillis(operationAt);
   const trustedInstant = DateTime.makeUnsafe(trustedMillis);
   const trustedNow = () => DateTime.toDateUtc(trustedInstant);
@@ -1315,9 +1307,9 @@ export const bindShellSystemReadAccess = (
   });
   return Object.freeze({
     decide: (question: GateInput) => gate.decide(bound(question), transaction, trustedInstant),
-    decideMany: (questions: readonly GateInput[]) => decideMany(questions.map(bound), transaction, trustedInstant),
+    decideMany: (questions: readonly GateInput[]) => gate.decideMany(questions.map(bound), transaction, trustedInstant),
     list: (question: ListGateInput) => gate.list(bound(question), transaction, trustedInstant),
-    listMany: (questions: readonly ListManyInput[]) => listMany(questions.map(bound), transaction, trustedInstant),
+    listMany: (questions: readonly ListManyInput[]) => gate.listMany(questions.map(bound), transaction, trustedInstant),
     get now() {
       return trustedNow();
     },
@@ -1334,19 +1326,17 @@ export const bindRunFormShellSystemReadAccess = (
   gate: BoundAccessGate,
   opening: OwnerTransactionOpening,
   scope: OperationalScope,
-): ShellSystemReadAccess | undefined => {
+): ShellSystemReadAccess => {
   const access = bindShellSystemReadAccess(gate, opening.transaction, scope, opening.operationAt);
-  return access === undefined
-    ? undefined
-    : Object.freeze({
-        decide: (question: GateInput) => opening.whileOpen(access.decide(question)),
-        decideMany: (questions: readonly GateInput[]) => opening.whileOpen(access.decideMany(questions)),
-        list: (question: ListGateInput) => opening.whileOpen(access.list(question)),
-        listMany: (questions: readonly ListManyInput[]) => opening.whileOpen(access.listMany(questions)),
-        get now() {
-          return access.now;
-        },
-      });
+  return Object.freeze({
+    decide: (question: GateInput) => opening.whileOpen(access.decide(question)),
+    decideMany: (questions: readonly GateInput[]) => opening.whileOpen(access.decideMany(questions)),
+    list: (question: ListGateInput) => opening.whileOpen(access.list(question)),
+    listMany: (questions: readonly ListManyInput[]) => opening.whileOpen(access.listMany(questions)),
+    get now() {
+      return access.now;
+    },
+  });
 };
 
 const fenceReadRevision = Effect.fn('ReadRuntime.fenceNativeRevision')(function* fenceNativeRevision(
@@ -1780,53 +1770,40 @@ const readRuntimeFromDependencies = <
       }
       const rowScoped = ROW_SCOPED_READ_ACCESS_KINDS.has(descriptor.accessKind);
       const parentRead = parentReadOf(readTarget, parent);
-      const answers = yield* Effect.forEach(
-        groups,
-        (group) => {
-          if (isPendingFieldGroup(group)) {
-            return Effect.succeed(pendingFieldDecision);
-          }
-          // A group rides its read's caller contract: a relayed or workload caller the read admits is
-          // decided on the group, not refused for a carrier that names no actor (D6).
-          const carrier = withOptional({ ...accessCarrier, accessDeclaration: group }, 'accessActor', fieldGroupActor);
-          return rowScoped
-            ? accessDecision
-                .list({ carrier, legalEntityScope: descriptor.legalEntityScope, now: decidedAt, scope: readScope })
-                .pipe(Effect.map((listing) => listing.decision))
-            : accessDecision.decide(
-                withOptionalProperty(
-                  withOptionalProperty(
-                    {
-                      carrier,
-                      legalEntityScope: descriptor.legalEntityScope,
-                      now: decidedAt,
-                      scope: readScope,
-                    },
-                    parentRead !== undefined,
-                    'parentRead',
-                    parentRead,
-                    {},
-                  ),
-                  Option.isSome(readTarget),
-                  'target',
-                  Option.getOrUndefined(readTarget),
-                  {},
-                ),
-              );
-        },
-        { concurrency: 1 },
-      );
-      const unavailable = answers.some((answer) => answer.outcome === 'UNAVAILABLE');
-      if (unavailable) {
-        // An unreadable field decision is retryable, never a silent projection (O48b).
+      // A pending path is denied without asking. Every other path stays one question of one batch, never one
+      // question per key: the engine checks each path against the reviewed grant.
+      const asked = groups.filter((group) => !isPendingFieldGroup(group));
+      const questions = asked.map((group) => ({
+        // A group rides its read's caller contract: a relayed or workload caller the read admits is
+        // decided on the group, not refused for a carrier that names no actor (D6).
+        carrier: withOptional({ ...accessCarrier, accessDeclaration: group }, 'accessActor', fieldGroupActor),
+        legalEntityScope: descriptor.legalEntityScope,
+        now: decidedAt,
+        scope: readScope,
+      }));
+      // Only the decision of a list answer is read here, and the projected dimensions classify only its predicate.
+      const answers = rowScoped
+        ? (yield* accessDecision.listMany(questions.map((question) => ({ ...question, projectedDimensions: [] })))).map(
+            ({ decision }) => decision,
+          )
+        : yield* accessDecision.decideMany(
+            questions.map((question) =>
+              withOptional(
+                withOptional(question, 'parentRead', parentRead),
+                'target',
+                Option.getOrUndefined(readTarget),
+              ),
+            ),
+          );
+      if (answers.length !== asked.length || answers.some(({ outcome }) => outcome === 'UNAVAILABLE')) {
+        // An unreadable or missing field decision is retryable, never a silent projection (O48b).
         return yield* new ReadPermissionUnavailable({
           code: 'read_permission_unavailable',
           reason: 'Read field authorization is temporarily unavailable',
         });
       }
-      return groups.flatMap((group, index) =>
-        answers[index]?.outcome === 'ALLOWED' ? [] : group.fields.map((field) => field.split('.')),
-      );
+      const allowed = new Set(asked.filter((_group, index) => answers[index]?.outcome === 'ALLOWED'));
+      return groups.flatMap((group) => (allowed.has(group) ? [] : group.fields.map((field) => field.split('.'))));
     });
 
     /**

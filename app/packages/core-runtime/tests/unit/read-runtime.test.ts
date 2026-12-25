@@ -2136,7 +2136,9 @@ const agentConnectionScope = {
 /** The v2 gate as the agent finds it: only the company list matters, every other question would be a bug here. */
 const agentSelectionGate = (selectable: readonly string[]): BoundAccessGate => ({
   decide: () => Effect.die('a legacy read never asks the gate for a decision'),
+  decideMany: () => Effect.die('a legacy read never asks the gate for a decision'),
   list: () => Effect.die('a legacy read never asks the gate for a listing'),
+  listMany: () => Effect.die('a legacy read never asks the gate for a listing'),
   selectableLegalEntities: () => Effect.succeed(selectable.map((id) => LegalEntityIdSchema.make(id))),
 });
 
@@ -3398,7 +3400,9 @@ const allowingGate = (decidedIn: (transaction: CoreTransaction | undefined) => v
         selectors: [],
       };
     }),
+  decideMany: () => Effect.die('the identity read declares no field group'),
   list: () => Effect.die('the identity read is not row-scoped'),
+  listMany: () => Effect.die('the identity read is not row-scoped'),
   selectableLegalEntities: () => Effect.succeed([]),
 });
 

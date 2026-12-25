@@ -482,49 +482,37 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
     selectedWorkloads === undefined
       ? answer
       : sealSelectedWorkloadDecision(answer, { carrier: input.carrier, scope: input.scope }, selectedWorkloads);
-  const sealedGate: BoundAccessGate = {
+  const sealedScriptedGate: BoundAccessGate = {
     ...baseGate,
     decide: (input, transaction) =>
       baseGate.decide(input, transaction).pipe(Effect.map((answer) => sealSelected(input, answer))),
+    decideMany: (inputs, transaction) =>
+      baseGate.decideMany(inputs, transaction).pipe(
+        Effect.map((answers) =>
+          answers.map((answer, at) => {
+            const input = inputs[at];
+            return input === undefined ? answer : sealSelected(input, answer);
+          }),
+        ),
+      ),
   };
-  const { decideMany: decideManyOf } = baseGate;
-  const sealedScriptedGate: BoundAccessGate =
-    decideManyOf === undefined
-      ? sealedGate
-      : {
-          ...sealedGate,
-          decideMany: (inputs, transaction) =>
-            decideManyOf(inputs, transaction).pipe(
-              Effect.map((answers) =>
-                answers.map((answer, at) => {
-                  const input = inputs[at];
-                  return input === undefined ? answer : sealSelected(input, answer);
-                }),
-              ),
-            ),
-        };
   // The same scripted gate answers the runtime and any owner code that asks the gate itself (O62).
   const scriptedGate = { accessDecision: scripted.accessDecision, bound: sealedScriptedGate };
   const runtimeGate = options.accessDecision ?? scriptedGate.bound;
   const observe = (transaction: CoreTransaction | undefined) => {
     gateTransactions.push(transaction === undefined ? 'none' : 'owned');
   };
-  const observedGate: BoundAccessGate = {
+  const accessDecision: BoundAccessGate = {
     ...runtimeGate,
     decide: (input, transaction) =>
       Effect.sync(() => observe(transaction)).pipe(Effect.andThen(runtimeGate.decide(input, transaction))),
+    decideMany: (inputs, transaction) =>
+      Effect.sync(() => observe(transaction)).pipe(Effect.andThen(runtimeGate.decideMany(inputs, transaction))),
     list: (input, transaction) =>
       Effect.sync(() => observe(transaction)).pipe(Effect.andThen(runtimeGate.list(input, transaction))),
+    listMany: (inputs, transaction) =>
+      Effect.sync(() => observe(transaction)).pipe(Effect.andThen(runtimeGate.listMany(inputs, transaction))),
   };
-  const { decideMany } = runtimeGate;
-  const accessDecision: BoundAccessGate =
-    decideMany === undefined
-      ? observedGate
-      : {
-          ...observedGate,
-          decideMany: (inputs, transaction) =>
-            Effect.sync(() => observe(transaction)).pipe(Effect.andThen(decideMany(inputs, transaction))),
-        };
   let runtimeOptions: ReadRuntimeOptions = {
     accessDecision,
     databaseIdentities,
