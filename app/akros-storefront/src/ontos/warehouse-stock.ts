@@ -2,7 +2,7 @@ import "server-only";
 import { isOperationError } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { Console, Option, Schema } from "effect";
-import type { CatalogStockLocation } from "@/ontos/catalog-types";
+import type { CatalogStockLocation, PendingStockLocations } from "@/ontos/catalog-types";
 import { getConfig } from "./config";
 import type { ProductPage } from "./catalog-projection";
 import { storefrontRead } from "./gateway";
@@ -146,6 +146,12 @@ const readStockLocations = async (
   return locations;
 };
 
+const reportFailure = (reason: string) => {
+  storefrontRuntime.runSync(
+    Console.error(`[ontos] warehouse stock failed (${reason}); shown without warehouse list`),
+  );
+};
+
 export const withWarehouseStock = async (
   page: ProductPage,
   operation: Operation,
@@ -166,11 +172,57 @@ export const withWarehouseStock = async (
     if (isOperationError(error)) {
       throw error;
     }
-    storefrontRuntime.runSync(
-      Console.error(
-        `[ontos] warehouse stock failed (${String(error)}); shown without warehouse list`,
-      ),
-    );
+    reportFailure(String(error));
     return page;
   }
+};
+
+// The most warehouses the last answer listed for one unit, none after a refusal: a page holds that many lines free, so
+// an arriving list moves nothing and a shop without the list shows no gap.
+let expectedLines = 0;
+
+/**
+ * One read of the warehouses of the units a page shows, which its render does not wait for: the answer gives a unit
+ * its own pending list to stream in. It belongs to `operation`, so a shopper who leaves cancels it.
+ */
+export const pendingWarehouseStock = (
+  units: readonly { catalogVariantId?: string }[],
+  operation: Operation,
+) => {
+  const variantIds = [...new Set(units.flatMap((unit) => unit.catalogVariantId ?? []))];
+  const customerConfigurationId = customerConfigurationIdOf();
+  if (variantIds.length === 0 || customerConfigurationId === undefined) {
+    return <Unit>(unit: Unit): Unit => unit;
+  }
+  const lines = expectedLines;
+  const read = async () => {
+    try {
+      const found = await readStockLocations(customerConfigurationId, variantIds, operation);
+      expectedLines = Math.max(0, ...[...found.values()].map((locations) => locations.length));
+      return found;
+    } catch (error) {
+      if (!operation.signal.aborted) {
+        expectedLines = 0;
+        reportFailure(String(error));
+      }
+      return new Map<string, CatalogStockLocation[]>();
+    }
+  };
+  const answer = read();
+  const id = crypto.randomUUID();
+  const locationsOf = async (variantId: string) => {
+    const found = await answer;
+    return found.get(variantId) ?? [];
+  };
+  return <
+    Unit extends { catalogVariantId?: string; pendingStockLocations?: PendingStockLocations },
+  >(
+    unit: Unit,
+  ): Unit =>
+    unit.catalogVariantId === undefined
+      ? unit
+      : {
+          ...unit,
+          pendingStockLocations: { id, lines, locations: locationsOf(unit.catalogVariantId) },
+        };
 };

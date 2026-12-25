@@ -130,6 +130,7 @@ const VariantDetailBody = ({
           locale={money.locale}
           locations={variant.stockLocations}
           mode="detail"
+          pending={variant.pendingStockLocations}
           unit={variant.unit}
         />
         <div className="sf-variant-detail__price">
