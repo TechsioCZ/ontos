@@ -269,7 +269,7 @@ const coverageMatches = (proofs: CommitDirect['proofs'], bundle: DirectBundle, n
 
 const sameSubmission = Schema.toEquivalence(CommitAuthoritySchema.fields.submissionProof);
 export const validCommitAuthority = (
-  { authority, binding, expectedRevision }: CommitDirect,
+  { authority, binding, expectedRevision }: Pick<CommitDirect, 'authority' | 'binding' | 'expectedRevision'>,
   bundle: DirectBundle,
   now: string,
 ) =>

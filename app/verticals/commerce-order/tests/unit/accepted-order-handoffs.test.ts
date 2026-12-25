@@ -4,7 +4,7 @@ import { expect, it } from 'effect-rstest';
 import { DirectBundleSchema } from '../../shared/domain/direct-order.ts';
 import { acceptedOrderHandoff } from '../../src/services/accepted-order-handoffs.ts';
 import { directBundleHash } from '../../src/services/direct-order-persistence.ts';
-import { directOrderInput } from '../support/direct-order.ts';
+import { directOrderInput, storedDirectEvidence } from '../support/direct-order.ts';
 import { verifiedScope } from '../support/verified-gateway-scope.ts';
 
 const tenantId = '33333333-3333-4333-8333-333333333333';
@@ -42,6 +42,7 @@ const record = Effect.fn('Test.record')(function* record(withPrivacy: boolean) {
       bundle: yield* Schema.encodeEffect(Schema.toCodecJson(DirectBundleSchema))(bundle),
       bundleApprovalRequestId: null,
       buyerPrincipalId: null,
+      commitmentCorrelationId: binding.submissionId,
       committedAt: DateTime.toDateUtc(committedAt),
       consumptionIntent: null,
       orderId,
@@ -52,7 +53,7 @@ const record = Effect.fn('Test.record')(function* record(withPrivacy: boolean) {
         committedAt: DateTime.formatIso(committedAt),
         orderNumber,
         orderRef,
-        paymentAuthorizationId: commit.proofs.payment.authorizationId,
+        ...storedDirectEvidence(commit, binding.bundleHash),
         version: 'accepted-order.v2',
       },
     },

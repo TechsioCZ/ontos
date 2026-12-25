@@ -197,6 +197,7 @@ const pricingMatches = (c: AcceptedCommercial, p: AcceptedPurchase, d: Decision)
   );
 };
 
+const methodFor = { PICKUP: 'PICKUP', POSTAL: 'HOME_DELIVERY' } as const;
 const deliveryMatches = (c: AcceptedCommercial, p: AcceptedPurchase, d: Decision) => {
   const { delivery } = c;
   const ref = d.purchaseBinding.shippingSourceRef;
@@ -211,6 +212,7 @@ const deliveryMatches = (c: AcceptedCommercial, p: AcceptedPurchase, d: Decision
   const allocation = d.shippingAllocation;
   return (
     p.deliveryDestination.result === 'DELIVERY_DESTINATION_RESOLVED' &&
+    delivery.method === methodFor[p.deliveryDestination.destination.kind] &&
     delivery.destinationRef === p.deliveryDestination.evidence.id &&
     matchesOrigin(delivery, c) &&
     Predicate.isTagged(source, 'CURRENT') &&

@@ -29,6 +29,7 @@ import {
 } from '../../src/services/order-commitment-persistence.ts';
 import { allocateOrderNumber } from '../../src/services/order-number.ts';
 import {
+  storedApprovalEvidence,
   gatewayBuyerPrincipalId,
   gatewayConfirmation,
   gatewayOrderRef,
@@ -91,6 +92,12 @@ const seedOrder = Effect.fn('OrderRecordsTest.seedOrder')(function* seedOrder(
     "insert into commerce_order.commitment_attempts(tenant_id,legal_entity_id,attempt_id,bundle_id,bundle_hash,buyer_principal_id,commitment_correlation_id,created_at,updated_at,revision,status) values($1,$2,$3,$4,$5,$6,$3,now(),now(),1,'READY')",
     [...scope, `attempt-${order.key}`, `bundle-${order.key}`, bundleHash, order.buyerPrincipalId],
   );
+  const binding = {
+    attemptRef: { ...fixture.attempt.binding.attemptRef, resourceId: `attempt-${order.key}` },
+    bundleHash,
+    bundleRef,
+    bundleVersion: identity.bundleVersion,
+  };
   const columns = order.orderNumber === undefined ? '' : ',order_number,committed_at';
   const parameters = order.orderNumber === undefined ? '' : ',$7,$8';
   yield* admin.unsafe(
@@ -103,12 +110,8 @@ const seedOrder = Effect.fn('OrderRecordsTest.seedOrder')(function* seedOrder(
       JSON.stringify({
         acceptedAt: identity.orderCommitmentTime,
         approvalRequestRef,
-        binding: {
-          attemptRef: { ...fixture.attempt.binding.attemptRef, resourceId: `attempt-${order.key}` },
-          bundleHash,
-          bundleRef,
-          bundleVersion: identity.bundleVersion,
-        },
+        binding,
+        ...storedApprovalEvidence(order.buyerPrincipalId, `attempt-${order.key}`, approvalRequestRef, binding),
         committedAt: DateTime.formatIso(order.committedAt),
         consumptionIntent: `consume:${order.key}`,
         orderRef: { ...gatewayOrderRef, resourceId: `order-${order.key}` },

@@ -10,7 +10,7 @@ import { expect, it } from 'effect-rstest';
 import { prepareOrderCommitmentAction } from '../../src/actions/prepare-order-commitment.action.ts';
 import { commitOrderAction } from '../../src/actions/commit-order.action.ts';
 import { directBundleHash } from '../../src/services/direct-order-persistence.ts';
-import { orderDetailRows } from '../../src/services/order-staff-records.ts';
+import { orderDetailRows, readGrantedOrderLine } from '../../src/services/order-staff-records.ts';
 import { directOrderInput } from '../support/direct-order.ts';
 import { inScope, orderRecordsLayer } from '../support/order-records-database.ts';
 
@@ -110,6 +110,21 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
             },
           },
         ]);
+        const orderId = result.orderRef.resourceId;
+        const grant = {
+          allowed: true,
+          legalEntityId: commit.binding.legalEntityId,
+          lineId: 'line-2',
+          orderId,
+          principalId: scope.principalId,
+          tenantId: scope.tenantId,
+        };
+        const select = (lineId?: string, id = orderId) =>
+          inScope(scope, (tx) => readGrantedOrderLine(tx, scope, id, lineId, grant));
+        expect(yield* select('line-2')).toEqual(rows[0]?.record.lines[1]);
+        expect(yield* select('line-1')).toBeNull();
+        expect(yield* select()).toBeNull();
+        expect(yield* select('line-2', 'other')).toBeNull();
         for (const line of rows[0]?.record.lines ?? []) {
           expect((yield* detail(line.lineId))[0]?.record.lines).toEqual([line]);
         }
@@ -125,6 +140,18 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       const { result } = yield* request(scope, (s) => s.commit(commit));
       const detail = inScope(scope, (tx) => orderDetailRows(tx, result.orderRef.resourceId));
       const before = yield* detail;
+      const { buyer } = prepare.bundle.purchase;
+      const original = { partyId: buyer.partyId, profileId: buyer.profileId };
+      const grant = {
+        allowed: true,
+        legalEntityId: commit.binding.legalEntityId,
+        lineId: 'line-1',
+        orderId: result.orderRef.resourceId,
+        principalId: scope.principalId,
+        tenantId: scope.tenantId,
+      };
+      const read = inScope(scope, (tx) => readGrantedOrderLine(tx, scope, grant.orderId, grant.lineId, grant));
+      expect(yield* read).toEqual(before[0]?.record.lines[0]);
       const { commercial, purchase } = prepare.bundle;
       expect(before).toMatchObject([
         {
@@ -144,12 +171,17 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         name: '60 dní',
         semantics: { ...resolution.definition.semantics, days: 60 },
       });
+      Object.assign(buyer, { partyId: 'corrected', profileId: 'replacement' });
+      Object.assign(commercial.pricing.lines[0].publishedLineValue, { amount: '1500' });
       Object.assign(purchase.invoiceRecipient.address, { street: 'Main 2' });
       Object.assign(purchase.confirmation, { email: 'new@example.test' });
       Object.assign(purchase.lines[0], { language: 'en', name: 'Desk' });
       Object.assign(commercial.delivery, { name: 'Other', price: { amount: '200', currency: 'CZK' } });
       yield* TestClock.adjust('1 day');
       expect(yield* detail).toEqual(before);
+      expect(yield* read).toEqual(before[0]?.record.lines[0]);
+      grant.allowed = false;
+      expect(yield* read).toBeNull();
       expect(yield* history(scope)).toMatchObject([
         {
           bundle: {
@@ -159,8 +191,10 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
                 name: 'Faktura',
                 resolution: { definition: { name: '30 dní', semantics: { days: 30, kind: 'NET_DAYS' } } },
               },
+              pricing: { lines: [{ publishedLineValue: { amount: '1000' } }] },
             },
             purchase: {
+              buyer: original,
               confirmation: { email: 'buyer@example.test', purpose: 'ORDER_CONFIRMATION' },
               invoiceRecipient: { address: { street: 'Main 1' } },
             },

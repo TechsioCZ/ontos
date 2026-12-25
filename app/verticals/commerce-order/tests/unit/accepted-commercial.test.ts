@@ -101,6 +101,13 @@ it('binds payment on pickup to the selected place and its collection capability'
     },
   });
   const c = commercialScenario(p, 'free');
+  const prepaidPickup = Schema.decodeUnknownSync(AcceptedCommercialSchema)({
+    ...c,
+    delivery: { ...c.delivery, method: 'PICKUP' },
+  });
+  expect(isAcceptedCommercialValid(prepaidPickup, p, t)).toBe(true);
+  expect(isAcceptedCommercialValid(prepaidPickup, base, t)).toBe(false);
+  expect(isAcceptedCommercialValid(c, p, t)).toBe(false);
   const collectionRef = 'pay-at-shop';
   const pickup = Schema.decodeUnknownSync(AcceptedCommercialSchema)({
     ...c,

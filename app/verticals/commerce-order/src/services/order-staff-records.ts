@@ -1,4 +1,4 @@
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, asc, eq, gt } from 'drizzle-orm';
 import { orderCancellations as changes } from '../db/order-cancellations.ts';
 import { OrderCommitmentRejected } from '../../shared/domain/order-commitment.ts';
@@ -163,4 +163,42 @@ export const orderDetailRows = Effect.fn('OrderStaffRecords.detail')(function* d
   );
   const record = yield* Schema.decodeUnknownEffect(Schema.toType(OrderStaffRecordSchema))({ ...row.record, lines });
   return [{ ...row, record }];
+});
+
+/** A current owner decision for this exact historical line, supplied by the
+ * downstream authorization boundary, never by the request or the Order detail API. */
+interface LineGrant {
+  readonly allowed: boolean;
+  readonly legalEntityId: string;
+  readonly lineId: string;
+  readonly orderId: string;
+  readonly principalId: string;
+  readonly tenantId: string;
+}
+
+export const readGrantedOrderLine = Effect.fn('Order.readGrantedLine')(function* readGrantedLine(
+  transaction: ScopedTransactionExecutor,
+  caller: OperationalScope,
+  orderId: string,
+  lineId: string | undefined,
+  grant: LineGrant | undefined,
+) {
+  const { scope } = transaction;
+  if (
+    lineId === undefined ||
+    lineId.length === 0 ||
+    caller.tenantId !== scope.tenantId ||
+    caller.legalEntityId !== scope.legalEntityId ||
+    grant?.allowed !== true ||
+    grant.tenantId !== scope.tenantId ||
+    grant.legalEntityId !== scope.legalEntityId ||
+    grant.principalId !== caller.principalId ||
+    grant.orderId !== orderId ||
+    grant.lineId !== lineId
+  ) {
+    return null;
+  }
+  const [row] = yield* orderDetailRows(transaction, orderId, lineId);
+  const lines = row?.record.lines;
+  return lines?.length === 1 && lines[0].lineId === lineId ? lines[0] : null;
 });

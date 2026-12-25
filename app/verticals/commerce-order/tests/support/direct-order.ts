@@ -214,3 +214,14 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
   });
   return { commit, prepare: { binding, bundle } };
 });
+
+export const storedDirectEvidence = (commit: typeof CommitDirectSchema.Type, bundleHash: string) => ({
+  authority: Schema.encodeSync(CommitDirectSchema.fields.authority)({ ...commit.authority, bundleHash }),
+  expectedRevision: commit.expectedRevision,
+  paymentAuthorizationId: commit.proofs.payment.authorizationId,
+  proofSetId: commit.proofs.proofSetId,
+  recordedBy: 'order-gate',
+  requestId: commit.proofs.requestId,
+  revision: commit.expectedRevision + 1,
+  status: 'COMMITTED',
+});
