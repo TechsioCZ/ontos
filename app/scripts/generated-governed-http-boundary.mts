@@ -18,6 +18,7 @@ import type {
 import { strictSuccessGroupReceiver } from './strict-success-parse-options.mts';
 import {
   DelimiterDepth,
+  firstTopLevelSeparator,
   matchingDelimiter,
   separatedSource,
   topLevelSeparators,
@@ -78,6 +79,7 @@ import {
   toPascalCase,
   validRuntimeDeclarationViews,
 } from './scaffolding/shared.mts';
+import { analyzedOncePerSource } from './source-analysis.mts';
 
 const GOVERNED_API_SLOT_END = '// </generated-governed-http-api-additions>';
 const GOVERNED_API_SLOT_START = '// <generated-governed-http-api-additions>';
@@ -137,20 +139,11 @@ const matchingDelimiterEnd = (source: string, start: number, opening: string, cl
 
 interface SourceDepthAnalysis {
   readonly code: string;
-  readonly codePositions: Map<number, boolean>;
   readonly comments: string;
   readonly prefixDepths: Int32Array;
 }
 
-// Source strings are immutable cache keys. Bound retained analyses because scripts may validate
-// many disposable owners in one process; repeated contributions reuse the same owner sources.
-const sourceDepthAnalyses = new Map<string, SourceDepthAnalysis>();
-const MAX_SOURCE_DEPTH_ANALYSES = 32;
-const sourceDepthAnalysis = (source: string): SourceDepthAnalysis => {
-  const cached = sourceDepthAnalyses.get(source);
-  if (cached !== undefined) {
-    return cached;
-  }
+const sourceDepthAnalysis = analyzedOncePerSource((source): SourceDepthAnalysis => {
   const code = maskNonCode(source);
   const prefixDepths = new Int32Array(code.length + 1);
   let depth = 0;
@@ -163,21 +156,8 @@ const sourceDepthAnalysis = (source: string): SourceDepthAnalysis => {
     }
     prefixDepths[index + 1] = depth;
   }
-  if (sourceDepthAnalyses.size >= MAX_SOURCE_DEPTH_ANALYSES) {
-    const oldest = sourceDepthAnalyses.keys().next().value;
-    if (oldest !== undefined) {
-      sourceDepthAnalyses.delete(oldest);
-    }
-  }
-  const analysis: SourceDepthAnalysis = {
-    code,
-    codePositions: new Map(),
-    comments: maskNonCode(source, true),
-    prefixDepths,
-  };
-  sourceDepthAnalyses.set(source, analysis);
-  return analysis;
-};
+  return { code, comments: maskNonCode(source, true), prefixDepths };
+});
 
 const maskComments = (source: string): string => sourceDepthAnalysis(source).comments;
 
@@ -288,15 +268,8 @@ const wholeCallArguments = (
 const codeDepthBeforePosition = (source: string, target: number): number =>
   sourceDepthAnalysis(source).prefixDepths[target] ?? 0;
 
-const codeDepthAtPosition = (source: string, target: number): number | undefined => {
-  const analysis = sourceDepthAnalysis(source);
-  let codePosition = analysis.codePositions.get(target);
-  if (codePosition === undefined) {
-    codePosition = isCodePosition(source, target);
-    analysis.codePositions.set(target, codePosition);
-  }
-  return codePosition ? codeDepthBeforePosition(source, target) : undefined;
-};
+const codeDepthAtPosition = (source: string, target: number): number | undefined =>
+  isCodePosition(source, target) ? codeDepthBeforePosition(source, target) : undefined;
 
 const isTopLevelCodePosition = (source: string, target: number): boolean => codeDepthAtPosition(source, target) === 0;
 
@@ -321,7 +294,7 @@ const assignedExpressionRange = (source: string, declaration: RegExp): SourceRan
     return undefined;
   }
   const start = match.index + match[0].length;
-  const [index] = topLevelSeparators(structure, ';', start);
+  const index = firstTopLevelSeparator(structure, ';', start);
   if (index === undefined) {
     return undefined;
   }
@@ -355,7 +328,7 @@ const constInitializerRange = (source: string, name: string): SourceRange | unde
   if (equals === undefined) {
     return undefined;
   }
-  const [end] = topLevelSeparators(structure, ';', equals + 1);
+  const end = firstTopLevelSeparator(structure, ';', equals + 1);
   if (end === undefined) {
     return undefined;
   }
@@ -399,7 +372,7 @@ const hasBalancedArrowCallback = (source: string): boolean => {
   if (suffix.startsWith('=>')) {
     return true;
   }
-  const [arrow] = topLevelSeparators(maskNonCode(suffix), '=', 0, suffix.length, true);
+  const arrow = firstTopLevelSeparator(maskNonCode(suffix), '=', 0, suffix.length, true);
   return suffix.startsWith(':') && arrow !== undefined && suffix.slice(arrow, arrow + 2) === '=>';
 };
 
@@ -869,7 +842,7 @@ const slotIsInsideMountedLayer = (
 // A trailing slot comment may precede an ASI-terminated root. Stop at the next
 // top-level export rather than swallowing that declaration into the fluent expression.
 const apiStatementEnd = (source: string, start: number): number | undefined => {
-  const [semicolon] = topLevelSeparators(maskNonCode(source), ';', start);
+  const semicolon = firstTopLevelSeparator(maskNonCode(source), ';', start);
   const nextExport = [...maskComments(source).matchAll(/\bexport\s/gu)].find(
     (match) => match.index > start && isTopLevelCodePosition(source, match.index),
   )?.index;
@@ -883,7 +856,7 @@ const governedApiDeclarationPrefix = (binding: string): string =>
   `export const ${binding}(?:\\s*:\\s*[A-Za-z][A-Za-z0-9]*(?:\\.[A-Za-z][A-Za-z0-9]*)*)?\\s*=\\s*`;
 
 /** Resolve the actual exported root containing the generated slot, never an alias or decoy. */
-export const governedApiBinding = (source: string): string | undefined => {
+export const governedApiBinding = analyzedOncePerSource((source): string | undefined => {
   const slot = generatedSlotRange(source, GOVERNED_API_SLOT_START, GOVERNED_API_SLOT_END);
   if (slot === undefined) {
     return undefined;
@@ -907,7 +880,7 @@ export const governedApiBinding = (source: string): string | undefined => {
       : [];
   });
   return candidates.length === 1 ? candidates[0] : undefined;
-};
+});
 
 const hasClosedHeaderParseTail = (source: string, tail: string, closing: string): boolean =>
   [EFFECT_CLIENT_MODULE, HTTP_API_CONTRACT_MODULE].some((module) =>
@@ -932,7 +905,7 @@ const hasGovernedApiPrefixAnnotations = (prefix: string): boolean => {
   );
 };
 
-const governedSharedApiRoot = (source: string): SourceRange | undefined => {
+const governedSharedApiRoot = analyzedOncePerSource((source): SourceRange | undefined => {
   const binding = governedApiBinding(source);
   const apiRoot =
     binding === undefined
@@ -967,7 +940,7 @@ const governedSharedApiRoot = (source: string): SourceRange | undefined => {
     (hasStableIdentityTail || hasClosedHeaderParseTail(source, closedTail, closing))
     ? apiRoot
     : undefined;
-};
+});
 
 const hasGovernedSharedApiRoot = (source: string): boolean => governedSharedApiRoot(source) !== undefined;
 
@@ -2410,7 +2383,7 @@ const nativeReadFactoryAnnotationBinding = (source: string, annotation: string):
   const argumentsSource = nativeType?.groups?.['arguments'];
   const imported = binding === undefined ? undefined : namedSourceImport(source, binding, true);
   return argumentsSource !== undefined &&
-    topLevelSeparators(maskNonCode(argumentsSource), '>', 0, argumentsSource.length, true)[0] ===
+    firstTopLevelSeparator(maskNonCode(argumentsSource), '>', 0, argumentsSource.length, true) ===
       argumentsSource.length - 1 &&
     imported?.imported === 'ReadServiceFactory' &&
     imported.modulePath === CORE_RUNTIME_MODULE
@@ -2626,7 +2599,7 @@ const hasNativeReadServiceFactoryExport = (source: string, binding: string): boo
     return false;
   }
   const annotationStart = declaration.index + declaration[0].length;
-  const [separator] = topLevelSeparators(maskNonCode(source), '=;', annotationStart, source.length, true);
+  const separator = firstTopLevelSeparator(maskNonCode(source), '=;', annotationStart, source.length, true);
   if (separator === undefined || source.charAt(separator) !== '=') {
     return false;
   }
@@ -2637,7 +2610,7 @@ const hasNativeReadServiceFactoryExport = (source: string, binding: string): boo
   const nativeImport = typeBinding === undefined ? undefined : namedSourceImport(source, typeBinding, true);
   return (
     argumentsSource !== undefined &&
-    topLevelSeparators(maskNonCode(argumentsSource), '>', 0, argumentsSource.length, true)[0] ===
+    firstTopLevelSeparator(maskNonCode(argumentsSource), '>', 0, argumentsSource.length, true) ===
       argumentsSource.length - 1 &&
     nativeImport?.imported === 'ReadServiceFactory' &&
     nativeImport.modulePath === CORE_RUNTIME_MODULE &&
@@ -3127,7 +3100,7 @@ const localReadFactoryMaker = (source: string, candidate: string): LocalReadFact
   ) {
     return undefined;
   }
-  const [arrow] = topLevelSeparators(maskNonCode(makerSource), '=', closing + 1, makerSource.length, true);
+  const arrow = firstTopLevelSeparator(maskNonCode(makerSource), '=', closing + 1, makerSource.length, true);
   if (arrow === undefined || makerSource.slice(arrow, arrow + 2) !== '=>') {
     return undefined;
   }
@@ -3429,7 +3402,7 @@ const hasOwnerReadPermissionFactoryExport = (source: string, binding: string): b
   if (initializer === undefined) {
     return false;
   }
-  const [arrow] = topLevelSeparators(maskNonCode(initializer), '=', 0, initializer.length, true);
+  const arrow = firstTopLevelSeparator(maskNonCode(initializer), '=', 0, initializer.length, true);
   if (arrow === undefined || initializer.slice(arrow, arrow + 2) !== '=>') {
     return false;
   }

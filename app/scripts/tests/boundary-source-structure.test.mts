@@ -3,6 +3,7 @@ import { expect, it } from 'effect-rstest';
 
 import {
   DelimiterDepth,
+  firstTopLevelSeparator,
   matchingDelimiter,
   separatedSource,
   toCamelCase,
@@ -14,7 +15,8 @@ import {
   hasGeneratedProviderApiContract,
   tokenizeGovernedClient,
 } from '../generated-module-api-boundary.mts';
-import { maskNonCode } from '../scaffolding/shared.mts';
+import { isCodePosition, maskNonCode } from '../scaffolding/shared.mts';
+import { analyzedOncePerSource } from '../source-analysis.mts';
 
 const endpointApi = (endpointPath: string, extra = '') =>
   `export const StockApi = HttpApi.make('StockApi').add(HttpApiGroup.make('stock').add(HttpApiEndpoint.post('execute', '${endpointPath}'), ${extra}));`;
@@ -44,6 +46,38 @@ it('balanced traversal ignores nested separators but preserves source offsets', 
     '/[,)]/',
     '() => [3, 4]',
   ]);
+});
+
+it('the first top-level separator is the first of all of them', () => {
+  const structure = maskNonCode("const a = call({ b: ';' }); const c = 1;");
+  expect(firstTopLevelSeparator(structure, ';')).toBe(topLevelSeparators(structure, ';')[0]);
+  expect(firstTopLevelSeparator(structure, ';', 0, 5)).toBeUndefined();
+  expect(topLevelSeparators('a ] b', ']^-')).toEqual([]);
+  expect(topLevelSeparators('a ^ b - c', ']^-')).toEqual([2, 6]);
+});
+
+it('code positions exclude comments, literals and regular expressions', () => {
+  const source = "a/*b*/c'd'//e\nreturn /f/g";
+  const code = Array.from({ length: source.length }, (_, index) =>
+    isCodePosition(source, index) ? source.charAt(index) : ' ',
+  ).join('');
+  // An opening delimiter is still code; what follows it, up to and including the closing one, is not.
+  expect(code).toBe("a/   /c'  /   return /  g");
+  expect(isCodePosition(source, source.length)).toBe(true);
+  expect(isCodePosition('// open', 7)).toBe(false);
+});
+
+it('an analysis runs once per distinct source and lets the oldest texts go', () => {
+  const analyzed: string[] = [];
+  const analysis = analyzedOncePerSource((source) => {
+    analyzed.push(source);
+    return source.length === 1 ? undefined : source.length;
+  }, 5);
+  expect([analysis('a'), analysis('a'), analysis('bcde'), analysis('a')]).toEqual([undefined, undefined, 4, undefined]);
+  expect(analyzed).toEqual(['a', 'bcde']);
+  analysis('fg');
+  analysis('a');
+  expect(analyzed).toEqual(['a', 'bcde', 'fg', 'a']);
 });
 
 it('generic parameter commas and arrow returns remain separate lexical concerns', () => {
