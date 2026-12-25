@@ -1,6 +1,7 @@
 // Counted client filters over the server-authorized CRM projection. URL filters never grant access.
 import { matchesSearch } from '@app/admin-ui';
 import { DateTime, Option, Schema } from 'effect';
+import { memoize } from 'effect/Function';
 import type { RecordsResponse } from '../../../../../shared/apis/records.ts';
 import type { Client, ContactPerson } from '../../../../../shared/domain/clients.ts';
 import {
@@ -145,7 +146,8 @@ export const contactedRecently = (records: RecordsResponse, lastVisit: DateTime.
   return !DateTime.isLessThan(lastVisit, cutoff) && !DateTime.isGreaterThan(lastVisit, records.now);
 };
 
-export const buildClientRows = (records: RecordsResponse): ClientRow[] =>
+/** Built once per loaded records document, which never changes; typing in the search only filters these rows. */
+export const buildClientRows = memoize((records: RecordsResponse): readonly ClientRow[] =>
   records.state.clients.items.map((client) => {
     const primary = primaryContactOf(records, client.id);
     const lastVisit = lastVisitOf(records, client.id);
@@ -158,17 +160,19 @@ export const buildClientRows = (records: RecordsResponse): ClientRow[] =>
       primaryContact: primary === undefined ? undefined : { name: primary.name, role: primary.role },
       recent: contactedRecently(records, lastVisit),
     };
-  });
+  }),
+);
 
 /** Contact rows of the visible clients only, each carrying the owning client and its client row. */
-export const buildContactRows = (records: RecordsResponse): ContactRow[] =>
+export const buildContactRows = memoize((records: RecordsResponse): readonly ContactRow[] =>
   buildClientRows(records).flatMap((clientRow) =>
     activeContactsOf(records, clientRow.client.id).map((contact) => ({
       client: clientRow.client,
       clientRow,
       contact,
     })),
-  );
+  ),
+);
 
 export const clientRowMatches = (records: RecordsResponse, row: ClientRow, filters: ClientFilters): boolean =>
   (filters.status === 'all' || row.client.status === filters.status) &&
