@@ -21,17 +21,18 @@ const reference = Schema.NonEmptyString.check(Schema.isTrimmed());
 const measure = Schema.Struct({ unit: reference, value: reference });
 const proof = { revision: reference, sourceRef: reference, validUntil: Schema.Int };
 // Published separately from the draft. Only an owner-verified purchase can carry commercial evidence.
-const verifiedPurchase = Schema.Struct({
+const purchaseFields = {
   ...proof,
   contextRef: reference,
   contextRevision: reference,
   goods: Schema.Struct({
     ...proof,
+    buyerVatPayer: Schema.optionalKey(Schema.Boolean),
     currency: Schema.Literal('CZK'),
-    displayBasis: Schema.Literals(['GROSS', 'FINAL']),
+    displayBasis: Schema.Literals(['GROSS', 'NET', 'FINAL']),
     sellerVatPayer: Schema.Boolean,
   }),
-  guestSessionRef: reference,
+
   marketId: reference.pipe(Schema.brand('MarketId'), Schema.decodeTo(reference)),
   merchandiseProofId: Schema.optionalKey(
     reference.pipe(Schema.brand('MerchandiseProofId'), Schema.decodeTo(reference)),
@@ -52,7 +53,19 @@ const verifiedPurchase = Schema.Struct({
   sourceRevisions: Schema.NonEmptyArray(Schema.Struct({ revision: reference, source: reference })),
   storefrontId: reference.pipe(Schema.brand('StorefrontId'), Schema.decodeTo(reference)),
   voucherRef: Schema.optionalKey(reference),
-});
+};
+const verifiedPurchase = Schema.Union([
+  Schema.Struct({ ...purchaseFields, guestSessionRef: reference, principal: Schema.optionalKey(Schema.Never) }),
+  Schema.Struct({
+    ...purchaseFields,
+    guestSessionRef: Schema.optionalKey(Schema.Never),
+    principal: Schema.Struct({
+      counterpartyId: Schema.optionalKey(reference.pipe(Schema.brand('CounterpartyId'), Schema.decodeTo(reference))),
+      principalId: reference.pipe(Schema.brand('PrincipalId'), Schema.decodeTo(reference)),
+      profileId: reference.pipe(Schema.brand('ProfileId'), Schema.decodeTo(reference)),
+    }),
+  }),
+]);
 const basis = {
   ...CartDeliveryBasisRequestSchema.fields,
   legalEntityId: CartLegalEntityIdSchema,

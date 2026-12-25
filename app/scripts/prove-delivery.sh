@@ -587,8 +587,64 @@ const ownerFixture = (scope, now, validUntil) => {
         });
       },
     });
-  return { cart, bundle, request, checkout };
+  return { cart, bundle, request, checkout, context };
 };
+
+const proveProfiles = Effect.fn('Delivery.proveProfiles')(function* proveProfiles(scope, now, validUntil) {
+  const { tenantId } = scope;
+  for (const kind of ['RETAIL', 'COUNTERPARTY']) {
+    const company = kind === 'COUNTERPARTY';
+    const channelId = company ? 'B2B' : 'B2C';
+    const principalId = crypto.randomUUID();
+    const profileId = crypto.randomUUID();
+    const counterpartyId = crypto.randomUUID();
+    const { cart, bundle, request, checkout, context } = ownerFixture({ ...scope, principalId }, now, validUntil);
+    const profileRef = {
+      tenantId, resourceId: profileId, moduleId: 'commerce.customer-context',
+      resourceType: company ? 'commerce.customer-context.counterparty-purchasing-profile' : 'commerce.customer-context.retail-customer-profile',
+    };
+    const authorizationSubject = company ? { kind, counterpartyRef: {
+      tenantId, resourceId: counterpartyId, moduleId: 'party.registry', resourceType: 'party.registry.counterparty',
+    } } : { kind };
+    const subject = { kind: 'PROFILE', authorizationSubject, profileRef };
+    context.request.subject = subject;
+    context.request.actor = { kind: 'AUTHENTICATED_CUSTOMER', principalId };
+    context.request.purchasingContext.channelId = channelId;
+    context.evidence.verifiedScope.channelId = channelId;
+    context.evidence.subjectAuthority = {
+      kind: 'PROFILE', actorPrincipalId: principalId, subject, subjectAuthorityRef: profileId,
+      subjectAuthorityRevisionRef: '1', partyAuthorityRef: company ? counterpartyId : crypto.randomUUID(),
+      partyAuthorityRevisionRef: '1',
+    };
+    bundle.subject = { kind: 'PROFILE', profile: { ...authorizationSubject, profileRef } };
+    bundle.purchasingContext.actor = { kind: 'PRINCIPAL', principalId };
+    bundle.purchasingContext.channelId = channelId;
+    delete cart.purchase.guestSessionRef;
+    cart.purchase.principal = { principalId, profileId, ...(company ? { counterpartyId } : {}) };
+    if (company) Object.assign(cart.purchase.goods, { buyerVatPayer: true, displayBasis: 'NET' });
+    const facts = yield* checkout();
+    assert.deepEqual(facts.purchase.actor, { kind: 'PRINCIPAL', principalId, subjectId: company ? counterpartyId : profileId });
+    assert.equal(facts.purchase.channel, channelId);
+    assert.equal(facts.goods.displayBasis, company ? 'NET' : 'GROSS');
+    const candidateRef = crypto.randomUUID();
+    const candidateHash = 'a'.repeat(64);
+    cart.candidate = { candidateHash, candidateRef: { tenantId, resourceId: candidateRef, moduleId: 'commerce.cart', resourceType: 'commerce.cart.final-cart-candidate' } };
+    const final = { ...request, candidateRef, candidateHash };
+    assert.equal((yield* checkout(final)).purchase.finalCandidate.candidateRef, candidateRef);
+    for (const [target, key] of [
+      [context.evidence.subjectAuthority, 'actorPrincipalId'], [cart.purchase.principal, 'profileId'],
+      [bundle.purchasingContext.actor, 'principalId'], [context.request.actor, 'principalId'],
+      ...(company ? [[cart.purchase.principal, 'counterpartyId'], [context.evidence.subjectAuthority, 'partyAuthorityRef']] : []),
+    ]) {
+      const original = target[key];
+      target[key] = crypto.randomUUID();
+      assert.equal((yield* Effect.flip(checkout(final))).reason, 'MISMATCH');
+      target[key] = original;
+    }
+    console.log('PASS #2007 simulated', kind, channelId, facts.goods.displayBasis, 'final candidate and identity mismatch controls');
+  }
+});
+
 
 import { checkoutDelivery } from './verticals/delivery/src/domain/checkout.ts';
 import { offerIdentity } from './verticals/delivery/src/domain/revision.ts';
@@ -619,6 +675,7 @@ await Effect.runPromise(
         // Explicit #2007 purchase fixture. Never supplied to the public API or persisted as owner facts.
         const now = Date.now(),
           validUntil = method.validUntil;
+        yield* proveProfiles(scope, now, validUntil);
         const fixture = ownerFixture(scope, now, validUntil);
         const facts = yield* fixture.checkout();
         const { destination, purchase } = facts;
