@@ -283,7 +283,13 @@ describe('Order staff search entries on native PostgreSQL', () => {
               committedAt: new Date(committedAt),
               orderId,
               orderNumber,
-              snapshot: { ...prepared, acceptedAt: committedAt, committedAt, orderRef: orderRef('order', orderId) },
+              snapshot: {
+                ...prepared,
+                acceptedAt: committedAt,
+                committedAt,
+                consumptionIntent: `consume:${attemptId}`,
+                orderRef: orderRef('order', orderId),
+              },
             });
             yield* transaction
               .insert(consumptionObligations)

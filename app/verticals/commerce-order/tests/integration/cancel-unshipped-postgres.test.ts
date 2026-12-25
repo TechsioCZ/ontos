@@ -11,7 +11,7 @@ import { handleCancelUnshipped } from '../../src/actions/cancel-unshipped.action
 import { orderCancellations } from '../../src/db/order-cancellations.ts';
 import { directBundleHash, directOrderPersistence } from '../../src/services/direct-order-persistence.ts';
 import { makeCancellationService, orderCancellationService } from '../../src/services/order-cancellation.service.ts';
-import { orderStaffRecordsOf } from '../../src/services/order-staff-records.ts';
+import { orderDetailRows, orderStaffRecordsOf } from '../../src/services/order-staff-records.ts';
 import { commercialScenario } from '../support/accepted-commercial.ts';
 import { acceptedPricing } from '../support/accepted-pricing.ts';
 import { directOrderInput } from '../support/direct-order.ts';
@@ -160,6 +160,23 @@ const race = () =>
       },
     ]);
     expect(yield* detail).toEqual(before);
+    expect(yield* inScope(scope, (tx) => orderDetailRows(tx, orderId, line.lineId))).toMatchObject([
+      {
+        record: {
+          lines: [
+            {
+              lastCancellation: { cancelled: '6', remaining: '0', shipped: '4' },
+              lineId: line.lineId,
+              quantity: '10',
+              unit: line.unit,
+            },
+          ],
+          number: result.orderNumber,
+          orderRef: result.orderRef,
+          payable: prepare.bundle.commercial.payable,
+        },
+      },
+    ]);
   });
 
 it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {

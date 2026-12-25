@@ -34,6 +34,11 @@ const handleRecordPrecommitFailure = Effect.fn('RecordPrecommitFailure.handle')(
 });
 export const recordPrecommitFailureAction = defineAction(
   {
+    accessActor: {
+      callers: ['commerce-order'],
+      reason: 'The Order Gate must hold the subject rights for this purchase and seller.',
+      subject: 'rights',
+    },
     accessDeclaration: {
       key: 'commerce.order.commitment.record-precommit-failure',
       kind: 'action',

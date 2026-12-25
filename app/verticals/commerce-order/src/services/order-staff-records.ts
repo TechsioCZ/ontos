@@ -7,10 +7,10 @@ import { BigDecimal as Decimal, Effect, Schema } from 'effect';
 import { LegacyOrderLineSchema, OrderStaffRecordSchema } from '../../shared/domain/order-staff-record.ts';
 import type { OrderStaffRecord } from '../../shared/domain/order-staff-record.ts';
 import { directOrderFacts } from './accepted-order-facts.ts';
-import { acceptedOrderColumns, acceptedOrderOf } from './accepted-order-read.ts';
+import { acceptedRows, acceptedOrderOf } from './accepted-order-read.ts';
 import type { StoredAcceptedOrder } from './accepted-order-read.ts';
 import { quantityText } from './order-cancellation.service.ts';
-import { acceptanceBundles, commitmentAttempts, committedOrders, consumptionObligations } from '../db/schema.ts';
+import { committedOrders } from '../db/schema.ts';
 
 /** One committed Order of a Legal Entity, as staff read and search it. */
 export interface OrderStaffRow {
@@ -46,7 +46,6 @@ const legacyFacts = ({ bundle }: StoredAcceptedOrder) =>
     })),
   );
 
-const columns = { ...acceptedOrderColumns, completedAt: consumptionObligations.completedAt };
 interface StoredOrder extends StoredAcceptedOrder {
   readonly completedAt: Date | null;
 }
@@ -74,49 +73,18 @@ const rows = (stored: readonly StoredOrder[]) => Effect.forEach(stored, (row) =>
  * The staff view of the session company's committed Orders over one owner transaction: construction is private to a
  * Core-owned transaction, callers receive only these closed reads.
  */
-export const orderStaffRecordsOf = (transaction: ScopedTransactionExecutor) => {
-  const ordersWith = () =>
-    transaction
-      .select(columns)
-      .from(committedOrders)
-      .innerJoin(
-        commitmentAttempts,
-        and(
-          eq(commitmentAttempts.tenantId, committedOrders.tenantId),
-          eq(commitmentAttempts.legalEntityId, committedOrders.legalEntityId),
-          eq(commitmentAttempts.attemptId, committedOrders.attemptId),
-        ),
-      )
-      .innerJoin(
-        acceptanceBundles,
-        and(
-          eq(acceptanceBundles.tenantId, commitmentAttempts.tenantId),
-          eq(acceptanceBundles.legalEntityId, commitmentAttempts.legalEntityId),
-          eq(acceptanceBundles.bundleId, commitmentAttempts.bundleId),
-          eq(acceptanceBundles.bundleHash, commitmentAttempts.bundleHash),
-        ),
-      )
-      .leftJoin(
-        consumptionObligations,
-        and(
-          eq(consumptionObligations.tenantId, committedOrders.tenantId),
-          eq(consumptionObligations.legalEntityId, committedOrders.legalEntityId),
-          eq(consumptionObligations.orderId, committedOrders.orderId),
-        ),
-      );
-  return {
-    /** The committed Order `orderId` of the session's company, if it has one. */
-    byId: (orderId: string) =>
-      ordersWith().where(eq(committedOrders.orderId, orderId)).limit(1).pipe(Effect.flatMap(rows)),
-    /** One page of the session company's committed Orders after `afterOrderId`, in Order id order. */
-    page: (afterOrderId: string | undefined, limit: number) =>
-      ordersWith()
-        .where(afterOrderId === undefined ? undefined : gt(committedOrders.orderId, afterOrderId))
-        .orderBy(asc(committedOrders.orderId))
-        .limit(limit)
-        .pipe(Effect.flatMap(rows)),
-  };
-};
+export const orderStaffRecordsOf = (transaction: ScopedTransactionExecutor) => ({
+  /** The committed Order `orderId` of the session's company, if it has one. */
+  byId: (orderId: string) =>
+    acceptedRows(transaction).where(eq(committedOrders.orderId, orderId)).limit(1).pipe(Effect.flatMap(rows)),
+  /** One page of the session company's committed Orders after `afterOrderId`, in Order id order. */
+  page: (afterOrderId: string | undefined, limit: number) =>
+    acceptedRows(transaction)
+      .where(afterOrderId === undefined ? undefined : gt(committedOrders.orderId, afterOrderId))
+      .orderBy(asc(committedOrders.orderId))
+      .limit(limit)
+      .pipe(Effect.flatMap(rows)),
+});
 
 const invalid = () =>
   new OrderCommitmentRejected({

@@ -48,6 +48,11 @@ const handlePrepareOrderCommitment = Effect.fn('PrepareOrderCommitment.handle')(
 });
 export const prepareOrderCommitmentAction = defineAction(
   {
+    accessActor: {
+      callers: ['commerce-order'],
+      reason: 'The Order Gate must hold the subject rights for this purchase and seller.',
+      subject: 'rights',
+    },
     accessAmount: (payload) =>
       isDirect(payload)
         ? frozenPurchaseValueAccessAmount(payload.bundle.commercial.purchaseValue)

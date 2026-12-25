@@ -93,13 +93,13 @@ it.effect('keeps cuts of the same variant distinct when price rows arrive in rev
     });
     expect(facts.lines).toMatchObject([
       {
-        configuration: [{ value: '30' }],
+        configuration: [{ choiceKey: 'length', unit: 'cm', value: '30' }],
         lineId: 'line-1',
         publishedLineValue: { amount: '100' },
         taxUnits: [{ unitId: 'unit-0' }],
       },
       {
-        configuration: [{ value: '50' }],
+        configuration: [{ choiceKey: 'length', unit: 'cm', value: '50' }],
         lineId: 'line-2',
         publishedLineValue: { amount: '0' },
         taxUnits: [{ unitId: 'unit-1' }],

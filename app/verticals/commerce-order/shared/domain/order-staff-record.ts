@@ -29,7 +29,14 @@ export const DirectOrderLineSchema = Schema.Struct({
   selectionId: text.pipe(Schema.brand('SelectionId')),
   selectionRevision: Schema.Int,
   ...measure,
-  configuration: Schema.Array(Schema.Struct({ definition: selection, unit: Schema.optionalKey(text), value: text })),
+  configuration: Schema.Array(
+    Schema.Struct({
+      choiceKey: text.pipe(Schema.brand('CatalogConfigurationChoiceKey')),
+      definition: selection,
+      unit: Schema.optionalKey(text),
+      value: text,
+    }),
+  ),
   language: text,
   name: text,
   normalization: Schema.optionalKey(Schema.Struct({ ...measure, rule: selection })),

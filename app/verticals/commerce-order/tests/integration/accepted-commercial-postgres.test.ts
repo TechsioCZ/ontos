@@ -3,6 +3,7 @@ import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { TestClock } from 'effect/testing';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -13,7 +14,7 @@ import { orderDetailRows } from '../../src/services/order-staff-records.ts';
 import { directOrderInput } from '../support/direct-order.ts';
 import { inScope, orderRecordsLayer } from '../support/order-records-database.ts';
 
-import { freshScope, request } from '../support/direct-order-database.ts';
+import { freshScope, request, history } from '../support/direct-order-database.ts';
 
 it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   excludeTestServices: true,
@@ -115,6 +116,61 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       }),
     );
   }
+  suite.effect('keeps accepted B2B terms, address and contacts after their sources change and proofs expire', () =>
+    Effect.gen(function* independentHistory() {
+      const scope = yield* freshScope;
+      const { commit, prepare } = yield* directOrderInput(scope, 'COUNTERPARTY', 'terms', 'invoice');
+      yield* request(scope, (s) => s.prepare(prepare));
+      yield* request(scope, (s) => s.record(commit.proofs));
+      const { result } = yield* request(scope, (s) => s.commit(commit));
+      const detail = inScope(scope, (tx) => orderDetailRows(tx, result.orderRef.resourceId));
+      const before = yield* detail;
+      const { commercial, purchase } = prepare.bundle;
+      expect(before).toMatchObject([
+        {
+          record: {
+            invoiceAddress: purchase.invoiceRecipient.address,
+            lines: [{ language: 'cs', name: 'Stůl' }],
+            paymentMethod: 'DEFERRED_INVOICE',
+          },
+        },
+      ]);
+      // Change the publishers' input objects independently of the stored JSON. No publisher is available on read.
+      const { resolution } = commercial.payment;
+      if (!('definition' in resolution) || commercial.delivery === null) {
+        return yield* Effect.fail('Missing terms or offer');
+      }
+      Object.assign(resolution.definition, {
+        name: '60 dní',
+        semantics: { ...resolution.definition.semantics, days: 60 },
+      });
+      Object.assign(purchase.invoiceRecipient.address, { street: 'Main 2' });
+      Object.assign(purchase.confirmation, { email: 'new@example.test' });
+      Object.assign(purchase.lines[0], { language: 'en', name: 'Desk' });
+      Object.assign(commercial.delivery, { name: 'Other', price: { amount: '200', currency: 'CZK' } });
+      yield* TestClock.adjust('1 day');
+      expect(yield* detail).toEqual(before);
+      expect(yield* history(scope)).toMatchObject([
+        {
+          bundle: {
+            commercial: {
+              delivery: { language: 'cs', name: 'Kurýr', price: { amount: '99' } },
+              payment: {
+                name: 'Faktura',
+                resolution: { definition: { name: '30 dní', semantics: { days: 30, kind: 'NET_DAYS' } } },
+              },
+            },
+            purchase: {
+              confirmation: { email: 'buyer@example.test', purpose: 'ORDER_CONFIRMATION' },
+              invoiceRecipient: { address: { street: 'Main 1' } },
+            },
+          },
+          orderRef: result.orderRef,
+        },
+      ]);
+      return yield* Effect.void;
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
   suite.effect('retains a zero-priced delivery with its method and goods VAT', () =>
     Effect.gen(function* free() {
       const scope = yield* freshScope;
