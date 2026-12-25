@@ -354,7 +354,7 @@ const proveRefusedPreparations = Effect.fn('SymmyC14ContactLifecycle.refusedPrep
         and i.status='succeeded' and i.action_key='integration.symmy.admit-symmy-job' and i.committed_reply_json->>'kind'='result'
         and i.committed_reply_json->'encoded'->>'sourcePreparationId'=a.symmy_preparation_id::text)`;
   const before = yield* customerIntakeCounts(admin, tenantId);
-  // Each customer group is a separate governed Privacy Action. The first commits; the second cannot insert.
+  // One governed Privacy Action prepares both customers: the second cannot insert, so neither is prepared.
   yield* Effect.acquireUseRelease(
     admin`create unique index c14_fail_second_child_group on privacy.source_processing_admissions(symmy_preparation_id) where symmy_preparation_id is not null`,
     () =>
@@ -363,20 +363,7 @@ const proveRefusedPreparations = Effect.fn('SymmyC14ContactLifecycle.refusedPrep
         .pipe(Effect.tap((response) => Effect.sync(() => expect(response.status).not.toBe(202)))),
     () => admin`drop index privacy.c14_fail_second_child_group`.pipe(Effect.orDie),
   );
-  expect(yield* candidates).toEqual([{ count: 1 }]);
-  // Even a writer with ledger access cannot turn a pending candidate into an unconditional CHILD.
-  for (const mutation of [
-    admin`update privacy.source_processing_admissions set symmy_invocation_id=null,symmy_preparation_id=null,symmy_principal_id=null
-      where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and role='CHILD'`,
-    admin`update privacy.source_processing_admissions set symmy_principal_id=null
-      where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and role='CHILD'`,
-  ]) {
-    const failure = yield* Effect.flip(mutation);
-    expect(Option.getOrUndefined(findPostgresFailure(failure, ({ code }) => code === '23514'))).toEqual({
-      code: '23514',
-      constraint: 'privacy_source_admissions_candidate_ck',
-    });
-  }
+  expect(yield* candidates).toEqual([{ count: 0 }]);
   expect(yield* effective).toEqual([]);
   expect(yield* customerIntakeCounts(admin, tenantId)).toEqual(before);
   // This signed internal plan asserts the SAME contact under the other customer. Privacy prepares it; failing
@@ -432,7 +419,20 @@ const proveRefusedPreparations = Effect.fn('SymmyC14ContactLifecycle.refusedPrep
         .pipe(Effect.tap((response) => Effect.sync(() => expect(response.status).not.toBe(202)))),
     () => admin`alter table symmy_integration.job_effects drop constraint c14_refuse_prepared_job`.pipe(Effect.orDie),
   );
-  expect(yield* candidates).toEqual([{ count: 2 }]);
+  expect(yield* candidates).toEqual([{ count: 1 }]);
+  // Even a writer with ledger access cannot turn a pending candidate into an unconditional CHILD.
+  for (const mutation of [
+    admin`update privacy.source_processing_admissions set symmy_invocation_id=null,symmy_preparation_id=null,symmy_principal_id=null
+      where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and role='CHILD'`,
+    admin`update privacy.source_processing_admissions set symmy_principal_id=null
+      where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and role='CHILD'`,
+  ]) {
+    const failure = yield* Effect.flip(mutation);
+    expect(Option.getOrUndefined(findPostgresFailure(failure, ({ code }) => code === '23514'))).toEqual({
+      code: '23514',
+      constraint: 'privacy_source_admissions_candidate_ck',
+    });
+  }
   const refusedWrongRoot =
     yield* admin`select a.role from privacy.source_processing_admissions a join privacy.source_processing_admissions root
     on root.tenant_id=a.tenant_id and root.legal_entity_id=a.legal_entity_id and root.privacy_subject_id=a.privacy_subject_id and root.role='SUBJECT'
