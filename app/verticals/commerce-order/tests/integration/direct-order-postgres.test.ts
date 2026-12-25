@@ -335,21 +335,34 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       const competing = {
         ...prepare.binding,
         attemptId: DirectBindingSchema.fields.attemptId.make(yield* uuid),
+        bundleId: DirectBindingSchema.fields.bundleId.make(yield* uuid),
       };
-      const outcomes = yield* Effect.forEach(
-        [prepare.binding, competing],
-        (binding) =>
-          request(scope, (s) => s.prepare({ ...prepare, binding })).pipe(
-            Effect.map((outcome) => outcome.status),
-            Effect.catchTag('OrderCommitmentRejected', (failure) => Effect.succeed(failure.code)),
-          ),
-        { concurrency: 2 },
+      const { admin } = yield* OrderRecordsDatabase;
+      const inserted = yield* Deferred.make<boolean>();
+      const contender = yield* Deferred.await(inserted).pipe(
+        Effect.andThen(request(scope, (s) => s.prepare({ ...prepare, binding: competing }))),
+        Effect.flip,
+        Effect.forkChild,
       );
-      expect(new Set(outcomes)).toEqual(new Set(['READY', 'order_commitment_conflict']));
-      const states = yield* Effect.forEach([prepare.binding, competing], (binding) =>
-        request(scope, (s) => s.outcome(binding)),
+      const waitForInsert = admin<{ blocked: boolean }>`select exists(select 1 from pg_stat_activity
+            where datname=current_database() and wait_event_type='Lock'
+              and query ilike '%insert into%commitment_attempts%') as blocked`.pipe(
+        Effect.repeat({ times: 1000, until: (rows) => rows[0]?.blocked === true }),
       );
-      expect(states.map((state) => state.status).toSorted((a, b) => a.localeCompare(b))).toEqual(['READY', 'UNKNOWN']);
+      // Hold the winner uncommitted. Separate Bundle keys force contention on the submission itself.
+      const winner = yield* request(scope, (s) =>
+        Effect.gen(function* holdSubmission() {
+          const result = yield* s.prepare(prepare);
+          yield* Deferred.succeed(inserted, true);
+          const waiting = yield* waitForInsert;
+          expect(waiting[0]?.blocked).toBe(true);
+          return result;
+        }),
+      );
+      expect(winner).toEqual({ revision: 1, status: 'READY' });
+      expect(yield* Fiber.join(contender)).toMatchObject({ code: 'order_commitment_conflict' });
+      expect(yield* request(scope, (s) => s.outcome(prepare.binding))).toEqual(winner);
+      expect(yield* request(scope, (s) => s.outcome(competing))).toEqual({ status: 'UNKNOWN' });
     }),
   );
 
@@ -372,6 +385,9 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         expectedRevision: 2,
         proofs: { ...proofs, expectedRevision: 2, proofSetId: 'replacement-proofs', requestId: 'replacement-request' },
       });
+      expect(
+        yield* request(scope, (s) => s.record({ ...proofs, expectedRevision: 2 })).pipe(Effect.flip),
+      ).toMatchObject({ code: 'order_commitment_conflict' });
       yield* request(scope, (s) => s.record(revised.proofs));
       const { result } = yield* request(scope, (s) => s.commit(revised));
       yield* TestClock.adjust('3 minutes');

@@ -184,14 +184,15 @@ it.live('commits a guest Order, staff entry, event and outbox atomically and rec
     yield* admin`create function public.reject_acceptance() returns trigger language plpgsql security definer
       set search_path = pg_catalog, pg_temp as $$
       begin
-        if exists (select 1 from core.domain_events e join commerce_order.committed_orders o
+        if exists (select 1 from core.outbox_messages m join core.domain_events e using (domain_event_id)
+          join commerce_order.committed_orders o
           on o.order_id=e.subject_resource_id join core.search_structured_entries s on s.resource_id=o.order_id
-          where e.domain_event_id=new.domain_event_id) then
+          where m.outbox_message_id=new.outbox_message_id) then
           perform nextval('public.outbox_attempt');
         end if;
         raise exception 'outbox unavailable';
       end $$`;
-    yield* admin`create trigger reject_acceptance before insert on core.outbox_messages
+    yield* admin`create trigger reject_acceptance after insert on core.outbox_messages
       for each row when (new.topic='commerce.order.accepted') execute function public.reject_acceptance()`;
     expect(yield* Effect.flip(accept('outbox-failure'))).toMatchObject({ code: 'action_transaction_failed' });
     expect(yield* admin`select is_called from public.outbox_attempt`).toEqual([{ is_called: true }]);
@@ -210,10 +211,23 @@ it.live('commits a guest Order, staff entry, event and outbox atomically and rec
     expect(yield* accept('again')).toEqual(receipt);
     expect(yield* admin`select domain_event_id, outbox_message_id from core.outbox_messages`).toEqual(original);
     const { orderNumber, orderRef } = receipt;
-    expect(
-      yield* admin`select committed_reply_json from core.action_invocations
-      where action_key='commerce.order.commit-order' and status='succeeded'`,
-    ).toEqual(Array.from({ length: 3 }, () => ({ committed_reply_json: { encoded: receipt, kind: 'result' } })));
+    const commits = yield* admin<{
+      action_invocation_id: string;
+      committed_reply_json: unknown;
+      idempotency_key: string;
+      winner: boolean;
+    }>`
+      select i.action_invocation_id, i.idempotency_key, i.committed_reply_json, h.operation_id is not null as winner
+      from core.action_invocations i left join commerce_order.commitment_history h
+        on h.tenant_id=i.tenant_id and h.operation_id=i.action_invocation_id::text and h.kind='COMMITTED'
+      where i.action_key='commerce.order.commit-order' and i.status='succeeded'`;
+    expect(new Set(commits.map((row) => row.idempotency_key))).toEqual(new Set(['outbox-failure', 'right', 'again']));
+    for (const row of commits) {
+      expect(row.committed_reply_json).toEqual({ encoded: receipt, kind: 'result' });
+    }
+    const winners = commits.filter((row) => row.winner);
+    expect(winners).toHaveLength(1);
+    expect(['outbox-failure', 'right']).toContain(winners[0]?.idempotency_key);
     expect(
       yield* admin`select order_id,order_number, (snapshot->>'committedAt')::timestamptz=committed_at
         and committed_at > (snapshot->>'acceptedAt')::timestamptz as distinct_times, snapshot->>'acceptedAt' as accepted_at,
@@ -243,7 +257,7 @@ it.live('commits a guest Order, staff entry, event and outbox atomically and rec
       from core.domain_events where event_type='commerce.order.accepted.v1'`;
     expect(events).toEqual([
       {
-        action_invocation_id: orderRef.resourceId.slice('order:'.length),
+        action_invocation_id: winners[0]?.action_invocation_id,
         domain_event_id: expect.any(String),
         event_type: payload.version,
         legal_entity_id: legalEntityId,
