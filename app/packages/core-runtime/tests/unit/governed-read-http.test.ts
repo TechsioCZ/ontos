@@ -1,8 +1,9 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Cause, DateTime, Effect, Exit, Fiber, Logger, Redacted, Schema } from 'effect';
+import { Cause, Context, DateTime, Effect, Exit, Fiber, Layer, Logger, Redacted, Schema } from 'effect';
 // @effect-diagnostics strictEffectProvide:off -- Test-owned logger capture entrypoint; expires: 2026-12-31.
 import { expect, it } from 'effect-rstest';
-import { FetchHttpClient, Headers, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { FetchHttpClient, Headers, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from 'effect/http-api';
 import { TestClock } from 'effect/testing';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -947,3 +948,82 @@ it.layer(FetchHttpClient.layer)((suite) => {
     }),
   );
 });
+
+const problemSchema = <const Kind extends string, const Status extends number>(kind: Kind, status: Status) =>
+  Schema.Struct({ kind: Schema.Literal(kind), status: Schema.Literal(status) }).pipe(HttpApiSchema.status(status));
+const servedReadResult = Schema.Struct({ ok: Schema.Literal(true) });
+
+/** The status and the logs of one Read, mounted the way an owner mounts it: behind the platform's request log. */
+const loggedRead = (runRead: ReadRuntimeService['runRead'], success: typeof servedReadResult = servedReadResult) =>
+  Effect.gen(function* serveLoggedRead() {
+    const api = HttpApi.make('GovernedReadLogFixture').add(
+      HttpApiGroup.make('reads').add(
+        HttpApiEndpoint.get('fixture', '/reads/fixture', {
+          error: [
+            problemSchema('authentication', 401),
+            problemSchema('forbidden', 403),
+            problemSchema('internal', 500),
+            problemSchema('invalid', 400),
+            problemSchema('not-found', 404),
+            problemSchema('policy-conflict', 409),
+            problemSchema('policy-ineligible', 422),
+            problemSchema('unavailable', 503),
+          ],
+          success,
+        }),
+      ),
+    );
+    const read = makeGovernedReadHttpHandler({
+      authenticatePrincipal: () => Effect.succeed(principal),
+      problems,
+      registration,
+    });
+    const handlers = HttpApiBuilder.group(api, 'reads', (group) =>
+      group.handle('fixture', ({ request }) =>
+        read({ payload: { query: 'fixture' }, request }).pipe(Effect.provideService(ReadRuntime, { runRead })),
+      ),
+    );
+    const logEntries: string[] = [];
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        HttpRouter.toWebHandler(
+          HttpApiBuilder.layer(api).pipe(
+            Layer.provide(handlers),
+            Layer.provide(HttpServer.layerServices),
+            Layer.provideMerge(capturedLoggerLayer(logEntries)),
+          ),
+        ),
+      ),
+      (handler) => Effect.promise(() => handler.dispose()),
+    );
+    const { status } = yield* Effect.promise(() =>
+      server.handler(
+        new Request('https://ontos.test/reads/fixture', { headers: { 'x-correlation-id': 'logged-read' } }),
+        Context.empty(),
+      ),
+    );
+    return { logEntries, status };
+  });
+
+it.effect('logs a served Read once, and keeps the request line of every answer that is an error', () =>
+  Effect.gen(function* logServedReadOnce() {
+    const linesOf = ({ logEntries, status }: Effect.Success<ReturnType<typeof loggedRead>>) => ({
+      requestLines: logEntries.filter((entry) => entry.includes('"http.status"')).length,
+      served: logEntries.filter((entry) => entry.includes('A governed Read was served')).length,
+      status,
+    });
+
+    expect(linesOf(yield* loggedRead(readRuntime.runRead))).toEqual({ requestLines: 0, served: 1, status: 200 });
+    const denied = new ReadPermissionDenied({ code: 'read_permission_denied', reason });
+    expect(linesOf(yield* loggedRead(() => Effect.fail(denied)))).toEqual({ requestLines: 1, served: 0, status: 403 });
+    const failed = new ReadHandlerExecutionError({ code: 'read_handler_execution_failed', reason });
+    expect(linesOf(yield* loggedRead(() => Effect.fail(failed)))).toEqual({ requestLines: 1, served: 0, status: 500 });
+    // The Read succeeded, but its answer does not encode: only the request line says the caller got a 500.
+    const unencodable = servedReadResult.check(Schema.makeFilter(() => false));
+    expect(linesOf(yield* loggedRead(readRuntime.runRead, unencodable))).toEqual({
+      requestLines: 1,
+      served: 1,
+      status: 500,
+    });
+  }),
+);

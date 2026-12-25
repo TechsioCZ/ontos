@@ -185,9 +185,12 @@ export const keepsSecretsOutOfLogs = (
   expect([...new Set(found)]).toStrictEqual([]);
   for (const source of exercised) {
     const records = processRecords(logOf(logs, source));
+    // A served Read leaves its own record and no request line.
     expect(
       records.some((record) =>
-        source === 'commerce-storefront-api' ? record['routeKey'] !== undefined : record['http.status'] !== undefined,
+        source === 'commerce-storefront-api'
+          ? record['routeKey'] !== undefined
+          : record['http.status'] !== undefined || record['readKey'] !== undefined,
       ),
       source,
     ).toBe(true);
