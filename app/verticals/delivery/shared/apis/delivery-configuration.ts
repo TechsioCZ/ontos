@@ -10,6 +10,7 @@ import { ProviderRouteSchema } from '../domain/provider.ts';
 export const DeliveryConfigurationRequestSchema = Schema.Struct({});
 export type DeliveryConfigurationRequest = typeof DeliveryConfigurationRequestSchema.Type;
 export const DeliveryConfigurationResponseSchema = Schema.Struct({
+  canConfigureMethod: Schema.Boolean,
   methods: Schema.Array(MethodConfigurationSchema),
   providers: Schema.Array(
     Schema.Struct({

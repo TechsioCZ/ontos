@@ -137,7 +137,10 @@ it.effect('keeps vault references out of audit and governed output and rejects f
       route: { ...route, environment: 'PRODUCTION', routeRef: 'replacement', validUntil: 90 },
     });
     expect(edited.changes).toEqual(['ENVIRONMENT', 'ROUTE_REFERENCE', 'VALIDITY']);
-    const view = yield* Schema.decodeUnknownEffect(DeliveryConfigurationResponseSchema)(active.state);
+    const view = yield* Schema.decodeUnknownEffect(DeliveryConfigurationResponseSchema)({
+      ...active.state,
+      canConfigureMethod: false,
+    });
     expect(view.providers[0]?.route).not.toHaveProperty('credentialRef');
     yield* Effect.flip(write(active.state, { revision: 2, route: { ...route, path: 'DIRECT' } }));
   }),

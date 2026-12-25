@@ -153,7 +153,7 @@ const TariffsPageContent = ({ writable }: { readonly writable: boolean | undefin
         {writable === false && <p>{t('delivery.readOnly')}</p>}
         {writable !== undefined && (
           <Configuration>
-            {({ methods }, refresh) => {
+            {({ canConfigureMethod, methods }, refresh) => {
               const saved = (next: number) => {
                 setRevision(next);
                 refresh();
@@ -165,7 +165,7 @@ const TariffsPageContent = ({ writable }: { readonly writable: boolean | undefin
                     key={rowKey([configuration.method.methodRef, configuration.revision, tariff.tariffId])}
                     saved={saved}
                     tariff={tariff}
-                    writable={writable}
+                    writable={writable && canConfigureMethod}
                   />
                 )),
               );
