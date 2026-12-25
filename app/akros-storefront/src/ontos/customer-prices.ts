@@ -1,3 +1,4 @@
+import type { readProducts as catalogRead } from "./catalog-server";
 import "server-only";
 import { requestChannel } from "./channel";
 import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
@@ -477,12 +478,15 @@ const personalized = (product: CatalogProduct, prices: CustomerPrices): CatalogP
   return priced;
 };
 
+type LoadCatalog = () => Promise<{ readonly readProducts: typeof catalogRead }>;
+
 /**
  * Listing cards carry no variant records, so a Symmy-linked group's variants (and their Catalog variants) are read
  * in full for a signed-in visitor before Pricing is asked: the shared answer (`shared`: no customer prices, never
  * personalised itself). A guest reads nothing more; a failed read leaves the cards at the shared price.
  */
 const withVariantRecords = async (
+  catalog: LoadCatalog,
   products: readonly CatalogProduct[],
   operation: Operation,
   account: CustomerPriceAccountPort,
@@ -502,14 +506,31 @@ const withVariantRecords = async (
   }
   try {
     // catalog-server lays these prices over its reads: imported here, when a page needs it.
-    const { readProducts } = await import("./catalog-server");
-    const full = await readProducts(
-      { pageSize: groups.length, productIds: groups.map((product) => product.id) },
-      "full",
-      false,
-      { operation, shared: true },
-    );
-    const details = new Map(full.products.map((product) => [product.id, product.detail]));
+    const { readProducts } = await catalog();
+    const productIds = groups.map((product) => product.id);
+    const details = new Map<string, CatalogProduct["detail"]>();
+    // The variant budget can end a full read after just one group. Only accept advancing
+    // product offsets within this selection, so at most one read per group is possible.
+    const readPart = async (offset: number): Promise<void> => {
+      operation.check();
+      const full = await readProducts(
+        { offset, pageSize: groups.length, productIds },
+        "full",
+        false,
+        { operation, shared: true },
+      );
+      for (const product of full.products) {
+        details.set(product.id, product.detail);
+      }
+      const next = full.nextOffset;
+      if (next !== undefined && Number.isInteger(next) && next > offset && next < groups.length) {
+        await readPart(next);
+      }
+    };
+    await readPart(0);
+    if (productIds.some((id) => !details.has(id))) {
+      return products;
+    }
     const grouped = new Set(groups);
     return products.map((product) => {
       const detail = grouped.has(product) ? details.get(product.id) : undefined;
@@ -539,7 +560,7 @@ const withVariantRecords = async (
  * never changed). Only a page in the currency of the company's ERP prices is repriced.
  */
 export const createCustomerPriceReader =
-  (account: CustomerPriceAccountPort) =>
+  (account: CustomerPriceAccountPort, catalog: LoadCatalog) =>
   async (page: ProductPage, operation: Operation, charged = false): Promise<ProductPage> => {
     if (!page.products.some((product) => product.catalogProductId !== undefined)) {
       return page;
@@ -555,7 +576,7 @@ export const createCustomerPriceReader =
     ) {
       return page;
     }
-    const products = await withVariantRecords(page.products, operation, account);
+    const products = await withVariantRecords(catalog, page.products, operation, account);
     const refs = refsOf(products);
     if (refs.length === 0) {
       return page;
@@ -574,7 +595,10 @@ export const createCustomerPriceReader =
     };
   };
 
-export const withCustomerPrices = createCustomerPriceReader({ portalRequest, requestPortal });
+export const withCustomerPrices = createCustomerPriceReader(
+  { portalRequest, requestPortal },
+  async () => await import("./catalog-server"),
+);
 
 /** The group price claim of one cart line, from a page read with `withCustomerPrices` (charged). */
 const customerPriceOf = (
