@@ -433,6 +433,7 @@ it.live(
         const createRule = Effect.fn('TaxMerchandiseDelegation.createRule')(function* createRule(
           code: string,
           ratePercent: string,
+          credential: string,
         ) {
           return yield* throughTax(
             executeCreateTaxRuleWithAuthorization(
@@ -450,14 +451,15 @@ it.live(
                 reason: 'Czech VAT rate for the selling company',
                 stableCode: code,
               },
-              yield* asAuthor(realm.payerCompanyId),
+              credential,
               yield* correlation,
               yield* write,
             ),
           );
         });
-        const standard = yield* createRule(STANDARD, '21');
-        const reduced = yield* createRule(REDUCED, '12');
+        expect(yield* statusOf(createRule(STANDARD, '21', yield* asStaff(realm.payerCompanyId)))).toBe(403);
+        const standard = yield* createRule(STANDARD, '21', yield* asAuthor(realm.payerCompanyId));
+        const reduced = yield* createRule(REDUCED, '12', yield* asAuthor(realm.payerCompanyId));
         expect([standard.created, reduced.created]).toEqual([true, true]);
         const declare = Effect.fn('TaxMerchandiseDelegation.declare')(function* declare(
           companyId: string,

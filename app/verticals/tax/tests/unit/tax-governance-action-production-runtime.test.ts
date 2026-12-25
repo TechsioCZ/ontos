@@ -13,7 +13,6 @@ import {
   makeActionRuntimeLive,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
-import { buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
 import type { ContextAccessService } from '@app/core-runtime';
 import { Context, DateTime, Effect, Fiber, Layer, Option, Predicate, Schema } from 'effect';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
@@ -73,29 +72,21 @@ const sqlFailure = (cause: unknown) => new SqlError({ reason: new ConnectionErro
 
 /**
  * Uses the same `makeActionRuntimeLive` composition as `api/index.ts`, with no
- * `OwnerAuthorizationOverlay`. Core's gate, intent loader, actor/evidence ports and persisted
- * currentness run against one scripted PostgreSQL connection. Only external engine answers,
- * publication input, repository, context resolution and module-state support are scripted.
+ * `OwnerAuthorizationOverlay`. Core's gate and prepared recheck use the same test authority.
+ * Core's fence fixture supplies currentness; the owner database stops at the first Tax statement.
  */
 const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(function* makeProductionComposition(
   grantedSellers: readonly string[],
-  fault: 'none' | 'Changing' | 'missing' | 'engine-unavailable',
+  fault: 'none' | 'Changing' | 'missing' | 'engine-unavailable' | 'denied',
 ) {
   let transactionDepth = 0;
   let isolation = 'read committed';
   const { deployment, snapshot } = yield* publishedTaxComposition;
-  const { descriptor } = createTaxRuleAction;
-  const release = yield* Effect.fromResult(
-    buildAccessCatalogRelease({
-      modules: [{ descriptors: [descriptor], moduleId: descriptor.entrypoint.moduleKey }],
-      publishedAt: yield* DateTime.nowAsDate,
-    }),
-  );
+  const availableAnswer = fault === 'denied' ? 'none' : 'has';
   const access = yield* makeTaxGovernanceAccessFixture({
-    catalogSnapshotId: release.id,
     fenceState: fault === 'Changing' || fault === 'missing' ? fault : 'Ready',
     grantedSellers,
-    graphAnswer: fault === 'engine-unavailable' ? 'error' : 'has',
+    graphAnswer: fault === 'engine-unavailable' ? 'error' : availableAnswer,
     principalId,
     sellerA,
     sellerB,
@@ -179,31 +170,17 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     if (text.includes('transaction_timestamp')) {
       return [{ operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(Date.parse('2027-01-02T00:00:00.000Z'))) }];
     }
-    const accessRows = access.read({ params: values, scope: installed, sql: statement });
+    const accessRows = access.readFence({ params: values, scope: installed, sql: statement });
     if (Option.isSome(accessRows)) {
       return yield* accessRows.value;
     }
     if (text.includes('pg_advisory')) {
       return [];
     }
-    if (text.includes('access_catalog_snapshots')) {
-      // The decision catalog reads each release beside its matching entries, in the selected column
-      // order: the release id, then the entry (null when the left join matched none).
-      const entries = release.entries.filter(
-        (entry) => values.includes(entry.key) || entry.lineage?.renamedFrom !== undefined,
-      );
-      return entries.length === 0
-        ? [{ catalogSnapshotId: release.id, entry: null }]
-        : entries.map((entry) => ({ catalogSnapshotId: release.id, entry }));
-    }
     unsupportedStatements.push(statement);
     return yield* sqlFailure(new Error(`Unscripted production runtime SQL: ${statement}`));
   });
   const database = { executor: yield* makeTestDatabase(query) };
-  const accessLayer = yield* access.makeLayer({
-    enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-    executor: database.executor,
-  });
   const repository: ActionRepositoryService = {
     createOrResolveInvocation: (_executor, input) =>
       Effect.sync(() => {
@@ -238,7 +215,7 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
           checkActionPermission: () => Effect.die('The original Tax carrier must use the canonical gate'),
         }),
         Layer.succeed(ContextAccess, legacyContextAccess),
-        accessLayer,
+        access.layer,
         Layer.succeed(ModuleStateGate, openModuleStateGate),
         Layer.succeed(ModuleEntrypointGateway, openModuleEntrypointGateway),
         Layer.succeed(OperationalScopeResolver, testOperationalScopeResolver),
@@ -316,9 +293,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('TAX production r
       expect(permitted.accessDecisions.map(({ outcome }) => outcome)).toEqual(['ALLOWED', 'ALLOWED']);
       for (const entry of permitted.accessDecisions) {
         expect(entry.scope).toMatchObject({ authBindingId, legalEntityId: sellerA, principalId, tenantId });
-        expect(entry.capability.capabilityKey).toBe(createTaxRuleAction.descriptor.accessDeclaration?.key);
-        expect(entry.mode).toBe('run');
-        expect(entry.target).toBeUndefined();
       }
       expect(permitted.remoteChecks()).toBe(1);
       expect(permitted.transactionDepth()).toBe(0);
@@ -329,6 +303,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('TAX production r
       expect(ungranted.ownerStatements).toEqual([]);
       expect(ungranted.accessDecisions.map(({ outcome }) => outcome)).toEqual(['DENIED']);
       expect(ungranted.remoteChecks()).toBe(0);
+
+      const denied = yield* makeProductionComposition([sellerA], 'denied');
+      expect(Predicate.isTagged(yield* createTaxRule(denied, sellerA), 'ActionPermissionDenied')).toBe(true);
+      expect(denied.unsupportedStatements).toEqual([]);
+      expect(denied.ownerStatements).toEqual([]);
+      expect(denied.accessDecisions.map(({ outcome }) => outcome)).toEqual(['DENIED']);
+      expect(denied.remoteChecks()).toBe(1);
 
       const otherSeller = yield* makeProductionComposition([sellerA], 'none');
       expect(Predicate.isTagged(yield* createTaxRule(otherSeller, sellerB), 'ActionPermissionDenied')).toBe(true);

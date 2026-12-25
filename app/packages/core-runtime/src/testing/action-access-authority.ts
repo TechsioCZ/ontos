@@ -49,6 +49,8 @@ import type { CanonicalActionTestAccessPorts } from './access-gate.ts';
  * (`writeTestTenantScopes`) and are read back by the production currentness reader.
  */
 export interface TestActionAccessAuthorityScript {
+  /** Narrow the scripted holder’s grants by scope, capability and mode, for single and batch reads. */
+  readonly grants?: (query: AuthorityCellQuery) => boolean;
   /**
    * The companies of this tenant, in the persisted scope ids `bootstrapScopesOf` derives. The
    * tenant context scope always exists; each company here also gets its own scope and a Ready fence.
@@ -191,7 +193,7 @@ export const makeTestActionAccessPorts = (
   };
 
   const readCells = (query: AuthorityCellQuery) => {
-    if (refused.has(query.capabilityKey)) {
+    if (refused.has(query.capabilityKey) || script.grants?.(query) === false) {
       return Effect.succeed([]);
     }
     if (!Predicate.isTagged(query.holder, 'Principal') || query.holder.principalId !== principalId) {
