@@ -1,0 +1,2 @@
+DROP INDEX "core"."core_outbox_deliveries_pending_idx";--> statement-breakpoint
+CREATE INDEX "core_outbox_deliveries_worker_due_idx" ON "core"."outbox_deliveries" ("worker_key","available_at") WHERE "status" = 'pending';

@@ -1,5 +1,5 @@
 import { attestNativeOutboxClaim, prepareNativeOutboxClaimAdmission } from './worker-runtime-binding.ts';
-import { and, asc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import type { SQL } from 'drizzle-orm';
 import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
@@ -14,8 +14,6 @@ import {
   outboxDeliveries,
   outboxMessages,
   tenantModuleStates,
-  tenants,
-  workerCheckpoints,
 } from '../db/schema.ts';
 import type { CoreTransaction, CoreDbExecutor } from '../db/types.ts';
 import { activeMessageTenant, backgroundEligibleConsumer } from './consumer-eligibility.ts';
@@ -107,28 +105,8 @@ const claimLost = (): OutboxClaimLostError =>
     code: 'outbox_claim_lost',
     reason: 'The Outbox delivery claim is no longer owned by this runtime',
   });
-const streamKeyFor = (producerModuleKey: string, topic: string): string => `${producerModuleKey}:${topic}`;
 const addMilliseconds = (date: Date, milliseconds: number): Date =>
   DateTime.toDateUtc(DateTime.addDuration(DateTime.makeUnsafe(date), milliseconds));
-/**
- * One completion at a time per Tenant, Worker and stream, until COMMIT: each reads what the one before it committed, so
- * the checkpoint neither moves back nor misses a delivery that finished beside it. The Tenant row is locked first and
- * only KEY SHARE, which inserts referencing the Tenant also take. It still excludes a lifecycle change, and a completion
- * of the previous release, which takes that row FOR UPDATE. The materialized query fixes the order of the two locks.
- */
-const lockCheckpointStream = (
-  transaction: CoreTransaction,
-  claim: Pick<OutboxClaim, 'producerModuleKey' | 'tenantId' | 'topic' | 'workerKey'>,
-) => {
-  const stream = ['core.outbox-checkpoint', claim.tenantId, claim.workerKey, claim.producerModuleKey, claim.topic];
-  return transaction.execute(
-    sql`with tenant as materialized (
-      select ${tenants.tenantId} from ${tenants} where ${tenants.tenantId} = ${claim.tenantId} for key share
-    )
-    select pg_advisory_xact_lock(hashtextextended(${stream.join(':')}, 0)) from tenant`,
-    'objects',
-  );
-};
 const loadClaimInvocationEvidence = Effect.fnUntraced(function* loadClaimInvocationEvidence(
   transaction: CoreTransaction,
   actionInvocationId: string | null,
@@ -171,11 +149,16 @@ const coreSystemConsumersOf = (registrations: readonly AnyOutboxWorkerRegistrati
       ? [{ consumerModuleKey: descriptor.consumerModuleKey, workerKey: descriptor.workerKey }]
       : [],
   );
-const dueDelivery = (now: Date) =>
-  or(
-    and(eq(outboxDeliveries.status, 'pending'), lte(outboxDeliveries.availableAt, now)),
-    and(eq(outboxDeliveries.status, 'processing'), lte(outboxDeliveries.claimExpiresAt, now)),
-  );
+/** One due time that pending deliveries, or claims whose lease expired, share. */
+interface DueInstant {
+  readonly expired: boolean;
+  /** `available_at` as PostgreSQL text: a JS Date would cut its microseconds and then match no row. */
+  readonly instant: string;
+}
+/** A literal, not a parameter, so that a cached generic plan can use the partial index too. */
+const pendingStatus = sql`${outboxDeliveries.status} = 'pending'`;
+const expiredLease = (now: Date) =>
+  and(eq(outboxDeliveries.status, 'processing'), lte(outboxDeliveries.claimExpiresAt, now));
 
 /**
  * Each worker's intrinsic providers are active for the message's tenant. The claim and its idle probe share this, so a
@@ -204,36 +187,75 @@ const probeFailure = <Value, Failure, Requirements>(effect: Effect.Effect<Value,
   );
 
 /**
- * Whether any of these admitted workers' deliveries could be claimed now. It reads committed rows without the
- * composition fence, so an idle poll costs this one statement instead of a fenced transaction. It asks exactly the
- * claim's question without its row lock and order: a delivery the claim would refuse (an inactive tenant, consumer or
- * intrinsic provider) must not keep every poll on the fenced path. Every claim still takes the fence, admits the
- * revision and re-checks every predicate under its row lock. A delivery that becomes due after the probe is claimed by
- * the next poll.
+ * The earliest instant at which any of these admitted workers has a delivery it could claim now. At one instant an
+ * expired lease comes before pending work.
+ *
+ * `probe` reads committed rows without the composition fence, so an idle poll costs this one statement instead of a
+ * fenced transaction. It asks exactly the claim's question without its row lock: a delivery the claim would refuse (an
+ * inactive tenant, consumer or intrinsic provider) must not keep every poll on the fenced path. Every claim still takes
+ * the fence, admits the revision and re-checks every predicate under its row lock. A delivery that becomes due after the
+ * probe is claimed by the next poll.
+ *
+ * `reserve` runs inside the claim, after other claimers took everything at the probe's instant. It steps over every row
+ * they hold in this one statement and keeps a lock on the delivery it stops at, so that instant still has work to claim.
+ * It also locks the first free delivery of each other worker key it was asked for, until the claim commits.
+ *
+ * Each worker's pending work is walked in due order from its own end of `core_outbox_deliveries_worker_due_idx`, so the
+ * cost does not grow with the queue. An index cannot be walked in due order over several worker keys at once, hence the
+ * lateral.
  */
-const hasDueDelivery = Effect.fnUntraced(
-  function* hasDueDelivery(
+const nextDueInstant = Effect.fnUntraced(
+  function* nextDueInstant(
     executor: CoreDbExecutor,
     claimable: SQL | undefined,
     workerKeys: readonly string[],
     coreSystemConsumers: readonly OutboxConsumerKey[],
     now: Date,
+    mode: 'probe' | 'reserve',
   ) {
-    const rows = yield* executor
-      .select({ deliveryId: outboxDeliveries.outboxDeliveryId })
-      .from(outboxDeliveries)
-      .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
-      .where(
-        and(
-          inArray(outboxDeliveries.workerKey, [...workerKeys]),
-          backgroundEligibleConsumer(coreSystemConsumers),
-          claimable,
-          activeMessageTenant,
-          dueDelivery(now),
-        ),
+    // A scalar subquery, not a join: PostgreSQL would reorder a join and, on statistics older than a burst, read and
+    // sort the whole queue to find its first row.
+    const eligible = sql`(select ${and(backgroundEligibleConsumer(coreSystemConsumers), claimable, activeMessageTenant)} from ${outboxMessages} where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId})`;
+    const earliest = (due: SQL | undefined) => {
+      const first = executor
+        .select({ instant: sql`${outboxDeliveries.availableAt}`.as('instant') })
+        .from(outboxDeliveries)
+        .where(and(due, eligible))
+        .orderBy(asc(outboxDeliveries.availableAt))
+        .limit(1);
+      return mode === 'reserve' ? first.for('update', { skipLocked: true }) : first;
+    };
+    const expired = earliest(and(inArray(outboxDeliveries.workerKey, [...workerKeys]), expiredLease(now))).as(
+      'expired',
+    );
+    const pending = earliest(
+      and(
+        sql`${outboxDeliveries.workerKey} = worker.worker_key`,
+        pendingStatus,
+        lte(outboxDeliveries.availableAt, now),
+      ),
+    ).as('pending');
+    const instants = executor
+      .select({ expired: sql<boolean>`true`.as('expired'), instant: expired.instant })
+      .from(expired)
+      .unionAll(
+        executor
+          .select({ expired: sql<boolean>`false`.as('expired'), instant: pending.instant })
+          .from(
+            sql`unnest(array[${sql.join(
+              workerKeys.map((key) => sql`${key}`),
+              sql`, `,
+            )}]::text[]) as worker(worker_key)`,
+          )
+          .crossJoinLateral(pending),
       )
+      .as('due');
+    const [due] = yield* executor
+      .select({ expired: instants.expired, instant: sql<string>`${instants.instant}::text` })
+      .from(instants)
+      .orderBy(asc(instants.instant), desc(instants.expired))
       .limit(1);
-    return rows.length > 0;
+    return Option.fromNullishOr(due);
   },
   (effect) => effect.pipe(probeFailure),
 );
@@ -335,14 +357,17 @@ export const makeOutboxRepository = (
           ),
         );
         const claimable = intrinsicProvidersActive(registrations, admission.intrinsic);
-        if (!(yield* hasDueDelivery(executor, claimable, [...byWorkerKey.keys()], coreSystemConsumers, now))) {
+        const nextInstant = (reader: CoreDbExecutor, mode: 'probe' | 'reserve') =>
+          nextDueInstant(reader, claimable, [...byWorkerKey.keys()], coreSystemConsumers, now, mode);
+        const due = yield* nextInstant(executor, 'probe');
+        if (Option.isNone(due)) {
           return Option.none<OutboxClaim>();
         }
         return yield* executor
           .transaction(
             Effect.fn('claimNextEffect')(function* claimNextEffect(transaction: CoreTransaction) {
               yield* lockApplicationCompositionAuthority(transaction, compositionRevision, 'worker');
-              const candidates = yield* (
+              const lockFirstAt = ({ expired, instant }: DueInstant) =>
                 transaction
                   .select({
                     actionInvocationId: domainEvents.actionInvocationId,
@@ -366,23 +391,23 @@ export const makeOutboxRepository = (
                   .where(
                     and(
                       inArray(outboxDeliveries.workerKey, [...byWorkerKey.keys()]),
+                      sql`${outboxDeliveries.availableAt} = ${instant}::timestamptz`,
+                      expired ? expiredLease(now) : pendingStatus,
                       backgroundEligibleConsumer(coreSystemConsumers),
                       claimable,
                       activeMessageTenant,
-                      dueDelivery(now),
                     ),
                   )
-                  .orderBy(
-                    asc(outboxDeliveries.availableAt),
-                    asc(domainEvents.tenantSequenceNo),
-                    asc(outboxDeliveries.outboxDeliveryId),
-                  )
+                  .orderBy(asc(domainEvents.tenantSequenceNo), asc(outboxDeliveries.outboxDeliveryId))
                   .limit(1)
                   // A message and its domain event are shared by every delivery fanned out from them. Locking those
                   // joined rows would make SKIP LOCKED silently skip a peer delivery of the same message.
-                  .for('update', { of: outboxDeliveries, skipLocked: true })
-              );
-              const [candidate] = candidates;
+                  .for('update', { of: outboxDeliveries, skipLocked: true });
+              let [candidate] = yield* lockFirstAt(due.value);
+              if (candidate === undefined) {
+                const free = yield* nextInstant(transaction, 'reserve');
+                [candidate] = Option.isSome(free) ? yield* lockFirstAt(free.value) : [];
+              }
               if (candidate === undefined) {
                 // The probe saw due work the locked claim did not get: another claimer holds it, or the two
                 // questions drifted apart. Either way this poll paid for the fence; name the workers.
@@ -492,7 +517,6 @@ export const makeOutboxRepository = (
       executor
         .transaction(
           Effect.fn('completeEffect')(function* completeEffect(transaction: CoreTransaction) {
-            yield* lockCheckpointStream(transaction, claim);
             const [owned] = yield* transaction
               .select({ deliveryId: outboxDeliveries.outboxDeliveryId })
               .from(outboxDeliveries)
@@ -534,66 +558,6 @@ export const makeOutboxRepository = (
               .returning({ deliveryId: outboxDeliveries.outboxDeliveryId });
             if (completed.length !== 1) {
               return yield* claimLost();
-            }
-            const streamKey = streamKeyFor(claim.producerModuleKey, claim.topic);
-            const [checkpoint] = yield* transaction
-              .select({
-                lastTenantSequenceNo: workerCheckpoints.lastTenantSequenceNo,
-              })
-              .from(workerCheckpoints)
-              .where(
-                and(
-                  eq(workerCheckpoints.tenantId, claim.tenantId),
-                  eq(workerCheckpoints.consumerName, claim.workerKey),
-                  eq(workerCheckpoints.streamKey, streamKey),
-                ),
-              )
-              .for('update');
-            const previous = checkpoint?.lastTenantSequenceNo ?? 0n;
-            const streamDeliveries = yield* transaction
-              .select({
-                status: outboxDeliveries.status,
-                tenantSequenceNo: domainEvents.tenantSequenceNo,
-              })
-              .from(outboxDeliveries)
-              .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
-              .innerJoin(domainEvents, eq(domainEvents.domainEventId, outboxMessages.domainEventId))
-              .where(
-                and(
-                  eq(outboxMessages.tenantId, claim.tenantId),
-                  eq(outboxDeliveries.workerKey, claim.workerKey),
-                  eq(outboxMessages.producerModuleKey, claim.producerModuleKey),
-                  eq(outboxMessages.topic, claim.topic),
-                  gt(domainEvents.tenantSequenceNo, previous),
-                ),
-              )
-              .orderBy(asc(domainEvents.tenantSequenceNo));
-            let nextCheckpoint = previous;
-            for (const delivery of streamDeliveries) {
-              if (delivery.status !== 'done') {
-                break;
-              }
-              nextCheckpoint = delivery.tenantSequenceNo;
-            }
-            if (nextCheckpoint > previous) {
-              yield* transaction
-                .insert(workerCheckpoints)
-                .values({
-                  consumerName: claim.workerKey,
-                  lastProcessedAt: now,
-                  lastTenantSequenceNo: nextCheckpoint,
-                  streamKey,
-                  tenantId: claim.tenantId,
-                  updatedAt: now,
-                })
-                .onConflictDoUpdate({
-                  set: {
-                    lastProcessedAt: now,
-                    lastTenantSequenceNo: nextCheckpoint,
-                    updatedAt: now,
-                  },
-                  target: [workerCheckpoints.tenantId, workerCheckpoints.consumerName, workerCheckpoints.streamKey],
-                });
             }
             return yield* Effect.void;
           }),
