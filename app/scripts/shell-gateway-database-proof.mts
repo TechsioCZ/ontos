@@ -441,8 +441,29 @@ const unwritten = (model: Model, binding: Binding): boolean =>
   !bindingReferences(model, binding).some((node) => model.writes.some((write) => inside(node, write)));
 const immutable = (model: Model, binding: Binding): boolean =>
   binding.kind !== 'mutable' && binding.kind !== 'parameter' && unwritten(model, binding);
-const callOf = (model: Model, node: Span): CallExpression | undefined =>
-  model.calls.find((call) => unwrap(call.callee) === node);
+interface NodeIndex {
+  /** The first call of each callee, under its wrappers. */
+  readonly callOf: ReadonlyMap<Span, CallExpression>;
+  /** The first member access of each object. */
+  readonly memberOf: ReadonlyMap<Span, MemberExpression>;
+}
+const nodeIndexes = new WeakMap<Model, NodeIndex>();
+const firstByNode = <Value,>(values: readonly Value[], nodeOf: (value: Value) => Span): ReadonlyMap<Span, Value> =>
+  new Map(values.toReversed().map((value) => [nodeOf(value), value] as const));
+/** Indexes a parsed model's calls and members once: a proof looks them up for every reference of every binding. */
+const nodeIndexOf = (model: Model): NodeIndex => {
+  const known = nodeIndexes.get(model);
+  if (known !== undefined) {
+    return known;
+  }
+  const index: NodeIndex = {
+    callOf: firstByNode(model.calls, (call) => unwrap(call.callee)),
+    memberOf: firstByNode(model.members, (member) => member.object),
+  };
+  nodeIndexes.set(model, index);
+  return index;
+};
+const callOf = (model: Model, node: Span): CallExpression | undefined => nodeIndexOf(model).callOf.get(node);
 const closestFunction = (model: Model, node: Span): FunctionNode | undefined =>
   smallest(model.functions.filter((fn) => inside(node, fn)));
 
@@ -532,8 +553,7 @@ class IssuerProof {
       const parent = model.parents.get(reference);
       return (
         parent !== undefined &&
-        (callOf(model, reference) !== undefined ||
-          parent === model.members.find((member) => member.object === reference))
+        (callOf(model, reference) !== undefined || parent === nodeIndexOf(model).memberOf.get(reference))
       );
     });
   }
