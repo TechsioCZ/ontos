@@ -911,6 +911,34 @@ const makeIntentLoaderOver = (
     return yield* Effect.forEach(rows, (row) => decodeMembershipRow(row), { concurrency: 1 });
   });
 
+  /**
+   * The unrevoked memberships of the asked holders, in every scope of the tenant. A decision weighs nobody else's
+   * rows and a revoked row counts for nothing, so its cost must not grow with the people of the tenant. The status is
+   * a literal, not a parameter, so that a generic plan can use the partial unique indexes on the holder too.
+   */
+  const readHolderMemberships = Effect.fn('TenantIntentLoader.readHolderMemberships')(
+    function* readHolderMembershipsEffect(
+      transaction: CoreTransaction,
+      { holders, tenantId }: Pick<ScopeQuery, 'holders' | 'tenantId'>,
+    ) {
+      const rows = yield* transaction
+        .select(membershipColumns)
+        .from(accessMemberships)
+        .where(
+          and(
+            eq(accessMemberships.tenantId, tenantId),
+            sql`${accessMemberships.status} <> 'revoked'`,
+            // Without a holder the disjunction is false and matches nobody, never everybody.
+            or(
+              sql`false`,
+              ...holders.map((holder) => holderMatch(accessMemberships.principalId, accessMemberships.agentId, holder)),
+            ),
+          ),
+        );
+      return yield* Effect.forEach(rows, (row) => decodeMembershipRow(row), { concurrency: 1 });
+    },
+  );
+
   /** The scope an actor asks in, with the membership end dates of every holder taking part (D6). */
   const readResolvedScope = Effect.fn('TenantIntentLoader.readScope')(function* readResolvedScopeEffect(
     transaction: CoreTransaction,
@@ -925,7 +953,7 @@ const makeIntentLoaderOver = (
           .from(accessScopes)
           .leftJoin(accessProjectionTokens, eq(accessProjectionTokens.tenantId, accessScopes.tenantId))
           .where(eq(accessScopes.tenantId, query.tenantId)),
-        readMemberships(transaction, query.tenantId),
+        readHolderMemberships(transaction, query),
       ],
       { concurrency: 1 },
     );
