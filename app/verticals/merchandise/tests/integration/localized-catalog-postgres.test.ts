@@ -1,11 +1,18 @@
 // Names and slugs in the other shop languages, stored and read back through PostgreSQL: the storefront finds a product
 // or category by its slug in any language and a product by its name in any language.
-import { Effect, Schema } from 'effect';
+import { randomUUID } from 'node:crypto';
+
+import { and, eq } from 'drizzle-orm';
+import { Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { StorefrontCatalogQuerySchema } from '@app/merchandise-storefront-contracts/storefront-records';
+import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { products as productTable } from '../../src/database/schema.ts';
+import { catalogMarketScope, NO_CATALOG_MARKET } from '../../src/services/market-store.ts';
+import type { CatalogMarketScope } from '../../src/services/market-store.ts';
 import { categoryTree, storefrontProducts } from '../../src/services/merchandise-queries.ts';
-import { loadWorkingSet, loadHead } from '../../src/services/merchandise-store.ts';
+import { loadWorkingSet, loadHead, whereScope } from '../../src/services/merchandise-store.ts';
 import { workingSetRequestOf } from '../../src/services/persistence.service.ts';
 import { ApplyCreateCategoryCommandSchema } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseFixture } from './support/merchandise-database.ts';
@@ -66,6 +73,74 @@ it.live('finds a product by its slug in any language and returns its names per l
     }),
   ),
 );
+
+it.live('looks a slug up as the indexed Czech one before it reads the documents of every product', () =>
+  Effect.gen(function* slugStatements() {
+    const statements: string[] = [];
+    const db = yield* makeTestDatabase((text) =>
+      Effect.sync(() => {
+        statements.push(text);
+        return [];
+      }),
+    );
+    const scope = { legalEntityId: randomUUID(), tenantId: randomUUID() };
+    yield* storefrontProducts(db, scope, { query: { slug: 'neznama-adresa' } }).pipe(Effect.flip);
+    expect(statements.map((text) => text.includes('jsonb_each'))).toEqual([false, true]);
+  }),
+);
+
+const setProduct = ({ db, scope }: MerchandiseFixture, id: string, values: Partial<typeof productTable.$inferInsert>) =>
+  db
+    .update(productTable)
+    .set(values)
+    .where(and(whereScope(productTable, scope), eq(productTable.id, id)));
+
+/** What the Czech, a translated and a former slug of p1 open. */
+const screwBySlug = (fixture: MerchandiseFixture, market: CatalogMarketScope = NO_CATALOG_MARKET) =>
+  Effect.forEach(
+    ['sroub-zinkovany', 'zinc-plated-screw', 'galvanized-screw'],
+    (slug) => storefrontProducts(fixture.db, fixture.scope, { market, query: { slug } }),
+    { concurrency: 1 },
+  ).pipe(Effect.map((pages) => pages.map((found) => found.products.map(({ id }) => id))));
+
+it.live('a product the storefront hides answers to none of its Czech, translated and former slugs', () =>
+  withMerchandise(localizedState, (fixture) =>
+    Effect.gen(function* hiddenProduct() {
+      const visible = { active: true, archived: false, published: true };
+      expect(yield* screwBySlug(fixture)).toEqual([['p1'], ['p1'], ['p1']]);
+      for (const hidden of [{ active: false }, { archived: true }, { published: false }]) {
+        yield* setProduct(fixture, 'p1', { ...visible, ...hidden });
+        expect(yield* screwBySlug(fixture)).toEqual([[], [], []]);
+      }
+      yield* setProduct(fixture, 'p1', visible);
+      // A market the company does not have offers nothing.
+      expect(yield* screwBySlug(fixture, catalogMarketScope(fixture.scope, Option.none()))).toEqual([[], [], []]);
+      const otherCompany = { ...fixture, scope: { ...fixture.scope, legalEntityId: randomUUID() } };
+      expect(yield* screwBySlug(otherCompany)).toEqual([[], [], []]);
+      expect(yield* screwBySlug(fixture)).toEqual([['p1'], ['p1'], ['p1']]);
+    }),
+  ),
+);
+
+it.live('a slug two old products share opens the visible one holding it as its Czech slug', () => {
+  // Writes refuse such a duplicate; p1 comes first in list order and had p3's slug in English before.
+  const state = decodeState({
+    ...catalogInput,
+    products: catalogInput.products.map((product) => {
+      if (product.id === 'p1') {
+        return { ...product, formerSlugs: { en: ['matice'] } };
+      }
+      return product.id === 'p3' ? { ...product, slug: 'matice' } : product;
+    }),
+  });
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* sharedSlug() {
+      expect(yield* ids(fixture, { slug: 'matice' })).toEqual(['p3']);
+      yield* setProduct(fixture, 'p3', { published: false });
+      expect(yield* ids(fixture, { slug: 'matice' })).toEqual(['p1']);
+    }),
+  );
+});
 
 it.live('searches the names of every language', () =>
   withMerchandise(localizedState, (fixture) =>

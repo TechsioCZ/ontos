@@ -723,7 +723,6 @@ const storefrontFilters = (
     ? or(sql`${products.id} = any(${featuredIds})`, eq(products.isRecommended, true))
     : undefined,
   catalog.productIds === undefined ? undefined : idsFilter(products.id, catalog.productIds),
-  catalog.slug === undefined ? undefined : productSlugIs(catalog.slug),
   categoryId === undefined
     ? undefined
     : or(eq(products.categoryId, categoryId), sql`${products.categoryPathIds} @> array[${categoryId}]::text[]`),
@@ -1253,7 +1252,13 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   // A detail page (no `variantIds`) holds `pageSize` products while their variants fit the budget, as staffProducts
   // does: the rows are chosen by their variant counts first, and only the chosen products are read with their variants.
   const detail = fields === 'full' && catalog.variantIds === undefined;
-  const result = yield* storefrontPage(db, scope, { detail, fields, filters, offset, orderBy, pageSize });
+  const readPage = (address?: SQL) =>
+    storefrontPage(db, scope, { detail, fields, filters: [...filters, address], offset, orderBy, pageSize });
+  const { slug } = catalog;
+  // The Czech slug has an index; the other languages and former slugs live in the documents, so `productSlugIs` reads
+  // every product. It runs only when no product the filters allow holds the slug as its Czech one.
+  const direct = yield* readPage(slug === undefined ? undefined : eq(products.slug, slug));
+  const result = slug === undefined || direct.total > 0 ? direct : yield* readPage(productSlugIs(slug));
   if (result.head === null) {
     return yield* new MerchandiseStoreFailure({ reason: 'The storefront catalog is not initialized' });
   }
