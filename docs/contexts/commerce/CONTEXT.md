@@ -121,9 +121,10 @@ required by the operation, resolves trusted Commerce Purchasing Context, and exp
 approved public owner reads and Actions. The Storefront Application owns its browser-facing boundary.
 Each owner retains its canonical facts and business effects. The edge owns no durable business workflows.
 
-**Medusa Store Compatibility Facade** — Optional legacy translation surface described by ADR-0017.
-The approved native Commerce Storefront API excludes this facade. Its public contract and
-versioning apply to native OntOS operations.
+**Medusa Store Compatibility Facade** — Historical term. A legacy translation surface ADR-0017 once
+permitted and [ADR-0034](../../adr/0034-commerce-storefront-api-edge.md) excludes: no OntOS surface
+offers it. The **Commerce Storefront API** has native OntOS operations only.
+_Avoid_: compatibility route, Medusa-shaped contract as a current option.
 
 **Commerce Operations** — Commerce-specific staff capabilities presented in the existing OntOS
 Admin over public owner contracts. They retain the existing staff authentication and authorization

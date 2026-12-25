@@ -1,11 +1,12 @@
 # ADR-0017: Commerce application boundaries
 
-Status: Partially superseded by [ADR-0032](0032-one-coresdk-for-platform-and-tenant-modules.md) and [ADR-0033](0033-release-channels-and-version-transitions.md).
+Status: Partially superseded by [ADR-0032](0032-one-coresdk-for-platform-and-tenant-modules.md), [ADR-0033](0033-release-channels-and-version-transitions.md) and [ADR-0034](0034-commerce-storefront-api-edge.md).
 
-Two points change. Everything else remains accepted.
+Three points change. Everything else remains accepted.
 
 - **Commerce Portal Account realm.** ADR-0032 decision 8 makes a Module Audience a Core-run realm that any Module can declare, and the Commerce-owned realm is the first one, moved onto it in SDK V1. Until it moves, the realm stays as described below.
 - **Customer-pinned versions.** Under ADR-0033 decisions 1 and 3, an OntOS operator can attach a Release Channel to a Tenant or a group of people. Customers still cannot pin a whole-product release line, choose a Release Channel, or select the version of a Platform Module. Administrators choosing versions of their own Tenant Modules is direction for the later Tenant Module design, not an accepted entitlement.
+- **Medusa Store Compatibility Facade.** [ADR-0034](0034-commerce-storefront-api-edge.md#decision) excludes it: no OntOS surface offers a Medusa Store compatible route. Only the permission to build the facade is superseded. That native Commerce contracts are authoritative, and that no Medusa runtime, schema, workflow owner or copied source enters OntOS, stays accepted. The text below is kept as decided, with a dated note at each place that still permits the facade.
 
 ## Context
 
@@ -22,6 +23,8 @@ Commerce is one shared, continuously delivered Application Composition for B2C a
 Each Storefront Application uses a Storefront-local BFF/proxy and a distinct Tenant-bound Storefront Client credential. OntOS exposes a thin Commerce Storefront API that authenticates the Storefront Client and Commerce Portal Account or Guest Purchase Context independently, resolves trusted Commerce Purchasing Context, authorizes the exact governed read or Action, translates Channel contracts, aggregates bounded reads, and invokes public module Actions. It owns no canonical facts or durable workflows.
 
 Native Commerce contracts are authoritative. A temporary Medusa Store Compatibility Facade may translate only the Store API shapes required by existing `new-engine` hooks. It does not introduce a Medusa runtime, schema, workflow owner, copied source, or permanent canonical contract. Future MCP/UCP Agentic Shopping Adapters are peer Channel adapters over native Commerce contracts, not clients of the Medusa facade.
+
+**Superseded in part, 25 December 2026.** The permission for the temporary Medusa Store Compatibility Facade in the paragraph above no longer applies ([ADR-0034](0034-commerce-storefront-api-edge.md#decision)). The rest of the paragraph does.
 
 Commerce Operations provides purpose-built staff workflows for Order, Purchasing Approval, Fulfillment, Claim, reconciliation, recovery, and Assisted Support over public module contracts.
 
@@ -60,7 +63,7 @@ There is no universal gateway. Customer Configuration selects one Integration Ro
 - Staff Principal, Storefront Client, Commerce Portal Account Principal, Retail Portal Profile Binding, Counterparty Commerce Permission, and Guest Purchase Context cannot be conflated.
 - Authentication and selected context never become authorization; each protected operation checks the exact current Permission and Business Policy.
 - Guest Order visibility cannot be inferred from registration or identity similarity.
-- The Medusa facade accelerates delivery but must carry an explicit supported-route inventory, semantic-difference log, observability, and retirement criteria.
+- The Medusa facade accelerates delivery but must carry an explicit supported-route inventory, semantic-difference log, observability, and retirement criteria. *Superseded with the facade by [ADR-0034](0034-commerce-storefront-api-edge.md#decision) (note of 25 December 2026).*
 - Explicit implementation identities make exceptional customer code visible, compatible, testable, deployable, and removable.
 - Continuous forward delivery increases the need for exact artifact, compatibility, canary, and rollback evidence.
 
@@ -77,5 +80,7 @@ Production acceptance must prove Tenant/Storefront Client isolation, separate ap
 ## Superseded guidance
 
 This ADR supersedes statements that Customer Configuration cannot select an explicit customer-specific implementation, that Application Composition `version` is a customer-controlled release choice, that Storefront placement is topology-neutral, or that every compatibility facade is prohibited. It does not weaken the bans on Core forks, invisible module forks, private cross-module imports, shared business transactions, or a third-party commerce-engine runtime/derived source.
+
+**Note, 25 December 2026.** "Every compatibility facade is prohibited" was superseded here to permit the Medusa Store facade. [ADR-0034](0034-commerce-storefront-api-edge.md#decision) later excluded that facade, so this clause permits no Medusa Store compatible route.
 
 Product decision: [TSNheathen/wayrepo — Commerce application boundaries](https://github.com/TSNheathen/wayrepo/blob/main/docs/product/commerce-application-boundaries.md).
