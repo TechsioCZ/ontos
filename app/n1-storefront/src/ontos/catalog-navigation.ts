@@ -30,13 +30,18 @@ export const categoryTrail = (categories: readonly Category[], slug: string): Ca
   return trail;
 };
 
-export const categoryTree = (categories: readonly Category[]): CategoryNode[] => {
+const categoriesByParent = (categories: readonly Category[]) => {
   const byParent = new Map<string | null, Category[]>();
   for (const item of categories) {
     const siblings = byParent.get(item.parentId) ?? [];
     siblings.push(item);
     byParent.set(item.parentId, siblings);
   }
+  return byParent;
+};
+
+export const categoryTree = (categories: readonly Category[]): CategoryNode[] => {
+  const byParent = categoriesByParent(categories);
   const childrenOf = (parentId: string | null, ancestors: ReadonlySet<string>): CategoryNode[] => {
     const result: CategoryNode[] = [];
     for (const item of byParent.get(parentId) ?? []) {
@@ -53,25 +58,26 @@ export const categoryTree = (categories: readonly Category[]): CategoryNode[] =>
   return childrenOf(null, new Set());
 };
 
-/** Keep the layout's sibling order, but use the listing's path and direct children on navigation. */
-export const listingCategories = (
-  shared: readonly Category[],
-  trail: readonly Category[],
-  children: readonly Category[],
-) => {
+/** A childless root shows the whole forest in the sidebar, just as a missing root does. */
+export const sidebarCategories = (categories: readonly Category[], trail: readonly Category[]) => {
+  const [root] = trail;
   const current = trail.at(-1);
-  const byId = new Map<string, Category>();
-  for (const item of shared) {
-    if (item.parentId !== current?.id) {
-      byId.set(item.id, item);
+  const descendants = new Set<string>();
+  if (root?.parentId === null) {
+    const children = categoriesByParent(categories);
+    descendants.add(root.id);
+    for (const id of descendants) {
+      for (const child of children.get(id) ?? []) {
+        descendants.add(child.id);
+      }
     }
   }
-  for (const item of trail) {
-    byId.set(item.id, item);
+  const sidebar = [];
+  for (const item of categories) {
+    if (descendants.size <= 1 || descendants.has(item.id)) {
+      const { id, name, parentId, slug } = item;
+      sidebar.push(item.id === current?.id ? item : { id, name, parentId, slug });
+    }
   }
-  for (const item of children) {
-    byId.delete(item.id);
-    byId.set(item.id, item);
-  }
-  return [...byId.values()];
+  return sidebar;
 };

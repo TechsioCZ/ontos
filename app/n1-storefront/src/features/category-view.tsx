@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useContext, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import NextLink from "next/link";
 import { Option, Schema, flow } from "effect";
@@ -12,8 +12,7 @@ import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import type { Dictionary } from "@/i18n";
 import type { CatalogModel } from "@/ontos/catalog-model";
-import { ShellCategories } from "./shell-categories";
-import { categoryTree, listingCategories } from "@/ontos/catalog-navigation";
+import { categoryTrail, categoryTree } from "@/ontos/catalog-navigation";
 import { CatalogView } from "./catalog-view";
 import { ListingCards } from "./listing-cards";
 import { CatalogPagination } from "./catalog-pagination";
@@ -27,11 +26,8 @@ const categoryText = flow(
   Option.getOrUndefined,
 );
 
-const categoryPresentation = (
-  catalog: CatalogModel,
-  trail: CatalogModel["categories"],
-  d: Dictionary,
-) => {
+const categoryPresentation = (catalog: CatalogModel, slug: string, d: Dictionary) => {
+  const trail = categoryTrail(catalog.categories, slug);
   const current = trail.at(-1);
   const title = current?.name ?? d.catalog;
   // Staff edit the page heading, descriptions and image of a category in OntOS (Kategorie e-shopu).
@@ -61,29 +57,24 @@ const categoryPresentation = (
     longDescription,
     nodes,
     title,
+    trail,
     treeRoot,
   };
 };
 
 /** Category composition over the current owner page and its real navigation tree. */
 export const CategoryView = ({
-  catalog: listing,
+  catalog,
   dictionary: d,
   locale,
   slug,
-  subcategories,
-  trail,
 }: {
-  catalog: Omit<CatalogModel, "categories">;
+  catalog: CatalogModel;
   dictionary: Dictionary;
   locale: string;
   slug: string;
-  subcategories: CatalogModel["categories"];
-  trail: CatalogModel["categories"];
 }) => {
   const router = useRouter();
-  const categories = listingCategories(useContext(ShellCategories), trail, subcategories);
-  const catalog = { ...listing, categories };
   const [browseOpen, setBrowseOpen] = useState(false);
   const browseTree = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -104,8 +95,9 @@ export const CategoryView = ({
     longDescription,
     nodes,
     title,
+    trail,
     treeRoot,
-  } = categoryPresentation(catalog, trail, d);
+  } = categoryPresentation(catalog, slug, d);
   const pathname = `/${locale}/kategorie/${encodeURIComponent(slug)}`;
   return (
     <section className="p-4">

@@ -19,7 +19,6 @@ import { changeHeaderPanel } from "./header-panel-state";
 import type { HeaderPanel } from "./header-panel-state";
 import { DesktopCategoryNavigation } from "./desktop-category-navigation";
 import type { Dictionary } from "@/i18n";
-import { ShellCategories } from "./shell-categories";
 
 interface ShellProps {
   categories: readonly { id: string; name: string; parentId: string | null; slug: string }[];
@@ -202,7 +201,7 @@ export const StorefrontShell = ({ categories, children, dictionary: d, locale }:
         open={mobileMenuOpen}
       />
       <main className={compactContent ? undefined : "min-h-[50dvh]"} id="main">
-        <ShellCategories value={categories}>{children}</ShellCategories>
+        {children}
       </main>
       <StorefrontFooter dictionary={d} locale={locale} />
       <Toaster

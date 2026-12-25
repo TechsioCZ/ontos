@@ -3,7 +3,7 @@ import {
   categoryTrail,
   categoryTree,
   catalogPage,
-  listingCategories,
+  sidebarCategories,
 } from "../src/ontos/catalog-navigation";
 
 const categories = [
@@ -29,22 +29,20 @@ describe("owner category navigation", () => {
       },
     ]);
   });
-  it("uses each listing's path and children without changing the persistent shell", () => {
-    const added = {
-      heading: "New heading",
-      id: "added",
-      name: "Added",
-      parentId: "root",
-      slug: "added",
-    };
-    const moved = { ...categories[2], parentId: added.id };
-    const next = listingCategories(categories, [categories[0], added], [moved]);
-    expect(categoryTrail(next, moved.slug)).toEqual([categories[0], added, moved]);
-    expect(categoryTree(next)[0].children.map((item) => item.id)).toEqual(["child", "added"]);
-    expect(listingCategories(categories, categories.slice(0, 2), [])).toEqual(
-      categories.slice(0, 2),
-    );
-    expect(categoryTrail(categories, "leaf")).toEqual(categories);
+  it("shows renamed siblings and drops deleted ones despite an older layout", () => {
+    const deleted = { id: "gone", name: "Gone", parentId: "root", slug: "gone" };
+    const sibling = { id: "other", name: "Old", parentId: "root", slug: "old" };
+    const layout = [...categories, deleted, sibling];
+    const initial = sidebarCategories(layout, categoryTrail(layout, "child"));
+    const renamed = { ...sibling, name: "New", slug: "new" };
+    const listing = [
+      ...layout.slice(0, 3),
+      renamed,
+      { id: "outside", name: "Outside", parentId: null, slug: "outside" },
+    ];
+    const sidebar = sidebarCategories(listing, categoryTrail(listing, "child"));
+    expect(sidebar).toEqual([...categories, renamed]);
+    expect(initial.slice(-2)).toEqual([deleted, sibling]);
   });
   it("terminates a malformed cycle and does not invent missing parents", () => {
     const cycle = [{ ...categories[0], parentId: "child" }, categories[1]];
