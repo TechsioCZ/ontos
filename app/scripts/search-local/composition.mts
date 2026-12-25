@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
+import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
 import { sql } from 'drizzle-orm';
 import { Console, DateTime, Duration, Effect, FileSystem, Layer, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
@@ -52,7 +53,9 @@ const ContractSchema = Schema.fromJsonString(
   }),
 );
 const ShellBuildSchema = Schema.fromJsonString(
-  Schema.Struct({ surfaces: Schema.Struct({ api: Schema.Struct({ buildMarker: Schema.String }) }) }),
+  Schema.Struct({
+    deliveryUnit: Schema.Struct({ buildMarker: Schema.NonEmptyString, unitId: Schema.Literal('app/shell-super-app') }),
+  }),
 );
 
 const fetchArtifact = (url: string) =>
@@ -93,9 +96,16 @@ export const publishLocalComposition = (owners: readonly string[], compositionOr
     const shellBuild = yield* Schema.decodeUnknownEffect(ShellBuildSchema)(
       yield* fileSystem.readFileString(path.join(ROOT, 'apps/shell-super-app/shared/ultramodern-build.json')),
     );
+    const release = yield* Effect.try(() =>
+      resolveUltramodernReleaseIdentity({
+        generationBuildMarker: shellBuild.deliveryUnit.buildMarker,
+        unitId: shellBuild.deliveryUnit.unitId,
+        workspaceRoot: ROOT,
+      }),
+    );
     const runtimeContract = new TextEncoder().encode(
       yield* Schema.encodeEffect(Schema.fromJsonString(OntosShellRuntimeContractSchema))(
-        createShellRuntimeContract(shellBuild.surfaces.api.buildMarker),
+        createShellRuntimeContract(release.buildMarker),
       ),
     );
     const snapshot = yield* validateActiveApplicationCompositionSnapshot(
