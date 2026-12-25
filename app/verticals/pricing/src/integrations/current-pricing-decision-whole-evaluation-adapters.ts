@@ -435,7 +435,10 @@ export const makeCurrentPricingDecisionAttemptSource = (
   ports: CurrentPricingDecisionAttemptSourcePorts,
 ): CurrentPricingDecisionAttemptSourcePort => ({
   loadFresh: Effect.fn('CurrentPricingDecisionAttemptSource.loadFresh')(function* loadFresh(request, trusted, ordinal) {
-    const startedAt = DateTime.formatIso(yield* DateTime.now);
+    const startedAt =
+      ordinal === 1 && trusted.requestedAt !== undefined
+        ? trusted.requestedAt
+        : DateTime.formatIso(yield* DateTime.now);
     if (
       request.decision.tenantId !== trusted.tenantId ||
       request.decision.commercialScope.sellingLegalEntityId !== trusted.sellingLegalEntityId
