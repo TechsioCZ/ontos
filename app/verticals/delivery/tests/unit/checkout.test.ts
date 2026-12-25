@@ -80,6 +80,30 @@ it.effect('binds the guest prepaid HOME choice to the final candidate with one e
     });
   }),
 );
+for (const channel of ['B2C', 'B2B'] as const) {
+  it.effect(`rechecks the signed-in ${channel} selection against the final candidate and principal`, () =>
+    Effect.gen(function* signedIn() {
+      const purchase = {
+        ...guest,
+        actor: {
+          kind: 'PRINCIPAL',
+          principalId: scope.principalId,
+          subjectId: channel === 'B2B' ? 'company' : 'retail-profile',
+        },
+        channel,
+      } as const;
+      const configuration = home(9900, 'home', channel);
+      const { terms, verify } = yield* select(simulatedOwners(purchase), configuration);
+      const owners = simulatedOwners({ ...purchase, finalCandidate: candidate });
+      checkResponse(yield* run(verify, owners, configuration), 'VERIFIED').toEqual({
+        terms: { ...terms, candidateRef: 'final' },
+      });
+      shipping(terms, '99');
+      const foreign = yield* checkoutDelivery({ ...scope, principalId: 'another' }, verify, configuration, owners, 10);
+      checkResponse(foreign, 'BLOCKED').toMatchObject({ reason: 'MISMATCH' });
+    }),
+  );
+}
 const promoted = (purchase = guest, merchandiseProofId = 'goods'): DeliverySources => ({
   ...simulatedOwners(purchase, { merchandiseProofId: 'goods', promotionRequired: true }),
   promotion: (_, priced) =>

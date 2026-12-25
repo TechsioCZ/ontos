@@ -44,6 +44,87 @@ const sameContext = (
     evidence.ownerRef !== input.contextRef
   );
 };
+type ContextAnswer = Extract<
+  typeof purchasingContextResolutionOperation.response.Type,
+  { outcome: 'PURCHASE_CONTEXT_VERIFIED' }
+>;
+const matchesProfile = (
+  subject: Extract<ContextAnswer['request']['subject'], { kind: 'PROFILE' }>,
+  a: Extract<ContextAnswer['evidence']['subjectAuthority'], { kind: 'PROFILE' }>,
+  channel: Purchase['channel'],
+) => {
+  const { authorizationSubject: auth, profileRef } = subject;
+  const verified = a.subject.authorizationSubject;
+  if (auth.kind === 'COUNTERPARTY') {
+    if (
+      channel !== 'B2B' ||
+      profileRef.resourceType !== 'commerce.customer-context.counterparty-purchasing-profile' ||
+      auth.counterpartyRef.tenantId !== profileRef.tenantId ||
+      verified.kind !== 'COUNTERPARTY' ||
+      verified.counterpartyRef.tenantId !== profileRef.tenantId ||
+      verified.counterpartyRef.resourceId !== auth.counterpartyRef.resourceId ||
+      a.partyAuthorityRef !== auth.counterpartyRef.resourceId
+    ) {
+      return false;
+    }
+  } else if (
+    channel !== 'B2C' ||
+    verified.kind !== 'RETAIL' ||
+    profileRef.resourceType !== 'commerce.customer-context.retail-customer-profile'
+  ) {
+    return false;
+  }
+  return true;
+};
+const resolveActor = Effect.fn('Delivery.resolveActor')(function* resolveActor(
+  owner: ContextAnswer,
+  scope: Owners['scope'],
+) {
+  const { actor, purchasingContext: c, subject } = owner.request;
+  const { subjectAuthority: a } = owner.evidence;
+  if (subject.kind === 'PROFILE') {
+    const { authorizationSubject: auth, profileRef } = subject;
+    if (
+      actor.kind !== 'AUTHENTICATED_CUSTOMER' ||
+      a.kind !== 'PROFILE' ||
+      actor.principalId !== scope.principalId ||
+      a.actorPrincipalId !== actor.principalId ||
+      profileRef.tenantId !== scope.tenantId ||
+      a.subjectAuthorityRef !== profileRef.resourceId ||
+      a.subject.profileRef.resourceId !== profileRef.resourceId ||
+      a.subject.profileRef.tenantId !== scope.tenantId ||
+      a.subject.profileRef.resourceType !== profileRef.resourceType
+    ) {
+      return yield* rejected('MISMATCH');
+    }
+    if (!matchesProfile(subject, a, c.channelId)) {
+      return yield* rejected('MISMATCH');
+    }
+    return {
+      kind: 'PRINCIPAL',
+      principalId: actor.principalId,
+      subjectId: auth.kind === 'COUNTERPARTY' ? auth.counterpartyRef.resourceId : profileRef.resourceId,
+    } as const;
+  }
+  if (owner.request.actor.kind !== 'GUEST' || c.channelId !== 'B2C' || a.kind !== 'GUEST') {
+    return yield* rejected('UNVERIFIABLE');
+  }
+  // An anonymous display context also has a subject, but its owner states no session authority.
+  if (
+    a.guestSessionAuthorityRef !== subject.guestSessionRef ||
+    a.guestEvidenceAuthorityRef !== subject.guestEvidenceRef ||
+    a.subject.guestSessionRef !== subject.guestSessionRef ||
+    a.subject.guestEvidenceRef !== subject.guestEvidenceRef
+  ) {
+    return yield* rejected('MISMATCH');
+  }
+  return {
+    continuityVerified: true,
+    guestContextRef: subject.guestSessionRef,
+    guestId: subject.guestEvidenceRef,
+    kind: 'GUEST',
+  } as const;
+});
 const resolveContext = Effect.fn('Delivery.resolveContext')(function* resolveContext(
   input: CheckoutRequest,
   { call, scope }: Owners,
@@ -57,22 +138,11 @@ const resolveContext = Effect.fn('Delivery.resolveContext')(function* resolveCon
     return yield* rejected('STALE');
   }
   const { purchasingContext: c, subject } = owner.request;
-  const { currentness, subjectAuthority: a } = owner.evidence;
+  const { currentness } = owner.evidence;
   if (scope.trustedStorefrontId === undefined || !sameContext(input, scope, owner)) {
     return yield* rejected('MISMATCH');
   }
-  if (subject.kind !== 'GUEST' || owner.request.actor.kind !== 'GUEST' || c.channelId !== 'B2C' || a.kind !== 'GUEST') {
-    return yield* rejected('UNVERIFIABLE');
-  }
-  // An anonymous display context also has a subject, but its owner states no session authority.
-  if (
-    a.guestSessionAuthorityRef !== subject.guestSessionRef ||
-    a.guestEvidenceAuthorityRef !== subject.guestEvidenceRef ||
-    a.subject.guestSessionRef !== subject.guestSessionRef ||
-    a.subject.guestEvidenceRef !== subject.guestEvidenceRef
-  ) {
-    return yield* rejected('MISMATCH');
-  }
+  const actor = yield* resolveActor(owner, scope);
   const now = yield* Clock.currentTimeMillis;
   if (
     currentness.validTo === null ||
@@ -84,6 +154,7 @@ const resolveContext = Effect.fn('Delivery.resolveContext')(function* resolveCon
     return yield* rejected('EXPIRED');
   }
   return {
+    actor,
     context: c,
     storefrontId: scope.trustedStorefrontId,
     subject,
@@ -93,6 +164,14 @@ const resolveContext = Effect.fn('Delivery.resolveContext')(function* resolveCon
 });
 type Resolved = Effect.Success<ReturnType<typeof resolveContext>>;
 
+const cartActorMismatch = (owner: Resolved, p: Verified['purchase']) =>
+  owner.subject.kind === 'GUEST'
+    ? p.guestSessionRef !== owner.subject.guestSessionRef
+    : p.principal === undefined ||
+      owner.actor.kind !== 'PRINCIPAL' ||
+      p.principal.principalId !== owner.actor.principalId ||
+      p.principal.profileId !== owner.subject.profileRef.resourceId ||
+      p.principal.counterpartyId !== (owner.context.channelId === 'B2B' ? owner.actor.subjectId : undefined);
 const exactCart = Effect.fn('Delivery.exactCart')(function* exactCart(
   input: CheckoutRequest,
   owner: Resolved,
@@ -140,7 +219,7 @@ const exactCart = Effect.fn('Delivery.exactCart')(function* exactCart(
     p.contextRef !== input.contextRef ||
     p.contextRevision !== owner.context.contextRevision ||
     p.purchaseRef !== input.purchaseRef ||
-    p.guestSessionRef !== owner.subject.guestSessionRef ||
+    cartActorMismatch(owner, p) ||
     p.storefrontId !== owner.storefrontId ||
     p.marketId !== owner.context.marketId ||
     p.quantities.length !== cart.occurrences.length
@@ -204,13 +283,8 @@ const purchaseOf = Effect.fn('Delivery.purchaseOf')(function* purchaseOf(
   return {
     ...binding,
     ...optionalField('finalCandidate', candidateRef === undefined ? undefined : { ...binding, candidateRef }),
-    actor: {
-      continuityVerified: true,
-      guestContextRef: p.guestSessionRef,
-      guestId: owner.subject.guestEvidenceRef,
-      kind: 'GUEST',
-    },
-    channel: 'B2C',
+    actor: owner.actor,
+    channel: owner.context.channelId,
     legalEntityId: cart.legalEntityId,
     marketId: p.marketId,
     occurrences: [first, ...rest],
@@ -236,23 +310,22 @@ type Bundle = Extract<
   { decisionBundle: object }
 >['decisionBundle'];
 const sameProposal = (input: CheckoutRequest, owner: Resolved, cart: Verified, bundle: Bundle, now: number) => {
-  const { proposal, purchasingContext: c, sourceRevisions, subject } = bundle;
+  const { proposal, purchasingContext: c, sourceRevisions } = bundle;
   return !(
     instant(c.decidedAt) > now ||
     c.cartId !== input.cartRef ||
     c.storefrontId !== owner.storefrontId ||
     c.tenantId !== owner.tenantId ||
-    c.channelId !== 'B2C' ||
+    c.channelId !== owner.context.channelId ||
     c.marketId !== owner.context.marketId ||
     c.sellingLegalEntityRef.resourceId !== cart.legalEntityId ||
     c.proposalRevision !== cart.source.revision ||
     proposal.proposalRevision !== cart.source.revision ||
-    [subject, c.actor].some(
-      (s) =>
-        s.kind !== 'GUEST' ||
-        s.guestSessionRef !== owner.subject.guestSessionRef ||
-        s.guestEvidenceRef !== owner.subject.guestEvidenceRef,
-    ) ||
+    (owner.actor.kind === 'GUEST'
+      ? c.actor.kind !== 'GUEST' ||
+        c.actor.guestSessionRef !== owner.actor.guestContextRef ||
+        c.actor.guestEvidenceRef !== owner.actor.guestId
+      : c.actor.kind !== 'PRINCIPAL' || c.actor.principalId !== owner.actor.principalId) ||
     sourceRevisions.length !== cart.purchase.sourceRevisions.length ||
     sourceRevisions.some(
       (r) => !cart.purchase.sourceRevisions.some((v) => v.source === r.source && v.revision === r.revision),
@@ -277,17 +350,12 @@ const sameProposal = (input: CheckoutRequest, owner: Resolved, cart: Verified, b
 const outsideValidity = (decidedAt: string, validUntil: string, now: number) =>
   instant(decidedAt) > now || instant(validUntil) <= now;
 
-const destinationOf = Effect.fn('Delivery.destinationOf')(function* destinationOf(
-  input: CheckoutRequest,
-  owner: Resolved,
-  cart: Verified,
-  { call }: Owners,
-) {
+const destinationRequest = (input: CheckoutRequest, owner: Resolved, cart: Verified) => {
   const { destinationChoice } = input;
-  const request = yield* Schema.decodeUnknownEffect(deliveryDestinationResolutionOperation.request)({
+  return Schema.decodeUnknownEffect(deliveryDestinationResolutionOperation.request)({
     purchasingContext: {
       cartId: input.cartRef,
-      channelId: 'B2C',
+      channelId: owner.context.channelId,
       expectedProposalRevision: cart.source.revision,
       expectedSourceRevisions: cart.purchase.sourceRevisions,
       marketId: owner.context.marketId,
@@ -295,12 +363,24 @@ const destinationOf = Effect.fn('Delivery.destinationOf')(function* destinationO
       storefrontId: owner.storefrontId,
       tenantId: owner.tenantId,
     },
-    subject: owner.subject,
+    subject:
+      owner.subject.kind === 'GUEST'
+        ? owner.subject
+        : { kind: 'PROFILE', profile: { ...owner.subject.authorizationSubject, profileRef: owner.subject.profileRef } },
     ...optionalField(
       'explicitChoice',
       destinationChoice === undefined ? undefined : { ...destinationChoice, kind: 'ONE_TIME' },
     ),
   }).pipe(Effect.mapError((cause) => new DeliveryEvidenceUnavailable({ cause, reason: 'MISSING_INPUT' })));
+};
+const destinationOf = Effect.fn('Delivery.destinationOf')(function* destinationOf(
+  input: CheckoutRequest,
+  owner: Resolved,
+  cart: Verified,
+  { call }: Owners,
+) {
+  const { destinationChoice } = input;
+  const request = yield* destinationRequest(input, owner, cart);
   const { resolution } = yield* answer(yield* call('destination', request));
   if (!('decisionBundle' in resolution)) {
     if (resolution.kind === 'DELIVERY_DESTINATION_REQUIRED') {
@@ -312,7 +392,13 @@ const destinationOf = Effect.fn('Delivery.destinationOf')(function* destinationO
     return yield* rejected(resolution.kind === 'INCONSISTENT_CONFIGURATION' ? 'CONFLICT' : 'RESTRICTED');
   }
   const now = yield* Clock.currentTimeMillis;
-  if (!sameProposal(input, owner, cart, resolution.decisionBundle, now)) {
+  if (
+    !Schema.toEquivalence(deliveryDestinationResolutionOperation.request)(request, {
+      ...request,
+      subject: resolution.decisionBundle.subject,
+    }) ||
+    !sameProposal(input, owner, cart, resolution.decisionBundle, now)
+  ) {
     return yield* rejected('MISMATCH');
   }
   const { fulfillmentEvidence } = resolution.decisionBundle;
