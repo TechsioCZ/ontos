@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Schema, Struct } from "effect";
 import { getDictionary } from "@/i18n";
 import { getCatalog } from "@/ontos/catalog";
 import { CatalogView } from "@/features/catalog-view";
@@ -31,7 +31,7 @@ const SearchPage = async ({
   return (
     <>
       <CatalogView
-        catalog={result.catalog}
+        catalog={Struct.omit(result.catalog, ["categories"])}
         dictionary={d}
         locale={locale}
         title={q ? `${d.searchResults}: ${q}` : d.catalog}
