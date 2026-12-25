@@ -385,9 +385,13 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         expectedRevision: 2,
         proofs: { ...proofs, expectedRevision: 2, proofSetId: 'replacement-proofs', requestId: 'replacement-request' },
       });
-      expect(
-        yield* request(scope, (s) => s.record({ ...proofs, expectedRevision: 2 })).pipe(Effect.flip),
-      ).toMatchObject({ code: 'order_commitment_conflict' });
+      for (const reused of [{ proofSetId: proofs.proofSetId }, { requestId: proofs.requestId }]) {
+        expect(
+          yield* request(scope, (s) => s.record({ ...revised.proofs, ...reused })).pipe(Effect.flip),
+        ).toMatchObject({
+          code: 'order_commitment_conflict',
+        });
+      }
       yield* request(scope, (s) => s.record(revised.proofs));
       const { result } = yield* request(scope, (s) => s.commit(revised));
       yield* TestClock.adjust('3 minutes');
