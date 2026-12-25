@@ -3,6 +3,7 @@ import { channel, tracingChannel } from 'node:diagnostics_channel';
 import type { ChannelListener, TracingChannelSubscribers } from 'node:diagnostics_channel';
 import { monitorEventLoopDelay, performance, PerformanceObserver } from 'node:perf_hooks';
 import type { PerformanceEntry } from 'node:perf_hooks';
+import { inspect } from 'node:util';
 import { getHeapStatistics } from 'node:v8';
 
 import { Console, Effect, Ref, Result, Schema } from 'effect';
@@ -105,6 +106,8 @@ const observeOwnerServers = (emit: Emit) => {
 export const startProcessObservability = (role: ProcessRole) =>
   Effect.acquireRelease(
     Effect.gen(function* acquireProcessMonitor() {
+      // The log platform counts lines, so every logger in this process prints a record's objects on the record's line.
+      inspect.defaultOptions = { breakLength: Infinity, compact: true };
       const write = yield* Effect.service(Console.Console).pipe(
         Effect.map((console) => (line: string) => console.log(line)),
       );

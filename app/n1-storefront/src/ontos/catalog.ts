@@ -10,6 +10,7 @@ import { readCurrentMarketCatalog } from "./market-catalog-read";
 import { CatalogResponseSchema, projectCatalog } from "./catalog-model";
 import { storefrontRuntime } from "./runtime";
 import { createFreshRead } from "./fresh-read";
+import { MERCHANDISE_OWNERS } from "./live-changes";
 import { createSharedRead } from "./shared-read";
 
 export interface CatalogQuery {
@@ -124,7 +125,8 @@ const readCatalog = async (locale: string, queryKey: string, options: OperationO
 // policy, stock), so an answer belongs to the revision it was read at. The revision check is one head read the process
 // shares, timed as in the AKROS storefront: a visit takes a revision whose read started at most 1.5 s ago, so an admin
 // save shows on every visit 1.5 s after it, and while visitors come the head read repeats in the background, so a warm
-// visit does not wait for the owner.
+// visit does not wait for the owner. While the Shell's change stream is open the head is read at each merchandise change
+// and every 30 s instead of every 500 ms: the warm-up (src/instrumentation.ts) counts as a visitor around the clock.
 const CATALOG_TTL_MS = 15_000;
 // A visit waits at most OWNER_WAIT_MS for a revision read that is not young, and for the first catalogue read of a new
 // revision, then takes the newest answer (up to 10 minutes old), as AKROS does: a slow owner (stage: 0.6-1 s per read)
@@ -135,6 +137,7 @@ const REVISION_TIMING = {
   intervalMs: 500,
   keepAliveMs: 10 * 60_000,
   maxAgeMs: 1500,
+  owners: MERCHANDISE_OWNERS,
   waitMs: OWNER_WAIT_MS,
 };
 const RevisionSchema = Schema.Struct({ revision: Schema.Int });

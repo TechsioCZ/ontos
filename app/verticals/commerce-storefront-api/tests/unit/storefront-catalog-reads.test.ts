@@ -118,6 +118,20 @@ const owners: Owners = ({ pathname }) => {
   return pathname === MEDIA_PATH ? json(200, image) : undefined;
 };
 
+/** The edge's answer to an on-hand read that Inventory answers with this status. */
+const onHandAnswerTo = Effect.fnUntraced(function* onHandAnswerTo(ownerStatus: number) {
+  const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, () =>
+    json(ownerStatus, { _tag: 'CatalogVariantOnHandPageProblem', status: ownerStatus }),
+  );
+  const { status, text } = yield* wire.send(
+    ask('/catalog-reads/inventory-on-hand', {
+      customerConfigurationId: 'customer-config-1',
+      variantIds: [variantId],
+    }),
+  );
+  return { problem: decodeJson(text), status };
+});
+
 describe('Storefront catalog reads (demo)', () => {
   it.live('RD-01 answers the current market catalog with only the fields a storefront chooses its market by', () =>
     Effect.gen(function* marketCatalog() {
@@ -180,6 +194,25 @@ describe('Storefront catalog reads (demo)', () => {
           variantRefs: [variantRef],
         });
       }),
+  );
+
+  it.live(
+    'RD-03 answers an on-hand read Inventory refuses as not permitted, which a storefront never reads again',
+    () =>
+      Effect.gen(function* refusedInventoryOnHand() {
+        const refused = { problem: { code: 'STOREFRONT_NOT_PERMITTED' }, status: 403 };
+        expect(yield* onHandAnswerTo(403)).toMatchObject(refused);
+        expect(yield* onHandAnswerTo(404)).toMatchObject(refused);
+      }),
+  );
+
+  it.live('RD-03 answers an on-hand read during an Inventory outage as retryable', () =>
+    Effect.gen(function* unavailableInventoryOnHand() {
+      expect(yield* onHandAnswerTo(503)).toMatchObject({
+        problem: { code: 'PRODUCT_DATA_UNAVAILABLE', retryable: true },
+        status: 503,
+      });
+    }),
   );
 
   it.live('ID-03 RD-08 refuses a read without a token or from an unlisted origin', () =>

@@ -170,10 +170,10 @@ export const eligibleForCarryOverWhenPending = (keys: ReleaseCarryOverKeys): SQL
             and (${outboxMessages.completionOriginalRevision} is null or ${completionDebtCarries(keys)})
             and (
               ${outboxDeliveries.attemptsCount} > 0 or ${outboxDeliveries.availableAt} > clock_timestamp()
-              or (${outboxMessages.completionOriginalRevision} is not null and not exists (
+              or not exists (
                 select 1 from ${outboxDeliveryResolutions}
                 where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}
-              ))
+              )
             )
             and (${backgroundEligibleConsumer(keys.liveCoreSystemConsumers)})
             and (${activeMessageTenant})
@@ -203,15 +203,17 @@ export const eligibleForCarryOverWhenPending = (keys: ReleaseCarryOverKeys): SQL
  *   `core.outbox_delivery_resolutions` row (a redriven delivery is also pending with zero attempts and no claim, but
  *   an operator chose to run it on *this* release, so this release drains it). Core's handler is a whole-tenant
  *   reconcile that ignores its payload, so the next release reaching the same state does not depend on it.
- * - **Tried, scheduled or completion-bound work**: an idle-carried-over key, a live consumer (its module background-eligible in an
- *   active tenant, the claim's own terms), no completion debt or debt that carries with it
- *   ({@link releaseCarryOverInvariant}), and the delivery has already been tried (a retry backing off, **due or
- *   not**) or waits for a future wake (an owner's deferral, a scheduled message). It is unclaimed, so nothing of the
- *   retiring release is running it; the next release's host claims it at `available_at` and runs its next attempt
- *   under the same attempt count and budget. Whether it is due does not matter, so the answer cannot change while a
- *   sealed authority admits no worker: a row that carried over at the seal still carries over when the migration
- *   ends. A due first attempt with transferable debt also crosses: otherwise a burst of admitted jobs has to
- *   run to completion before publication. Ordinary due traffic and operator redrives still drain locally.
+ * - **Unclaimed work of an unchanged worker**: an idle-carried-over key, a live consumer (its module
+ *   background-eligible in an active tenant, the claim's own terms), no completion debt or debt that carries with it
+ *   ({@link releaseCarryOverInvariant}). The delivery was tried (a retry backing off, **due or not**), waits for a
+ *   future wake (an owner's deferral, a scheduled message), or was never tried at all. It is unclaimed, so nothing of
+ *   the retiring release is running it; the next release's host claims it at `available_at` and runs its next
+ *   attempt under the same attempt count and budget. Whether it is due does not matter, so the answer cannot change
+ *   while a sealed authority admits no worker: a row that carried over at the seal still carries over when the
+ *   migration ends. A queue of first attempts crosses too: an import writes Party search projections faster than
+ *   their worker runs them beside it, and a release that had to work that queue off first never published while
+ *   the import ran (STABLE, 25 December 2026). Only an operator redrive still drains locally: the operator chose
+ *   the retiring release to run it.
  *
  * Every condition is load-bearing: a claim means a host of the retiring release is running it; an unmatched message
  * still owes deliveries; debt the next release could not settle belongs to its revision; a row without a live
@@ -274,5 +276,9 @@ export const carryOverRowDenial = (keys: ReleaseCarryOverKeys) => sql<string | n
       then 'consumer ' || ${outboxDeliveries.consumerModuleKey} || ' is not background-eligible for tenant ' || ${outboxMessages.tenantId}::text
     when not (${activeMessageTenant}) then 'tenant ' || ${outboxMessages.tenantId}::text || ' is not active'
     when ${outboxDeliveries.attemptsCount} = 0 and ${outboxDeliveries.availableAt} <= clock_timestamp()
-      then 'untouched due work: the retiring release drains it'
+      and exists (
+        select 1 from ${outboxDeliveryResolutions}
+        where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}
+      )
+      then 'an operator redrove it on the retiring release, so that release runs it'
     else null end`;

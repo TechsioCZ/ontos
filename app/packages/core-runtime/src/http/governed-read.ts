@@ -1,6 +1,6 @@
 /* oxlint-disable anti-slop/no-unknown-parameters -- The HTTP mapper is a schema-decoded generic boundary and revalidates every value before release; expires: 2027-03-31. */
 import { Cause, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
-import { HttpEffect, HttpServerResponse } from 'effect/http';
+import { HttpEffect, HttpMiddleware, HttpServerResponse } from 'effect/http';
 
 import { withOwnerServerTiming } from './owner-server-timing.ts';
 import type { HttpServerRequest } from 'effect/http';
@@ -205,6 +205,18 @@ const readCoreErrorDiagnostic = (error: ReadCoreError) =>
 
 const bearerChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
   Effect.succeed(HttpServerResponse.setHeader(response, 'www-authenticate', 'Bearer')),
+);
+
+/*
+ * The platform's request line would only repeat the record of a served Read. It is dropped once the response is known,
+ * not when the Read succeeds: an answer that then cannot be encoded is a 500 only that line reports.
+ */
+const omitServedRequestLine = Effect.flatMap(Effect.context<HttpServerRequest.HttpServerRequest>(), (context) =>
+  HttpEffect.appendPreResponseHandler((_request, response) =>
+    response.status < 400
+      ? HttpMiddleware.withLoggerDisabled(Effect.succeed(response)).pipe(Effect.provideContext(context))
+      : Effect.succeed(response),
+  ),
 );
 
 const failProblem = <Problem extends HttpProblem<number>>(problem: Problem) =>
@@ -546,6 +558,7 @@ export function makeGovernedReadHttpHandler<
           // Read evidence carries no correlation identifier, so this record is where a Read is found again. It is
           // operational and proves nothing about the evidence.
           Effect.tap(() => Effect.logInfo('A governed Read was served', { readKey })),
+          Effect.tap(() => omitServedRequestLine),
           Effect.tapCause((cause) =>
             Effect.logWarning('A governed Read did not succeed', { failures: describeFailures(cause), readKey }),
           ),

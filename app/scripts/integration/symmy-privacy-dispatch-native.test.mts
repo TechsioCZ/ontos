@@ -581,11 +581,20 @@ it.live(
           const expired = yield* fixture.admin<{
             request_hash: string | null;
           }>`update symmy_integration.job_effects set lease_until=clock_timestamp()-interval '1 second' where tenant_id=${fixture.tenantId} and job_id=${id} and state='attempting' and effect#>>'{ref,operation,entrypointKey}'='commerce.catalog.create-product' returning owner_request_hash as request_hash`;
-          expect(expired).toHaveLength(1);
           if (id === unsent) {
+            expect(expired).toHaveLength(1);
             expect(expired[0]?.request_hash).toBeNull();
           } else {
-            expect(expired[0]?.request_hash).toBeTruthy();
+            // The worker that lost the acknowledgement died either holding the effect or, an instant later, having
+            // released it for recovery. Both leave the request it sent pinned for the next delivery.
+            const pinned =
+              expired.length === 1
+                ? expired
+                : yield* fixture.admin<{
+                    request_hash: string | null;
+                  }>`select owner_request_hash as request_hash from symmy_integration.job_effects where tenant_id=${fixture.tenantId} and job_id=${id} and state='indeterminate' and effect#>>'{ref,operation,entrypointKey}'='commerce.catalog.create-product'`;
+            expect(pinned).toHaveLength(1);
+            expect(pinned[0]?.request_hash).toBeTruthy();
           }
         }
         yield* fixture.admin`drop trigger retention_fixture_ack on symmy_integration.job_effects`;

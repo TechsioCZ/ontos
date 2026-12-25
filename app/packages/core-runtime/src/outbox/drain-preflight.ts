@@ -137,7 +137,7 @@ export const classifyDrainWork = (row: DrainWorkRow): DrainWorkVerdict => {
   if (row.carriesOver) {
     const firstAttempt =
       row.trackedRevision === null
-        ? "Core's own untouched work under a proven-identical descriptor"
+        ? 'unclaimed first attempt under a proven-identical descriptor; the next release runs it'
         : 'unclaimed first attempt with transferable completion debt under identical delivery terms';
     return {
       outcome: 'carry-over',
