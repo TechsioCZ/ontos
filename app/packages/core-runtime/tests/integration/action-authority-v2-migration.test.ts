@@ -162,7 +162,8 @@ const databaseBeforeForward = Effect.gen(function* databaseBeforeForward() {
   // Use the existing immutable-identity selector unchanged. No migration text is rebuilt or edited.
   yield* runStatements(admin, migrations.slice(0, boundary));
   yield* seedIntent(admin);
-  return { admin, migrateForward: runStatements(admin, migrations.slice(boundary)) };
+  // The release migrator applies pending migrations in one transaction, and some of them lock tables.
+  return { admin, migrateForward: admin.withTransaction(runStatements(admin, migrations.slice(boundary))) };
 });
 
 const grantFor = (key: string, mode: (typeof grants)[number]['mode']) =>
