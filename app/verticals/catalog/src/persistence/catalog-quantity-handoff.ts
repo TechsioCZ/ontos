@@ -143,27 +143,29 @@ export const catalogQuantityHandoffWith = (readers: CatalogQuantityHandoffReader
   }),
 });
 
+/** The quantity rows one handoff step reads for a plain Variant selection. */
+type ObserveQuantity = (selection: CatalogSelection) => ReturnType<typeof loadVariantQuantityRows>;
+
 // A plain Variant has one target and one current Unit rule. Both steps observe them independently,
 // so a revision change between the package check and normalization still makes the handoff stale.
 const handoffReader = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
   readCurrent: CatalogQuantityHandoffReaders['readCurrent'],
+  steps: { readonly basis: ObserveQuantity; readonly normalization: ObserveQuantity },
 ) => {
-  const observe = (selection: CatalogSelection) =>
-    selection.packageOption === undefined
-      ? loadVariantQuantityRows(transaction, scope.tenantId, selection)
-      : Effect.succeed(queriedCatalogRows);
+  const rowsFor = (observe: ObserveQuantity, selection: CatalogSelection) =>
+    selection.packageOption === undefined ? observe(selection) : Effect.succeed(queriedCatalogRows);
   return catalogQuantityHandoffWith({
     prepareQuantity: (input) =>
-      observe(input.selection).pipe(
+      rowsFor(steps.normalization, input.selection).pipe(
         Effect.flatMap((rows) =>
           catalogQuantityPreparationForScope(transaction, scope, rows).prepare({ ...input, phase: 'PREPARE' }),
         ),
       ),
     readCurrent,
     readPackageUnitBasis: (selection, at) =>
-      observe(selection).pipe(
+      rowsFor(steps.basis, selection).pipe(
         Effect.flatMap((rows) =>
           catalogSelectionPackageUnitBasisForScope(transaction, scope, rows).read(selection, at),
         ),
@@ -172,27 +174,46 @@ const handoffReader = (
 };
 
 /** Each replay, including the anchor and member of an equivalence check, gets a fresh load. */
-export const catalogQuantityHandoffForScope = (transaction: ScopedTransaction, scope: OperationalScope) =>
-  handoffReader(transaction, scope, (input) =>
-    input.purpose === 'PRICING'
-      ? loadCatalogSelectionRows(transaction, scope, [input]).pipe(
-          Effect.flatMap((rows) => catalogSelectionCurrentBasisForScope(transaction, scope, rows).read(input)),
-        )
-      : catalogSelectionCurrentBasisForScope(transaction, scope).read(input),
-  );
-
-/** One Pricing pass over a verified search roster, independent of both purchase assessments. */
-export const loadSearchPricingHandoffs = (
-  transaction: ScopedTransaction,
-  scope: OperationalScope,
-  selections: readonly CatalogSelection[],
-) =>
-  loadCatalogSelectionRows(
+export const catalogQuantityHandoffForScope = (transaction: ScopedTransaction, scope: OperationalScope) => {
+  const observe: ObserveQuantity = (selection) => loadVariantQuantityRows(transaction, scope.tenantId, [selection]);
+  return handoffReader(
     transaction,
     scope,
-    selections.map((selection) => ({ purpose: 'PRICING', selection })),
-  ).pipe(
-    Effect.map((rows) =>
-      handoffReader(transaction, scope, catalogSelectionCurrentBasisForScope(transaction, scope, rows).read),
-    ),
+    (input) =>
+      input.purpose === 'PRICING'
+        ? loadCatalogSelectionRows(transaction, scope, [input]).pipe(
+            Effect.flatMap((rows) => catalogSelectionCurrentBasisForScope(transaction, scope, rows).read(input)),
+          )
+        : catalogSelectionCurrentBasisForScope(transaction, scope).read(input),
+    { basis: observe, normalization: observe },
   );
+};
+
+/**
+ * One Pricing pass over a verified search roster, independent of both purchase assessments. Each step of the handoffs
+ * observes the quantities of the whole roster in one statement of its own, at the first selection that reaches it.
+ */
+export const loadSearchPricingHandoffs = Effect.fn('CatalogQuantityHandoff.loadSearchPricing')(
+  function* loadSearchPricing(
+    transaction: ScopedTransaction,
+    scope: OperationalScope,
+    selections: readonly CatalogSelection[],
+  ) {
+    const rows = yield* loadCatalogSelectionRows(
+      transaction,
+      scope,
+      selections.map((selection) => ({ purpose: 'PRICING', selection })),
+    );
+    const observeRoster = loadVariantQuantityRows(
+      transaction,
+      scope.tenantId,
+      selections.filter(({ packageOption }) => packageOption === undefined),
+    );
+    const basis = yield* Effect.cached(observeRoster);
+    const normalization = yield* Effect.cached(observeRoster);
+    return handoffReader(transaction, scope, catalogSelectionCurrentBasisForScope(transaction, scope, rows).read, {
+      basis: () => basis,
+      normalization: () => normalization,
+    });
+  },
+);

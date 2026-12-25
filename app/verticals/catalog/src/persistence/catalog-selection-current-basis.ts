@@ -16,16 +16,10 @@ import { isPlainPackageSelection } from '../../shared/domain/catalog-quantity-ha
 import { deriveClassification } from '../../shared/domain/category-classification.ts';
 import { catalogSelectionPurposeRequiresCategory } from '../../shared/domain/catalog-selection-purpose.ts';
 import type { SetCompositionRevision } from '../../shared/domain/set-composition.ts';
-import {
-  productCategories,
-  productCategoryAssignments,
-  productCategoryHierarchyRevisions,
-  productVariants,
-  products,
-  setCompositions,
-} from '../database/schema.ts';
+import { productVariants, products, setCompositions } from '../database/schema.ts';
 import { queriedCatalogRows, wholeRow } from './catalog-rows.ts';
 import type { CatalogRows } from './catalog-rows.ts';
+import { readCategoryRows } from './catalog-selection-category-rows.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 import type { PackagePricingSchedule } from './catalog-selection-package-unit-basis.ts';
 import { catalogSelectionPackageUnitBasisForScope } from './catalog-selection-package-unit-basis.ts';
@@ -705,46 +699,15 @@ const readCategoryBasis = Effect.fn('CatalogSelectionCurrentBasis.readCategoryBa
   const { tenantId } = scope;
   const basis: CatalogSelectionCurrentFacts['basis'][number][] = [];
   const incomplete = { basis, complete: false as const };
-  const hierarchyRows = yield* catalogRows
-    .read(
-      'productCategoryHierarchyRevisions',
-      { tenantId },
-      (condition) =>
-        transaction.select().from(productCategoryHierarchyRevisions).where(condition).for('share').limit(1),
-      wholeRow,
-    )
-    .pipe(Effect.orElseSucceed(() => null));
-  const hierarchy = hierarchyRows?.[0];
-  if (hierarchy === undefined) {
-    return incomplete;
-  }
-  const reads = yield* Effect.all(
-    [
-      catalogRows.read(
-        'productCategoryAssignments',
-        { productId, tenantId },
-        (condition) =>
-          transaction
-            .select()
-            .from(productCategoryAssignments)
-            .where(condition)
-            .orderBy(productCategoryAssignments.categoryId),
-        wholeRow,
-      ),
-      catalogRows.read(
-        'productCategories',
-        { tenantId },
-        (condition) =>
-          transaction.select().from(productCategories).where(condition).orderBy(productCategories.categoryId),
-        wholeRow,
-      ),
-    ],
-    { concurrency: 1 },
+  const loaded = catalogRows.categories;
+  const rows = yield* (
+    loaded?.productIds.has(productId) === true ? loaded.read : readCategoryRows(transaction, tenantId, [productId])
   ).pipe(Effect.orElseSucceed(() => null));
-  if (reads === null) {
+  if (rows === null) {
     return incomplete;
   }
-  const [assignments, categories] = reads;
+  const { categories, hierarchy } = rows;
+  const assignments = rows.assignments.filter((row) => row.productId === productId);
   const classification = deriveClassification(
     { resourceId: productId, tenantId },
     assignments.map(({ categoryId }) => ({

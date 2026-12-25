@@ -28,6 +28,7 @@ import {
   decodeCatalogSearchBasisRow,
 } from './catalog-search-currentness.ts';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
+import { catalogSearchFamilyStatement } from './catalog-search-family-envelope.ts';
 import { catalogSearchMemberStatements } from './catalog-search-member-facts.ts';
 import type { CatalogSearchMemberPage, CatalogSearchMemberRows } from './catalog-search-member-facts.ts';
 import { readDiscoveryPublicProfile } from './discovery-field-authority.ts';
@@ -81,39 +82,36 @@ const grantStatement = ({ asOf, productIds, tenantId }: CatalogSearchMemberPage)
       and r.effective_from <= ${at} and (r.effective_to is null or ${at} < r.effective_to)`;
 };
 
+interface SelectionFamilies extends CatalogSearchMemberRows {
+  readonly grants: readonly { readonly row: unknown }[];
+  readonly heads: readonly Head[];
+}
+
+/** Heads, members and grants of the page, from one statement and so from one snapshot. */
 export const readSelectionRows = Effect.fn('Catalog.readSearchSelectionRows')(function* readSelectionRows(
   executor: CatalogSearchBasisExecutor,
   page: CatalogSearchMemberPage,
   basis: CatalogSearchBasis,
 ) {
-  const statements = catalogSearchMemberStatements(page);
-  const member = <Key extends keyof CatalogSearchMemberRows>(key: Key) =>
-    executor
-      .select({ row: sql<CatalogSearchMemberRows[Key][number]>`to_jsonb(member)` })
-      .from(sql`(${statements[key]}) as member`)
-      .pipe(Effect.map((rows) => rows.map(({ row }) => row)));
-  const heads = yield* executor.select({ row: sql<Head>`to_jsonb(head)` }).from(sql`(${headStatement(page)}) as head`);
-  const members: CatalogSearchMemberRows = yield* Effect.all(
-    {
-      allowances: member('allowances'),
-      axes: member('axes'),
-      axisHeads: member('axisHeads'),
-      localized: member('localized'),
-      packages: member('packages'),
-      values: member('values'),
-      variants: member('variants'),
-    },
-    { concurrency: 1 },
-  );
-  const rows = yield* executor
-    .select({ row: sql<unknown>`jsonb_strip_nulls(to_jsonb(grant_head))` })
-    .from(sql`(${grantStatement(page)}) as grant_head`);
+  const { statement } = catalogSearchFamilyStatement({
+    ...catalogSearchMemberStatements(page),
+    grants: sql`select jsonb_strip_nulls(to_jsonb(grant_head)) as "row" from (${grantStatement(page)}) as grant_head`,
+    heads: headStatement(page),
+  });
+  const [answer] = yield* executor
+    .select({ families: sql<SelectionFamilies>`page.families` })
+    .from(sql`(${statement}) as page`);
+  if (answer === undefined) {
+    return yield* new CatalogSearchBasisUnavailable({ reason: 'INVALID_SNAPSHOT' });
+  }
+  const { grants: grantRows, heads, ...families } = answer.families;
+  const members: CatalogSearchMemberRows = families;
   const grants = yield* Schema.decodeUnknownEffect(Schema.Array(GrantSchema))(
-    rows.map(({ row }) => row),
+    grantRows.map(({ row }) => row),
     CATALOG_SEARCH_PARSE_OPTIONS,
   );
   const profile = yield* readDiscoveryPublicProfile({ grants, labels: [], tenantId: page.tenantId }, basis, page.asOf);
-  return { heads: heads.map(({ row }) => row), members, profile };
+  return { heads, members, profile };
 });
 
 type ReleaseQuantity = CatalogQuantityBasis & { readonly divisible?: boolean };
