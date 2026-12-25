@@ -118,7 +118,7 @@ const tuple = {
 /** An owner change a test may set later; none at the start. */
 const noChange = <Change extends string>(): Change | undefined => undefined;
 
-const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(recheck = Effect.void) {
+const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(registryPending = Effect.void) {
   yield* TestClock.setTime(millis);
   const state = {
     active: true,
@@ -136,18 +136,19 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(reche
     marketBoundary: millis + 120_000,
     /** Market Catalog no longer lists the tuple: the Market retired, or the Storefront's association ended. */
     marketGone: noChange<'MARKET_NOT_ACTIVE' | 'MARKET_NOT_ALLOWED_FOR_STOREFRONT'>(),
-    marketMismatch: false,
     marketRevision: 1,
+    /** Market answers for a predicate other than the asked one, so it certifies nothing about this storefront. */
+    marketUncertified: false,
     profileActive: true,
     profileRevision: 1,
     providerSubjectId: 'owner-subject',
     registryBoundary: millis + 120_000,
     /** Storefront Registry no longer admits the application: retired, or its Channel removed. */
     registryGone: noChange<'RETIRED' | 'CHANNEL_REMOVED'>(),
-    registryMismatch: false,
     registryRevision: 1,
     session: true,
   };
+  const calls: string[] = [];
   const transaction: ProfileScopedRoutineInvoker = {
     invoke: (routine, values) =>
       Effect.sync(() => {
@@ -300,7 +301,7 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(reche
         ownerRevision: `snapshot:${revision}`,
         scope: {
           kind: 'EXACT_PREDICATE',
-          predicateRef: `market-eligibility:v1:${tenantId}:retail-web:B2C:${DateTime.formatIso(effectiveAt)}:${legalEntityId}:guest-or-unrestricted:none:none`,
+          predicateRef: `market-eligibility:v1:${tenantId}:${state.marketUncertified ? 'other-web' : 'retail-web'}:B2C:${DateTime.formatIso(effectiveAt)}:${legalEntityId}:guest-or-unrestricted:none:none`,
         },
       },
       effectiveAt,
@@ -314,11 +315,10 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(reche
     scope = gateway(managed, 'commerce-search'),
     request?: typeof SignedInStorefrontDiscoveryContextRequestSchema.Type,
   ) => {
-    let legs = 0;
     const standIn = makeExecutionStandIn(signedInStorefrontDiscoveryContextCalls, {
       answers: {
         currentStorefront: (input) => {
-          legs += 1;
+          calls.push('currentStorefront');
           const reason = 'The Storefront application no longer admits this Channel';
           if (state.registryGone === 'RETIRED') {
             const value = {
@@ -340,7 +340,7 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(reche
             } as const;
             return Effect.succeed({ _tag: 'Ok', value } as const);
           }
-          return Effect.as(legs === 2 ? recheck : Effect.void, {
+          return Effect.as(registryPending, {
             _tag: 'Ok',
             value: {
               ...input,
@@ -351,24 +351,14 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(reche
               nextApplicabilityBoundary: DateTime.formatIso(DateTime.makeUnsafe(state.registryBoundary)),
               observedAt: input.effectiveAt,
               outcome: 'CURRENT',
-              ownerRevision: `store:${state.registryMismatch ? legs : state.registryRevision}`,
+              ownerRevision: `store:${state.registryRevision}`,
               storefrontApplicationId,
             },
           });
         },
-        eligibleTuples: (input) => {
-          expect(input.subject).toBeUndefined();
-          expect(input.sellingLegalEntityRestriction).toEqual(tuple.sellingLegalEntityRef);
-          return Effect.succeed({
-            _tag: 'Ok',
-            value: {
-              ...snapshot(input.effectiveAt, state.marketRevision),
-              outcome: 'ELIGIBLE_MARKET_TUPLES',
-              tuples: state.marketGone === undefined ? [tuple] : [],
-            },
-          });
-        },
         resolveMarket: (input) => {
+          calls.push('resolveMarket');
+          expect(input.sellingLegalEntityRestriction).toEqual(tuple.sellingLegalEntityRef);
           expect(input.explicitSelection?.marketRef).toEqual(tuple.marketRef);
           expect(input.subject).toBeUndefined();
           if (state.marketGone !== undefined) {
@@ -378,7 +368,7 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(reche
           return Effect.succeed({
             _tag: 'Ok',
             value: {
-              ...snapshot(input.effectiveAt, state.marketMismatch ? 0 : state.marketRevision),
+              ...snapshot(input.effectiveAt, state.marketRevision),
               associationRevision: tuple.associationRevision,
               marketDefinitionRevisionRef: tuple.marketDefinitionRevisionRef,
               outcome: 'MARKET_RESOLVED',
@@ -414,7 +404,7 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(reche
   }
   expect(state.coreReads).toBe(0);
   expect(Schema.is(IssueStorefrontDiscoveryProofResponseSchema)(issued)).toBe(true);
-  return { issue, issued, state, token: issued.discoveryProof, verify };
+  return { calls, issue, issued, state, token: issued.discoveryProof, verify };
 });
 
 it.effect('issues only for the original channel portal person and never accepts supplied authority', () =>
@@ -533,19 +523,90 @@ it.effect(
     }),
 );
 
-it.effect('checks Core during the Registry recheck but still catches a grant revoked before it returns', () =>
-  Effect.gen(function* revokeDuringRecheck() {
+it.effect('asks each owner once and together, and still catches a grant revoked before the last one answers', () =>
+  Effect.gen(function* revokeDuringOwnerCalls() {
     const started = yield* Deferred.make<boolean>();
-    const { state, token, verify } = yield* fixture(
+    const { calls, state, token, verify } = yield* fixture(
       Deferred.succeed(started, true).pipe(Effect.andThen(Effect.sleep('1 second'))),
     );
     const pending = yield* verify(token).pipe(Effect.forkChild);
     yield* Deferred.await(started);
     yield* TestClock.adjust(500);
+    // Market and Core have answered while Registry has not.
+    expect(calls).toEqual(['currentStorefront', 'resolveMarket']);
     expect(state.coreReads).toBe(1);
     state.granted = false;
     yield* TestClock.adjust(500);
     expect(yield* Fiber.join(pending)).toEqual({ outcome: 'DENIED' });
+    expect(calls).toEqual(['currentStorefront', 'resolveMarket']);
+    expect(state.coreReads).toBe(1);
+  }),
+);
+
+/*
+ * One storefront request admits its shopper several times: before the disclosure, around its policy decision and once
+ * more after the page was read. A change after one admission's owner answered is the next admission's to refuse.
+ */
+it.effect('refuses at the next admission of the same request whatever changed after an owner answered this one', () =>
+  Effect.gen(function* revokedBetweenAdmissions() {
+    const { state, token, verify } = yield* fixture();
+    const original = { ...state };
+    for (const change of [
+      { session: false },
+      { coreActive: false },
+      { granted: false },
+      { enrollment: false },
+      { marketGone: 'MARKET_NOT_ACTIVE' },
+      { registryGone: 'RETIRED' },
+      { registryGone: 'CHANNEL_REMOVED' },
+    ] as const) {
+      Object.assign(state, original);
+      expect(yield* verify(token)).toMatchObject({ outcome: 'ADMITTED' });
+      Object.assign(state, change);
+      expect(yield* verify(token, gateway(managed, 'assortment'))).toEqual({ outcome: 'DENIED' });
+    }
+    // An application or Market that was only revised still admits, but never as the evidence the request began with.
+    Object.assign(state, original);
+    const first = yield* verify(token);
+    for (const change of [{ registryRevision: 2 }, { marketRevision: 2 }]) {
+      Object.assign(state, original, change);
+      const revised = yield* verify(token, gateway(managed, 'assortment'));
+      if (first.outcome !== 'ADMITTED' || revised.outcome !== 'ADMITTED') {
+        return yield* Effect.die('Expected both admissions');
+      }
+      expect(revised.context.evidenceRef).not.toEqual(first.context.evidenceRef);
+    }
+    return yield* Effect.void;
+  }),
+);
+
+it.effect('refuses an application or session that ends while the owners answer, and never outlives either', () =>
+  Effect.gen(function* endsDuringOwnerCalls() {
+    for (const change of [
+      { registryBoundary: millis + 1000 },
+      { marketBoundary: millis + 1000 },
+      { expiresAt: millis + 1000 },
+    ]) {
+      const started = yield* Deferred.make<boolean>();
+      const { state, token, verify } = yield* fixture(
+        Deferred.succeed(started, true).pipe(Effect.andThen(Effect.sleep('1 second'))),
+      );
+      Object.assign(state, change);
+      const pending = yield* verify(token).pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* TestClock.adjust('1 second');
+      expect(yield* Fiber.join(pending)).toEqual({ outcome: 'DENIED' });
+    }
+  }),
+);
+
+it.effect('answers the Registry refusal first, then Market, then the person, whichever owner refuses', () =>
+  Effect.gen(function* refusalOrder() {
+    const { state, token, verify } = yield* fixture();
+    Object.assign(state, { marketUncertified: true, session: false });
+    expect(yield* verify(token)).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
+    state.registryGone = 'RETIRED';
+    expect(yield* verify(token)).toEqual({ outcome: 'DENIED' });
   }),
 );
 
@@ -571,10 +632,8 @@ it.effect('loses admission on session, Core, binding, grant, profile or either c
       Object.assign(state, original, change);
       expect(yield* verify(token)).toEqual({ outcome: 'DENIED' });
     }
-    for (const change of [{ registryMismatch: true }, { marketMismatch: true }]) {
-      Object.assign(state, original, change);
-      expect(yield* verify(token)).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
-    }
+    Object.assign(state, original, { marketUncertified: true });
+    expect(yield* verify(token)).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
   }),
 );
 

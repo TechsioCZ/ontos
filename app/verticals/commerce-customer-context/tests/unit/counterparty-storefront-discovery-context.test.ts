@@ -362,15 +362,6 @@ const fixture = Effect.fn('CounterpartyDiscoveryTest.setup')(function* fixture()
               storefrontApplicationId,
             },
           }),
-        eligibleTuples: (input) =>
-          Effect.succeed({
-            _tag: 'Ok',
-            value: {
-              ...snapshot(input.effectiveAt),
-              outcome: 'ELIGIBLE_MARKET_TUPLES',
-              tuples: [{ ...tuple, associationRevision: state.associationRevision }],
-            },
-          }),
         resolveMarket: (input) =>
           Effect.succeed({
             _tag: 'Ok',
