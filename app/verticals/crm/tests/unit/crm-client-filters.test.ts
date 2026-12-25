@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'effect-rstest';
-import { Schema } from 'effect';
+import { DateTime, Schema } from 'effect';
 import { RecordsResponseSchema } from '../../shared/apis/records.ts';
 import { initialCrmState, CrmStateSchema, projectCrmState } from '../../shared/domain/state.ts';
 import {
@@ -79,6 +79,16 @@ const visit = (id: string, clientId: string, occurredAt: string) => ({
   updatedAt: at,
 });
 
+const person = (id: string, clientId: string) => ({
+  clientId,
+  createdAt: at,
+  createdBy: 'admin',
+  id,
+  name: id,
+  status: 'active',
+  updatedAt: at,
+});
+
 describe('client counted filters over governed records', () => {
   it('opens person rows, not clients, for the contacts count', () => {
     const query = metricQuery('contacts');
@@ -154,6 +164,49 @@ describe('client counted filters over governed records', () => {
       },
     });
     expect(metricCount(older, 'contactedRecently')).toBe(0);
+  });
+
+  it('lists the primary person first, keeps the others in order and takes the latest visit from any position', () => {
+    const encoded = Schema.encodeSync(CrmStateSchema)(records.state);
+    const indexed = Schema.decodeUnknownSync(RecordsResponseSchema)({
+      ...Schema.encodeSync(RecordsResponseSchema)(records),
+      state: {
+        ...encoded,
+        clients: {
+          ...encoded.clients,
+          contacts: [
+            person('x1', 'x'),
+            person('gone', 'missing-client'),
+            { ...person('x2', 'x'), status: 'archived' },
+            person('y1', 'y'),
+            { ...person('x3', 'x'), primary: true },
+            person('x4', 'x'),
+          ],
+        },
+        visits: {
+          items: [
+            visit('v1', 'x', '2026-10-01T12:00:00.000Z'),
+            visit('v2', 'x', '2026-10-20T12:00:00.000Z'),
+            visit('v3', 'missing-client', '2026-10-28T12:00:00.000Z'),
+            visit('v4', 'x', '2026-10-10T12:00:00.000Z'),
+          ],
+          plan: [],
+        },
+      },
+    });
+    expect(buildContactRows(indexed).map((row) => row.contact.id)).toEqual(['x3', 'x1', 'x4', 'y1']);
+    expect(
+      buildClientRows(indexed).map((row) => [
+        row.client.id,
+        row.contactCount,
+        row.primaryContact?.name,
+        row.lastVisit === undefined ? undefined : DateTime.formatIso(row.lastVisit),
+      ]),
+    ).toEqual([
+      ['x', 3, 'x3', '2026-10-20T12:00:00.000Z'],
+      ['y', 1, 'y1', undefined],
+      ['z', 0, undefined, undefined],
+    ]);
   });
 
   it('derives counts and person rows from the server ACL projection and real viewer permissions', () => {

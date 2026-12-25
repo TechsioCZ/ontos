@@ -1,6 +1,7 @@
 // Pure view helpers of the clients area (owned by crm-clients). Security filtering is done on the server; these
 // only search, sort and label what the signed-in principal already may see.
 import { DateTime } from 'effect';
+import { memoize } from 'effect/Function';
 import { matchesSearch } from '@app/admin-ui';
 import type { RecordsResponse } from '../../../../../shared/apis/records.ts';
 import { toCsv } from '../../../../../shared/domain/reports.ts';
@@ -54,10 +55,18 @@ export const principalLabel = (records: RecordsResponse, principalId: string) =>
 /** Is the client linked to its canonical identity in Evidence zákazníků (CRM.md §3)? */
 export const partyLinked = (client: Client) => client.partyRef?.counterpartyId !== undefined;
 
+// A loaded records document never changes (a refresh brings a new one), so each index below is built once per document.
+const activeContactsByClient = memoize((records: RecordsResponse): ReadonlyMap<string, readonly ContactPerson[]> =>
+  Map.groupBy(
+    records.state.clients.contacts
+      .filter((contact) => contact.status === 'active')
+      .toSorted((left, right) => Number(right.primary === true) - Number(left.primary === true)),
+    (contact) => contact.clientId,
+  ),
+);
+
 export const activeContactsOf = (records: RecordsResponse, clientId: string): readonly ContactPerson[] =>
-  records.state.clients.contacts
-    .filter((contact) => contact.clientId === clientId && contact.status === 'active')
-    .toSorted((left, right) => Number(right.primary === true) - Number(left.primary === true));
+  activeContactsByClient(records).get(clientId) ?? [];
 
 export const primaryContactOf = (records: RecordsResponse, clientId: string): ContactPerson | undefined =>
   activeContactsOf(records, clientId)[0];
@@ -85,15 +94,18 @@ export const contactSelectionOf = (records: RecordsResponse, contactId: string):
   return client === undefined ? undefined : { client, contact };
 };
 
-export const lastVisitOf = (records: RecordsResponse, clientId: string) => {
-  let latest: DateTime.Utc | undefined;
-  for (const visit of records.state.visits.items) {
-    if (visit.clientId === clientId && (latest === undefined || DateTime.isGreaterThan(visit.occurredAt, latest))) {
-      latest = visit.occurredAt;
+const lastVisitByClient = memoize((records: RecordsResponse) => {
+  const latestByClient = new Map<string, DateTime.Utc>();
+  for (const { clientId, occurredAt } of records.state.visits.items) {
+    const latest = latestByClient.get(clientId);
+    if (latest === undefined || DateTime.isGreaterThan(occurredAt, latest)) {
+      latestByClient.set(clientId, occurredAt);
     }
   }
-  return latest;
-};
+  return latestByClient;
+});
+
+export const lastVisitOf = (records: RecordsResponse, clientId: string) => lastVisitByClient(records).get(clientId);
 
 /** City from a free-text address "Ulice 12, 602 00 Brno" -> "Brno". */
 export const cityOf = (address: string | undefined) => {
