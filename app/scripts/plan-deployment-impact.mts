@@ -1170,6 +1170,7 @@ export const CONSERVATIVE_FULL_DEPLOY_PATHS: ReadonlySet<string> = new Set([
   'scripts/ops/ops-command-error.mts',
   'scripts/scaffolding-runtime.mts',
   'scripts/scaffolding/shared.mts',
+  'scripts/source-analysis.mts',
   'tsconfig.base.json',
   WORKSPACE_MANIFEST,
   // The planner decides what every other input impacts: after a repair to one of its rules, the
