@@ -19,12 +19,35 @@ const fixedService = Effect.fn('Delivery.fixedService')(function* fixedService(
   { configuration, destination, purchase, route, targetRef }: ServiceRequest,
 ) {
   const { method } = configuration;
-  if (
-    route === undefined ||
-    method.kind !== 'HOME' ||
-    method.transportWeightUnit !== undefined ||
-    !method.prepaymentOnly
-  ) {
+  if (method.kind === 'MERCHANT') {
+    if (
+      method.locationRef === undefined ||
+      method.locationRef !== destination.destinationRef ||
+      destination.kind !== 'MERCHANT' ||
+      destination.pickup === undefined ||
+      destination.proposedMethodRef !== method.methodRef ||
+      method.transportWeightUnit !== undefined ||
+      method.geography.authority !== 'AUTHORIZED_CONFIGURATION' ||
+      route !== undefined
+    ) {
+      return yield* missing();
+    }
+    return {
+      collectionTermsRef: method.revision,
+      service: {
+        country: destination.country,
+        kind: 'FIXED',
+        methodRef: method.methodRef,
+        purchase: chargePurchase(purchase),
+        revision: method.revision,
+        sourceRef: destination.sourceRef,
+        status: 'SUPPORTED',
+        validUntil: Math.min(method.validUntil, destination.validUntil),
+      },
+      targetRef,
+    } satisfies ServiceFacts;
+  }
+  if (route === undefined || method.transportWeightUnit !== undefined || !method.prepaymentOnly) {
     return yield* missing();
   }
   const decision = yield* context

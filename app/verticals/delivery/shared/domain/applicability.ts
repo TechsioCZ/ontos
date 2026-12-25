@@ -1,4 +1,5 @@
 import { Schema } from 'effect';
+import { PickupSnapshotSchema } from './pickup.ts';
 
 const ref = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1));
 const decimal = Schema.String.check(
@@ -86,9 +87,12 @@ export const DestinationSchema = Schema.Struct({
   kind,
   postalCode: Schema.optionalKey(ref),
   ...proof,
+  pickup: Schema.optionalKey(PickupSnapshotSchema),
   point: Schema.optionalKey(
     Schema.Struct({ compatible: Schema.Boolean, locationRef: ref, providerRef: ref, serviceRef: ref }),
   ),
+  proposedCarrierRef: Schema.optionalKey(ref),
+  proposedMethodRef: Schema.optionalKey(ref),
   state: Schema.Literals(['CURRENT', 'CANDIDATE', 'INVALID', 'UNAVAILABLE', 'STALE', 'CONFLICT', 'UNVERIFIABLE']),
 });
 export const MethodSchema = Schema.Struct({

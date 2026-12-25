@@ -1,9 +1,10 @@
-import { Effect, Predicate } from 'effect';
-import { offerIdentity, offerTerms, pickupTerms } from './revision.ts';
+import { Effect, Predicate, Schema } from 'effect';
+import { locationOfferIdentity, offerIdentity, offerTerms, pickupTerms } from './revision.ts';
 import type { Destination, Purchase, Method } from '../../shared/domain/applicability.ts';
 import type { ChargeInput, PricedCharge } from '../../shared/domain/charge.ts';
 import type { Offer, MethodIssue } from '../../shared/domain/checkout.ts';
 import type { Configuration, MethodConfiguration } from '../../shared/domain/configuration.ts';
+import { PickupSnapshotSchema } from '../../shared/domain/pickup.ts';
 import type { PickupSelection, PickupVerification } from '../../shared/domain/pickup.ts';
 import type { ProviderRoute } from '../../shared/domain/provider.ts';
 import { evaluateApplicability } from './applicability.ts';
@@ -113,6 +114,8 @@ const lineMatches = (p: Purchase, s: PickupSelection) =>
         line.unitOfMeasure === o.resulting.unit,
     ),
   );
+const locationOf = (destination: Destination) =>
+  destination.point?.locationRef ?? destination.pickup?.pickupDestinationRef.resourceId;
 const pickupMatches = (
   request: ServiceRequest,
   s: PickupSelection,
@@ -142,7 +145,7 @@ const pickupMatches = (
         s.sourceSystem === route.sourceRef &&
         s.accountRef === route.accountRef &&
         s.environment === route.environment &&
-        destination.point?.locationRef === s.destinationRef) &&
+        locationOf(destination) === s.destinationRef) &&
     lineMatches(purchase, s)
   );
 };
@@ -180,12 +183,42 @@ const checkPoint = Effect.fn('Delivery.checkPoint')(function* checkPoint(
   route: ProviderRoute | undefined,
 ) {
   const { method } = request.configuration;
+  const { destination } = request;
+  if (method.kind === 'MERCHANT' && destination.pickup !== undefined) {
+    const snapshot = destination.pickup;
+    const { resourceId } = snapshot.pickupDestinationRef;
+    if (
+      resourceId !== method.locationRef ||
+      destination.proposedMethodRef !== method.methodRef ||
+      snapshot.pickupDestinationRef.tenantId !== request.purchase.tenantId ||
+      destination.proposedCarrierRef !== undefined
+    ) {
+      return issue(method.methodRef, 'UNVERIFIABLE', 'PICKUP');
+    }
+    return {
+      _tag: 'VERIFIED',
+      identity: snapshot.pickupDestinationRef,
+      snapshot,
+      validUntil: destination.validUntil,
+    } as const;
+  }
   const { proof, selection } = yield* e.sources.pickup({ ...request, ...optionalField('route', route) }, price);
   if (!pickupMatches(request, selection, price, route)) {
     return issue(method.methodRef, 'UNVERIFIABLE', 'PICKUP');
   }
   const point = verifyPickup(selection, proof, e.now);
   if (Predicate.isTagged(point, 'VERIFIED')) {
+    const expected = request.destination.pickup;
+    if (
+      expected !== undefined &&
+      !Schema.toEquivalence(PickupSnapshotSchema)(expected, {
+        ...point.snapshot,
+        validFrom: expected.validFrom,
+        validUntil: expected.validUntil,
+      })
+    ) {
+      return issue(method.methodRef, 'STALE', 'PICKUP');
+    }
     return {
       ...point,
       identity: selection.identity,
@@ -197,6 +230,19 @@ const checkPoint = Effect.fn('Delivery.checkPoint')(function* checkPoint(
   }
   return issue(method.methodRef, Predicate.isTagged(point, 'RECONFIRM') ? 'STALE' : 'RESTRICTED', 'PICKUP');
 });
+const commercialReference = ({ configuration: { method }, destination, purchase, targetRef }: ServiceRequest) => {
+  if (method.kind === 'HOME' || destination.pickup === undefined) {
+    return Effect.succeed(targetRef);
+  }
+  const { finalCandidate: _, ...original } = purchase;
+  return locationOfferIdentity({
+    kind: method.kind,
+    methodRef: method.methodRef,
+    pickupDestinationRef: destination.pickup.pickupDestinationRef,
+    purchase: original,
+    serviceRef: method.serviceRef,
+  });
+};
 const priceMethod = Effect.fn('Delivery.priceMethod')(function* priceMethod(e: Evaluation, request: ServiceRequest) {
   const { configuration, destination, purchase, route, targetRef } = request;
   const { language, method, requiresPhone, shortName, tariffs } = configuration;
@@ -225,6 +271,7 @@ const priceMethod = Effect.fn('Delivery.priceMethod')(function* priceMethod(e: E
     return issue(methodRef, 'CONFLICT', 'BASIS_CONFLICT');
   }
   const [first, ...rest] = purchase.occurrences;
+  const offerRef = yield* commercialReference(request);
   const input: ChargeInput = {
     country,
     methodRef,
@@ -236,7 +283,7 @@ const priceMethod = Effect.fn('Delivery.priceMethod')(function* priceMethod(e: E
     ...optionalField('tax', tax),
     b2bVerified: true,
     occurrences: [toOccurrence(first), ...rest.map(toOccurrence)],
-    offerRef: targetRef,
+    offerRef,
     ownerRevision: method.revision,
     validUntil: expiry(request),
   };
@@ -283,7 +330,7 @@ const priceMethod = Effect.fn('Delivery.priceMethod')(function* priceMethod(e: E
     kind,
     language,
     methodRef,
-    offerRef: targetRef,
+    offerRef,
     offerRevision,
     prepaymentOnly,
     requiresPhone,

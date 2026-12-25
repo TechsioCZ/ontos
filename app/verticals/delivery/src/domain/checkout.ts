@@ -175,6 +175,9 @@ const run = Effect.fn('Delivery.assess')(function* run(
   }
   const result = yield* evaluateOffer(evaluation, current);
   if ('status' in result) {
+    if (result.reason === 'PICKUP' && result.status === 'RESTRICTED') {
+      return blocked('RESELECT', result);
+    }
     return blocked(result.status, result);
   }
   return yield* finalize(request, result, facts, sources, now);
