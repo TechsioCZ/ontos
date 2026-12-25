@@ -793,6 +793,15 @@ const allowedCompositionSeams: readonly AllowedCompositionSeam[] = [
     specifier: `${commercePackageSpecifierPrefix}${suffix}`,
   })),
   ...[
+    '/api/create-counterparty-purchasing-profiles-bulk-action/client',
+    '/api/ensure-retail-customer-profiles-bulk-action/client',
+  ].map((suffix) => ({
+    importer: 'verticals/symmy-integration/src/services/symmy-bulk-owner-calls.ts',
+    reason:
+      'The same C14 source orchestration sends the profile effects of several customers in one governed Commerce bulk Action.',
+    specifier: `${commercePackageSpecifierPrefix}${suffix}`,
+  })),
+  ...[
     '/api/customer-profile-ico/client',
     '/api/customer-profile-source-page/client',
     '/api/customer-profile-source-parties/client',
