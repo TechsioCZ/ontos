@@ -1,6 +1,6 @@
 import type { OperationalScope } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { purchasingContextResolutionOperation } from '@app/commerce-customer-context/api/purchasing-context-resolution';
+import { purchasingContextResolutionOperation } from '@app/commerce-customer-context-contracts/purchasing-context-resolution';
 import { Effect, Schema } from 'effect';
 
 import type { AvailabilityMaterialEvidence } from '../../shared/domain/availability-currentness.ts';

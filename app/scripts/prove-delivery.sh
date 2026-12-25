@@ -66,6 +66,7 @@ JS
 )"
 export SPICEDB_ENDPOINT=localhost:${SPICEDB_ENDPOINT##*:}
 pnpm db:migrate >"$logs/migrate.log" 2>&1
+pnpm --filter @app/delivery db:verify >"$logs/schema.log" 2>&1
 pnpm --filter @app/delivery test:integration >"$logs/rls.log" 2>&1
 echo "PASS fresh migrations and Delivery database policies"
 node --input-type=module >"$logs/init.log" 2>&1 <<'JS'
@@ -225,6 +226,55 @@ const tariffs = async (page) => {
   await page.getByText('Delivery tariffs', { exact: true }).first().click();
   await page.locator('#tariffs-heading').waitFor();
 };
+// The response is the actual post-Action configuration loaded by the UI. Only the two purchase inputs
+// are fixtures. This exercises the shipping calculation, including the B2C negative control.
+const checkPrices = async (response, revision, expectedB2B) => {
+  const { priceCharge } = await import('./verticals/delivery/src/domain/charge.ts');
+  const {
+    methods: [saved],
+  } = await (await response).json();
+  assert.equal(saved.revision, revision);
+  for (const [channel, amount] of [
+    ['B2C', 9900],
+    ['B2B', expectedB2B],
+  ]) {
+    const { tenantId, legalEntityId, marketId, methodRef, country, validUntil } = saved.tariffs[0];
+    const purchase = {
+      tenantId,
+      legalEntityId,
+      marketId,
+      channel,
+      cartRevision: '1',
+      purchaseRef: 'fixture',
+      ...(channel === 'B2B' ? { counterpartyId: 'buyer' } : {}),
+    };
+    const evidence = { purchase, sourceRef: 'fixture', revision: '1', validUntil };
+    const result = priceCharge({
+      b2bVerified: true,
+      country,
+      methodRef,
+      now: Date.now(),
+      offerRef: 'offer',
+      ownerRevision: '1',
+      purchase,
+      validUntil,
+      occurrences: [{ occurrenceId: 'line', quantity: '1', requestedQuantity: '1', unitRef: 'pc' }],
+      goods: {
+        ...evidence,
+        displayBasis: 'GROSS',
+        sellerVatPayer: true,
+        ...(channel === 'B2B' ? { buyerVatPayer: false } : {}),
+      },
+      service: { ...evidence, country, methodRef, kind: 'FIXED', status: 'SUPPORTED' },
+      tariffs: saved.tariffs,
+    });
+    assert.equal(result.amountMinor, amount, JSON.stringify(result));
+    assert.equal(result.displayMinor, amount);
+  }
+  console.log('PASS saved tariff revision', revision, 'fixture B2C 9900, B2B', expectedB2B);
+};
+const refreshedConfig = (page) =>
+  page.waitForResponse((r) => r.status() === 200 && r.url().endsWith('/reads/delivery-configuration'));
 const save = async (page, amount, expected) => {
   await page.locator('input[name=amount]').fill(amount);
   const response = page.waitForResponse((r) => r.url().includes('/actions/configure-method'));
@@ -239,14 +289,18 @@ try {
     await editor.getByText(/Common price.*99.00/).waitFor();
     await editor.getByText(/Method revision 1/).waitFor();
   }
+  const added = refreshedConfig(page);
   await save(page, '59.90', 200);
+  await checkPrices(added, 2, 5990);
   await page.getByText(/B2B price.*59.90/).waitFor();
   await save(stale, '47.00', 409);
   await stale.getByText(/revision changed/i).waitFor();
   console.log('PASS B2B 59.90, stale 47.00 refused HTTP 409');
   await page.reload();
   await page.getByText(/B2B price.*59.90/).waitFor();
+  const removed = refreshedConfig(page);
   await page.getByRole('button', { name: 'End B2B price' }).click();
+  await checkPrices(removed, 3, 9900);
   await page.getByText(/Method revision 3/).waitFor();
   await page.getByText(/Common price.*99.00/).waitFor();
   assert.equal(await page.getByRole('button', { name: 'End B2B price' }).count(), 0);
@@ -277,6 +331,8 @@ import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { deliveryConfigurationForTransaction } from './verticals/delivery/src/persistence/configuration.ts';
 import { guest } from './verticals/delivery/tests/support/checkout.ts';
+import { checkoutDelivery } from './verticals/delivery/src/domain/checkout.ts';
+import { adoptCharge } from './verticals/delivery/src/domain/charge.ts';
 import { offerIdentity } from './verticals/delivery/src/domain/revision.ts';
 import { evaluateOffer, chargePurchase } from './verticals/delivery/src/domain/offer.ts';
 import { ownerEvidence } from './verticals/delivery/src/api/owner-evidence.ts';
@@ -364,11 +420,45 @@ await Effect.runPromise(
           undefined,
         );
         const services = yield* deliveryServices(tx);
+        assert.equal((yield* services.current()).providers.length, 0, 'TEST route visible on customer read');
         const sources = ownerEvidence({ transaction: (fn) => fn(services) });
         const assess = (address) => evaluateOffer({ configuration, destination: address, facts, now, sources }, config);
         const evaluated = yield* assess(destination);
         if (status === 'SUPPORTED') {
           assert.equal(evaluated.offer?.amountMinor, 9900, JSON.stringify(evaluated));
+          assert.equal(evaluated.offer.displayBasis, 'GROSS');
+          // Exercise the E30 selection contract with the same explicit fixture and saved TEST configuration.
+          const { cartRef, cartRevision, contextRef, purchaseRef, storefrontId } = purchase;
+          const choose = (_tag, selection) =>
+            checkoutDelivery(
+              { ...scope, trustedStorefrontId: storefrontId },
+              { _tag, cartRef, cartRevision, contextRef, purchaseRef, selection },
+              configuration,
+              { ...sources, checkout: () => Effect.succeed(facts) },
+              now,
+            );
+          const discovery = yield* choose('DISCOVER');
+          assert.equal(discovery.offers?.length, 1, JSON.stringify(discovery));
+          const [{ methodRef, offerRef, offerRevision, validUntil: expiry }] = discovery.offers;
+          const selection = { methodRef, offerRef, offerRevision, validUntil: expiry };
+          const verified = yield* choose('VERIFY_PRICE', selection);
+          assert.equal(verified._tag, 'PRICE_VERIFIED', JSON.stringify(verified));
+          assert.equal(verified.offer.amountMinor, 9900);
+          assert.equal((yield* choose('VERIFY_PRICE', { ...selection, offerRevision: 'stale' }))._tag, 'RECONFIRM');
+          assert.equal((yield* choose('VERIFY_PRICE', { ...selection, offerRef: 'other' })).reason, 'MISMATCH');
+          assert.equal((yield* choose('SELECT', selection))._tag, 'BLOCKED');
+          console.log(
+            'PASS #2007 fixture DISCOVERY to PRICE_VERIFIED, stale RECONFIRM, wrong offer MISMATCH, SELECT blocked. TEST provider excluded from customer reads',
+          );
+          const adoption = {
+            current: evaluated.input,
+            selected: evaluated.price,
+            promotionRequired: true,
+            shippingAmountId: 'fixture',
+            revision: 1,
+          };
+          assert.equal(adoptCharge(adoption).reason, 'PROMOTION_UNVERIFIED');
+          console.log('PASS fixed offer requires SHIPPING proof even without a voucher');
           assert.equal((yield* assess({ ...destination, destinationRef: 'uncovered' })).status, 'UNAVAILABLE');
           console.log(
             'PASS #2007 guest input fixture, persisted common price 9900 minor, other destination unavailable',

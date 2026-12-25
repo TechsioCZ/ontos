@@ -1,4 +1,4 @@
-import { Effect, Predicate, Schema } from 'effect';
+import { Effect, Equal, Predicate, Schema } from 'effect';
 import type { OperationalScope } from '@app/core-runtime';
 import type { CheckoutRequest, CheckoutResponse, DeliveryTerms, MethodIssue } from '../../shared/domain/checkout.ts';
 import { CheckoutResponseSchema } from '../../shared/domain/checkout.ts';
@@ -117,8 +117,8 @@ const run = Effect.fn('Delivery.assess')(function* run(
   configuration: Configuration,
   sources: DeliverySources,
   now: number,
+  facts: CheckoutFacts,
 ) {
-  const facts = yield* sources.checkout(request);
   const { destination, purchase } = facts;
   const invalid = validatePurchase(purchase, now);
   if (invalid !== undefined) {
@@ -180,6 +180,22 @@ const run = Effect.fn('Delivery.assess')(function* run(
   return yield* finalize(request, result, facts, sources, now);
 });
 
+const assessCurrentPurchase = Effect.fn('Delivery.assessCurrentPurchase')(function* assessCurrentPurchase(
+  scope: Scope,
+  request: CheckoutRequest,
+  configuration: Configuration,
+  sources: DeliverySources,
+  now: number,
+) {
+  const facts = yield* sources.checkout(request);
+  const result = yield* run(scope, request, configuration, sources, now, facts);
+  // The Cart or destination can change while service evidence is being read.
+  if (!Predicate.isTagged(result, 'BLOCKED') && !Equal.equals(facts, yield* sources.checkout(request))) {
+    return blocked('STALE');
+  }
+  return result;
+});
+
 export const checkoutDelivery = (
   scope: Scope,
   request: CheckoutRequest,
@@ -187,7 +203,7 @@ export const checkoutDelivery = (
   sources: DeliverySources,
   now: number,
 ): Effect.Effect<CheckoutResponse> =>
-  run(scope, request, configuration, sources, now).pipe(
+  assessCurrentPurchase(scope, request, configuration, sources, now).pipe(
     Effect.map((response) => (Schema.is(CheckoutResponseSchema)(response) ? response : blocked('UNVERIFIABLE'))),
     Effect.catchTag('DeliveryEvidenceUnavailable', ({ reason }) => Effect.succeed(blocked(reason))),
   );
