@@ -21,7 +21,7 @@ import { runCanaries } from './canaries.ts';
 import type { AcceptanceRunner, RunContext } from './context.ts';
 import { deploymentOfRun, exchange } from './e1-deployment.ts';
 import { PRODUCT_NOTE_USE_KEY } from '../profiles.ts';
-import { recordOwnerCall } from './observe.ts';
+import { neverStored, recordOwnerCall } from './observe.ts';
 import { publishedPage } from './published.ts';
 
 /*
@@ -100,6 +100,56 @@ const singleProductPage = (calls: readonly RelayedCall[], published: PublishedPa
   );
 };
 
+const pricedGuest = Effect.fn('E1.pricedGuest')(function* pricedGuest(
+  context: RunContext,
+  deployment: StartedDeployment,
+) {
+  // The price seed is shared with E1-15. This request carries no Retail session.
+  const { priced } = context.acceptance;
+  const page = publishedPage(context, MULTI, { language: 'cs' });
+  const before = context.ownerCalls().length;
+  const chosen = yield* visit(
+    context,
+    'E1-01',
+    deployment,
+    { ...page, path: `${page.path}?variant=${priced.variantId}` },
+    'one unit of the priced Variant as a first Guest',
+  );
+  const artifacts = [chosen.artifact];
+  const calls = context.ownerCalls().slice(before);
+  for (const call of calls) {
+    artifacts.push(yield* recordOwnerCall(context, 'E1-01', call, 'public price and availability for the same unit'));
+  }
+  const purchase = selectedPurchase(calls, priced.productId, priced.variantId);
+  const price = purchase?.price.price;
+  const availability = purchase?.availability.availability.outcome;
+  const html = readPage(chosen.response.body);
+  const amount = price?.outcome === 'PRICED' ? `${price.amount} ${price.currencyCode}` : price?.outcome;
+  const shownPrice = />100,00\sKč</u.test(chosen.response.body);
+  const shownAvailability = />Dostupnost není jistá</u.test(chosen.response.body);
+  const checks = [
+    check(
+      'a first Guest can select a Variant without a session or change of canonical',
+      chosen.response.status === 200 && anonymous(chosen.response) && html.canonical.join(',') === urlOf(page),
+      `200, ${urlOf(page)}`,
+      `${chosen.response.status}, ${show(html.canonical)}`,
+    ),
+    check(
+      'D24 answers the price and availability for one unit of the same Variant',
+      amount === '100 CZK' && availability === 'INDETERMINATE',
+      '100 CZK, INDETERMINATE',
+      `${amount}, ${availability}`,
+    ),
+    check(
+      'the first HTML shows the amount and states that availability is uncertain',
+      shownPrice && shownAvailability,
+      '100,00 Kč and Dostupnost není jistá',
+      `price shown ${shownPrice}, uncertain availability shown ${shownAvailability}`,
+    ),
+  ];
+  return { artifacts, checks };
+});
+
 const firstGuest: AcceptanceRunner = {
   id: 'E1-01',
   run: Effect.fn('E1.E1-01')(function* firstGuestPage(context) {
@@ -148,6 +198,9 @@ const firstGuest: AcceptanceRunner = {
         ),
       );
     }
+    const selected = yield* pricedGuest(context, deployment);
+    artifacts.push(...selected.artifacts);
+    checks.push(...selected.checks);
     const paths = yield* deploymentOfRun(context, PATHS);
     const english = publishedPage(context, PATHS, { language: 'en' });
     const czech = publishedPage(context, PATHS, { language: 'cs' });
@@ -166,6 +219,7 @@ const firstGuest: AcceptanceRunner = {
       );
       artifacts.push(artifact);
       checks.push(
+        neverStored('disabled English route', response),
         check(
           'a disabled language discloses no page or redirect',
           response.status === 404 && headerValues(response, 'location').length === 0,
@@ -187,11 +241,18 @@ const firstGuest: AcceptanceRunner = {
         show(active.canonical),
       ),
     );
-    yield* revise(disabledRevision, 'ENABLE');
+    const enabledRevision = yield* revise(disabledRevision, 'ENABLE');
     const restored = yield* visit(context, 'E1-01', paths, english, 'English enabled again on the same process');
     artifacts.push(restored.artifact);
     const canonical = show(readPage(restored.response.body).canonical);
     checks.push(
+      neverStored('re-enabled English route', restored.response),
+      check(
+        're-enabling advances the Registry revision',
+        enabledRevision > disabledRevision,
+        `after ${disabledRevision}`,
+        String(enabledRevision),
+      ),
       check(
         're-enabled English retains its canonical',
         restored.response.status === 200 && canonical === urlOf(english),
