@@ -3,10 +3,11 @@
 import NextImage from "next/image";
 import { Image } from "@techsio/ui-kit/atoms/image";
 import { Carousel } from "@techsio/ui-kit/molecules/carousel";
+import heroSale from "@/brand/hero.webp";
 import type { Dictionary } from "@/i18n";
 
 const campaigns = [
-  { alt: "heroSale", height: 423, id: "n1-sale", src: "/brand/hero.png", width: 1440 },
+  { alt: "heroSale", height: 423, id: "n1-sale", src: heroSale.src, width: 1440 },
   {
     alt: "heroNorthwave",
     height: 469,
