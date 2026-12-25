@@ -2,6 +2,7 @@
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';
 import { makeGovernedReadProblems } from '@app/shared-contracts/server/effect-bff-runtime';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
+import { Schema } from 'effect';
 import { inventoryApi } from '../shared/api.ts';
 import {
   StockSharingEligibilityResolutionAuthenticationProblemSchema,
@@ -15,6 +16,7 @@ import {
   StockSharingEligibilityResolutionUnavailableProblemSchema,
 } from '../shared/apis/stock-sharing-eligibility-resolution.ts';
 import type { StockSharingEligibilityResolutionDomainUnavailableProblem } from '../shared/apis/stock-sharing-eligibility-resolution.ts';
+import { StockSharingEligibilityUnavailable } from '../shared/domain/stock-sharing-eligibility-unavailable.ts';
 import { stockSharingEligibilityResolutionRead } from '../src/api/stock-sharing-eligibility-resolution.read.ts';
 import type { StockSharingEligibilityResolutionDomainError } from '../src/api/stock-sharing-eligibility-resolution.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
@@ -32,16 +34,20 @@ const problems = makeGovernedReadProblems({
 
 export const mapStockSharingEligibilityResolutionDomainError = (
   error: StockSharingEligibilityResolutionDomainError,
-): StockSharingEligibilityResolutionDomainUnavailableProblem =>
-  StockSharingEligibilityResolutionDomainUnavailableProblemSchema.make({
+): StockSharingEligibilityResolutionDomainUnavailableProblem => {
+  const reasonCode = Schema.is(StockSharingEligibilityUnavailable)(error)
+    ? error.code
+    : 'stock_sharing_eligibility_unavailable';
+  return StockSharingEligibilityResolutionDomainUnavailableProblemSchema.make({
     detail: 'Stock sharing eligibility cannot be resolved safely.',
-    reasonCode: error.code,
+    reasonCode,
     retryable: true,
     // oxlint-disable-next-line effect-native/no-hand-built-problem-details -- Checked literal field of the declared status-specific problem constructor; expires: 2027-03-31.
     status: 503,
     title: 'Stock sharing eligibility unavailable',
     type: 'https://ontos.dev/problems/stock-sharing-eligibility-unavailable',
   });
+};
 
 export const stockSharingEligibilityResolutionReadApiLive = HttpApiBuilder.group(
   inventoryApi,

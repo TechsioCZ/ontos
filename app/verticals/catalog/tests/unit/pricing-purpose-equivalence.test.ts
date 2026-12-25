@@ -12,7 +12,7 @@ import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog
 import type {
   PricingPurposeEquivalenceAnswer,
   PricingPurposeEquivalenceQuestion,
-} from '../../shared/apis/pricing-purpose-equivalence.ts';
+} from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import {
   PricingPurposeEquivalenceAnswerSchema,
   PricingPurposeEquivalenceQuestionSchema,

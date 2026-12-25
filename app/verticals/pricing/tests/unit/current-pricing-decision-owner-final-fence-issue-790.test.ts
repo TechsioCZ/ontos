@@ -5,7 +5,7 @@ import {
   PricingCurrentMarketEvidenceResponseSchema,
 } from '@app/commerce-market-catalog/api/pricing-current-market-evidence';
 import { PricingPurposeEquivalenceAnswerSchema } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
-import type { PricingPurposeEquivalenceQuestion } from '@app/catalog/api/pricing-purpose-equivalence';
+import type { PricingPurposeEquivalenceQuestion } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import type { SecureRandom } from 'effect/crypto';
 import { DateTime, Redacted, Context, Effect, Exit, Layer, Schema } from 'effect';
 import { pricingCommercialFeeCurrentSetPredicateRef } from '@app/pricing-contracts/domain/commercial-fee';

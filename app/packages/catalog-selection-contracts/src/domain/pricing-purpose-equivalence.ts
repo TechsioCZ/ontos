@@ -65,6 +65,8 @@ export const PricingPurposeEquivalenceQuestionSchema = Schema.Struct({
   ),
 );
 
+export type PricingPurposeEquivalenceQuestion = typeof PricingPurposeEquivalenceQuestionSchema.Type;
+
 /** How many members one read revalidates, whatever the number of questions they belong to. */
 const PRICING_PURPOSE_EQUIVALENCE_MEMBERS_MAXIMUM = 500;
 
@@ -269,6 +271,8 @@ export const PricingPurposeEquivalenceAnswerSchema = Schema.Union([
     retryable: Schema.Boolean,
   }),
 ]);
+
+export type PricingPurposeEquivalenceAnswer = typeof PricingPurposeEquivalenceAnswerSchema.Type;
 
 export const PricingPurposeEquivalenceResponseSchema = Schema.Struct({
   /** One answer per question, in the order asked. A question Catalog refuses says nothing about the others. */

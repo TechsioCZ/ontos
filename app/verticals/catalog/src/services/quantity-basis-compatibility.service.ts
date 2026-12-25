@@ -8,10 +8,8 @@ import type {
 } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import { CatalogQuantityBasisSchema, pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
-import type {
-  QuantityBasisCompatibilityQuestion,
-  QuantityBasisCompatibilityAnswer,
-} from '../../shared/apis/quantity-basis-compatibility.ts';
+import type { QuantityBasisCompatibilityAnswer } from '../../shared/apis/quantity-basis-compatibility.ts';
+import type { QuantityBasisCompatibilityQuestion } from '@app/catalog-selection-contracts/quantity-basis-compatibility';
 
 type NoConversionDecision = Extract<QuantityBasisCompatibilityAnswer, { readonly outcome: 'NO_CONVERSION_REQUIRED' }>;
 

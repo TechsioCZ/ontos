@@ -12,10 +12,12 @@ import { CatalogQuantityBasisSchema, pricingLeaseEnd } from '@app/catalog-select
 import { CatalogSelectionBasisListSchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { CatalogResourceRefSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
-import type { CatalogPricingPurposeEquivalenceAssessment } from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
 import type {
+  CatalogPricingPurposeEquivalenceAssessment,
   PricingPurposeEquivalenceAnswer,
   PricingPurposeEquivalenceQuestion,
+} from '@app/catalog-selection-contracts/pricing-purpose-equivalence';
+import type {
   PricingPurposeEquivalenceRequest,
   PricingPurposeEquivalenceResponse,
 } from '../../shared/apis/pricing-purpose-equivalence.ts';
