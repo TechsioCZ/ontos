@@ -69,6 +69,12 @@ export const ownerWorld = (overrides: Partial<OwnerWorld> = {}): OwnerWorld => (
   ...overrides,
 });
 
+/** What the owners' answers and the owner transaction need of a fixture, whether its database is real or scripted. */
+export type StorefrontOwnerFixture = Pick<
+  GuestVisibilityFixture,
+  'asRuntime' | 'legalEntityId' | 'marketId' | 'scope' | 'storefrontApplicationId' | 'tenantId'
+>;
+
 const down = Effect.succeed(CallUnavailableSchema.make({ reason: 'owner unavailable', retryable: true }));
 
 /** A provider answer decoded by its own public response schema, as Core's route decodes it. */
@@ -80,7 +86,7 @@ const answered = <A, I, Wire>(schema: Schema.Codec<A, I>, wire: Wire): Effect.Ef
 
 const applicationAnswer = (
   world: OwnerWorld,
-  fixture: GuestVisibilityFixture,
+  fixture: StorefrontOwnerFixture,
   request: CurrentStorefrontApplicationRequest,
 ) => {
   const identity = {
@@ -116,7 +122,7 @@ const applicationAnswer = (
 const compositionRevision = 'composition-revision-1';
 const marketIds = { association: randomUUID(), definitionRevision: randomUUID() };
 
-const marketAnswer = (world: OwnerWorld, fixture: GuestVisibilityFixture, request: ResolveCommerceMarketRequest) => {
+const marketAnswer = (world: OwnerWorld, fixture: StorefrontOwnerFixture, request: ResolveCommerceMarketRequest) => {
   const { tenantId } = fixture;
   const ref = (resourceType: string, resourceId: string) => ({
     moduleId: 'commerce.market-catalog' as const,
@@ -272,7 +278,7 @@ export interface VisibilityContextOptions {
 
 /** One real transaction of the Assortment request login over the real Assortment owner services; a failed body rolls back. */
 const ownerTransaction = <Services, A, E, R>(
-  fixture: GuestVisibilityFixture,
+  fixture: StorefrontOwnerFixture,
   factory: ReadServiceFactory<Services>,
   body: (services: Services) => Effect.Effect<A, E, R>,
 ) =>
@@ -281,7 +287,7 @@ const ownerTransaction = <Services, A, E, R>(
     .pipe(Effect.catchTag(['SqlError', 'OperationContextUnavailable'], Effect.die));
 
 /** The foreign owners' answers to one request, from their facts as they are at the moment of each call. */
-const ownerAnswers = (fixture: GuestVisibilityFixture, { onCall, world }: VisibilityContextOptions) => {
+const ownerAnswers = (fixture: StorefrontOwnerFixture, { onCall, world }: VisibilityContextOptions) => {
   const counts = new Map<string, number>();
   /** Runs the test's hook, then answers from the owners' facts as they are at that moment. */
   const owner = <A>(
@@ -317,7 +323,7 @@ const operationAt = DateTime.makeUnsafe('2030-01-01T00:00:00.000Z');
  * transactions of the Assortment request login against the real Assortment owner services.
  */
 export const visibilityContext = (
-  fixture: GuestVisibilityFixture,
+  fixture: StorefrontOwnerFixture,
   options: VisibilityContextOptions,
 ): StorefrontVisibilityContext => {
   const { application, classification, market } = ownerAnswers(fixture, options);
@@ -338,7 +344,7 @@ export const visibilityContext = (
 
 /** The same capabilities for the purchase decision, which also asks Catalog what exactly is selected. */
 export const purchaseContext = (
-  fixture: GuestVisibilityFixture,
+  fixture: StorefrontOwnerFixture,
   options: VisibilityContextOptions,
 ): StorefrontPurchaseContext => {
   const standIn = makeExecutionStandIn(storefrontPurchaseEligibilityCalls, {
