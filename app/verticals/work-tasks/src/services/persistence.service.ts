@@ -16,6 +16,7 @@ import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list
 import { workRecordsCarrier, workWriteCarrier } from '../../shared/access-declarations.ts';
 import { taskReachSql, taskVisible } from './record-reach.ts';
 import { and, eq, inArray, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { Context, DateTime, Effect, Match, Option, Predicate, Result, Schema, Struct } from 'effect';
 
 import {
@@ -46,6 +47,7 @@ import type {
   ContextRef,
   HistoryEntry,
   RecordsRequest,
+  RecordsResponse,
   StorefrontInquiry,
   Task,
   TaskState,
@@ -57,7 +59,7 @@ import { legalTransitions } from '../../shared/actions/task-transitions.ts';
 import { corePrincipals } from '../database/core-principals-view.ts';
 import { workStates } from '../database/schema.ts';
 import { changedAssignmentTarget } from './assignment-policy.ts';
-import { taskLookupAccess } from './task-lookup-access.ts';
+import { taskLookupAccess, unknownLookupAccess } from './task-lookup-access.ts';
 import { writeTaskStaffEntries } from './task-staff-index.service.ts';
 import { withHistory } from './work-history.ts';
 
@@ -480,10 +482,18 @@ export const evolveBulkWorkState = Effect.fn('Work.evolveBulkState')(function* e
   };
 });
 
-/** Reuse the runtime's exact row predicate. Detail/review callers ask the same registered read. */
+/** Filters on another module's record: they answer only a person who may read that module. */
+const filtersByReference = ({ contextResourceId, opportunityId, partyId }: RecordsRequest) =>
+  contextResourceId !== undefined || opportunityId !== undefined || partyId !== undefined;
+
+/**
+ * Reuse the runtime's exact row predicate. Detail/review callers ask the same registered read. A totals answer names no
+ * reference and offers no write, so those rights are not asked for it.
+ */
 export const workRecordsGrants = Effect.fn('Work.recordsGrants')(function* workRecordsGrants(
   scope: OperationalScope,
   listAccess?: ListAccessPredicate,
+  request: RecordsRequest = {},
 ) {
   if (scope.legalEntityId === undefined) {
     return yield* referenceUnavailable();
@@ -491,16 +501,18 @@ export const workRecordsGrants = Effect.fn('Work.recordsGrants')(function* workR
   const gate = yield* AccessDecisionGate;
   const question = { legalEntityScope: 'required' as const, now: yield* DateTime.nowAsDate, scope };
   const read = listAccess === undefined ? yield* gate.list({ ...question, carrier: workRecordsCarrier }) : undefined;
-  const write = yield* gate.decide({ ...question, carrier: workWriteCarrier });
-  if (read?.decision.outcome === 'UNAVAILABLE' || write.outcome === 'UNAVAILABLE') {
+  const totalsOnly = request.totalsOnly === true;
+  const write = totalsOnly ? undefined : yield* gate.decide({ ...question, carrier: workWriteCarrier });
+  if (read?.decision.outcome === 'UNAVAILABLE' || write?.outcome === 'UNAVAILABLE') {
     return yield* referenceUnavailable();
   }
   const predicate = listAccess ?? (read?.decision.outcome === 'ALLOWED' ? read.predicate : undefined);
   if (predicate === undefined) {
     return yield* new WorkPermissionDenied({ code: 'work_permission_denied', reason: 'Work records are forbidden' });
   }
-  const lookupAccess = yield* taskLookupAccess(scope);
-  return { lookupAccess, predicate, readAll: predicate.groups.length === 0, writeAll: write.outcome === 'ALLOWED' };
+  const lookupAccess =
+    totalsOnly && !filtersByReference(request) ? unknownLookupAccess : yield* taskLookupAccess(scope);
+  return { lookupAccess, predicate, readAll: predicate.groups.length === 0, writeAll: write?.outcome === 'ALLOWED' };
 });
 export type WorkRecordsGrants = Effect.Success<ReturnType<typeof workRecordsGrants>>;
 
@@ -563,12 +575,15 @@ const withActorNames = (
   };
 };
 
-/** The stored Work row and the Core display names it mentions, as the owner transaction read them. */
-export interface LoadedWorkRecords {
-  readonly assignmentDirectory: AssignablePrincipalDirectory;
-  readonly names: ReadonlyMap<string, string>;
+/** The stored Work row, reduced in SQL to what the person may see; no `state` when the company has none yet. */
+export interface LoadedWorkState {
   readonly revision: number;
   readonly state?: unknown;
+}
+/** The stored Work row and the Core display names it mentions, as the owner transaction read them. */
+export interface LoadedWorkRecords extends LoadedWorkState {
+  readonly assignmentDirectory: AssignablePrincipalDirectory;
+  readonly names: ReadonlyMap<string, string>;
 }
 
 const redactTaskLookups = (task: Task, access: WorkRecordsGrants['lookupAccess']): Task => {
@@ -604,12 +619,10 @@ const redactTaskLookups = (task: Task, access: WorkRecordsGrants['lookupAccess']
   };
 };
 
-/**
- * After commit: decode the SQL-filtered state and shape the authorized records response.
- */
-export const finishWorkRecords = Effect.fn('Work.finishRecords')(function* finishWorkRecords(
+/** After commit: decode the SQL-filtered state and keep the tasks the person may see and asked for. */
+const requestedTasks = Effect.fn('Work.requestedTasks')(function* requestedTasks(
   request: RecordsRequest,
-  loaded: LoadedWorkRecords,
+  loaded: LoadedWorkState,
   grants: WorkRecordsGrants,
   scope: OperationalScope,
 ) {
@@ -654,6 +667,51 @@ export const finishWorkRecords = Effect.fn('Work.finishRecords')(function* finis
       (request.contextResourceId === undefined ||
         task.contextRefs.some((ref) => ref.resourceId === request.contextResourceId)),
   );
+  return { items, state };
+});
+
+/** The totals of `items` on the business day in Prague. */
+const workTotals = Effect.fn('Work.totals')(function* workTotals(items: readonly Task[]) {
+  const referenceDate = referenceDateFormatter.format(DateTime.toDateUtc(yield* DateTime.now));
+  return {
+    indicators: {
+      open: items.filter((task) => taskStatusGroup(task.state) !== 'DONE').length,
+      openByAssignee: openByAssignee(items),
+      overdue: items.filter((task) => taskIsOverdue(task, referenceDate)).length,
+    },
+    referenceDate,
+  };
+});
+
+/** The records read's answer to `totalsOnly`: totals over exactly the tasks the full answer would list. */
+export const finishWorkTotals = Effect.fn('Work.finishTotals')(function* finishWorkTotals(
+  request: RecordsRequest,
+  loaded: LoadedWorkState,
+  grants: WorkRecordsGrants,
+  scope: OperationalScope,
+) {
+  const { items, state } = yield* requestedTasks(request, loaded, grants, scope);
+  return {
+    ...(yield* workTotals(items)),
+    actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
+    assignablePrincipals: [],
+    canWrite: grants.writeAll,
+    collection: state.collection,
+    items: [],
+    principalNames: [],
+    recordCount: items.length,
+    revision: loaded.revision,
+  } satisfies RecordsResponse;
+});
+
+/** The records read's answer with the tasks themselves, their people and projects. */
+export const finishWorkRecords = Effect.fn('Work.finishRecords')(function* finishWorkRecords(
+  request: RecordsRequest,
+  loaded: LoadedWorkRecords,
+  grants: WorkRecordsGrants,
+  scope: OperationalScope,
+) {
+  const { items, state } = yield* requestedTasks(request, loaded, grants, scope);
   const assignments = yield* AssignablePrincipals;
   const assignablePrincipals = yield* assignments
     .read(loaded.assignmentDirectory, {
@@ -703,17 +761,12 @@ export const finishWorkRecords = Effect.fn('Work.finishRecords')(function* finis
       ...(project.history ?? []).map(({ actorPrincipalRef }) => actorPrincipalRef.principalId),
     ]),
   ]);
-  const referenceDate = referenceDateFormatter.format(DateTime.toDateUtc(yield* DateTime.now));
   return {
+    ...(yield* workTotals(items)),
     actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
     assignablePrincipals,
     canWrite: grants.writeAll,
     collection: state.collection,
-    indicators: {
-      open: items.filter((task) => taskStatusGroup(task.state) !== 'DONE').length,
-      openByAssignee: openByAssignee(items),
-      overdue: items.filter((task) => taskIsOverdue(task, referenceDate)).length,
-    },
     items: named.tasks.map((task) => redactTaskLookups(task, grants.lookupAccess)),
     lookupAccess: grants.lookupAccess,
     principalNames: [...loaded.names].flatMap(([principalId, displayName]) =>
@@ -722,7 +775,6 @@ export const finishWorkRecords = Effect.fn('Work.finishRecords')(function* finis
         : [],
     ),
     projects: named.projects,
-    referenceDate,
     revision: loaded.revision,
   };
 });
@@ -823,14 +875,26 @@ export const persistenceService = Effect.fn('Work.persistenceService')(
       const state = yield* Schema.decodeUnknownEffect(WorkStateSchema)(row.state);
       return { revision: row.revision, state };
     }, Effect.mapError(unavailable));
+    /** The state with only the tasks this person may see, filtered inside PostgreSQL. */
+    const visibleWorkState = (grants: WorkRecordsGrants, projects: SQL) => {
+      const taskPredicate = taskReachSql(grants.predicate, sql`task`, scope.tenantId);
+      return sql`jsonb_build_object('collection', ${workStates.state}->'collection', 'tasks', (select coalesce(jsonb_agg(task), '[]'::jsonb) from jsonb_array_elements(coalesce(${workStates.state}->'tasks', '[]'::jsonb)) as task where ${taskPredicate}), 'projects', ${projects})`;
+    };
+    /** The authorized tasks alone: totals name no person and no project. */
+    const loadTotals = Effect.fn('Work.loadTotals')(function* loadTotals(grants: WorkRecordsGrants) {
+      const [row] = yield* transaction
+        .select({ revision: workStates.revision, state: visibleWorkState(grants, sql`'[]'::jsonb`) })
+        .from(workStates)
+        .where(whereScope)
+        .limit(1);
+      return row ?? ({ revision: 0 } satisfies LoadedWorkState);
+    }, Effect.mapError(unavailable));
     /** Only authorized tasks and their mentioned principals leave SQL. Finish decodes this projection after commit. */
     const loadRecords = Effect.fn('Work.loadRecords')(function* loadRecords(grants: WorkRecordsGrants) {
-      const taskRow = sql`task`;
-      const taskPredicate = taskReachSql(grants.predicate, taskRow, scope.tenantId);
       const visibleProjects = grants.readAll
         ? sql`coalesce(${workStates.state}->'projects', '[]'::jsonb)`
         : sql`'[]'::jsonb`;
-      const visibleState = sql`jsonb_build_object('collection', ${workStates.state}->'collection', 'tasks', (select coalesce(jsonb_agg(task), '[]'::jsonb) from jsonb_array_elements(coalesce(${workStates.state}->'tasks', '[]'::jsonb)) as task where ${taskPredicate}), 'projects', ${visibleProjects})`;
+      const visibleState = visibleWorkState(grants, visibleProjects);
       // Both reads use this transaction. Preserve directory-first failure order and avoid parallel SQL.
       const [assignmentDirectory, [row]] = yield* Effect.all(
         [
@@ -1159,7 +1223,7 @@ export const persistenceService = Effect.fn('Work.persistenceService')(
       }
       return yield* applySingle(command, expectedRevision, resourceId);
     });
-    return { apply, loadRecords, submitStorefrontInquiry };
+    return { apply, loadRecords, loadTotals, submitStorefrontInquiry };
   },
   Effect.mapError((cause) =>
     Object.defineProperty(

@@ -13,7 +13,8 @@ const lookupCapabilities = {
   opportunities: { key: 'demo.sales-pipeline.api-records.read', moduleKey: 'demo.sales-pipeline' },
   properties: { key: 'property.portfolio.api-records.read', moduleKey: 'property.portfolio' },
 } as const;
-const unavailable: LookupAccess = {
+/** Nothing was asked, or nothing could be: every reference stays closed. */
+export const unknownLookupAccess: LookupAccess = {
   contracts: 'unavailable',
   customers: 'unavailable',
   opportunities: 'unavailable',
@@ -23,12 +24,12 @@ const unavailable: LookupAccess = {
 /** Hints only. The owner still authorizes every lookup, including its row and field projection. */
 export const taskLookupAccess = Effect.fn('Work.taskLookupAccess')(function* taskLookupAccess(scope: OperationalScope) {
   if (scope.legalEntityId === undefined) {
-    return unavailable;
+    return unknownLookupAccess;
   }
   const loader = yield* TenantIntentLoader;
   const intent = yield* loader.loadProjection(scope).pipe(Effect.option);
   if (Option.isNone(intent)) {
-    return unavailable;
+    return unknownLookupAccess;
   }
   const gate = yield* AccessDecisionGate;
   const now = yield* DateTime.nowAsDate;

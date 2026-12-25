@@ -10,10 +10,16 @@ import { sql } from 'drizzle-orm';
 import { expect, it } from 'effect-rstest';
 import { workRecordsCarrier, workWriteCarrier } from '../../shared/access-declarations.ts';
 import { TaskSchema, WorkStateSchema, PartyIdSchema } from '../../shared/apis/records.ts';
+import type { RecordsRequest } from '../../shared/apis/records.ts';
 import { WorkPermissionDenied, WorkReferenceUnavailable } from '../../shared/actions/apply-command.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
-import { finishWorkRecords, visibleWorkTasks, workRecordsGrants } from '../../src/services/persistence.service.ts';
+import {
+  finishWorkRecords,
+  finishWorkTotals,
+  visibleWorkTasks,
+  workRecordsGrants,
+} from '../../src/services/persistence.service.ts';
 import { taskReachSql } from '../../src/services/record-reach.ts';
 import { lookupCatalog } from '../support/lookup-catalog.ts';
 import { scope as baseScope, ref, company } from './fixtures.ts';
@@ -170,6 +176,24 @@ it.effect('the runtime predicate is retained exactly and does not infer write pe
     ).toBe(false);
   }),
 );
+it.effect('totals ask for the right to read another module only when a filter names its record', () =>
+  Effect.gen(function* test() {
+    const asked = Effect.fn('Test.askedFor')(function* askedFor(request: RecordsRequest) {
+      const gate = makeTestAccessDecision({ defaultAnswer: { outcome: 'DENIED' } });
+      const grants = yield* workRecordsGrants(scope, assigned, request).pipe(
+        Effect.provideService(AccessDecisionGate, gate),
+        Effect.provideService(TenantIntentLoader, lookupCatalog()),
+      );
+      return {
+        customers: grants.lookupAccess.customers,
+        questions: gate.askedLists.length + gate.askedDecisions.length,
+      };
+    });
+    expect(yield* asked({ totalsOnly: true })).toEqual({ customers: 'unavailable', questions: 0 });
+    const partyId = PartyIdSchema.make('70000000-0000-4000-8000-000000000001');
+    expect(yield* asked({ partyId, totalsOnly: true })).toEqual({ customers: 'denied', questions: 4 });
+  }),
+);
 it.effect('assigned authority intersects explicit targets and never crosses tenant identity', () =>
   Effect.gen(function* test() {
     expect(
@@ -233,6 +257,38 @@ it.effect('restricted records redact lookup IDs and history and reject inference
       grants,
       scope,
     ).pipe(Effect.provideService(AssignablePrincipals, assignments), Effect.flip);
+    expect(failure).toBeInstanceOf(WorkPermissionDenied);
+  }),
+);
+it.effect('totals cover exactly the listed tasks and refuse the same reference filters', () =>
+  Effect.gen(function* test() {
+    const grants = { lookupAccess, predicate: assigned, readAll: false, writeAll: false };
+    const mixed = {
+      ...loaded,
+      state: Schema.encodeSync(WorkStateSchema)({
+        ...state,
+        tasks: [
+          { ...task, dueDate: '1969-12-31' },
+          { ...task, state: 'DONE' },
+          { ...task, archivedAt: task.createdAt, state: 'CANCELLED' },
+          { ...task, ownerPrincipalRef: { principalId: scope.authBindingId, tenantId: scope.tenantId } },
+        ],
+      }),
+    };
+    const totals = yield* finishWorkTotals({}, mixed, grants, scope);
+    const records = yield* finishWorkRecords({}, mixed, grants, scope).pipe(
+      Effect.provideService(AssignablePrincipals, assignments),
+    );
+    expect(totals.indicators).toMatchObject({ open: 1, overdue: 1 });
+    expect(totals.indicators).toEqual(records.indicators);
+    expect(totals.recordCount).toBe(records.items.length);
+    expect(totals.items).toEqual([]);
+    const failure = yield* finishWorkTotals(
+      { partyId: PartyIdSchema.make('70000000-0000-4000-8000-000000000001') },
+      mixed,
+      grants,
+      scope,
+    ).pipe(Effect.flip);
     expect(failure).toBeInstanceOf(WorkPermissionDenied);
   }),
 );

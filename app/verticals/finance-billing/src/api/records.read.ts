@@ -103,8 +103,10 @@ export const recordsRead = defineRead(
     schemaVersion: '1',
   },
   {
-    // The Action permission behind `canWrite` is a SpiceDB round trip: it runs before the transaction opens.
-    prepare: (_input, context) => financeWriteCapability(context.scope),
+    // The Action permission behind `canWrite` is a SpiceDB round trip: it runs before the transaction opens, and not
+    // for a totals answer, which offers no write.
+    prepare: (input, context) =>
+      input.totalsOnly === true ? Effect.succeed(false) : financeWriteCapability(context.scope),
     load: (input, context) =>
       Effect.all(
         {
@@ -128,6 +130,16 @@ export const recordsRead = defineRead(
         const { revision, state } = yield* decodeFinanceState(context.loaded.row, context.scope);
         const businessDate = pragueCalendarDate(DateTime.toEpochMillis(yield* DateTime.now));
         const result = projectFinanceRecords(state, revision, input, businessDate);
+        const evidence = { resultCount: result.state.invoices.length + result.state.financialPlanEntries.length };
+        if (input.totalsOnly === true) {
+          const totals: RecordsResponse = {
+            ...result,
+            canWrite,
+            recordCount: result.state.invoices.length,
+            state: { financialPlanEntries: [], invoices: [] },
+          };
+          return { evidence, result: totals };
+        }
         const metadata =
           input.documentId === undefined
             ? undefined
@@ -148,10 +160,7 @@ export const recordsRead = defineRead(
         if (document !== undefined) {
           response.document = document;
         }
-        return {
-          evidence: { resultCount: result.state.invoices.length + result.state.financialPlanEntries.length },
-          result: response,
-        };
+        return { evidence, result: response };
       },
       Effect.mapError(
         (failure) => new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: failure.reason }),

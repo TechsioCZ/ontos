@@ -83,12 +83,16 @@ export const recordsRead = defineRead(
     schemaVersion: '1',
   },
   {
-    prepare: (_input, context) => salesPipelineRecordsGrants(context.scope, context).pipe(Effect.mapError(readFailure)),
+    prepare: (input, context) =>
+      salesPipelineRecordsGrants(context.scope, context, input).pipe(Effect.mapError(readFailure)),
     load: (input, context) => context.services.loadRecords(context.prepared, input).pipe(Effect.mapError(readFailure)),
     finish: (input: RecordsRequest, context) =>
       finishSalesPipelineRecords(input, context.loaded, context.prepared, context.scope).pipe(
         Effect.mapError(readFailure),
-        Effect.map((result: RecordsResponse) => ({ evidence: { resultCount: result.items.length }, result })),
+        Effect.map((result: RecordsResponse) => ({
+          evidence: { resultCount: result.recordCount ?? result.items.length },
+          result,
+        })),
       ),
   },
   makeRecordsServices,

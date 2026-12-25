@@ -485,6 +485,8 @@ export const RecordsRequestSchema = Schema.Struct({
   partyId: Schema.optionalKey(FinancePartyIdSchema),
   propertyId: Schema.optionalKey(FinancePropertyIdSchema),
   resourceId: Schema.optionalKey(FinanceResourceIdSchema),
+  /** Leave the records out: `indicators` and `recordCount` over the same filtered, visible set. */
+  totalsOnly: Schema.optionalKey(Schema.Literal(true)),
 });
 export type RecordsRequest = typeof RecordsRequestSchema.Type;
 const AggregateMinorSchema = Schema.Int.check(
@@ -522,6 +524,8 @@ export const RecordsResponseSchema = Schema.Struct({
   indicators: FinanceIndicatorsSchema,
   /** Legacy fixed demo date kept for older consumers; use `businessDate`. */
   referenceDate: Schema.Literal('2026-10-05'),
+  /** Only with `totalsOnly`: how many invoices, drafts and voided ones included, the totals cover. `state` then holds no record. */
+  recordCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   state: FinanceStateSchema,
 });

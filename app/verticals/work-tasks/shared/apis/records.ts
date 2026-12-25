@@ -149,6 +149,8 @@ export const RecordsRequestSchema = Schema.Struct({
   partyId: Schema.optionalKey(PartyIdSchema),
   resourceId: Schema.optionalKey(TaskRefSchema.fields.resourceId),
   state: Schema.optionalKey(TaskStateSchema),
+  /** Leave the records out: `indicators` and `recordCount` over the same filtered, visible set. */
+  totalsOnly: Schema.optionalKey(Schema.Literal(true)),
 });
 export type RecordsRequest = typeof RecordsRequestSchema.Type;
 export type RecordsRequestEncoded = typeof RecordsRequestSchema.Encoded;
@@ -188,6 +190,8 @@ export const RecordsResponseSchema = Schema.Struct({
   principalNames: Schema.Array(AssignmentPrincipalSchema),
   projects: Schema.optionalKey(Schema.Array(ProjectSchema)),
   referenceDate: CalendarDateSchema,
+  /** Only with `totalsOnly`: how many tasks the totals cover. `items` is then empty. */
+  recordCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 export type RecordsResponse = typeof RecordsResponseSchema.Type;

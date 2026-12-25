@@ -24,7 +24,7 @@ import { Effect, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import { createElement } from 'react';
 import Dashboard, { preloadPage } from '../../src/components/crm-dashboard.tsx';
-import { dashboardData } from '../../src/dashboard/dashboard-data.ts';
+import { dashboardData, loadDashboard } from '../../src/dashboard/dashboard-data.ts';
 import runtimeConfig from '../../src/modern.runtime.ts';
 
 const { mountInRoute } = makeModuleUi({
@@ -38,24 +38,27 @@ const actorPrincipalRef = {
   principalId: '20000000-0000-4000-8000-000000000002',
   tenantId: '20000000-0000-4000-8000-000000000001',
 };
+const revision = 17;
 const opportunities = Schema.decodeUnknownSync(OpportunityResponse)({
   actorPrincipalRef,
-  canWrite: true,
+  canWrite: false,
   indicators: {
     byStage: [],
     lostCount: 0,
-    openCount: 0,
-    openValueMinor: 0,
+    openCount: 2,
+    openValueMinor: 30_000,
     weightedValueMinor: 0,
     winRate: null,
     wonCount: 0,
     wonValueMinor: 0,
   },
   items: [],
-  revision: 17,
+  recordCount: 3,
+  revision,
 });
 const finance = Schema.decodeUnknownSync(FinanceResponse)({
-  canWrite: true,
+  businessDate: '2026-11-04',
+  canWrite: false,
   indicators: {
     costMinor: 0,
     costVarianceMinor: 0,
@@ -72,11 +75,13 @@ const finance = Schema.decodeUnknownSync(FinanceResponse)({
     revenueMinor: 0,
     revenueVarianceMinor: 0,
   },
+  recordCount: 0,
   referenceDate: '2026-10-05',
-  revision: 2,
-  state: { financialPlanEntries: [], invoices: [], priceList: [] },
+  revision,
+  state: { financialPlanEntries: [], invoices: [] },
 });
-const tasks = Schema.decodeUnknownSync(TaskResponse)({
+/** What the task owner of the previous release answers: a list, here an empty one. */
+const taskList = Schema.decodeUnknownSync(TaskResponse)({
   actorPrincipalRef,
   assignablePrincipals: [],
   canWrite: true,
@@ -97,11 +102,16 @@ const tasks = Schema.decodeUnknownSync(TaskResponse)({
   },
   indicators: { open: 0, openByAssignee: [], overdue: 0 },
   items: [],
-  lookupAccess: { contracts: 'denied', customers: 'denied', opportunities: 'denied', properties: 'denied' },
   principalNames: [],
   referenceDate: '2026-11-04',
-  revision: 1,
+  revision,
 });
+const taskTotals: typeof taskList = {
+  ...taskList,
+  indicators: { open: 4, openByAssignee: [], overdue: 1 },
+  recordCount: 9,
+};
+let taskAnswer = taskTotals;
 const OpportunityOwner = OpportunityApi.prefix('/sales-pipeline-api');
 const FinanceOwner = FinanceApi.prefix('/finance-billing-api');
 const TaskOwner = TaskApi.prefix('/work-tasks-api');
@@ -123,7 +133,7 @@ const network = browserNetwork(
   ),
   serveApi(
     TaskOwner,
-    HttpApiBuilder.group(TaskOwner, 'records', (group) => group.handle('execute', () => Effect.succeed(tasks))),
+    HttpApiBuilder.group(TaskOwner, 'records', (group) => group.handle('execute', () => Effect.sync(() => taskAnswer))),
   ),
 );
 
@@ -147,6 +157,10 @@ it.live('Home prepares the selected company and renders real links to each metri
       state: 'ready',
       value: expect.arrayContaining([
         { href: '/finance', id: 'unpaid_amount', source: 'invoices', state: 'empty', unit: 'CZK', value: 0 },
+        expect.objectContaining({ id: 'opportunities_open', state: 'ready', value: 2 }),
+        expect.objectContaining({ id: 'pipeline_open_value', state: 'ready', value: 30_000 }),
+        expect.objectContaining({ id: 'tasks_open', state: 'ready', value: 4 }),
+        expect.objectContaining({ id: 'tasks_overdue', state: 'ready', value: 1 }),
       ]),
     });
     expect(dashboardData.snapshot({ legalEntityId: 'not-prepared-company' }).state).toBe('pending');
@@ -160,4 +174,23 @@ it.live('Home prepares the selected company and renders real links to each metri
       '/cs/ukoly',
     ]);
   }).pipe(Effect.provide(network)),
+);
+
+it.live('an owner that answers with a list instead of totals is unavailable, never a zero', () =>
+  Effect.gen(function* listInsteadOfTotals() {
+    yield* pinTestDocument;
+    taskAnswer = taskList;
+    const values = yield* loadDashboard;
+    expect(values.filter(({ source }) => source === 'tasks').map(({ state, value }) => [state, value])).toEqual([
+      ['unavailable', undefined],
+      ['unavailable', undefined],
+    ]);
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        taskAnswer = taskTotals;
+      }),
+    ),
+    Effect.provide(network),
+  ),
 );

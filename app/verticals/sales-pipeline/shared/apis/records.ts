@@ -52,6 +52,8 @@ export const RecordsRequestSchema = Schema.Struct({
   ownerEmployeeId: Schema.optionalKey(EmployeeIdSchema),
   partyId: Schema.optionalKey(PartyIdSchema),
   stage: Schema.optionalKey(OpportunityStageSchema),
+  /** Leave the records out: `indicators` and `recordCount` over the same filtered, visible set. */
+  totalsOnly: Schema.optionalKey(Schema.Literal(true)),
 });
 export type RecordsRequest = typeof RecordsRequestSchema.Type;
 export type RecordsRequestEncoded = typeof RecordsRequestSchema.Encoded;
@@ -62,6 +64,8 @@ export const RecordsResponseSchema = Schema.Struct({
   canWrite: Schema.Boolean,
   indicators: OpportunityIndicatorsSchema,
   items: Schema.Array(OpportunitySchema),
+  /** Only with `totalsOnly`: how many opportunities the totals cover. `items` is then empty. */
+  recordCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 export type RecordsResponse = typeof RecordsResponseSchema.Type;
