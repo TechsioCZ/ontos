@@ -269,13 +269,14 @@ export const persistDisclosureDecisions = Effect.fn('Assortment.persistDisclosur
   );
 });
 
-/** The append side alone, for a writer whose database access cannot read evidence back. */
-export const assortmentDecisionEvidenceStoreFromInsert = (
+/** Checks and encodes one decision before any statement is sent for it; `append` then records it. */
+const prepareDecisionEvidence = Effect.fn('assortmentDecisionEvidence.prepare')(function* prepare(
+  input: PersistableDecision,
   insert: AssortmentDecisionEvidencePersistencePort['insert'],
   scope: OperationalScope,
-): AssortmentDecisionEvidenceStore => ({
-  persist: Effect.fn('assortmentDecisionEvidenceRepositoryForScope.persist')(function* persistDecisionEvidence(input) {
-    const record = yield* decisionRecord(input, scope);
+) {
+  const record = yield* decisionRecord(input, scope);
+  const append = Effect.fn('assortmentDecisionEvidence.append')(function* append() {
     const insertedId = yield* insert(record);
     if (Option.isNone(insertedId)) {
       return yield* unavailable();
@@ -283,6 +284,18 @@ export const assortmentDecisionEvidenceStoreFromInsert = (
     return yield* Schema.decodeEffect(AssortmentConsumerDecisionEvidenceReferenceSchema)(
       decisionEvidenceReference(scope.tenantId, insertedId.value),
     ).pipe(Effect.mapError(unavailable));
+  });
+  return { append };
+});
+
+/** The append side alone, for a writer whose database access cannot read evidence back. */
+export const assortmentDecisionEvidenceStoreFromInsert = (
+  insert: AssortmentDecisionEvidencePersistencePort['insert'],
+  scope: OperationalScope,
+): AssortmentDecisionEvidenceStore => ({
+  persist: Effect.fn('assortmentDecisionEvidenceRepositoryForScope.persist')(function* persistDecisionEvidence(input) {
+    const { append } = yield* prepareDecisionEvidence(input, insert, scope);
+    return yield* append();
   }),
 });
 
@@ -389,12 +402,9 @@ const decisionFactsFingerprint = (request: AssortmentDecisionRequest, decision: 
  * holds one record per distinct decision facts: deciding the same facts again answers the existing record, which keeps
  * the operation time and `recorded_at` of the first such decision. Later repeats are not recorded.
  */
-const guestEvidenceStore = (
-  routine: ReturnType<typeof guestEvidenceRoutine>,
-  transaction: ScopedTransactionExecutor,
-  scope: OperationalScope,
-): AssortmentDecisionEvidenceStore => {
-  const append = (input: PersistableDecision): AssortmentDecisionEvidencePersistencePort['insert'] =>
+const guestEvidenceAppend =
+  (routine: ReturnType<typeof guestEvidenceRoutine>, transaction: ScopedTransactionExecutor) =>
+  (input: PersistableDecision): AssortmentDecisionEvidencePersistencePort['insert'] =>
     Effect.fn('assortmentGuestDecisionEvidence.append')(function* appendRecord(record) {
       const materialFingerprint = decisionFactsFingerprint(requestOf(input), evidenceOf(input));
       const rows = yield* transaction
@@ -402,18 +412,29 @@ const guestEvidenceStore = (
         .pipe(Effect.mapError(unavailable));
       return Option.fromUndefinedOr(rows[0]?.payload.decisionEvidenceId);
     });
-  return { persist: (input) => assortmentDecisionEvidenceStoreFromInsert(append(input), scope).persist(input) };
-};
 
-export const assortmentGuestPurchaseEvidenceStoreForScope = (
+/**
+ * Evidence of several purchase decisions published in one transaction. Each is prepared first, so a decision that
+ * cannot be recorded fails alone and before a statement of its own could end the transaction of the others.
+ */
+export const assortmentGuestPurchaseEvidenceForScope = (
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
-) => guestEvidenceStore(recordGuestPurchaseDecisionEvidence, transaction, scope);
+) => {
+  const append = guestEvidenceAppend(recordGuestPurchaseDecisionEvidence, transaction);
+  return {
+    prepare: (input: AssortmentOwnedPurchaseConstituentDecision) =>
+      prepareDecisionEvidence(input, append(input), scope),
+  };
+};
 
 export const assortmentGuestVisibilityEvidenceStoreForScope = (
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
-) => guestEvidenceStore(recordGuestVisibilityDecisionEvidence, transaction, scope);
+): AssortmentDecisionEvidenceStore => {
+  const append = guestEvidenceAppend(recordGuestVisibilityDecisionEvidence, transaction);
+  return { persist: (input) => assortmentDecisionEvidenceStoreFromInsert(append(input), scope).persist(input) };
+};
 
 export const assortmentDecisionEvaluationForScope = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
   makeAssortmentDecisionEvaluation({

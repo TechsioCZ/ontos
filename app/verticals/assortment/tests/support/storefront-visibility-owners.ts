@@ -40,6 +40,11 @@ export interface OwnerWorld {
   readonly marketRevision: number;
   /** What Catalog states of the asked Selection, Unit and Quantity, and the revision a stated meaning rests on. */
   readonly meaning: 'SELECTION_NOT_CURRENT' | 'STATED';
+  /** What Catalog states of one Variant of several, in place of the facts of all. */
+  readonly meaningByVariant?: ReadonlyMap<
+    string,
+    Partial<Pick<OwnerWorld, 'meaning' | 'meaningRevision' | 'meaningTimes' | 'unavailable'>>
+  >;
   readonly meaningId?: string;
   readonly meaningRevision: number;
   readonly meaningSources?: readonly [string, ...string[]];
@@ -270,8 +275,11 @@ export const OwnerCallSchema = Schema.Literals([
 type OwnerCall = typeof OwnerCallSchema.Type;
 
 export interface VisibilityContextOptions {
-  /** Called before each foreign call is answered, with the number of calls already answered for that owner. */
-  readonly onCall?: (owner: OwnerCall, previous: number) => Effect.Effect<void>;
+  /**
+   * Called before each foreign call is answered, with the number of calls already answered for that owner and what the
+   * call asks about: the Variant whose meaning is asked, or the Products to classify.
+   */
+  readonly onCall?: (owner: OwnerCall, previous: number, about: readonly string[]) => Effect.Effect<void>;
   /** The owners' facts; read again for every call so a test can change them mid-request. */
   readonly world: () => OwnerWorld;
 }
@@ -294,10 +302,11 @@ const ownerAnswers = (fixture: StorefrontOwnerFixture, { onCall, world }: Visibi
     name: OwnerCall,
     outage: OwnerWorld['unavailable'],
     answer: () => Effect.Effect<CallOutcome<A>>,
+    about: readonly string[] = [],
   ): Effect.Effect<CallOutcome<A>> => {
     const previous = counts.get(name) ?? 0;
     counts.set(name, previous + 1);
-    const hook = onCall === undefined ? Effect.void : onCall(name, previous);
+    const hook = onCall === undefined ? Effect.void : onCall(name, previous, about);
     return hook.pipe(Effect.andThen(Effect.suspend(() => (world().unavailable === outage ? down : answer()))));
   };
   return {
@@ -308,11 +317,23 @@ const ownerAnswers = (fixture: StorefrontOwnerFixture, { onCall, world }: Visibi
         request.request.operation === 'OBSERVE' ? 'classification-observe' : 'classification-verify',
         'classification',
         () => classificationAnswer(world(), fixture.tenantId, request),
+        request.request.operation === 'OBSERVE'
+          ? request.request.productIds
+          : request.request.observation.products.map(({ productRef }) => productRef.resourceId),
       ),
     market: (request: ResolveCommerceMarketRequest) =>
       owner('market', 'market', () => marketAnswer(world(), fixture, request)),
     selectionMeaning: (request: SelectionStockMeaningRequest) =>
-      owner('meaning', 'meaning', () => meaningAnswer(world(), request)),
+      owner(
+        'meaning',
+        'meaning',
+        () => {
+          const facts = world();
+          const own = { ...facts, ...facts.meaningByVariant?.get(request.selection.variantRef.resourceId) };
+          return own.unavailable === 'meaning' ? down : meaningAnswer(own, request);
+        },
+        [request.selection.variantRef.resourceId],
+      ),
   };
 };
 

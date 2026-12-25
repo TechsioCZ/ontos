@@ -50,11 +50,12 @@ export const runStorefrontPurchaseEligibility = Effect.fn('StorefrontPurchaseEli
   input: StorefrontPurchaseEligibilityRequest,
   context: StorefrontPurchaseContext,
 ) {
-  const result = yield* evaluateStorefrontPurchaseEligibility(context, input);
-  return readAnswer(result, { resultCount: result.outcome === 'INDETERMINATE' ? 0 : 1 });
+  const answers = yield* evaluateStorefrontPurchaseEligibility(context, input);
+  const decided = answers.filter(({ outcome }) => outcome === 'ELIGIBLE' || outcome === 'INELIGIBLE');
+  return readAnswer({ answers }, { resultCount: decided.length });
 });
 
-/** The authoritative Current PURCHASE of an anonymous storefront visitor: ELIGIBLE or INELIGIBLE is recorded. */
+/** The authoritative Current PURCHASE of an anonymous storefront visitor, per item: ELIGIBLE or INELIGIBLE is recorded. */
 export const storefrontPurchaseEligibilityRead = defineRead(
   {
     accessActor: {

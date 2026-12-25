@@ -26,6 +26,7 @@ import {
 } from '../../src/services/availability-consumer-contract.service.ts';
 import { availabilityConsumerOwnerService } from '../../src/services/availability-consumer-owner.service.ts';
 import { availabilityInventoryEvidenceService } from '../../src/services/availability-inventory-evidence.service.ts';
+import { openAvailabilitySetRounds } from '../../src/services/availability-set-rounds.ts';
 import { inventoryReadsOf } from '../support/availability-inventory-reads.ts';
 import type { InventoryItemReads } from '../support/availability-inventory-reads.ts';
 import { configuration, position } from '../support/availability-decision.ts';
@@ -359,6 +360,7 @@ const decideWith = (
         ),
     },
     scope: { ...scope, legalEntityId: seller },
+    sideBySide: openAvailabilitySetRounds().sideBySide,
   });
   const ports = Layer.succeed(AvailabilityConsumerOwner, owner);
   return availabilityConsumerContractService(request, { ...scope, legalEntityId: seller }).pipe(

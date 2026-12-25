@@ -12,12 +12,14 @@ const amount = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100
 const revisionRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed());
 
 /**
- * One exact purchase meaning: Selection, Unit and Quantity in one Market. The Storefront, Tenant, Selling Legal Entity
- * and visitor come only from the verified storefront credential, so a request names none of them.
+ * How many Selections one read answers; a larger set is asked in parts. Every item costs two Catalog questions per
+ * attempt, and all of them have to fit within the calls Core allows one Read, also when facts change and are read again.
  */
-export const StorefrontPurchaseEligibilityRequestSchema = Schema.Struct({
+export const STOREFRONT_PURCHASE_ELIGIBILITY_ITEMS_MAXIMUM = 12;
+
+/** One exact purchase meaning: Selection, Unit and Quantity. */
+const StorefrontPurchaseEligibilityItemSchema = Schema.Struct({
   amount,
-  marketId: StorefrontVisibilityMarketIdSchema,
   selection: CatalogSelectionSchema,
   unitRef: ProductUnitRefSchema,
 })
@@ -27,6 +29,19 @@ export const StorefrontPurchaseEligibilityRequestSchema = Schema.Struct({
     ),
   )
   .annotate({ parseOptions: { onExcessProperty: 'error' } });
+export type StorefrontPurchaseEligibilityItem = typeof StorefrontPurchaseEligibilityItemSchema.Type;
+
+/**
+ * Several exact purchase meanings in one Market, each decided on its own. The Storefront, Tenant, Selling Legal Entity
+ * and visitor come only from the verified storefront credential, so a request names none of them.
+ */
+export const StorefrontPurchaseEligibilityRequestSchema = Schema.Struct({
+  items: Schema.Array(StorefrontPurchaseEligibilityItemSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(STOREFRONT_PURCHASE_ELIGIBILITY_ITEMS_MAXIMUM),
+  ),
+  marketId: StorefrontVisibilityMarketIdSchema,
+}).annotate({ parseOptions: { onExcessProperty: 'error' } });
 export type StorefrontPurchaseEligibilityRequest = typeof StorefrontPurchaseEligibilityRequestSchema.Type;
 
 const decided = {
@@ -38,15 +53,23 @@ const decided = {
 } as const;
 
 /**
- * The Current `PURCHASE` decision for the anonymous visitor of the verified storefront. `ELIGIBLE` is no entitlement,
- * reservation or commitment guarantee, and holds only for this question at `decidedAt`. `INDETERMINATE` is every case
- * the owner cannot decide, including no applicable rule, and is never an allow or a deny.
+ * The Current `PURCHASE` decision of one item for the anonymous visitor of the verified storefront. `ELIGIBLE` is no
+ * entitlement, reservation or commitment guarantee, and holds only for this question at `decidedAt`. `INDETERMINATE` is
+ * every case the owner cannot decide, including no applicable rule. `UNAVAILABLE` is an item whose own facts could not
+ * be established now. Neither is ever an allow or a deny.
  */
-export const StorefrontPurchaseEligibilityResponseSchema = Schema.Union([
+export const StorefrontPurchaseEligibilityAnswerSchema = Schema.Union([
   Schema.Struct({ ...decided, outcome: Schema.Literal('ELIGIBLE') }),
   Schema.Struct({ ...decided, outcome: Schema.Literal('INELIGIBLE') }),
   Schema.Struct({ outcome: Schema.Literal('INDETERMINATE') }),
+  Schema.Struct({ outcome: Schema.Literal('UNAVAILABLE') }),
 ]);
+export type StorefrontPurchaseEligibilityAnswer = typeof StorefrontPurchaseEligibilityAnswerSchema.Type;
+
+export const StorefrontPurchaseEligibilityResponseSchema = Schema.Struct({
+  /** One answer per item, in the order asked. An item's answer says nothing about the others. */
+  answers: Schema.Array(StorefrontPurchaseEligibilityAnswerSchema),
+});
 export type StorefrontPurchaseEligibilityResponse = typeof StorefrontPurchaseEligibilityResponseSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */

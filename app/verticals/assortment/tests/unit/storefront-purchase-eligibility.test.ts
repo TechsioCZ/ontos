@@ -1,9 +1,12 @@
-import { StorefrontPurchaseEligibilityRequestSchema } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
+import {
+  STOREFRONT_PURCHASE_ELIGIBILITY_ITEMS_MAXIMUM,
+  StorefrontPurchaseEligibilityRequestSchema,
+} from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
 import { ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { OperationalScope, ScopedRoutineInvoker } from '@app/core-runtime';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Deferred, Effect, Layer, Option, Schema } from 'effect';
+import { Deferred, Effect, Fiber, Layer, Option, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
@@ -11,9 +14,11 @@ import {
   OperationalScopeTransaction,
   installOperationalScopeFromTransactionService,
 } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { AssortmentOwnerResourceRefSchema } from '../../shared/domain/decision-contracts.ts';
 import { runStorefrontPurchaseEligibility } from '../../src/api/storefront-purchase-eligibility.read.ts';
 import { ownerWorld, purchaseContext } from '../support/storefront-visibility-owners.ts';
 import type {
+  CatalogProductFact,
   OwnerWorld,
   StorefrontOwnerFixture,
   VisibilityContextOptions,
@@ -24,10 +29,13 @@ const tenantId = id(1);
 const legalEntityId = id(2);
 const storefrontApplicationId = id(3);
 const marketId = id(4);
-const productId = id(5);
-const variantId = id(6);
 const categoryId = id(7);
-const evidenceId = id(8);
+/** Every Variant of these questions has its own Product, and its own evidence once it is decided. */
+const productOf = (variant: number) => id(100 + variant);
+const variantOf = (variant: number) => id(200 + variant);
+const evidenceOf = (variant: number) => id(300 + variant);
+const productId = productOf(1);
+const evidenceId = evidenceOf(1);
 const catalogRef = (resourceType: string, resourceId: string) => ({
   moduleId: 'commerce.catalog',
   resourceId,
@@ -44,27 +52,49 @@ const scope = {
   tenantId,
   trustedStorefrontId: 'guest-shop',
 } satisfies OperationalScope;
-const plainSelection = {
-  productRef: catalogRef('commerce.catalog.product', productId),
-  variantRef: catalogRef('commerce.catalog.variant', variantId),
-};
 const definition = catalogRef('commerce.catalog.package-definition', id(12));
-const questionOf = (packaged: boolean) =>
-  Schema.decodeUnknownSync(StorefrontPurchaseEligibilityRequestSchema)({
+const packageOption = { contentRevision: { resourceRef: definition, revision: 1 }, optionRef: definition };
+const itemOf = (variant: number, packaged = false) => {
+  const plain = {
+    productRef: catalogRef('commerce.catalog.product', productOf(variant)),
+    variantRef: catalogRef('commerce.catalog.variant', variantOf(variant)),
+  };
+  return {
     amount: '2',
-    marketId,
-    selection: packaged
-      ? {
-          ...plainSelection,
-          packageOption: { contentRevision: { resourceRef: definition, revision: 1 }, optionRef: definition },
-        }
-      : plainSelection,
+    selection: packaged ? { ...plain, packageOption } : plain,
     unitRef: catalogRef('commerce.catalog.product-unit', id(13)),
-  });
-const question = questionOf(false);
+  };
+};
+const requestOf = (...items: readonly ReturnType<typeof itemOf>[]) =>
+  Schema.decodeUnknownSync(StorefrontPurchaseEligibilityRequestSchema)({ items, marketId });
+const setOf = (...variants: readonly number[]) => requestOf(...variants.map((variant) => itemOf(variant)));
+const question = setOf(1);
 
-/** One Current SHARED PURCHASE rule as the owner routine states it: over everything, or over one Category. */
-const rule = (n: number, effect: 'ALLOW' | 'DENY', category = false) => ({
+const selectorOf = (target?: Readonly<{ categoryId: string } | { variantId: string }>) => {
+  if (target === undefined) {
+    return { selectorKind: 'ALL', selectorOwnerModuleId: null, selectorResourceId: null, selectorResourceType: null };
+  }
+  return 'categoryId' in target
+    ? {
+        selectorKind: 'CATEGORY',
+        selectorOwnerModuleId: 'commerce.catalog',
+        selectorResourceId: target.categoryId,
+        selectorResourceType: 'commerce.catalog.product-category',
+      }
+    : {
+        selectorKind: 'VARIANT',
+        selectorOwnerModuleId: 'commerce.catalog',
+        selectorResourceId: target.variantId,
+        selectorResourceType: 'commerce.catalog.variant',
+      };
+};
+
+/** One Current SHARED PURCHASE rule as the owner routine states it: over everything, or over one Catalog target. */
+const rule = (
+  n: number,
+  effect: 'ALLOW' | 'DENY',
+  target?: Readonly<{ categoryId: string } | { variantId: string }>,
+) => ({
   bindingEnd: null,
   bindingId: id(n),
   channelResourceId: 'B2C',
@@ -74,10 +104,7 @@ const rule = (n: number, effect: 'ALLOW' | 'DENY', category = false) => ({
   revisionId: id(n + 1),
   revisionNumber: 1,
   revisionPurpose: 'PURCHASE',
-  selectorKind: category ? 'CATEGORY' : 'ALL',
-  selectorOwnerModuleId: category ? 'commerce.catalog' : null,
-  selectorResourceId: category ? categoryId : null,
-  selectorResourceType: category ? 'commerce.catalog.product-category' : null,
+  ...selectorOf(target),
   semanticFingerprint: `rule-${n}`,
   stableRuleId: id(n + 2),
   stableRuleRetiredAt: null,
@@ -90,17 +117,37 @@ interface Policy {
 }
 const allowed: Policy = { bindings: [rule(20, 'ALLOW')], generation: id(80) };
 const denied: Policy = { bindings: [rule(30, 'DENY')], generation: id(81) };
-const byCategory: Policy = { bindings: [rule(40, 'ALLOW', true)], generation: id(82) };
+const byCategory: Policy = { bindings: [rule(40, 'ALLOW', { categoryId })], generation: id(82) };
 const categoryWorld = { products: new Map([[productId, [categoryId]]]) };
 
 const GuestContextInputSchema = Schema.Tuple([Schema.Record(Schema.String, Schema.Json)]);
-const RecordedDecisionSchema = Schema.Tuple([Schema.Struct({ outcome: Schema.Literals(['ELIGIBLE', 'INELIGIBLE']) })]);
+const RecordedDecisionSchema = Schema.Tuple([
+  Schema.Struct({
+    materialFingerprint: Schema.String,
+    outcome: Schema.Literals(['ELIGIBLE', 'INELIGIBLE']),
+    requestJson: Schema.Struct({
+      constituent: Schema.Struct({
+        catalogSelection: Schema.Struct({ variantRef: AssortmentOwnerResourceRefSchema }),
+      }),
+    }),
+  }),
+]);
+type RecordedDecision = (typeof RecordedDecisionSchema.Type)[0];
+const recordedVariant = ({ requestJson }: RecordedDecision) =>
+  Number(requestJson.constituent.catalogSelection.variantRef.resourceId.slice(-12)) - 200;
 
 type OwnerCall = Parameters<NonNullable<VisibilityContextOptions['onCall']>>[0];
 
 interface Scenario {
   /** Runs before each owner answers, with the number of times that owner was asked before. */
-  readonly onCall?: (owner: OwnerCall, previous: number, state: ScenarioState) => Effect.Effect<void>;
+  readonly onCall?: (
+    owner: OwnerCall,
+    previous: number,
+    state: ScenarioState,
+    about: readonly string[],
+  ) => Effect.Effect<void>;
+  /** Runs before the decision of a Variant is recorded. */
+  readonly onRecord?: (variant: number) => Effect.Effect<void>;
   readonly policy?: Policy;
   readonly question?: typeof question;
   readonly world?: Partial<OwnerWorld>;
@@ -114,27 +161,36 @@ interface ScenarioState {
  * The registered run over scripted owners and scripted owner routines. Candidate materialization, the resolver, the
  * proofs, their final revalidation and the evidence record are the production implementations.
  */
-const scenario = ({ onCall, policy = allowed, question: asked = question, world }: Scenario = {}) => {
+const scenario = ({
+  onCall,
+  onRecord = () => Effect.void,
+  policy = allowed,
+  question: asked = question,
+  world,
+}: Scenario = {}) => {
   const state: ScenarioState = { policy, world: ownerWorld(world) };
   const steps: string[] = [];
-  const recorded: string[] = [];
-  const answer = (name: string, values: readonly unknown[]) => {
+  const records: RecordedDecision[] = [];
+  const answer = (name: string, values: readonly unknown[]): Effect.Effect<object> => {
     if (name === 'record_guest_browse_context') {
-      return Schema.decodeUnknownSync(GuestContextInputSchema)(values)[0];
+      return Effect.succeed(Schema.decodeUnknownSync(GuestContextInputSchema)(values)[0]);
     }
     if (name === 'read_guest_purchase_candidates') {
-      return state.policy;
+      return Effect.succeed(state.policy);
     }
     expect(name).toBe('record_guest_purchase_decision_evidence');
-    recorded.push(Schema.decodeUnknownSync(RecordedDecisionSchema)(values)[0].outcome);
-    return { decisionEvidenceId: evidenceId };
+    const [record] = Schema.decodeUnknownSync(RecordedDecisionSchema)(values);
+    records.push(record);
+    return onRecord(recordedVariant(record)).pipe(
+      Effect.as({ decisionEvidenceId: evidenceOf(recordedVariant(record)) }),
+    );
   };
   const invoke: ScopedRoutineInvoker['invoke'] = (routine, values) =>
     Effect.suspend(() => {
       steps.push(routine.name);
-      return Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
-        { payload: answer(routine.name, values) },
-      ]);
+      return answer(routine.name, values).pipe(
+        Effect.flatMap((payload) => Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ payload }])),
+      );
     }).pipe(Effect.orDie);
   const scoped = Effect.gen(function* scopedTransaction() {
     const connection = testSqlConnection(() => Effect.die('A purchase decision issues no SQL outside its routines'));
@@ -162,15 +218,21 @@ const scenario = ({ onCall, policy = allowed, question: asked = question, world 
     tenantId,
   };
   const context = purchaseContext(fixture, {
-    onCall: (owner, previous) =>
+    onCall: (owner, previous, about) =>
       Effect.suspend(() => {
         steps.push(owner);
-        return onCall?.(owner, previous, state) ?? Effect.void;
+        return onCall?.(owner, previous, state, about) ?? Effect.void;
       }),
     world: () => state.world,
   });
-  const read = runStorefrontPurchaseEligibility(asked, context).pipe(Effect.map(({ result }) => result));
-  return { read, recorded, steps };
+  const answers = runStorefrontPurchaseEligibility(asked, context).pipe(Effect.map(({ result }) => result.answers));
+  return {
+    answers,
+    /** The answer to a question about one item. */
+    read: answers.pipe(Effect.map(([only]) => only)),
+    records,
+    steps,
+  };
 };
 
 const refusalOf = <A, E, R>(request: Effect.Effect<A, E, R>) =>
@@ -188,13 +250,15 @@ const OWNERS = ['application', 'market', 'meaning'] as const;
 const OBSERVE = ['record_guest_browse_context', 'read_guest_purchase_candidates'];
 const PUBLISH = ['read_guest_purchase_candidates', 'record_guest_purchase_decision_evidence'];
 const UNDECIDED = { outcome: 'INDETERMINATE' };
+const UNAVAILABLE = { outcome: 'UNAVAILABLE' };
+const outcomesOf = (records: readonly RecordedDecision[]) => records.map(({ outcome }) => outcome);
 
 it.live('asks its three owners at once, decides, asks all three again at once, then reads the policy and records', () =>
   Effect.gen(function* rounds() {
     // Each round is answered only once all three owners are waiting, so asking them in turn would never end.
     const together = yield* Effect.all([Deferred.make<true>(), Deferred.make<true>()], { concurrency: 1 });
     const waiting = [0, 0];
-    const { read, recorded, steps } = scenario({
+    const { read, records, steps } = scenario({
       onCall: (_owner, round) => {
         const all = together[round];
         if (all === undefined) {
@@ -212,7 +276,7 @@ it.live('asks its three owners at once, decides, asks all three again at once, t
     expect(steps.slice(3, 5)).toEqual(OBSERVE);
     expect(steps.slice(5, 8).toSorted()).toEqual(OWNERS);
     expect(steps.slice(8)).toEqual(PUBLISH);
-    expect(recorded).toEqual(['ELIGIBLE']);
+    expect(outcomesOf(records)).toEqual(['ELIGIBLE']);
   }),
 );
 
@@ -234,7 +298,7 @@ it.live.each(ownerChanges)('decides again when the %s fact changed after it was 
     });
     expect(yield* once.read).toMatchObject({ outcome: 'ELIGIBLE' });
     expect(once.steps.filter((step) => step === owner)).toHaveLength(4);
-    expect(once.recorded).toEqual(['ELIGIBLE']);
+    expect(outcomesOf(once.records)).toEqual(['ELIGIBLE']);
 
     // A fact that changes under every attempt is never decided, and nothing is recorded.
     let revision = 1;
@@ -247,8 +311,8 @@ it.live.each(ownerChanges)('decides again when the %s fact changed after it was 
           }
         }),
     });
-    expect(yield* refusalOf(always.read)).toBe('UNAVAILABLE');
-    expect(always.recorded).toEqual([]);
+    expect(yield* always.read).toEqual(UNAVAILABLE);
+    expect(outcomesOf(always.records)).toEqual([]);
   }),
 );
 
@@ -259,7 +323,7 @@ it.live.each([
   ['meaning', { meaning: 'SELECTION_NOT_CURRENT' }, { success: UNDECIDED }],
 ] as const)('never publishes a decision whose %s fact ended before it was asked again', ([owner, ended, answer]) =>
   Effect.gen(function* endedFact() {
-    const { read, recorded } = scenario({
+    const { read, records } = scenario({
       onCall: (asked, previous, state) =>
         Effect.sync(() => {
           if (asked === owner && previous === 1) {
@@ -268,13 +332,13 @@ it.live.each([
         }),
     });
     expect(yield* Effect.result(read)).toMatchObject(answer);
-    expect(recorded).toEqual([]);
+    expect(outcomesOf(records)).toEqual([]);
   }),
 );
 
 it.live('answers a DENY committed while the owners are asked again', () =>
   Effect.gen(function* lateDeny() {
-    const { read, recorded } = scenario({
+    const { read, records } = scenario({
       onCall: (owner, previous, state) =>
         Effect.sync(() => {
           if (owner === 'meaning' && previous === 1) {
@@ -283,7 +347,7 @@ it.live('answers a DENY committed while the owners are asked again', () =>
         }),
     });
     expect(yield* read).toMatchObject({ outcome: 'INELIGIBLE' });
-    expect(recorded).toEqual(['INELIGIBLE']);
+    expect(outcomesOf(records)).toEqual(['INELIGIBLE']);
   }),
 );
 
@@ -307,8 +371,8 @@ it.live('holds a Category rule to a classification read after the policy and ver
       policy: byCategory,
       world: categoryWorld,
     });
-    expect(yield* refusalOf(moving.read)).toBe('UNAVAILABLE');
-    expect(moving.recorded).toEqual([]);
+    expect(yield* moving.read).toEqual(UNAVAILABLE);
+    expect(outcomesOf(moving.records)).toEqual([]);
   }),
 );
 
@@ -319,13 +383,12 @@ it.live.each([
   ['a refused storefront, whatever Catalog states', { applicationChannels: ['B2B'], unavailable: 'meaning' }, 'DENIED'],
   ['an unknown storefront', { marketOutcome: 'MARKET_NOT_ACTIVE', unavailable: 'application' }, 'UNAVAILABLE'],
   ['an unknown Market', { meaning: 'SELECTION_NOT_CURRENT', unavailable: 'market' }, 'UNAVAILABLE'],
-  ['an unknown Selection', { unavailable: 'meaning' }, 'UNAVAILABLE'],
 ] as const)('refuses for %s', ([, world, refusal]) =>
   Effect.gen(function* refusals() {
-    const { read, recorded, steps } = scenario({ world });
+    const { read, records, steps } = scenario({ world });
     expect(yield* refusalOf(read)).toBe(refusal);
     expect(steps.toSorted()).toEqual(OWNERS);
-    expect(recorded).toEqual([]);
+    expect(outcomesOf(records)).toEqual([]);
   }),
 );
 
@@ -339,9 +402,259 @@ it.live('leaves undecided what no owner decides, without a second round', () =>
     expect(yield* unruled.read).toEqual(UNDECIDED);
     expect(unruled.steps.slice(3)).toEqual(OBSERVE);
 
+    // Catalog could not say what is selected: that ends the item, not the request.
+    const unknown = scenario({ world: { unavailable: 'meaning' } });
+    expect(yield* unknown.read).toEqual(UNAVAILABLE);
+    expect(unknown.steps.toSorted()).toEqual(OWNERS);
+
     // Catalog publishes no meaning of a Package Option, so it is not asked for one.
-    const packaged = scenario({ question: questionOf(true) });
+    const packaged = scenario({ question: requestOf(itemOf(1, true)) });
     expect(yield* packaged.read).toEqual(UNDECIDED);
     expect(packaged.steps.toSorted()).toEqual(['application', 'market']);
+  }),
+);
+
+/* Several Selections in one request. */
+
+const count = (steps: readonly string[]) =>
+  Object.fromEntries([...new Set(steps)].map((step) => [step, steps.filter((other) => other === step).length]));
+const ownerCalls = new Set<string>([...OWNERS, 'classification-observe', 'classification-verify']);
+const ownerCallsOf = (steps: readonly string[]) => steps.filter((step) => ownerCalls.has(step)).length;
+const recordsByVariant = (records: readonly RecordedDecision[]) =>
+  records.map((record) => [recordedVariant(record), record.outcome, record.materialFingerprint]);
+const isVariant = (about: readonly string[], variant: number) => about.includes(variantOf(variant));
+const mixedPolicy: Policy = {
+  bindings: [rule(20, 'ALLOW'), rule(30, 'DENY', { variantId: variantOf(2) })],
+  generation: id(83),
+};
+
+it.live('asks Registry and Market twice and reads the policy twice for a whole set, in two rounds', () =>
+  Effect.gen(function* wholeSet() {
+    // Four Variants: each round is answered only once Registry, Market and all four Catalog questions are waiting.
+    const together = yield* Effect.all([Deferred.make<true>(), Deferred.make<true>()], { concurrency: 1 });
+    let waiting = 0;
+    const { answers, steps } = scenario({
+      onCall: () => {
+        const round = together[Math.floor(waiting / 6)];
+        waiting += 1;
+        return round === undefined
+          ? Effect.die('An unchanged set takes two rounds')
+          : (waiting % 6 === 0 ? Deferred.succeed(round, true) : Effect.void).pipe(
+              Effect.andThen(Deferred.await(round)),
+              Effect.asVoid,
+            );
+      },
+      question: setOf(4, 1, 3, 2),
+    });
+    // In the order asked, each with its own evidence and Catalog revision.
+    expect(yield* answers).toMatchObject(
+      [4, 1, 3, 2].map((variant) => ({
+        decisionEvidenceId: evidenceOf(variant),
+        outcome: 'ELIGIBLE',
+        sourceRevisionRefs: expect.arrayContaining([`commerce.catalog.variant:${variantOf(variant)}@1`]),
+      })),
+    );
+    expect(count(steps)).toEqual({
+      application: 2,
+      market: 2,
+      meaning: 8,
+      read_guest_purchase_candidates: 2,
+      record_guest_browse_context: 1,
+      record_guest_purchase_decision_evidence: 4,
+    });
+  }),
+);
+
+it.live('decides every item of a mixed set exactly as it decides that item alone', () =>
+  Effect.gen(function* mixedSet() {
+    const world = {
+      meaningByVariant: new Map([
+        [variantOf(3), { meaning: 'SELECTION_NOT_CURRENT' }],
+        [variantOf(4), { unavailable: 'meaning' }],
+      ] as const),
+    };
+    const items = [itemOf(1), itemOf(2), itemOf(3), itemOf(4), itemOf(5, true), itemOf(6)];
+    const together = scenario({ policy: mixedPolicy, question: requestOf(...items), world });
+    const answered = yield* together.answers;
+    expect(answered.map(({ outcome }) => outcome)).toEqual([
+      'ELIGIBLE',
+      'INELIGIBLE',
+      'INDETERMINATE',
+      'UNAVAILABLE',
+      'INDETERMINATE',
+      'ELIGIBLE',
+    ]);
+    const alone = yield* Effect.forEach(
+      items,
+      (item) => {
+        const { answers, records } = scenario({ policy: mixedPolicy, question: requestOf(item), world });
+        return answers.pipe(Effect.map(([answer]) => ({ answer, records })));
+      },
+      { concurrency: 1 },
+    );
+    const untimed = (answer: (typeof answered)[number] | undefined) => ({ ...answer, decidedAt: null });
+    expect(answered.map(untimed)).toEqual(alone.map(({ answer }) => untimed(answer)));
+    // The same evidence too: its material identity covers the request, the candidates and every proof.
+    expect(recordsByVariant(together.records)).toEqual(alone.flatMap(({ records }) => recordsByVariant(records)));
+  }),
+);
+
+it.live('decides again only the item whose fact changed, and keeps the answers of the others', () =>
+  Effect.gen(function* oneChanged() {
+    const asked: number[] = [];
+    let changes = 0;
+    let revision = 1;
+    const changing = (times: number, end: Partial<OwnerWorld> = {}) =>
+      scenario({
+        onCall: (owner, previous, state, about) =>
+          Effect.sync(() => {
+            if (owner === 'meaning') {
+              asked.push(Number(about[0]?.slice(-12)) - 200);
+            }
+            changes += isVariant(about, 2) ? 1 : 0;
+            if (isVariant(about, 2) && changes <= times) {
+              revision += 1;
+              state.world = ownerWorld({ meaningByVariant: new Map([[variantOf(2), { meaningRevision: revision }]]) });
+            }
+            // The third question to the Registry opens the second attempt.
+            if (owner === 'application' && previous === 2) {
+              state.world = { ...state.world, ...end };
+            }
+          }),
+        question: setOf(1, 2, 3),
+      });
+    const once = changing(2);
+    expect((yield* once.answers).map(({ outcome }) => outcome)).toEqual(['ELIGIBLE', 'ELIGIBLE', 'ELIGIBLE']);
+    expect([1, 2, 3].map((variant) => asked.filter((other) => other === variant).length)).toEqual([2, 4, 2]);
+    expect(once.records.map(recordedVariant)).toEqual([1, 3, 2]);
+
+    changes = 0;
+    const always = changing(Number.POSITIVE_INFINITY);
+    expect(yield* always.answers).toMatchObject([{ outcome: 'ELIGIBLE' }, UNAVAILABLE, { outcome: 'ELIGIBLE' }]);
+    expect(always.records.map(recordedVariant)).toEqual([1, 3]);
+
+    // What becomes of the storefront while Variant 2 is decided again takes nothing from the decided ones.
+    for (const end of [{ unavailable: 'application' }, { applicationChannels: ['B2B'] }] as const) {
+      changes = 0;
+      const closing = changing(2, end);
+      expect(yield* closing.answers).toMatchObject([{ outcome: 'ELIGIBLE' }, UNAVAILABLE, { outcome: 'ELIGIBLE' }]);
+      expect(closing.records.map(recordedVariant)).toEqual([1, 3]);
+    }
+  }),
+);
+
+it.live('classifies the Products of a set once, and lets none of them decide for another', () =>
+  Effect.gen(function* classifiedSet() {
+    const classified: (readonly string[])[] = [];
+    const { answers, records, steps } = scenario({
+      onCall: (owner, _previous, _state, about) =>
+        Effect.sync(() => {
+          if (owner.startsWith('classification')) {
+            classified.push(about);
+          }
+        }),
+      policy: byCategory,
+      // Two Quantities of Variant 1 share its Product; 2 is in no Category, 3 has no classification, 4 is gone.
+      question: setOf(1, 2, 3, 4, 1),
+      world: {
+        products: new Map<string, CatalogProductFact>([
+          [productOf(1), [categoryId]],
+          [productOf(3), 'UNCLASSIFIABLE'],
+          [productOf(4), 'ABSENT'],
+        ]),
+      },
+    });
+    expect(yield* answers).toMatchObject([
+      { outcome: 'ELIGIBLE' },
+      UNDECIDED,
+      UNAVAILABLE,
+      UNAVAILABLE,
+      { outcome: 'ELIGIBLE' },
+    ]);
+    // Only what was decided on is verified, so a change of another item's Product discards nothing.
+    expect(classified).toEqual([[1, 2, 3, 4].map(productOf), [productOf(1)]]);
+    expect(count(steps)).toMatchObject({ 'classification-observe': 1, 'classification-verify': 1, meaning: 7 });
+    expect(records.map(recordedVariant)).toEqual([1, 1]);
+  }),
+);
+
+it.live('refuses the whole request, with no answer, when a fact all items share cannot be established', () =>
+  Effect.gen(function* sharedOutage() {
+    for (const unavailable of ['application', 'market'] as const) {
+      const { answers, records } = scenario({ question: setOf(1, 2), world: { unavailable } });
+      expect(yield* refusalOf(answers)).toBe('UNAVAILABLE');
+      expect(records).toEqual([]);
+    }
+    const refused = scenario({ question: setOf(1, 2), world: { applicationChannels: ['B2B'] } });
+    expect(yield* refusalOf(refused.answers)).toBe('DENIED');
+    // The Registry is judged first, so it is refused also when Catalog has already answered every item.
+    const undecidable = scenario({
+      question: requestOf(itemOf(1, true), itemOf(2, true)),
+      world: { unavailable: 'application' },
+    });
+    expect(yield* refusalOf(undecidable.answers)).toBe('UNAVAILABLE');
+  }),
+);
+
+it.live('answers nothing from a publishing transaction that did not commit', () =>
+  Effect.gen(function* lostTransaction() {
+    const { answers } = scenario({
+      onRecord: (variant) => (variant === 2 ? Effect.die('controlled defect') : Effect.void),
+      question: setOf(1, 2),
+    });
+    expect(yield* answers.pipe(Effect.sandbox, Effect.flip)).toMatchObject({ reasons: [{ _tag: 'Die' }] });
+  }),
+);
+
+it.live('records in one order whatever the order asked, so two requests never wait for each other', () =>
+  Effect.gen(function* recordingOrder() {
+    for (const variants of [
+      [3, 1, 2],
+      [2, 3, 1],
+    ]) {
+      const { answers, records } = scenario({ question: setOf(...variants) });
+      expect((yield* answers).map((answer) => 'decisionEvidenceId' in answer && answer.decisionEvidenceId)).toEqual(
+        variants.map(evidenceOf),
+      );
+      expect(records.map(recordedVariant)).toEqual([1, 2, 3]);
+    }
+  }),
+);
+
+it.live('publishes nothing once the request is interrupted while the owners are asked again', () =>
+  Effect.gen(function* interrupted() {
+    const rechecking = yield* Deferred.make<true>();
+    const { answers, records, steps } = scenario({
+      onCall: (owner, previous) =>
+        owner === 'market' && previous === 1
+          ? Deferred.succeed(rechecking, true).pipe(Effect.andThen(Effect.never))
+          : Effect.void,
+      question: setOf(1, 2),
+    });
+    const running = yield* Effect.forkChild(answers);
+    yield* Deferred.await(rechecking);
+    yield* Fiber.interrupt(running);
+    expect(records).toEqual([]);
+    expect(count(steps)).toMatchObject({ read_guest_purchase_candidates: 1 });
+  }),
+);
+
+it.live('stays within the 64 calls Core allows one Read, also when a full set has to be decided again', () =>
+  Effect.gen(function* callBudget() {
+    const variants = Array.from({ length: STOREFRONT_PURCHASE_ELIGIBILITY_ITEMS_MAXIMUM }, (_, index) => index + 1);
+    const world = { products: new Map(variants.map((variant) => [productOf(variant), [categoryId]])) };
+    const { answers, steps } = scenario({
+      onCall: (owner, _previous, state) =>
+        Effect.sync(() => {
+          if (owner === 'classification-verify') {
+            state.world = ownerWorld({ ...world, categoryRevision: state.world.categoryRevision + 1 });
+          }
+        }),
+      policy: byCategory,
+      question: setOf(...variants),
+      world,
+    });
+    expect(yield* answers).toEqual(variants.map(() => UNAVAILABLE));
+    expect(ownerCallsOf(steps)).toBe(60);
   }),
 );

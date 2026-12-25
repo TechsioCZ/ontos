@@ -1,4 +1,5 @@
-import { storefrontPurchaseEligibilityOperation } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
+import { StorefrontPurchaseEligibilityAnswerSchema } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
+import type { StorefrontPurchaseEligibilityAnswer } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
 import { AvailabilitySetRequestSchema } from '@app/availability-contracts/current-availability-values';
 import { selectionStockMeaningOperation } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { purchasingContextResolutionOperation } from '@app/commerce-customer-context/api/purchasing-context-resolution';
@@ -34,6 +35,8 @@ export interface OwnerAsked {
 export interface VariantFacts {
   /** Undefined while Inventory binds no Stock Item to the Variant. */
   readonly onHand: string | undefined;
+  /** What Assortment decides about the Variant; ELIGIBLE when left out. */
+  readonly purchase?: StorefrontPurchaseEligibilityAnswer['outcome'];
 }
 
 export interface SetWorld {
@@ -164,12 +167,23 @@ export const answerSet = Effect.fnUntraced(
       };
     const standIn = makeExecutionStandIn(currentAvailabilitySetCalls, {
       answers: {
-        assortment: answering('assortment', ofSelection, () =>
-          Schema.decodeUnknownSync(storefrontPurchaseEligibilityOperation.response)({
-            decidedAt: operationTime,
-            decisionEvidenceId: id(9, 1),
-            outcome: 'ELIGIBLE',
-            sourceRevisionRefs: ['commerce.assortment.rule-revision:1'],
+        assortment: answering(
+          'assortment',
+          ({ items }) => items.flatMap(ofSelection),
+          ({ items }) => ({
+            answers: items.flatMap(ofSelection).map((variant) => {
+              const { purchase = 'ELIGIBLE' } = factsOf(variant);
+              return Schema.decodeUnknownSync(StorefrontPurchaseEligibilityAnswerSchema)(
+                purchase === 'ELIGIBLE' || purchase === 'INELIGIBLE'
+                  ? {
+                      decidedAt: operationTime,
+                      decisionEvidenceId: id(9, variant),
+                      outcome: purchase,
+                      sourceRevisionRefs: [`commerce.assortment.rule-revision:${variant}`],
+                    }
+                  : { outcome: purchase },
+              );
+            }),
           }),
         ),
         backendConfiguration: answering('backendConfiguration', ofNone, () => ({ configuration })),

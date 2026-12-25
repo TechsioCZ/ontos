@@ -10,7 +10,10 @@ import { AvailabilityCurrentnessEvaluator } from '../../shared/domain/availabili
 import { AvailabilityCurrentnessEvidence } from '../../shared/domain/availability-currentness-evidence-port.ts';
 import { AvailabilityOwnerValidityVerifier } from '../../shared/domain/availability-currentness-owner-port.ts';
 import { AvailabilityCurrentnessPolicy } from '../../shared/domain/availability-currentness-policy-port.ts';
-import { availabilityAssortmentOwnerService } from '../services/availability-assortment-owner.service.ts';
+import {
+  availabilityAssortmentOwnerService,
+  purchaseDecisionsForSet,
+} from '../services/availability-assortment-owner.service.ts';
 import { availabilityCatalogOwnerService } from '../services/availability-catalog-owner.service.ts';
 import { availabilityConsumerOwnerService } from '../services/availability-consumer-owner.service.ts';
 import { availabilityCustomerConfigurationFor } from '../services/availability-customer-configuration.service.ts';
@@ -22,6 +25,7 @@ import {
   purchasingContextForSet,
 } from '../services/availability-purchasing-context-owner.service.ts';
 import { openAvailabilitySetRounds } from '../services/availability-set-rounds.ts';
+import type { AvailabilitySetRounds } from '../services/availability-set-rounds.ts';
 
 /** The owner calls the shared ports relay for every read that answers current availability of a Selection. */
 type AvailabilityOwnerCalls = Pick<
@@ -44,7 +48,8 @@ type AvailabilityOwnerContext = Pick<
 
 export const availabilitySelectionOwnerPorts = Effect.fn('AvailabilitySelectionOwnerPorts.make')(function* make(
   context: AvailabilityOwnerContext,
-  owners: AvailabilitySelectionOwners,
+  /** An owner that answers several items at once puts its questions in the rounds of the execution. */
+  ownersOver: (rounds: Pick<AvailabilitySetRounds, 'askTogether'>) => AvailabilitySelectionOwners,
 ) {
   const rounds = openAvailabilitySetRounds();
   const purchasingContext = availabilityPurchasingContextOwnerService(
@@ -60,11 +65,12 @@ export const availabilitySelectionOwnerPorts = Effect.fn('AvailabilitySelectionO
     stockEvidence: (request) => context.call('stockEvidence', request),
   };
   const owner = availabilityConsumerOwnerService({
-    ...owners,
+    ...ownersOver(rounds),
     customerConfigurationId,
     inventoryEvidence: rounds.askTogether((questions) => availabilityInventoryEvidenceForSet(inventory, questions)),
     purchasingContext,
     scope: context.scope,
+    sideBySide: rounds.sideBySide,
   });
   // The owner and its currentness ports exist per execution: they close over this request's scope and calls.
   const ports = Context.make(AvailabilityConsumerOwner, owner).pipe(
@@ -79,15 +85,14 @@ export const availabilitySelectionOwnerPorts = Effect.fn('AvailabilitySelectionO
 export const availabilityOwnerPorts = Effect.fn('AvailabilityOwnerPorts.make')(function* availabilityOwnerPorts(
   context: AvailabilityOwnerContext,
 ) {
-  // Neither owner answers several items at once, so the items of a set take turns at each.
-  const assortmentTurns = yield* Semaphore.make(OWNER_CALL_CONCURRENCY);
+  // Catalog answers one item at a time, so the items of a set take turns.
   const catalogTurns = yield* Semaphore.make(OWNER_CALL_CONCURRENCY);
-  return yield* availabilitySelectionOwnerPorts(context, {
-    assortment: availabilityAssortmentOwnerService((request) =>
-      assortmentTurns.withPermit(context.call('assortment', request)),
+  return yield* availabilitySelectionOwnerPorts(context, ({ askTogether }) => ({
+    assortment: availabilityAssortmentOwnerService(
+      askTogether(purchaseDecisionsForSet((request) => context.call('assortment', request))),
     ),
     catalog: availabilityCatalogOwnerService((request) =>
       catalogTurns.withPermit(context.call('selectionMeaning', request)),
     ),
-  });
+  }));
 });

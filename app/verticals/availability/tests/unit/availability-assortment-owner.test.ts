@@ -1,4 +1,5 @@
-import { storefrontPurchaseEligibilityOperation } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
+import { StorefrontPurchaseEligibilityAnswerSchema } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
+import type { StorefrontPurchaseEligibilityAnswer } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { PricingPurchaseContextVerificationRequestSchema } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
 import { Effect, Match, Schema } from 'effect';
@@ -15,8 +16,6 @@ import type {
 import type { AvailabilityOwnerFailure } from '../../shared/domain/availability-owner-ports.ts';
 import { availabilityAssortmentOwnerService } from '../../src/services/availability-assortment-owner.service.ts';
 import { makeCurrentnessInput } from '../support/availability-currentness.ts';
-
-type Response = typeof storefrontPurchaseEligibilityOperation.response.Type;
 
 const base = makeCurrentnessInput(['3'], '2');
 const { contextVerification } = base.subject.purchasingContext;
@@ -65,7 +64,7 @@ const question: AvailabilityAttestationRequest = {
   useBoundary: base.useBoundary,
 };
 
-const answering = (outcome: CallOutcome<Response>) => {
+const answering = (outcome: CallOutcome<StorefrontPurchaseEligibilityAnswer>) => {
   const asked: unknown[] = [];
   const owner = availabilityAssortmentOwnerService((request) => {
     asked.push(request);
@@ -75,7 +74,7 @@ const answering = (outcome: CallOutcome<Response>) => {
 };
 
 const decided = (outcome: 'ELIGIBLE' | 'INELIGIBLE') =>
-  Schema.decodeUnknownSync(storefrontPurchaseEligibilityOperation.response)({
+  Schema.decodeUnknownSync(StorefrontPurchaseEligibilityAnswerSchema)({
     decidedAt: base.useBoundary.requiredAt,
     decisionEvidenceId: '22222222-2222-4222-8222-222222222222',
     outcome,
@@ -112,10 +111,14 @@ it.effect('asks Assortment for the exact Selection, Unit, Quantity and Market an
     });
     expect(asked).toEqual([
       {
-        amount: base.subject.quantity.amount,
+        items: [
+          {
+            amount: base.subject.quantity.amount,
+            selection: base.subject.selection,
+            unitRef: base.subject.quantity.unitRef,
+          },
+        ],
         marketId,
-        selection: base.subject.selection,
-        unitRef: base.subject.quantity.unitRef,
       },
     ]);
   }),
@@ -148,7 +151,11 @@ it.effect('asks nothing for a signed-in buyer, another Channel or a binding use'
 
 it.effect('keeps an unverifiable Assortment apart from an unavailable one', () =>
   Effect.gen(function* failures() {
-    const cases: readonly (readonly [CallOutcome<Response>, (failure: AvailabilityOwnerFailure) => boolean])[] = [
+    const cases: readonly (readonly [
+      CallOutcome<StorefrontPurchaseEligibilityAnswer>,
+      (failure: AvailabilityOwnerFailure) => boolean,
+    ])[] = [
+      [{ _tag: 'Ok', value: { outcome: 'UNAVAILABLE' } }, unavailable],
       [{ _tag: 'NotFound', reason: 'controlled' }, unverifiable],
       [{ _tag: 'Unavailable', reason: 'controlled', retryable: true }, unavailable],
       [{ _tag: 'Forbidden', reason: 'controlled' }, unavailable],
