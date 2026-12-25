@@ -1,9 +1,14 @@
+import { acted, passFakeTime, settleOnFakeTimers } from '@app/admin-ui/testing/module-ui';
+import { moduleChangeEvent } from '@app/shared-contracts/page-data';
+import type { ModuleChangeDetail } from '@app/shared-contracts/page-data';
+import { networkIdle } from '@app/shared-contracts/testing/http-double';
 import type { RouteComponent } from '@modern-js/plugin-tanstack/runtime';
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import { extendBrand } from '@techsio/ui-kit/theme/theme-config';
 import { BrandScope, useAppTheme } from '@techsio/ui-kit/theme/theme-provider';
 import { Deferred, Effect } from 'effect';
-import { afterEach, expect, it } from 'effect-rstest';
+import type { Duration } from 'effect';
+import { afterEach, expect, it, rstest } from 'effect-rstest';
 
 import { TENANT_THEME_CHANGED_EVENT } from '../../src/api/tenant-theme-events.ts';
 import { ShellContentLayout } from '../../src/routes/shell-content-layout.tsx';
@@ -77,7 +82,33 @@ const FramedPage = () => {
   );
 };
 
-afterEach(cleanup);
+/** An open Business page on fake time, and how often it has read its tenant's theme. */
+const openOnFakeTime = Effect.gen(function* openPage() {
+  rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  let reads = 0;
+  const bff = makeShellBff({
+    executeTenantTheme: () => {
+      reads += 1;
+      // The shown theme stays the same, so every read is the watcher's own and none follows from a new page theme.
+      return Effect.succeed({ revision: businessShellTheme.revision, theme: businessShellTheme.brand });
+    },
+  });
+  yield* renderPage(ModulePage, businessShellTheme);
+  yield* settleOnFakeTimers;
+  return { browser: bff.browser, reads: () => reads };
+});
+
+const pass = (duration: Duration.Input) => passFakeTime(duration, { between: networkIdle, step: '15 seconds' });
+
+/** The Shell's live channel reports that data of `apps` changed elsewhere. */
+const changed = (apps: ModuleChangeDetail['apps']) =>
+  Effect.sync(() => window.dispatchEvent(new CustomEvent(moduleChangeEvent, { detail: { apps } })));
+
+afterEach(() => {
+  cleanup();
+  rstest.restoreAllMocks();
+  rstest.useRealTimers();
+});
 
 it.effect('lets a module inherit the tenant theme and scope a derived one to its own subtree', () =>
   Effect.gen(function* moduleThemeScope() {
@@ -142,6 +173,62 @@ it.live('keeps the newest theme when an older read of it answers late', () =>
       expect(document.documentElement.dataset['theme']).toBe('acme');
     }).pipe(Effect.provide(bff.browser));
     expect(reads).toBe(2);
+  }),
+);
+
+it.live('reads the theme of an untouched open Shell only after Core data changed', () =>
+  Effect.gen(function* untouched() {
+    const page = yield* openOnFakeTime;
+    yield* Effect.gen(function* quietThenChanged() {
+      yield* pass('10 minutes');
+      expect(page.reads()).toBe(0);
+
+      yield* changed(['merchandise', 'party-registry']);
+      yield* pass('1 minute');
+      expect(page.reads()).toBe(0);
+
+      yield* changed(['merchandise', 'shell']);
+      yield* pass('1 minute');
+      expect(page.reads()).toBe(1);
+
+      yield* changed('all');
+      yield* pass('1 minute');
+      expect(page.reads()).toBe(2);
+    }).pipe(Effect.provide(page.browser));
+  }),
+);
+
+it.live('reads the theme at most every 15 seconds while Core data keeps changing', () =>
+  Effect.gen(function* busyCore() {
+    const page = yield* openOnFakeTime;
+    yield* Effect.gen(function* changesForAMinute() {
+      yield* Effect.forEach(
+        Array.from({ length: 60 }),
+        () => changed(['shell']).pipe(Effect.andThen(pass('1 second'))),
+        { concurrency: 1, discard: true },
+      );
+      expect(page.reads()).toBeGreaterThanOrEqual(3);
+      expect(page.reads()).toBeLessThanOrEqual(4);
+    }).pipe(Effect.provide(page.browser));
+  }),
+);
+
+it.live('leaves the theme of a hidden Shell alone until it is shown again', () =>
+  Effect.gen(function* hiddenPage() {
+    const page = yield* openOnFakeTime;
+    yield* Effect.gen(function* hiddenThenShown() {
+      const visibility = rstest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      yield* changed(['shell']);
+      yield* pass('1 minute');
+      expect(page.reads()).toBe(0);
+
+      visibility.mockReturnValue('visible');
+      yield* acted(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, settleOnFakeTimers);
+      yield* pass('1 minute');
+      expect(page.reads()).toBe(1);
+    }).pipe(Effect.provide(page.browser));
   }),
 );
 
