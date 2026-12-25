@@ -281,7 +281,8 @@ it.effect('totals cover exactly the listed tasks and refuse the same reference f
     );
     expect(totals.indicators).toMatchObject({ open: 1, overdue: 1 });
     expect(totals.indicators).toEqual(records.indicators);
-    expect(totals.taskCount).toBe(records.items.length);
+    expect(totals.recordCount).toBe(records.items.length);
+    expect(totals.items).toEqual([]);
     const failure = yield* finishWorkTotals(
       { partyId: PartyIdSchema.make('70000000-0000-4000-8000-000000000001') },
       mixed,

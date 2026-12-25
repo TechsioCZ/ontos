@@ -28,7 +28,7 @@ import { commandReferenceAudiences } from '../../../../shared/domain/reference-a
 import { InvoiceRefSchema } from '../../../../shared/resources/invoice.ts';
 import { executeApplyCommand } from '../../../api/apply-command-action-client.ts';
 import { browserCrypto } from '../../../api/browser-crypto.ts';
-import { executeRecords } from '../../../api/records-consumer.ts';
+import { executeRecords } from '../../../api/records-client.ts';
 import { financeBrowserRuntime } from '../../../runtime/browser.ts';
 import { financeRecordDetailConflict } from './finance-document-detail.ts';
 import { financePageScope } from './finance-page-scope.ts';

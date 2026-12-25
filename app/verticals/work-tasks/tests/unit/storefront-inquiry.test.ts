@@ -242,6 +242,7 @@ it.layer(runtimeDependencies)('storefront inquiry Action', (suite) => {
           bindActionTestServices(submitStorefrontInquiryAction, {
             apply: unused,
             loadRecords: unused,
+            loadTotals: unused,
             submitStorefrontInquiry: (command) =>
               Effect.sync(() => {
                 filed.push(command);

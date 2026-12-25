@@ -134,10 +134,10 @@ it.effect('totals without the rows count only what the person may see, never the
     const own = yield* readThrough(gateAnswering({ outcome: 'ALLOWED', predicate }), { totalsOnly: true });
     expect(Result.getOrThrow(own.outcome)).toMatchObject({
       indicators: { openCount: 1, openValueMinor: 500 },
-      opportunityCount: 1,
+      items: [],
+      recordCount: 1,
       revision: 3,
     });
-    expect(Result.getOrThrow(own.outcome)).not.toHaveProperty('items');
     const denied = yield* readThrough(gateAnswering({ outcome: 'DENIED' }), { totalsOnly: true });
     expect(Result.isFailure(denied.outcome) && Schema.is(ReadPermissionDenied)(denied.outcome.failure)).toBe(true);
     expect(denied.queries).toBe(0);

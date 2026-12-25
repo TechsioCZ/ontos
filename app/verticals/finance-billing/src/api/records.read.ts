@@ -13,8 +13,8 @@ import { decodeFinanceState, persistenceService } from '../services/finance-stat
 import { projectFinanceRecords } from '../services/persistence.service.ts';
 import { applyCommandAction } from '../actions/apply-command.action.ts';
 import { pragueCalendarDate } from '../../shared/domain/finance-planning.ts';
-import type { RecordsAnswer, RecordsRequest, RecordsResponse } from '../../shared/apis/records.ts';
-import { RecordsAnswerSchema, RecordsRequestSchema } from '../../shared/apis/records.ts';
+import type { RecordsRequest, RecordsResponse } from '../../shared/apis/records.ts';
+import { RecordsRequestSchema, RecordsResponseSchema } from '../../shared/apis/records.ts';
 
 type MutableRecordsResponse = { -readonly [Key in keyof RecordsResponse]: RecordsResponse[Key] };
 
@@ -99,12 +99,12 @@ export const recordsRead = defineRead(
     owningModuleKey: financeModuleKey,
     policies: [],
     readKey: 'finance.billing.api.records',
-    resultSchema: RecordsAnswerSchema,
+    resultSchema: RecordsResponseSchema,
     schemaVersion: '1',
   },
   {
     // The Action permission behind `canWrite` is a SpiceDB round trip: it runs before the transaction opens, and not
-    // for a totals answer, which has no `canWrite`.
+    // for a totals answer, which offers no write.
     prepare: (input, context) =>
       input.totalsOnly === true ? Effect.succeed(false) : financeWriteCapability(context.scope),
     load: (input, context) =>
@@ -132,11 +132,11 @@ export const recordsRead = defineRead(
         const result = projectFinanceRecords(state, revision, input, businessDate);
         const evidence = { resultCount: result.state.invoices.length + result.state.financialPlanEntries.length };
         if (input.totalsOnly === true) {
-          const totals: RecordsAnswer = {
-            businessDate,
-            indicators: result.indicators,
-            invoiceCount: result.state.invoices.length,
-            revision,
+          const totals: RecordsResponse = {
+            ...result,
+            canWrite,
+            recordCount: result.state.invoices.length,
+            state: { financialPlanEntries: [], invoices: [] },
           };
           return { evidence, result: totals };
         }
@@ -160,8 +160,7 @@ export const recordsRead = defineRead(
         if (document !== undefined) {
           response.document = document;
         }
-        const records: RecordsAnswer = response;
-        return { evidence, result: records };
+        return { evidence, result: response };
       },
       Effect.mapError(
         (failure) => new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: failure.reason }),

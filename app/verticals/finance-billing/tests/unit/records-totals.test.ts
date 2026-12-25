@@ -4,7 +4,7 @@ import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { RecordsResponseSchema, RecordsTotalsSchema } from '../../shared/apis/records.ts';
+import { RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { RecordsRequest, InvoiceSchema } from '../../shared/apis/records.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { financeBillingRegistration } from '../../vertical.registration.ts';
@@ -81,13 +81,14 @@ const read = Effect.fn('Test.readLedger')(function* readLedger(input: RecordsReq
 it.layer(NodeCrypto.layer)('the Finance records read', (suite) => {
   suite.effect('totals without the ledger are the ledger’s own totals, with the number of invoices behind them', () =>
     Effect.gen(function* ledgerTotals() {
-      const totals = yield* Schema.decodeUnknownEffect(Schema.toType(RecordsTotalsSchema), {
-        onExcessProperty: 'error',
-      })(yield* read({ totalsOnly: true }));
-      const records = yield* Schema.decodeUnknownEffect(Schema.toType(RecordsResponseSchema))(yield* read({}));
+      const decode = Schema.decodeUnknownEffect(Schema.toType(RecordsResponseSchema));
+      const totals = yield* decode(yield* read({ totalsOnly: true }));
+      const records = yield* decode(yield* read({}));
       expect(totals.indicators).toEqual(records.indicators);
       expect(totals.indicators.receivablesOutstandingMinor).toBe(1700);
-      expect(totals.invoiceCount).toBe(6);
+      expect(totals.recordCount).toBe(6);
+      expect(totals.state).toEqual({ financialPlanEntries: [], invoices: [] });
+      expect(records).not.toHaveProperty('recordCount');
     }),
   );
 });

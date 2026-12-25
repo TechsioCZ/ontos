@@ -1,15 +1,15 @@
-import { executeRecordsTotals as executeOpportunityTotals } from '@app/sales-pipeline/clients/records';
-import { executeRecordsTotals as executeInvoiceTotals } from '@app/finance-billing/clients/records';
-import { executeRecordsTotals as executeTaskTotals } from '@app/work-tasks/clients/records';
+import { executeRecords as executeOpportunityRecords } from '@app/sales-pipeline/clients/records';
+import { executeRecords as executeFinanceRecords } from '@app/finance-billing/apis/records/client';
+import { executeRecords as executeTaskRecords } from '@app/work-tasks/clients/records';
 import { definePageData } from '@app/shared-contracts/page-data';
 import type { ModulePageProps } from '@app/shared-contracts/page-data';
-import { Effect, Match, Random } from 'effect';
+import { Effect, Match, Random, Schema } from 'effect';
 import { browserRuntime } from '../runtime/browser-effect-runtime.ts';
 import { dashboardValues } from './dashboard-model.ts';
 import type { DashboardMetric, DashboardSourceResult } from './dashboard-model.ts';
 
 // All three records clients currently expose the same failure union; every call below is checked against it.
-type DashboardReadFailure = Effect.Error<ReturnType<typeof executeOpportunityTotals>>;
+type DashboardReadFailure = Effect.Error<ReturnType<typeof executeOpportunityRecords>>;
 const dashboardFailureState = Match.type<DashboardReadFailure>().pipe(
   Match.tag('RecordsForbiddenProblem', 'GatewayForbiddenProblem', () => 'forbidden' as const),
   Match.tag(
@@ -49,35 +49,44 @@ export const settleDashboardSource = <Metric extends DashboardMetric>(
     }),
   );
 
+/** How many records the owner's totals cover. An answer without it did not honour `totalsOnly`: it fails, never a zero. */
+const countOf = Schema.decodeUnknownEffect(Schema.toType(Schema.Int));
+
 const correlation = Random.nextInt.pipe(Effect.map((id) => `crm-dashboard:${id}`));
 /** Each owner counts its own records after its own access filter; no record reaches the browser. */
 export const loadDashboard = Effect.all(
   {
     invoices: settleDashboardSource(
       correlation.pipe(
-        Effect.flatMap((id) => executeInvoiceTotals({}, id)),
-        Effect.map(({ indicators, invoiceCount }) => ({
-          recordCount: invoiceCount,
-          values: { unpaid_amount: indicators.receivablesOutstandingMinor },
-        })),
+        Effect.flatMap((id) => executeFinanceRecords({ totalsOnly: true }, id)),
+        Effect.flatMap(({ indicators, recordCount }) =>
+          Effect.map(countOf(recordCount), (count) => ({
+            recordCount: count,
+            values: { unpaid_amount: indicators.receivablesOutstandingMinor },
+          })),
+        ),
       ),
     ),
     opportunities: settleDashboardSource(
       correlation.pipe(
-        Effect.flatMap((id) => executeOpportunityTotals({}, id)),
-        Effect.map(({ indicators, opportunityCount }) => ({
-          recordCount: opportunityCount,
-          values: { opportunities_open: indicators.openCount, pipeline_open_value: indicators.openValueMinor },
-        })),
+        Effect.flatMap((id) => executeOpportunityRecords({ totalsOnly: true }, id)),
+        Effect.flatMap(({ indicators, recordCount }) =>
+          Effect.map(countOf(recordCount), (count) => ({
+            recordCount: count,
+            values: { opportunities_open: indicators.openCount, pipeline_open_value: indicators.openValueMinor },
+          })),
+        ),
       ),
     ),
     tasks: settleDashboardSource(
       correlation.pipe(
-        Effect.flatMap((id) => executeTaskTotals({}, id)),
-        Effect.map(({ indicators, taskCount }) => ({
-          recordCount: taskCount,
-          values: { tasks_open: indicators.open, tasks_overdue: indicators.overdue },
-        })),
+        Effect.flatMap((id) => executeTaskRecords({ totalsOnly: true }, id)),
+        Effect.flatMap(({ indicators, recordCount }) =>
+          Effect.map(countOf(recordCount), (count) => ({
+            recordCount: count,
+            values: { tasks_open: indicators.open, tasks_overdue: indicators.overdue },
+          })),
+        ),
       ),
     ),
   },

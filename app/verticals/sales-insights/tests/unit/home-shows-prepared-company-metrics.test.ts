@@ -8,14 +8,13 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import {
   RecordsApi as OpportunityApi,
-  RecordsTotalsSchema as OpportunityTotals,
+  RecordsResponseSchema as OpportunityResponse,
 } from '@app/sales-pipeline/contracts/records';
-import { RecordsApi as FinanceApi, RecordsTotalsSchema as FinanceTotals } from '@app/finance-billing/contracts/records';
 import {
-  RecordsApi as TaskApi,
-  RecordsResponseSchema as TaskResponse,
-  RecordsTotalsSchema as TaskTotals,
-} from '@app/work-tasks/contracts/records';
+  RecordsApi as FinanceApi,
+  RecordsResponseSchema as FinanceResponse,
+} from '@app/finance-billing/contracts/records';
+import { RecordsApi as TaskApi, RecordsResponseSchema as TaskResponse } from '@app/work-tasks/contracts/records';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { FederatedI18nBoundary } from '@modern-js/i18n-integration/federation';
 import { I18nNavigationProvider } from '@modern-js/plugin-i18n/runtime';
@@ -40,7 +39,9 @@ const actorPrincipalRef = {
   tenantId: '20000000-0000-4000-8000-000000000001',
 };
 const revision = 17;
-const opportunities = Schema.decodeUnknownSync(OpportunityTotals)({
+const opportunities = Schema.decodeUnknownSync(OpportunityResponse)({
+  actorPrincipalRef,
+  canWrite: false,
   indicators: {
     byStage: [],
     lostCount: 0,
@@ -51,11 +52,13 @@ const opportunities = Schema.decodeUnknownSync(OpportunityTotals)({
     wonCount: 0,
     wonValueMinor: 0,
   },
-  opportunityCount: 3,
+  items: [],
+  recordCount: 3,
   revision,
 });
-const finance = Schema.decodeUnknownSync(FinanceTotals)({
+const finance = Schema.decodeUnknownSync(FinanceResponse)({
   businessDate: '2026-11-04',
+  canWrite: false,
   indicators: {
     costMinor: 0,
     costVarianceMinor: 0,
@@ -72,8 +75,10 @@ const finance = Schema.decodeUnknownSync(FinanceTotals)({
     revenueMinor: 0,
     revenueVarianceMinor: 0,
   },
-  invoiceCount: 0,
+  recordCount: 0,
+  referenceDate: '2026-10-05',
   revision,
+  state: { financialPlanEntries: [], invoices: [] },
 });
 /** What the task owner of the previous release answers: a list, here an empty one. */
 const taskList = Schema.decodeUnknownSync(TaskResponse)({
@@ -101,13 +106,12 @@ const taskList = Schema.decodeUnknownSync(TaskResponse)({
   referenceDate: '2026-11-04',
   revision,
 });
-const taskTotals = Schema.decodeUnknownSync(TaskTotals)({
+const taskTotals: typeof taskList = {
+  ...taskList,
   indicators: { open: 4, openByAssignee: [], overdue: 1 },
-  referenceDate: '2026-11-04',
-  revision,
-  taskCount: 9,
-});
-let taskAnswer: typeof taskList | typeof taskTotals = taskTotals;
+  recordCount: 9,
+};
+let taskAnswer = taskTotals;
 const OpportunityOwner = OpportunityApi.prefix('/sales-pipeline-api');
 const FinanceOwner = FinanceApi.prefix('/finance-billing-api');
 const TaskOwner = TaskApi.prefix('/work-tasks-api');

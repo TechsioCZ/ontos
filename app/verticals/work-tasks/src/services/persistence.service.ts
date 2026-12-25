@@ -47,7 +47,7 @@ import type {
   ContextRef,
   HistoryEntry,
   RecordsRequest,
-  RecordsTotals,
+  RecordsResponse,
   StorefrontInquiry,
   Task,
   TaskState,
@@ -690,8 +690,18 @@ export const finishWorkTotals = Effect.fn('Work.finishTotals')(function* finishW
   grants: WorkRecordsGrants,
   scope: OperationalScope,
 ) {
-  const { items } = yield* requestedTasks(request, loaded, grants, scope);
-  return { ...(yield* workTotals(items)), revision: loaded.revision, taskCount: items.length } satisfies RecordsTotals;
+  const { items, state } = yield* requestedTasks(request, loaded, grants, scope);
+  return {
+    ...(yield* workTotals(items)),
+    actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
+    assignablePrincipals: [],
+    canWrite: grants.writeAll,
+    collection: state.collection,
+    items: [],
+    principalNames: [],
+    recordCount: items.length,
+    revision: loaded.revision,
+  } satisfies RecordsResponse;
 });
 
 /** The records read's answer with the tasks themselves, their people and projects. */

@@ -8,7 +8,7 @@ import {
 } from '@app/core-runtime';
 import { Effect, Match } from 'effect';
 import type { ReadFinishContext, ReadServiceFactory } from '@app/core-runtime';
-import type { RecordsAnswer, RecordsRequest } from '../../shared/apis/records.ts';
+import type { RecordsRequest, RecordsResponse } from '../../shared/apis/records.ts';
 import {
   finishWorkRecords,
   finishWorkTotals,
@@ -16,7 +16,7 @@ import {
   workRecordsGrants,
 } from '../services/persistence.service.ts';
 import type { LoadedWorkRecords, LoadedWorkState, WorkRecordsGrants } from '../services/persistence.service.ts';
-import { RecordsAnswerSchema, RecordsRequestSchema } from '../../shared/apis/records.ts';
+import { RecordsRequestSchema, RecordsResponseSchema } from '../../shared/apis/records.ts';
 
 type Services = Effect.Success<ReturnType<typeof persistenceService>>;
 type LoadedAnswer = { readonly records: LoadedWorkRecords } | { readonly totals: LoadedWorkState };
@@ -88,7 +88,7 @@ export const recordsRead = defineRead(
     owningModuleKey: moduleKey,
     policies: [],
     readKey: 'work.tasks.api.records',
-    resultSchema: RecordsAnswerSchema,
+    resultSchema: RecordsResponseSchema,
     schemaVersion: '1',
   },
   {
@@ -105,11 +105,11 @@ export const recordsRead = defineRead(
       input: RecordsRequest,
       { loaded, prepared, scope }: ReadFinishContext<WorkRecordsGrants, LoadedAnswer>,
     ) {
-      const result: RecordsAnswer =
+      const result: RecordsResponse =
         'totals' in loaded
           ? yield* finishWorkTotals(input, loaded.totals, prepared, scope)
           : yield* finishWorkRecords(input, loaded.records, prepared, scope);
-      return { evidence: { resultCount: 'items' in result ? result.items.length : result.taskCount }, result };
+      return { evidence: { resultCount: result.recordCount ?? result.items.length }, result };
     }, Effect.mapError(readFailure)),
   },
   makeRecordsServices,
