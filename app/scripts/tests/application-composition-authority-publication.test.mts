@@ -13,8 +13,10 @@ import {
   LegacyCompletionPublicationError,
 } from '../../packages/core-runtime/src/modules/legacy-completion-publication.ts';
 import { makeTestDatabase } from '../../packages/core-runtime/tests/support/database.ts';
+import { executeSymmyJobWorker } from '../../verticals/symmy-integration/src/workers/execute-symmy-job.worker.ts';
 import {
   ApplicationCompositionAuthorityAdminDatabaseLive,
+  DEMO_IMPORT_WORKER,
   runApplicationCompositionMigration,
   withApplicationCompositionPublicationLock,
   withApplicationCompositionPublicationProgress,
@@ -52,6 +54,17 @@ it.effect('requires explicit distinct valid runtime and admin identities without
     }
   }),
 );
+
+it('interrupts only a worker that notices, and hands its job on after every owner call it left has expired', () => {
+  const { leaseDurationMs, maxClaimDurationMs, workerKey } = executeSymmyJobWorker.descriptor;
+  expect(workerKey).toBe(DEMO_IMPORT_WORKER);
+  // Without a renewal bound Core never renews, and a handler would run on beside the next release's.
+  expect(maxClaimDurationMs).toBeGreaterThan(leaseDurationMs);
+  // The handler can still begin an owner call until its next renewal, a third of the lease after the last one. That
+  // call's own lease (two minutes, `symmy_integration` claim routine) must end before the job can be claimed again.
+  const EFFECT_LEASE_MS = 120_000;
+  expect(leaseDurationMs / 3 + EFFECT_LEASE_MS).toBeLessThanOrEqual(leaseDurationMs);
+});
 
 it.effect('runs progress every 30 seconds until publication succeeds', () =>
   Effect.gen(function* publicationHeartbeatLifecycle() {
