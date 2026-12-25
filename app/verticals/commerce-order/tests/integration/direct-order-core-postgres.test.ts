@@ -5,7 +5,6 @@ import {
   staffFirstBuildTransaction,
 } from '@app/core-runtime/search/foundation/staff-first-build';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
-import { makeScriptedBoundAccessGate } from '@app/core-runtime/testing/access-gate';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
@@ -15,6 +14,15 @@ import { Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
+import { LegalEntityIdSchema, PrincipalIdSchema } from '../../../../packages/core-runtime/src/access/ids.ts';
+import { bindFixedAccessGate } from '../../../../packages/core-runtime/tests/support/fixed-access-gate.ts';
+import {
+  cell,
+  makeAuthority,
+  makeCheck,
+  principalHolder,
+  tenant,
+} from '../../../../packages/core-runtime/tests/unit/access-decision-support.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
 import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/runtime.ts';
@@ -44,7 +52,7 @@ import { commerceOrderRegistration } from '../../vertical.registration.ts';
 import { directOrderInput } from '../support/direct-order.ts';
 import { actor, uuid } from '../support/direct-order-database.ts';
 import { makeOrderSnapshot } from '../support/order-composition.ts';
-import { verifiedScope } from '../support/verified-gateway-scope.ts';
+import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
 
 const registrations = commerceOrderStaffSearchDeployment;
 const moduleKey = 'commerce.order';
@@ -57,9 +65,19 @@ const services = Layer.mergeAll(
 
 const transport = (idempotencyKey: string) => ({ correlationId: 'guest-test', idempotencyKey });
 
-// The Gate actor, access decisions and owner guarantees are fixtures. Core owns the invocation,
-// scope and access fences, the transaction, evidence, replay and the governed recovery read.
-const guestFixture = Effect.gen(function* guestFixture() {
+const commercialWrite = 'commerce.order.commitment.prepare-commercial-amounts';
+const prepareRight = 'commerce.order.commitment.prepare';
+const commitRight = 'commerce.order.order.commit';
+
+const denied = (reason: string) => ({
+  code: 'action_permission_denied',
+  reasons: expect.arrayContaining([reason]),
+});
+
+// The simulated Gate uses the same principal as its verified actor. Only a human subject can
+// exercise Core grants. The service control must fail even when the fixture supplies cells.
+// The grants are fixed witnesses. The principal lookup, access decision and runtime fences are Core's.
+const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scenario: 'card' | 'NET' | 'service') {
   const snapshot = yield* makeOrderSnapshot();
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
@@ -72,59 +90,93 @@ const guestFixture = Effect.gen(function* guestFixture() {
   const executor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
   const owner = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
   const principal = verifiedScope(
-    { legalEntityId: yield* uuid, principalId: actor.principalId, tenantId: yield* uuid },
+    { legalEntityId: yield* uuid, principalId: actor.principalId, tenantId: tenant },
     { actor, revision: snapshot.composition.revision },
   );
   const { authBindingId, authenticationNamespaceId, principalId, tenantId } = principal;
-  const { commit, prepare } = yield* directOrderInput(principal);
+  const { commit, prepare } = yield* directOrderInput(
+    principal,
+    scenario === 'NET' ? 'RETAIL' : 'GUEST',
+    'one',
+    scenario === 'NET' ? 'NET' : 'card',
+  );
   const { legalEntityId } = commit.binding;
   yield* admin`insert into core.tenants(tenant_id,slug,name,status,default_locale)
     values (${tenantId},'guest-test','Order test','active','cs')`;
   yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
     values (${legalEntityId},${tenantId},'Seller','CZ','12345678','active')`;
   yield* admin`insert into core.principals(principal_id,tenant_id,kind,display_name,status)
-    values (${principalId},${tenantId},'service','Order Gate','active')`;
+    values (${principalId},${tenantId},${scenario === 'service' ? 'service' : 'human'},'Order Gate','active')`;
   yield* admin`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,
     authentication_namespace_id,provider,subject_type,provider_subject_id,status)
     values (${authBindingId},${tenantId},${principalId},${authenticationNamespaceId},'test','api_key','gate','active')`;
   yield* writeTestTenantScopes(owner, { legalEntityIds: [legalEntityId], principalId, tenantId });
   const options = {
-    accessDecision: makeScriptedBoundAccessGate('allowed').bound,
     applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
     expectedDeployment: ultramodernApiMarker,
     ownerAuthorizationOverlay: orderAuthorizationOverlay,
     ownerRegistration: commerceOrderRegistration,
   };
   const { moduleEntrypointGateway, moduleStateGate } = openActionRuntimeOptions;
-  const actions = makeActionRuntime(
-    { executor },
-    makeActionRepository(yield* SecureRandom.SecureRandom),
-    { checkActionPermission: () => Effect.succeed('allowed') },
-    testOperationalScopeResolver,
-    { ...options, contextAccess: allowTenantPermissions, moduleEntrypointGateway, moduleStateGate },
-  );
+  const repository = makeActionRepository(yield* SecureRandom.SecureRandom);
+  const runtimeFor = (accessDecision: ReturnType<typeof bindFixedAccessGate>) =>
+    makeActionRuntime(
+      { executor },
+      repository,
+      { checkActionPermission: () => Effect.succeed('allowed') },
+      testOperationalScopeResolver,
+      { ...options, accessDecision, contextAccess: allowTenantPermissions, moduleEntrypointGateway, moduleStateGate },
+    );
+  const gate = (capabilities: readonly string[], limitMinor = 25_000) => {
+    const holder = principalHolder(PrincipalIdSchema.make(principalId));
+    const authority = {
+      cells: capabilities.map((capability) =>
+        capability !== commitRight && capability !== prepareRight
+          ? cell({ capability, holder })
+          : cell({ amountCeiling: { currency: 'CZK', limitMinor }, capability, holder }),
+      ),
+      legalEntityScope: {
+        _tag: 'LegalEntity' as const,
+        legalEntityId: LegalEntityIdSchema.make(legalEntityId),
+        tenantId: tenant,
+      },
+      membershipDeadlines: [],
+    };
+    return bindFixedAccessGate({
+      authorityFor: () => makeAuthority(authority).port,
+      check: makeCheck({ authority }).port,
+      executor,
+    });
+  };
+  const granted = (capabilities: readonly string[], limitMinor = 25_000) => runtimeFor(gate(capabilities, limitMinor));
+  const actions = granted([prepareRight, commercialWrite, commitRight], 200_000);
   const reads = makeReadRuntime(
     { executor },
     moduleEntrypointGateway,
     testOperationalScopeResolver,
     allowTenantPermissions,
-    options,
+    { ...options, accessDecision: gate(['commerce.order.commitment.read-state']) },
   );
   const preparePayload = yield* Schema.encodeEffect(Schema.toCodecJson(PrepareDirectSchema))(prepare);
   const proofs = yield* Schema.encodeEffect(Schema.toCodecJson(DirectProofsSchema))(commit.proofs);
   const encodeCommit = Schema.encodeEffect(Schema.toCodecJson(CommitDirectSchema));
-  yield* actions.runAction({
-    payload: preparePayload,
-    principal,
-    registration: prepareOrderCommitmentAction,
-    transport: transport('prepare'),
-  });
-  yield* actions.runAction({
-    payload: proofs,
-    principal,
-    registration: recordOrderProofSetAction,
-    transport: transport('proofs'),
-  });
+  const seed = (runner: typeof actions) =>
+    Effect.gen(function* prepareAndRecord() {
+      yield* runner.runAction({
+        payload: preparePayload,
+        principal,
+        registration: prepareOrderCommitmentAction,
+        savedReply: 'answer',
+        transport: transport('prepare'),
+      });
+      yield* runner.runAction({
+        payload: proofs,
+        principal,
+        registration: recordOrderProofSetAction,
+        savedReply: 'answer',
+        transport: transport('proofs'),
+      });
+    });
   const accept = (key: string, expectedRevision = commit.expectedRevision) =>
     encodeCommit({ ...commit, expectedRevision }).pipe(
       Effect.flatMap((payload) =>
@@ -159,12 +211,54 @@ const guestFixture = Effect.gen(function* guestFixture() {
       }),
     ).pipe(Effect.provideService(CoreDatabase, { executor }));
   });
-  return { accept, admin, commit, prepare, provision, recover };
+  const caller = (appId?: string) =>
+    verifiedScope(
+      { legalEntityId, principalId, tenantId },
+      appId === undefined
+        ? { revision: snapshot.composition.revision }
+        : {
+            actor: moduleActor(appId, principalId),
+            revision: snapshot.composition.revision,
+          },
+    );
+  return {
+    accept,
+    actions,
+    admin,
+    caller,
+    commit,
+    encodeCommit,
+    granted,
+    prepare,
+    preparePayload,
+    principal,
+    provision,
+    recover,
+    seed,
+  };
 });
+
+it.live('refuses a service subject even when given the same purchase cells', () =>
+  Effect.gen(function* serviceSubject() {
+    const { granted, preparePayload, principal } = yield* orderFixture('service');
+    expect(
+      yield* Effect.flip(
+        granted([prepareRight, commercialWrite], 200_000).runAction({
+          payload: preparePayload,
+          principal,
+          registration: prepareOrderCommitmentAction,
+          transport: transport('service'),
+        }),
+      ),
+    ).toMatchObject({ code: 'action_permission_denied', reasons: ['deny.actor_subject_invalid'] });
+  }).pipe(Effect.scoped, Effect.provide(services)),
+);
 
 it.live('commits a guest Order, staff entry, event and outbox atomically and recovers one receipt across retries', () =>
   Effect.gen(function* guestAcceptance() {
-    const { accept, admin, commit, prepare, provision, recover } = yield* guestFixture;
+    const { accept, actions, admin, commit, prepare, principal, provision, recover, seed } =
+      yield* orderFixture('card');
+    yield* seed(actions);
     const { continuityId, legalEntityId, tenantId } = commit.binding;
     const empty = Effect.gen(function* noAcceptance() {
       expect(yield* recover(continuityId)).toEqual({ revision: 1, status: 'READY' });
@@ -241,9 +335,69 @@ it.live('commits a guest Order, staff entry, event and outbox atomically and rec
         payment: commit.proofs.payment.authorizationId,
       },
     ]);
-    expect(yield* admin`select resource_id from core.search_structured_entries`).toEqual([
-      { resource_id: orderRef.resourceId },
+    expect(
+      yield* admin`select resource_id, record_key, related_refs, amount_minor, amount_currency
+      from core.search_structured_entries`,
+    ).toEqual([
+      {
+        amount_currency: null,
+        amount_minor: null,
+        record_key: orderRef.resourceId,
+        related_refs: null,
+        resource_id: orderRef.resourceId,
+      },
     ]);
+    expect(yield* admin`select distinct fact from core.search_structured_occurrences order by fact`).toEqual(
+      ['number', 'order-id', 'status', 'storefront'].map((fact) => ({ fact })),
+    );
+    expect(yield* admin`select code_value from core.search_structured_codes order by code_value`).toEqual([
+      { code_value: orderNumber },
+      { code_value: orderRef.resourceId },
+    ]);
+    expect(
+      yield* admin`select idempotency_key, committed_reply_json from core.action_invocations
+      where action_key <> 'commerce.order.commit-order' and status='succeeded' order by idempotency_key`,
+    ).toEqual([
+      {
+        committed_reply_json: { encoded: { revision: 1, status: 'READY' }, kind: 'result' },
+        idempotency_key: 'prepare',
+      },
+      {
+        committed_reply_json: {
+          encoded: {
+            proofSetId: commit.proofs.proofSetId,
+            requestId: commit.proofs.requestId,
+            status: 'COMPLETE',
+          },
+          kind: 'result',
+        },
+        idempotency_key: 'proofs',
+      },
+    ]);
+    const audit = yield* admin`select principal_id, tenant_id, legal_entity_id, evidence_json from core.audit_events
+      where action_invocation_id = ${winners[0]?.action_invocation_id}`;
+    expect(audit).toContainEqual(
+      expect.objectContaining({
+        legal_entity_id: legalEntityId,
+        principal_id: principal.principalId,
+        tenant_id: tenantId,
+      }),
+    );
+    const access =
+      yield* admin`select target_resource_id, evidence_capture_mode, evidence_payload_json from core.data_access_events
+      where action_invocation_id = ${winners[0]?.action_invocation_id}`;
+    expect(access).toContainEqual({
+      evidence_capture_mode: 'metadata_only',
+      evidence_payload_json: null,
+      target_resource_id: orderRef.resourceId,
+    });
+    for (const secret of [
+      prepare.bundle.purchase.confirmation.email,
+      prepare.bundle.purchase.invoiceRecipient.address.street,
+      commit.proofs.payment.authorizationId,
+    ]) {
+      expect(JSON.stringify(audit)).not.toContain(secret);
+    }
     const payload = {
       eventId: `accepted:${orderRef.resourceId}`,
       legalEntityId,
@@ -279,4 +433,67 @@ it.live('commits a guest Order, staff entry, event and outbox atomically and rec
       },
     ]);
   }).pipe(Effect.scoped, Effect.provide(services)),
+);
+
+it.live(
+  'enforces Core purchase ceilings, commercial field rights and the Gate caller before accepting a NET Order',
+  () =>
+    Effect.gen(function* gateRights() {
+      const { admin, caller, commit, encodeCommit, granted, preparePayload, principal, provision, seed } =
+        yield* orderFixture('NET');
+      expect(commit.proofs.payment.amountMinor).toBe(34_851);
+      const prepareWith = (key: string, rights: readonly string[], limitMinor: number, subject = principal) =>
+        granted(rights, limitMinor).runAction({
+          payload: preparePayload,
+          principal: subject,
+          registration: prepareOrderCommitmentAction,
+          transport: transport(key),
+        });
+      const both = [prepareRight, commercialWrite];
+      expect(yield* Effect.flip(prepareWith('low', both, 19_999))).toMatchObject(denied('deny.amount_exceeds_ceiling'));
+      expect(yield* Effect.flip(prepareWith('foreign', both, 25_000, caller('pricing')))).toMatchObject(
+        denied('deny.actor_unbound'),
+      );
+      expect(yield* Effect.flip(prepareWith('no-field', [prepareRight], 25_000))).toMatchObject({
+        ...denied('deny.insufficient_grant'),
+        reason: expect.stringContaining('bundle.commercial'),
+      });
+      expect(yield* Effect.flip(prepareWith('no-actor', both, 25_000, caller()))).toMatchObject({
+        code: 'order_commitment_permission_denied',
+      });
+      yield* seed(granted(both));
+      yield* provision;
+      const commitWith = (
+        key: string,
+        rights: readonly string[],
+        limitMinor = 25_000,
+        purchaseValue = commit.purchaseValue,
+      ) =>
+        encodeCommit({ ...commit, purchaseValue }).pipe(
+          Effect.flatMap((payload) =>
+            granted(rights, limitMinor).runAction({
+              payload,
+              principal,
+              registration: commitOrderAction,
+              transport: transport(key),
+            }),
+          ),
+        );
+      expect(yield* Effect.flip(commitWith('missing', []))).toMatchObject(denied('deny.insufficient_grant'));
+      expect(yield* Effect.flip(commitWith('too-low', [commitRight], 19_999))).toMatchObject(
+        denied('deny.amount_exceeds_ceiling'),
+      );
+      const forged = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema.fields.purchaseValue))({
+        ...commit.purchaseValue,
+        monetaryAmount: { ...commit.purchaseValue.monetaryAmount, amount: '199' },
+      });
+      expect(yield* Effect.flip(commitWith('forged', [commitRight], 25_000, forged))).toMatchObject({
+        code: 'order_commitment_conflict',
+      });
+      expect(yield* admin`select order_id from commerce_order.committed_orders`).toEqual([]);
+      expect(yield* admin`select domain_event_id from core.domain_events`).toEqual([]);
+      expect(yield* admin`select outbox_message_id from core.outbox_messages`).toEqual([]);
+      yield* Schema.decodeUnknownEffect(DirectReceiptSchema)(yield* commitWith('granted', [commitRight]));
+      expect(yield* admin`select order_id from commerce_order.committed_orders`).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(services)),
 );

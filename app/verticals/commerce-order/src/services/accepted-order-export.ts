@@ -8,9 +8,9 @@ import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { AcceptedOrdersResponseSchema } from '../../shared/apis/accepted-orders.ts';
 import type { AcceptedOrdersRequest } from '../../shared/apis/accepted-orders.ts';
 
-import { acceptedOrderColumns, acceptedOrderOf } from './accepted-order-read.ts';
+import { acceptedRows, acceptedOrderOf } from './accepted-order-read.ts';
 import type { StoredAcceptedOrder } from './accepted-order-read.ts';
-import { acceptanceBundles, commitmentAttempts, committedOrders } from '../db/schema.ts';
+import { committedOrders } from '../db/schema.ts';
 
 export class AcceptedOrderExportUnavailable extends Schema.TaggedError<AcceptedOrderExportUnavailable>()(
   'AcceptedOrderExportUnavailable',
@@ -196,26 +196,7 @@ const storedPage = Effect.fn('AcceptedOrders.read')(function* readAcceptedOrders
   const [[total], rows] = yield* Effect.all(
     [
       transaction.select({ value: count() }).from(committedOrders).where(selected).pipe(Effect.mapError(unavailable)),
-      transaction
-        .select(acceptedOrderColumns)
-        .from(committedOrders)
-        .innerJoin(
-          commitmentAttempts,
-          and(
-            eq(commitmentAttempts.tenantId, committedOrders.tenantId),
-            eq(commitmentAttempts.legalEntityId, committedOrders.legalEntityId),
-            eq(commitmentAttempts.attemptId, committedOrders.attemptId),
-          ),
-        )
-        .innerJoin(
-          acceptanceBundles,
-          and(
-            eq(acceptanceBundles.tenantId, commitmentAttempts.tenantId),
-            eq(acceptanceBundles.legalEntityId, commitmentAttempts.legalEntityId),
-            eq(acceptanceBundles.bundleId, commitmentAttempts.bundleId),
-            eq(acceptanceBundles.bundleHash, commitmentAttempts.bundleHash),
-          ),
-        )
+      acceptedRows(transaction)
         .where(selected)
         .orderBy(asc(committedOrders.orderNumber))
         .limit(request.limit)

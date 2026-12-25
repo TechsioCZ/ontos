@@ -1,3 +1,5 @@
+import { PrivacyOwnerScopeSchema } from '@app/shared-contracts';
+import { orderPrivacyCoverage } from '../../src/services/order-privacy.ts';
 import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
@@ -108,10 +110,15 @@ const seedOrder = Effect.fn('OrderRecordsTest.seedOrder')(function* seedOrder(
           bundleVersion: identity.bundleVersion,
         },
         committedAt: DateTime.formatIso(order.committedAt),
+        consumptionIntent: `consume:${order.key}`,
         orderRef: { ...gatewayOrderRef, resourceId: `order-${order.key}` },
       }),
       ...(order.orderNumber === undefined ? [] : [order.orderNumber, DateTime.formatIso(order.committedAt)]),
     ],
+  );
+  yield* admin.unsafe(
+    'insert into commerce_order.consumption_obligations(tenant_id,legal_entity_id,order_id,consumption_intent) values($1,$2,$3,$4)',
+    [...scope, `order-${order.key}`, `consume:${order.key}`],
   );
 });
 
@@ -249,6 +256,49 @@ it.layer(databaseLayer, { excludeTestServices: true, timeout: 120_000 })((suite)
       expect(restricted.orders[0]?.orderNumber).toBe('0000000002');
       expect(yield* orderNumbersOf(legalEntityId, firstPage)).toEqual(['0000000002']);
     }),
+  );
+  suite.effect(
+    'traces approved preparation copies by buyer and correlation even without an Attempt on the intent',
+    () =>
+      Effect.gen(function* approvedCopies() {
+        const { admin } = yield* OrderRecordsDatabase;
+        const legalEntityId = yield* freshLegalEntity;
+        const key = 'privacy';
+        yield* seedOrder(
+          admin,
+          {
+            buyerPrincipalId: gatewayBuyerPrincipalId,
+            committedAt: DateTime.makeUnsafe('2026-11-01T10:00:00Z'),
+            key,
+            legalEntityId,
+            orderNumber: '0000000001',
+          },
+          yield* bundleSnapshot,
+        );
+        for (const [buyer, intent] of [
+          [gatewayBuyerPrincipalId, 'preparation'],
+          [otherBuyer, 'unrelated'],
+        ] as const) {
+          yield* admin`insert into commerce_order.finalization_intents
+          (tenant_id,legal_entity_id,buyer_principal_id,stage,business_key,intent_id,input_hash,status,data)
+          values (${tenantId},${legalEntityId},${buyer},'PREPARE','attempt-privacy',${intent},repeat('a',64),'PENDING','{}')`;
+        }
+        yield* importInvoices(legalEntityId, [invoice('0000000001', 'FV1'), invoice('0000000001', 'FV2')]);
+        const request = yield* Schema.decodeUnknownEffect(PrivacyOwnerScopeSchema)({
+          controllerRef: legalEntityId,
+          ownerCapability: 'commerce.order',
+          requestedScopePartRefs: ['requests', 'retained'],
+          requestedScopeRef: 'order-privacy',
+          subject: { _tag: 'RESOLVED_DATA_SUBJECT', subjectRef: 'buyer' },
+          tenantId,
+          trustedLookupRefs: ['order-privacy'],
+        });
+        const coverage = yield* inScope(scopeOf(legalEntityId), (tx) => orderPrivacyCoverage(tx, request));
+        expect(coverage.coverageParts.map((part) => part.foundContentRefs)).toEqual([
+          ['data:preparation'],
+          ['invoices:0000000001:FV1', 'invoices:0000000001:FV2', 'consumption:consume:privacy'],
+        ]);
+      }),
   );
   suite.effect('numbers the Orders committed before the migration in commit order, per Legal Entity', () =>
     Effect.gen(function* backfill() {

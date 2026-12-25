@@ -43,6 +43,7 @@ const record = Effect.fn('Test.record')(function* record(withPrivacy: boolean) {
       bundleApprovalRequestId: null,
       buyerPrincipalId: null,
       committedAt: DateTime.toDateUtc(committedAt),
+      consumptionIntent: null,
       orderId,
       orderNumber,
       snapshot: {

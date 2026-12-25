@@ -20,6 +20,11 @@ const orderCommitmentStateEntrypoint = defineTenantModuleEntrypoint({
 
 export const orderCommitmentStateRead = defineRead(
   {
+    accessActor: {
+      callers: ['commerce-order'],
+      reason: 'The Order Gate must hold the subject rights for this purchase and seller.',
+      subject: 'rights',
+    },
     accessDeclaration: {
       key: 'commerce.order.commitment.read-state',
       kind: 'read',

@@ -103,6 +103,7 @@ interface Scope {
 const scopeOf = (table: typeof attempts | typeof orders | typeof bundles, scope: Scope) =>
   and(eq(table.tenantId, scope.tenantId), eq(table.legalEntityId, scope.legalEntityId));
 const proofJson = Schema.toCodecJson(DirectProofsSchema);
+const sameAuthority = Schema.toEquivalence(DirectOrderSchema.fields.authority);
 const sameProofs = Schema.toEquivalence(DirectProofsSchema);
 const sameBundle = Schema.toEquivalence(DirectBundleSchema);
 const sameBinding = (a: DirectBinding, b: DirectBinding) =>
@@ -411,6 +412,7 @@ export const directOrderPersistence = (
     if (order !== null) {
       if (
         expectedRevision !== order.expectedRevision ||
+        !sameAuthority(input.authority, order.authority) ||
         order.paymentAuthorizationId !== proofs.payment.authorizationId ||
         order.requestId !== proofs.requestId ||
         order.proofSetId !== proofs.proofSetId

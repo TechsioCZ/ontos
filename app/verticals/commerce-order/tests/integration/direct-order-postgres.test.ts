@@ -13,6 +13,7 @@ import { DateTime, Deferred, Effect, Fiber, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
+import { blockedOrderDeletion, orderCopyInventory, orderPrivacyCoverage } from '../../src/services/order-privacy.ts';
 import { orderMarketAffectedUseService } from '../../src/services/market-affected-use.service.ts';
 import { orderStaffRecordsOf } from '../../src/services/order-staff-records.ts';
 import { directOrderInput } from '../support/direct-order.ts';
@@ -62,6 +63,14 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         }
         expect(yield* request(scope, (s) => s.commit(commit))).toEqual({ first: false, result });
         expect(yield* history(scope)).toMatchObject([{ bundle: prepare.bundle }]);
+        const stored = yield* admin`select data, result from commerce_order.finalization_intents
+          where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and attempt_id=${binding.attemptId}`;
+        expect(stored).toEqual([
+          {
+            data: { binding, expectedRevision: proofs.expectedRevision, version: proofs.version },
+            result: yield* Schema.encodeEffect(CommitDirectSchema.fields.proofs)(proofs),
+          },
+        ]);
         const confirmedAt = DateTime.formatIso(yield* DateTime.now);
         const measure = yield* Schema.decodeUnknownEffect(PrivacyMeasureSchema)({
           expectedEvidenceRefs: [],
@@ -73,7 +82,7 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
           scope: {
             controllerRef: legalEntityId,
             ownerCapability: 'commerce.order',
-            requestedScopePartRefs: ['bundle', 'commit', 'proofs', 'responses', 'index'],
+            requestedScopePartRefs: Object.keys(orderCopyInventory),
             requestedScopeRef: orderId,
             subject: { _tag: 'ANONYMOUS_PRIVACY_CONTEXT', contextRef: 'context-1' },
             tenantId,
@@ -81,41 +90,67 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
           },
           sourceDecisionRef: 'decision-1',
           sourceDecisionRevision: '1',
-          targetContentRefs: [binding.bundleId, orderId, proofs.requestId],
+          targetContentRefs: [binding.bundleId, orderId, `data:${proofs.requestId}`, `result:${proofs.requestId}`],
         });
-        const coverage = yield* Schema.decodeUnknownEffect(PrivacyOwnerCoverageResultSchema)({
-          assessedAt: confirmedAt,
+        const assess = (owner: Scope, requestedScopePartRefs = measure.scope.requestedScopePartRefs) =>
+          inScope(owner, (tx) => orderPrivacyCoverage(tx, { ...measure.scope, requestedScopePartRefs }));
+        const coverage = yield* assess(scope);
+        expect(Schema.is(PrivacyOwnerCoverageResultSchema)(coverage)).toBe(true);
+        expect(coverage).toMatchObject({ contentStatus: 'FOUND', coverageStatus: 'PARTIAL' });
+        expect(coverage.coverageParts.map((part) => part.scopeRef)).toEqual(Object.keys(orderCopyInventory));
+        expect(
+          Object.fromEntries(coverage.coverageParts.map((part) => [part.scopeRef, part.foundContentRefs])),
+        ).toEqual({
+          attempt: [binding.attemptId],
+          bundle: [binding.bundleId],
+          commit: [orderId],
+          events: [],
+          history: [`history:${binding.attemptId}:1`, `history:${binding.attemptId}:2`],
+          index: [],
+          proofs: [`result:${proofs.requestId}`],
+          requests: [`data:${proofs.requestId}`],
+          responses: [],
+          retained: [],
+          sources: [],
+        });
+        expect(yield* assess(scope, ['bundle', 'commit', 'requests', 'proofs'])).toMatchObject({
           contentStatus: 'FOUND',
-          coverageParts: copies.map(([scopeRef, contentRef]) => ({
-            coverageStatus: 'COMPLETE',
-            evidenceRefs: [binding.bundleHash],
-            foundContentRefs: [contentRef],
-            observedAt: confirmedAt,
-            scopeRef,
-          })),
-          coverageStatus: 'PARTIAL',
-          evidenceRefs: [binding.bundleHash],
-          scope: measure.scope,
+          coverageStatus: 'COMPLETE',
         });
-        expect(Schema.is(PrivacyOwnerCoverageResultSchema)({ ...coverage, contentStatus: 'NO_DATA' })).toBe(false);
-        const outcome = yield* Schema.decodeUnknownEffect(PrivacyOwnerExecutionOutcomeSchema)({
-          affectedContentRefs: [],
-          confirmedAt,
-          evidenceRefs: [binding.bundleHash],
-          measureRef: measure.measureRef,
-          outcomeRef: 'outcome-1',
-          reason: 'immutable-order-records',
-          reconciliationRequired: false,
-          remainingContentRefs: measure.targetContentRefs,
-          scope: measure.scope,
-          sourceDecisionRef: measure.sourceDecisionRef,
-          sourceDecisionRevision: measure.sourceDecisionRevision,
-          status: 'BLOCKED',
+        const retained = yield* assess(scope, ['retained']);
+        expect(retained).toMatchObject({ contentStatus: 'NO_DATA', coverageStatus: 'COMPLETE' });
+        expect(Schema.is(PrivacyOwnerCoverageResultSchema)(retained)).toBe(true);
+        yield* admin`insert into commerce_order.order_cancellations
+          (tenant_id, legal_entity_id, order_id, invocation_id, dispatch_revision, line_id, previously_cancelled, principal_id, quantity, reason, shipped, unit)
+          values (${tenantId}, ${legalEntityId}, ${orderId}, 'cancel-1', '1', 'line-1', 0, ${actor.principalId}, 1, 'private reason', 0, 'pcs')`;
+        expect(yield* assess(scope, ['retained'])).toMatchObject({
+          contentStatus: 'FOUND',
+          coverageParts: [{ foundContentRefs: ['cancellations:cancel-1'] }],
+          coverageStatus: 'COMPLETE',
         });
+        for (const unresolved of [
+          yield* assess(scope, ['responses', 'index', 'unknown']),
+          yield* assess(scopeOf(tenantId, yield* uuid)),
+          yield* assess(scopeOf(yield* uuid, legalEntityId)),
+        ]) {
+          expect(unresolved).toMatchObject({
+            contentStatus: 'UNKNOWN',
+            coverageStatus: 'INDETERMINATE',
+            evidenceRefs: [],
+          });
+          expect(Schema.is(PrivacyOwnerCoverageResultSchema)({ ...unresolved, contentStatus: 'NO_DATA' })).toBe(false);
+        }
+        const outcome = blockedOrderDeletion(measure, yield* DateTime.now, 'outcome-1');
+        expect(Schema.is(PrivacyOwnerExecutionOutcomeSchema)(outcome)).toBe(true);
+        expect(
+          blockedOrderDeletion({ ...measure, intendedOutcome: 'RECTIFY' }, yield* DateTime.now, 'other'),
+        ).toBeUndefined();
         expect(measure.intendedOutcome).toBe('DELETE');
         expect(outcome).toMatchObject({
           affectedContentRefs: [],
-          remainingContentRefs: [binding.bundleId, orderId, proofs.requestId],
+          remainingContentRefs: measure.targetContentRefs,
+          sourceDecisionRef: measure.sourceDecisionRef,
+          sourceDecisionRevision: measure.sourceDecisionRevision,
           status: 'BLOCKED',
         });
       }),
@@ -167,6 +202,10 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
           { concurrency: 2 },
         );
         expect(left.first).not.toBe(right.first);
+        const changed = { ...commit, authority: { ...commit.authority, decision: 'REVOKED' as const } };
+        expect(yield* request(scope, (s) => s.commit(changed)).pipe(Effect.flip)).toMatchObject({
+          code: 'order_commitment_conflict',
+        });
         expect(left.result).toEqual(right.result);
         const { result } = left;
         expect(result.orderNumber).toBe('0000000001');

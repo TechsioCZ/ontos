@@ -59,6 +59,11 @@ const handleCommitOrder = Effect.fn('CommitOrder.handle')(function* handle(
 });
 export const commitOrderAction = defineAction(
   {
+    accessActor: {
+      callers: ['commerce-order'],
+      reason: 'The Order Gate must hold the subject rights for this purchase and seller.',
+      subject: 'rights',
+    },
     accessDeclaration: {
       amountInput: 'derived.purchaseValue',
       ephemeral: true,

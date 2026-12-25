@@ -36,6 +36,7 @@ it.effect('reads a Guest by its persisted number and rejects detached or tampere
       buyerPrincipalId: null,
       committedAt: DateTime.toDateUtc(committedAt),
       completedAt: null,
+      consumptionIntent: null,
       orderId,
       orderNumber,
       snapshot: {
@@ -61,6 +62,8 @@ it.effect('reads a Guest by its persisted number and rejects detached or tampere
       { orderNumber: '0000000042' },
       { bundleHash: 'f'.repeat(64) },
       { submissionId: 'other' },
+      { buyerPrincipalId: 'other' },
+      { consumptionIntent: 'wrong' },
       {
         bundle: yield* Schema.encodeEffect(Schema.toCodecJson(DirectBundleSchema))({
           ...bundle,
@@ -89,6 +92,7 @@ it.effect('reads a v1 proposal and keeps its approval state separate from the as
       buyerPrincipalId: bundle.buyerPrincipalId,
       committedAt: DateTime.toDateUtc(bundle.orderCommitmentTime),
       completedAt: DateTime.toDateUtc(bundle.orderCommitmentTime),
+      consumptionIntent: 'intent-1',
       legalEntityId,
       orderId,
       orderNumber,
@@ -97,6 +101,7 @@ it.effect('reads a v1 proposal and keeps its approval state separate from the as
         approvalRequestRef: bundle.approvalRequestRef,
         binding: { ...attempt.binding, bundleHash: bundle.bundleHash },
         committedAt: acceptedAt,
+        consumptionIntent: 'intent-1',
         orderRef,
       },
       submissionId: null,
@@ -111,6 +116,8 @@ it.effect('reads a v1 proposal and keeps its approval state separate from the as
       { legalEntityId: 'other' },
       { buyerPrincipalId: 'other' },
       { approvalRequestId: 'other' },
+      { consumptionIntent: null },
+      { consumptionIntent: 'wrong' },
       { snapshot: { acceptedAt, approvalRequestRef: bundle.approvalRequestRef, committedAt: acceptedAt, orderRef } },
       { snapshot: { ...row.snapshot, acceptedAt: '2020-01-01T00:00:00.000Z' } },
     ]) {

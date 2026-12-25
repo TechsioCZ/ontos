@@ -1,3 +1,4 @@
+import { AcceptedCommercialSchema } from '../../shared/domain/accepted-commercial.ts';
 import { AcceptedPurchaseSchema } from '../../shared/domain/accepted-purchase.ts';
 import type { OperationalScope } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
@@ -47,7 +48,7 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
   scope: OperationalScope,
   kind: 'GUEST' | 'RETAIL' | 'COUNTERPARTY' = 'GUEST',
   key = 'one',
-  scenario: 'card' | 'NET' | 'GROSS' | 'free' = 'card',
+  scenario: 'card' | 'NET' | 'GROSS' | 'free' | 'invoice' = 'card',
   channelId = 'channel-1',
 ) {
   const { legalEntityId, tenantId } = scope;
@@ -72,8 +73,37 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
     lines: scenario === 'NET' || scenario === 'GROSS' ? mixedLines(base) : base.lines,
     operationTime: DateTime.subtract(now, { seconds: 7 }),
   });
-  const commercial = commercialScenario(purchase, scenario, orderCommitmentTime);
-  const amountMinor = { card: 130_900, free: 121_000, GROSS: 33_200, NET: 34_851 }[scenario];
+  const current = commercialScenario(purchase, scenario === 'invoice' ? 'card' : scenario, orderCommitmentTime);
+  const original = current.payment.resolution;
+  const commercial =
+    scenario === 'invoice' && 'definition' in original
+      ? yield* Schema.decodeUnknownEffect(Schema.toType(AcceptedCommercialSchema))({
+          ...current,
+          payment: {
+            ...current.payment,
+            method: 'DEFERRED_INVOICE',
+            methodRef: 'invoice',
+            name: 'Faktura',
+            resolution: {
+              ...original,
+              definition: {
+                ...original.definition,
+                code: 'NET30',
+                compatibilityId: 'net30',
+                name: '30 dní',
+                semantics: {
+                  calculationRuleVersion: 2,
+                  calendarRule: 'CALENDAR_DAYS',
+                  days: 30,
+                  dueDateAnchor: 'INVOICE_ISSUE_DATE',
+                  kind: 'NET_DAYS',
+                },
+              },
+            },
+          },
+        })
+      : current;
+  const amountMinor = { card: 130_900, free: 121_000, GROSS: 33_200, invoice: 130_900, NET: 34_851 }[scenario];
   const selections = purchase.lines.map(
     ({ occurrenceId, quantity, selectionId, selectionRevision, set, unit }, index) => ({
       componentVariantIds: set?.components.map((part) => part.variant.id) ?? [],
@@ -157,12 +187,15 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
         ...times,
         amountMinor,
         authorizationId: 'authorization-1',
-        condition: {
-          _tag: 'PREPAID_COLLECTION',
-          collectOperationId: 'collect-1',
-          coverageRevision: 2,
-          coveredMinor: amountMinor,
-        },
+        condition:
+          scenario === 'invoice'
+            ? { _tag: 'DEFERRED_NET_DAYS', entitlementEvidenceRef: 'terms-1', netDays: 30 }
+            : {
+                _tag: 'PREPAID_COLLECTION',
+                collectOperationId: 'collect-1',
+                coverageRevision: 2,
+                coveredMinor: amountMinor,
+              },
         currency: 'CZK',
         issuer: 'commerce.payment',
         method,

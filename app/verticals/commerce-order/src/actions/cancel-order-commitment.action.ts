@@ -31,6 +31,11 @@ const handleCancelOrderCommitment = Effect.fn('CancelOrderCommitment.handle')(fu
 });
 export const cancelOrderCommitmentAction = defineAction(
   {
+    accessActor: {
+      callers: ['commerce-order'],
+      reason: 'The Order Gate must hold the subject rights for this purchase and seller.',
+      subject: 'rights',
+    },
     accessDeclaration: {
       key: 'commerce.order.commitment.cancel',
       kind: 'action',

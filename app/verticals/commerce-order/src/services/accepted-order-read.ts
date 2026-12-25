@@ -1,17 +1,19 @@
+import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Schema } from 'effect';
 
-import { DirectBindingSchema, DirectOrderSchema } from '../../shared/domain/direct-order.ts';
+import { DirectBindingSchema, DirectOrderSchema, validDirectPurchase } from '../../shared/domain/direct-order.ts';
 import {
   CommittedOrderSchema,
   OrderAcceptanceBundleSchema,
   OrderCommitmentRejected,
 } from '../../shared/domain/order-commitment.ts';
 import { OrderRefSchema } from '../../shared/resources/order.ts';
-import { acceptanceBundles, committedOrders } from '../db/schema.ts';
+import { acceptanceBundles, commitmentAttempts, committedOrders, consumptionObligations } from '../db/schema.ts';
 import { hashOrderIdentity } from './order-commitment-persistence.ts';
 import { decodeDirectBundle } from './direct-order-persistence.ts';
 
-export const acceptedOrderColumns = {
+const acceptedOrderColumns = {
   approvalRequestId: committedOrders.approvalRequestId,
   attemptId: committedOrders.attemptId,
   bundle: acceptanceBundles.snapshot,
@@ -19,7 +21,10 @@ export const acceptedOrderColumns = {
   bundleHash: acceptanceBundles.bundleHash,
   bundleId: acceptanceBundles.bundleId,
   buyerPrincipalId: acceptanceBundles.buyerPrincipalId,
+  commitmentCorrelationId: commitmentAttempts.commitmentCorrelationId,
   committedAt: committedOrders.committedAt,
+  completedAt: consumptionObligations.completedAt,
+  consumptionIntent: consumptionObligations.consumptionIntent,
   legalEntityId: committedOrders.legalEntityId,
   orderId: committedOrders.orderId,
   orderNumber: committedOrders.orderNumber,
@@ -27,6 +32,36 @@ export const acceptedOrderColumns = {
   submissionId: committedOrders.submissionId,
   tenantId: committedOrders.tenantId,
 };
+
+export const acceptedRows = (transaction: ScopedTransactionExecutor) =>
+  transaction
+    .select(acceptedOrderColumns)
+    .from(committedOrders)
+    .innerJoin(
+      commitmentAttempts,
+      and(
+        eq(commitmentAttempts.tenantId, committedOrders.tenantId),
+        eq(commitmentAttempts.legalEntityId, committedOrders.legalEntityId),
+        eq(commitmentAttempts.attemptId, committedOrders.attemptId),
+      ),
+    )
+    .innerJoin(
+      acceptanceBundles,
+      and(
+        eq(acceptanceBundles.tenantId, commitmentAttempts.tenantId),
+        eq(acceptanceBundles.legalEntityId, commitmentAttempts.legalEntityId),
+        eq(acceptanceBundles.bundleId, commitmentAttempts.bundleId),
+        eq(acceptanceBundles.bundleHash, commitmentAttempts.bundleHash),
+      ),
+    )
+    .leftJoin(
+      consumptionObligations,
+      and(
+        eq(consumptionObligations.tenantId, committedOrders.tenantId),
+        eq(consumptionObligations.legalEntityId, committedOrders.legalEntityId),
+        eq(consumptionObligations.orderId, committedOrders.orderId),
+      ),
+    );
 
 export interface StoredAcceptedOrder {
   readonly approvalRequestId: string | null;
@@ -37,6 +72,7 @@ export interface StoredAcceptedOrder {
   readonly bundleId: string;
   readonly buyerPrincipalId: string | null;
   readonly committedAt: Date;
+  readonly consumptionIntent: string | null;
   readonly legalEntityId: string;
   readonly orderId: string;
   readonly orderNumber: string;
@@ -60,6 +96,7 @@ const TimesSchema = Schema.Struct({
 const LegacyCommitSchema = Schema.Struct({
   approvalRequestRef: CommittedOrderSchema.fields.approvalRequestRef,
   binding: CommittedOrderSchema.fields.binding,
+  consumptionIntent: CommittedOrderSchema.fields.consumptionIntent,
   orderRef: OrderRefSchema,
 });
 const LegacyBundleSchema = Schema.Struct({
@@ -95,9 +132,11 @@ const validateLegacy = Effect.fn('AcceptedOrder.validateLegacy')(function* valid
   const {
     approvalRequestRef,
     binding,
+    consumptionIntent,
     orderRef: storedRef,
   } = yield* Schema.decodeUnknownEffect(LegacyCommitSchema)(row.snapshot);
   if (
+    consumptionIntent !== row.consumptionIntent ||
     !matches(storedRef, row.orderId) ||
     !matches(binding.attemptRef, row.attemptId) ||
     !matches(binding.bundleRef, row.bundleId) ||
@@ -141,6 +180,11 @@ export const acceptedOrderOf = Effect.fn('AcceptedOrder.read')(function* accepte
   const { purchase } = bundle;
   const { binding } = commit;
   if (
+    row.consumptionIntent !== null ||
+    row.approvalRequestId !== null ||
+    row.bundleApprovalRequestId !== null ||
+    row.buyerPrincipalId !== purchase.buyer.principalId ||
+    DateTime.isLessThan(commit.committedAt, commit.acceptedAt) ||
     row.submissionId !== purchase.submissionId ||
     DateTime.formatIso(commit.acceptedAt) !== bundle.orderCommitmentTime ||
     commit.orderNumber !== row.orderNumber ||
@@ -148,13 +192,10 @@ export const acceptedOrderOf = Effect.fn('AcceptedOrder.read')(function* accepte
     commit.orderRef.resourceId !== row.orderId ||
     binding.tenantId !== row.tenantId ||
     binding.legalEntityId !== row.legalEntityId ||
-    binding.continuityId !== purchase.authority.proof.id ||
+    !validDirectPurchase(bundle, binding) ||
     binding.attemptId !== row.attemptId ||
     binding.bundleHash !== row.bundleHash ||
-    binding.bundleId !== row.bundleId ||
-    binding.submissionId !== purchase.submissionId ||
-    purchase.tenantId !== row.tenantId ||
-    purchase.legalEntityId !== row.legalEntityId
+    binding.bundleId !== row.bundleId
   ) {
     return yield* invalid();
   }
