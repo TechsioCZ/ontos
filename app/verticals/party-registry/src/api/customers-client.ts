@@ -47,7 +47,7 @@ export const listCustomerPage = (request: CustomerListRequest = {}) =>
 
 /** Current CUSTOMER Counterparties of the selected Legal Entity, oldest first. */
 export const listCustomers = (request: CustomerListRequest = {}) =>
-  listCustomerPage(request).pipe(Effect.map(({ items }) => items));
+  listCustomerPage({ ...request, stats: false }).pipe(Effect.map(({ items }) => items));
 
 export interface CreateCustomerAddress {
   readonly city?: string;

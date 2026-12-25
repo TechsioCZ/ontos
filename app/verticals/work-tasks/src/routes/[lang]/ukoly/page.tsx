@@ -126,7 +126,9 @@ type CommandOutcome =
 /** Current CUSTOMER Counterparties of the selected Legal Entity through Party Registry's customer-list read. */
 const listCustomers = () =>
   Effect.all([Random.nextInt, Random.nextInt], { concurrency: 1 }).pipe(
-    Effect.flatMap(([first, second]) => executeCustomerList({}, `party-registry:customer-list:${first}:${second}`)),
+    Effect.flatMap(([first, second]) =>
+      executeCustomerList({ stats: false }, `party-registry:customer-list:${first}:${second}`),
+    ),
     Effect.map(({ items }) => items),
   );
 

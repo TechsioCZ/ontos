@@ -462,7 +462,7 @@ const makePartyIntake = (scope: PartyIntakeRequest) => {
   const customers = Effect.gen(function* loadCustomers() {
     const { credential, options } = yield* assertion(REGISTRY);
     const list = yield* executeCustomerListWithAuthorization(
-      { includeArchived: false, limit: 500 },
+      { includeArchived: false, limit: 500, stats: false },
       credential,
       correlationId,
       options,

@@ -82,7 +82,7 @@ export const clientIntakeOwnerFixture = Effect.fn('ClientIntakeTest.ownerFixture
       });
     }
     if (path === '/party-registry-api/reads/customer-list') {
-      expect(await wire.json()).toEqual({ includeArchived: false, limit: 500 });
+      expect(await wire.json()).toEqual({ includeArchived: false, limit: 500, stats: false });
       expect(wire.headers.get('authorization')).toBe('Bearer intake-unit-registry-assertion');
       expect(wire.headers.get('x-ontos-composition-revision')).toBe(revision);
       return Response.json({
