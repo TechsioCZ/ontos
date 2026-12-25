@@ -101,7 +101,7 @@ const loadProducts = Effect.fn('Finance.referenceProducts')(function* loadProduc
     return { failed: false, items: [] } satisfies FinanceProducts;
   }
   const products = yield* executeMerchandiseRecords(
-    { view: { companyTotals: [], limit: 250, ordersLimit: 0, summary: true } },
+    { view: { limit: 250, ordersLimit: 0, summary: true, totals: [] } },
     'finance-billing.products',
   ).pipe(Effect.result);
   return (

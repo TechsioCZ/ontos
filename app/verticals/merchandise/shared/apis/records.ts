@@ -107,7 +107,7 @@ export type LedgerMovement = typeof LedgerMovementSchema.Type;
 const CompanyCountSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /**
- * The company totals of `companyTotals: ['orders']`.
+ * The company totals of `totals: ['companyOrders']`.
  * - orderCount: all orders; openOrderValueMinor: totalMinor of open CZK orders (market orders in another currency excluded)
  * - erpReportedOrderCount: orders whose ERP import the integrator has reported; > 0 means unreported ones wait
  */
@@ -118,7 +118,7 @@ export const OrderTotalsSchema = Schema.Struct({
 export type OrderTotals = typeof OrderTotalsSchema.Type;
 
 /**
- * The company totals of `companyTotals: ['products']`, over the products that are not archived.
+ * The company totals of `totals: ['companyProducts']`, over the products that are not archived.
  * - productCount: all of them; lowStockCount: those at or below their threshold
  * - stockValueMinor: sum of stockOnHand * currentPriceMinor (signed)
  * - symmyProductCount: those imported through Symmy; the list offers its filter when > 0
@@ -133,20 +133,19 @@ export const ProductTotalsSchema = Schema.Struct({
 });
 export type ProductTotals = typeof ProductTotalsSchema.Type;
 
-/** Both groups: the company totals of `companyTotals: ['orders', 'products']`. */
-export const CompanyTotalsSchema = Schema.Struct({
-  ...OrderTotalsSchema.fields,
-  ...ProductTotalsSchema.fields,
-  indicators: Schema.Struct({
-    ...OrderTotalsSchema.fields.indicators.fields,
-    ...ProductTotalsSchema.fields.indicators.fields,
-  }),
-});
-export type CompanyTotals = typeof CompanyTotalsSchema.Type;
+/** The number of all orders the read's filters match (`totals: ['matchingOrders']`). */
+export const MatchingOrdersSchema = Schema.Struct({ totalOrders: Schema.Int });
+/** The number of all products the read's filters match (`totals: ['matchingProducts']`). */
+export const MatchingProductsSchema = Schema.Struct({ totalProducts: Schema.Int });
 
-/** A group of company totals a staff read may ask for. */
-export const CompanyTotalsGroupSchema = Schema.Literals(['orders', 'products']);
-export type CompanyTotalsGroup = typeof CompanyTotalsGroupSchema.Type;
+/** A total a staff read may ask for. */
+export const RecordsTotalSchema = Schema.Literals([
+  'companyOrders',
+  'companyProducts',
+  'matchingOrders',
+  'matchingProducts',
+]);
+export type RecordsTotal = typeof RecordsTotalSchema.Type;
 
 /**
  * Optional filters. Every collection is bounded: no read returns the whole catalog.
@@ -170,16 +169,18 @@ export type CompanyTotalsGroup = typeof CompanyTotalsGroupSchema.Type;
  *   the path label of the listed products' categories and of `categoryId` (detail and selected filter value).
  *   `includeProductCategories`: `hasCategoryTree`, and when the company has no tree the distinct product
  *   category labels with counts (filter with `category`).
- * - company totals (`companyTotals`): the answer's totals over the whole company; they ignore every filter.
+ * - totals (`totals`): company totals cover the whole company and ignore every filter; `totalProducts` and
+ *   `totalOrders` count what the filters match, whatever the page size.
  */
 export const RecordsViewSchema = Schema.Struct({
   /**
-   * Staff reads: the whole-company totals the answer carries: `orders` as in {@link OrderTotalsSchema}, `products` as
-   * in {@link ProductTotalsSchema}. Each group reads every order or product of the company, so a caller names only
-   * the groups it shows and `[]` when it shows none. A read that does not say gets both.
+   * Staff reads: the totals the answer carries: `companyOrders` ({@link OrderTotalsSchema}), `companyProducts`
+   * ({@link ProductTotalsSchema}), `matchingOrders` (`totalOrders`) and `matchingProducts` (`totalProducts`). Each one
+   * may read every order or product of the company, so a caller names only those it shows and `[]` when it shows none.
+   * A read that does not say gets all four.
    */
-  companyTotals: Schema.optionalKey(Schema.Array(CompanyTotalsGroupSchema)),
   storefrontCatalogSettings: Schema.optionalKey(Schema.Boolean),
+  totals: Schema.optionalKey(Schema.Array(RecordsTotalSchema)),
   /** Trusted storefront server supplies the verified portal subject, never a browser-supplied identity. */
   storefrontCheckout: Schema.optionalKey(Schema.Boolean),
   storefrontCustomerCarts: Schema.optionalKey(CartLookupSchema),
@@ -308,10 +309,10 @@ export type RecordsRequestEncoded = typeof RecordsRequestSchema.Encoded;
 
 /**
  * `products` carries derived stock fields; `movements` and `orders` are raw ledger and snapshot rows, each bounded
- * by the view (see `RecordsViewSchema`). `indicators`, `erpReportedOrderCount` and `symmyProductCount` are company
- * totals: a staff answer carries only the groups `companyTotals` asked for, so an absent one was not asked for and is
- * never a zero. A screen that shows them reads through `executeRecordsWithOrderTotals` or
- * `executeRecordsWithCompanyTotals`, whose answers always have them.
+ * by the view (see `RecordsViewSchema`). `indicators`, `erpReportedOrderCount`, `symmyProductCount`, `totalOrders` and
+ * `totalProducts` are totals: a staff answer carries only those `totals` asked for, so an absent one was not asked for
+ * and is never a zero. A screen that shows one reads through the function of `records-consumer.ts` whose answer always
+ * has it.
  */
 export const RecordsResponseSchema = Schema.Struct({
   checkout: Schema.optionalKey(
@@ -357,19 +358,19 @@ export const RecordsResponseSchema = Schema.Struct({
   total: Schema.optionalKey(Schema.Int),
   totalOrders: Schema.optionalKey(Schema.Int),
   totalProducts: Schema.optionalKey(Schema.Int),
-  /** Staff reads with the `products` totals, see {@link ProductTotalsSchema}. */
-  symmyProductCount: Schema.optionalKey(CompanyTotalsSchema.fields.symmyProductCount),
-  /** Staff reads with the `orders` totals, see {@link OrderTotalsSchema}. */
-  erpReportedOrderCount: Schema.optionalKey(CompanyTotalsSchema.fields.erpReportedOrderCount),
+  /** Staff reads with `companyProducts`, see {@link ProductTotalsSchema}. */
+  symmyProductCount: Schema.optionalKey(ProductTotalsSchema.fields.symmyProductCount),
+  /** Staff reads with `companyOrders`, see {@link OrderTotalsSchema}. */
+  erpReportedOrderCount: Schema.optionalKey(OrderTotalsSchema.fields.erpReportedOrderCount),
   /** AKROS administrators may reset the company's demo data to its baseline (ResetDemoData). */
   canResetDemo: Schema.optionalKey(Schema.Boolean),
   indicators: Schema.optionalKey(
     Schema.Struct({
-      lowStockCount: Schema.optionalKey(CompanyTotalsSchema.fields.indicators.fields.lowStockCount),
-      openOrderValueMinor: Schema.optionalKey(CompanyTotalsSchema.fields.indicators.fields.openOrderValueMinor),
-      orderCount: Schema.optionalKey(CompanyTotalsSchema.fields.indicators.fields.orderCount),
-      productCount: Schema.optionalKey(CompanyTotalsSchema.fields.indicators.fields.productCount),
-      stockValueMinor: Schema.optionalKey(CompanyTotalsSchema.fields.indicators.fields.stockValueMinor),
+      lowStockCount: Schema.optionalKey(ProductTotalsSchema.fields.indicators.fields.lowStockCount),
+      openOrderValueMinor: Schema.optionalKey(OrderTotalsSchema.fields.indicators.fields.openOrderValueMinor),
+      orderCount: Schema.optionalKey(OrderTotalsSchema.fields.indicators.fields.orderCount),
+      productCount: Schema.optionalKey(ProductTotalsSchema.fields.indicators.fields.productCount),
+      stockValueMinor: Schema.optionalKey(ProductTotalsSchema.fields.indicators.fields.stockValueMinor),
     }),
   ),
   movements: Schema.Array(LedgerMovementSchema),
@@ -413,10 +414,6 @@ export const RecordsResponseSchema = Schema.Struct({
   taxRatesSource: Schema.optionalKey(Schema.OptionFromNullOr(Schema.Literals(['MIGRATION', 'TAX']))),
 });
 export type RecordsResponse = typeof RecordsResponseSchema.Type;
-/** The answer of a read that asked for the company's order totals. */
-export type RecordsWithOrderTotals = RecordsResponse & OrderTotals;
-/** The answer of a read that asked for all company totals. */
-export type RecordsWithCompanyTotals = RecordsResponse & CompanyTotals;
 
 export const RecordsAuthenticationProblemSchema = makeProblemDetailsSchema('RecordsAuthenticationProblem', 401);
 export const RecordsInvalidProblemSchema = makeProblemDetailsSchema('RecordsInvalidProblem', 400);

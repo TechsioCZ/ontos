@@ -72,6 +72,7 @@ const records = Schema.decodeSync(RecordsResponseSchema)({
   revision: 7,
   symmyProductCount: 0,
   totalOrders: 1,
+  totalProducts: 0,
 });
 const reads: string[] = [];
 const Api = RecordsApi.prefix('/merchandise-api');

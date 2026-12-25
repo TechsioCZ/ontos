@@ -65,7 +65,6 @@ import type {
 } from '@app/merchandise-storefront-contracts/storefront-records';
 import { AKROS_STOREFRONT_ORIGIN, SHOP_STOREFRONT_ORIGIN, productHref } from '../../shared/storefront-urls.ts';
 import { productStorefrontOf } from './product-storefront.ts';
-import { CompanyTotalsGroupSchema } from '../../shared/apis/records.ts';
 import type {
   MerchandiseState,
   ProductRecord,
@@ -152,6 +151,7 @@ import {
   categoryTrailsOf,
   categoryTree,
   storefrontListedProducts,
+  asksTotal,
   companyOrderTotals,
   companyProductTotals,
   hasCategoryTree,
@@ -412,7 +412,7 @@ type CatalogReadMetadata = Pick<
 type HeadReadOptions = NonNullable<Parameters<typeof loadHead>[2]>;
 interface OrderReadPage {
   readonly orders: RecordsResponse['orders'];
-  readonly total?: number;
+  readonly total?: number | undefined;
 }
 
 const ORDER_MISSING = 'Objednávka neexistuje';
@@ -5744,7 +5744,7 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
 /** Staff page fields: the next offset when products remain, and whether the detail variant budget cut the page short. */
 const withStaffPageFields = (
   response: RecordsResponse,
-  page: { readonly nextOffset: number | undefined; readonly truncatedByBudget: boolean },
+  page: { readonly nextOffset?: number | undefined; readonly truncatedByBudget: boolean },
 ): RecordsResponse => {
   const fields = { productsTruncatedByBudget: page.truncatedByBudget };
   return page.nextOffset === undefined
@@ -6399,13 +6399,12 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         'hasOlderMovements' | 'movements'
       >;
     });
-    /** The company totals a staff read asks for; only the groups it names are read and answered. */
+    /** The company totals a staff read asks for; only those are read and answered. */
     const readCompanyTotals = Effect.fn('Merchandise.readCompanyTotals')(function* readCompanyTotals(
       view: RecordsView,
     ) {
-      const { companyTotals = CompanyTotalsGroupSchema.literals } = view;
-      const products = companyTotals.includes('products') ? yield* companyProductTotals(transaction, store) : undefined;
-      const orders = companyTotals.includes('orders') ? yield* companyOrderTotals(transaction, store) : undefined;
+      const products = asksTotal(view, 'companyProducts') ? yield* companyProductTotals(transaction, store) : undefined;
+      const orders = asksTotal(view, 'companyOrders') ? yield* companyOrderTotals(transaction, store) : undefined;
       return products === undefined && orders === undefined
         ? {}
         : { ...products, ...orders, indicators: { ...products?.indicators, ...orders?.indicators } };
@@ -6657,10 +6656,11 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         orders: [...orderList.orders],
         products: [...page.products],
         revision: head.revision,
-        totalProducts: page.total,
       } satisfies RecordsResponse;
       // Staff only: the storefront answer never says the detail variant budget cut its page short.
-      const pagedResponse = staff ? withStaffPageFields(recordsResponse, page) : recordsResponse;
+      const listedResponse = staff ? withStaffPageFields(recordsResponse, page) : recordsResponse;
+      const pagedResponse =
+        page.total === undefined ? listedResponse : { ...listedResponse, totalProducts: page.total };
       const withSettings =
         view.storefrontCatalogSettings === true
           ? { ...pagedResponse, storefrontCatalogSettings: head.storefrontCatalogSettings }

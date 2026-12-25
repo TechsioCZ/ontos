@@ -85,6 +85,8 @@ const responseOf = (rows: typeof products) =>
     products: rows,
     revision: REVISION,
     symmyProductCount: 0,
+    totalOrders: 0,
+    totalProducts: 0,
   });
 
 /** Every records read the page sent; a detail read names its product. */

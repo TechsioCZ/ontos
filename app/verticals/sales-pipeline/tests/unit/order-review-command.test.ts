@@ -109,7 +109,7 @@ it.live('sends the human decision to the published narrow client with fresh revi
     expect({ idempotencyKey: received?.idempotencyKey }).toEqual({ idempotencyKey: received?.correlation });
     expect(records).toContainEqual({
       correlation: `${received?.correlation}:revision`,
-      payload: { view: { limit: 0, ordersLimit: 0 } },
+      payload: { view: { limit: 0, ordersLimit: 0, totals: [] } },
     });
   }).pipe(Effect.provide(network)),
 );

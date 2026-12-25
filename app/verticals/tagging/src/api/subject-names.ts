@@ -88,11 +88,11 @@ const readNames = (kind: SubjectKind, ids: readonly SubjectId[]) =>
         correlation('product').pipe(
           Effect.flatMap((id) =>
             readMerchandiseRecords(id, {
-              companyTotals: [],
               limit: ID_BATCH,
               ordersLimit: 0,
               productIds,
               summary: true,
+              totals: [],
             }),
           ),
           Effect.map(({ products }) => products),
@@ -110,9 +110,7 @@ const readNames = (kind: SubjectKind, ids: readonly SubjectId[]) =>
     Match.when('order', () =>
       inBatches(ids, (orderIds) =>
         correlation('order').pipe(
-          Effect.flatMap((id) =>
-            readMerchandiseRecords(id, { companyTotals: [], limit: 0, orderIds, ordersLimit: ID_BATCH }),
-          ),
+          Effect.flatMap((id) => readMerchandiseRecords(id, { limit: 0, orderIds, ordersLimit: ID_BATCH, totals: [] })),
           Effect.map(({ orders }) => orders),
         ),
       ).pipe(

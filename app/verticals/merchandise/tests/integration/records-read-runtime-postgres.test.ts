@@ -114,21 +114,32 @@ it.live(
         expect(stockedRead.revision).toBe(stockedRevision);
         expect(stockedRead.products.length).toBeGreaterThan(0);
 
-        // Company totals: a read that does not say gets all of them (a page of the previous release never says); one that
-        // names groups gets exactly those, with the same numbers and the same rows.
-        const { erpReportedOrderCount, indicators, symmyProductCount, ...rows } = stockedRead;
-        expect(indicators).toMatchObject({ orderCount: 1, productCount: stockedRead.totalProducts });
+        // Totals: a read that does not say gets all of them (an open tab of the previous release never says); one that
+        // names some gets exactly those, with the same numbers and the same rows.
+        const { erpReportedOrderCount, indicators, symmyProductCount, totalOrders, totalProducts, ...rows } =
+          stockedRead;
+        expect(indicators).toMatchObject({ orderCount: totalOrders, productCount: totalProducts });
         expect({ erpReportedOrderCount, symmyProductCount }).toEqual({
           erpReportedOrderCount: 0,
           symmyProductCount: 0,
         });
-        expect(yield* readRecords(stocked, { view: { companyTotals: [] } })).toEqual(rows);
-        expect(yield* readRecords(stocked, { view: { companyTotals: ['orders'] } })).toEqual({
+        expect(yield* readRecords(stocked, { view: { totals: [] } })).toEqual(rows);
+        expect(yield* readRecords(stocked, { view: { totals: ['companyOrders', 'matchingOrders'] } })).toEqual({
           ...rows,
           erpReportedOrderCount,
           indicators: { openOrderValueMinor: indicators?.openOrderValueMinor, orderCount: indicators?.orderCount },
+          totalOrders,
         });
-        expect(yield* readRecords(stocked, { view: { companyTotals: ['products', 'orders'] } })).toEqual(stockedRead);
+        expect(
+          yield* readRecords(stocked, {
+            view: { totals: ['companyOrders', 'companyProducts', 'matchingOrders', 'matchingProducts'] },
+          }),
+        ).toEqual(stockedRead);
+        // A count alone, without a single row of its kind.
+        const counted = yield* readRecords(stocked, {
+          view: { limit: 0, ordersLimit: 0, totals: ['matchingOrders', 'matchingProducts'] },
+        });
+        expect(counted).toMatchObject({ orders: [], products: [], totalOrders, totalProducts });
 
         // A company that never had a head: an empty catalog at revision 0 for staff and the storefront view alike.
         const emptyRead = yield* readRecords(empty, staffView);

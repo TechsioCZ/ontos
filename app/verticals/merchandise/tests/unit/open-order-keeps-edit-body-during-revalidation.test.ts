@@ -71,6 +71,8 @@ const response = (note: string) =>
     ],
     revision: note === 'Before' ? 7 : 8,
     symmyProductCount: 0,
+    totalOrders: 0,
+    totalProducts: 0,
   });
 let note = 'Before';
 let gate: Deferred.Deferred<boolean> | null;

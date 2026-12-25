@@ -1,6 +1,6 @@
 // @rstest-environment happy-dom
-// Which company totals each staff screen asks the records read for, against the real page stores and the owner's HTTP
-// contract. The owner here answers exactly the asked groups, as the real one does.
+// Which totals each staff screen asks the records read for, against the real page stores and the owner's HTTP
+// contract. The owner here answers exactly the asked ones, as the real one does.
 import {
   browserNetwork,
   pinTestDocument,
@@ -12,7 +12,7 @@ import { Effect, Schema } from 'effect';
 import { beforeEach, expect, it } from 'effect-rstest';
 import { OrderSchema, ProductRecordSchema, RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { RecordsResponse, RecordsView } from '../../shared/apis/records.ts';
-import { executeRecords, executeRecordsWithOrderTotals } from '../../src/api/records-consumer.ts';
+import { executeOrderListRecords, executeRecords } from '../../src/api/records-consumer.ts';
 import { erpReportingOf } from '../../src/routes/[lang]/prodej/objednavky/order-erp-import.ts';
 import {
   firstOrdersPage,
@@ -85,14 +85,22 @@ const productTotals = {
   symmyProductCount: 2,
 };
 
-/** The company totals every records read named, in the order the reads arrived. */
-const asked: RecordsView['companyTotals'][] = [];
+/** The totals every records read named, in the order the reads arrived. */
+const asked: RecordsView['totals'][] = [];
 /** What the owner answers with beside its rows; a test may replace it to answer less than it was asked for. */
 const owner = { totalsOf: (_view: RecordsView): Partial<RecordsResponse> => ({}) };
-const askedTotals = ({ companyTotals = [] }: RecordsView): Partial<RecordsResponse> => {
-  const orders = companyTotals.includes('orders') ? orderTotals : undefined;
-  const products = companyTotals.includes('products') ? productTotals : undefined;
-  return { ...orders, ...products, indicators: { ...orders?.indicators, ...products?.indicators } };
+const askedTotals = ({ totals = [] }: RecordsView): Partial<RecordsResponse> => {
+  const orders = totals.includes('companyOrders') ? orderTotals : undefined;
+  const products = totals.includes('companyProducts') ? productTotals : undefined;
+  const matchingOrders = totals.includes('matchingOrders') ? { totalOrders: 4 } : undefined;
+  const matchingProducts = totals.includes('matchingProducts') ? { totalProducts: 6 } : undefined;
+  return {
+    ...orders,
+    ...products,
+    ...matchingOrders,
+    ...matchingProducts,
+    indicators: { ...orders?.indicators, ...products?.indicators },
+  };
 };
 
 const OwnerRecordsApi = RecordsApi.prefix('/merchandise-api');
@@ -103,8 +111,8 @@ const network = browserNetwork(
     HttpApiBuilder.group(OwnerRecordsApi, 'records', (group) =>
       group.handle('execute', ({ payload: { view = {} } }) =>
         Effect.sync(() => {
-          asked.push(view.companyTotals);
-          return { ...rows, orders: [order], products: [product], totalOrders: 1, ...owner.totalsOf(view) };
+          asked.push(view.totals);
+          return { ...rows, orders: [order], products: [product], ...owner.totalsOf(view) };
         }),
       ),
     ),
@@ -120,7 +128,8 @@ it.live('the order list and the full order page ask for the order totals only', 
   Effect.gen(function* orderList() {
     yield* pinTestDocument;
     const page = yield* ordersPageData.read({ legalEntityId, query: firstOrdersPage(1) });
-    expect(asked).toEqual([['orders']]);
+    expect(asked).toEqual([['companyOrders', 'matchingOrders']]);
+    expect(page.totalOrders).toBe(4);
     expect(page.indicators).toEqual(orderTotals.indicators);
     expect(erpReportingOf(page)).toBe(true);
   }).pipe(Effect.provide(network)),
@@ -130,20 +139,28 @@ it.live('the product list asks for the order and the product totals', () =>
   Effect.gen(function* productList() {
     yield* pinTestDocument;
     const page = yield* productListData.read({ legalEntityId, query: firstProductPage(25) });
-    expect(asked).toEqual([['orders', 'products']]);
+    expect(asked).toEqual([['companyOrders', 'companyProducts', 'matchingProducts']]);
+    expect(page.totalProducts).toBe(6);
     expect(page.indicators).toEqual({ ...orderTotals.indicators, ...productTotals.indicators });
     expect(page.symmyProductCount).toBe(2);
   }).pipe(Effect.provide(network)),
 );
 
-it.live('opening an order or a product, the order counts and the category filter ask for no company totals', () =>
+it.live('the counts of cancelled and shipped orders ask only for the number of matching orders', () =>
+  Effect.gen(function* orderCounts() {
+    yield* pinTestDocument;
+    expect(yield* orderCountsData.read(legalEntityId)).toEqual({ cancelled: 4, shipped: 4 });
+    expect(asked).toEqual([['matchingOrders'], ['matchingOrders']]);
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('opening an order or a product and the category filter ask for no totals', () =>
   Effect.gen(function* detailReads() {
     yield* pinTestDocument;
     yield* orderDetailData.read({ orderId: order.id, scope: 'scope-1' });
     yield* productDetailData.read({ legalEntityId, productId: product.id });
-    yield* orderCountsData.read(legalEntityId);
     yield* categoryChoicesData.read(legalEntityId);
-    expect(asked.length).toBeGreaterThanOrEqual(7);
+    expect(asked.length).toBeGreaterThanOrEqual(5);
     expect(asked.every((groups) => groups?.length === 0)).toBe(true);
   }).pipe(Effect.provide(network)),
 );
@@ -151,8 +168,8 @@ it.live('opening an order or a product, the order counts and the category filter
 it.live('an answer without the totals a screen asked for fails instead of reading as zero', () =>
   Effect.gen(function* missingTotals() {
     yield* pinTestDocument;
-    owner.totalsOf = () => ({ indicators: { orderCount: 8 } });
-    const failure = yield* executeRecordsWithOrderTotals({ view: { limit: 0 } }, 'missing').pipe(Effect.flip);
+    owner.totalsOf = () => ({ indicators: { openOrderValueMinor: 0, orderCount: 8 }, totalOrders: 8 });
+    const failure = yield* executeOrderListRecords({ view: { limit: 0 } }, 'missing').pipe(Effect.flip);
     expect(Schema.isSchemaError(failure)).toBe(true);
   }).pipe(Effect.provide(network)),
 );

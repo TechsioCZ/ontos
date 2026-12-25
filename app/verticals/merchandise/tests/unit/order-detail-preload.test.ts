@@ -122,6 +122,8 @@ const base = Schema.decodeSync(RecordsResponseSchema)({
   products: [],
   revision: 7,
   symmyProductCount: 0,
+  totalOrders: 0,
+  totalProducts: 0,
 });
 const source = { legalEntityId: context.legalEntityId, query: firstOrdersPage(2), scope };
 const detail = { orderId: order.id, revision: 7, scope, source };

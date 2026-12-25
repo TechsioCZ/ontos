@@ -244,7 +244,7 @@ it.live(
       yield* networkIdle;
       expect(reads).toHaveLength(1);
       expect(reads[0]).toEqual({
-        view: { categoryTrails: true, companyTotals: [], movementsLimit: 50, ordersLimit: 0, productId: product.id },
+        view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: product.id, totals: [] },
       });
       const cached = productDetailData.snapshot(input);
       expect(cached.state).toBe('ready');
@@ -331,10 +331,10 @@ it.live.each([false, true])(
             {
               view: {
                 categoryTrails: true,
-                companyTotals: [],
                 movementsLimit: 50,
                 ordersLimit: 0,
                 productId: second.id,
+                totals: [],
               },
             },
           ]);
@@ -346,7 +346,7 @@ it.live.each([false, true])(
         yield* Fiber.join(warming);
         yield* networkIdle;
         const expected = final.map((row) => ({
-          view: { categoryTrails: true, companyTotals: [], movementsLimit: 50, ordersLimit: 0, productId: row.id },
+          view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: row.id, totals: [] },
         }));
         expect(reads).toHaveLength(expected.length);
         expect(reads).toEqual(expect.arrayContaining(expected));
@@ -374,7 +374,7 @@ it.live('warming preserves read-only capabilities without requesting mutations o
     expect(detail.response.canManageMarkets).toBe(false);
     expect(detail.response.productMarkets).toEqual([]);
     expect(reads[0]).toEqual({
-      view: { categoryTrails: true, companyTotals: [], movementsLimit: 50, ordersLimit: 0, productId: product.id },
+      view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: product.id, totals: [] },
     });
     yield* networkIdle;
     expect(reads).toHaveLength(1);

@@ -12,6 +12,8 @@ import type {
   LedgerMovement,
   OrderTotals,
   ProductTotals,
+  RecordsResponse,
+  RecordsTotal,
   RecordsView,
 } from '../../shared/apis/records.ts';
 import type { DemoOrderExportRequest } from '../../shared/apis/demo-order-export.ts';
@@ -525,6 +527,23 @@ export const rowsWithinVariantBudget = (
   return count;
 };
 
+/** A staff page of products; `total` only when the read asked for it. */
+interface StaffProductPage {
+  readonly nextOffset?: number | undefined;
+  readonly products: readonly ProductRecord[];
+  readonly total?: number | undefined;
+  readonly truncatedByBudget: boolean;
+}
+
+/** A staff page of orders; `total` only when the read asked for it. */
+interface StaffOrderPage {
+  readonly orders: RecordsResponse['orders'];
+  readonly total?: number | undefined;
+}
+
+/** Whether the staff read's answer carries `total`; a read that does not say gets every total. */
+export const asksTotal = (view: RecordsView, total: RecordsTotal): boolean => view.totals?.includes(total) ?? true;
+
 /**
  * Staff (and plain storefront) product page; customers never see price, content or photo history. A summary page
  * holds `limit` rows. A detail page holds `limit` products while their variants fit the budget: the rows are chosen by
@@ -538,6 +557,11 @@ export const staffProducts = Effect.fn('MerchandiseQueries.staffProducts')(funct
   storefront: boolean,
 ) {
   const requested = view.limit ?? DEFAULT_PRODUCT_LIMIT;
+  // No rows and no asked count: counting would read every product of the company for nothing.
+  if (requested === 0 && !storefront && !asksTotal(view, 'matchingProducts')) {
+    const noRows: StaffProductPage = { products: [], truncatedByBudget: false };
+    return noRows;
+  }
   const summary = view.summary === true;
   const offset = view.offset ?? 0;
   const filters = staffProductFilters(view, storefront, scope);
@@ -592,12 +616,13 @@ export const staffProducts = Effect.fn('MerchandiseQueries.staffProducts')(funct
         };
   });
   const shown = rows.length;
-  return {
-    ...page,
+  const answer: StaffProductPage = {
     nextOffset: shown > 0 && offset + shown < page.total ? offset + shown : undefined,
     products: rows,
+    total: storefront || asksTotal(view, 'matchingProducts') ? page.total : undefined,
     truncatedByBudget: count < listed.products.length,
   };
+  return answer;
 });
 
 /** At most this many distinct product category labels; free-text categories of one company stay far below it. */
@@ -1705,6 +1730,11 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
     orderErpImportFilter(view, yield* DateTime.now),
   );
   const limit = view.ordersLimit ?? DEFAULT_ORDER_LIMIT;
+  const asked = asksTotal(view, 'matchingOrders');
+  if (limit === 0 && !asked) {
+    const noRows: StaffOrderPage = { orders: [] };
+    return noRows;
+  }
   // The count's single row survives an empty/out-of-range page. Both relations use the same statement snapshot,
   // so concurrent order changes cannot pair an old total with a new page under READ COMMITTED.
   const counted = db
@@ -1728,12 +1758,13 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
       .orderBy(direction(selected.createdAt), direction(selected.ordinal)),
     'Orders could not be read',
   );
-  const total = result[0]?.total ?? 0;
+  const total = asked ? (result[0]?.total ?? 0) : undefined;
   const rows = result.flatMap(({ order }) => (order === null ? [] : [order]));
   const decoded = yield* Effect.forEach(rows, (row) => decodeOrderDocument(row.document), {
     concurrency: 1,
   }).pipe(Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)), Effect.mapError(storedRowsFailure));
-  return { orders: decoded, total };
+  const answer: StaffOrderPage = { orders: decoded, total };
+  return answer;
 });
 
 /** The ERP's report state as the integrator's export filter sees it (see `DemoOrderExportErpImportFilterSchema`). */

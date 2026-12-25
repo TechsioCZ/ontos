@@ -21,7 +21,7 @@ import { executeManageMarkets } from '../../../../api/manage-markets-action-clie
 import { executeChangeProductImages } from '../../../../api/change-product-images-action-client.ts';
 import { executeRecordStockMovement } from '../../../../api/record-stock-movement-action-client.ts';
 import { committedResult } from '../../../../api/action-result.ts';
-import { executeRecords, executeRecordsWithCompanyTotals } from '../../../../api/records-consumer.ts';
+import { executeProductListRecords, executeRecords } from '../../../../api/records-consumer.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { useKeptDetail } from '../../../../runtime/kept-detail.ts';
 import type { DetailRead } from '../../../../runtime/kept-detail.ts';
@@ -297,7 +297,7 @@ export const productListData = definePageData({
   key: productListKey,
   load: ({ query }: ProductListInput) =>
     newId.pipe(
-      Effect.flatMap((id) => executeRecordsWithCompanyTotals({ view: productListView(query) }, id)),
+      Effect.flatMap((id) => executeProductListRecords({ view: productListView(query) }, id)),
       Effect.mapError(recordsReason),
     ),
   maxEntries: 16,

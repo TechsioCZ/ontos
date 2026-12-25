@@ -120,7 +120,7 @@ export const loadOpportunityRelated = (
             correlation('orders').pipe(
               Effect.flatMap((id) =>
                 Schema.decodeEffect(MerchandiseRecordsRequestSchema)({
-                  view: { companyTotals: [], limit: 0, orderOpportunityId: opportunity.id, ordersLimit: 250 },
+                  view: { limit: 0, orderOpportunityId: opportunity.id, ordersLimit: 250, totals: [] },
                 }).pipe(Effect.flatMap((request) => executeMerchandiseRecords(request, id))),
               ),
               Effect.map(({ orders }) =>

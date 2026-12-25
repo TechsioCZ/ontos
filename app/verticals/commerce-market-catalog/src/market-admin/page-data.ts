@@ -77,7 +77,7 @@ const executeRecords = (payload: RecordsRequestEncoded, requestCorrelation: stri
   );
 
 const marketSettingsView: RecordsRequestEncoded = {
-  view: { companyTotals: [], limit: 0, markets: true, ordersLimit: 0, storefrontCatalogSettings: true, summary: true },
+  view: { limit: 0, markets: true, ordersLimit: 0, storefrontCatalogSettings: true, summary: true, totals: [] },
 };
 
 /** Merchandise market settings (currency, rate, rounding, offer mode) and whether the person manages the catalogue. */
@@ -133,11 +133,11 @@ export const marketExceptionsData = definePageData({
         executeRecords(
           {
             view: {
-              companyTotals: [],
               limit: 0,
               marketExceptions: { limit: EXCEPTIONS_PAGE_SIZE, marketId: input.marketId, offset: input.offset },
               ordersLimit: 0,
               summary: true,
+              totals: [],
             },
           },
           id,
@@ -151,7 +151,7 @@ export const marketExceptionsData = definePageData({
 export const searchProducts = (search: string) =>
   requestId.pipe(
     Effect.flatMap((id) =>
-      executeRecords({ view: { companyTotals: [], limit: 10, ordersLimit: 0, search, summary: true } }, id),
+      executeRecords({ view: { limit: 10, ordersLimit: 0, search, summary: true, totals: [] } }, id),
     ),
     Effect.map((response) => ({ products: response.products, revision: response.revision })),
   );

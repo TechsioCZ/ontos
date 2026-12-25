@@ -74,6 +74,8 @@ const answerOf = (names: readonly string[], revision: number) => ({
   products: names.map(productOf),
   revision,
   symmyProductCount: 0,
+  totalOrders: 0,
+  totalProducts: 0,
 });
 const recordsOf = (names: readonly string[], revision: number) =>
   Schema.decodeSync(RecordsResponseSchema)(answerOf(names, revision));
