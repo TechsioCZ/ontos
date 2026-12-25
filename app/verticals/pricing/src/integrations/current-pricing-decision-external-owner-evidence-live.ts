@@ -45,6 +45,7 @@ import { DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { acquireOwnerGatewayConnection } from './owner-gateway-connection.ts';
 import type { OwnerGatewayConnectionAcquire } from './owner-gateway-connection.ts';
+import { openEvidenceOwnerReads } from './shared-owner-read.ts';
 
 import type { PricingExternalOwnerEvidenceValidationService } from '../services/external-owner-evidence-validation.service.ts';
 import { PricingExternalOwnerEvidenceValidation } from '../services/external-owner-evidence-validation.service.ts';
@@ -514,9 +515,16 @@ const marketSourceEvidence = (
   });
 };
 
+type PricingEvidenceOwnerReads = ReturnType<typeof openEvidenceOwnerReads>;
+
+const evidenceQuestion = <Payload>(
+  { compositionRevision, requestCorrelation, scope }: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,
+  payload: Payload,
+) => ({ compositionRevision, correlation: requestCorrelation, payload, phase: 'EVIDENCE' as const, scope });
+
 const makeMarketReader = (
   environment: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,
-  dependencies: LiveDependencies['market'],
+  dependencies: LiveDependencies['market'] & Pick<PricingEvidenceOwnerReads, 'market'>,
 ) => ({
   loadFresh: Effect.fn('CurrentPricingDecisionMarketEvidence.loadFresh')(function* loadFresh(
     context: CurrentPricingDecisionExternalOwnerEvidenceReadContext,
@@ -546,21 +554,25 @@ const makeMarketReader = (
         Effect.mapError(mapFailure(MARKET_OWNER, 'Market final-fence operation is unavailable')),
       );
     }
-    const { baseUrl, credential } = yield* dependencies
-      .acquire({
-        audience: 'commerce-market-catalog',
-        compositionRevision: environment.compositionRevision,
-        legalEntityScope: 'subject',
-        requestCorrelation: environment.requestCorrelation,
-        scope: environment.scope,
-      })
-      .pipe(Effect.mapError(mapFailure(MARKET_OWNER, 'Market owner credential is unavailable')));
-    const raw = yield* dependencies
-      .execute(request, credential, environment.requestCorrelation, {
-        baseUrl,
-        compositionRevision: environment.compositionRevision,
-      })
-      .pipe(Effect.mapError(mapFailure(MARKET_OWNER, 'Market owner evidence is unavailable')));
+    const raw = yield* dependencies.market(
+      evidenceQuestion(environment, request),
+      dependencies
+        .acquire({
+          audience: 'commerce-market-catalog',
+          compositionRevision: environment.compositionRevision,
+          legalEntityScope: 'subject',
+          requestCorrelation: environment.requestCorrelation,
+          scope: environment.scope,
+        })
+        .pipe(Effect.mapError(mapFailure(MARKET_OWNER, 'Market owner credential is unavailable'))),
+      ({ baseUrl, credential }) =>
+        dependencies
+          .execute(request, credential, environment.requestCorrelation, {
+            baseUrl,
+            compositionRevision: environment.compositionRevision,
+          })
+          .pipe(Effect.mapError(mapFailure(MARKET_OWNER, 'Market owner evidence is unavailable'))),
+    );
     const response = yield* Schema.decodeUnknownEffect(PricingCurrentMarketEvidenceResponseSchema)(raw).pipe(
       Effect.mapError(mapFailure(MARKET_OWNER, 'Market owner evidence response is unverifiable')),
     );
@@ -686,7 +698,7 @@ const groupSourceEvidence = (
 
 const makeCustomerContextReader = (
   environment: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,
-  dependencies: LiveDependencies['customerContext'],
+  dependencies: LiveDependencies['customerContext'] & Pick<PricingEvidenceOwnerReads, 'priceGroup'>,
 ) => ({
   loadFresh: Effect.fn('CurrentPricingDecisionCustomerContextEvidence.loadFresh')(function* loadFresh(
     context: CurrentPricingDecisionExternalOwnerEvidenceReadContext,
@@ -745,21 +757,25 @@ const makeCustomerContextReader = (
         Effect.mapError(mapFailure(CUSTOMER_CONTEXT_OWNER, 'Customer Price Group operation is unavailable')),
       );
     }
-    const { baseUrl, credential } = yield* dependencies
-      .acquire({
-        audience: 'commerce-customer-context',
-        compositionRevision: environment.compositionRevision,
-        legalEntityScope: 'subject',
-        requestCorrelation: environment.requestCorrelation,
-        scope: environment.scope,
-      })
-      .pipe(Effect.mapError(mapFailure(CUSTOMER_CONTEXT_OWNER, 'Customer Context credential is unavailable')));
-    const raw = yield* dependencies
-      .execute(request, credential, environment.requestCorrelation, {
-        baseUrl,
-        compositionRevision: environment.compositionRevision,
-      })
-      .pipe(Effect.mapError(mapFailure(CUSTOMER_CONTEXT_OWNER, 'Customer Price Group owner read is unavailable')));
+    const raw = yield* dependencies.priceGroup(
+      evidenceQuestion(environment, request),
+      dependencies
+        .acquire({
+          audience: 'commerce-customer-context',
+          compositionRevision: environment.compositionRevision,
+          legalEntityScope: 'subject',
+          requestCorrelation: environment.requestCorrelation,
+          scope: environment.scope,
+        })
+        .pipe(Effect.mapError(mapFailure(CUSTOMER_CONTEXT_OWNER, 'Customer Context credential is unavailable'))),
+      ({ baseUrl, credential }) =>
+        dependencies
+          .execute(request, credential, environment.requestCorrelation, {
+            baseUrl,
+            compositionRevision: environment.compositionRevision,
+          })
+          .pipe(Effect.mapError(mapFailure(CUSTOMER_CONTEXT_OWNER, 'Customer Price Group owner read is unavailable'))),
+    );
     yield* Schema.decodeUnknownEffect(CustomerPriceGroupResolutionResponseSchema)(raw).pipe(
       Effect.mapError(mapFailure(CUSTOMER_CONTEXT_OWNER, 'Customer Price Group response is unverifiable')),
     );
@@ -935,17 +951,20 @@ const makePromotionReader = (
   }),
 });
 
+/** One port serves one Read, so the purchases it evaluates together share the questions no Variant changes. */
 export const makeCurrentPricingDecisionExternalOwnerEvidenceLivePort = (
   environment: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,
   dependencies: LiveDependencies,
-) =>
-  makeCurrentPricingDecisionExternalOwnerEvidencePort({
+) => {
+  const { market, priceGroup } = openEvidenceOwnerReads();
+  return makeCurrentPricingDecisionExternalOwnerEvidencePort({
     catalog: makeCatalogReader(environment, dependencies.catalog),
-    customerContext: makeCustomerContextReader(environment, dependencies.customerContext),
-    market: makeMarketReader(environment, dependencies.market),
+    customerContext: makeCustomerContextReader(environment, { ...dependencies.customerContext, priceGroup }),
+    market: makeMarketReader(environment, { ...dependencies.market, market }),
     promotion: makePromotionReader(environment, dependencies),
     validation: dependencies.validation,
   });
+};
 
 export const currentPricingDecisionExternalOwnerEvidencePortFromEnvironment = (
   environment: CurrentPricingDecisionExternalOwnerEvidenceEnvironment,

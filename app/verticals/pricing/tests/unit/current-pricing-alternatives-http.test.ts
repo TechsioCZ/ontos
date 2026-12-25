@@ -303,7 +303,7 @@ it.live(
           expect(new Request(input, init).headers.get('authorization')).toBe(`Bearer owner-${requests.length}`);
           events.push(`verify:${requests.length}`);
           const response = Schema.decodeSync(PricingPurchaseContextVerificationResponseSchema)(
-            requests.length === 4
+            requests.length === 2
               ? {
                   outcome: 'PURCHASE_CONTEXT_MISMATCH',
                   reason: 'PROFILE_NOT_AUTHORIZED',
@@ -400,7 +400,7 @@ it.live(
                       assert(line !== undefined);
                       const { occurrenceId } = line;
                       events.push(`evaluate:${occurrenceId}`);
-                      const request = requests[occurrenceId === 'A' ? 0 : 1];
+                      const [request] = requests;
                       assert(request !== undefined);
                       const total = occurrenceId === 'A' ? first : second;
                       const value = total.pricingNetCommercialTotal;
@@ -707,9 +707,9 @@ it.live(
         expect(confirmations).toHaveLength(2);
         const observations = [...validations, ...confirmations];
         expect(observations).toEqual(Array.from({ length: 4 }, () => DateTime.formatIso(now)));
-        expect(events.slice(0, 2)).toEqual(['verify:1', 'verify:2']);
-        expect(events.slice(2, 4).toSorted()).toEqual(['evaluate:A', 'evaluate:B']);
-        expect(events.slice(4).toSorted()).toEqual(['confirm:A', 'confirm:B']);
+        expect(events.slice(0, 1)).toEqual(['verify:1']);
+        expect(events.slice(1, 3).toSorted()).toEqual(['evaluate:A', 'evaluate:B']);
+        expect(events.slice(3).toSorted()).toEqual(['confirm:A', 'confirm:B']);
         events.length = 0;
         const replay = yield* post(token);
         expect(replay.status).toBe(401);
@@ -718,7 +718,7 @@ it.live(
         const denied = yield* post(yield* sign('10000000-0000-4000-8000-000000000002'));
         expect(denied.status).toBe(200);
         expect(yield* Effect.promise(() => denied.json())).toStrictEqual({ kind: 'unavailable' });
-        expect(events).toEqual(['verify:3', 'verify:4']);
+        expect(events).toEqual(['verify:2']);
       }),
     ),
 );

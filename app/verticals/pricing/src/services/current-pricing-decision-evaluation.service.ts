@@ -97,6 +97,11 @@ export interface CurrentPricingDecisionTrustedScope {
    */
   readonly candidateRef?: string | undefined;
   readonly purchaseContextEvidence: CurrentPricingDecisionSubjectAuthorityEvidence;
+  /**
+   * When the caller asked for the first attempt, if it asked for several purchases at once. Their owner evidence then
+   * answers one request. A repeated attempt, and a purchase asked for alone, is requested when it starts.
+   */
+  readonly requestedAt?: CurrentPricingDecisionRequest['decision']['operationTime'] | undefined;
   readonly sellingLegalEntityId: string;
   readonly tenantId: string;
 }

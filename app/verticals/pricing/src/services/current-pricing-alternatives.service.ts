@@ -31,7 +31,10 @@ import {
   resolveCurrentPricingDecisionTrustedScope,
   verifyCurrentPricingDecisionSubject,
 } from './current-pricing-decision-subject-authority.service.ts';
-import type { CurrentPricingDecisionSubjectAuthorityVerified } from './current-pricing-decision-subject-authority.service.ts';
+import type {
+  CurrentPricingDecisionSubjectAuthorityVerified,
+  CurrentPricingDecisionTrustedScope,
+} from './current-pricing-decision-subject-authority.service.ts';
 
 type ScopedEvaluation = ReturnType<NonNullable<CurrentPricingDecisionEvaluationFactoryService['makeScoped']>>;
 
@@ -170,13 +173,27 @@ const sameValidity = (
   a.evidence.currentness.validFrom === b.evidence.currentness.validFrom &&
   a.evidence.currentness.validTo === b.evidence.currentness.validTo;
 
-const confirmationTargets = (
-  purchases: readonly CurrentPricingDecisionSubjectAuthorityVerified[],
-  absent: readonly CurrentPricingDecisionSubjectAuthorityVerified[],
-) => {
-  const [first] = absent;
-  return first !== undefined && purchases.every((purchase) => sameValidity(first, purchase)) ? [first] : absent;
-};
+/**
+ * CCC is asked about the context, subject, commercial scope and instant, never about the line, and `comparable` has
+ * bound every purchase to the same ones. Ask once before any purchase is evaluated; each purchase then passes the
+ * ordinary binding checks against that one answer.
+ */
+const verifyTogether = Effect.fn('Pricing.verifyAlternativesTogether')(function* verifyTogether<Failure>(
+  requests: readonly CurrentPricingDecisionRequest[],
+  trusted: CurrentPricingDecisionTrustedScope,
+  verifyPurchase: (
+    request: CurrentPricingDecisionRequest,
+  ) => Effect.Effect<CurrentPricingDecisionSubjectAuthorityVerified, Failure>,
+) {
+  const [reference] = requests;
+  if (reference === undefined) {
+    return [];
+  }
+  const verified = yield* verifyPurchase(reference);
+  const bindAnswer = (request: CurrentPricingDecisionRequest) =>
+    verifyCurrentPricingDecisionSubject(request, trusted, (input) => Effect.succeed({ ...verified, input }));
+  return yield* Effect.forEach(requests, bindAnswer, { concurrency: 1 });
+});
 
 type PublishedPrice = CurrentPricingDecisionResolvedEvaluation & { readonly fencedFrom: string };
 
@@ -284,12 +301,12 @@ export const makeCurrentPricingAlternativesEvaluator = (
         compositionRevision,
       );
       // Core checks the exact receiving scope against the active Read lease. The CCC adapter issues
-      // a fresh assertion on every verification, even when two purchases name the same context.
+      // a fresh assertion on every verification.
       const verifyPurchase = (request: CurrentPricingDecisionRequest) =>
         readModuleOperationRequirement(currentPricingAlternativesRequirements.purchaseContext, scope).pipe(
           Effect.andThen(() => verifyCurrentPricingDecisionSubject(request, trusted, authority.verify)),
         );
-      const purchases = yield* Effect.forEach(requests.value, verifyPurchase, independentAlternatives);
+      const purchases = yield* verifyTogether(requests.value, trusted, verifyPurchase);
       if (!currentForSameSubject(purchases, scope, yield* readClock())) {
         return incomplete;
       }
@@ -320,10 +337,10 @@ export const makeCurrentPricingAlternativesEvaluator = (
         scope,
         currentPricingAlternativesRequirements,
       );
-      const preparePurchase = Effect.fn('Pricing.prepareAlternative')(function* preparePurchase({
-        evidence,
-        input,
-      }: CurrentPricingDecisionSubjectAuthorityVerified) {
+      const preparePurchase = Effect.fn('Pricing.prepareAlternative')(function* preparePurchase(
+        { evidence, input }: CurrentPricingDecisionSubjectAuthorityVerified,
+        requestedAt?: string,
+      ) {
         const dispatchedAt = yield* readClock();
         const [line] = input.request.decision.lines;
         const { validTo } = evidence.currentness;
@@ -336,6 +353,7 @@ export const makeCurrentPricingAlternativesEvaluator = (
         }
         const { publish } = yield* prepare(input.request, {
           purchaseContextEvidence: evidence,
+          requestedAt,
           sellingLegalEntityId: input.scope.sellingLegalEntityId,
           tenantId: scope.tenantId,
         });
@@ -371,8 +389,12 @@ export const makeCurrentPricingAlternativesEvaluator = (
       });
       // Overlap first reads so an unpriced selection need not wait for a priced sibling's
       // entire evaluation. Concurrent profile lookups can join the same in-flight question.
-      // SQL still has one permit; issuance, publication and replay stay bounded to three.
-      const prepared = yield* Effect.forEach(purchases, (purchase) => preparePurchase(purchase), { concurrency: 6 });
+      // SQL still has one permit; publication and replay stay bounded to three.
+      // One instant requests them all, so owners asked the same about each are asked the same question.
+      const requestedAt = yield* readClock();
+      const prepared = yield* Effect.forEach(purchases, (purchase) => preparePurchase(purchase, requestedAt), {
+        concurrency: 6,
+      });
       const results = yield* Effect.forEach(prepared, ({ finish }) => finish, independentAlternatives);
       // A proven absence answers its own purchase and no other; every other non-resolved outcome withholds the set.
       const resolved: [PublishedPrice, CurrentPricingDecisionSubjectAuthorityVerified][] = [];
@@ -453,11 +475,12 @@ export const makeCurrentPricingAlternativesEvaluator = (
       );
       const prices = replayed.flatMap((answer) => ('price' in answer ? [answer.price] : []));
       const noApplicablePrice = replayed.flatMap((answer) => ('absent' in answer ? [answer.absent] : []));
-      // Unlike a price fence, an exact absence does not confirm CCC rights. The verified subject,
-      // trusted principal and comparable decisions bind every CCC input; only validity can differ.
-      const confirmSubject = Effect.fn('Pricing.confirmAbsentPurchaseSubject')(function* confirmSubject(
-        purchase: CurrentPricingDecisionSubjectAuthorityVerified,
-      ) {
+      // Unlike a price fence, an exact absence does not confirm CCC rights. The verified subject, trusted principal and
+      // comparable decisions bind every CCC input, and all purchases carry one CCC answer: confirm it once for them all.
+      const confirmSubject = Effect.fn('Pricing.confirmAbsentPurchaseSubject')(function* confirmSubject([
+        ,
+        purchase,
+      ]: (typeof absences)[number]) {
         const dispatchedAt = yield* readClock();
         const fresh = yield* verifyPurchase(purchase.input.request);
         const returnedAt = yield* readClock();
@@ -470,14 +493,7 @@ export const makeCurrentPricingAlternativesEvaluator = (
         }
         return fresh;
       });
-      yield* Effect.forEach(
-        confirmationTargets(
-          purchases,
-          absences.map(([, purchase]) => purchase),
-        ),
-        confirmSubject,
-        { ...independentAlternatives, discard: true },
-      );
+      yield* Effect.forEach(absences.slice(0, 1), confirmSubject, { concurrency: 1, discard: true });
       const now = yield* readClock();
       const ended =
         prices.some((price) => 'nextApplicabilityBoundary' in price && now >= price.nextApplicabilityBoundary) ||
