@@ -122,7 +122,8 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
       }
       if (sql.includes('from "core"."access_memberships"')) {
         scoped();
-        expect(params).toEqual([tenantId]);
+        // A decision reads the memberships of the asked holder alone.
+        expect(params).toEqual([tenantId, principalId]);
         return Option.some(
           Effect.succeed(
             scopes.map((item, index) => ({
