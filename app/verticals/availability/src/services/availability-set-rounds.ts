@@ -15,6 +15,11 @@ export interface AvailabilitySetRounds {
     items: readonly Item[],
     answerItem: (item: Item) => Effect.Effect<Answer, Failure, Services>,
   ) => Effect.Effect<readonly Answer[], Failure, Services>;
+  /** Two steps an item takes at once, when each may put a question. A round then waits for both of them. */
+  readonly sideBySide: <First, Second, Failure, Services>(
+    first: Effect.Effect<First, Failure, Services>,
+    second: Effect.Effect<Second, Failure, Services>,
+  ) => Effect.Effect<readonly [First, Second], Failure, Services>;
 }
 
 interface Asker<Question, Answer, Failure> {
@@ -22,29 +27,30 @@ interface Asker<Question, Answer, Failure> {
   readonly settled: Deferred.Deferred<Option.Option<Result.Result<Answer, Failure>>>;
 }
 
-/** The items being answered: how many are still at work, and how many of those wait for a round. */
+/**
+ * The items being answered. An item is one line of work, or two while it takes two steps side by side; a line is busy
+ * unless it waits for a round or has ended.
+ */
 interface Gathering {
-  asking: number;
+  busy: number;
   readonly scope: Scope.Scope;
-  unanswered: number;
 }
 
 interface Rounds {
   gathering: Option.Option<Gathering>;
   /** For each kind of question: takes whoever waits for it now, and the round that answers them. */
-  readonly kinds: ((scope: Scope.Scope) => Effect.Effect<void>)[];
+  readonly kinds: ((present: Gathering) => Effect.Effect<void>)[];
 }
 
 const nobodyAsks = Option.none<Gathering>();
 
 const beginWhenAllAsked = ({ kinds }: Rounds, present: Gathering) =>
   Effect.suspend(() => {
-    if (present.asking === 0 || present.asking < present.unanswered) {
+    if (present.busy > 0) {
       return Effect.void;
     }
-    present.asking = 0;
     // All are taken before any round begins: whoever asks once a round has answered belongs to the next.
-    const begun = kinds.map((take) => take(present.scope));
+    const begun = kinds.map((take) => take(present));
     return Effect.all(begun, { concurrency: 1, discard: true });
   });
 
@@ -77,17 +83,18 @@ const beginRound = <Question, Answer, Failure>(
 
 const oneKind = <Question, Answer, Failure>(rounds: Rounds, answer: AnswerTogether<Question, Answer, Failure>) => {
   let waiting: Asker<Question, Answer, Failure>[] = [];
-  rounds.kinds.push((scope) => {
+  rounds.kinds.push((present) => {
     const askers = waiting;
     waiting = [];
-    return askers.length === 0 ? Effect.void : beginRound(answer, askers, scope);
+    present.busy += askers.length;
+    return askers.length === 0 ? Effect.void : beginRound(answer, askers, present.scope);
   });
   /** An item that is gone before its round began takes its question with it. */
   const withdraw = (asker: Asker<Question, Answer, Failure>, present: Gathering) =>
     Effect.sync(() => {
       if (waiting.includes(asker)) {
         waiting = waiting.filter((other) => other !== asker);
-        present.asking -= 1;
+        present.busy += 1;
       }
     });
   return (question: Question, present: Gathering) =>
@@ -95,7 +102,7 @@ const oneKind = <Question, Answer, Failure>(rounds: Rounds, answer: AnswerTogeth
     Effect.uninterruptibleMask((restore) => {
       const asker: Asker<Question, Answer, Failure> = { question, settled: Deferred.makeUnsafe() };
       waiting.push(asker);
-      present.asking += 1;
+      present.busy -= 1;
       return beginWhenAllAsked(rounds, present).pipe(
         Effect.andThen(restore(Deferred.await(asker.settled))),
         Effect.onInterrupt(() => withdraw(asker, present)),
@@ -112,7 +119,7 @@ const answerAndLeave = <Answer, Failure, Services>(
 ) =>
   answering.pipe(
     Effect.onExit((exit) => {
-      present.unanswered -= 1;
+      present.busy -= 1;
       // A failed or interrupted item ends the whole set; nothing more is worth asking.
       return Exit.isSuccess(exit) ? beginWhenAllAsked(rounds, present) : Effect.void;
     }),
@@ -132,10 +139,35 @@ const asksOfOneKind = <Question, Answer, Failure>(
     );
 };
 
+/** The first of two lines to end is gone; the other goes on as the item itself. */
+const takeSideBySide = <First, Second, Failure, Services>(
+  rounds: Rounds,
+  present: Gathering,
+  first: Effect.Effect<First, Failure, Services>,
+  second: Effect.Effect<Second, Failure, Services>,
+) =>
+  Effect.suspend(() => {
+    let both = true;
+    present.busy += 1;
+    const end = <Value>(exit: Exit.Exit<Value, Failure>) =>
+      Effect.suspend(() => {
+        if (!both) {
+          return Effect.void;
+        }
+        both = false;
+        present.busy -= 1;
+        // A failed line ends the other one too, which then asks nothing more.
+        return Exit.isSuccess(exit) ? beginWhenAllAsked(rounds, present) : Effect.void;
+      });
+    return Effect.all([first.pipe(Effect.onExit(end)), second.pipe(Effect.onExit(end))], { concurrency: 2 }).pipe(
+      Effect.onExit(end),
+    );
+  });
+
 /**
- * Items that take their steps together. Core lets one Read make 64 owner calls. Each item makes three of its own and a
- * step makes the rest once for all, so twelve items need 48 and leave room to read a changed one again. More at once
- * would spend the calls on beginnings and prove no item.
+ * Items that take their steps together. Core lets one Read make 64 owner calls. Each item makes two of its own and a
+ * step makes the rest once for all, so twelve items need 37 and leave room to read a changed one again. Assortment
+ * decides no more than twelve at once.
  */
 const ITEMS_TOGETHER = 12;
 
@@ -145,7 +177,7 @@ const gather = <Item, Answer, Failure, Services>(
   answerItem: (item: Item) => Effect.Effect<Answer, Failure, Services>,
 ) =>
   Effect.scopedWith((scope) => {
-    const present: Gathering = { asking: 0, scope, unanswered: items.length };
+    const present: Gathering = { busy: items.length, scope };
     rounds.gathering = Option.some(present);
     // Every item has to be at work: one that never started would keep all others waiting for its question.
     return Effect.forEach(items, (item) => answerAndLeave(rounds, present, answerItem(item)), {
@@ -176,5 +208,12 @@ export const openAvailabilitySetRounds = (): AvailabilitySetRounds => {
       Effect.forEach(Arr.chunksOf(items, ITEMS_TOGETHER), (together) => gather(rounds, together, answerItem), {
         concurrency: 1,
       }).pipe(Effect.map((answers) => answers.flat())),
+    sideBySide: (first, second) =>
+      Effect.suspend(() =>
+        Option.match(rounds.gathering, {
+          onNone: () => Effect.all([first, second], { concurrency: 2 }),
+          onSome: (present) => takeSideBySide(rounds, present, first, second),
+        }),
+      ),
   };
 };

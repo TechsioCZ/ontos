@@ -1,8 +1,7 @@
 import type { OperationalScope } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { purchasingContextResolutionOperation } from '@app/commerce-customer-context-contracts/purchasing-context-resolution';
-import { Effect, Result, Schema } from 'effect';
-import type { Array as Arr } from 'effect';
+import { Effect, Schema } from 'effect';
 
 import type { AvailabilityMaterialEvidence } from '../../shared/domain/availability-currentness.ts';
 import type { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
@@ -11,7 +10,8 @@ import {
   AvailabilityVerifiedPurchasingContextSchema,
 } from '../../shared/domain/availability-subject.ts';
 import { ownerFailures } from './availability-owner-failures.ts';
-import { OWNER_CALL_CONCURRENCY, askTogether, sameAnswerForAll, sameQuestions } from './availability-owner-set-call.ts';
+import { outcomesForSet, sameAnswerForAll } from './availability-owner-set-call.ts';
+import type { AskOwnerTogether } from './availability-owner-set-call.ts';
 
 type VerifiedContext = typeof AvailabilityVerifiedPurchasingContextSchema.Type;
 type PurchasingContextResolutionRequest = typeof purchasingContextResolutionOperation.request.Type;
@@ -27,23 +27,10 @@ const sameReference = Schema.toEquivalence(purchasingContextResolutionOperation.
 /** The items of one set rest on one purchasing context: one resolution answers all who ask for it in the same round. */
 export const purchasingContextForSet = (resolveReference: AvailabilityPurchasingContextRead) => {
   // One resolution, handed to everyone who asked for it.
-  const askOnce = (askers: Arr.NonEmptyReadonlyArray<PurchasingContextResolutionRequest>) =>
+  const ask: AskOwnerTogether<PurchasingContextResolutionRequest, PurchasingContextResolutionResponse> = (askers) =>
     resolveReference(askers[0]).pipe(Effect.map((outcome) => sameAnswerForAll(askers, outcome)));
-  return Effect.fnUntraced(function* resolveForSet(requests: readonly PurchasingContextResolutionRequest[]) {
-    const outcomes = yield* Effect.forEach(
-      sameQuestions(requests, sameReference),
-      Effect.fnUntraced(function* resolveSame(askers) {
-        const outcomeFor = yield* askTogether(askers, askOnce);
-        return askers.map((asker) => [asker, outcomeFor(asker)] as const);
-      }),
-      { concurrency: OWNER_CALL_CONCURRENCY },
-    );
-    const byAsker = new Map(outcomes.flat());
-    return requests.flatMap((request) => {
-      const outcome = byAsker.get(request);
-      return outcome === undefined ? [] : [Result.succeed(outcome)];
-    });
-  });
+  return (requests: readonly PurchasingContextResolutionRequest[]) =>
+    outcomesForSet(requests, { ask, askersMaximum: requests.length, same: sameReference });
 };
 
 const owner = 'COMMERCE_PURCHASING_CONTEXT' as const;

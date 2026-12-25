@@ -4,7 +4,7 @@ import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { answerSet } from '../support/availability-set-world.ts';
-import type { OwnerCall, SetWorld } from '../support/availability-set-world.ts';
+import type { OwnerCall, SetWorld, VariantFacts } from '../support/availability-set-world.ts';
 
 /*
  * How often the set read asks its owners, and that asking them together changes no answer. The measured listing held
@@ -33,11 +33,11 @@ const owned = {
 } satisfies Record<OwnerCall, number>;
 
 describe('Availability set owner calls', () => {
-  it.effect('answers the measured listing with 26 owner calls instead of 58, each Variant with its own stock', () =>
+  it.effect('answers the measured listing with 23 owner calls instead of 58, each Variant with its own stock', () =>
     Effect.gen(function* measuredListing() {
       const answered = yield* answerSet(listing, stocked);
       expect(answered.calls).toEqual({
-        assortment: 4,
+        assortment: 1,
         backendConfiguration: 2,
         binding: 2,
         positionSet: 2,
@@ -46,7 +46,7 @@ describe('Availability set owner calls', () => {
         sharing: 2,
         stockEvidence: 2,
       });
-      expect(total(answered.calls)).toBe(26);
+      expect(total(answered.calls)).toBe(23);
       expect(said(answered)).toEqual([
         ['IN_STOCK', '1'],
         ['IN_STOCK', '2'],
@@ -137,7 +137,7 @@ describe('Availability set owner calls', () => {
         ['IN_STOCK', '1'],
         ['IN_STOCK', '7'],
       ]);
-      expect(answered.calls).toMatchObject({ assortment: 3, backendConfiguration: 4, stockEvidence: 4 });
+      expect(answered.calls).toMatchObject({ assortment: 2, backendConfiguration: 4, stockEvidence: 4 });
     }),
   );
 
@@ -156,6 +156,53 @@ describe('Availability set owner calls', () => {
           ['IN_STOCK', '5'],
         ]);
       }
+    }),
+  );
+
+  it.effect('puts each Variant its own Assortment decision, and only the refused ones UNKNOWN', () =>
+    Effect.gen(function* ownDecision() {
+      const decisions = new Map<number, VariantFacts['purchase']>([
+        [2, 'INELIGIBLE'],
+        [5, 'UNAVAILABLE'],
+        [6, 'INDETERMINATE'],
+      ]);
+      const world: SetWorld = {
+        factsOf: (variant) => ({ onHand: '3', purchase: decisions.get(variant) ?? 'ELIGIBLE' }),
+      };
+      const answered = yield* answerSet([1, 2, 5, 6, 7], world);
+      expect(said(answered)).toEqual([
+        ['IN_STOCK', '3'],
+        ['UNKNOWN', undefined],
+        ['UNKNOWN', undefined],
+        ['UNKNOWN', undefined],
+        ['IN_STOCK', '3'],
+      ]);
+      for (const [index, variant] of [1, 2, 5, 6, 7].entries()) {
+        const alone = yield* answerSet([variant], world);
+        expect(alone.response.items).toEqual([answered.response.items[index]]);
+      }
+    }),
+  );
+
+  it.effect('asks Assortment about each Variant alone when it answers no set', () =>
+    Effect.gen(function* refusedSet() {
+      const asked: (readonly number[])[] = [];
+      const answered = yield* answerSet([1, 2, 5], {
+        ...stocked,
+        refuse: ({ call, variants }) => {
+          if (call !== 'assortment') {
+            return Option.none();
+          }
+          asked.push(variants);
+          return variants.includes(2) ? Option.some(unavailable) : Option.none();
+        },
+      });
+      expect(said(answered)).toEqual([
+        ['IN_STOCK', '1'],
+        ['UNKNOWN', undefined],
+        ['IN_STOCK', '5'],
+      ]);
+      expect(asked.slice(0, 4)).toEqual([[1, 2, 5], [1], [2], [5]]);
     }),
   );
 

@@ -131,7 +131,7 @@ export const runCurrentAvailability = Effect.fn('CurrentAvailabilityRead.run')(f
   const { ports } =
     input.selection.packageOption === undefined
       ? yield* availabilityOwnerPorts(context)
-      : yield* availabilitySelectionOwnerPorts(context, ownersFor(context));
+      : yield* availabilitySelectionOwnerPorts(context, () => ownersFor(context));
   const result = yield* availabilityConsumerContractService(input, context.scope).pipe(Effect.provideContext(ports));
   return readAnswer(result, { resultCount: 1 });
 });

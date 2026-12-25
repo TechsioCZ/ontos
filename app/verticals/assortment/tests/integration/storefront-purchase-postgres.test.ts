@@ -57,16 +57,20 @@ const questionOf = (
   const definition =
     packageDefinitionId === undefined ? undefined : ref('commerce.catalog.package-definition', packageDefinitionId);
   return Schema.decodeUnknownSync(StorefrontPurchaseEligibilityRequestSchema)({
-    amount: '2',
+    items: [
+      {
+        amount: '2',
+        selection:
+          definition === undefined
+            ? selection
+            : {
+                ...selection,
+                packageOption: { contentRevision: { resourceRef: definition, revision: 1 }, optionRef: definition },
+              },
+        unitRef: ref('commerce.catalog.product-unit', randomUUID()),
+      },
+    ],
     marketId: fixture.marketId,
-    selection:
-      definition === undefined
-        ? selection
-        : {
-            ...selection,
-            packageOption: { contentRevision: { resourceRef: definition, revision: 1 }, optionRef: definition },
-          },
-    unitRef: ref('commerce.catalog.product-unit', randomUUID()),
   });
 };
 
@@ -78,8 +82,11 @@ const ask = (
   question: StorefrontPurchaseEligibilityRequest,
 ) =>
   runStorefrontPurchaseEligibility(question, purchaseContext(fixture, options)).pipe(
-    Effect.map(({ result }) => result),
+    Effect.map(({ result }) => result.answers),
   );
+
+/** The answer to a question about one item. */
+const askOne = (...asked: Parameters<typeof ask>) => ask(...asked).pipe(Effect.map(([answer]) => answer));
 
 const worldOf = (world: OwnerWorld): VisibilityContextOptions => ({ world: () => world });
 const current = worldOf(ownerWorld());
@@ -106,6 +113,7 @@ const refusalOf = <A, E, R>(request: Effect.Effect<A, E, R>) =>
   );
 
 const UNDECIDED = { outcome: 'INDETERMINATE' } as const;
+const UNAVAILABLE = { outcome: 'UNAVAILABLE' } as const;
 
 it.live('makes nothing purchasable until an owner publishes a PURCHASE rule, and records only decisions', () =>
   Effect.scoped(
@@ -116,31 +124,31 @@ it.live('makes nothing purchasable until an owner publishes a PURCHASE rule, and
       const question = questionOf(fixture, bought);
 
       // With no configuration at all nothing can even be proved, so the request fails whole.
-      expect(yield* refusalOf(ask(fixture, current, question))).toBe('UNAVAILABLE');
+      expect(yield* refusalOf(askOne(fixture, current, question))).toBe('UNAVAILABLE');
       // A VISIBILITY rule only: showing a Product permits no purchase.
       yield* fixture.bind({ effect: 'ALLOW' });
-      expect(yield* ask(fixture, current, question)).toEqual(UNDECIDED);
+      expect(yield* askOne(fixture, current, question)).toEqual(UNDECIDED);
       // A PURCHASE rule of another Market, Storefront, Product or Variant says nothing about this Selection.
       yield* fixture.bind({ effect: 'ALLOW', market: randomUUID(), purpose: 'PURCHASE' });
       yield* fixture.bind({ effect: 'ALLOW', purpose: 'PURCHASE', storefront: randomUUID() });
-      expect(yield* ask(fixture, current, question)).toEqual(UNDECIDED);
+      expect(yield* askOne(fixture, current, question)).toEqual(UNDECIDED);
       yield* fixture.bind({ effect: 'ALLOW', purpose: 'PURCHASE', selector: { productId: randomUUID() } });
       yield* fixture.bind({ effect: 'ALLOW', purpose: 'PURCHASE', selector: { variantId: randomUUID() } });
-      expect(yield* ask(fixture, current, question)).toEqual(UNDECIDED);
+      expect(yield* askOne(fixture, current, question)).toEqual(UNDECIDED);
       expect(yield* evidenceRows(databases, fixture)).toEqual([]);
 
       yield* fixture.bind({ effect: 'ALLOW', purpose: 'PURCHASE', selector: { productId: bought.productId } });
-      const eligible = yield* ask(fixture, current, question);
+      const eligible = yield* askOne(fixture, current, question);
       expect(eligible).toMatchObject({ outcome: 'ELIGIBLE' });
       const [row] = yield* evidenceRows(databases, fixture);
       expect(eligible).toMatchObject({ decisionEvidenceId: row?.id });
       // The same facts are one record; it is decided again each time.
-      expect(yield* ask(fixture, current, question)).toMatchObject({ decisionEvidenceId: row?.id });
+      expect(yield* askOne(fixture, current, question)).toMatchObject({ decisionEvidenceId: row?.id });
 
       // This Tenant's rules do not reach another one, whose own configuration has no PURCHASE rule.
       const foreign = guestVisibilityFixture(databases);
       yield* foreign.bind({ effect: 'ALLOW' });
-      expect(yield* ask(foreign, current, questionOf(foreign, bought))).toEqual(UNDECIDED);
+      expect(yield* askOne(foreign, current, questionOf(foreign, bought))).toEqual(UNDECIDED);
 
       // The narrower Variant DENY wins and is the owner's own refusal.
       const denial = yield* fixture.bind({
@@ -148,13 +156,13 @@ it.live('makes nothing purchasable until an owner publishes a PURCHASE rule, and
         purpose: 'PURCHASE',
         selector: { variantId: bought.variantId },
       });
-      expect(yield* ask(fixture, current, question)).toMatchObject({ outcome: 'INELIGIBLE' });
+      expect(yield* askOne(fixture, current, question)).toMatchObject({ outcome: 'INELIGIBLE' });
       yield* denial.end();
-      expect(yield* ask(fixture, current, question)).toMatchObject({ outcome: 'ELIGIBLE' });
+      expect(yield* askOne(fixture, current, question)).toMatchObject({ outcome: 'ELIGIBLE' });
 
       // Rules that conflict decide nothing.
       yield* fixture.bind({ effect: 'DENY', purpose: 'PURCHASE', selector: { productId: bought.productId } });
-      expect(yield* ask(fixture, current, question)).toEqual(UNDECIDED);
+      expect(yield* askOne(fixture, current, question)).toEqual(UNDECIDED);
       expect((yield* evidenceRows(databases, fixture)).map(({ outcome }) => outcome)).toContain('INELIGIBLE');
     }),
   ),
@@ -169,20 +177,21 @@ it.live('decides only a plain Variant that Catalog states Current, over facts th
       const question = questionOf(fixture, bought);
       yield* fixture.bind({ effect: 'ALLOW', purpose: 'PURCHASE' });
 
-      expect(yield* ask(fixture, worldOf(ownerWorld({ meaning: 'SELECTION_NOT_CURRENT' })), question)).toEqual(
+      expect(yield* askOne(fixture, worldOf(ownerWorld({ meaning: 'SELECTION_NOT_CURRENT' })), question)).toEqual(
         UNDECIDED,
       );
-      expect(yield* ask(fixture, worldOf(ownerWorld({ marketOutcome: 'MARKET_NOT_ACTIVE' })), question)).toEqual(
+      expect(yield* askOne(fixture, worldOf(ownerWorld({ marketOutcome: 'MARKET_NOT_ACTIVE' })), question)).toEqual(
         UNDECIDED,
       );
       // A Package Option is no plain Variant, whatever the rules say.
       const packaged = questionOf(fixture, bought, randomUUID());
-      expect(yield* ask(fixture, current, packaged)).toEqual(UNDECIDED);
+      expect(yield* askOne(fixture, current, packaged)).toEqual(UNDECIDED);
       expect(yield* evidenceRows(databases, fixture)).toEqual([]);
 
-      for (const unavailable of ['application', 'market', 'meaning'] as const) {
-        expect(yield* refusalOf(ask(fixture, worldOf(ownerWorld({ unavailable })), question))).toBe('UNAVAILABLE');
+      for (const unavailable of ['application', 'market'] as const) {
+        expect(yield* refusalOf(askOne(fixture, worldOf(ownerWorld({ unavailable })), question))).toBe('UNAVAILABLE');
       }
+      expect(yield* askOne(fixture, worldOf(ownerWorld({ unavailable: 'meaning' })), question)).toEqual(UNAVAILABLE);
       // A signed-in session is not a storefront's own anonymous request.
       const context = purchaseContext(fixture, current);
       const asPerson = runStorefrontPurchaseEligibility(question, {
@@ -202,8 +211,8 @@ it.live('decides only a plain Variant that Catalog states Current, over facts th
           }),
         world: () => ownerWorld({ meaningRevision: revision }),
       });
-      expect(yield* ask(fixture, moving(1), question)).toMatchObject({ outcome: 'ELIGIBLE' });
-      expect(yield* refusalOf(ask(fixture, moving(10), question))).toBe('UNAVAILABLE');
+      expect(yield* askOne(fixture, moving(1), question)).toMatchObject({ outcome: 'ELIGIBLE' });
+      expect(yield* askOne(fixture, moving(10), question)).toEqual(UNAVAILABLE);
 
       const beforeRefusals = yield* evidenceRows(databases, fixture);
       let meaningCall = 0;
@@ -217,9 +226,9 @@ it.live('decides only a plain Variant that Catalog states Current, over facts th
         world: () => ownerWorld(facts(meaningCall)),
       });
       const movingId = changing((call) => ({ meaningId: `opaque:${call}` }));
-      expect(yield* refusalOf(ask(fixture, movingId, question))).toBe('UNAVAILABLE');
+      expect(yield* askOne(fixture, movingId, question)).toEqual(UNAVAILABLE);
       const reordered = changing((call) => ({ meaningSources: call % 2 === 0 ? ['a', 'b'] : ['b', 'a'] }));
-      expect(yield* refusalOf(ask(fixture, reordered, question))).toBe('UNAVAILABLE');
+      expect(yield* askOne(fixture, reordered, question)).toEqual(UNAVAILABLE);
 
       for (const invalidCall of [0, 1]) {
         for (const timing of ['future', 'expired'] as const) {
@@ -236,7 +245,7 @@ it.live('decides only a plain Variant that Catalog states Current, over facts th
                 }
               : {},
           );
-          expect(yield* refusalOf(ask(fixture, invalid, question))).toBe('UNAVAILABLE');
+          expect(yield* askOne(fixture, invalid, question)).toEqual(UNAVAILABLE);
         }
       }
       expect(yield* evidenceRows(databases, fixture)).toEqual(beforeRefusals);
@@ -249,7 +258,7 @@ it.live('decides only a plain Variant that Catalog states Current, over facts th
           validUntil: DateTime.formatIso(DateTime.add(now, { hours: 1 })),
         }),
       }));
-      expect(yield* ask(fixture, refreshed, question)).toMatchObject({ outcome: 'ELIGIBLE' });
+      expect(yield* askOne(fixture, refreshed, question)).toMatchObject({ outcome: 'ELIGIBLE' });
       expect(meaningCall).toBe(1);
 
       // A DENY committed while the owners are asked again is in the answer, not behind it.
@@ -262,7 +271,54 @@ it.live('decides only a plain Variant that Catalog states Current, over facts th
             : Effect.void,
         world: () => ownerWorld(),
       };
-      expect(yield* ask(fixture, late, question)).toMatchObject({ outcome: 'INELIGIBLE' });
+      expect(yield* askOne(fixture, late, question)).toMatchObject({ outcome: 'INELIGIBLE' });
+    }),
+  ),
+);
+
+it.live('decides each Selection of a set as it is decided alone, and records it once, whoever records it first', () =>
+  Effect.scoped(
+    Effect.gen(function* wholeSet() {
+      const databases = yield* connections;
+      const fixture = guestVisibilityFixture(databases);
+      const [allowed, denied, ended, down] = [subject(), subject(), subject(), subject()];
+      yield* fixture.bind({ effect: 'ALLOW', purpose: 'PURCHASE' });
+      yield* fixture.bind({ effect: 'DENY', purpose: 'PURCHASE', selector: { variantId: denied.variantId } });
+      const world = worldOf(
+        ownerWorld({
+          meaningByVariant: new Map([
+            [ended.variantId, { meaning: 'SELECTION_NOT_CURRENT' }],
+            [down.variantId, { unavailable: 'meaning' }],
+          ]),
+        }),
+      );
+      const questions = [allowed, denied, ended, down].map((ids) => questionOf(fixture, ids));
+      const setOf = (parts: typeof questions) => ({
+        items: parts.flatMap(({ items }) => items),
+        marketId: fixture.marketId,
+      });
+
+      // Both orders at once, while neither decision has a record yet: neither request may wait for the other forever.
+      const asked = Schema.decodeUnknownSync(Schema.toType(StorefrontPurchaseEligibilityRequestSchema));
+      const [together, reversed] = yield* Effect.all(
+        [ask(fixture, world, asked(setOf(questions))), ask(fixture, world, asked(setOf(questions.toReversed())))],
+        { concurrency: 2 },
+      );
+      expect(together).toMatchObject([{ outcome: 'ELIGIBLE' }, { outcome: 'INELIGIBLE' }, UNDECIDED, UNAVAILABLE]);
+      const evidenceOf = (answers: typeof together) =>
+        answers.flatMap((answer) => ('decisionEvidenceId' in answer ? [answer.decisionEvidenceId] : []));
+      expect(evidenceOf(reversed).toReversed()).toEqual(evidenceOf(together));
+      const recorded = yield* evidenceRows(databases, fixture);
+      expect(recorded.map(({ id }) => id).toSorted()).toEqual(evidenceOf(together).toSorted());
+
+      // Asked alone, each Selection rests on the same facts, and so on the same record.
+      const alone = yield* Effect.forEach(questions, (question) => askOne(fixture, world, question), {
+        concurrency: 1,
+      });
+      expect(alone.map((answer) => ({ ...answer, decidedAt: null }))).toEqual(
+        together.map((answer) => ({ ...answer, decidedAt: null })),
+      );
+      expect(yield* evidenceRows(databases, fixture)).toHaveLength(2);
     }),
   ),
 );

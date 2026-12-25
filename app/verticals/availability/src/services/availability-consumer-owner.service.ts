@@ -30,6 +30,7 @@ import type {
   AvailabilityPreviousCompleteness,
   AvailabilitySharingContext,
 } from './availability-inventory-evidence.service.ts';
+import type { AvailabilitySetRounds } from './availability-set-rounds.ts';
 
 type ConsumerOwner = typeof AvailabilityConsumerOwner.Service;
 
@@ -45,6 +46,8 @@ export interface AvailabilityOwnerExecution {
   ) => Effect.Effect<AvailabilityInventorySnapshot, AvailabilityOwnerFailure>;
   readonly purchasingContext: AvailabilityPurchasingContextOwner;
   readonly scope: OperationalScope;
+  /** Attests the two owners that answer the items of a set together. */
+  readonly sideBySide: AvailabilitySetRounds['sideBySide'];
 }
 
 const unresolved = (reason: string, cause?: unknown) => {
@@ -199,6 +202,7 @@ export const availabilityConsumerOwnerService = ({
   inventoryEvidence: readInventory,
   purchasingContext: context,
   scope,
+  sideBySide,
 }: AvailabilityOwnerExecution) => {
   const collect = Effect.fn('AvailabilityConsumerOwner.collect')(function* collect(
     subject: AvailabilitySubject,
@@ -295,9 +299,9 @@ export const availabilityConsumerOwnerService = ({
     completeness: AvailabilityPreviousCompleteness,
   ) {
     const question: AvailabilityAttestationRequest = { scope, subject: input.subject, useBoundary: input.useBoundary };
-    const [contextAnswer, catalogAnswer, assortmentAnswer] = yield* Effect.all(
-      [context.attest(question), catalog.attest(question), assortment.attest(question)] as const,
-      { concurrency: 3 },
+    const [[contextAnswer, assortmentAnswer], catalogAnswer] = yield* Effect.all(
+      [sideBySide(context.attest(question), assortment.attest(question)), catalog.attest(question)] as const,
+      { concurrency: 2 },
     );
     if (Predicate.isTagged(contextAnswer, 'NOT_CURRENT')) {
       return invalid(contextAnswer.reason);
