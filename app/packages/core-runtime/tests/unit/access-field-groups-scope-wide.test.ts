@@ -7,7 +7,11 @@ import type {
   AccessFieldGroupInput,
   AccessDeclarationInput,
 } from '../../src/authorization/access-declaration.ts';
-import { decodeAccessDeclaration, decodeAccessFieldGroups } from '../../src/authorization/access-declaration.ts';
+import {
+  decodeAccessActor,
+  decodeAccessDeclaration,
+  decodeAccessFieldGroups,
+} from '../../src/authorization/access-declaration.ts';
 import type { AccessAmount, AccessRecordTarget, DecisionCapabilityPolicy } from '../../src/access/decision/contract.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
 import { decideAccess } from '../../src/access/decision/engine.ts';
@@ -265,6 +269,39 @@ const authorize = (input: {
     (authorization) => ({ asked: gate.askedDecisions, authorization }),
   );
 };
+
+it.effect('requires a separate field grant even for an Action admitting identity or workload subjects', () =>
+  Effect.gen(function* delegatedFields() {
+    const accessActor = Result.getOrThrow(
+      decodeAccessActor(
+        {
+          callers: ['commerce-order'],
+          reason: 'Order submission',
+          subject: 'identity',
+          subjectWorkloads: ['commerce.order.worker'],
+        },
+        actionEntrypoint,
+      ),
+    );
+    const gate = makeTestAccessDecision({ answers: {}, defaultAnswer: { outcome: 'DENIED' } });
+    const authorization = yield* authorizeDeclaredFieldWrites({
+      accessActor,
+      accessDecision: gate,
+      declaration: decodedActionDeclaration([]),
+      groups: writeGroups([writeGroup()]),
+      legalEntityScope: 'optional',
+      now,
+      payload: { derived: { purchasePrice: 1 } },
+      scope,
+    });
+    expect(authorization.outcome).toBe('denied');
+    expect(gate.askedDecisions[0]?.carrier.accessActor).toEqual({
+      callers: accessActor.callers,
+      reason: accessActor.reason,
+      subject: 'rights',
+    });
+  }),
+);
 
 it.effect('refuses pending writes even if the actor holds the group key', () =>
   Effect.gen(function* pendingFieldWrite() {
