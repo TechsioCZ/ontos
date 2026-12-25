@@ -74,8 +74,8 @@ const inventoryAnswer = (answer: typeof ownerAnswerSchema.Type): typeof Storefro
 /** An image Catalog does not serve stays hidden; any other refusal leaves it unavailable. */
 const mediaCause = ownerReadCause({ code: 'PRODUCT_NOT_FOUND_OR_VISIBLE' }, unavailable);
 
-/** An on-hand read Inventory refuses leaves the storefront without warehouse figures. */
-const inventoryOnHandCause = ownerReadCause(unavailable, unavailable);
+/** An on-hand read Inventory refuses is not permitted, never read again; an owner outage is (`RETRY_READ`). */
+const inventoryOnHandCause = ownerReadCause({ code: 'STOREFRONT_NOT_PERMITTED' }, unavailable);
 
 /** A market catalog the owner does not grant is not permitted; an owner outage is read again (`RETRY_READ`). */
 const marketCatalogCause = ownerReadCause({ code: 'STOREFRONT_NOT_PERMITTED' }, unavailable);
