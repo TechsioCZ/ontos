@@ -121,17 +121,8 @@ const APPROVED_REMOTE_EDGES = new Set([
 const CANONICAL_MODULE_ROUTE = 'apps/shell-super-app/src/routes/[lang]/$/route.meta.ts';
 const SourceRevisionSchema = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9._-]{1,100}$/u));
 
-const sortStrings = (values: readonly string[]): readonly string[] => {
-  const sorted: string[] = [];
-  for (const value of values) {
-    let insertionIndex = 0;
-    while (insertionIndex < sorted.length && (sorted[insertionIndex]?.localeCompare(value) ?? 0) <= 0) {
-      insertionIndex += 1;
-    }
-    sorted.splice(insertionIndex, 0, value);
-  }
-  return sorted;
-};
+const { compare: compareStrings } = new Intl.Collator();
+const sortStrings = (values: readonly string[]): readonly string[] => values.toSorted(compareStrings);
 
 const isGeneratedInfrastructureReadinessApi = (file: string, source: string): boolean => {
   const segments = file.split('/');

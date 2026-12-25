@@ -45,6 +45,28 @@ interface NativeColumnTrace {
   readonly factories: { readonly call: Node; readonly declaration: Node; readonly captures: ReadonlyMap<string, Node> }[];
 }
 
+interface SnapshotPackage { readonly directory: string; readonly metadata: Node }
+
+const snapshotPackageIndexes = new WeakMap<ReadonlyMap<string, string>, ReadonlyMap<string, SnapshotPackage | null>>();
+
+/** The packages of a source snapshot by directory, read once per snapshot; null for a manifest that names no workspace package. */
+const snapshotPackages = (sources: ReadonlyMap<string, string>): ReadonlyMap<string, SnapshotPackage | null> => {
+  const known = snapshotPackageIndexes.get(sources);
+  if (known !== undefined) return known;
+  const packages = new Map<string, SnapshotPackage | null>();
+  for (const [file, text] of sources) {
+    if (!file.endsWith('/package.json')) continue;
+    const directory = path.posix.dirname(file);
+    try {
+      const metadata = JSON.parse(text);
+      packages.set(directory, metadata !== null && typeof metadata === 'object' && typeof metadata.name === 'string' &&
+        /^@app\/[a-z][a-z0-9-]*$/u.test(metadata.name) ? { directory, metadata } : null);
+    } catch { packages.set(directory, null); }
+  }
+  snapshotPackageIndexes.set(sources, packages);
+  return packages;
+};
+
 interface Model {
   readonly filename: string;
   readonly imports: Map<string, { source: string; imported: string; typeOnly?: boolean }>;
@@ -1117,40 +1139,32 @@ class DataFactoryProof {
     return owner === null ? null : this.exportIdentity(owner, imported.imported, seen);
   }
 
-  snapshotPackage(filename: string): { readonly directory: string; readonly metadata: Node } | null {
+  snapshotPackage(filename: string): SnapshotPackage | null {
     if (this.context === undefined) return null;
-    const candidates = [...this.context.sources.keys()].filter((file) => file.endsWith('/package.json') &&
-      filename.startsWith(file.slice(0, -'package.json'.length))).sort((left, right) => right.length - left.length);
-    const [candidate] = candidates;
-    if (candidate === undefined) return null;
-    try {
-      const metadata = JSON.parse(this.context.sources.get(candidate) ?? '');
-      return metadata !== null && typeof metadata === 'object' && typeof metadata.name === 'string' && /^@app\/[a-z][a-z0-9-]*$/u.test(metadata.name)
-        ? { directory: path.posix.dirname(candidate), metadata } : null;
-    } catch { return null; }
+    for (let directory = path.posix.dirname(filename); directory !== path.posix.dirname(directory); directory = path.posix.dirname(directory)) {
+      const found = snapshotPackages(this.context.sources).get(directory);
+      if (found !== undefined) return found;
+    }
+    return null;
   }
 
   snapshotImport(importer: string, source: string): string | null {
     if (this.context === undefined) return null;
+    const { sources } = this.context;
     const own = this.snapshotPackage(importer);
     if (own === null) return null;
     if (source.startsWith('.')) {
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(importer), source));
-      return target.startsWith(`${own.directory}/`) && this.context.sources.has(target) ? target : null;
+      return target.startsWith(`${own.directory}/`) && sources.has(target) ? target : null;
     }
-    const matches = [...this.context.sources.entries()].flatMap(([file, text]) => {
-      if (!file.endsWith('/package.json')) return [];
-      try {
-        const metadata = JSON.parse(text);
-        if (metadata === null || typeof metadata.name !== 'string' || !/^@app\/[a-z][a-z0-9-]*$/u.test(metadata.name) ||
-          (source !== metadata.name && !source.startsWith(`${metadata.name}/`))) return [];
-        const key = source === metadata.name ? '.' : `.${source.slice(metadata.name.length)}`;
-        const exported = metadata.exports?.[key];
-        if (typeof exported !== 'string' || !exported.startsWith('./')) return [];
-        const directory = path.posix.dirname(file);
-        const target = path.posix.normalize(path.posix.join(directory, exported));
-        return target.startsWith(`${directory}/`) && this.context!.sources.has(target) ? [target] : [];
-      } catch { return []; }
+    const matches = [...snapshotPackages(sources).values()].flatMap((found) => {
+      if (found === null) return [];
+      const { directory, metadata } = found;
+      if (source !== metadata.name && !source.startsWith(`${metadata.name}/`)) return [];
+      const exported = metadata.exports?.[source === metadata.name ? '.' : `.${source.slice(metadata.name.length)}`];
+      if (typeof exported !== 'string' || !exported.startsWith('./')) return [];
+      const target = path.posix.normalize(path.posix.join(directory, exported));
+      return target.startsWith(`${directory}/`) && sources.has(target) ? [target] : [];
     });
     return matches.length === 1 ? matches[0] : null;
   }
