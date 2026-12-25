@@ -1,0 +1,1 @@
+CREATE INDEX "demo_merchandise_products_featured" ON "demo_merchandise"."products" ("tenant_id","legal_entity_id","featured_position","ordinal","id") WHERE "featured_position" is not null and "archived" = false and "active" = true and "published" = true;

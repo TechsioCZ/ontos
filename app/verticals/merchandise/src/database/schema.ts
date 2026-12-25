@@ -116,6 +116,11 @@ export const products = merchandiseSchema.table.withRLS(
     ),
     uniqueIndex('demo_merchandise_products_sku').on(table.tenantId, table.legalEntityId, table.skuKey),
     index('demo_merchandise_products_ordinal').on(table.tenantId, table.legalEntityId, table.ordinal),
+    index('demo_merchandise_products_featured')
+      .on(table.tenantId, table.legalEntityId, table.featuredPosition, table.ordinal, table.id)
+      .where(
+        sql`${table.featuredPosition} is not null and ${table.archived} = false and ${table.active} = true and ${table.published} = true`,
+      ),
     index('demo_merchandise_products_slug').on(table.tenantId, table.legalEntityId, table.slug),
     index('demo_merchandise_products_category').on(table.tenantId, table.legalEntityId, table.categoryId),
     index('demo_merchandise_products_category_path').using('gin', table.categoryPathIds),
