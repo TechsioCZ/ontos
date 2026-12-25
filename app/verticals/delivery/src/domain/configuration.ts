@@ -4,7 +4,7 @@ import { TariffSchema } from '../../shared/domain/charge.ts';
 import { DeliveryConfigurationRejected, MethodConfigurationSchema } from '../../shared/domain/configuration.ts';
 import type { Configuration, MethodConfiguration, ProviderConfiguration } from '../../shared/domain/configuration.ts';
 import type { ProviderRoute, ProviderHealthObservation } from '../../shared/domain/provider.ts';
-import { validProviderRoutes, sameProviderRoute, currentProviderRoute } from './provider.ts';
+import { safeOrigin, validProviderRoutes, sameProviderRoute, currentProviderRoute } from './provider.ts';
 
 export interface ConfigurationScope {
   readonly legalEntityId: string;
@@ -270,11 +270,22 @@ export const safeObservation = Effect.fn('Delivery.safeObservation')(function* s
   if (
     configured === undefined ||
     !currentProviderRoute(configured.route, operation, observedAt) ||
-    !state.methods.some((m) => m.method.enabled && matchesMethod(configured.route, m)) ||
-    !/^[a-zA-Z0-9._:-]{1,128}$/u.test(correlationRef) ||
+    !state.methods.some(
+      (m) =>
+        m.method.enabled &&
+        m.method.state === 'CURRENT' &&
+        m.method.validUntil > observedAt &&
+        matchesMethod(configured.route, m),
+    ) ||
+    observation.validUntil <= observedAt ||
     correlationRef === route.credentialRef
   ) {
     return yield* invalidConfiguration();
   }
-  return { ...observation, route: { ...configured.route, credentialRef: 'withheld' } };
+  return {
+    ...observation,
+    origin: safeOrigin(route, observation.origin),
+    route: { ...configured.route, credentialRef: 'withheld' },
+    validUntil: Math.min(configured.route.validUntil, observation.validUntil),
+  };
 });

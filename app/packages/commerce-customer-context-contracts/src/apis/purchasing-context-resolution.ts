@@ -2,7 +2,7 @@
 import {
   PurchasingContextResolutionViewRequestSchema,
   PurchasingContextResolutionViewSchema,
-} from '@app/commerce-customer-context-contracts/purchasing-context';
+} from '../purchasing-context.ts';
 import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';

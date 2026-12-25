@@ -1,3 +1,4 @@
+import { optionalField } from './delivery-evidence.ts';
 import { Equal, Schema } from 'effect';
 import { ProviderRouteSchema, ProviderHealthObservationSchema } from '../../shared/domain/provider.ts';
 import type { ProviderRoute, ProviderHealthObservation, ProviderAlert } from '../../shared/domain/provider.ts';
@@ -98,11 +99,29 @@ export const currentProviderRoute = (route: ProviderRoute, operation: ProviderOp
   supportsOperation(route, operation) &&
   now < route.validUntil;
 
-export const reduceProviderAlerts = (observations: readonly ProviderHealthObservation[]): readonly ProviderAlert[] => {
+export const safeOrigin = (route: ProviderRoute, origin: ProviderHealthObservation['origin']) =>
+  (route.path === 'SYMMY' && origin === 'SOURCE') || (route.path === 'DIRECT' && origin === 'SYMMY')
+    ? 'UNKNOWN'
+    : origin;
+
+export const reduceProviderAlerts = (
+  observations: readonly ProviderHealthObservation[],
+  scopeFilter?: Pick<ProviderRoute, 'tenantId' | 'legalEntityId'>,
+): readonly ProviderAlert[] => {
   const alerts = new Map<string, ProviderAlert>();
   for (const observation of observations
-    .filter(Schema.is(ProviderHealthObservationSchema))
-    .toSorted((a, b) => a.observedAt - b.observedAt)) {
+    .filter(
+      (item) =>
+        Schema.is(ProviderHealthObservationSchema)(item) &&
+        (scopeFilter === undefined ||
+          (item.route.tenantId === scopeFilter.tenantId && item.route.legalEntityId === scopeFilter.legalEntityId)),
+    )
+    .toSorted(
+      (a, b) =>
+        a.observedAt - b.observedAt ||
+        Number(a.outcome === 'RECOVERED') - Number(b.outcome === 'RECOVERED') ||
+        a.correlationRef.localeCompare(b.correlationRef),
+    )) {
     const { correlationRef, coverage, observedAt, operation, origin, outcome, retryable, route, validUntil } =
       observation;
 
@@ -111,13 +130,16 @@ export const reduceProviderAlerts = (observations: readonly ProviderHealthObserv
     const previous = alerts.get(key);
     if (
       !currentProviderRoute(route, operation, observedAt) ||
+      validUntil <= observedAt ||
+      correlationRef === route.credentialRef ||
+      (outcome === 'OUTAGE' && coverage !== 'NONE') ||
+      (outcome === 'PARTIAL' && coverage !== 'PARTIAL') ||
       outcome === 'DISABLED' ||
       outcome === 'REJECTED' ||
       (outcome === 'RECOVERED' &&
         (previous === undefined ||
           previous.outcome === 'RECOVERED' ||
           coverage !== 'FULL' ||
-          validUntil <= observedAt ||
           observedAt <= previous.observedAt))
     ) {
       continue;
@@ -127,11 +149,12 @@ export const reduceProviderAlerts = (observations: readonly ProviderHealthObserv
       ...scope,
       correlationRef,
       coverage,
+      ...optionalField('directoryReason', observation.directoryReason),
       nextStep: outcome === 'RECOVERED' ? 'NONE' : action,
       observedAt,
       openedAt: previous !== undefined && previous.outcome !== 'RECOVERED' ? previous.openedAt : observedAt,
       operation,
-      origin,
+      origin: safeOrigin(route, origin),
       outcome,
       retryable,
       validUntil,

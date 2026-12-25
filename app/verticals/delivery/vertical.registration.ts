@@ -36,6 +36,8 @@ export const deliveryRegistration = defineVerticalRuntimeRegistration({
     },
     pages: {
       // <generated-module-registration-pages>
+      'page-diagnostics': () => import('./src/routes/[lang]/delivery/diagnostics/page.tsx'),
+      'page-tariffs': () => import('./src/routes/[lang]/delivery/tariffs/page.tsx'),
       // </generated-module-registration-pages>
     },
     reports: {

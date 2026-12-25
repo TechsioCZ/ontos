@@ -611,7 +611,11 @@
       },
       "navigation": {
         "home": "Home",
-        "label": "Dashboard navigation"
+        "label": "Dashboard navigation",
+        "pages": {
+          "commerce-delivery-page-diagnostics": "Delivery diagnostics",
+          "commerce-delivery-page-tariffs": "Delivery tariffs"
+        }
       },
       "sidebar": {
         "close": "Close navigation",

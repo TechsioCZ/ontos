@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./cart-delivery-basis": "./src/apis/cart-delivery-basis.ts",
+    "./cart-delivery-basis/client": "./src/api/cart-delivery-basis-client.ts",
     "./domain/cart-draft": "./src/domain/cart-draft.ts",
     "./open-selection-population": "./src/apis/open-selection-population.ts",
     "./open-selection-population/client": "./src/api/open-selection-population-client.ts",
@@ -15,13 +17,15 @@
   "dependencies": {
     "@app/shared-contracts": "workspace:*",
     "effect": "4.2.1",
-    "@app/catalog-selection-contracts": "workspace:*"
+    "@app/catalog-selection-contracts": "workspace:*",
+    "@app/core-runtime": "workspace:*"
   },
   "ontosContractOwner": {
     "appId": "commerce-cart",
     "moduleId": "commerce.cart",
     "packageName": "@app/commerce-cart",
     "moduleApis": [
+      "cart-delivery-basis",
       "open-selection-population",
       "preapproval-cart-observation"
     ]

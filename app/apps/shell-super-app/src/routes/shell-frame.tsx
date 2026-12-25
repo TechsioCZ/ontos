@@ -39,6 +39,7 @@ interface DashboardAccount {
 
 interface DashboardNavigationItem {
   readonly enabled: boolean;
+  readonly entrypointKey?: string;
   readonly href?: string;
   readonly label: string;
   readonly moduleId: string;
@@ -64,6 +65,7 @@ export interface AuthenticatedDashboardLayoutProps {
   readonly children: ReactNode;
   readonly compositionRevision?: string;
   readonly currentAccessPage?: AccessAdministrationPage;
+  readonly currentEntrypointKey?: string;
   readonly currentLegalEntityId?: string;
   readonly currentModuleId?: string;
   readonly currentTenantId: string;
@@ -111,6 +113,7 @@ interface DashboardSearchProps {
 }
 
 interface DashboardModuleNavigationItemProps {
+  readonly currentEntrypointKey: string | undefined;
   readonly currentModuleId: string | undefined;
   readonly module: DashboardNavigationItem;
 }
@@ -120,6 +123,7 @@ interface DashboardDeploymentNavigationItemProps {
 }
 
 interface DashboardNavigationProps {
+  readonly currentEntrypointKey: string | undefined;
   readonly currentModuleId: string | undefined;
   readonly homeCurrent: boolean | undefined;
   readonly navigation: readonly DashboardNavigationItem[];
@@ -484,19 +488,32 @@ const SidebarLink = ({
   </Sidebar.Context>
 );
 
-const DashboardModuleNavigationItem = ({ currentModuleId, module }: DashboardModuleNavigationItemProps) => {
+const DashboardModuleNavigationItem = ({
+  currentEntrypointKey,
+  currentModuleId,
+  module,
+}: DashboardModuleNavigationItemProps) => {
   const { t } = useModernI18n();
   const href = moduleDestination(module);
+  const current =
+    currentModuleId === module.moduleId &&
+    (module.entrypointKey === undefined || module.entrypointKey === currentEntrypointKey);
+  const label =
+    module.entrypointKey === undefined
+      ? module.label
+      : t(`shell.dashboard.navigation.pages.${module.entrypointKey.replaceAll('.', '-')}`, {
+          defaultValue: module.label,
+        });
 
   return (
     <Sidebar.Item className="flex flex-wrap items-center gap-100">
       {href === undefined ? (
-        <span className="px-150 py-100 text-sm">{module.label}</span>
+        <span className="px-150 py-100 text-sm">{label}</span>
       ) : (
         <SidebarLink
-          current={currentModuleId === module.moduleId}
-          icon={currentModuleId === module.moduleId ? 'token-icon-folder-open' : 'token-icon-folder'}
-          label={module.label}
+          current={current}
+          icon={current ? 'token-icon-folder-open' : 'token-icon-folder'}
+          label={label}
           to={href}
         />
       )}
@@ -533,6 +550,7 @@ const DashboardDeploymentNavigationItem = ({ deployment }: DashboardDeploymentNa
 };
 
 const DashboardNavigation = ({
+  currentEntrypointKey,
   currentModuleId,
   homeCurrent = true,
   navigation,
@@ -552,7 +570,12 @@ const DashboardNavigation = ({
           />
         </Sidebar.Item>
         {navigation.map((module) => (
-          <DashboardModuleNavigationItem currentModuleId={currentModuleId} key={module.moduleId} module={module} />
+          <DashboardModuleNavigationItem
+            currentEntrypointKey={currentEntrypointKey}
+            currentModuleId={currentModuleId}
+            key={module.entrypointKey ?? module.moduleId}
+            module={module}
+          />
         ))}
         {unavailableDeployments.map((deployment) => (
           <DashboardDeploymentNavigationItem deployment={deployment} key={deployment.appId} />
@@ -714,6 +737,7 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
         </Sidebar.Header>
         <Sidebar.Content>
           <DashboardNavigation
+            currentEntrypointKey={props.currentEntrypointKey}
             currentModuleId={props.currentModuleId}
             homeCurrent={props.currentAccessPage === undefined && (props.homeCurrent ?? true)}
             navigation={props.navigation}

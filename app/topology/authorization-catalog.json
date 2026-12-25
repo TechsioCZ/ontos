@@ -1198,6 +1198,39 @@
       "descriptors": [
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.cart.cart-delivery-basis.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "cart-delivery-basis",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.cart.api.cart-delivery-basis",
+            "moduleKey": "commerce.cart",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "delivery"
+            ],
+            "subject": "identity"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.cart.cart-draft.close",
             "kind": "action",
             "modes": [
@@ -11660,6 +11693,15 @@
             "moduleKey": "commerce.customer-context",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "delivery"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -13476,7 +13518,8 @@
           },
           "actor": {
             "callers": [
-              "availability"
+              "availability",
+              "delivery"
             ],
             "subject": "identity",
             "subjectWorkloads": [
@@ -14452,6 +14495,15 @@
             "moduleKey": "commerce.delivery",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -14505,6 +14557,32 @@
             "entrypointKey": "commerce.delivery.api.delivery-health",
             "moduleKey": "commerce.delivery",
             "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.delivery.diagnostics.view",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "diagnostics",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.page.diagnostics",
+            "moduleKey": "commerce.delivery",
+            "role": "page",
             "scope": "tenant"
           }
         },
@@ -14590,6 +14668,32 @@
             "entrypointKey": "commerce.delivery.configure-provider",
             "moduleKey": "commerce.delivery",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.delivery.tariffs.view",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "tariffs",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.page.tariffs",
+            "moduleKey": "commerce.delivery",
+            "role": "page",
             "scope": "tenant"
           }
         }

@@ -1,3 +1,6 @@
+import { CartDraftSchema } from '@app/commerce-cart-contracts/domain/cart-draft';
+import { CartDeliveryBasisResponseSchema } from '@app/commerce-cart-contracts/cart-delivery-basis';
+import { cartDeliveryBasisService, projectDeliveryBasis } from '../../src/services/cart-delivery-basis.service.ts';
 import { FinalCartCandidateSchema } from '@app/commerce-cart-finalization-contracts/final-cart-candidate';
 import { makeFinalCartCandidateWire } from '@app/commerce-cart-finalization-contracts/testing/final-cart-candidate';
 import { TrustedPrincipalContextSchema, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
@@ -207,5 +210,64 @@ it.effect('returns the distinct unavailable contracts for Cart population and pr
       expect(errors.observation).toMatchObject({ code: 'read_handler_unavailable' });
       expect(errors.population).toMatchObject({ code: 'cart_population_unavailable' });
     }
+  }).pipe(Effect.scoped),
+);
+
+it.effect('preserves independent equal delivery occurrences and rejects a different buyer or revision', () =>
+  Effect.gen(function* deliveryBasis() {
+    const ref = (resourceType: string) => ({
+      moduleId: 'commerce.catalog',
+      resourceId: invocationId,
+      resourceType,
+      tenantId,
+    });
+    const entries = [invocationId, sourceCart.revisionId].map((selectionId) => ({
+      createdByPrincipalId: buyerPrincipalId,
+      originRevisionId: sourceCart.revisionId,
+      quantity: { amount: '2.500', unitRef: ref('commerce.catalog.product-unit') },
+      selection: { productRef: ref('commerce.catalog.product'), variantRef: ref('commerce.catalog.variant') },
+      selectionId,
+      sourceActionInvocationId: invocationId,
+    }));
+    const cart = yield* Schema.decodeUnknownEffect(CartDraftSchema)({ ...draft, entries });
+    const request = { purpose: 'DELIVERY_OFFER', source: cart.revisionRef } as const;
+    const basis = yield* projectDeliveryBasis(request, cart, buyerPrincipalId, legalEntityId);
+    expect(basis.occurrences.map((entry) => entry.selectionId)).toEqual([invocationId, sourceCart.revisionId]);
+    expect(basis.occurrences.map((entry) => entry.quantity.amount)).toEqual(['2.500', '2.500']);
+    expect(basis.verification).toBe('UNVERIFIED_PREPARATION');
+    expect(yield* Effect.flip(projectDeliveryBasis(request, cart, tenantId, legalEntityId))).toMatchObject({
+      code: 'read_handler_not_found',
+    });
+    expect(basis).not.toHaveProperty('purchase');
+    expect(Schema.is(CartDeliveryBasisResponseSchema)(basis)).toBe(true);
+    expect(Schema.is(CartDeliveryBasisResponseSchema)({ ...basis, verification: 'VERIFIED' })).toBe(false);
+    const { source } = request;
+    for (const mismatch of [
+      { ...source, revision: source.revision + 1 },
+      { ...source, revisionId: legalEntityId },
+      { ...source, resourceRef: { ...source.resourceRef, resourceId: legalEntityId } },
+      { ...source, resourceRef: { ...source.resourceRef, tenantId: legalEntityId } },
+    ]) {
+      expect(
+        yield* Effect.flip(
+          projectDeliveryBasis({ ...request, source: mismatch }, cart, buyerPrincipalId, legalEntityId),
+        ),
+      ).toMatchObject({ code: 'read_handler_not_found' });
+    }
+  }),
+);
+
+it.effect('refuses a session without a verified Delivery actor before reading Cart data', () =>
+  Effect.gen(function* denyUnverifiedCaller() {
+    const { db, statements } = yield* fixture(legalEntityId);
+    const failure = yield* db.transaction((tx) =>
+      Effect.gen(function* readBasis() {
+        const executor = yield* installOperationalScope(tx, scope);
+        const service = yield* cartDeliveryBasisService(executor, scope);
+        return yield* Effect.flip(service.read({ purpose: 'DELIVERY_OFFER', source: draft.revisionRef }));
+      }),
+    );
+    expect(failure).toMatchObject({ code: 'read_permission_denied' });
+    expect(statements.some((sql) => sql.includes('cart_revisions'))).toBe(false);
   }).pipe(Effect.scoped),
 );

@@ -24,6 +24,12 @@
   ],
   "references": [
     {
+      "path": "../../packages/commerce-cart-contracts"
+    },
+    {
+      "path": "../../packages/commerce-customer-context-contracts"
+    },
+    {
       "path": "../../packages/core-runtime"
     },
     {
@@ -31,6 +37,9 @@
     },
     {
       "path": "../../packages/shared-contracts"
+    },
+    {
+      "path": "../../tsconfig.federation-shared.json"
     }
   ]
 }

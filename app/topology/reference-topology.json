@@ -16,7 +16,8 @@
       "assortment",
       "inventory",
       "privacy",
-      "projects"
+      "projects",
+      "delivery"
     ],
     "authentication": {
       "kind": "shell-core-capability",
@@ -77,6 +78,11 @@
           "id": "projects",
           "name": "verticalProjects",
           "manifestUrl": "http://localhost:4114/mf-manifest.json"
+        },
+        {
+          "id": "delivery",
+          "name": "verticalDelivery",
+          "manifestUrl": "http://localhost:4125/mf-manifest.json"
         }
       ],
       "ssr": true,
@@ -8615,8 +8621,7 @@
     {
       "id": "delivery",
       "kind": "vertical",
-      "renderer": "none",
-      "surfaceProfile": "api-only",
+      "renderer": "react",
       "domain": "delivery",
       "package": "@app/delivery",
       "path": "verticals/delivery",
@@ -8631,7 +8636,7 @@
           "unitId": "app/delivery",
           "packageName": "@app/delivery",
           "version": "0.1.0",
-          "buildMarker": "5d5c19cd97548b3f",
+          "buildMarker": "367ad245fd01884b",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -8647,6 +8652,11 @@
           "invariant": "web-and-api-same-build",
           "identityRoot": "deliveryUnit",
           "packageName": "@app/delivery",
+          "ui": {
+            "manifestEnv": "VERTICAL_DELIVERY_MF_MANIFEST",
+            "manifestUrl": "http://localhost:4125/mf-manifest.json",
+            "buildMarker": "verticals/delivery/src/routes/ultramodern-route-metadata.ts"
+          },
           "api": {
             "readiness": "/delivery-api/delivery/readiness",
             "buildMarker": "verticals/delivery/shared/ultramodern-build.ts",
@@ -8658,13 +8668,16 @@
             "kind": "cloudflare-worker-snapshot",
             "workerName": "app-delivery",
             "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_DELIVERY",
-            "api": {
+            "ssr": {
               "workerEntry": ".output/server/index.mjs",
               "workerManifest": ".output/server/modern-worker-manifest.json",
-              "effectBffBundle": ".output/worker/__modern_bff_effect.js"
+              "effectBffBundle": ".output/worker/__modern_bff_effect.js",
+              "routeManifest": ".output/server/route.json",
+              "ssrBundle": ".output/worker/index.js",
+              "assetsBinding": "ASSETS"
             },
             "zephyr": {
-              "runtime": "api-worker",
+              "runtime": "ssr-worker",
               "integration": "managed-cloudflare",
               "snapshotIdEnv": "ZEPHYR_DELIVERY_SNAPSHOT_ID",
               "versionIdEnv": "ZEPHYR_DELIVERY_VERSION_ID",
@@ -8691,7 +8704,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/delivery",
-              "buildMarker": "5d5c19cd97548b3f"
+              "buildMarker": "367ad245fd01884b"
             }
           }
         },
@@ -8719,7 +8732,7 @@
         "unitId": "app/delivery",
         "packageName": "@app/delivery",
         "version": "0.1.0",
-        "buildMarker": "5d5c19cd97548b3f",
+        "buildMarker": "367ad245fd01884b",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -8805,6 +8818,9 @@
         ],
         "assetsBinding": "ASSETS",
         "routes": {
+          "ssr": "/en/delivery/tariffs",
+          "mfManifest": "/mf-manifest.json",
+          "locale": "/locales/en/delivery.json",
           "apiReadiness": "/delivery-api/delivery/readiness"
         },
         "security": {
@@ -8916,6 +8932,10 @@
             "decision": "Report-only remains the generated final mode until public smoke proof records MF SSR script/style/connect compatibility for the deployed surface."
           }
         },
+        "evidence": {
+          "proofScript": "scripts/proof-cloudflare-version.mts",
+          "reportDefault": ".codex/reports/cloudflare-version-proof/public-url-proof.json"
+        },
         "jsonSmokeChecks": [
           {
             "id": "delivery-readiness-smoke",
@@ -8941,6 +8961,81 @@
             "docs/super-app-rfc-adr/blast-radius.md#delivery"
           ]
         }
+      },
+      "moduleFederation": {
+        "role": "remote",
+        "name": "verticalDelivery",
+        "manifestUrl": "http://localhost:4125/mf-manifest.json",
+        "exposes": [
+          "./Route",
+          "./PageDiagnostics",
+          "./PageTariffs"
+        ],
+        "ssr": true,
+        "sharedContractVersion": "mf-ssr-contract-v1"
+      },
+      "rendererIdentity": {
+        "renderer": "react",
+        "appId": "delivery",
+        "entryName": "index",
+        "protocolVersion": 1,
+        "buildId": "367ad245fd01884b"
+      },
+      "rendererIdentities": {
+        "index": {
+          "renderer": "react",
+          "appId": "delivery",
+          "entryName": "index",
+          "protocolVersion": 1,
+          "buildId": "367ad245fd01884b"
+        }
+      },
+      "rendererProfile": {
+        "renderer": "react",
+        "protocolVersion": 1,
+        "compiler": {
+          "name": "@rsbuild/plugin-react",
+          "version": "2.1.1"
+        },
+        "hydration": {
+          "name": "react-dom",
+          "version": "19.3.1"
+        },
+        "router": {
+          "name": "react-router",
+          "version": "8.5.5",
+          "coreName": "react-router",
+          "coreVersion": "8.5.5"
+        }
+      },
+      "routerBindings": {
+        "index": {
+          "owner": "@modern-js/plugin-tanstack",
+          "evidence": "file-routes",
+          "defaultProvider": {
+            "framework": "tanstack",
+            "name": "@tanstack/react-router",
+            "version": "1.170.46",
+            "coreName": "@tanstack/router-core",
+            "coreVersion": "1.171.39"
+          },
+          "providers": [
+            {
+              "framework": "tanstack",
+              "name": "@tanstack/react-router",
+              "version": "1.170.46",
+              "coreName": "@tanstack/router-core",
+              "coreVersion": "1.171.39"
+            }
+          ]
+        }
+      },
+      "rendererCapabilities": {
+        "ssr": true,
+        "streaming": true,
+        "workers": true,
+        "federation": true,
+        "rsc": true
       }
     }
   ],

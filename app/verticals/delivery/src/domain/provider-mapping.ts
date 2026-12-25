@@ -1,7 +1,8 @@
+import { optionalField } from './delivery-evidence.ts';
 import { CarrierVariantSchema } from '../../shared/domain/collection.ts';
 import { BigDecimal, Option, Schema } from 'effect';
 import { ProviderRouteSchema } from '../../shared/domain/provider.ts';
-import type { ProviderRoute } from '../../shared/domain/provider.ts';
+import type { ProviderHealthObservation, ProviderRoute } from '../../shared/domain/provider.ts';
 import {
   ProviderBoundary,
   ProviderWeight,
@@ -273,4 +274,35 @@ export const mapProviderEvidence = (check: ProviderCheck, input: Evidence) => {
     validUntil,
     ...evaluate(check, { ...data, validUntil }),
   };
+};
+
+export const providerHealthResult = (
+  check: ProviderCheck,
+  evidence: Evidence,
+  correlationRef: string,
+  origin: ProviderHealthObservation['origin'] = 'UNKNOWN',
+) => {
+  const result = mapProviderEvidence(check, evidence);
+  const { status } = result;
+  if (status === 'OUTAGE' || status === 'PARTIAL' || status === 'SUPPORTED') {
+    const recovered = status === 'SUPPORTED';
+    const directoryReason = status === 'PARTIAL' ? evidence.directory?.reason : undefined;
+    const observation: ProviderHealthObservation = {
+      correlationRef,
+      ...optionalField('directoryReason', directoryReason),
+      coverage: ({ OUTAGE: 'NONE', PARTIAL: 'PARTIAL', SUPPORTED: 'FULL' } as const)[status],
+      observedAt: evidence.observedAt,
+      operation: check.operation,
+      origin,
+      outcome: recovered ? 'RECOVERED' : status,
+      retryable: status === 'OUTAGE' || directoryReason === 'TEMPORARY',
+      route: check.route,
+      validUntil:
+        'validUntil' in result
+          ? result.validUntil
+          : Math.min(evidence.validUntil, check.route.validUntil, evidence.route.validUntil),
+    };
+    return { observation, result };
+  }
+  return { result };
 };

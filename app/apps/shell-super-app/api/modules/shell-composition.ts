@@ -281,11 +281,15 @@ export const makeShellComposition = (sources: ShellCompositionSources) => {
       }),
     );
     const navigation = entries.flatMap(({ contract, contribution, moduleId, page, state }) => {
+      const identity =
+        contract.manifest.publicSurface.shellContributions.navigation.length > 1
+          ? { entrypointKey: contribution.entrypoint.entrypointKey }
+          : {};
       if (page === undefined) {
         // A navigation item whose page contribution is absent stays visible but unavailable.
         return [
           withOptionalProperty(
-            { appId: contract.deployment.appId, enabled: false, groupKey: contribution.groupKey },
+            { ...identity, appId: contract.deployment.appId, enabled: false, groupKey: contribution.groupKey },
             false,
             'href',
             '',
@@ -305,7 +309,7 @@ export const makeShellComposition = (sources: ShellCompositionSources) => {
         // installed and its contribution resolves (CUTOVER-PLAN §3.2).
         return [
           withOptionalProperty(
-            { appId: contract.deployment.appId, enabled: true, groupKey: contribution.groupKey },
+            { ...identity, appId: contract.deployment.appId, enabled: true, groupKey: contribution.groupKey },
             true,
             'href',
             page.routePath,
@@ -329,7 +333,7 @@ export const makeShellComposition = (sources: ShellCompositionSources) => {
       const enabled = !unavailable && decision?.outcome === 'ALLOWED';
       return [
         withOptionalProperty(
-          { appId: contract.deployment.appId, enabled, groupKey: contribution.groupKey },
+          { ...identity, appId: contract.deployment.appId, enabled, groupKey: contribution.groupKey },
           enabled,
           'href',
           page.routePath,

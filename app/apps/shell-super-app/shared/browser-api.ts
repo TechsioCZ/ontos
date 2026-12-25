@@ -477,6 +477,7 @@ export const SwitchLegalEntityResponseSchema = Schema.Struct({
 export const ShellNavigationItemSchema = Schema.Struct({
   appId: AppIdSchema,
   enabled: Schema.Boolean,
+  entrypointKey: Schema.optionalKey(EntrypointKeySchema),
   groupKey: GroupKeySchema,
   href: Schema.optionalKey(Schema.String),
   label: Schema.String,

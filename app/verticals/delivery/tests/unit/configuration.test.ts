@@ -1,3 +1,4 @@
+import { amountMinor, scopedFixedTariffs, tariffChange } from '../../src/routes/tariff-change.ts';
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MethodConfigurationSchema } from '../../shared/domain/configuration.ts';
@@ -190,5 +191,42 @@ it.effect('admits only current owner observations and redacts the credential bef
     });
     yield* Effect.flip(safeObservation(active.state, { ...outage, route: { ...route, accountRef: 'foreign' } }));
     yield* Effect.flip(safeObservation(active.state, { ...outage, correlationRef: route.credentialRef }));
+  }),
+);
+
+it.effect('builds scoped Admin changes against the displayed revision and restores the common fixed tariff', () =>
+  Effect.gen(function* adminTariff() {
+    expect(amountMinor('89,05')).toBe(8905);
+    expect(amountMinor('89.001')).toBeNull();
+    expect(amountMinor('-1')).toBeNull();
+    const [common] = scopedFixedTariffs(configuration);
+    expect(common).toBeDefined();
+    if (common === undefined) {
+      return;
+    }
+    const add = tariffChange(configuration, common, { amountMinor: 8900, tariffId: 'admin-price' });
+    expect(add).toBeDefined();
+    if (add === undefined) {
+      return;
+    }
+    const changed = yield* configureDelivery(initial, scope, add);
+    expect(changed.changes).toContain('B2B_CHANGED');
+    yield* Effect.flip(configureDelivery(changed.state, scope, add));
+    const [updated] = changed.state.methods;
+    const special = updated?.tariffs.find((item) => item.audience === 'B2B');
+    expect(special).toEqual({ ...common, amountMinor: 8900, audience: 'B2B', tariffId: 'admin-price' });
+    if (updated === undefined || special === undefined) {
+      return;
+    }
+    expect(tariffChange(updated, common, { amountMinor: 0, tariffId: 'duplicate' })).toBeUndefined();
+    const end = tariffChange(updated, special);
+    expect(end).toBeDefined();
+    if (end === undefined) {
+      return;
+    }
+    const ended = yield* configureDelivery(changed.state, scope, end);
+    expect(ended.changes).toContain('B2B_REMOVED');
+    expect(ended.state.methods[0]?.tariffs).toEqual([common]);
+    expect(scopedFixedTariffs({ ...configuration, tariffs: [{ ...common, bandRef: 'weight' }] })).toEqual([]);
   }),
 );

@@ -87,7 +87,7 @@ import { CustomerPurchasingContextApi } from './apis/customer-purchasing-context
 import { CustomerRecordVisibilityApi } from './apis/customer-record-visibility.ts';
 import { CustomerSourceRouteApi } from './apis/customer-source-route.ts';
 import { DecidePurchaseApprovalRequestActionApi } from './apis/decide-purchase-approval-request-action.ts';
-import { DeliveryDestinationResolutionApi } from './apis/delivery-destination-resolution.ts';
+import { DeliveryDestinationResolutionApi } from '@app/commerce-customer-context-contracts/delivery-destination-resolution';
 import { EffectiveCustomerGroupMembershipsApi } from './apis/effective-customer-group-memberships.ts';
 import { EffectiveCustomerGroupMembershipSetV1Api } from './apis/effective-customer-group-membership-set-v1.ts';
 import { EndReconciliationAddressFactsActionApi } from './apis/end-reconciliation-address-facts-action.ts';
@@ -135,7 +135,7 @@ import { PurchaseCurrencyResolutionApi } from './apis/purchase-currency-resoluti
 import { PurchaseLimitEvaluationApi } from './apis/purchase-limit-evaluation.ts';
 import { PurchaseLimitPolicyReadApi } from './apis/purchase-limit-policy-read.ts';
 import { PurchaseProposalBasisApi } from './apis/purchase-proposal-basis.ts';
-import { PurchasingContextResolutionApi } from './apis/purchasing-context-resolution.ts';
+import { PurchasingContextResolutionApi } from '@app/commerce-customer-context-contracts/purchasing-context-resolution';
 import { ReactivateCustomerGroupActionApi } from './apis/reactivate-customer-group-action.ts';
 import { ReactivateCustomerProfileActionApi } from './apis/reactivate-customer-profile-action.ts';
 import { RecordAddressBookReconciliationDecisionActionApi } from './apis/record-address-book-reconciliation-decision-action.ts';

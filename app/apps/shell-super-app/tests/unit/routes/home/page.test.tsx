@@ -6,6 +6,7 @@ import { afterEach, expect, it, rstest } from 'effect-rstest';
 
 import {
   AppIdSchema,
+  EntrypointKeySchema,
   GroupKeySchema,
   LegalEntityAccessForbiddenProblemSchema,
   LegalEntityIdSchema,
@@ -27,7 +28,7 @@ import ShellHome from '../../../../src/routes/[lang]/page.tsx';
 import { browserRuntime } from '../../../../src/runtime/browser-effect-runtime.ts';
 import { makeShellBff } from '../../../support/shell-bff-double.ts';
 import type { ShellBffEndpoint, ShellBffScript } from '../../../support/shell-bff-double.ts';
-import { shellTestCopy } from '../../../support/shell-i18n.tsx';
+import { shellLocaleCopy, shellTestCopy } from '../../../support/shell-i18n.tsx';
 import type { ShellLanguage } from '../../../support/shell-i18n.tsx';
 import { makeShellRouter, renderShellRoute } from '../../../support/shell-router.tsx';
 
@@ -616,4 +617,34 @@ it.live.each(switchFailureCases)(
       expect(screen.getByRole('combobox', { name: comboboxName }).hasAttribute('disabled')).toBe(false);
     }).pipe(Effect.provide(bff.browser));
   },
+);
+
+it.effect('shows distinct localized links for two authorized Delivery pages in the same module', () =>
+  Effect.gen(function* deliveryNavigation() {
+    const home = authenticatedModel();
+    if (home.state !== 'authenticated' || home.navigation.state !== 'available') {
+      yield* Effect.die('expected an authenticated home');
+      return;
+    }
+    const items = ['tariffs', 'diagnostics'].map((page) => ({
+      appId: Schema.decodeUnknownSync(AppIdSchema)('delivery'),
+      enabled: true,
+      entrypointKey: Schema.decodeUnknownSync(EntrypointKeySchema)(`commerce.delivery.page.${page}`),
+      groupKey: navigationGroupKey,
+      href: `/delivery/${page}`,
+      label: 'Delivery',
+      moduleId: Schema.decodeUnknownSync(ModuleIdSchema)('commerce.delivery'),
+      order: 100,
+      state: 'active' as const,
+      unavailable: false,
+      writable: true,
+    }));
+    const model: HomePageModel = { ...home, navigation: { ...home.navigation, items } };
+    const router = makeShellRouter({ page: { component: ShellHome, loaderData: () => model, path: '/' }, url: '/cs/' });
+    yield* renderShellRoute(router, shellLocaleCopy('cs'));
+    expect(screen.getByRole('link', { name: 'Tarify dopravy' }).getAttribute('href')).toBe('/cs/delivery/tariffs');
+    expect(screen.getByRole('link', { name: 'Diagnostika dopravy' }).getAttribute('href')).toBe(
+      '/cs/delivery/diagnostics',
+    );
+  }),
 );

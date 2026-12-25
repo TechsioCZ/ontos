@@ -4,7 +4,7 @@ import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import {
   DeliveryDestinationResolutionRequestSchema,
   DeliveryDestinationResolutionResponseSchema,
-} from '../../shared/apis/delivery-destination-resolution.ts';
+} from '@app/commerce-customer-context-contracts/delivery-destination-resolution';
 import { resolveDeliveryDestination } from '../../shared/domain/destination-resolution.ts';
 import { deliveryDestinationReadServiceFactory } from './address-read-support.ts';
 import { makePurchaseResolutionReadHandler, purchaseResolutionOwnerFacts } from './purchase-resolution-read-support.ts';
@@ -26,6 +26,12 @@ const handleDeliveryDestinationResolution = makePurchaseResolutionReadHandler({
 
 export const deliveryDestinationResolutionRead = defineRead(
   {
+    accessActor: {
+      callers: ['delivery'],
+      reason: 'Delivery verifies the destination of the buyer’s exact purchase before offering service.',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.customer-context.delivery-destination.resolve',
       kind: 'read',

@@ -63,7 +63,7 @@ const toOccurrence = (o: Purchase['occurrences'][number]) => ({
       : undefined,
   ),
 });
-const chargePurchase = ({
+export const chargePurchase = ({
   actor,
   cartRevision,
   channel,
@@ -325,6 +325,7 @@ const assess = Effect.fn('Delivery.evaluateOffer')(function* assess(e: Evaluatio
   const targetRef = yield* offerIdentity({
     destination,
     methodRef,
+    methodRevision: method.revision,
     purchase: original,
     serviceRef: method.serviceRef,
   });

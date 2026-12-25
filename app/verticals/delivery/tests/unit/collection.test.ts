@@ -8,7 +8,7 @@ import type { MethodConfiguration } from '../../shared/domain/configuration.ts';
 import { configureDelivery } from '../../src/domain/configuration.ts';
 import { simulatedOwners } from '../support/checkout.ts';
 
-import { Effect, Option, Predicate, Schema } from 'effect';
+import { Effect, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   CollectionSelectionSchema,
@@ -259,7 +259,7 @@ const context = (method: MethodConfiguration, withOptions = true) => ({
   } as const,
   services: {
     current: () => Effect.succeed({ methods: [method], providers: [] }),
-    sources: Option.some({
+    sources: {
       ...(withOptions
         ? {
             ...simulatedOwners(),
@@ -268,7 +268,7 @@ const context = (method: MethodConfiguration, withOptions = true) => ({
           }
         : simulatedOwners()),
       collection: () => Effect.succeed({ chargeRef: 'charge', proof: live(card), selection: local }),
-    }),
+    },
   },
 });
 it.effect('reads only authorized current variants and keeps the untagged verification request', () =>
@@ -371,10 +371,10 @@ it.effect('denies proven prepaid-only carrier collection without accepting a loc
       ...context(configuration),
       services: {
         current: () => Effect.succeed({ methods: [configuration], providers: [{ revision: 1, route }] }),
-        sources: Option.some({
+        sources: {
           ...simulatedOwners(),
           collection: () => Effect.succeed({ chargeRef: 'charge', proof: { ...live(proof), selection }, selection }),
-        }),
+        },
       },
     };
     const request = { ...base, variant: selection.variant };

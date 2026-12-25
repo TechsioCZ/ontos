@@ -410,7 +410,7 @@ const pageWiring = (
     manifestImport: `import { ${componentName} } from './src/routes/[lang]/${route.relativePath}/page.tsx';`,
     manifestNavigation: route.isDynamic
       ? undefined
-      : `navigationContribution({ contributionKey: '${vertical.moduleId}.navigation.${page}', entrypoint: ${entrypoint}, groupKey: 'shell.navigation.modules', order: 100, pageKey: '${contributionKey}' }),`,
+      : `navigationContribution({ ${accessDeclaration}contributionKey: '${vertical.moduleId}.navigation.${page}', entrypoint: ${entrypoint}, groupKey: 'shell.navigation.modules', order: 100, pageKey: '${contributionKey}' }),`,
     manifestPage: `pageContribution({ ${accessDeclaration}componentKey: '${componentKey}', contributionKey: '${contributionKey}', entrypoint: ${entrypoint}, expose: './Page${toPascalCase(page)}', routePath: '${route.canonicalPath}' }),`,
     registrationPage: `'page-${page}': () => import('./src/routes/[lang]/${route.relativePath}/page.tsx'),`,
   } as const;
@@ -611,9 +611,14 @@ const readOwnerRoutes = (
       return [];
     }
     const manifest = yield* readTextFile(manifestPath);
+    const declarations =
+      !manifest.includes(MODULE_MANIFEST_SHELL_PAGE_SLOT_START) &&
+      manifest.includes("from './vertical.runtime-declaration.ts'")
+        ? yield* readTextFile(resolveContainedPath(verticalRoot, owner, 'vertical.runtime-declaration.ts'))
+        : manifest;
     return yield* Effect.all(
       readGeneratedSlotEntries(
-        manifest,
+        declarations,
         MODULE_MANIFEST_SHELL_PAGE_SLOT_START,
         MODULE_MANIFEST_SHELL_PAGE_SLOT_END,
       ).map((candidate) => ownedPageRoute(owner, candidate)),

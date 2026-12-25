@@ -333,7 +333,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'customer-purchasing-context': () => import('./src/api/customer-purchasing-context-client.ts'),
       'customer-record-visibility': () => import('./src/api/customer-record-visibility-client.ts'),
       'customer-source-route': () => import('./src/api/customer-source-route-client.ts'),
-      'delivery-destination-resolution': () => import('./src/api/delivery-destination-resolution-client.ts'),
+      'delivery-destination-resolution': () =>
+        import('@app/commerce-customer-context-contracts/delivery-destination-resolution/client'),
       'effective-customer-group-membership-set-v1': () =>
         import('./src/api/effective-customer-group-membership-set-v1-client.ts'),
       'effective-customer-group-memberships': () => import('./src/api/effective-customer-group-memberships-client.ts'),
@@ -379,7 +380,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'purchase-limit-evaluation': () => import('./src/api/purchase-limit-evaluation-client.ts'),
       'purchase-limit-policy-read': () => import('./src/api/purchase-limit-policy-read-client.ts'),
       'purchase-proposal-basis': () => import('./src/api/purchase-proposal-basis-client.ts'),
-      'purchasing-context-resolution': () => import('./src/api/purchasing-context-resolution-client.ts'),
+      'purchasing-context-resolution': () =>
+        import('@app/commerce-customer-context-contracts/purchasing-context-resolution/client'),
       'repeat-order-preparation': () => import('./src/api/repeat-order-preparation-client.ts'),
       'retail-access-decision': () => import('./src/api/retail-access-decision-client.ts'),
       'retail-consent-binding': () => import('./src/api/retail-consent-binding-client.ts'),

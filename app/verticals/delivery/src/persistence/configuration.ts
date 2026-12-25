@@ -1,17 +1,17 @@
 import type { ConfigureMethodPayload } from '../../shared/actions/configure-method.ts';
 import type { ConfigureProviderPayload } from '../../shared/actions/configure-provider.ts';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { and, eq } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { and, desc, eq } from 'drizzle-orm';
+import { DateTime, Effect, Schema } from 'effect';
 import { ConfigurationSchema } from '../../shared/domain/configuration.ts';
 import { ProviderHealthObservationSchema } from '../../shared/domain/provider.ts';
 import type { ProviderHealthObservation } from '../../shared/domain/provider.ts';
-import { configurationAudit, configurations, observations } from '../db/schema.ts';
+import { configurationAudit, configurations, observations, serviceDecisions } from '../db/schema.ts';
 import { configureDelivery, invalidConfiguration, safeObservation } from '../domain/configuration.ts';
 import type { Change, ConfigurationScope } from '../domain/configuration.ts';
-import { mapProviderEvidence } from '../domain/provider-mapping.ts';
-import type { ProviderCheck, ProviderEvidenceSchema } from '../domain/provider-mapping.ts';
-import { reduceProviderAlerts } from '../domain/provider.ts';
+import { ProviderEvidenceSchema, providerHealthResult } from '../domain/provider-mapping.ts';
+import type { ProviderCheck } from '../domain/provider-mapping.ts';
+import { sameProviderRoute, reduceProviderAlerts } from '../domain/provider.ts';
 
 import { DeliveryConfigurationUnavailable } from '../../shared/domain/configuration-unavailable.ts';
 
@@ -84,7 +84,10 @@ export const deliveryConfigurationForTransaction = (transaction: ScopedTransacti
     const observation = yield* Schema.decodeUnknownEffect(ProviderHealthObservationSchema)(input).pipe(
       Effect.mapError(invalidConfiguration),
     );
-    const state = yield* current(observation.route);
+    if (observation.route.tenantId !== scope.tenantId || observation.route.legalEntityId !== scope.legalEntityId) {
+      return yield* invalidConfiguration();
+    }
+    const state = yield* load(scope, true);
     const safe = yield* safeObservation(state, observation);
     return yield* transaction
       .insert(observations)
@@ -96,28 +99,72 @@ export const deliveryConfigurationForTransaction = (transaction: ScopedTransacti
     check: ProviderCheck,
     evidence: typeof ProviderEvidenceSchema.Type,
     correlationRef: string,
-    origin: ProviderHealthObservation['origin'],
+    origin: ProviderHealthObservation['origin'] = 'UNKNOWN',
   ) {
-    const result = mapProviderEvidence(check, evidence);
-    const { status } = result;
-    if (status === 'OUTAGE' || status === 'PARTIAL' || status === 'SUPPORTED') {
-      const recovered = status === 'SUPPORTED';
-      yield* observe({
-        correlationRef,
-        coverage: ({ OUTAGE: 'NONE', PARTIAL: 'PARTIAL', SUPPORTED: 'FULL' } as const)[status],
-        observedAt: evidence.observedAt,
-        operation: check.operation,
-        origin,
-        outcome: recovered ? 'RECOVERED' : status,
-        retryable: !recovered,
-        route: check.route,
-        validUntil:
-          'validUntil' in result
-            ? result.validUntil
-            : Math.min(evidence.validUntil, check.route.validUntil, evidence.route.validUntil),
-      });
+    const { observation, result } = providerHealthResult(check, evidence, correlationRef, origin);
+    if (observation !== undefined) {
+      yield* observe(observation);
+    }
+    if (
+      check.operation === 'SERVICE' &&
+      Schema.is(ProviderEvidenceSchema)(evidence) &&
+      /^offer:[a-f0-9]{64}$/u.test(check.targetRef) &&
+      result.status !== 'UNVERIFIED' &&
+      result.status !== 'STALE' &&
+      result.status !== 'CONFIGURATION' &&
+      sameProviderRoute(check.route, evidence.route) &&
+      evidence.operation === check.operation &&
+      evidence.targetRef === check.targetRef
+    ) {
+      const scope = yield* trusted;
+      const state = yield* load(scope, true);
+      const configured = state.providers.find((p) => sameProviderRoute(p.route, check.route));
+      if (configured === undefined || !configured.route.enabled) {
+        return yield* invalidConfiguration();
+      }
+      yield* transaction
+        .insert(serviceDecisions)
+        .values({
+          ...scope,
+          observedAt: DateTime.toDateUtc(DateTime.makeUnsafe(evidence.observedAt)),
+          revision: evidence.revision,
+          routeRef: check.route.routeRef,
+          routeRevision: check.route.revision,
+          status: result.status,
+          targetRef: check.targetRef,
+          validUntil: DateTime.toDateUtc(
+            DateTime.makeUnsafe(
+              Math.min(configured.route.validUntil, 'validUntil' in result ? result.validUntil : evidence.validUntil),
+            ),
+          ),
+        })
+        .pipe(Effect.mapError(unavailable));
     }
     return result;
+  });
+  const serviceDecision = Effect.fn('Delivery.serviceDecision')(function* serviceDecision(
+    targetRef: string,
+    routeRef: string,
+    routeRevision: string,
+  ) {
+    const scope = yield* trusted;
+    const rows = yield* transaction
+      .select()
+      .from(serviceDecisions)
+      .where(
+        and(
+          eq(serviceDecisions.tenantId, scope.tenantId),
+          eq(serviceDecisions.legalEntityId, scope.legalEntityId),
+          eq(serviceDecisions.targetRef, targetRef),
+          eq(serviceDecisions.routeRef, routeRef),
+          eq(serviceDecisions.routeRevision, routeRevision),
+        ),
+      )
+      .orderBy(desc(serviceDecisions.observedAt))
+      .limit(2)
+      .pipe(Effect.mapError(unavailable));
+    const [latest, prior] = rows;
+    return latest === undefined || latest.observedAt.getTime() === prior?.observedAt.getTime() ? undefined : latest;
   });
   const health = Effect.fn('Delivery.health')(function* health() {
     const scope = yield* trusted;
@@ -126,11 +173,16 @@ export const deliveryConfigurationForTransaction = (transaction: ScopedTransacti
       .from(observations)
       .where(and(eq(observations.tenantId, scope.tenantId), eq(observations.legalEntityId, scope.legalEntityId)))
       .pipe(Effect.mapError(unavailable));
-    return { alerts: reduceProviderAlerts(rows.map((r) => r.observation)) };
+    return {
+      alerts: reduceProviderAlerts(
+        rows.map((r) => r.observation),
+        scope,
+      ),
+    };
   });
   const configureMethod = (change: ConfigureMethodPayload, actor: string, invocation: string) =>
     'route' in change.configuration ? Effect.fail(invalidConfiguration()) : configure(change, actor, invocation);
   const configureProvider = (change: ConfigureProviderPayload, actor: string, invocation: string) =>
     'method' in change.configuration ? Effect.fail(invalidConfiguration()) : configure(change, actor, invocation);
-  return { configureMethod, configureProvider, current, health, recordProviderResult };
+  return { configureMethod, configureProvider, current, health, recordProviderResult, serviceDecision };
 };

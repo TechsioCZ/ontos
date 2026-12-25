@@ -1,36 +1,20 @@
+import {
+  ProfileBoundedKeySchema,
+  ProfileInstantSchema,
+  SellingLegalEntityRefSchema,
+} from '@app/commerce-customer-context-contracts/domain/profile-fields';
 import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/counterparty';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
-import { DateTime, Option, Schema, SchemaGetter } from 'effect';
+import { Schema } from 'effect';
 
-export const ProfileBoundedKeySchema = Schema.toEncoded(
-  Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300)).pipe(Schema.brand('ProfileBoundedKey')),
-);
+export {
+  ProfileBoundedKeySchema,
+  ProfileInstantSchema,
+  SellingLegalEntityRefSchema,
+} from '@app/commerce-customer-context-contracts/domain/profile-fields';
+
 const BoundedReasonSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(1000));
 const RevisionSchema = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThan(0));
-const TenantIdSchema = Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId')));
-
-const ProfileInstantDecodedSchema = Schema.String.check(
-  Schema.makeFilter((value) => {
-    const parsed = DateTime.make(value);
-    return Option.isSome(parsed) && DateTime.formatIso(parsed.value) === value
-      ? undefined
-      : 'must be a valid canonical UTC instant with millisecond precision';
-  }),
-).pipe(
-  Schema.decodeTo(Schema.toType(Schema.DateTimeUtc), {
-    decode: SchemaGetter.transform(DateTime.makeUnsafe),
-    encode: SchemaGetter.transform(DateTime.formatIso),
-  }),
-);
-export const ProfileInstantSchema = Schema.toEncoded(ProfileInstantDecodedSchema);
-
-export const SellingLegalEntityRefSchema = Schema.Struct({
-  moduleId: Schema.Literal('core.identity'),
-  resourceId: ProfileBoundedKeySchema,
-  resourceType: Schema.Literal('core.identity.legal-entity'),
-  tenantId: TenantIdSchema,
-});
-
 const ProfileActorSchema = Schema.Struct({
   actorId: ProfileBoundedKeySchema,
   actorType: Schema.Literals(['HUMAN', 'SERVICE', 'ASSISTED_SUPPORT']),

@@ -1,8 +1,9 @@
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
+import { DeliveryConfigurationUnavailable } from '../../shared/domain/configuration-unavailable.ts';
 import { TestClock } from 'effect/testing';
 import { it, expect } from 'effect-rstest';
 import { DeliveryCheckoutResponseSchema } from '../../shared/apis/delivery-checkout.ts';
-import { readDeliveryCheckout, readPickupDirectory } from '../../src/api/delivery-services.ts';
+import { assessDeliveryCheckout, readPickupDirectory } from '../../src/api/delivery-services.ts';
 import { binding, home, scope, simulatedOwners } from '../support/checkout.ts';
 
 const request = { ...binding, _tag: 'DISCOVER' } as const;
@@ -15,17 +16,26 @@ const context = {
     authMethod: 'session' as const,
     correlationId: 'invocation',
   },
-  services: { current: () => Effect.succeed(home()), sources: Option.some(simulatedOwners()) },
+  services: { current: () => Effect.succeed(home()), sources: simulatedOwners() },
 };
 it.effect('serves the public checkout contract only through scoped owner evidence', () =>
   Effect.gen(function* governedRead() {
     yield* TestClock.setTime(10);
-    const { result } = yield* readDeliveryCheckout(request, context);
+    const { result } = yield* assessDeliveryCheckout(request, context);
     const encoded = yield* Schema.encodeEffect(DeliveryCheckoutResponseSchema)(result);
     expect(encoded).toMatchObject({ complete: true, offers: [{ displayMinor: 9900 }] });
     expect(
       yield* Effect.flip(
-        readDeliveryCheckout(request, { ...context, services: { ...context.services, sources: Option.none() } }),
+        assessDeliveryCheckout(request, {
+          ...context,
+          services: {
+            ...context.services,
+            current: () =>
+              Effect.fail(
+                new DeliveryConfigurationUnavailable({ code: 'delivery_configuration_unavailable', reason: 'storage' }),
+              ),
+          },
+        }),
       ),
     ).toMatchObject({ code: 'read_handler_unavailable' });
     expect(
@@ -42,9 +52,9 @@ it.effect('rejects configuration races and expires offers while an owner lookup 
       service: (input: Parameters<typeof sources.service>[0]) =>
         TestClock.setTime(100).pipe(Effect.andThen(sources.service(input))),
     };
-    const answer = yield* readDeliveryCheckout(request, {
+    const answer = yield* assessDeliveryCheckout(request, {
       ...context,
-      services: { ...context.services, sources: Option.some(delayed) },
+      services: { ...context.services, sources: delayed },
     });
     expect(answer.result).toMatchObject({ complete: false, issues: [{ status: 'STALE' }], offers: [] });
     yield* TestClock.setTime(10);
@@ -56,7 +66,7 @@ it.effect('rejects configuration races and expires offers while an owner lookup 
         return Effect.succeed(home(price));
       },
     };
-    expect(yield* Effect.flip(readDeliveryCheckout(request, { ...context, services: racing }))).toMatchObject({
+    expect(yield* Effect.flip(assessDeliveryCheckout(request, { ...context, services: racing }))).toMatchObject({
       code: 'read_handler_unavailable',
     });
   }),

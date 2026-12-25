@@ -8,7 +8,21 @@ const identity = { methodRef: ref, offerRef: ref, offerRevision: ref, validUntil
 const purchase = { cartRef: ref, cartRevision: ref, purchaseRef: ref };
 const candidateRef = Schema.optionalKey(ref);
 const selection = Schema.Struct(identity);
-const request = { ...purchase, candidateRef, contextRef: ref };
+const request = {
+  ...purchase,
+  candidateHash: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
+  candidateRef,
+  cartRevisionId: Schema.optionalKey(
+    Schema.String.check(Schema.isUUID()).pipe(Schema.brand('CartRevisionId'), Schema.decodeTo(Schema.String)),
+  ),
+  contextRef: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300)),
+  destinationChoice: Schema.optionalKey(
+    Schema.Struct({
+      choiceEvidenceRef: ref,
+      postalAddress: PickupSnapshotSchema.fields.postalAddress,
+    }),
+  ),
+};
 export const CheckoutRequestSchema = Schema.Union([
   Schema.TaggedStruct('DISCOVER', request),
   Schema.TaggedStruct('VERIFY_PRICE', { ...request, selection }),

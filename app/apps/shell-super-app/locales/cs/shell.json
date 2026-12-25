@@ -617,7 +617,11 @@
       },
       "navigation": {
         "home": "Domů",
-        "label": "Navigace přehledu"
+        "label": "Navigace přehledu",
+        "pages": {
+          "commerce-delivery-page-diagnostics": "Diagnostika dopravy",
+          "commerce-delivery-page-tariffs": "Tarify dopravy"
+        }
       },
       "sidebar": {
         "close": "Zavřít navigaci",

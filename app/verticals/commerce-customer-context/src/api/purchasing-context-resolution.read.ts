@@ -6,8 +6,8 @@ import { Effect, Option, Schema } from 'effect';
 import {
   PurchasingContextResolutionRequestSchema,
   PurchasingContextResolutionResponseSchema,
-} from '../../shared/apis/purchasing-context-resolution.ts';
-import type { PurchasingContextResolutionRequest } from '../../shared/apis/purchasing-context-resolution.ts';
+} from '@app/commerce-customer-context-contracts/purchasing-context-resolution';
+import type { PurchasingContextResolutionRequest } from '@app/commerce-customer-context-contracts/purchasing-context-resolution';
 import {
   purchasingContextRightsForTransaction,
   storefrontPurchasingContextAuthority,
@@ -62,8 +62,8 @@ const purchasingContextResolutionEntrypoint = defineTenantModuleEntrypoint({
 export const purchasingContextResolutionRead = defineRead(
   {
     accessActor: {
-      callers: ['availability'],
-      reason: 'Availability resolves the storefront purchasing context reference it was asked about',
+      callers: ['availability', 'delivery'],
+      reason: 'Availability and Delivery resolve the purchasing context issued to the requesting storefront and buyer',
       subject: 'identity',
       subjectWorkloads: ['commerce.storefront-client'],
     },
