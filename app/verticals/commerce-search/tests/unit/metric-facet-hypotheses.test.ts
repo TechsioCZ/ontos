@@ -7,7 +7,7 @@ import type {
   CoreSearchStructuredPage,
   CoreSearchStructuredPageRequest,
 } from '@app/core-runtime/search/structured/contracts';
-import { Effect, Option, Schema } from 'effect';
+import { Deferred, Effect, Option, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
@@ -242,6 +242,57 @@ describe('Facet hypotheses of a complete page (#1599 B5)', () => {
         request: yield* requestOf([]),
       });
       expect(Option.isNone(hypotheses)).toBe(true);
+    }),
+  );
+
+  it.effect('reads values of several groups at once within one bound, and answers them in the counted order', () =>
+    Effect.gen(function* overlapping() {
+      const brands = [brand('a'), brand('b'), brand('c')];
+      const categories = [category('a'), category('b'), category('c')];
+      const values = [...brands, ...categories];
+      const answers = new Map(values.map((value, index) => [keyOf(value), [hit(index % 2 === 0 ? p1 : p2)]]));
+      const input = {
+        counts: [
+          termsCount(
+            brandKey,
+            brands.map((value) => [value, 1] as const),
+          ),
+          termsCount(
+            categoryKey,
+            categories.map((value) => [value, 1] as const),
+          ),
+        ],
+        dictionary: [
+          ...brands.map((value) => entry(brandKey, value)),
+          ...categories.map((value) => entry(categoryKey, value)),
+        ],
+        page: pageOf([hit(p1), hit(p2)]),
+        request: yield* requestOf([]),
+      };
+      const alone = yield* readFacetHypotheses({ ...input, read: scriptedCore(answers).read });
+
+      // No read answers before the fourth one started: they are in flight together, over both groups.
+      const core = scriptedCore(answers);
+      const running = yield* Ref.make(0);
+      const fourth = yield* Deferred.make<true>();
+      const seen: number[] = [];
+      const overlapped = yield* readFacetHypotheses({
+        ...input,
+        read: (request) =>
+          Effect.gen(function* held() {
+            const now = yield* Ref.updateAndGet(running, (count) => count + 1);
+            seen.push(now);
+            if (now === 4) {
+              yield* Deferred.succeed(fourth, true);
+            }
+            yield* Deferred.await(fourth);
+            yield* Effect.yieldNow;
+            return yield* core.read(request);
+          }).pipe(Effect.ensuring(Ref.update(running, (count) => count - 1))),
+      });
+      expect(overlapped).toStrictEqual(alone);
+      expect(Math.max(...seen)).toBe(4);
+      expect(core.asked).toHaveLength(values.length);
     }),
   );
 

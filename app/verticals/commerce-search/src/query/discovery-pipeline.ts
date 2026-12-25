@@ -1252,32 +1252,37 @@ const groupPageRequests = (plan: GroupPagePlan | undefined) =>
   plan === undefined || plan.requests.length === 0 ? undefined : plan.requests;
 
 /**
- * The facet hypotheses a read asked for (`readFacetHypotheses`), only of a complete first page released whole whose
- * facets were counted: any other page has no exact prospective count to name.
+ * The facet hypotheses a read asked for (`readFacetHypotheses`), only of a complete first page whose facets were
+ * counted: any other page has no exact prospective count to name.
  */
 const facetHypothesesOf = (
   {
     asked,
     continuation,
-    rejected,
+    counted,
+    include,
   }: {
     readonly asked: true | undefined;
     readonly continuation: boolean;
-    readonly rejected: VerifiedDiscoveryRelease['rejectedProductRefs'];
+    readonly counted: boolean;
+    readonly include: DiscoveryQueryInput<never, never>['include'];
   },
   page: CoreSearchStructuredPage,
-  released: Effect.Success<ReturnType<typeof filterReleasedPage>>,
   hypotheses: Pick<Parameters<typeof readFacetHypotheses>[0], 'dictionary' | 'read' | 'request'>,
 ) =>
   asked === true &&
   !continuation &&
-  rejected === undefined &&
-  released.facets.state === 'ready' &&
+  counted &&
   page.next === undefined &&
-  released.total !== null &&
-  released.total === page.hits.length
+  authorizedTotal(page, include) === page.hits.length
     ? readFacetHypotheses({ ...hypotheses, counts: page.counts, page })
     : Effect.succeedNone;
+
+/** A page released with Products dropped is not the page its hypotheses were read of, so it names none. */
+const releasedHypotheses = (
+  hypotheses: Effect.Success<ReturnType<typeof facetHypothesesOf>>,
+  { rejectedProductRefs }: VerifiedDiscoveryRelease,
+) => (rejectedProductRefs === undefined ? hypotheses : Option.none());
 
 const companyRestriction = Effect.fnUntraced(function* companyRestriction(
   { identity, unit }: Effect.Success<ReturnType<typeof prepareBoundPublication>>,
@@ -1421,13 +1426,13 @@ const readBoundPage = Effect.fnUntraced(function* readBoundPage<E, R>(
   const movedPublication = () => (context.fast === undefined ? unavailable() : context.fast.laneMoved);
   const refusedContinuation = () =>
     continuation ? Effect.fail(new RestartRequired()) : Effect.fail(invalidCoreQuery());
-  const readPage = Effect.fnUntraced(function* readPage(
+  const queryCore = (
     candidateRequest: Parameters<CoreSearchStructuredStoreService['queryPage']>[0],
     // Core refuses a refill's continuation of this request's own read only when the publication moved in between.
     refused: typeof movedPublication | typeof refusedContinuation,
     groups?: ReturnType<typeof groupPageRequests>,
-  ) {
-    const page = yield* store.queryPage(candidateRequest, scope, constraint, groups).pipe(
+  ) =>
+    store.queryPage(candidateRequest, scope, constraint, groups).pipe(
       timeGuestPhase('page'),
       Effect.catchTags({
         CoreSearchProjectionInvalid: refused,
@@ -1438,11 +1443,20 @@ const readBoundPage = Effect.fnUntraced(function* readBoundPage<E, R>(
         LexicalUnsupported: invalidCoreQuery,
       }),
     );
+  const readPage = Effect.fnUntraced(function* readPage(...asked: Parameters<typeof queryCore>) {
+    const page = yield* queryCore(...asked);
     if (!matchesPagePublication(page.basis, identity, scopeId)) {
       return yield* movedPublication();
     }
     return page;
   });
+  // Hypothetical reads run beside each other and beside an owner call, where no owner transaction may open: a moved
+  // publication only leaves them out here, and the release below decides what the move means for the page.
+  const readHypothesis = (candidate: CoreSearchStructuredPageRequest) =>
+    queryCore(candidate, unavailable).pipe(
+      Effect.option,
+      Effect.map(Option.filter(({ basis }) => matchesPagePublication(basis, identity, scopeId))),
+    );
   const firstPage = yield* readPage(pageRequest, refusedContinuation, groupPageRequests(groupPlan));
   // A Content refill reads its group beside the smallest page of the same request, whose Products it never uses.
   const besideRefill = { ...request, counts: [], include: { matchedMembers: 0, total: false }, pageSize: 1 };
@@ -1460,8 +1474,20 @@ const readBoundPage = Effect.fnUntraced(function* readBoundPage<E, R>(
     ],
     { concurrency: 1 },
   );
-  const pricing = yield* pricingForPage(publication, firstPage, productRefs, emitContinuation && !continuation).pipe(
-    Effect.tapError(() => logProductSearchFailure(scope, 'PagePricingUnavailable')),
+  const countsUnavailable = plan.listingTerms?.counts === unavailableCounts;
+  // Neither needs the other, and both are facts of the page: the release that follows is decided after them.
+  const [pricing, hypotheses] = yield* Effect.all(
+    [
+      pricingForPage(publication, firstPage, productRefs, emitContinuation && !continuation).pipe(
+        Effect.tapError(() => logProductSearchFailure(scope, 'PagePricingUnavailable')),
+      ),
+      facetHypothesesOf({ asked: input.metricFacets, continuation, counted: !countsUnavailable, include }, firstPage, {
+        dictionary: facetValues,
+        read: readHypothesis,
+        request,
+      }),
+    ],
+    { concurrency: 2 },
   );
   const initialProof = yield* verify(productRefs, facets, firstPage.basis, release);
   const restriction = yield* companyRestriction(publication, initialProof.proof, companyRead, scope, continuation);
@@ -1505,7 +1531,7 @@ const readBoundPage = Effect.fnUntraced(function* readBoundPage<E, R>(
     answered,
     completeInput,
     include,
-    plan.listingTerms?.counts === unavailableCounts,
+    countsUnavailable,
     evidence.facets,
     () => queryUnavailable(scope, 'WithdrawalCompleteInput'),
   );
@@ -1521,16 +1547,6 @@ const readBoundPage = Effect.fnUntraced(function* readBoundPage<E, R>(
           unavailable,
         )
       : undefined;
-  const hypotheses = yield* facetHypothesesOf(
-    { asked: input.metricFacets, continuation, rejected: answered.rejectedProductRefs },
-    page,
-    released,
-    {
-      dictionary: facetValues,
-      read: (candidate) => readPage(candidate, movedPublication).pipe(Effect.option),
-      request,
-    },
-  );
   if (!proof.allowsReleaseAt(yield* DateTime.now)) {
     return yield* unavailable();
   }
@@ -1549,7 +1565,7 @@ const readBoundPage = Effect.fnUntraced(function* readBoundPage<E, R>(
     rereadIdentity,
     slots,
   };
-  const observation = Option.match(hypotheses, {
+  const observation = Option.match(releasedHypotheses(hypotheses, answered), {
     onNone: () => ({ ...baseObservation, ...priceFields }),
     onSome: (metricFacets) => ({ ...baseObservation, ...priceFields, metricFacets }),
   });

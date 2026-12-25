@@ -19,7 +19,8 @@ import type { DiscoveryFacetKey, DiscoveryFacetValue } from '../facets/model.ts'
  * the same access as the page, so the edge can evaluate the same filter over it. Only Products of the page qualify: a
  * value that could bring in another one has no exact count from this answer and its group is uncounted. The reads are
  * bounded (`METRIC_FACET_READS_MAXIMUM`), spent group by group in the counted order; a group whose reads do not all fit
- * is uncounted, never partly counted.
+ * is uncounted, never partly counted. At most `HYPOTHESIS_READS_AT_ONCE` of them run at once: no read needs another's
+ * answer, and each is held to the page's own publication.
  */
 
 /** A facet key as the public answer names it: an attribute in either role is one public attribute. */
@@ -50,7 +51,7 @@ export interface FacetHypothesesInput {
   readonly dictionary: Dictionary;
   /** The complete page: every hit of the answer, and its exact total. */
   readonly page: Pick<CoreSearchStructuredPage, 'hits' | 'total'>;
-  /** One Core read in the page's snapshot and access; none when it failed or the publication moved. */
+  /** One Core read of the page's publication and access, safe beside others; none when it failed or that moved. */
   readonly read: (request: CoreSearchStructuredPageRequest) => Effect.Effect<Option.Option<CoreSearchStructuredPage>>;
   /** The page's own request. */
   readonly request: CoreSearchStructuredPageRequest;
@@ -61,6 +62,8 @@ type TermsFilter = Extract<Filters[number], { readonly kind: 'terms' }>;
 const TERMS_FILTER_MAXIMUM = 50;
 /** A complete answer holds at most one page of 24 Products. */
 const HYPOTHESIS_PAGE_SIZE = 24;
+/** The Core connections one answer may hold for its hypothetical reads. */
+const HYPOTHESIS_READS_AT_ONCE = 4;
 
 /** The filters with one value added to its facet: OR-ed inside a facet, AND-ed across. */
 const withValue = (filters: Filters, facet: string, term: string): Filters | undefined => {
@@ -135,13 +138,16 @@ const planGroup = (
   return widens ? uncounted(key, values) : { facet: count.facet, key, kind: 'values', values };
 };
 
+/** A read value's hits when its hypothetical answer stays within the page; none when it reaches beyond it. */
+type ValueAnswer = Option.Option<readonly CoreSearchStructuredHit[]>;
+
 /** One value's hypothetical answer: its hits when every one is a Product of the complete page, otherwise none. */
 const readValue = (
   { read, request }: FacetHypothesesInput,
   answered: ReadonlySet<string>,
   facet: string,
   term: string,
-): Effect.Effect<Option.Option<Option.Option<readonly CoreSearchStructuredHit[]>>> => {
+): Effect.Effect<Option.Option<ValueAnswer>> => {
   const filters = withValue(request.filters, facet, term);
   if (filters === undefined) {
     return Option.none<readonly CoreSearchStructuredHit[]>().pipe(Option.some, Effect.succeed);
@@ -162,32 +168,28 @@ const readValue = (
 };
 
 /**
- * The values of one group, read one after another: uncounted when a hypothetical answer reaches beyond the page, and
+ * The values of one group, in their counted order: uncounted when a hypothetical answer reaches beyond the page, and
  * none when a read failed.
  */
 const evaluateGroup = (
-  input: FacetHypothesesInput,
-  answered: ReadonlySet<string>,
-  { facet, key, values }: Extract<Planned, { readonly kind: 'values' }>,
-): Effect.Effect<Option.Option<FacetHypothesis>> =>
-  Effect.forEach(
-    values,
-    ({ selected, term, value }) =>
-      selected
-        ? Option.some<HypothesisValue>({ value }).pipe(Option.some, Effect.succeed)
-        : readValue(input, answered, facet, term).pipe(
-            Effect.map(Option.map(Option.map((hits): HypothesisValue => ({ hits, value })))),
-          ),
-    { concurrency: 1 },
+  { key, values }: Extract<Planned, { readonly kind: 'values' }>,
+  answers: ReadonlyMap<PlannedValue, Option.Option<ValueAnswer>>,
+): Option.Option<FacetHypothesis> =>
+  Option.all(
+    values.map((planned) => {
+      const { selected, value } = planned;
+      return selected
+        ? Option.some(Option.some<HypothesisValue>({ value }))
+        : Option.fromNullishOr(answers.get(planned)).pipe(
+            Option.flatten,
+            Option.map(Option.map((hits): HypothesisValue => ({ hits, value }))),
+          );
+    }),
   ).pipe(
-    Effect.map((read) =>
-      Option.all(read).pipe(
-        Option.map((named): FacetHypothesis => {
-          const evaluated = Option.all(named);
-          return Option.isSome(evaluated) ? { key, kind: 'values', values: evaluated.value } : uncounted(key, values);
-        }),
-      ),
-    ),
+    Option.map((named): FacetHypothesis => {
+      const evaluated = Option.all(named);
+      return Option.isSome(evaluated) ? { key, kind: 'values', values: evaluated.value } : uncounted(key, values);
+    }),
   );
 
 /** Each plan as it is answered: evaluated while its reads fit what is left of the budget, otherwise uncounted. */
@@ -210,9 +212,9 @@ const allot = (plans: readonly Planned[]): readonly Planned[] => {
  * The hypotheses of every counted group of a complete page, in Core's count order; none when a hypothetical read failed
  * or saw another publication, so that no count is stated from two snapshots.
  */
-export const readFacetHypotheses = (
+export const readFacetHypotheses = Effect.fnUntraced(function* readFacetHypotheses(
   input: FacetHypothesesInput,
-): Effect.Effect<Option.Option<readonly FacetHypothesis[]>> => {
+): Effect.fn.Return<Option.Option<readonly FacetHypothesis[]>> {
   const { counts, dictionary, page, request } = input;
   const entriesOf = groupFacetDictionary(dictionary);
   const answered = new Set(page.hits.map(({ document }) => document.ref.resourceId));
@@ -221,12 +223,20 @@ export const readFacetHypotheses = (
     const plan = planGroup(count, entriesOf, request.filters, total);
     return plan === undefined ? [] : [plan];
   });
-  return Effect.forEach(
-    allot(plans),
-    (plan) =>
-      plan.kind === 'values'
-        ? evaluateGroup(input, answered, plan)
-        : Effect.succeed(Option.some<FacetHypothesis>(plan)),
-    { concurrency: 1 },
-  ).pipe(Effect.map((groups) => Option.all(groups)));
-};
+  const planned = allot(plans);
+  const asked = planned.flatMap((plan) =>
+    plan.kind === 'values'
+      ? plan.values.flatMap((value) => (value.selected ? [] : [{ facet: plan.facet, value }]))
+      : [],
+  );
+  const answers = yield* Effect.forEach(
+    asked,
+    ({ facet, value }) =>
+      readValue(input, answered, facet, value.term).pipe(Effect.map((answer) => [value, answer] as const)),
+    { concurrency: HYPOTHESIS_READS_AT_ONCE },
+  );
+  const byValue = new Map(answers);
+  return Option.all(
+    planned.map((plan) => (plan.kind === 'values' ? evaluateGroup(plan, byValue) : Option.some<FacetHypothesis>(plan))),
+  );
+});
