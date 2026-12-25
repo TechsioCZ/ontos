@@ -6,18 +6,20 @@ import {
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
 import { Effect, Match } from 'effect';
-import type { ReadServiceFactory } from '@app/core-runtime';
+import type { ReadFinishContext, ReadServiceFactory } from '@app/core-runtime';
 import type {
   SalesPipelinePersistenceUnavailable,
   SalesPipelineReferenceUnavailable,
 } from '../../shared/actions/apply-command.ts';
-import type { RecordsRequest, RecordsResponse } from '../../shared/apis/records.ts';
+import type { RecordsAnswer, RecordsRequest } from '../../shared/apis/records.ts';
 import {
   finishSalesPipelineRecords,
+  finishSalesPipelineTotals,
   salesPipelineRecordsGrants,
   persistenceService,
 } from '../services/persistence.service.ts';
-import { RecordsRequestSchema, RecordsResponseSchema } from '../../shared/apis/records.ts';
+import type { LoadedSalesPipelineRecords, SalesPipelineRecordsGrants } from '../services/persistence.service.ts';
+import { RecordsAnswerSchema, RecordsRequestSchema } from '../../shared/apis/records.ts';
 
 type Services = Effect.Success<ReturnType<typeof persistenceService>>;
 
@@ -79,17 +81,25 @@ export const recordsRead = defineRead(
     owningModuleKey: moduleKey,
     policies: [],
     readKey: 'demo.sales-pipeline.api.records',
-    resultSchema: RecordsResponseSchema,
+    resultSchema: RecordsAnswerSchema,
     schemaVersion: '1',
   },
   {
     prepare: (_input, context) => salesPipelineRecordsGrants(context.scope, context).pipe(Effect.mapError(readFailure)),
     load: (input, context) => context.services.loadRecords(context.prepared, input).pipe(Effect.mapError(readFailure)),
-    finish: (input: RecordsRequest, context) =>
-      finishSalesPipelineRecords(input, context.loaded, context.prepared, context.scope).pipe(
-        Effect.mapError(readFailure),
-        Effect.map((result: RecordsResponse) => ({ evidence: { resultCount: result.items.length }, result })),
-      ),
+    finish: Effect.fn('SalesPipeline.recordsRead.finish')(function* finishRecordsRead(
+      input: RecordsRequest,
+      { loaded, prepared, scope }: ReadFinishContext<SalesPipelineRecordsGrants, LoadedSalesPipelineRecords>,
+    ) {
+      const result: RecordsAnswer =
+        input.totalsOnly === true
+          ? yield* finishSalesPipelineTotals(input, loaded, prepared, scope)
+          : yield* finishSalesPipelineRecords(input, loaded, prepared, scope);
+      return {
+        evidence: { resultCount: 'items' in result ? result.items.length : result.opportunityCount },
+        result,
+      };
+    }, Effect.mapError(readFailure)),
   },
   makeRecordsServices,
 );

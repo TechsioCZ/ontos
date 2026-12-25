@@ -13,7 +13,12 @@ import { TaskSchema, WorkStateSchema, PartyIdSchema } from '../../shared/apis/re
 import { WorkPermissionDenied, WorkReferenceUnavailable } from '../../shared/actions/apply-command.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
-import { finishWorkRecords, visibleWorkTasks, workRecordsGrants } from '../../src/services/persistence.service.ts';
+import {
+  finishWorkRecords,
+  finishWorkTotals,
+  visibleWorkTasks,
+  workRecordsGrants,
+} from '../../src/services/persistence.service.ts';
 import { taskReachSql } from '../../src/services/record-reach.ts';
 import { lookupCatalog } from '../support/lookup-catalog.ts';
 import { scope as baseScope, ref, company } from './fixtures.ts';
@@ -233,6 +238,37 @@ it.effect('restricted records redact lookup IDs and history and reject inference
       grants,
       scope,
     ).pipe(Effect.provideService(AssignablePrincipals, assignments), Effect.flip);
+    expect(failure).toBeInstanceOf(WorkPermissionDenied);
+  }),
+);
+it.effect('totals cover exactly the listed tasks and refuse the same reference filters', () =>
+  Effect.gen(function* test() {
+    const grants = { lookupAccess, predicate: assigned, readAll: false, writeAll: false };
+    const mixed = {
+      ...loaded,
+      state: Schema.encodeSync(WorkStateSchema)({
+        ...state,
+        tasks: [
+          { ...task, dueDate: '1969-12-31' },
+          { ...task, state: 'DONE' },
+          { ...task, archivedAt: task.createdAt, state: 'CANCELLED' },
+          { ...task, ownerPrincipalRef: { principalId: scope.authBindingId, tenantId: scope.tenantId } },
+        ],
+      }),
+    };
+    const totals = yield* finishWorkTotals({}, mixed, grants, scope);
+    const records = yield* finishWorkRecords({}, mixed, grants, scope).pipe(
+      Effect.provideService(AssignablePrincipals, assignments),
+    );
+    expect(totals.indicators).toMatchObject({ open: 1, overdue: 1 });
+    expect(totals.indicators).toEqual(records.indicators);
+    expect(totals.taskCount).toBe(records.items.length);
+    const failure = yield* finishWorkTotals(
+      { partyId: PartyIdSchema.make('70000000-0000-4000-8000-000000000001') },
+      mixed,
+      grants,
+      scope,
+    ).pipe(Effect.flip);
     expect(failure).toBeInstanceOf(WorkPermissionDenied);
   }),
 );

@@ -48,6 +48,7 @@ import type {
   OpportunityIndicators,
   RecordsRequest,
   RecordsResponse,
+  RecordsTotals,
   SalesPipelineState,
 } from '../../shared/apis/records.ts';
 import { defaultProbabilityByStage, isOpenStage, opportunityAmountMinor } from '../../shared/model/opportunity.ts';
@@ -471,8 +472,8 @@ export const visibleOpportunities = (
 /** The stored pipeline row as the owner transaction read it (still encoded). */
 export type LoadedSalesPipelineRecords = Option.Option<{ readonly revision: number; readonly state: unknown }>;
 
-/** After commit: decodes the stored pipeline, keeps what the person may see (SpiceDB row filter), shapes the response. */
-export const finishSalesPipelineRecords = Effect.fn('SalesPipeline.finishRecords')(function* finishRecords(
+/** After commit: decodes the stored pipeline, keeps what the person may see (SpiceDB row filter) and asked for. */
+const requestedOpportunities = Effect.fn('SalesPipeline.requestedOpportunities')(function* requestedOpportunities(
   request: RecordsRequest,
   loaded: LoadedSalesPipelineRecords,
   grants: SalesPipelineRecordsGrants,
@@ -496,17 +497,43 @@ export const finishSalesPipelineRecords = Effect.fn('SalesPipeline.finishRecords
       (request.ownerEmployeeId === undefined || opportunity.ownerEmployeeId === request.ownerEmployeeId) &&
       (request.partyId === undefined || opportunity.partyId === request.partyId),
   );
+  return { items, revision: Option.isSome(loaded) ? loaded.value.revision : 0, state };
+});
+
+/** The records read's answer with the opportunities themselves. */
+export const finishSalesPipelineRecords = Effect.fn('SalesPipeline.finishRecords')(function* finishRecords(
+  request: RecordsRequest,
+  loaded: LoadedSalesPipelineRecords,
+  grants: SalesPipelineRecordsGrants,
+  scope: OperationalScope,
+) {
+  const { items, revision, state } = yield* requestedOpportunities(request, loaded, grants, scope);
   const response: RecordsResponse = {
     actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
     canWrite: grants.writeAll && isConnectionWriteAllowed(scope, salesPipelineModuleId),
     indicators: opportunityIndicators(items),
     items,
-    revision: Option.isSome(loaded) ? loaded.value.revision : 0,
+    revision,
   };
   if (grants.readAll && state.aiChanges !== undefined) {
     return { ...response, aiChanges: state.aiChanges };
   }
   return response;
+});
+
+/** The records read's answer to `totalsOnly`: totals over exactly the opportunities the full answer would list. */
+export const finishSalesPipelineTotals = Effect.fn('SalesPipeline.finishTotals')(function* finishTotals(
+  request: RecordsRequest,
+  loaded: LoadedSalesPipelineRecords,
+  grants: SalesPipelineRecordsGrants,
+  scope: OperationalScope,
+) {
+  const { items, revision } = yield* requestedOpportunities(request, loaded, grants, scope);
+  return {
+    indicators: opportunityIndicators(items),
+    opportunityCount: items.length,
+    revision,
+  } satisfies RecordsTotals;
 });
 
 interface PipelineStatePersistence {
@@ -804,7 +831,10 @@ export const persistenceService = Effect.fn('SalesPipeline.persistenceService')(
           state = sql`jsonb_build_object('opportunities', '[]'::jsonb, 'aiChanges', ${history})`;
         } else {
           const reach = opportunityReachSql(grants.predicate, sql`opportunity`, scope.tenantId);
-          const metadata = grants.readAll ? sql`${salesPipelineStates.state} - 'opportunities'` : sql`'{}'::jsonb`;
+          const metadata =
+            grants.readAll && request.totalsOnly !== true
+              ? sql`${salesPipelineStates.state} - 'opportunities'`
+              : sql`'{}'::jsonb`;
           state = sql`jsonb_build_object('opportunities', (select coalesce(jsonb_agg(opportunity), '[]'::jsonb) from jsonb_array_elements(coalesce(${salesPipelineStates.state}->'opportunities', '[]'::jsonb)) as opportunity where ${reach})) || ${metadata}`;
         }
       }

@@ -8,7 +8,8 @@ import { PrincipalIdSchema, RecordKeySchema } from '@app/core-runtime/access/ids
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { makeTestBoundAccessGate } from '@app/core-runtime/testing/access-gate';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
-import { SalesPipelineStateSchema } from '../../shared/apis/records.ts';
+import { RecordsResponseSchema, SalesPipelineStateSchema } from '../../shared/apis/records.ts';
+import type { RecordsRequest } from '../../shared/apis/records.ts';
 import { salesPipelineRecordsGrants, finishSalesPipelineRecords } from '../../src/services/persistence.service.ts';
 import { opportunityVisible } from '../../src/services/record-reach.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
@@ -83,7 +84,10 @@ const gateAnswering = (answer: TestGateAnswer) => makeTestBoundAccessGate({ answ
 const gateFor = (p = predicate) => gateAnswering({ outcome: 'ALLOWED', predicate: p }).accessDecision;
 
 /** The registered read through Core's runtime, with how often its owner SQL ran. */
-const readThrough = Effect.fn('Test.readThrough')(function* readThrough(gate: ReturnType<typeof gateAnswering>) {
+const readThrough = Effect.fn('Test.readThrough')(function* readThrough(
+  gate: ReturnType<typeof gateAnswering>,
+  input: RecordsRequest = {},
+) {
   let queries = 0;
   const harness = yield* makeReadTestHarness({
     accessDecision: gate.bound,
@@ -98,7 +102,7 @@ const readThrough = Effect.fn('Test.readThrough')(function* readThrough(gate: Re
   });
   const outcome = yield* harness.runtime
     .runRead({
-      input: {},
+      input,
       principal,
       registration: recordsRead,
       transport: { correlationId: principal.correlationId },
@@ -114,13 +118,29 @@ it.effect('a reader of every opportunity gets all rows from the one row decision
   Effect.gen(function* everyRow() {
     const gate = gateAnswering({ outcome: 'ALLOWED', predicate: { groups: [] } });
     const { outcome } = yield* readThrough(gate);
-    expect(Result.getOrThrow(outcome).items.map((item) => item.title)).toEqual([
+    const answer = Schema.decodeUnknownSync(Schema.toType(RecordsResponseSchema))(Result.getOrThrow(outcome));
+    expect(answer.items.map((item) => item.title)).toEqual([
       'Own entrusted',
       'Other partner',
       'Unbound',
       'Foreign tenant',
     ]);
     expect(listedCapabilities(gate)).toEqual([recordsCapability]);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect('totals without the rows count only what the person may see, never the whole company', () =>
+  Effect.gen(function* totalsOfOwnReach() {
+    const own = yield* readThrough(gateAnswering({ outcome: 'ALLOWED', predicate }), { totalsOnly: true });
+    expect(Result.getOrThrow(own.outcome)).toMatchObject({
+      indicators: { openCount: 1, openValueMinor: 500 },
+      opportunityCount: 1,
+      revision: 3,
+    });
+    expect(Result.getOrThrow(own.outcome)).not.toHaveProperty('items');
+    const denied = yield* readThrough(gateAnswering({ outcome: 'DENIED' }), { totalsOnly: true });
+    expect(Result.isFailure(denied.outcome) && Schema.is(ReadPermissionDenied)(denied.outcome.failure)).toBe(true);
+    expect(denied.queries).toBe(0);
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
@@ -182,7 +202,10 @@ it.effect(
           registration: recordsRead,
           transport: { correlationId: principal.correlationId },
         })
-        .pipe(Effect.provideService(AccessDecisionGate, gate));
+        .pipe(
+          Effect.provideService(AccessDecisionGate, gate),
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.toType(RecordsResponseSchema))),
+        );
       expect(result.items.map((item) => item.title)).toEqual(['Own entrusted']);
       expect(result.indicators.openCount).toBe(1);
       expect(result.canWrite).toBe(false);

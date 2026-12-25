@@ -5,7 +5,7 @@ import type { Opportunity } from '../../../../../shared/model/opportunity.ts';
 import type { PartyIdSchema } from '../../../../../shared/outbox/sales-pipeline-opportunity-stage-changed-v1.ts';
 import { executeApplyCommand } from '../../../../api/apply-command-action-client.ts';
 import type { RecordsRequest } from '../../../../../shared/apis/records.ts';
-import { executeRecords } from '../../../../api/records-client.ts';
+import { executeRecords } from '../../../../api/records-consumer.ts';
 import type { EmployeeId, OpportunityStage } from './pipeline-model.ts';
 
 export type PipelineCommand = ApplyCommandPayload['command'];

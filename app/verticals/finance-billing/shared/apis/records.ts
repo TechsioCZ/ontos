@@ -485,6 +485,8 @@ export const RecordsRequestSchema = Schema.Struct({
   partyId: Schema.optionalKey(FinancePartyIdSchema),
   propertyId: Schema.optionalKey(FinancePropertyIdSchema),
   resourceId: Schema.optionalKey(FinanceResourceIdSchema),
+  /** Answer {@link RecordsTotalsSchema} instead of the ledger: the totals over the same filtered set. */
+  totalsOnly: Schema.optionalKey(Schema.Literal(true)),
 });
 export type RecordsRequest = typeof RecordsRequestSchema.Type;
 const AggregateMinorSchema = Schema.Int.check(
@@ -526,6 +528,20 @@ export const RecordsResponseSchema = Schema.Struct({
   state: FinanceStateSchema,
 });
 export type RecordsResponse = typeof RecordsResponseSchema.Type;
+/**
+ * The answer to `totalsOnly`. It has no `state`, so it never reads as "there are no invoices": `invoiceCount` says how
+ * many invoices the filters admit, drafts and voided ones included.
+ */
+export const RecordsTotalsSchema = Schema.Struct({
+  /** Today in Europe/Prague; overdue indicators are evaluated against it. */
+  businessDate: CalendarDateSchema,
+  indicators: FinanceIndicatorsSchema,
+  invoiceCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  revision: RecordsResponseSchema.fields.revision,
+});
+export type RecordsTotals = typeof RecordsTotalsSchema.Type;
+export const RecordsAnswerSchema = Schema.Union([RecordsResponseSchema, RecordsTotalsSchema]);
+export type RecordsAnswer = typeof RecordsAnswerSchema.Type;
 
 export const RecordsAuthenticationProblemSchema = makeProblemDetailsSchema('RecordsAuthenticationProblem', 401);
 export const RecordsInvalidProblemSchema = makeProblemDetailsSchema('RecordsInvalidProblem', 400);
@@ -550,7 +566,7 @@ export const RecordsApi = HttpApi.make('RecordsApi').add(
         RecordsInternalProblemSchema,
       ],
       payload: RecordsRequestSchema,
-      success: RecordsResponseSchema,
+      success: RecordsAnswerSchema,
     }),
   ),
 );

@@ -1,5 +1,4 @@
-import { computeMetric, computePipelineSummary } from '../../shared/metrics.ts';
-import type { CalendarDay, MetricInputs, MetricUnit } from '../../shared/metrics.ts';
+import type { MetricUnit } from '../../shared/metrics.ts';
 import { Schema } from 'effect';
 
 const DashboardMetricSchema = Schema.Literals([
@@ -43,31 +42,35 @@ const sourcePaths = {
   tasks: '/ukoly',
 } as const satisfies Record<DashboardSource, string>;
 
-/** Current-state metrics use the existing owner semantics. All-time invoices are not silently date-filtered. */
-export const dashboardValues = (
-  inputs: MetricInputs,
-  states: Readonly<Record<DashboardSource, DashboardSourceState>>,
-  today: CalendarDay,
-): readonly DashboardValue[] => {
-  const range = { from: '0001-01-01', to: '9999-12-31', today };
-  const { open } = computePipelineSummary(inputs, range);
-  const totals = {
-    opportunities_open: open.count,
-    pipeline_open_value: open.valueMinor,
-    tasks_open: computeMetric('tasks_open', inputs, { ...range, groupBy: 'employee' }).total ?? 0,
-    tasks_overdue: computeMetric('tasks_overdue', inputs, { ...range, groupBy: 'employee' }).total ?? 0,
-    unpaid_amount: computeMetric('unpaid_amount', inputs, { ...range, groupBy: 'month' }).total ?? 0,
-  };
+/**
+ * One owner's part of the dashboard: the metrics it counted over the records this person may see, or why there are
+ * none. `empty` means the person has no record there at all, open or closed.
+ */
+export type DashboardSourceResult<Metric extends DashboardMetric> =
+  | { readonly state: 'empty' | 'ready'; readonly values: Readonly<Record<Metric, number>> }
+  | { readonly state: 'forbidden' | 'unavailable' };
+export interface DashboardResults {
+  readonly invoices: DashboardSourceResult<'unpaid_amount'>;
+  readonly opportunities: DashboardSourceResult<'opportunities_open' | 'pipeline_open_value'>;
+  readonly tasks: DashboardSourceResult<'tasks_open' | 'tasks_overdue'>;
+}
+const valuesOf = <Metric extends DashboardMetric>(
+  result: DashboardSourceResult<Metric>,
+): Readonly<Partial<Record<DashboardMetric, number>>> => ('values' in result ? result.values : {});
+
+/** The owners' current totals as cards, in display order. A denied or unavailable owner has no value, never a zero. */
+export const dashboardValues = (results: DashboardResults): readonly DashboardValue[] => {
+  const values = { ...valuesOf(results.invoices), ...valuesOf(results.opportunities), ...valuesOf(results.tasks) };
   return dashboardMetrics.map((id) => {
     const source = metricSource[id];
-    const state = states[source];
+    const value = values[id];
     const base = {
       href: sourcePaths[source],
       id,
       source,
-      state,
+      state: results[source].state,
       unit: id === 'pipeline_open_value' || id === 'unpaid_amount' ? ('CZK' as const) : ('count' as const),
     };
-    return state === 'forbidden' || state === 'unavailable' ? base : { ...base, value: totals[id] };
+    return value === undefined ? base : { ...base, value };
   });
 };

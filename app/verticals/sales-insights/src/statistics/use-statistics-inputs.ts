@@ -1,7 +1,7 @@
 import { executeCustomerList } from '@app/party-registry/apis/customer-list/client';
 import { executeRecords as executeMerchandiseRecords } from '@app/merchandise/apis/records/client';
 import { executeRecords as executeOpportunityRecords } from '@app/sales-pipeline/clients/records';
-import { executeRecords as executeFinanceRecords } from '@app/finance-billing/apis/records/client';
+import { executeRecords as executeFinanceRecords } from '@app/finance-billing/clients/records';
 import { executeRecords as executeTaskRecords } from '@app/work-tasks/clients/records';
 import { executeRecords as executeTagRecords } from '@app/tagging/clients/records';
 import { SubjectIdsQuerySchema } from '@app/tagging/contracts/records';

@@ -52,6 +52,8 @@ export const RecordsRequestSchema = Schema.Struct({
   ownerEmployeeId: Schema.optionalKey(EmployeeIdSchema),
   partyId: Schema.optionalKey(PartyIdSchema),
   stage: Schema.optionalKey(OpportunityStageSchema),
+  /** Answer {@link RecordsTotalsSchema} instead of the opportunities: the totals over the same filtered, visible set. */
+  totalsOnly: Schema.optionalKey(Schema.Literal(true)),
 });
 export type RecordsRequest = typeof RecordsRequestSchema.Type;
 export type RecordsRequestEncoded = typeof RecordsRequestSchema.Encoded;
@@ -65,6 +67,18 @@ export const RecordsResponseSchema = Schema.Struct({
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 export type RecordsResponse = typeof RecordsResponseSchema.Type;
+/**
+ * The answer to `totalsOnly`. It has no `items`, so it never reads as "there are no opportunities": `opportunityCount`
+ * says how many opportunities the totals cover.
+ */
+export const RecordsTotalsSchema = Schema.Struct({
+  indicators: OpportunityIndicatorsSchema,
+  opportunityCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  revision: RecordsResponseSchema.fields.revision,
+});
+export type RecordsTotals = typeof RecordsTotalsSchema.Type;
+export const RecordsAnswerSchema = Schema.Union([RecordsResponseSchema, RecordsTotalsSchema]);
+export type RecordsAnswer = typeof RecordsAnswerSchema.Type;
 
 export const RecordsAuthenticationProblemSchema = makeProblemDetailsSchema('RecordsAuthenticationProblem', 401);
 export const RecordsInvalidProblemSchema = makeProblemDetailsSchema('RecordsInvalidProblem', 400);
@@ -89,7 +103,7 @@ export const RecordsApi = HttpApi.make('RecordsApi').add(
         RecordsInternalProblemSchema,
       ],
       payload: RecordsRequestSchema,
-      success: RecordsResponseSchema,
+      success: RecordsAnswerSchema,
     }),
   ),
 );

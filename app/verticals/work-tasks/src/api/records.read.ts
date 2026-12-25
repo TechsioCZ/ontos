@@ -7,12 +7,19 @@ import {
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
 import { Effect, Match } from 'effect';
-import type { ReadServiceFactory } from '@app/core-runtime';
-import type { RecordsRequest, RecordsResponse } from '../../shared/apis/records.ts';
-import { finishWorkRecords, persistenceService, workRecordsGrants } from '../services/persistence.service.ts';
-import { RecordsRequestSchema, RecordsResponseSchema } from '../../shared/apis/records.ts';
+import type { ReadFinishContext, ReadServiceFactory } from '@app/core-runtime';
+import type { RecordsAnswer, RecordsRequest } from '../../shared/apis/records.ts';
+import {
+  finishWorkRecords,
+  finishWorkTotals,
+  persistenceService,
+  workRecordsGrants,
+} from '../services/persistence.service.ts';
+import type { LoadedWorkRecords, LoadedWorkState, WorkRecordsGrants } from '../services/persistence.service.ts';
+import { RecordsAnswerSchema, RecordsRequestSchema } from '../../shared/apis/records.ts';
 
 type Services = Effect.Success<ReturnType<typeof persistenceService>>;
+type LoadedAnswer = { readonly records: LoadedWorkRecords } | { readonly totals: LoadedWorkState };
 
 const readFailure = (
   failure:
@@ -81,18 +88,29 @@ export const recordsRead = defineRead(
     owningModuleKey: moduleKey,
     policies: [],
     readKey: 'work.tasks.api.records',
-    resultSchema: RecordsResponseSchema,
+    resultSchema: RecordsAnswerSchema,
     schemaVersion: '1',
   },
   {
     prepare: (_input, context) =>
       workRecordsGrants(context.scope, context.listAccess).pipe(Effect.mapError(readFailure)),
-    load: (_input, context) => context.services.loadRecords(context.prepared).pipe(Effect.mapError(readFailure)),
-    finish: (input: RecordsRequest, context) =>
-      finishWorkRecords(input, context.loaded, context.prepared, context.scope).pipe(
-        Effect.mapError(readFailure),
-        Effect.map((result: RecordsResponse) => ({ evidence: { resultCount: result.items.length }, result })),
-      ),
+    load: (input, context) =>
+      Effect.all(
+        input.totalsOnly === true
+          ? { totals: context.services.loadTotals(context.prepared) }
+          : { records: context.services.loadRecords(context.prepared) },
+        { concurrency: 1 },
+      ).pipe(Effect.mapError(readFailure)),
+    finish: Effect.fn('Work.recordsRead.finish')(function* finishRecordsRead(
+      input: RecordsRequest,
+      { loaded, prepared, scope }: ReadFinishContext<WorkRecordsGrants, LoadedAnswer>,
+    ) {
+      const result: RecordsAnswer =
+        'totals' in loaded
+          ? yield* finishWorkTotals(input, loaded.totals, prepared, scope)
+          : yield* finishWorkRecords(input, loaded.records, prepared, scope);
+      return { evidence: { resultCount: 'items' in result ? result.items.length : result.taskCount }, result };
+    }, Effect.mapError(readFailure)),
   },
   makeRecordsServices,
 );
