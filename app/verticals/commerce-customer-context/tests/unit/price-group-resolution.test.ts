@@ -154,7 +154,7 @@ const runResolution = (
     }),
   );
   return Effect.exit(resolveCustomerPriceGroup(request, tenantId, { catalog: catalogOverCall, transaction })).pipe(
-    Effect.map((exit) => ({ exit, trace })),
+    Effect.map((exit) => ({ exit, trace, transactions: sequence })),
   );
 };
 const sameServices =
@@ -359,7 +359,7 @@ it.effect('rejects owner evidence that echoes another Profile predicate or gener
 
 it.effect('calls the Catalog outside owner transactions with the trusted request', () =>
   Effect.gen(function* callOutsideTransaction() {
-    const { exit, trace } = yield* runResolution(
+    const { exit, trace, transactions } = yield* runResolution(
       { authorizationSubject: { kind: 'RETAIL' }, effectiveAt: requestedEffectiveAt, profile },
       sameServices({
         now: Effect.succeed(observedAt),
@@ -373,6 +373,8 @@ it.effect('calls the Catalog outside owner transactions with the trusted request
     );
     expect(Exit.isSuccess(exit)).toBe(true);
     expect(trace.openAtCall).toEqual([0]);
+    // One Current assignment leaves the owner for the Catalog, so its set is proved again in a second transaction.
+    expect(transactions).toBe(2);
     expect(trace.calls).toEqual([
       {
         priceGroupRef,
@@ -380,6 +382,110 @@ it.effect('calls the Catalog outside owner transactions with the trusted request
         trustedOperationAt: requestedEffectiveAt,
       },
     ]);
+  }),
+);
+
+const retailRequest = {
+  authorizationSubject: { kind: 'RETAIL' },
+  effectiveAt: requestedEffectiveAt,
+  profile,
+} as const;
+/** An owner whose set is `reads[n]` on its nth read, and stays the last one after that. */
+const ownerSets = (...reads: readonly (readonly CustomerPriceGroupAssignment[])[]) => {
+  let read = 0;
+  return sameServices({
+    now: Effect.succeed(observedAt),
+    profileValidation: currentProfile,
+    store: {
+      ...unreachableStore,
+      resolve: () => {
+        const assignments = reads[Math.min(read, reads.length - 1)] ?? [];
+        read += 1;
+        return Effect.succeed({ _tag: 'found', assignments });
+      },
+    },
+  });
+};
+const expired = assignment('past', '2026-01-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z');
+
+it.effect.each([
+  {
+    assignments: [],
+    generation: 'ddf4a02c9c4fc46cebc6a0652c6fbabdb0198b2734bd084394d434163571acac',
+    name: 'a missing',
+    resolution: { _tag: 'NONE' },
+    resultCount: 0,
+    verification: '84cd151cc78b2374625f8851c3622466fa99038f048466b568f341e84d8b64b1',
+  },
+  {
+    assignments: [expired],
+    generation: '2fe8b3d6fb7421934e22b729e2f2944316d7819d5b8931127912ae756b2112e0',
+    name: 'an expired',
+    resolution: { _tag: 'NONE' },
+    resultCount: 0,
+    verification: '96795fba83bbd55969c03b44d08c6aa49bc9cfb147903d9d2ab701af29761547',
+  },
+  {
+    assignments: [assignment('one'), assignment('two')],
+    generation: 'c370702a50d6a96e32d20f79f43d119cb3f3c7fac6cde3ba71ba1c100c9b0267',
+    name: 'a conflicting',
+    resolution: { _tag: 'INCONSISTENT', currentAssignmentCount: 2 },
+    resultCount: 2,
+    verification: '164da159e5bf50e1ddefe9f66e30bd9e1f2efc3982e7680adbf43737855dc534',
+  },
+])('answers $name assignment exactly, in one transaction', (expected) =>
+  Effect.gen(function* decidedByTheOwner() {
+    const { exit, trace, transactions } = yield* runResolution(retailRequest, ownerSets(expected.assignments));
+    const generation = `commerce.customer-context.customer-price-group.current-set:v1:sha256:${expected.generation}`;
+    const predicateRef = customerPriceGroupResolutionPredicateRef(profile, requestedEffectiveAt);
+    expect(Option.getOrUndefined(Exit.getSuccess(exit))).toEqual({
+      evidence: { resultCount: expected.resultCount },
+      result: {
+        completenessEvidence: {
+          observedAt,
+          ownerRevision: generation,
+          scope: { kind: 'EXACT_PREDICATE', predicateRef },
+        },
+        currentnessEvidence: {
+          evaluatedAt: requestedEffectiveAt,
+          generation,
+          observedAt,
+          ownerRevision: generation,
+          predicateRef,
+          revalidatedAt: observedAt,
+          verificationMode: 'OWNER_CURRENT_SET_REVALIDATED',
+        },
+        effectiveAt: requestedEffectiveAt,
+        generation,
+        observedAt,
+        profile,
+        resolution: expected.resolution,
+        verificationReceipt: {
+          generation,
+          issuedAt: observedAt,
+          ownerModuleId: 'commerce.customer-context',
+          ownerRevision: generation,
+          predicateRef,
+          verificationRef: `commerce.customer-context.customer-price-group.verification:v1:sha256:${expected.verification}`,
+        },
+      },
+    });
+    expect(trace.calls).toEqual([]);
+    expect(transactions).toBe(1);
+  }),
+);
+
+it.effect('answers unavailable when the set the owner decides alone changes between its two reads', () =>
+  Effect.gen(function* changedOwnerSet() {
+    for (const [first, second] of [
+      [[], [assignment('new')]],
+      [[expired], []],
+      [[assignment('one'), assignment('two')], [assignment('one')]],
+    ] as const) {
+      const { exit, trace } = yield* runResolution(retailRequest, ownerSets(first, second));
+      expect(Option.getOrUndefined(Exit.findErrorOption(exit))).toMatchObject({ code: 'read_handler_unavailable' });
+      expect(trace.calls).toEqual([]);
+    }
   }),
 );
 
