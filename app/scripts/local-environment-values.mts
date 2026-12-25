@@ -73,9 +73,12 @@ const LOCAL_STOREFRONT_TOKEN_LIMITS =
 
 /**
  * A signed-in customer's price makes Pricing relay the customer to the owners of its decision: it needs longer than a
- * route with one owner call.
+ * route with one owner call. Search listings also resolve these prices before sorting the results.
  */
-const localRouteDeadlineMillis = new Map<ChannelRouteKey, number>([['retail-product-price.read', 30_000]]);
+const localRouteDeadlineMillis = new Map<ChannelRouteKey, number>([
+  ['retail-product-price.read', 30_000],
+  ['search.list', 30_000],
+]);
 
 /** Local deadlines and budgets of every declared edge route; a deployment sets its own measured values. */
 const localStorefrontRouteLimits = () =>
