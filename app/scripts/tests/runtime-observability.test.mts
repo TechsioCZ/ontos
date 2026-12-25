@@ -1,6 +1,9 @@
 import { channel, tracingChannel } from 'node:diagnostics_channel';
+import { format } from 'node:util';
 
-import { Effect, Scope } from 'effect';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
+import { Console, Effect, Logger, Scope } from 'effect';
+import { TestConsole } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { runtimeObservabilityCapabilities, startProcessObservability } from '../zerops/process-observability.mts';
@@ -83,5 +86,34 @@ it.effect('registers one process hook and releases it with the host scope', () =
     expect(serverRequests.hasSubscribers).toBe(false);
     expect(globalThis.ontosSpiceDbClientObserver).toBeUndefined();
     expect(globalThis.ontosSpiceDbFirstRpcStarted).toBeUndefined();
+  }),
+);
+
+/** One representative record as Node's console prints it, which formats its arguments with `format`. */
+const printedBy = Effect.fnUntraced(function* printedBy(loggers: readonly Logger.Logger<unknown, void>[]) {
+  const output = yield* TestConsole.make;
+  yield* Effect.logInfo('A governed Read was served', {
+    failure: { _tag: 'OwnerRefused', code: 'owner_refused', reason: 'Jana Nováková' },
+    moduleKey: 'commerce.catalog',
+    readKey: 'commerce.catalog.search-source',
+  }).pipe(
+    Effect.annotateLogs({ correlationId: '00000000-0000-4000-8000-000000000000', process: 'owners' }),
+    Effect.provide(Logger.layer(loggers)),
+    Effect.provideService(Console.Console, output),
+  );
+  return format(...(yield* output.logLines));
+});
+
+it.effect('prints a record of either logger on one line and still redacts its failure', () =>
+  Effect.gen(function* singleLineRecords() {
+    yield* startProcessObservability('owners');
+    const plain = yield* printedBy([Logger.defaultLogger]);
+    expect(plain).toContain('Jana');
+    expect(plain).not.toContain('\n');
+    const redacted = yield* printedBy(redactingRuntimeLoggers);
+    expect(redacted).toContain("readKey: 'commerce.catalog.search-source'");
+    expect(redacted).toContain('code=owner_refused');
+    expect(redacted).not.toContain('Jana');
+    expect(redacted).not.toContain('\n');
   }),
 );
