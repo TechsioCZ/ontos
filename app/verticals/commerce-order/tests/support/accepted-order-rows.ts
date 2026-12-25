@@ -3,7 +3,15 @@ import { Effect, Schema } from 'effect';
 
 import { OrderAcceptanceBundleSchema } from '../../shared/domain/order-commitment.ts';
 import type { OrderAcceptanceBundle } from '../../shared/domain/order-commitment.ts';
-import { gatewayBuyerPrincipalId, gatewayLegalEntityId, gatewayTenantId } from './order-approval-gateway-state.ts';
+import { hashOrderIdentity } from '../../src/services/order-commitment-persistence.ts';
+import {
+  storedApprovalEvidence,
+  gatewayOrderRef,
+  gatewayRequestRef,
+  gatewayBuyerPrincipalId,
+  gatewayLegalEntityId,
+  gatewayTenantId,
+} from './order-approval-gateway-state.ts';
 
 /*
  * An accepted Order written as Commerce Order's own rows (Bundle, Attempt, Order), for a composed suite of another
@@ -15,7 +23,6 @@ import { gatewayBuyerPrincipalId, gatewayLegalEntityId, gatewayTenantId } from '
 const JsonRecordSchema = Schema.Record(Schema.String, Schema.Json);
 type JsonRecord = typeof JsonRecordSchema.Type;
 const decodeRecord = Schema.decodeUnknownEffect(JsonRecordSchema);
-const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 
 export interface AcceptedOrderStatement {
   readonly billingAddress: Readonly<Record<string, string>>;
@@ -71,23 +78,84 @@ export const seedAcceptedOrder = Effect.fn('AcceptedOrderRows.seed')(function* s
   order: {
     readonly bundle: JsonRecord;
     readonly buyerPrincipalId: string;
-    readonly committedAt: string;
+    readonly committedAt: typeof OrderAcceptanceBundleSchema.fields.orderCommitmentTime.Encoded;
     readonly legalEntityId: string;
-    readonly orderNumber: string;
     readonly tenantId: string;
-  },
+  } & (
+    | { readonly key: string; readonly orderNumber?: string }
+    | { readonly key?: never; readonly orderNumber: string }
+  ),
 ) {
-  const { buyerPrincipalId, committedAt, legalEntityId, orderNumber, tenantId } = order;
-  const hash = 'a'.repeat(64);
-  const snapshot = yield* encodeJson(order.bundle);
-  const times = yield* encodeJson({ acceptedAt: committedAt, committedAt });
-  const [bundleId, attemptId, orderId, requestId] = ['bundle', 'attempt', 'order', 'request'].map(
-    (kind) => `${kind}-${orderNumber}`,
+  const { committedAt, tenantId } = order;
+  const key = order.key ?? order.orderNumber;
+  const scope = [tenantId, order.legalEntityId];
+  const { bundleHash: _originalHash, ...facts } = order.bundle;
+  const approvalRequestRef = { ...gatewayRequestRef, resourceId: `request-${key}`, tenantId };
+  const bundleRef = {
+    ...gatewayOrderRef,
+    resourceId: `bundle-${key}`,
+    resourceType: 'commerce.order.acceptance-bundle',
+    tenantId,
+  };
+  const identity = {
+    ...facts,
+    approvalRequestRef,
+    bundleRef,
+    bundleVersion: 'order-acceptance-bundle.v1',
+    buyerPrincipalId: order.buyerPrincipalId,
+    legalEntityId: order.legalEntityId,
+    orderCommitmentTime: committedAt,
+  };
+  const bundleHash = yield* hashOrderIdentity(identity);
+  yield* admin.unsafe(
+    'insert into commerce_order.acceptance_bundles(tenant_id,legal_entity_id,bundle_id,buyer_principal_id,approval_request_id,bundle_hash,snapshot) values($1,$2,$3,$4,$5,$6,$7::jsonb)',
+    [
+      ...scope,
+      `bundle-${key}`,
+      order.buyerPrincipalId,
+      `request-${key}`,
+      bundleHash,
+      JSON.stringify({ ...identity, bundleHash }),
+    ],
   );
-  yield* admin`insert into commerce_order.acceptance_bundles(tenant_id,legal_entity_id,bundle_id,buyer_principal_id,approval_request_id,bundle_hash,snapshot)
-    values(${tenantId},${legalEntityId},${bundleId},${buyerPrincipalId},${requestId},${hash},${snapshot}::jsonb)`;
-  yield* admin`insert into commerce_order.commitment_attempts(tenant_id,legal_entity_id,attempt_id,bundle_id,bundle_hash,buyer_principal_id,commitment_correlation_id,created_at,updated_at,revision,status)
-    values(${tenantId},${legalEntityId},${attemptId},${bundleId},${hash},${buyerPrincipalId},${attemptId},now(),now(),1,'READY')`;
-  yield* admin`insert into commerce_order.committed_orders(tenant_id,legal_entity_id,order_id,attempt_id,approval_request_id,snapshot,order_number,committed_at)
-    values(${tenantId},${legalEntityId},${orderId},${attemptId},${requestId},${times}::jsonb,${orderNumber},${committedAt}::timestamptz)`;
+  yield* admin.unsafe(
+    "insert into commerce_order.commitment_attempts(tenant_id,legal_entity_id,attempt_id,bundle_id,bundle_hash,buyer_principal_id,commitment_correlation_id,created_at,updated_at,revision,status) values($1,$2,$3,$4,$5,$6,$3,now(),now(),1,'READY')",
+    [...scope, `attempt-${key}`, `bundle-${key}`, bundleHash, order.buyerPrincipalId],
+  );
+  const binding = {
+    attemptRef: {
+      ...gatewayOrderRef,
+      resourceId: `attempt-${key}`,
+      resourceType: 'commerce.order.commitment-attempt',
+      tenantId,
+    },
+    bundleHash,
+    bundleRef,
+    bundleVersion: identity.bundleVersion,
+  };
+  const columns = order.orderNumber === undefined ? '' : ',order_number,committed_at';
+  const parameters = order.orderNumber === undefined ? '' : ',$7,$8';
+  yield* admin.unsafe(
+    `insert into commerce_order.committed_orders(tenant_id,legal_entity_id,order_id,attempt_id,approval_request_id,snapshot${columns}) values($1,$2,$3,$4,$5,$6::jsonb${parameters})`,
+    [
+      ...scope,
+      `order-${key}`,
+      `attempt-${key}`,
+      `request-${key}`,
+      JSON.stringify({
+        acceptedAt: identity.orderCommitmentTime,
+        approvalRequestRef,
+        binding,
+        ...storedApprovalEvidence(order.buyerPrincipalId, `attempt-${key}`, approvalRequestRef, binding),
+        committedAt,
+        consumptionIntent: `consume:${key}`,
+        orderRef: { ...gatewayOrderRef, resourceId: `order-${key}`, tenantId },
+      }),
+      ...(order.orderNumber === undefined ? [] : [order.orderNumber, committedAt]),
+    ],
+  );
+  yield* admin.unsafe(
+    'insert into commerce_order.consumption_obligations(tenant_id,legal_entity_id,order_id,consumption_intent) values($1,$2,$3,$4)',
+    [...scope, `order-${key}`, `consume:${key}`],
+  );
 });
