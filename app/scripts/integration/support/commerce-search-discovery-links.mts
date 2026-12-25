@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import type { ActionProposalAccepted } from '@app/core-runtime/http/action-proposal';
-import { DateTime, Effect, Predicate, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Predicate, Redacted, Schedule, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import {
@@ -372,6 +372,23 @@ const askStorefront = (guest: LinkGuest, path: string, payload: Schema.JsonObjec
     Effect.mapError(() => new Error('Discovery links: transport failure')),
   );
 
+const isConfirmed = ({ link }: { readonly link: StorefrontSearchLink }) =>
+  link.state === 'available' || link.reason !== 'TEMPORARILY_UNAVAILABLE';
+
+/**
+ * Search gives the Registry a fraction of a second, then serves the page and says its links are "temporarily
+ * unavailable", which a busy runner can cause on any page. Ask again only while the answer says so: a wrong address or
+ * an absent route is an answer and is judged as it stands.
+ */
+const untilLinksConfirmed = <A, E, R>(read: Effect.Effect<A, E, R>, linksConfirmed: (answer: A) => boolean) =>
+  read.pipe(
+    Effect.repeat({ schedule: Schedule.spaced('250 millis'), until: linksConfirmed }),
+    Effect.timeoutOrElse({
+      duration: '30 seconds',
+      orElse: () => fail('the Registry confirmed no address: links stayed TEMPORARILY_UNAVAILABLE'),
+    }),
+  );
+
 const readFullSearch = (guest: LinkGuest, query: string) =>
   Effect.gen(function* readFullSearchAnswer() {
     const answer = yield* askStorefront(guest, '/storefront/v1/searches', { locale: LANGUAGE, query });
@@ -390,7 +407,15 @@ const readFullSearch = (guest: LinkGuest, query: string) =>
       return yield* fail(`full search ${query} answered ${decoded.state}`);
     }
     return decoded;
-  });
+  }).pipe((read) =>
+    untilLinksConfirmed(
+      read,
+      ({ categories, content, products }) =>
+        products.items.every(isConfirmed) &&
+        (categories.state !== 'ready' || categories.items.every(isConfirmed)) &&
+        (content.state !== 'ready' || content.items.every(isConfirmed)),
+    ),
+  );
 
 const readListing = (guest: LinkGuest, query: string) =>
   Effect.gen(function* readListingAnswer() {
@@ -410,7 +435,7 @@ const readListing = (guest: LinkGuest, query: string) =>
       return yield* fail(`listing ${query} answered ${decoded.state}`);
     }
     return decoded;
-  });
+  }).pipe((read) => untilLinksConfirmed(read, ({ items }) => items.every(isConfirmed)));
 
 interface LinkProof {
   readonly fullSearch: (query: string) => ReturnType<typeof readFullSearch>;
