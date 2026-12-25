@@ -2,7 +2,7 @@
  * Whether an Outbox delivery has a live consumer: the claim's own eligibility terms, in a leaf module so that the
  * claim, the drain's pre-flight and the release carry-over (`carry-over.ts`) ask exactly the same question.
  */
-import { and, eq, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 
 import { outboxDeliveries, outboxMessages, tenantModuleStates, tenants } from '../db/schema.ts';
 import { tenantStatesAllowingAccess } from '../modules/module-state-access.ts';
@@ -41,6 +41,22 @@ export const backgroundEligibleConsumer = (coreSystemConsumers: readonly OutboxC
           ),
         ),
     sql`exists (select 1 from ${tenantModuleStates} where ${tenantModuleStates.tenantId} = ${outboxMessages.tenantId} and ${tenantModuleStates.moduleKey} = ${outboxDeliveries.consumerModuleKey} and ${tenantModuleStates.state} in (${BACKGROUND_ELIGIBLE_STATE_LIST}))`,
+  );
+
+/**
+ * Some active tenant runs the delivery's consumer module at all. {@link backgroundEligibleConsumer} implies it, and it
+ * reads the delivery alone: the module list is read once per statement, so a queue of a paused module is passed over
+ * without looking up the message of each delivery.
+ */
+export const consumerRunsForSomeTenant = (coreSystemConsumers: readonly OutboxConsumerKey[]) =>
+  or(
+    coreSystemConsumers.length === 0
+      ? undefined
+      : inArray(
+          outboxDeliveries.workerKey,
+          coreSystemConsumers.map(({ workerKey }) => workerKey),
+        ),
+    sql`${outboxDeliveries.consumerModuleKey} = any(array(select ${tenantModuleStates.moduleKey} from ${tenantModuleStates} inner join ${tenants} on ${tenants.tenantId} = ${tenantModuleStates.tenantId} where ${tenants.status} = 'active' and ${tenantModuleStates.state} in (${BACKGROUND_ELIGIBLE_STATE_LIST})))`,
   );
 
 /** One approved core-system subscription's identity in the claim: its worker key and the module that consumes it. */

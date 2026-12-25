@@ -40,6 +40,12 @@ import type {
   SymmySourceOrganizationFactsRequest,
   SymmySourceOrganizationFactsResponse,
 } from '../../shared/apis/symmy-source-organization-facts.ts';
+import { symmyBulkOwnerOperationOf } from '../../shared/domain/symmy-bulk-owner-operations.ts';
+import {
+  symmyBulkOwnerItems,
+  symmyBulkOwnerRequestHash,
+  symmyOwnerCallEffects,
+} from '../../shared/domain/symmy-bulk-owner-request.ts';
 import {
   SymmyExecutionEffectStateSchema,
   SymmyPinnedEffectSchema,
@@ -47,7 +53,7 @@ import {
 } from '../../shared/domain/symmy-job-execution.ts';
 import { projectSymmyOrganizationAcceptedEffect } from '../../shared/domain/symmy-source-organization-projections.ts';
 import type { SymmyAcceptedOrganizationProjection } from '../../shared/domain/symmy-source-organization-projections.ts';
-import type { SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
+import type { SymmyOwnerCall, SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyPartyCommerceOwnerReceiptSchema } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import {
   SymmyPartyCommerceIntentSchema,
@@ -321,24 +327,20 @@ const retainedPartyReceipt = (state: RetainedEffect, tenantId: string): Option.O
     Match.orElse(() => Option.none<PartyReceipt>()),
   );
 };
-const nativeHashMatches = Effect.fn('SymmyOrganizationSource.nativeHashMatches')(function* nativeHashMatches(
+type RequestPrincipal = Parameters<typeof symmyBulkOwnerRequestHash>[2];
+/** The request hash of an effect sent alone, over its own native command. */
+const singleRequestHash = (
   state: RetainedEffect,
-  legalEntityId: string,
-) {
-  const principalId = Option.getOrUndefined(state.ownerExecutorPrincipalId ?? Option.none());
-  const requestHash = Option.getOrUndefined(state.ownerRequestHash ?? Option.none());
-  if (principalId === undefined || requestHash === undefined) {
-    return false;
-  }
+  principal: RequestPrincipal,
+): Effect.Effect<Option.Option<string>> => {
   const effect = Option.getOrElse(materializedEffect(state), () => state.effect);
   const intent = Schema.decodeUnknownOption(SymmyPartyCommerceIntentSchema, { onExcessProperty: 'error' })(
     effect.intent,
   );
   if (Option.isNone(intent)) {
-    return false;
+    return Effect.succeed(Option.none());
   }
-  const principal = { legalEntityId, principalId, tenantId: effect.ref.occurrence.record.route.tenantId };
-  const hash = yield* Match.value(intent.value).pipe(
+  return Match.value(intent.value).pipe(
     Match.tag('PartyCreate', (value) =>
       createPartyRequestIdentity(value.payload).pipe(
         Effect.map((identity) => computeActionRequestHash({ ...identity, principal })),
@@ -365,8 +367,62 @@ const nativeHashMatches = Effect.fn('SymmyOrganizationSource.nativeHashMatches')
     ),
     Match.orElse(() => Effect.succeed(Option.none<string>())),
   );
+};
+/**
+ * The request hash of the bulk call an effect was sent in, recomputed from every effect of the call as the job retains
+ * it: a call that names an effect the job does not hold, or one of another operation, has none.
+ */
+const bulkRequestHash = (
+  state: RetainedEffect,
+  call: SymmyOwnerCall,
+  states: readonly RetainedEffect[],
+  principal: RequestPrincipal,
+): Effect.Effect<Option.Option<string>> => {
+  const operation = symmyBulkOwnerOperationOf(state.effect.ref.operation.entrypointKey);
+  const items =
+    operation === undefined || !call.effectIds.includes(state.effect.ref.effectId)
+      ? Option.none()
+      : symmyOwnerCallEffects(call, states).pipe(
+          Option.flatMap((effects) => symmyBulkOwnerItems(operation, effects)),
+          Option.map((value) => ({ items: value, operation })),
+        );
+  return Option.match(items, {
+    onNone: () => Effect.succeed(Option.none<string>()),
+    onSome: (value) => symmyBulkOwnerRequestHash(value.operation, value.items, principal),
+  });
+};
+const nativeHashMatches = Effect.fn('SymmyOrganizationSource.nativeHashMatches')(function* nativeHashMatches(
+  state: RetainedEffect,
+  states: readonly RetainedEffect[],
+  legalEntityId: string,
+) {
+  const principalId = Option.getOrUndefined(state.ownerExecutorPrincipalId ?? Option.none());
+  const requestHash = Option.getOrUndefined(state.ownerRequestHash ?? Option.none());
+  if (principalId === undefined || requestHash === undefined) {
+    return false;
+  }
+  const principal = { legalEntityId, principalId, tenantId: state.effect.ref.occurrence.record.route.tenantId };
+  const hash = yield* Option.match(state.ownerCall ?? Option.none(), {
+    onNone: () => singleRequestHash(state, principal),
+    onSome: (call) => bulkRequestHash(state, call, states, principal),
+  });
   return Option.isSome(hash) && hash.value === requestHash;
 });
+/** The Core invocation an effect was sent as: its bulk call under the call's key, or its own Action under its id. */
+export const symmyOriginalOwnerInvocation = (
+  state: RetainedEffect,
+): Option.Option<{ actionKey: string; idempotencyKey: string }> =>
+  Option.match(state.ownerCall ?? Option.none(), {
+    onNone: () =>
+      Option.some({
+        actionKey: state.effect.ref.operation.entrypointKey,
+        idempotencyKey: state.effect.ref.effectId,
+      }),
+    onSome: ({ idempotencyKey }) =>
+      Option.fromUndefinedOr(symmyBulkOwnerOperationOf(state.effect.ref.operation.entrypointKey)).pipe(
+        Option.map(({ actionKey }) => ({ actionKey, idempotencyKey })),
+      ),
+  });
 const expectedWitness = (
   effect: SymmyPinnedEffect,
   projection: SourceProjection,
@@ -419,7 +475,7 @@ const collectRetainedContext = Effect.fn('SymmyOrganizationSource.collectRetaine
     Option.isNone(selected) ||
     !hasNativeIdentity(selected.value) ||
     ['planned', 'blocked'].includes(selected.value.state) ||
-    !(yield* nativeHashMatches(selected.value, legalEntityId))
+    !(yield* nativeHashMatches(selected.value, states, legalEntityId))
   ) {
     return Option.none();
   }
@@ -433,7 +489,7 @@ const collectRetainedContext = Effect.fn('SymmyOrganizationSource.collectRetaine
       const parent = exactState(states, accepted.value);
       return Option.isSome(parent) &&
         successfulParent(parent.value) &&
-        (yield* nativeHashMatches(parent.value, legalEntityId))
+        (yield* nativeHashMatches(parent.value, states, legalEntityId))
         ? parent
         : Option.none<RetainedEffect>();
     }),
@@ -789,6 +845,7 @@ export const symmySourceOrganizationFactsServices: ReadServiceFactory<SymmySourc
         effect: symmyJobEffects.effect,
         outcome: symmyJobEffects.outcome,
         ownerAuthContextRef: symmyJobEffects.ownerAuthContextRef,
+        ownerCall: symmyJobEffects.ownerCall,
         ownerExecutorPrincipalId: symmyJobEffects.ownerExecutorPrincipalId,
         ownerInvocationId: symmyJobEffects.ownerInvocationId,
         ownerReceipt: symmyJobEffects.ownerReceipt,
@@ -829,7 +886,9 @@ export const symmySourceOrganizationFactsServices: ReadServiceFactory<SymmySourc
         const requestHash = Option.getOrUndefined(parent.ownerRequestHash ?? Option.none());
         const authContextRef = Option.getOrUndefined(parent.ownerAuthContextRef ?? Option.none());
         const actionInvocationId = Option.getOrUndefined(parent.ownerInvocationId ?? Option.none());
+        const invocation = Option.getOrUndefined(symmyOriginalOwnerInvocation(parent));
         if (
+          invocation === undefined ||
           originalPrincipalId === undefined ||
           requestHash === undefined ||
           authContextRef === undefined ||
@@ -838,9 +897,8 @@ export const symmySourceOrganizationFactsServices: ReadServiceFactory<SymmySourc
           return false;
         }
         const fact = yield* readScopedOriginalActionInvocation(transaction, {
-          actionKey: parent.effect.ref.operation.entrypointKey,
+          ...invocation,
           authContextRef,
-          idempotencyKey: parent.effect.ref.effectId,
           originalPrincipalId,
           requestHash,
         }).pipe(Effect.mapError(unavailable));

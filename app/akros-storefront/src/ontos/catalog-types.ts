@@ -64,6 +64,19 @@ const catalogStockLocation = Schema.Struct({
   quantity: Schema.optional(Schema.String),
 }).mapFields(Struct.map(Schema.mutableKey));
 export type CatalogStockLocation = typeof catalogStockLocation.Type;
+/** The warehouses of a unit on a page that renders before Inventory has answered. */
+export interface PendingStockLocations {
+  /** Names the read: a later page answer brings another one. */
+  id: string;
+  /** Lines to hold free for the list; 0 holds no place. */
+  lines: number;
+  /** Never rejects: empty when no warehouse is known or the read failed. */
+  locations: Promise<CatalogStockLocation[]>;
+}
+interface PendingStock {
+  /** Instead of `stockLocations`, on a page render only: it never travels in a JSON answer. */
+  pendingStockLocations?: PendingStockLocations;
+}
 const catalogFlags = {
   isAction: Schema.Boolean,
   isNew: Schema.Boolean,
@@ -113,7 +126,7 @@ export const CatalogProductVariantSchema = Schema.Struct({
   unit: Schema.String,
   vatRate: Schema.optional(Schema.Number),
 }).mapFields(Struct.map(Schema.mutableKey));
-export type CatalogProductVariant = typeof CatalogProductVariantSchema.Type;
+export type CatalogProductVariant = typeof CatalogProductVariantSchema.Type & PendingStock;
 
 /** One owner-verified search leaf, already priced in the response market; presentation only, not a quote. */
 const catalogSearchVariantOffer = Schema.Struct({
@@ -183,7 +196,7 @@ export interface CatalogVariantSummary {
   units: string[];
 }
 
-export interface CatalogProduct {
+export interface CatalogProduct extends PendingStock {
   /** Every gallery image after the main one, in the order staff set in OntOS (OntOS mode only). */
   additionalImageSrcs?: string[];
   /** The product's slug in every shop language (`name` and `slug` are already the request language's). */

@@ -21,7 +21,7 @@ const stockStatus = {
 } as const;
 
 interface CatalogViewProps {
-  catalog: CatalogModel;
+  catalog: Omit<CatalogModel, "categories">;
   dictionary: Dictionary;
   locale: string;
   presentation?: "featured" | "listing" | "related";

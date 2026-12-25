@@ -46,6 +46,7 @@ export * from './consume-purchase-approval-action-client.ts';
 export * from './create-approval-hierarchy-action-client.ts';
 export * from './create-counterparty-access-invitation-action-client.ts';
 export * from './create-counterparty-purchasing-profile-action-client.ts';
+export * from './create-counterparty-purchasing-profiles-bulk-action-client.ts';
 export * from './create-customer-group-action-client.ts';
 export * from './create-purchase-proposal-revision-action-client.ts';
 export * from './decide-purchase-approval-request-action-client.ts';

@@ -53,7 +53,7 @@ import type {
   ResolvePrivacyEligibilityInputsInput,
 } from '../../shared/domain/privacy-processing-eligibility.ts';
 import {
-  AdmitSourceProcessingSubjectPayloadSchema,
+  AdmitSourceProcessingSubjectsPayloadSchema,
   CreateSourceProcessingAuthorizationPayloadSchema,
   SourceProcessingGrantSchema,
   sourceIsOnRoute,
@@ -1248,7 +1248,9 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
   );
   it('never infers consent and keeps child records on their subject route', () => {
     const decodeCreate = Schema.decodeUnknownResult(CreateSourceProcessingAuthorizationPayloadSchema);
-    const decodeAdmit = Schema.decodeUnknownResult(AdmitSourceProcessingSubjectPayloadSchema);
+    const decodeSet = Schema.decodeUnknownResult(AdmitSourceProcessingSubjectsPayloadSchema);
+    const decodeAdmit = (item: (typeof AdmitSourceProcessingSubjectsPayloadSchema.Encoded)['items'][number]) =>
+      decodeSet({ items: [item] });
     const { recordType, ...route } = fixture.route;
     const payload = {
       applicabilityDecisionId: 'decision:one',

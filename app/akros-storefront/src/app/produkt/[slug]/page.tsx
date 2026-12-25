@@ -34,6 +34,8 @@ import type { VariantTablePage } from "@/lib/product-variant-table";
 import { getDictionary, getMoney, marketHref } from "@/ontos/active-market";
 import { getCatalog, getCatalogPage } from "@/ontos/catalog-server";
 import { purchaseProductOf, purchaseVariantOf } from "@/ontos/catalog-projection";
+import { renderOperation } from "@/ontos/render-operation";
+import { pendingWarehouseStock } from "@/ontos/warehouse-stock";
 import type { CatalogProduct } from "@/ontos/catalog-types";
 import { isImagePlaceholder } from "@/ontos/media-path";
 import { localizedAlternates, redirectToShownSlug, searchOf } from "@/ontos/localized-pages";
@@ -53,7 +55,7 @@ interface ProductPageProps {
 
 /** The one `full` read: this product with its variants, parameters and description (metadata and page share it). */
 const getProductDetail = cache(async (slug: string) => {
-  const page = await getCatalogPage({ pageSize: 1, slug }, { fields: "full", warehouses: true });
+  const page = await getCatalogPage({ pageSize: 1, slug }, { fields: "full" });
   return page.model;
 });
 
@@ -326,6 +328,15 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
       ? AKROS_CUT_PILOT
       : undefined;
   const table = getVariantTableState(search, purchase);
+  // Only the shown units' warehouses, and nothing below waits for them: they stream into the page.
+  const shownVariants = [
+    ...table.tableVariants,
+    ...(table.detailVariant ? [table.detailVariant] : []),
+  ];
+  const withStock = pendingWarehouseStock(
+    [purchase.purchaseItem, ...shownVariants],
+    renderOperation(),
+  );
   const related = await getRecommendations(product, featuredCatalog);
   const productDescriptionParagraphs = getProductDescriptionParagraphs(
     product.detail.descriptionParagraphs,
@@ -341,10 +352,13 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
     categoryTrail,
     cs,
     cuttingSettings,
+    detailVariant: table.detailVariant && withStock(table.detailVariant),
     money,
     product,
     productDescriptionParagraphs,
     productPath,
+    purchaseItem: withStock(purchase.purchaseItem),
+    tableVariants: table.tableVariants.map(withStock),
     toProductSummary,
   };
 };
@@ -661,6 +675,7 @@ const ProductStock = ({ data }: { data: ProductPageData }) => {
         locale={money.locale}
         locations={purchaseItem.stockLocations}
         mode="detail"
+        pending={purchaseItem.pendingStockLocations}
         unit={purchaseItem.unit}
       />
 

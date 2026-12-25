@@ -11,6 +11,7 @@ import type {
   SourceProcessingRoute,
 } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import { PrivacyIsoTimestampSchema } from '../../shared/domain/privacy-subject.ts';
+import type { PrivacySubjectRecord } from '../../shared/domain/privacy-subject.ts';
 
 import type { PrivacyOperationPersistenceError } from './privacy-operation-persistence-error.ts';
 
@@ -34,6 +35,14 @@ interface SourceProcessingAdmittedSource {
   readonly source: PrivacySourceRecordIdentity;
 }
 
+/** One subject of an admission: its own source and the child records that describe it, or its one membership. */
+interface SourceProcessingAdmissionItem {
+  /** Only set when Commerce has identified the existing customer source of this membership. */
+  readonly membershipRoot?: PrivacySourceRecordIdentity;
+  readonly sources: readonly SourceProcessingAdmittedSource[];
+  readonly subjectId: string;
+}
+
 /** Owner-local, transaction-scoped access to standing source authorizations and the subjects they admitted. */
 export interface SourceProcessingAuthorizationRepositoryService {
   /** Every ACTIVE authorization of the route; the active-route key keeps it to at most one. */
@@ -45,21 +54,29 @@ export interface SourceProcessingAuthorizationRepositoryService {
   readonly admission: (
     source: PrivacySourceRecordIdentity,
   ) => Effect.Effect<Option.Option<SourceProcessingAdmissionRow>, PrivacyOperationPersistenceError>;
-  /** Records the subject's own source. Children are validated only; the fenced job consumes their receipt. */
+  /** The same for several records in one statement, by source identity key; an unresolved record has no entry. */
+  readonly admissions: (
+    sources: readonly PrivacySourceRecordIdentity[],
+  ) => Effect.Effect<ReadonlyMap<string, SourceProcessingAdmissionRow>, PrivacyOperationPersistenceError>;
+  /**
+   * Records each subject's own source, all or none, and answers the items in their order. Children are validated only;
+   * the fenced job consumes their receipt.
+   */
   readonly admit: (input: {
     readonly actionInvocationId: string;
     readonly admittedAt: string;
     readonly authorizationId: string;
-    /** Only set when Commerce has identified the existing customer source of this membership. */
-    readonly membershipRoot?: PrivacySourceRecordIdentity;
+    readonly items: readonly SourceProcessingAdmissionItem[];
     readonly preparation?: typeof SourceChildPreparationSchema.Type;
-    readonly sources: readonly SourceProcessingAdmittedSource[];
-    readonly subjectId: string;
-  }) => Effect.Effect<SourceProcessingAdmissionRow, PrivacyOperationPersistenceError>;
+  }) => Effect.Effect<readonly SourceProcessingAdmissionRow[], PrivacyOperationPersistenceError>;
   readonly create: (
     authorization: SourceProcessingAuthorization,
     actionInvocationId: string,
   ) => Effect.Effect<SourceProcessingAuthorization, PrivacyOperationPersistenceError>;
+  /** Creates the SOURCE_ASSERTED subjects of source records no subject stands for yet. */
+  readonly createSourceSubjects: (
+    subjects: readonly PrivacySubjectRecord[],
+  ) => Effect.Effect<void, PrivacyOperationPersistenceError>;
   /** Ends an ACTIVE authorization at its expected revision. */
   readonly end: (
     ended: SourceProcessingAuthorization,
@@ -78,6 +95,10 @@ export interface SourceProcessingAuthorizationRepositoryService {
   readonly sourceSubjectId: (
     source: PrivacySourceRecordIdentity,
   ) => Effect.Effect<Option.Option<string>, PrivacyOperationPersistenceError>;
+  /** The subjects of several source records in one statement, by source identity key. */
+  readonly sourceSubjectIds: (
+    sources: readonly PrivacySourceRecordIdentity[],
+  ) => Effect.Effect<ReadonlyMap<string, string>, PrivacyOperationPersistenceError>;
 }
 
 export class SourceProcessingAuthorizationRepository extends Context.Service<

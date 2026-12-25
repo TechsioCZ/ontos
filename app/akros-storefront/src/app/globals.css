@@ -595,6 +595,26 @@ body {
   font-size: var(--text-sm);
 }
 
+/* Holds the place of a warehouse list that is still being read, so its arrival moves nothing. */
+.sf-stock-place {
+  display: contents;
+}
+
+.sf-stock-place[data-held="detail"] {
+  display: block;
+  min-height: calc(
+    (1 + var(--sf-stock-lines)) * 1lh + (var(--sf-stock-lines) - 1) * var(--dimension-4)
+  );
+  font-size: var(--text-sm);
+}
+
+/* A table row lists warehouses only where there is stock. */
+.sf-variant-table__availability[data-available="true"] + .sf-stock-place[data-held="row"] {
+  display: grid;
+  justify-items: start;
+  min-height: calc(var(--text-xs) * 1.3);
+}
+
 .sf-product-detail__stock--limited,
 .sf-product-detail__stock--unavailable {
   color: var(--sf-product-detail-stock-unavailable-fg);

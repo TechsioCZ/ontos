@@ -371,6 +371,38 @@ it.effect('answers a deterministic random sample of requests exactly as one deci
   }),
 );
 
+it.effect('reads run, proposal and parent together and refuses an incomplete snapshot', () =>
+  Effect.gen(function* singleSnapshot() {
+    const authority = makeAuthority(authoritySpec);
+    const check = makeCheck({ authority: authoritySpec });
+    const input: DecisionInput = {
+      actor: human,
+      now,
+      request: {
+        capability: policy(VOID, { fieldClass: 'margins', kind: 'field_read', risk: 'sensitive' }),
+        mode: 'run',
+        parentRead: { capability: policy(READ, { kind: 'read', modes: ['run'] }), target: recordTarget(1) },
+        target: recordTarget(1),
+      },
+    };
+    const answer = yield* decideAccess(authority.port, check.port, input);
+    expect(answer.outcome).toBe('ALLOWED');
+    expect(authority.calls.readCellsMany).toBe(1);
+    expect(authority.calls.readCells).toBe(0);
+    const incomplete: DecisionAuthorityPort = {
+      ...authority.port,
+      readCellsMany: (queries) => {
+        expect(queries).toHaveLength(3);
+        return authority.port.readCellsMany(queries.slice(0, 2));
+      },
+    };
+    const refused = yield* decideAccess(incomplete, check.port, input);
+    expect(refused.outcome).toBe('UNAVAILABLE');
+    expect(refused.reasons).toEqual([{ code: 'unavailable.intent' }]);
+    expect(refused.evidence).toEqual([]);
+  }),
+);
+
 it.effect('answers an unreadable intent of one capability as UNAVAILABLE without touching its siblings', () =>
   Effect.gen(function* answersUnreadableIntentPerRequest() {
     const authority = makeAuthority(authoritySpec);

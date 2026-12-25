@@ -5,6 +5,7 @@ import type { Option } from 'effect';
 import type {
   SymmyExecutionJob,
   SymmyExecutionOutcome,
+  SymmyOwnerCall,
   SymmyOwnerReceipt,
   SymmyPinnedEffect,
 } from '../../shared/domain/symmy-job-execution.ts';
@@ -83,7 +84,57 @@ export type SymmyOriginalEffectRecovery =
   | { readonly status: 'not_committed' }
   | { readonly status: 'retry_original_key' }
   | { readonly status: 'unavailable' };
+/** The request of a bulk call as its owner receives it: who sends it, under which context, and exactly what. */
+export interface SymmyBulkOwnerRequestIdentity {
+  readonly authContextRef: string;
+  readonly executorPrincipalId: string;
+  readonly requestHash: string;
+}
+/** One bulk owner call of effects of one job, in the order of its items. */
+export interface SymmyBulkOwnerCallInput {
+  readonly context: OutboxWorkerHandlerContext;
+  readonly effects: readonly SymmyPinnedEffect[];
+  readonly idempotencyKey: string;
+  readonly legalEntityId?: string;
+  /** The request an earlier attempt pinned. A resend repeats it exactly or is not sent. */
+  readonly original?: SymmyBulkOwnerRequestIdentity;
+  /** Pins the request on the effects this delivery holds, immediately before it is sent. */
+  readonly recordOwnerRequest: (identity: SymmyBulkOwnerRequestIdentity) => Effect.Effect<void, SymmyJobWorkerError>;
+}
+export type SymmyBulkOwnerAnswer =
+  | {
+      /** The owner completed the command of the effect; false for one it refused, which wrote nothing. */
+      readonly completed: boolean;
+      readonly effectId: string;
+      readonly outcome: SymmyExecutionOutcome;
+      readonly receipt: Option.Option<SymmyOwnerReceipt>;
+      readonly status: 'settled';
+    }
+  /** The owner rolled this effect back alone, for a reason that may pass. */
+  | { readonly effectId: string; readonly status: 'unavailable' };
+export type SymmyBulkOwnerReply =
+  /** The owner committed the call and answers every effect of it. */
+  | { readonly answers: readonly SymmyBulkOwnerAnswer[]; readonly status: 'answered' }
+  /** The owner refused the call itself, which wrote nothing. */
+  | { readonly status: 'refused' }
+  /** The call is committed and Core holds no reply for it any more. */
+  | { readonly status: 'reply_lost' };
+/** The bulk form of an owner operation. */
+export interface SymmyBulkEffectAdapter {
+  /** The bulk Action, as Core records the call. */
+  readonly actionKey: string;
+  /** The key and the effects of a new call of these claimed effects. */
+  readonly call: (
+    claimed: readonly { readonly effectId: string; readonly version: number }[],
+  ) => Effect.Effect<SymmyOwnerCall, SymmyJobWorkerError>;
+  readonly itemLimit: number;
+  /** The command an effect is sent as, resolved and checked as the single call would. It calls no owner. */
+  readonly resolve: (input: SymmyEffectAdapterInput) => Effect.Effect<SymmyPinnedEffect, SymmyJobWorkerError>;
+  readonly send: (input: SymmyBulkOwnerCallInput) => Effect.Effect<SymmyBulkOwnerReply, SymmyJobWorkerError>;
+}
 export interface SymmyEffectAdapter {
+  /** An operation with a bulk form is always sent in it by the job worker; `execute` serves the other callers. */
+  readonly bulk?: SymmyBulkEffectAdapter;
   /** Invoke the exact governed owner Action with the registered system context. */
   readonly execute: (input: SymmyEffectAdapterInput) => Effect.Effect<SymmyExecutionOutcome, SymmyJobWorkerError>;
   readonly operation: SymmyPinnedEffect['ref']['operation'];

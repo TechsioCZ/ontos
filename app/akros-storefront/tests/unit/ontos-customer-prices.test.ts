@@ -1,3 +1,4 @@
+import type { readProducts as catalogRead } from "@/ontos/catalog-server";
 import { createOperation } from "@ontos/storefront-runtime";
 import { Layer, ManagedRuntime } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
@@ -13,7 +14,11 @@ import type { CustomerPriceAccountPort } from "@/ontos/customer-prices";
 const portalRequest = rstest.fn<CustomerPriceAccountPort["portalRequest"]>();
 const requestPortal = rstest.fn<CustomerPriceAccountPort["requestPortal"]>();
 const logError = rstest.fn<(...data: readonly unknown[]) => void>();
-const withCustomerPrices = createCustomerPriceReader({ portalRequest, requestPortal });
+const readProducts = rstest.fn<typeof catalogRead>();
+const withCustomerPrices = createCustomerPriceReader(
+  { portalRequest, requestPortal },
+  async () => ({ readProducts }),
+);
 const fixtureOrigin = "https://fixture.invalid";
 
 // Isolated contract fixtures, not AKROS customer bindings or assertions about live prices.
@@ -96,6 +101,77 @@ afterEach(() => {
   rstest.restoreAllMocks();
   rstest.unstubAllEnvs();
 });
+
+const listing = (count: number) => {
+  const products = [1, 2, 3].map((id) => ({
+    catalogProductId: `${id}${productId.slice(1)}`,
+    id: `group-${id}`,
+    slug: `group-${id}`,
+    variantSummary: { count, minGrossPriceMinor: 121 },
+    vatRate: 21,
+  }));
+  const prices = products.map(({ catalogProductId }) => ({
+    ...groupPrice,
+    netAmount: "0.80",
+    variantId: catalogProductId,
+  }));
+  answer(prices);
+  const full = products.map((product) => ({
+    ...product,
+    variantRecords: Array.from({ length: count }, (_, index) => ({
+      catalogVariantId: index === 0 ? product.catalogProductId : undefined,
+      grossPriceMinor: 121,
+      id: `${product.id}-${index}`,
+      priceMinor: 100,
+    })),
+  }));
+  return { full, page: projectProducts({ products, revision: 1 }) };
+};
+
+it.each([120, 10])("prices all three listing cards with %i variants each", async (count) => {
+  const { full, page } = listing(count);
+  const size = Math.floor(200 / count);
+  readProducts.mockImplementation(async ({ offset = 0 }) =>
+    projectProducts({
+      products: full.slice(offset, offset + size),
+      productsNextOffset: offset + size < full.length ? offset + size : undefined,
+      revision: 1,
+    }),
+  );
+  const priced = await readPrices(page, false);
+  expect({
+    prices: priced.products.map((card) => card.priceMinor),
+    reads: readProducts.mock.calls.length,
+  }).toEqual({ prices: [97, 97, 97], reads: count === 120 ? 3 : 1 });
+  expect(page.products.map((card) => card.priceMinor)).toEqual([121, 121, 121]);
+});
+
+it.each(["failed", "repeated", "missing"])(
+  "keeps customer prices for covered cards on a %s continuation",
+  async (reason) => {
+    const { full, page } = listing(120);
+    readProducts.mockResolvedValueOnce(
+      projectProducts({ products: full.slice(0, 1), productsNextOffset: 1, revision: 1 }),
+    );
+    if (reason === "failed") {
+      readProducts.mockRejectedValueOnce(new Error("unavailable"));
+    } else {
+      readProducts.mockResolvedValueOnce(
+        projectProducts({
+          products: full.slice(1, 2),
+          productsNextOffset: reason === "repeated" ? 1 : undefined,
+          revision: 1,
+        }),
+      );
+    }
+    const priced = await readPrices(page, false);
+    expect(priced.products.map((card) => card.priceMinor)).toEqual(
+      reason === "failed" ? [97, 121, 121] : [97, 97, 121],
+    );
+    expect(readProducts).toHaveBeenCalledTimes(2);
+    expect(page.products.map((card) => card.priceMinor)).toEqual([121, 121, 121]);
+  },
+);
 
 describe("customer catalogue price refusals at the charge boundary", () => {
   it.each(refusals)(

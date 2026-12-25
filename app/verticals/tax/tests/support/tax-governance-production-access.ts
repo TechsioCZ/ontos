@@ -15,7 +15,7 @@ import type { CoreDatabase } from '@app/core-runtime/db/client';
 import { makeTenantIntentLoader, TenantIntentLoader } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import { makeActionTestAccessFences } from '@app/core-runtime/testing/actions';
 import type { ActionTestAccessFenceQuery, ActionTestAccessFenceRow } from '@app/core-runtime/testing/actions';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Layer, Option } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect } from 'effect-rstest';
 
@@ -38,6 +38,11 @@ interface TaxProductionFixtureDatabase {
 // Exact projection test vectors for this fixture's original tenant, seller, role and capability.
 // The production engine derives these identities; the external check double must see all four
 // correlated questions, not an arbitrary allow for a capability or a different seller.
+const asksForRun = (modes: readonly unknown[]) => {
+  expect([['run'], ['propose'], ['run', 'propose'], ['propose', 'run']]).toContainEqual(modes);
+  return modes.includes('run');
+};
+
 const projected = {
   assignment:
     'as_WyIxMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCI5OTk5OTk5OS05OTk5LTQ5OTktODk5OS05OTk5OTk5OTk5OTkiLCI2MDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiXQ',
@@ -117,7 +122,8 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
       }
       if (sql.includes('from "core"."access_memberships"')) {
         scoped();
-        expect(params).toEqual([tenantId]);
+        // A decision reads the memberships of the asked holder alone.
+        expect(params).toEqual([tenantId, principalId]);
         return Option.some(
           Effect.succeed(
             scopes.map((item, index) => ({
@@ -166,16 +172,13 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
       }
       if (sql.includes('from "core"."access_role_revisions"')) {
         scoped();
-        // The cell read narrows the revision to the asked capability and mode (run or propose) in the statement,
-        // and filters the tenant's revisions by the role of the holder's assignment.
-        expect(params).toHaveLength(4);
-        expect([params[0], params[2], params[3]]).toEqual([capabilityKey, tenantId, roleId]);
-        expect(['run', 'propose']).toContain(params[1]);
+        const modes = params.slice(1, -2);
+        expect(params).toEqual([capabilityKey, ...modes, tenantId, roleId]);
         return Option.some(
           Effect.succeed([
             {
               catalogSnapshotId,
-              cellsJson: [{ capabilityKey, mode: 'run', selector: { _tag: 'all' } }],
+              cellsJson: asksForRun(modes) ? [{ capabilityKey, mode: 'run', selector: { _tag: 'all' } }] : [],
               createdAt: recordedAt,
               createdBy: principalId,
               provenance: 'manual',
@@ -190,12 +193,12 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
       }
       if (sql.includes('from "core"."access_grant_incarnations"')) {
         scoped();
-        const mode = Schema.decodeUnknownSync(Schema.Literals(['run', 'propose']))(params[4]);
-        expect(params).toEqual([tenantId, sellerScopeId, 'active', capabilityKey, mode, roleId]);
+        const modes = params.slice(4, -1);
+        expect(params).toEqual([tenantId, sellerScopeId, 'active', capabilityKey, ...modes, roleId]);
         // The loader indexes a batch's grants by the capability and mode each row carries, as the table stores them.
         return Option.some(
           Effect.succeed(
-            mode === 'run' ? [{ capabilityKey, grantIncarnationId: grantId, mode, roleId, slot: 'all' }] : [],
+            asksForRun(modes) ? [{ capabilityKey, grantIncarnationId: grantId, mode: 'run', roleId, slot: 'all' }] : [],
           ),
         );
       }

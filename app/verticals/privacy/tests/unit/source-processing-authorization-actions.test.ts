@@ -1,16 +1,20 @@
-import { describe, expect, it } from 'effect-rstest';
-import { Effect, Exit, Option } from 'effect';
+import { assert, describe, expect, it } from 'effect-rstest';
+import { Effect, Exit, Option, Schema } from 'effect';
 
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import {
-  admitSourceProcessingSubjectAction,
-  handleAdmitSourceProcessingSubject,
-} from '../../src/actions/admit-source-processing-subject.action.ts';
+  admitSourceProcessingSubjectsAction,
+  handleAdmitSourceProcessingSubjects,
+} from '../../src/actions/admit-source-processing-subjects.action.ts';
 import {
   endSourceProcessingAuthorizationAction,
   handleEndSourceProcessingAuthorization,
 } from '../../src/actions/end-source-processing-authorization.action.ts';
-import { sourceProcessingIdentityKey } from '../../shared/domain/privacy-source-processing-authorization.ts';
+import {
+  AdmitSourceProcessingSubjectsPayloadSchema,
+  sourceProcessingIdentityKey,
+} from '../../shared/domain/privacy-source-processing-authorization.ts';
+import { sourceChildBindingCommitment } from '../../src/services/source-child-binding-commitment.ts';
 import type { SourceProcessingAuthorization } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import type { PrivacySubjectRecord } from '../../shared/domain/privacy-subject.ts';
 import type { SourceProcessingAdmissionRow } from '../../src/persistence/source-processing-authorization-repository.ts';
@@ -48,7 +52,7 @@ const scope = {
 };
 const customer = (recordId: string) => ({ ...fixture.route, recordId });
 
-type AdmitContext = Parameters<typeof handleAdmitSourceProcessingSubject>[1];
+type AdmitContext = Parameters<typeof handleAdmitSourceProcessingSubjects>[1];
 type AdmitServices = AdmitContext['services'];
 type EndContext = Parameters<typeof handleEndSourceProcessingAuthorization>[1];
 
@@ -58,51 +62,62 @@ const ledgers = (authorization: SourceProcessingAuthorization) => {
   const admissions = new Map<string, SourceProcessingAdmissionRow>();
   const candidates = new Map<string, SourceProcessingAdmissionRow>();
   let issued = 0;
+  type Admission = Parameters<AdmitServices['authorizations']['admit']>[0];
+  const admitSource = (
+    admittedAt: string,
+    subjectId: string,
+    { role, source }: Admission['items'][number]['sources'][0],
+  ) => {
+    const key = sourceProcessingIdentityKey(source);
+    const ledger = role === 'CHILD' ? candidates : admissions;
+    const row = {
+      firstAdmittedAt: ledger.get(key)?.firstAdmittedAt ?? admittedAt,
+      lastAdmittedAt: admittedAt,
+      role,
+      subjectId,
+    };
+    ledger.set(key, row);
+    return row;
+  };
+  const admitItem = (admittedAt: string, { sources, subjectId }: Admission['items'][number]) => {
+    const [subject] = sources.map((source) => admitSource(admittedAt, subjectId, source));
+    assert.isDefined(subject);
+    return subject;
+  };
   const services: AdmitServices = {
     authorizations: {
       activeForRoute: () => Effect.succeed(authorization.lifecycle === 'ACTIVE' ? [authorization] : []),
-      admission: (source) =>
-        Effect.succeed(Option.fromUndefinedOr(admissions.get(sourceProcessingIdentityKey(source)))),
-      admit: (input) =>
-        Effect.suspend(() => {
-          for (const { role, source } of input.sources) {
-            const key = sourceProcessingIdentityKey(source);
-            const ledger = role === 'CHILD' ? candidates : admissions;
-            const prior = ledger.get(key);
-            ledger.set(key, {
-              firstAdmittedAt: prior?.firstAdmittedAt ?? input.admittedAt,
-              lastAdmittedAt: input.admittedAt,
-              role,
-              subjectId: input.subjectId,
-            });
-          }
-          const subject =
-            input.membershipRoot === undefined
-              ? input.sources.find(({ role }) => role === 'SUBJECT')
-              : input.sources[0];
-          const row =
-            subject === undefined
-              ? undefined
-              : (subject.role === 'CHILD' ? candidates : admissions).get(sourceProcessingIdentityKey(subject.source));
-          return row === undefined ? Effect.die('The subject source was not admitted') : Effect.succeed(row);
-        }),
-      sourceSubjectId: (source) =>
+      admissions: (sources) =>
         Effect.succeed(
-          Option.fromUndefinedOr(
-            [...subjects.values()].find(
-              (record) =>
-                record.subject.kind === 'SOURCE_ASSERTED' &&
-                sourceProcessingIdentityKey(record.subject.source) === sourceProcessingIdentityKey(source),
-            )?.subjectRef.resourceId,
+          new Map(
+            sources.flatMap((source) => {
+              const key = sourceProcessingIdentityKey(source);
+              const row = admissions.get(key);
+              return row === undefined ? [] : [[key, row] as const];
+            }),
+          ),
+        ),
+      admit: (input) => Effect.sync(() => input.items.map((admitted) => admitItem(input.admittedAt, admitted))),
+      createSourceSubjects: (records) =>
+        Effect.sync(() => {
+          for (const record of records) {
+            subjects.set(record.subjectRef.resourceId, record);
+          }
+        }),
+      sourceSubjectIds: (sources) =>
+        Effect.succeed(
+          new Map(
+            sources.flatMap((source) => {
+              const key = sourceProcessingIdentityKey(source);
+              const known = [...subjects.values()].find(
+                ({ subject }) =>
+                  subject.kind === 'SOURCE_ASSERTED' && sourceProcessingIdentityKey(subject.source) === key,
+              );
+              return known === undefined ? [] : [[key, known.subjectRef.resourceId] as const];
+            }),
           ),
         ),
     },
-    createSubject: (_privacyScope, input) =>
-      Effect.sync(() => {
-        const current = subjects.get(input.subject.subjectRef.resourceId) ?? input.subject;
-        subjects.set(current.subjectRef.resourceId, current);
-        return current;
-      }),
     nextSubjectId: Effect.sync(() => {
       issued += 1;
       return `30000000-0000-4000-8000-${String(issued).padStart(12, '0')}`;
@@ -114,7 +129,7 @@ const ledgers = (authorization: SourceProcessingAuthorization) => {
 
 const collectorFields = (
   descriptor: Pick<
-    typeof admitSourceProcessingSubjectAction.descriptor,
+    typeof admitSourceProcessingSubjectsAction.descriptor,
     'accessEvidencePolicy' | 'auditEvidenceSchema' | 'domainEvents'
   >,
 ) => {
@@ -138,18 +153,36 @@ const admitContext = (
   actionInvocationId: string,
   principalId = ids.principalId,
 ): AdmitContext => ({
-  ...collectorFields(admitSourceProcessingSubjectAction.descriptor),
+  ...collectorFields(admitSourceProcessingSubjectsAction.descriptor),
   actionInvocationId,
   scope: { ...scope, principalId },
   services,
 });
 
+type AdmitPayload = Parameters<typeof handleAdmitSourceProcessingSubjects>[0];
+type AdmitItem = AdmitPayload['items'][number];
+/** The admission of one item, with its own answer. */
+const admitOne = (
+  { preparation: prepared, ...item }: AdmitItem & Pick<AdmitPayload, 'preparation'>,
+  context: AdmitContext,
+) =>
+  handleAdmitSourceProcessingSubjects(
+    prepared === undefined ? { items: [item] } : { items: [item], preparation: prepared },
+    context,
+  ).pipe(
+    Effect.map(({ authorizationRef, items }) => {
+      const [answer] = items;
+      assert.isDefined(answer);
+      return { ...answer, authorizationRef };
+    }),
+  );
+
 describe('source processing subject admission', () => {
   it.effect('gives each customer its own subject and keeps a replay on the same subject', () =>
     Effect.gen(function* admit() {
       const { admissions, candidates, services, subjects } = ledgers(fixture.authorization);
-      const run = (payload: Parameters<typeof handleAdmitSourceProcessingSubject>[0], invocation: string) =>
-        handleAdmitSourceProcessingSubject(payload, admitContext(services, invocation));
+      const run = (payload: Parameters<typeof admitOne>[0], invocation: string) =>
+        admitOne(payload, admitContext(services, invocation));
       const contact = customer('contact:one');
       const one = yield* run(
         { childSources: [contact], preparation, source: customer('client:one') },
@@ -195,7 +228,7 @@ describe('source processing subject admission', () => {
       const { admissions, candidates, services, subjects } = ledgers(authorization);
       const root = customer('customer:one');
       const ctx = admitContext(services, '30000000-0000-4000-8000-0000000000a1');
-      const first = yield* handleAdmitSourceProcessingSubject({ childSources: [], source: root }, ctx);
+      const first = yield* admitOne({ childSources: [], source: root }, ctx);
       const renewed = {
         ...services,
         authorizations: {
@@ -214,7 +247,7 @@ describe('source processing subject admission', () => {
       };
       // The new authorization has no admissions, but the root subject still exists.
       admissions.clear();
-      const readmitted = yield* handleAdmitSourceProcessingSubject(
+      const readmitted = yield* admitOne(
         { childSources: [], source: root },
         admitContext(renewed, '30000000-0000-4000-8000-0000000000a2'),
       );
@@ -229,8 +262,8 @@ describe('source processing subject admission', () => {
         preparation,
         source: { ...root, recordId: 'member:one', recordType: 'CUSTOMER_GROUP_MEMBERSHIP' },
       };
-      expect(Exit.isFailure(yield* Effect.exit(handleAdmitSourceProcessingSubject(member, ctx)))).toBe(true);
-      const admitted = yield* handleAdmitSourceProcessingSubject(
+      expect(Exit.isFailure(yield* Effect.exit(admitOne(member, ctx)))).toBe(true);
+      const admitted = yield* admitOne(
         member,
         admitContext(
           { ...renewed, profileSource: () => Effect.succeed(Option.some(root)) },
@@ -245,11 +278,11 @@ describe('source processing subject admission', () => {
         { ...renewed, profileSource: () => Effect.succeed(Option.some(root)) },
         '30000000-0000-4000-8000-0000000000a5',
       );
-      expect(
-        (yield* handleAdmitSourceProcessingSubject({ ...member, membershipCustomer: root }, ownerLinked)).subjectRef,
-      ).toEqual(first.subjectRef);
+      expect((yield* admitOne({ ...member, membershipCustomer: root }, ownerLinked)).subjectRef).toEqual(
+        first.subjectRef,
+      );
       const other = customer('customer:someone-else');
-      yield* handleAdmitSourceProcessingSubject(
+      yield* admitOne(
         { childSources: [], source: other },
         admitContext(renewed, '30000000-0000-4000-8000-0000000000a6'),
       );
@@ -265,7 +298,7 @@ describe('source processing subject admission', () => {
         [{ ...authorization, principals: [] }],
         [{ ...authorization, grants: [] }],
       ].entries()) {
-        const refused = yield* handleAdmitSourceProcessingSubject(
+        const refused = yield* admitOne(
           { ...member, membershipCustomer: root, source: { ...member.source, routeRef: 'memberships' } },
           admitContext(
             {
@@ -288,7 +321,7 @@ describe('source processing subject admission', () => {
         { ...root, namespace: 'foreign-customers' },
       ].entries()) {
         // A fresh context per attempt: a refusal must come from the customer check, never from a reused collector.
-        const refused = yield* handleAdmitSourceProcessingSubject(
+        const refused = yield* admitOne(
           { ...member, membershipCustomer },
           admitContext(
             { ...renewed, profileSource: () => Effect.succeed(Option.some(root)) },
@@ -308,13 +341,13 @@ describe('source processing subject admission', () => {
       const active = ledgers(fixture.authorization);
       const outcomes = [
         yield* Effect.exit(
-          handleAdmitSourceProcessingSubject(
+          admitOne(
             { childSources: [], source: customer('client:one') },
             admitContext(ended.services, '30000000-0000-4000-8000-0000000000b1'),
           ),
         ),
         yield* Effect.exit(
-          handleAdmitSourceProcessingSubject(
+          admitOne(
             { childSources: [], source: customer('client:one') },
             admitContext(
               active.services,
@@ -324,7 +357,7 @@ describe('source processing subject admission', () => {
           ),
         ),
         yield* Effect.exit(
-          handleAdmitSourceProcessingSubject(
+          admitOne(
             { childSources: [], source: { ...customer('client:one'), recordType: 'supplier' } },
             admitContext(active.services, '30000000-0000-4000-8000-0000000000b3'),
           ),
@@ -334,6 +367,111 @@ describe('source processing subject admission', () => {
       expect(active.subjects.size + ended.subjects.size).toBe(0);
     }),
   );
+});
+
+const contextOf = (services: AdmitServices, index: number) =>
+  admitContext(services, `30000000-0000-4000-8000-0000000000d${String(index)}`);
+
+const item = (recordId: string, ...children: readonly string[]) => ({
+  childSources: children.map(customer),
+  source: customer(recordId),
+});
+
+describe('admission of the subjects of one unit', () => {
+  it.effect('admits every customer as its own subject and answers in request order, on a repeat too', () =>
+    Effect.gen(function* set() {
+      const { admissions, services, subjects } = ledgers(fixture.authorization);
+      let locks = 0;
+      const counted: AdmitServices = {
+        ...services,
+        authorizations: {
+          ...services.authorizations,
+          activeForRoute: (route, lock) => {
+            locks += lock === 'admission' ? 1 : 0;
+            return services.authorizations.activeForRoute(route, lock);
+          },
+        },
+      };
+      const known = customer('client:known');
+      const first = yield* admitOne({ childSources: [], source: known }, contextOf(counted, 0));
+      const sources = [customer('client:one'), known, customer('client:two')];
+      const payload = { items: sources.map((source) => ({ childSources: [], source })) };
+      locks = 0;
+      const admitted = yield* handleAdmitSourceProcessingSubjects(payload, contextOf(counted, 1));
+      expect(locks).toBe(1);
+      expect(admitted.items.map(({ source }) => source)).toEqual(sources);
+      expect(admitted.items[1]?.subjectRef).toEqual(first.subjectRef);
+      expect(new Set(admitted.items.map(({ subjectRef }) => subjectRef.resourceId)).size).toBe(3);
+      expect(admissions.size).toBe(3);
+      expect(subjects.size).toBe(3);
+      const repeated = yield* handleAdmitSourceProcessingSubjects(payload, contextOf(counted, 2));
+      expect(repeated.items.map(({ subjectRef }) => subjectRef)).toEqual(
+        admitted.items.map(({ subjectRef }) => subjectRef),
+      );
+      expect(subjects.size).toBe(3);
+    }),
+  );
+  it.effect('binds the commitments of each customer to its own children and subject', () =>
+    Effect.gen(function* children() {
+      const { services } = ledgers(fixture.authorization);
+      const context = contextOf(services, 0);
+      const items = ['one', 'two'].map((name) => ({
+        childSources: [customer(`contact:${name}:a`), customer(`contact:${name}:b`)],
+        source: customer(`client:${name}`),
+      }));
+      const { authorizationRef, items: answers } = yield* handleAdmitSourceProcessingSubjects(
+        { items, preparation },
+        context,
+      );
+      expect(answers.map(({ bindingCommitments }) => bindingCommitments)).toEqual(
+        answers.map(({ childSources, subjectRef }) =>
+          childSources.map((child) =>
+            sourceChildBindingCommitment(
+              authorizationRef.resourceId,
+              context.actionInvocationId,
+              sourceProcessingIdentityKey(child),
+              subjectRef.resourceId,
+            ),
+          ),
+        ),
+      );
+      expect(new Set(answers.flatMap(({ bindingCommitments }) => bindingCommitments)).size).toBe(4);
+    }),
+  );
+  it.effect('writes nothing when one item of the set is not covered or not prepared', () =>
+    Effect.gen(function* refusedSet() {
+      const { admissions, candidates, services, subjects } = ledgers(fixture.authorization);
+      const good = { childSources: [], source: customer('client:one') };
+      const withContact = { childSources: [customer('contact:one')], source: customer('client:two') };
+      for (const [index, payload] of [
+        { items: [good, { childSources: [], source: { ...customer('client:two'), recordType: 'supplier' } }] },
+        // A child without a preparation, and a preparation for an item that has nothing to prepare.
+        { items: [good, withContact] },
+        { items: [good, withContact], preparation },
+      ].entries()) {
+        const refused = yield* handleAdmitSourceProcessingSubjects(payload, contextOf(services, index)).pipe(
+          Effect.flip,
+        );
+        expect(refused).toBeInstanceOf(PrivacyActionRejected);
+      }
+      expect(admissions.size + candidates.size + subjects.size).toBe(0);
+    }),
+  );
+  it('takes the records of one route once each, and never a group or an unowned membership', () => {
+    const accepts = Schema.is(AdmitSourceProcessingSubjectsPayloadSchema);
+    expect(accepts({ items: [item('client:one'), item('client:two')] })).toBe(true);
+    for (const items of [
+      [],
+      [item('client:one'), item('client:one')],
+      [item('client:one', 'contact:one'), item('client:two', 'contact:one')],
+      [item('client:one', 'client:two'), item('client:two')],
+      [item('client:one'), { childSources: [], source: { ...customer('client:two'), routeRef: 'route:other' } }],
+      [{ childSources: [], source: { ...customer('group:one'), recordType: 'CUSTOMER_GROUP' } }],
+      [{ childSources: [], source: { ...customer('member:one'), recordType: 'CUSTOMER_GROUP_MEMBERSHIP' } }],
+    ]) {
+      expect(accepts({ items })).toBe(false);
+    }
+  });
 });
 
 describe('ending a source processing authorization', () => {

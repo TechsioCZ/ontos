@@ -167,11 +167,11 @@ const serve = Effect.scoped(
       'catalog-update-product': { read: '/reads/update-product-recovery', write: '/actions/update-product' },
       'counterparty-onboard': {
         read: partyReceiptRead,
-        write: '/actions/counterparty-customer-onboard',
+        write: '/actions/onboard-counterparty-customers-bulk',
       },
       'counterparty-profile-create': {
         read: '/reads/customer-profile-source',
-        write: '/actions/create-counterparty-purchasing-profile',
+        write: '/actions/create-counterparty-purchasing-profiles-bulk',
       },
       'customer-group-create': {
         read: '/reads/customer-group-definition-source',
@@ -182,7 +182,7 @@ const serve = Effect.scoped(
         read: '/reads/organization-customer-profile-ico',
         write: '/actions/change-organization-customer-profile-ico',
       },
-      'party-create': { read: partyReceiptRead, write: '/actions/create-party' },
+      'party-create': { read: partyReceiptRead, write: '/actions/create-parties-bulk' },
       'party-update': { read: partyReceiptRead, write: '/actions/update-party' },
       'tax-import': { read: null, write: '/actions/import-seller-vat-regime-declarations' },
     } as const;

@@ -30,13 +30,18 @@ export const categoryTrail = (categories: readonly Category[], slug: string): Ca
   return trail;
 };
 
-export const categoryTree = (categories: readonly Category[]): CategoryNode[] => {
+const categoriesByParent = (categories: readonly Category[]) => {
   const byParent = new Map<string | null, Category[]>();
   for (const item of categories) {
     const siblings = byParent.get(item.parentId) ?? [];
     siblings.push(item);
     byParent.set(item.parentId, siblings);
   }
+  return byParent;
+};
+
+export const categoryTree = (categories: readonly Category[]): CategoryNode[] => {
+  const byParent = categoriesByParent(categories);
   const childrenOf = (parentId: string | null, ancestors: ReadonlySet<string>): CategoryNode[] => {
     const result: CategoryNode[] = [];
     for (const item of byParent.get(parentId) ?? []) {
@@ -51,4 +56,28 @@ export const categoryTree = (categories: readonly Category[]): CategoryNode[] =>
     return result;
   };
   return childrenOf(null, new Set());
+};
+
+/** A childless root shows the whole forest in the sidebar, just as a missing root does. */
+export const sidebarCategories = (categories: readonly Category[], trail: readonly Category[]) => {
+  const [root] = trail;
+  const current = trail.at(-1);
+  const descendants = new Set<string>();
+  if (root?.parentId === null) {
+    const children = categoriesByParent(categories);
+    descendants.add(root.id);
+    for (const id of descendants) {
+      for (const child of children.get(id) ?? []) {
+        descendants.add(child.id);
+      }
+    }
+  }
+  const sidebar = [];
+  for (const item of categories) {
+    if (descendants.size <= 1 || descendants.has(item.id)) {
+      const { id, name, parentId, slug } = item;
+      sidebar.push(item.id === current?.id ? item : { id, name, parentId, slug });
+    }
+  }
+  return sidebar;
 };

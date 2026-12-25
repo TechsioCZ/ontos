@@ -35,16 +35,19 @@ const MODULE_KEY = 'commerce.customer-context';
 const sameProfileCreationRequest = Schema.toEquivalence(
   Schema.toType(CreateCounterpartyPurchasingProfilePayloadSchema),
 );
-type DomainEvents = Readonly<{
-  'commerce.customer-context.counterparty-purchasing-profile-created.v1': typeof CreateCounterpartyPurchasingProfileResultSchema;
-}>;
+export const createCounterpartyPurchasingProfileDomainEvents = {
+  'commerce.customer-context.counterparty-purchasing-profile-created.v1':
+    CreateCounterpartyPurchasingProfileResultSchema,
+} as const;
+type DomainEvents = typeof createCounterpartyPurchasingProfileDomainEvents;
 export interface CreateCounterpartyPurchasingProfileServices {
   readonly create: (
     payload: CreateCounterpartyPurchasingProfilePayload,
     context: ActionHandlerContext<DomainEvents, CreateCounterpartyPurchasingProfileServices>,
   ) => Effect.Effect<CreateCounterpartyPurchasingProfileResult, CreateCounterpartyPurchasingProfileRejected>;
 }
-const handleCreateCounterpartyPurchasingProfile = Effect.fn('CreateCounterpartyPurchasingProfileAction.handle')(
+/** One creation; the bulk Action runs it for every item. */
+export const handleCreateCounterpartyPurchasingProfile = Effect.fn('CreateCounterpartyPurchasingProfileAction.handle')(
   function* handleCreateCounterpartyPurchasingProfileEffect(
     payload: CreateCounterpartyPurchasingProfilePayload,
     context: ActionHandlerContext<DomainEvents, CreateCounterpartyPurchasingProfileServices>,
@@ -274,10 +277,7 @@ export const createCounterpartyPurchasingProfileAction = defineAction(
     actionKey: 'commerce.customer-context.create-counterparty-purchasing-profile',
     auditProfile: 'standard',
     domainErrorSchema: CreateCounterpartyPurchasingProfileRejected,
-    domainEvents: {
-      'commerce.customer-context.counterparty-purchasing-profile-created.v1':
-        CreateCounterpartyPurchasingProfileResultSchema,
-    },
+    domainEvents: createCounterpartyPurchasingProfileDomainEvents,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },

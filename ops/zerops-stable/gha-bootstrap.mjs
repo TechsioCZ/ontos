@@ -1077,6 +1077,27 @@ export const waitForShell = async (origin, { fetchImpl = fetch, timeoutMs = 15 *
   }
 };
 
+/** What the platform's balancer, or a host that gave way to a release that is gone, answers when no app serves. */
+const NO_APP_SERVES = new Set([502, 503, 504]);
+
+/**
+ * Whether any app answers behind the public origin. One answer of its own, whatever it says, is an app that serves.
+ * Only a whole minute without one is an app that is down, so a hand-over or a restart is never taken for an outage.
+ */
+export const shellServes = async (origin, { fetchImpl = fetch, timeoutMs = 60_000, pollMs = 5000 } = {}) => {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const response = await fetchImpl(`${origin}/shell-super-app-api/auth/session`, { signal: AbortSignal.timeout(20_000) });
+      if (!NO_APP_SERVES.has(response.status)) return true;
+    } catch {
+      // No answer at all: ask again.
+    }
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+};
+
 // Each setting is replaced as one JSON string. Keep the shared attester and every other tenant's grants.
 const scopedPortalSettings = (live, desired, tenantId) => {
   const changes = {};
@@ -1168,6 +1189,12 @@ const storeCommercePortal = async ({ resume, activating, bundle, config, deps, l
  * principal (the key its credentials hold, whatever the principal is named) gets its replacement here, so an upgraded
  * project completes registrations again without an operator. The app restarts only when something changed, and the
  * legacy keys are revoked last.
+ *
+ * `prepare` runs before the app push and signs in to the running app. When no app serves there is nothing to sign in
+ * to, and the push is what brings one back, so it prepares nothing and changes nothing: the release keeps the portal
+ * settings the app already holds (stage-commerce-portal.mjs preservePortalSettings). `activate` then proves them
+ * against the new app exactly as always, and fails the delivery when they needed a change that was never prepared; the
+ * next delivery, with the app up again, prepares it.
  */
 export const commercePortal = async ({ resume, bundle, config, deps, log, scope = 'all', phase = 'install' }) => {
   if (scope !== 'all' && scope !== 'app-akros') fail('Invalid portal delivery scope');
@@ -1182,6 +1209,10 @@ export const commercePortal = async ({ resume, bundle, config, deps, log, scope 
   }
   const services = await deps.assertServices(config);
   if (services.app.status !== 'ACTIVE') fail(`app is ${services.app.status}; deploy the app before the Commerce portal`);
+  if (phase === 'prepare' && !(await deps.shellServes())) {
+    log('::warning::No app serves the Shell, so the Commerce portal could not be prepared. The push goes on with the portal settings the app holds; the activation after it proves them.');
+    return { changed: false, prepared: false };
+  }
   const activating = phase === 'activate';
   const portal = await storeCommercePortal({ resume: resume || scoped, activating, bundle, config, deps, log, scoped });
   if (phase === 'prepare') return { changed: portal.changed };
@@ -1547,6 +1578,7 @@ export const liveRunDependencies = ({ client, config, token }) => {
       await client.stopService(config.services.app);
       await client.startService(config.services.app);
     },
+    shellServes: () => shellServes(config.origins.shell),
     waitForShell: () => waitForShell(config.origins.shell),
     remote: (script) => runRemote(script),
     salesData: (input) => runSalesData(input),

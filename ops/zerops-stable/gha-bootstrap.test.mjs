@@ -27,6 +27,7 @@ import {
   retireLegacyPortals,
   beforeApp,
   commercePortal,
+  shellServes,
   ensureCommercePortal,
   ensureOwnerKeys,
   ensureStorefrontSecrets,
@@ -1026,8 +1027,64 @@ const commercePortalDeps = (project, calls) => ({
       return project.shell.revokeManagedKey(...args);
     },
   },
+  shellServes: async () => true,
   store: { list: (...args) => project.state.store.list(...args) },
   waitForShell: async () => calls.push('shell'),
+});
+
+/** The Shell behind an origin where no app serves: every call answers 502, as STABLE's did on 25 December 2026. */
+const downShell = () => {
+  const refused = async () => { throw new Error('POST /shell-super-app-api/auth/sign-in answered HTTP 502'); };
+  return { createServicePrincipal: refused, issueManagedKey: refused, listManaged: refused, revokeManagedKey: refused, signIn: refused };
+};
+
+test('a delivery goes on while no app serves, changes no portal setting and still proves them on the new app', async () => {
+  const project = legacyPortal();
+  const calls = [];
+  const deps = { ...commercePortalDeps(project, calls), portalDeployment: runPortalDeployment };
+  const up = deps.shellClient;
+  const run = (phase) => commercePortal({ bundle: project.bundle, config, deps, log: () => {}, phase });
+  const before = project.state.content;
+  // With no app to sign in to, preparing leaves everything as it is instead of blocking the push that ends the outage.
+  Object.assign(deps, { shellClient: downShell(), shellServes: async () => false });
+  assert.deepEqual(await run('prepare'), { changed: false, prepared: false });
+  assert.deepEqual(calls, []);
+  assert.equal(project.state.content, before);
+  // The new app serves, but this portal still needed its replacement: activation refuses, it never assumes.
+  Object.assign(deps, { shellClient: up, shellServes: async () => true });
+  await assert.rejects(run('activate'), /matching portal credential/u);
+  assert.deepEqual(calls, []);
+  // The next delivery prepares it as usual, and from then on an outage no longer matters to the activation.
+  assert.equal((await run('prepare')).changed, true);
+  await run('activate');
+  calls.length = 0;
+  Object.assign(deps, { shellClient: downShell(), shellServes: async () => false });
+  assert.deepEqual(await run('prepare'), { changed: false, prepared: false });
+  Object.assign(deps, { shellClient: up, shellServes: async () => true });
+  assert.deepEqual(await run('activate'), { changed: false, retired: [] });
+  assert.deepEqual(calls, ['workloads']);
+});
+
+test('an app that answers but refuses the sign-in still fails the preparation', async () => {
+  const project = legacyPortal();
+  const deps = { ...commercePortalDeps(project, []), shellClient: downShell() };
+  await assert.rejects(commercePortal({ bundle: project.bundle, config, deps, log: () => {}, phase: 'prepare' }), /answered HTTP 502/u);
+});
+
+test('only an origin that never answers for the whole wait counts as one where no app serves', async () => {
+  const answering = (statuses) => {
+    let call = 0;
+    return async () => {
+      const status = statuses[Math.min(call++, statuses.length - 1)];
+      if (status === undefined) throw new Error('connection refused');
+      return { status };
+    };
+  };
+  const serves = (statuses) => shellServes('https://shell.example', { fetchImpl: answering(statuses), pollMs: 1, timeoutMs: 40 });
+  assert.equal(await serves([502, 503, undefined, 504]), false);
+  // A hand-over or a restart ends inside the wait; an app that answers anything of its own serves.
+  assert.equal(await serves([502, undefined, 200]), true);
+  for (const status of [200, 401, 500]) assert.equal(await serves([status]), true);
 });
 
 test('STABLE loads prepared keys on the rolling replacement, never stops the app, and revokes only after verification', async () => {

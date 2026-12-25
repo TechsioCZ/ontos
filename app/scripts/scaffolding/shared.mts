@@ -8,6 +8,7 @@ import oxfmtConfig from '../../oxfmt.config.ts';
 
 import { ONTOS_MODULE_CONTRACT_SCHEMA_VERSION } from '../../packages/core-runtime/src/modules/manifest-constants.ts';
 import { scaffoldingRuntime } from '../scaffolding-runtime.mts';
+import { analyzedOncePerSource } from '../source-analysis.mts';
 
 const CORE_RUNTIME_PACKAGE = '@app/core-runtime';
 const RUNTIME_DECLARATION_FILE = 'vertical.runtime-declaration.ts';
@@ -548,8 +549,15 @@ const pathExistsEffect = (targetPath: string) =>
       .pipe(Effect.mapError((cause) => scaffoldFailure(`failed to inspect ${targetPath}`, cause)));
   });
 
+/** The longest keyword a regex literal may follow, `instanceof`, and the character before it that ends another word. */
+const REGEX_PREFIX_LENGTH = 11;
+
 const regexMayStartAt = (content: string, index: number): boolean => {
-  const prefix = content.slice(0, index).trimEnd();
+  let end = index;
+  while (end > 0 && (content[end - 1] ?? '').trim() === '') {
+    end -= 1;
+  }
+  const prefix = content.slice(Math.max(0, end - REGEX_PREFIX_LENGTH), end);
   if (prefix.length === 0) {
     return true;
   }
@@ -694,7 +702,7 @@ const maskNonCodeOpening = (
   return 0;
 };
 
-export const maskNonCode = (content: string, preserveStrings = false): string => {
+const maskedSource = (content: string, preserveStrings: boolean): string => {
   const masked = stringCodeUnits(content);
   let state: NonCodeState | null = null;
   let escaped = false;
@@ -720,28 +728,42 @@ export const maskNonCode = (content: string, preserveStrings = false): string =>
   return masked.join('');
 };
 
-export const isCodePosition = (content: string, target: number): boolean => {
+const maskedCode = analyzedOncePerSource((content) => maskedSource(content, false));
+const maskedComments = analyzedOncePerSource((content) => maskedSource(content, true));
+
+export const maskNonCode = (content: string, preserveStrings = false): string =>
+  preserveStrings ? maskedComments(content) : maskedCode(content);
+
+/** Whether each position of the content, its end included, is code: 1 outside comments and literals, else 0. */
+const codePositions = analyzedOncePerSource((content): Uint8Array => {
+  const positions = new Uint8Array(content.length + 1);
+  positions[0] = 1;
   let state: NonCodeState | null = null;
   let escaped = false;
   let regexCharacterClass = false;
-  for (let index = 0; index < target; index += 1) {
+  for (let index = 0; index < content.length; index += 1) {
     const character = content[index] ?? '';
     const next = content[index + 1] ?? null;
+    const start = index;
     if (state === null) {
       state = nonCodeStateAt(content, index, character, next);
       if (state === LINE_COMMENT_STATE || state === BLOCK_COMMENT_STATE) {
         index += 1;
       }
-      continue;
+    } else {
+      const transition = advanceNonCodeState(state, character, next, escaped, regexCharacterClass);
+      if (state === BLOCK_COMMENT_STATE && transition.state === null) {
+        index += 1;
+      }
+      ({ escaped, regexCharacterClass, state } = transition);
     }
-    const transition = advanceNonCodeState(state, character, next, escaped, regexCharacterClass);
-    if (state === BLOCK_COMMENT_STATE && transition.state === null) {
-      index += 1;
-    }
-    ({ escaped, regexCharacterClass, state } = transition);
+    positions.fill(state === null ? 1 : 0, start + 1, index + 2);
   }
-  return state === null;
-};
+  return positions;
+});
+
+export const isCodePosition = (content: string, target: number): boolean =>
+  target <= 0 || codePositions(content)[Math.min(target, content.length)] === 1;
 
 interface ModuleFederationExposesRange {
   readonly closeIndex: number;
@@ -2550,40 +2572,4 @@ export const insertSortedSlot = (
     generatedSlotSortKey(left).localeCompare(generatedSlotSortKey(right)),
   );
   return renderGeneratedSlotEntries(content, startMarker, endMarker, entries);
-};
-
-// ---------------------------------------------------------------------------------------------------------------
-// Demo-only exception 3 support: code-position masking used by the ported staged-read proof.
-// ---------------------------------------------------------------------------------------------------------------
-/**
- * `isCodePosition(content, target)` for every target in one pass. Index `target` is 1 for a
- * code position; targets past the end share the value at `content.length`.
- */
-export const codePositions = (content: string): Uint8Array => {
-  const positions = new Uint8Array(content.length + 1);
-  let state: NonCodeState | null = null;
-  let escaped = false;
-  let regexCharacterClass = false;
-  for (let index = 0; index < content.length; index += 1) {
-    positions[index] = Number(state === null);
-    const character = content[index] ?? '';
-    const next = content[index + 1] ?? null;
-    if (state === null) {
-      state = nonCodeStateAt(content, index, character, next);
-      if (state === LINE_COMMENT_STATE || state === BLOCK_COMMENT_STATE) {
-        index += 1;
-        positions[index] = 0;
-      }
-      continue;
-    }
-    const transition = advanceNonCodeState(state, character, next, escaped, regexCharacterClass);
-    const closesBlockComment = state === BLOCK_COMMENT_STATE && transition.state === null;
-    ({ escaped, regexCharacterClass, state } = transition);
-    if (closesBlockComment) {
-      index += 1;
-      positions[index] = 1;
-    }
-  }
-  positions[content.length] = Number(state === null);
-  return positions;
 };

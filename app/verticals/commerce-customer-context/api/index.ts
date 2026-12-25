@@ -308,6 +308,7 @@ import { counterpartyOrderHistoryReadApiLive } from './counterparty-order-histor
 import { createApprovalHierarchyActionApiLive } from './create-approval-hierarchy-action-server.ts';
 import { createCounterpartyAccessInvitationActionApiLive } from './create-counterparty-access-invitation-action-server.ts';
 import { createCounterpartyPurchasingProfileActionApiLive } from './create-counterparty-purchasing-profile-action-server.ts';
+import { createCounterpartyPurchasingProfilesBulkActionApiLive } from './create-counterparty-purchasing-profiles-bulk-action-server.ts';
 import { createCustomerGroupActionApiLive } from './create-customer-group-action-server.ts';
 import { createPurchaseProposalRevisionActionApiLive } from './create-purchase-proposal-revision-action-server.ts';
 import { customerArchiveReadApiLive } from './customer-archive-read-server.ts';
@@ -1706,6 +1707,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     createApprovalHierarchyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createCounterpartyAccessInvitationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createCounterpartyPurchasingProfileActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    createCounterpartyPurchasingProfilesBulkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createCustomerGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createPurchaseProposalRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     customerArchiveReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

@@ -1,4 +1,5 @@
 import { eq, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import {
   Cause,
   Clock,
@@ -526,22 +527,33 @@ const withVerifiedLegacyTransition = Effect.fn('ApplicationCompositionAuthority.
   },
 );
 
-const DEMO_IMPORT_WORKER = 'integration.symmy.execute-symmy-job';
+export const DEMO_IMPORT_WORKER = 'integration.symmy.execute-symmy-job';
+
+/**
+ * How long past its lease an interrupted import stays unclaimable: its handler, interrupted at the latest when that
+ * lease ends, still has to stop.
+ */
+const INTERRUPTED_HANDLER_STOP = sql`interval '10 seconds'`;
 
 // Only the demo may interrupt an in-flight Symmy import. The exclusive fence excludes new claims and owner
 // transactions. Revoke the old token and finish its attempt, never its job. A stale completion cannot win, and
 // the audit commits with the revocation. A failed atomic takeover rolls both back. In a mixed drain the job
 // remains pending under the old revision until transfer; if publication fails, the old worker can resume it.
+//
+// Only this worker is touched, because only a worker that declares `maxClaimDurationMs` learns that its claim is gone:
+// its next renewal, a third of its lease away, finds no claim and stops the handler. A renewal that cannot reach the
+// database stops it before the lease ends. So nobody may run the job again before that lease would have ended anyway:
+// the instant a crashed worker's job is taken over, by when the two-minute lease of an owner call the handler left in
+// flight has ended too, and the next attempt recovers that call instead of repeating it.
+//
+// The release, not the job, ended the attempt, so it is refunded: any number of releases costs a job one attempt. It
+// keeps that one because a delivery that was tried carries over whether or not it is due, also after a redrive.
 const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interruptDemoImports')(
   function* interruptDemoImports(
     transaction: CoreTransaction,
     revision: string,
     successor: readonly StoredOutboxSubscription[],
   ) {
-    const terms = successor.find((entry) => entry.workerKey === DEMO_IMPORT_WORKER)?.delivery;
-    if (terms === undefined) {
-      return yield* Effect.void;
-    }
     const keys = yield* releaseCarryOverSets(transaction, successor);
     const transferable = eligibleForCarryOverWhenPending(keys);
     if (transferable === undefined || !keys.idleCarriedOverWorkerKeys.includes(DEMO_IMPORT_WORKER)) {
@@ -550,6 +562,8 @@ const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interrup
     const revoked = yield* transaction
       .update(outboxDeliveries)
       .set({
+        attemptsCount: sql`greatest(${outboxDeliveries.attemptsCount} - 1, 1)`,
+        availableAt: sql`${outboxDeliveries.claimExpiresAt} + ${INTERRUPTED_HANDLER_STOP}`,
         claimedAt: null,
         claimedBy: null,
         claimExpiresAt: null,
@@ -557,11 +571,10 @@ const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interrup
         updatedAt: sql`clock_timestamp()`,
       })
       .where(sql`${transferable} and ${outboxDeliveries.workerKey} = ${DEMO_IMPORT_WORKER}
-      and ${outboxDeliveries.status} = 'processing' and ${outboxDeliveries.attemptsCount} < ${terms.maxAttempts}
+      and ${outboxDeliveries.status} = 'processing'
       and exists (select 1 from ${outboxMessages} where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
         and ${outboxMessages.completionOriginalRevision} = ${revision}
-        and ${outboxMessages.completionConsumerModuleKey} = ${outboxDeliveries.consumerModuleKey})
-      and not exists (select 1 from ${outboxDeliveryResolutions} where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId})`)
+        and ${outboxMessages.completionConsumerModuleKey} = ${outboxDeliveries.consumerModuleKey})`)
       .returning({ id: outboxDeliveries.outboxDeliveryId });
     for (const { id } of revoked) {
       const closed = yield* transaction
@@ -1099,69 +1112,103 @@ interface CurrentApplicationCompositionAuthority {
   readonly validUntil: Date;
 }
 
+/** What a publication does, at every poll of its drain, with the retiring release's work the next release can take. */
+interface WorkHandover {
+  /** Takes back imports the retiring host is running, inside a transaction that holds the exclusive authority lock. */
+  readonly interruptImports: (
+    transaction: CoreTransaction,
+  ) => Effect.Effect<void, Effect.Error<ReturnType<typeof interruptDemoImports>>>;
+  /** Reserves pending work that holds completion debt, while durable workflows of the retiring release still finish. */
+  readonly reserveCompletionWork: Effect.Effect<void, ApplicationCompositionAuthorityError>;
+  /** Reserves all pending work the next release can take, once only deliveries are left to drain. */
+  readonly reserveWork: Effect.Effect<void, ApplicationCompositionAuthorityError>;
+}
+
+/** A drain that leaves every pending delivery to the retiring host until it claims or the drain ends. */
+const NO_WORK_HANDOVER: WorkHandover = {
+  interruptImports: () => Effect.void,
+  reserveCompletionWork: Effect.void,
+  reserveWork: Effect.void,
+};
+
 /**
- * A retiring worker asks FOR UPDATE SKIP LOCKED, even after admission closes. Keep just transferable
- * completion deliveries out of that claim loop until the new authority commits. KEY SHARE leaves
- * non-key updates (including wakes) alone. Neither messages nor in-flight work are locked. Never
- * reserve a redrive or work that carries only until its scheduled wake becomes due.
+ * A retiring worker asks FOR UPDATE SKIP LOCKED, even after admission closes and while its release drains. Keep the
+ * deliveries the next release can take out of that claim loop until the new authority commits, so the retiring host
+ * finishes what it runs and starts nothing the next release would run. Otherwise a queue an import keeps filling
+ * holds the drain open: every promote needs an instant with no delivery claimed, and a host working through a queue
+ * leaves none (STABLE, 25 December 2026: one projection at a time kept the release draining, and refusing reads, for
+ * seven minutes until the publication gave up).
+ *
+ * While durable workflows still finish, only work with completion debt is reserved: such a workflow may wait for an
+ * ordinary delivery that only the retiring host can run before the promote. Once the phase is `draining` none is left.
+ *
+ * KEY SHARE leaves non-key updates (including wakes) alone. Neither messages nor in-flight work are locked. Never
+ * reserve a redrive nobody has tried yet: the operator chose the retiring release to run it, and it does not cross.
  *
  * Use the already reserved publication session: the other operator connection must stay available
  * for independent fence transactions. Roll back on every exit, before unlocking the session.
  */
-const withCompletionHandover = Effect.fn('ApplicationCompositionAuthority.withCompletionHandover')(
-  function* withCompletionHandover<Value, Failure, Requirements>(
-    connection: SqlConnection.Connection,
-    successor: readonly StoredOutboxSubscription[],
-    handover: (
-      reservePending: Effect.Effect<void, ApplicationCompositionAuthorityError>,
-    ) => Effect.Effect<Value, Failure, Requirements>,
-  ) {
-    const { executor } = yield* CoreDatabase;
-    const keys = yield* releaseCarryOverSets(executor, successor);
-    const transferable = carriesOverToNextRelease(keys);
-    if (transferable === undefined || keys.completionCarryingSubscriptions.length === 0) {
-      return yield* handover(Effect.void);
-    }
+const withWorkHandover = Effect.fn('ApplicationCompositionAuthority.withWorkHandover')(function* withWorkHandover<
+  Value,
+  Failure,
+  Requirements,
+>(
+  connection: SqlConnection.Connection,
+  successor: readonly StoredOutboxSubscription[],
+  interruptImports: WorkHandover['interruptImports'],
+  publish: (handover: WorkHandover) => Effect.Effect<Value, Failure, Requirements>,
+) {
+  const { executor } = yield* CoreDatabase;
+  const keys = yield* releaseCarryOverSets(executor, successor);
+  const transferable = carriesOverToNextRelease(keys);
+  if (transferable === undefined) {
+    return yield* publish({ ...NO_WORK_HANDOVER, interruptImports });
+  }
+  const reserve = (selected: SQL) => {
     const query = executor
       .select({ id: outboxDeliveries.outboxDeliveryId })
       .from(outboxDeliveries)
-      .where(sql`${transferable}
-        and exists (select 1 from ${outboxMessages}
-          where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
-            and ${outboxMessages.completionOriginalRevision} = ${keys.retiringRevision}
-            and ${outboxMessages.completionConsumerModuleKey} = ${outboxDeliveries.consumerModuleKey})
-        and not exists (select 1 from ${outboxDeliveryResolutions}
-          where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId})`)
+      .where(
+        sql`${transferable} and ${selected}
+        and (${outboxDeliveries.attemptsCount} > 0 or not exists (select 1 from ${outboxDeliveryResolutions}
+          where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}))`,
+      )
       .for('key share', { of: outboxDeliveries, skipLocked: true })
       .toSQL();
-    const reservePending = connection.executeValues(query.sql, query.params).pipe(
+    return connection.executeValues(query.sql, query.params).pipe(
       Effect.asVoid,
-      Effect.mapError((cause) => unavailable('Could not reserve pending completion deliveries for handover', cause)),
+      Effect.mapError((cause) => unavailable('Could not reserve pending deliveries for handover', cause)),
     );
-    return yield* Effect.acquireUseRelease(
-      connection.executeValues('BEGIN ISOLATION LEVEL READ COMMITTED', []),
-      () => handover(reservePending),
-      () => connection.executeValues('ROLLBACK', []).pipe(Effect.orDie),
-    );
-  },
-);
+  };
+  const handover: WorkHandover = {
+    interruptImports,
+    reserveCompletionWork: reserve(sql`exists (select 1 from ${outboxMessages}
+      where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
+        and ${outboxMessages.completionConsumerModuleKey} = ${outboxDeliveries.consumerModuleKey})`),
+    reserveWork: reserve(sql`true`),
+  };
+  return yield* Effect.acquireUseRelease(
+    connection.executeValues('BEGIN ISOLATION LEVEL READ COMMITTED', []),
+    () => publish(handover),
+    () => connection.executeValues('ROLLBACK', []).pipe(Effect.orDie),
+  );
+});
 
 const waitForDurablePublicationWork = Effect.fn('ApplicationCompositionAuthority.waitForDurableWork')(
   function* waitForDurablePublicationWork(
     revision: string,
     reported: Ref.Ref<string>,
     successor: readonly StoredOutboxSubscription[],
-    reservePending: Effect.Effect<void, ApplicationCompositionAuthorityError>,
-    cutover: 'drain' | 'demo',
+    handover: WorkHandover,
   ) {
     const database = yield* CoreDatabase;
     // Pick up rows matched or returned to pending since the preceding observation.
-    const poll = liveFenceTransaction(database.executor, reservePending, (transaction) =>
+    const poll = liveFenceTransaction(database.executor, handover.reserveCompletionWork, (transaction) =>
       // Settlement takes the exclusive fence first. Retry it and the ledger read as one transaction.
       settleParkedEnrollmentPublicationWork(transaction, revision).pipe(
         // A projection or unmatched message can force a mixed drain. Revoke a transferable import here
         // too, under the same fence, including any claim won before the next pending-row reservation.
-        Effect.andThen(cutover === 'demo' ? interruptDemoImports(transaction, revision, successor) : Effect.void),
+        Effect.andThen(handover.interruptImports(transaction)),
         Effect.andThen(isApplicationCompositionDurableWorkDrained(transaction, revision, successor)),
       ),
     );
@@ -1237,7 +1284,7 @@ const waitForOutboxPublicationWork = Effect.fn('ApplicationCompositionAuthority.
     revision: string,
     window: DrainWindow,
     successor: readonly StoredOutboxSubscription[],
-    reservePending: Effect.Effect<void, ApplicationCompositionAuthorityError> = Effect.void,
+    handover: WorkHandover,
   ) {
     const database = yield* CoreDatabase;
     const logged = yield* Ref.make<ReadonlySet<string>>(new Set());
@@ -1261,10 +1308,14 @@ const waitForOutboxPublicationWork = Effect.fn('ApplicationCompositionAuthority.
       );
     return yield* waitUntilOutboxDrained(
       Effect.gen(function* pollOutboxDrain() {
-        yield* reservePending;
+        yield* handover.reserveWork;
         if (
           yield* database.executor.transaction((transaction) =>
-            isApplicationCompositionWorkDrained(transaction, revision, successor),
+            // The retiring host may have claimed an import between the last durable poll and the fence.
+            lockApplicationCompositionPublication(transaction).pipe(
+              Effect.andThen(handover.interruptImports(transaction)),
+              Effect.andThen(isApplicationCompositionWorkDrained(transaction, revision, successor)),
+            ),
           )
         ) {
           return { drained: true, refusals: [] } satisfies DrainPoll;
@@ -1282,13 +1333,11 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
     successor: readonly StoredOutboxSubscription[],
     {
       budgetMs = APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
-      cutover = 'drain',
-      reservePending = Effect.void,
+      handover = NO_WORK_HANDOVER,
       state,
     }: {
       readonly budgetMs?: number;
-      readonly cutover?: 'drain' | 'demo';
-      readonly reservePending?: Effect.Effect<void, ApplicationCompositionAuthorityError>;
+      readonly handover?: WorkHandover;
       readonly state?: PublicationState;
     },
   ) {
@@ -1344,7 +1393,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
           progressState.phase = 'close-admission';
           yield* withApplicationCompositionPublicationProgress(
             'close durable admission (authority fence)',
-            liveFenceTransaction(database.executor, reservePending, (transaction) =>
+            liveFenceTransaction(database.executor, handover.reserveCompletionWork, (transaction) =>
               closeApplicationCompositionDurableAdmission(transaction, current.revision),
             ),
           );
@@ -1354,7 +1403,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
             progressState.phase = DURABLE_DRAIN;
             yield* withApplicationCompositionPublicationProgress(
               'drain durable workflows',
-              waitForDurablePublicationWork(current.revision, reported, successor, reservePending, cutover),
+              waitForDurablePublicationWork(current.revision, reported, successor, handover),
               logApplicationCompositionDrainBlockers(successor),
             );
             progressState.phase = 'enter-draining';
@@ -1373,7 +1422,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
             // Owner locks remain held until the nested Core transaction actually COMMITs.
             Effect.andThen(
               withBoundedFenceLock(
-                reservePending.pipe(
+                handover.reserveCompletionWork.pipe(
                   Effect.andThen(
                     withVerifiedLegacyTransition(
                       current.revision,
@@ -1401,7 +1450,7 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
         progressState.phase = 'outbox-drain';
         yield* withApplicationCompositionPublicationProgress(
           'drain unmatched messages and unfinished deliveries',
-          waitForOutboxPublicationWork(current.revision, window, successor, reservePending),
+          waitForOutboxPublicationWork(current.revision, window, successor, handover),
           logApplicationCompositionDrainBlockers(successor),
         );
       }).pipe(
@@ -1464,6 +1513,7 @@ const withDrainedCompositionTransition = Effect.fn('ApplicationCompositionAuthor
     current: CurrentApplicationCompositionAuthority,
     successor: readonly StoredOutboxSubscription[],
     transition: (transaction: CoreTransaction) => Effect.Effect<Value, Failure, Requirements>,
+    { handover, takeoverClosesAtMs }: { readonly handover: WorkHandover; readonly takeoverClosesAtMs: number },
   ) {
     const failures = yield* Ref.make(0);
     // One deadline for every re-drain together: never past the retiring lease (less its margin), and never longer
@@ -1471,6 +1521,7 @@ const withDrainedCompositionTransition = Effect.fn('ApplicationCompositionAuthor
     const leaseMillis = DateTime.toEpochMillis(DateTime.makeUnsafe(current.validUntil));
     const redrainDeadline = Math.min(
       leaseMillis - DRAIN_LEASE_MARGIN_MS,
+      takeoverClosesAtMs,
       (yield* Clock.currentTimeMillis) + APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
     );
     const redrainWindow: DrainWindow = { deadlineMs: redrainDeadline, stalledAfterMs: STALLED_AFTER_MS };
@@ -1478,7 +1529,10 @@ const withDrainedCompositionTransition = Effect.fn('ApplicationCompositionAuthor
       const remaining = remainingInDrainWindow(redrainWindow, yield* Clock.currentTimeMillis);
       // The original refusal is the operator's evidence: a wait that cannot finish must never replace it. Work that
       // can never finish is better evidence still, and ends the transition at once.
-      yield* boundedRedrain(waitForOutboxPublicationWork(current.revision, redrainWindow, successor), remaining);
+      yield* boundedRedrain(
+        waitForOutboxPublicationWork(current.revision, redrainWindow, successor, handover),
+        remaining,
+      );
     });
     return yield* withVerifiedLegacyTransition(current.revision, transition).pipe(
       Effect.tapError((error) =>
@@ -1619,8 +1673,11 @@ export const runApplicationCompositionMigration = Effect.fn('ApplicationComposit
             state.phase = 'seal';
             yield* verifyInitialCutover;
             yield* requireNoLegacyRuntimeTransactions();
-            yield* withDrainedCompositionTransition(current, successor, (transaction) =>
-              sealApplicationCompositionAuthority(transaction, current.revision, successor),
+            yield* withDrainedCompositionTransition(
+              current,
+              successor,
+              (transaction) => sealApplicationCompositionAuthority(transaction, current.revision, successor),
+              { handover: NO_WORK_HANDOVER, takeoverClosesAtMs: Number.POSITIVE_INFINITY },
             );
           }).pipe(restoringAuthorityOnFailure(current.revision));
           state.authorityPhase = 'sealed';
@@ -1738,11 +1795,28 @@ export const renewApplicationCompositionAuthoritySnapshot = Effect.fn('Applicati
   },
 );
 
+/** How a takeover refused because its own deploy ran out of time says so. */
+const TAKEOVER_CLOSED =
+  'The deploy of this release ran out of time, so it must not take the authority: the platform is about to stop it, and the running release would already have given way';
+
+/** Refuses once `closesAtMs` passed. Asked last before the takeover commits, so a slow wait cannot outrun the answer. */
+const requireOpenTakeover = Effect.fn('ApplicationCompositionAuthority.requireOpenTakeover')(
+  function* requireOpenTakeover(closesAtMs: number) {
+    if ((yield* Clock.currentTimeMillis) >= closesAtMs) {
+      return yield* unavailable(TAKEOVER_CLOSED);
+    }
+    return yield* Effect.void;
+  },
+);
+
 /**
  * Draining commits before promotion, so an outstanding delivery cannot undo the write fence.
  * A separate publication lock serializes every writer through provider readback. A renewal keeps
  * owner work running during provider I/O and updates its lease only after success. A replacement
  * holds the authority lock through provider I/O; failure preserves the old admission phase.
+ *
+ * `takeoverClosesAtMs` is the last instant (this host's clock) at which a replacement may commit. The retiring host
+ * gives way for good the moment it reads another revision, so a release whose deploy is lost must never commit one.
  */
 export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
   'ApplicationCompositionAuthority.publishSnapshot',
@@ -1751,6 +1825,7 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
   publishProviderPointer: Effect.Effect<unknown, Failure, Requirements>,
   verifyInitialCutover: Effect.Effect<void, InitialFailure, InitialRequirements>,
   cutover: 'drain' | 'demo' = 'drain',
+  takeoverClosesAtMs = Number.POSITIVE_INFINITY,
 ) {
   const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot).pipe(
     Effect.mapError(() => unavailable('The complete Application Composition snapshot is invalid or expired')),
@@ -1793,6 +1868,9 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
       if (current.phase === 'sealed') {
         return yield* unavailable('A sealed Application Composition requires a successfully completed migration');
       }
+      yield* requireOpenTakeover(takeoverClosesAtMs);
+      const takeOver = (transaction: CoreTransaction) =>
+        promoteAndPublish(transaction).pipe(Effect.tap(() => requireOpenTakeover(takeoverClosesAtMs)));
       // What this publication will write: the retiring release's work carries over only under these exact descriptors.
       const successor = yield* releaseOutboxSubscriptions(approved);
       // From closing admission to the promote's commit — the drain, the legacy observation after it and the promote
@@ -1821,7 +1899,7 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
                   return yield* unavailable(DEMO_NEEDS_DRAIN);
                 }
                 yield* drainApplicationCompositionAuthority(transaction, current.revision, successor);
-                return yield* promoteAndPublish(transaction);
+                return yield* takeOver(transaction);
               }),
             'demo',
           ).pipe(
@@ -1846,23 +1924,28 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
         }
       }
       const promote = Effect.fn('ApplicationCompositionAuthority.drainAndPromote')(function* drainAndPromote(
-        reservePending: Effect.Effect<void, ApplicationCompositionAuthorityError>,
+        handover: WorkHandover,
       ) {
         if (current.phase !== 'migrated') {
+          const untilTakeoverClosesMs = takeoverClosesAtMs - (yield* Clock.currentTimeMillis);
           yield* prepareApplicationCompositionDrain(current, verifyInitialCutover, successor, {
-            cutover,
-            reservePending,
+            budgetMs: Math.max(1, Math.min(APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs, untilTakeoverClosesMs)),
+            handover,
           });
         }
         // A recovered row is not proof that this deployment observed legacy absence.
         yield* verifyInitialCutover;
         return yield* withApplicationCompositionPublicationProgress(
           'promote native authority and publish provider pointer',
-          withDrainedCompositionTransition(current, successor, promoteAndPublish),
+          withDrainedCompositionTransition(current, successor, takeOver, { handover, takeoverClosesAtMs }),
         );
       });
+      const interruptImports: WorkHandover['interruptImports'] = (transaction) =>
+        cutover === 'demo' ? interruptDemoImports(transaction, current.revision, successor) : Effect.void;
       return yield* (
-        current.phase === 'active' ? withCompletionHandover(connection, successor, promote) : promote(Effect.void)
+        current.phase === 'migrated'
+          ? promote(NO_WORK_HANDOVER)
+          : withWorkHandover(connection, successor, interruptImports, promote)
       ).pipe(restoringAuthorityOnFailure(current.revision));
     },
   );

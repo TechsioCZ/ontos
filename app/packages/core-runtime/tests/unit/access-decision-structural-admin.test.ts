@@ -179,12 +179,14 @@ it.effect('admits an owner on a newly published admin key with no adopted cell i
       { resolvedScope: companyScopeOf(companyB), resolvedScopeId: scopeB },
     ];
     for (const one of cases) {
-      const { check, decision } = yield* decide({ ...one, bases: [owner] });
+      const { authority, check, decision } = yield* decide({ ...one, bases: [owner] });
       expect(decision.outcome).toBe('ALLOWED');
       expect(decision.evidence).toEqual([]);
       expect(decision.structuralEvidence?.basis).toBe('owner');
       expect(explainAccess({ decision, policy }).reasonCodes).toEqual(['structural.owner']);
       // No role cell took part: the answer is the structural branch alone.
+      expect(authority.calls.readCells).toBe(0);
+      expect(authority.calls.readCellsMany).toBe(0);
       expect(check.calls.checkBulk).toBe(0);
     }
   }),
@@ -508,7 +510,7 @@ it.effect('never turns the surface admission into authority over a company, an o
     expect(tenantOperation.decision.reasons.map(({ code }) => code)).toContain('deny.insufficient_grant');
     // The ordinary path was taken: the surface branch answered nothing and the cells were asked.
     expect(tenantOperation.decision.structuralEvidence).toBeUndefined();
-    expect(tenantOperation.authority.calls.readCells).toBeGreaterThan(0);
+    expect(tenantOperation.authority.calls.readCellsMany).toBe(1);
   }),
 );
 
@@ -857,37 +859,34 @@ for (const joined of [false, true]) {
 }
 
 for (const joined of [false, true]) {
-  it.effect(
-    `decides one request for an agent's two sides ${joined ? "one after the other through a caller's transaction" : 'together on the pool'}`,
-    () =>
-      Effect.gen(function* decideSides() {
-        // The single-request path reads the request cells of both sides exactly as the list and batch paths do.
-        const spec = {
-          cells: [cell({ capability: otherKey }), cell({ capability: otherKey, holder: agentHolder() })],
-          connection: connect({
-            ceiling: { cells: [{ capabilityKey: otherKey, mode: 'run' as const, selector: { _tag: 'all' as const } }] },
-          }),
-        };
-        const counter = { now: 0, peak: 0 };
-        const counted = inFlightCounted(makeAuthority(spec).port, counter);
-        const decision = yield* decideAccess(
-          withOptional(counted, 'readsThroughCallerTransaction', joined ? (true as const) : undefined),
-          makeCheck({ authority: spec }).port,
-          {
-            actor: {
-              actor: { _tag: 'Agent', agentId: agent, connectionId, consentRevision: 1, principalId: person },
-              tenantId: tenant,
-            },
-            now,
-            request: {
-              capability: { ...policy, capabilityKey: otherKey, kind: 'action', risk: 'routine' },
-              mode: 'run',
-            },
+  it.effect(`reads both agent sides in one batch ${joined ? "through a caller's transaction" : 'on the pool'}`, () =>
+    Effect.gen(function* decideSides() {
+      const spec = {
+        cells: [cell({ capability: otherKey }), cell({ capability: otherKey, holder: agentHolder() })],
+        connection: connect({
+          ceiling: { cells: [{ capabilityKey: otherKey, mode: 'run' as const, selector: { _tag: 'all' as const } }] },
+        }),
+      };
+      const authority = makeAuthority(spec);
+      const decision = yield* decideAccess(
+        withOptional(authority.port, 'readsThroughCallerTransaction', joined ? (true as const) : undefined),
+        makeCheck({ authority: spec }).port,
+        {
+          actor: {
+            actor: { _tag: 'Agent', agentId: agent, connectionId, consentRevision: 1, principalId: person },
+            tenantId: tenant,
           },
-        );
-        expect(decision.outcome).toBe('ALLOWED');
-        expect(counter.peak).toBe(joined ? 1 : 2);
-      }),
+          now,
+          request: {
+            capability: { ...policy, capabilityKey: otherKey, kind: 'action', risk: 'routine' },
+            mode: 'run',
+          },
+        },
+      );
+      expect(decision.outcome).toBe('ALLOWED');
+      expect(authority.calls.readCellsMany).toBe(1);
+      expect(authority.calls.readCells).toBe(0);
+    }),
   );
 }
 

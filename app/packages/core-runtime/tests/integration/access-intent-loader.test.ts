@@ -32,6 +32,7 @@ import {
   CellSelectorSchema,
   holderKey,
 } from '../../src/access/model.ts';
+import type { Holder } from '../../src/access/model.ts';
 import type { TenantProjectionIntent } from '../../src/access/compiler/intent.ts';
 import type { TenantIntentLoaderService } from '../../src/access/intent/tenant-intent-loader.ts';
 import type { AccessIntentError } from '../../src/access/intent/errors.ts';
@@ -1118,6 +1119,63 @@ it.layer(nativeServices)('the tenant intent loader', (suite) => {
           tenantId: TenantIdSchema.make(tenantA),
         }),
       ).toEqual([]);
+    }),
+  );
+});
+
+it.layer(nativeServices)('the scope read of the tenant intent loader', (suite) => {
+  suite.effect(
+    'weighs the unrevoked memberships of the asked holders, read again on every call, and nobody else',
+    Effect.fnUntraced(function* askedHoldersOnly() {
+      const schema = yield* makeIntentLoaderSchema;
+      yield* seedIntent(schema.admin);
+      yield* seedMemberships(schema);
+      const loader = onLiveClock(schema.loader);
+      const akrosOf = (holders: readonly Holder[]) =>
+        loader.loadScope(schema.scopeAkros, {
+          holders,
+          legalEntityId: LegalEntityIdSchema.make(legalEntityAkros),
+          tenantId: TenantIdSchema.make(tenantA),
+        });
+      const admits = (...holders: readonly Holder[]) => akrosOf(holders).pipe(Effect.map(Option.isSome));
+      const settle = (membershipId: string, status: 'active' | 'revoked' | 'suspended') =>
+        schema.membershipStore.setMembershipStatus(schema.scopeAkros, {
+          membershipId: AccessMembershipIdSchema.make(membershipId),
+          status,
+        });
+      const janaWithAgent = [person(jana), agentHolder(janaAgent)] as const;
+      expect(yield* admits(...janaWithAgent)).toBe(true);
+      // Every named holder has to be a member: one who is not refuses the whole request.
+      expect(yield* admits(person(jana), agentHolder(uid(98)))).toBe(false);
+
+      // A suspension committed between two calls refuses the very next one, an owner's included.
+      yield* settle(membershipJanaAkros, 'suspended');
+      expect(yield* admits(person(jana))).toBe(false);
+      yield* settle(membershipJanaAkros, 'active');
+      expect(yield* admits(person(jana))).toBe(true);
+      // So does a revocation. A tenant owner needs no company membership, so only the agent is refused.
+      yield* settle(membershipJanaAkros, 'revoked');
+      expect(yield* admits(person(jana))).toBe(true);
+      const joined = yield* settle(membershipAgentAkros, 'revoked');
+      expect(yield* admits(...janaWithAgent)).toBe(false);
+      // A rejoin is a new row; the revoked one beside it does not refuse it (D27).
+      yield* schema.membershipStore.recordMembership(schema.scopeAkros, {
+        membership: { ...joined, id: AccessMembershipIdSchema.make(uid(57)), status: 'active' },
+      });
+      const again = Option.getOrThrow(yield* akrosOf(janaWithAgent));
+      expect(again.holderDeadlines.map(({ deadlines }) => deadlines.length)).toEqual([1, 1]);
+
+      // PostgreSQL keeps a window shorter than a millisecond, which the model refuses. The broken row fails its own
+      // holder closed and decides nothing about anybody else.
+      yield* schema.admin.unsafe(`insert into "core"."access_memberships"
+          (membership_id, tenant_id, scope_id, principal_id, recorded_by, kind, status, valid_from, valid_until) values
+        ('${uid(58)}', '${tenantA}', '${scopeAkros}', '${companyLeaver}', '${jana}', 'access_admin', 'active',
+         '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000500Z')`);
+      expect((yield* failureOf(akrosOf([person(companyLeaver)])))?.code).toBe('access_intent_record_conflict');
+      expect(yield* akrosOf(janaWithAgent)).toEqual(Option.some(again));
+
+      // A question without a holder resolves the scope and carries nobody's deadline.
+      expect(Option.getOrThrow(yield* akrosOf([]))).toMatchObject({ deadlines: [], holderDeadlines: [] });
     }),
   );
 });

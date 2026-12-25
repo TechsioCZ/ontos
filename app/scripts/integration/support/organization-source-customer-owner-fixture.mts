@@ -1057,7 +1057,7 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
         readonly requestHash: string;
       }) {
         const nativeRows =
-          yield* admin`select a.action_invocation_id as "actionInvocationId",a.action_key as "actionKey",a.auth_context_ref as "authContextRef",a.idempotency_key as "idempotencyKey",a.principal_id as "principalId",a.request_hash as "requestHash" from core.action_invocations a join symmy_integration.job_effects e on e.tenant_id=a.tenant_id and e.owner_invocation_id=a.action_invocation_id and e.owner_executor_principal_id=a.principal_id and e.owner_request_hash=a.request_hash and e.owner_auth_context_ref=a.auth_context_ref and a.idempotency_key=e.effect_id::text where a.action_invocation_id=${input.actionInvocationId} and a.tenant_id=${tenantId} and a.legal_entity_id=${legalEntityId} and a.status='succeeded'`;
+          yield* admin`select a.action_invocation_id as "actionInvocationId",a.action_key as "actionKey",a.auth_context_ref as "authContextRef",a.idempotency_key as "idempotencyKey",a.principal_id as "principalId",a.request_hash as "requestHash" from core.action_invocations a join symmy_integration.job_effects e on e.tenant_id=a.tenant_id and e.owner_invocation_id=a.action_invocation_id and e.owner_executor_principal_id=a.principal_id and e.owner_request_hash=a.request_hash and e.owner_auth_context_ref=a.auth_context_ref and a.idempotency_key=coalesce(e.owner_call->>'idempotencyKey',e.effect_id::text) where a.action_invocation_id=${input.actionInvocationId} and a.tenant_id=${tenantId} and a.legal_entity_id=${legalEntityId} and a.status='succeeded'`;
         const [native] = yield* Schema.decodeUnknownEffect(
           Schema.Tuple([
             Schema.Struct({

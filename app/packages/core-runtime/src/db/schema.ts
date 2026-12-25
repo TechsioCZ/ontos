@@ -1024,8 +1024,10 @@ export const outboxDeliveries = coreSchema.table(
   },
   (table) => [
     uniqueIndex('core_outbox_deliveries_message_worker_uk').on(table.outboxMessageId, table.workerKey),
-    index('core_outbox_deliveries_pending_idx')
-      .on(table.availableAt)
+    // A claim takes its worker's earliest due delivery from the front of this index, however many wait behind it. An
+    // index on the due time alone would lead a quiet worker through every other worker's queue.
+    index('core_outbox_deliveries_worker_due_idx')
+      .on(table.workerKey, table.availableAt)
       .where(sql`${table.status} = 'pending'`),
     index('core_outbox_deliveries_message_idx').on(table.outboxMessageId),
     index('core_outbox_deliveries_worker_status_idx').on(table.workerKey, table.status),

@@ -11,6 +11,8 @@ import {
 import { createCounterpartyPurchasingProfileRequestIdentity } from '@app/commerce-customer-context/domain/native-action-request-identity';
 import { Effect, Match, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { symmyBulkOwnerOperationOf } from '../../shared/domain/symmy-bulk-owner-operations.ts';
+import { symmyBulkOwnerItems, symmyBulkOwnerRequestHash } from '../../shared/domain/symmy-bulk-owner-request.ts';
 import {
   SymmyExecutionEffectStateSchema,
   SymmyPinnedEffectSchema,
@@ -24,7 +26,10 @@ import {
   resolveSymmyCounterpartyProfileCounterparty,
 } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import { projectSymmyOrganizationAcceptedEffect } from '../../shared/domain/symmy-source-organization-projections.ts';
-import { selectSymmyOrganizationMaterialization } from '../../src/persistence/symmy-source-organization-facts-store.ts';
+import {
+  selectSymmyOrganizationMaterialization,
+  symmyOriginalOwnerInvocation,
+} from '../../src/persistence/symmy-source-organization-facts-store.ts';
 
 const id = (suffix: string) => `10000000-0000-4000-8000-${suffix.padStart(12, '0')}`;
 const tenantId = id('1');
@@ -474,6 +479,55 @@ describe('retained source-only organization DAG materialization', () => {
         ownerExecutorPrincipalId: Option.some(id('88')),
       });
       expect(Option.isNone(yield* proof([value.partyState, value.onboardState, changedActor]))).toBe(true);
+    }),
+  );
+  it.effect('proves a Party parent created in a bulk call by the recomputed hash of exactly that call', () =>
+    Effect.gen(function* bulkParent() {
+      const value = yield* fixture();
+      const neighbour = requiredEffect({
+        ...party,
+        ref: { ...party.ref, effectId: requiredEffect(profile).ref.effectId },
+      });
+      const operation = yield* Effect.fromNullishOr(symmyBulkOwnerOperationOf(party.ref.operation.entrypointKey));
+      const items = yield* Effect.fromOption(symmyBulkOwnerItems(operation, [neighbour, party]));
+      const principal = { legalEntityId, principalId, tenantId };
+      const pinned = yield* symmyBulkOwnerRequestHash(operation, items, principal);
+      const inCall = (effectIds: readonly string[], ownerRequestHash = Option.getOrNull(pinned)) =>
+        Schema.decodeUnknownSync(SymmyExecutionEffectStateSchema)({
+          effect: party,
+          outcome: { effectId: party.ref.effectId, owner: party.ref.operation.moduleId, status: 'accepted_change' },
+          ownerAuthContextRef: 'original-native-bulk',
+          ownerCall: { effectIds, idempotencyKey: id('60') },
+          ownerExecutorPrincipalId: principalId,
+          ownerInvocationId: id('20'),
+          ownerReceipt: createdReceipt,
+          ownerRequestHash,
+          resolvedEffect: null,
+          state: 'settled',
+          version: 1,
+        });
+      const other = yield* stateFor(neighbour, neighbour, false, null);
+      const effectIds = [neighbour.ref.effectId, party.ref.effectId];
+      const parent = inCall(effectIds);
+      const accepted = yield* proof([other, parent, value.onboardState], onboard);
+      expect(Option.getOrUndefined(accepted)?.materialization.parents).toEqual([
+        { actionInvocationId: id('20'), effectId: party.ref.effectId },
+      ]);
+      expect(Option.getOrUndefined(symmyOriginalOwnerInvocation(parent))).toEqual({
+        actionKey: 'party.registry.create-parties-bulk',
+        idempotencyKey: id('60'),
+      });
+      const single = Option.getOrNull(value.partyState.ownerRequestHash ?? Option.none());
+      for (const states of [
+        // An effect of the call the job does not hold, another order, another set, and the hash of a single call.
+        [parent],
+        [other, inCall(effectIds.toReversed())],
+        [other, inCall([party.ref.effectId])],
+        [other, inCall([neighbour.ref.effectId])],
+        [other, inCall(effectIds, single)],
+      ]) {
+        expect(Option.isNone(yield* proof([...states, value.onboardState], onboard))).toBe(true);
+      }
     }),
   );
 });

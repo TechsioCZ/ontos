@@ -261,7 +261,7 @@ const customerIntakeOperations: NonNullable<SymmyRouteInventory['admissionOperat
   },
   {
     access: 'write',
-    entrypointKey: 'privacy.core.admit-source-processing-subject',
+    entrypointKey: 'privacy.core.admit-source-processing-subjects',
     legalEntityScope: 'required',
     moduleId: 'privacy.core',
     schemaVersion: '1',

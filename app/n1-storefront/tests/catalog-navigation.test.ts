@@ -1,5 +1,10 @@
 import { describe, expect, it } from "effect-rstest";
-import { categoryTrail, categoryTree, catalogPage } from "../src/ontos/catalog-navigation";
+import {
+  categoryTrail,
+  categoryTree,
+  catalogPage,
+  sidebarCategories,
+} from "../src/ontos/catalog-navigation";
 
 const categories = [
   { id: "root", name: "Root", parentId: null, slug: "root" },
@@ -23,6 +28,21 @@ describe("owner category navigation", () => {
         name: "Root",
       },
     ]);
+  });
+  it("shows renamed siblings and drops deleted ones despite an older layout", () => {
+    const deleted = { id: "gone", name: "Gone", parentId: "root", slug: "gone" };
+    const sibling = { id: "other", name: "Old", parentId: "root", slug: "old" };
+    const layout = [...categories, deleted, sibling];
+    const initial = sidebarCategories(layout, categoryTrail(layout, "child"));
+    const renamed = { ...sibling, name: "New", slug: "new" };
+    const listing = [
+      ...layout.slice(0, 3),
+      renamed,
+      { id: "outside", name: "Outside", parentId: null, slug: "outside" },
+    ];
+    const sidebar = sidebarCategories(listing, categoryTrail(listing, "child"));
+    expect(sidebar).toEqual([...categories, renamed]);
+    expect(initial.slice(-2)).toEqual([deleted, sibling]);
   });
   it("terminates a malformed cycle and does not invent missing parents", () => {
     const cycle = [{ ...categories[0], parentId: "child" }, categories[1]];
