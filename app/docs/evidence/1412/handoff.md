@@ -1,115 +1,127 @@
 # D24 downstream handoff
 
-The route list is the [Storefront API definition](../../../packages/commerce-storefront-api-contracts/src/storefront-api.ts)
-and the OpenAPI document generated from it,
-[`openapi/storefront-v1.json`](../../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json), served by
-the edge at `/storefront/v1/openapi.json`: 48 published operations: the 47 designed ones (41 after the REST rework of 7 December 2026; on 8 December the preference set, invitation create and new delivery, the own Consent read and change, and invitation acceptance) and, on 9 December, the invitation read with its delivery state (`counterparty-invitation-detail.read`), which the design did not name
-([ADR-0037](../../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md)). Before the rework the list
-was a route inventory of 35 routes. Test revisions are those of the [acceptance evidence](acceptance.md), and what ran
-on the final tree of the rework is stated by its [run output](run-output/2026-12-07.md). Development input only: no
-route is accepted, deployed or ready for production exposure.
+**26 December 2026 · `99656a3056` · development use.** [D24 acceptance](acceptance.md#acceptance-of-d24),
+[production readiness](deployment-and-core-contracts.md) and [Guest purchase](#blocked-scope) are each
+**BLOCKED**. Use the [matrix](acceptance.md#matrix) for observed outcomes and the
+[suite map](run-output/2026-12-26-suite-map.md) for the executing CI jobs. Publication in the contract
+does not establish tenant activation or a successful deployed call.
 
 ## Published routes
 
-Each operation of the OpenAPI document states its method, path, actor, Channel, permission, owner operations, request
-and response schemas, public errors and examples; its operation id is the route key that limits, records and
-configuration name. The document holds `GET /storefront/v1/context`; the anonymous `GET /storefront/v1/products`,
-`/products/{productId}`, and a Variant's display price and availability under
-`/products/{productId}/variants/{variantId}/price` and `.../availability`; the anonymous `B2C` Content reads (a text
-by use key, a Product's and a Variant's text, the list of uses and the change feed); and `GET /storefront/v1/me`. For a
-signed-in Retail customer it holds profile and saved address reads and changes, the display price read, the payment
-term read, the payment term preference set and clear, and the list and change of their own marketing Consent (since
-8 December 2026). For a signed-in B2B representative it holds the Counterparty
-profile, shared address book, access list, grant and revocation, the payment term read, and an invitation's create,
-new delivery and revoke (create and delivery since 8 December 2026). The signed-in customer an invitation was sent to
-accepts it with `PUT /storefront/v1/invitations/{invitationId}/acceptance` (`B2B`, since 8 December 2026), also without
-a portal role in the inviting company yet.
+The [definition](../../../packages/commerce-storefront-api-contracts/src/storefront-api.ts) and its
+[OpenAPI document](../../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json)
+(`GET /storefront/v1/openapi.json`) describe **59 operations**. Use each `operationId` for configuration
+and diagnostics. Check its audience, permission, scope, owner calls, schemas and errors before use.
 
-The rework removed the three `change-resolutions` routes: a client that lost an answer repeats the change with the
-same `Idempotency-Key`
-([design](../../architecture/COMMERCE_STOREFRONT_API.md#repeating-a-change)). Every designed operation is
-published: invitation acceptance was the last, on 8 December 2026
-([acceptance](acceptance.md#invitation-acceptance-8-december-2026)). The Consent read and change were published on
-8 December 2026 ([acceptance](acceptance.md#own-marketing-consent-8-december-2026)). The payment
-term preference set was published on 8 December 2026, but no owner Action grants a Retail profile a payment term
-(`change-customer-payment-terms` takes Counterparty profiles only), so in production every set answers `422`
-`ACTION_INVALID_INPUT` until a staff or owner path for that exists. The
-[consumer reference](../../architecture/COMMERCE_STOREFRONT_API_CONSUMER.md) states the context and owners of each
-route, caching, diagnostic records, access, retention and limits, and what each operation without a route waits on.
-Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md); decisions:
-[ADR-0034](../../../../docs/adr/0034-commerce-storefront-api-edge.md) and ADR-0037.
+- The 35 reads include context, Markets, Product list and detail, Variant display price and availability,
+  public B2B detail, price and availability, localized Content, Search, enrollment attempt, profile, addresses,
+  payment terms, Consent, Counterparty access, invitation state and the buyer's invoices. The four Search
+  POSTs (`search.list`, `search.full`, `search.suggestions`, `search.preview`) are reads without a change key.
+- The 24 changes cover addresses and defaults, access grants, payment preference, own Consent, invitation
+  lifecycle and enrollment start. All take `Idempotency-Key`. Only the 17 versioned changes require
+  `If-Match`. Use the resource `ETag`, the payment terms `ETag` for a preference and the item's `revision`
+  for Consent. A missing required revision gives 428. Re-read after 412 before making a new decision.
+- See the [consumer guide](../../architecture/COMMERCE_STOREFRONT_API_CONSUMER.md),
+  [mechanics](../../architecture/COMMERCE_STOREFRONT_API.md), [native edge decision](../../../../docs/adr/0034-commerce-storefront-api-edge.md#decision)
+  and [REST decision](../../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#decision).
+  No Medusa facade, generic Action path or separate change-resolution endpoint is published.
 
 ## For D25 (storefront backend, #896)
 
-- Call server to server only. The browser never holds the client secret or access token; the edge
-  offers no browser caching or CORS contract. No Medusa-shaped route exists.
-- Get a token from the Shell token endpoint with OAuth2 client credentials. It names one Selling
-  Legal Entity and expires in 300 s without a refresh token; a storefront with several sellers holds
-  one per seller. Honour `Retry-After`.
-- Send `Ontos-Channel`. Send `Ontos-Customer-Session` only on customer routes; public routes ignore
-  a presented session and answer as they answer none, so no header needs stripping. Sign-in and sign-out go to the Commerce Portal Auth realm, not the edge.
-- Browse Products without any customer session
-  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)): `B2C`
-  only, `locale` required. A Variant's display price (ADR-0036) and its availability are their own reads
-  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#availability-of-a-variant)); availability is
-  `INDETERMINATE` in production. The list states no total. `limit` is
-  the most Products a page lists. A page is full, or the proven last one without `nextCursor`; when the
-  request's scan budget ends first the whole request is a retryable 503 `PRODUCT_DATA_UNAVAILABLE`
-  with no Product and no cursor. A
-  cursor lives 30 minutes and belongs to its exact request context; on `REQUEST_INVALID` for a cursor
-  start again from the first page. A listed Product may later answer 404. Show nothing on a 503.
-- Start a Retail flow with `GET /storefront/v1/me`: it lists the `profileId` and `state` of each
-  profile the signed-in customer may currently read in the token's company. Handle none, one and
-  several; no default is chosen. Do not keep the list as authority: each later route is decided again.
-  Meanings and refusals:
-  [design](../../architecture/COMMERCE_STOREFRONT_API.md#signed-in-customers-profiles). A customer
-  without portal access in the company receives `PROFILE_ACCESS_DENIED`, not an empty list.
-- Send `Idempotency-Key` on every change and keep it for the same intent. The edge never retries a
-  change. Without an answer, send the same request again with the same key: a recorded change answers again with
-  `Idempotent-Replayed: true`, and `ACTION_COMMIT_UNCONFIRMED` (`RETRY_READ`) means repeat it or read Current state.
-- Send `If-Match` with the `ETag` of the resource on every versioned change (`PATCH`, `PUT`, and the `DELETE` of a
-  saved address, a default address, an invitation or the preference). Without it the answer is 428
-  `ACTION_REVISION_REQUIRED`; with a stale one it is 412 `ACTION_REVISION_CONFLICT`.
-- Read Content anonymously, with `language` on a text read. A block, row or other unit that names a Product or
-  Variant the storefront does not show is left out; a text whose title names one is not answered at all
-  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#content)).
-- Localize by `messageKey`; follow `recovery`; never derive meaning from the status alone.
-- Send every change as well-formed JSON with a declared `Content-Length`. The served edge does not
-  read a body without one. A malformed body is 400 `REQUEST_INVALID`.
-- An idle-expired customer session answers `CUSTOMER_SESSION_INVALID`; `CUSTOMER_SESSION_EXPIRED`
-  appears only when the portal realm refuses a session it still holds. Sign in again for both.
-- Quote the correlation id when reporting a request. A valid `traceparent` is continued to Shell and
-  owners.
-- **Guest Checkout without registration or Commerce Portal login stays a Launch invariant** for D29
-  and D33–D34 (#341). A technical anonymous Guest session is allowed. The edge today creates, accepts
-  and forwards no Guest session or evidence, and D24 proves no Cart, Checkout or Order.
-- D25 still owes the browser/BFF proof, cookie handling and customer UI. #869, #324, #344 and #891
-  stay deferred.
+1. The browser calls its own storefront backend. Only that backend obtains a Shell OAuth2 client-credentials
+   token and calls the native API. Keep the secret and 300-second access token there, one token per seller.
+   Send Bearer and `Ontos-Channel`. Keep the customer's Commerce Portal session separate. Supply it as
+   `Ontos-Customer-Session` where required. A refused customer operation must never fall back to Guest.
+2. On ordinary server calls omit `Origin`. This skips only the origin check. Credentials, registration,
+   module state and owner authority still apply. For `POST /storefront/v1/customer-enrollments`, forward
+   the actual browser origin after the backend's own origin and CSRF checks. Both Registry and the Portal
+   realm must trust it. [`EXISTING_ACCOUNT`](../../../verticals/commerce-storefront-api/api/ingress/customer-enrollments-ingress.ts#L103-L124)
+   additionally requires a separate valid Portal session. Any supplied origin must be registered.
+   A preflight confers no authority.
+   [ADR-0039](../../../../docs/adr/0039-storefront-access-is-allowlisted-by-registry-registration.md)
+   is proposed. Do not infer further enrollment operations from it.
+3. Public browsing requires no customer session. Keep the exact seller, Market, Channel, locale, Product,
+   Variant, Unit and quantity together. A Product list has no total. It returns a complete page or the
+   proven last page. Scan exhaustion gives 503 without items or cursor. Restart an invalid cursor at page
+   one. Keep `PRE_TAX` distinct from the optional public gross price supplied by Tax. Neither establishes the
+   final amount due. Informational stock reserves no units.
+   Recheck scoped Content and media access. Respect [cache boundaries](deployment-and-core-contracts.md#cache-and-diagnostics).
+4. Read `GET /storefront/v1/me` under the selected company. Handle zero, one or several authorised subjects.
+   Do not assume a default profile. Owner checks apply again on each protected operation. Show no Retail
+   payment term choice without a held term. A preference cannot grant one.
+5. Where a body is declared, send JSON with `Content-Length`. Follow `code`, `messageKey`, `recovery`,
+   `retryCommand` and `Retry-After`. A lost reply or an unconfirmed commit may require the identical
+   request under the same key. **A retryable `503 ACTION_SERVICE_UNAVAILABLE` can follow account creation
+   during enrollment.** Use the [operation rules](acceptance.md#repeating-a-change) before repeating a change.
+   Keep the returned correlation ID for authorised support. Do not log request content.
 
 ## Blocked scope
 
-On 3 December 2026 the Product Owner (the user, in chat) decided that scope owned by other issues does not block D24
-acceptance: ID-06, the Guest half of RD-04, RD-05 (#874), RD-07 and the Content part of RD-03 (#1460/#1462), ACT-02
-(#332), ACT-06 (#326/#1405) and the owner-backed Guest reader (#895/#1419). Each stays BLOCKED in the
-[acceptance evidence](acceptance.md#acceptance-of-d24) and re-enters acceptance only when its owner delivers. On
-8 December 2026 the Product Owner ordered the customer's own Consent (ACT-02) built, and it is implemented
-([acceptance](acceptance.md#own-marketing-consent-8-december-2026)); that order brought it back into D24's scope, and
-it was re-graded to PASS the same day. The same
-day RD-10, SEC-03 and SEC-04 were accepted without a deployment; the handoff link from #1427 is a GitHub write left to
-the user.
-On 9 December 2026 the Product Owner accepted ACT-06 on tests alone (no real delivery in development, no storefront claim page); it is PASS in the
-[acceptance evidence](acceptance.md#acceptance-of-d24), and real provider delivery stays a pre-production deployment check.
+| Work                | Evidence required before use                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Product and pricing | D24 and owners must complete [RD-03](acceptance.md#product-components), [RD-04](acceptance.md#pricing-outcomes) and [RD-05 and RD-07](acceptance.md#stock-and-content). #2354 and #2357 are pending. D25 served navigation and selection tests #2371 and #2372 are also pending.                                                                                                                                                                                     |
+| Customer access     | [#325 and #332](acceptance.md#owner-gates) need original per-right and provisioning evidence, including actual Privacy authority. PO and #332 decide Retail eligibility. #328 must sign off scoped B2B delegation and its exclusions. #327 needs the real Party producer and a retiring-correlation decision.                                                                                                                                                        |
+| Invitations         | [#326 and D21–D24](acceptance.md#invitation-evidence) need the same authorised intent, real handoff and returned outcome. Reading `PROVIDER_ACCEPTED` never proves receipt. D25 needs a served claim page.                                                                                                                                                                                                                                                           |
+| Guest purchase      | [#1997](https://github.com/TechsioCZ/ontos/issues/1997) must prove anonymous Cart creation and recovery, [#2171](https://github.com/TechsioCZ/ontos/issues/2171) the Checkout handoff and submission, and [#341](https://github.com/TechsioCZ/ontos/issues/341) the attributed Accepted Order without registration or Portal login. v1 exposes none of these purchase operations. An existing Guest reference for display or a buyer invoice read cannot prove them. |
+| Production          | The [deployment record](deployment-and-core-contracts.md), [owner acceptance](acceptance.md#owner-gates) and [release decisions](acceptance.md#release-decisions) remain open. Carry-over of the December scope and deployment exceptions is **not confirmed**.                                                                                                                                                                                                      |
 
-| Scope                                  | Blocked on                                                                                                                                             | Who decides or delivers |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
-| Staff administration of visibility     | Moved out of D24 (AD-7): no staff Action, routine or screen is delivered here; the anonymous routes read policy the owner seeds                        | Assortment, PO          |
-| Signed-in customer browsing            | Customer-specific visibility is undecided; public routes ignore a session                                                                              | PO, Assortment          |
-| Guest Quotation                        | Quotation use of a price is not published on the storefront                                                                                            | not D24                 |
-| Availability                           | Production Catalog selection meaning and Assortment `PURCHASE` eligibility, so the answer is `INDETERMINATE`                                           | #874 and its owners     |
-| Content and media                      | Content reads are published since 7 December 2026; no media is served                                                                                  | #1460/#1462             |
-| Invitations                            | Create, deliveries, revoke, acceptance and the read of the recorded delivery are published; no state is a delivery, and none is sent before #1405 runs | #326, #1405             |
-| Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                                                                        | Their owners, #327      |
-| Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                                                                         | Owner issues, PO        |
+## Deployment prerequisites
+
+**SEC-04 · BLOCKED.** For the first deployment, each owner below must attach evidence to the same
+[release record](deployment-and-core-contracts.md#deployed-composition). Every target check in the table
+is **NOT_RUN** here. Follow the [credentials runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md)
+and [Deployment](../../architecture/DEPLOYMENT.md). Record configuration revisions and grant scopes only.
+Never publish secret values, customer data or raw diagnostics.
+
+| Owner                                                 | Required configuration and evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Operations and Platform                               | Record topology, releases, PostgreSQL and SpiceDB revisions, migrations, active modules, worker subscriptions and rollback readiness. Check the [token-only transition](../../../../docs/runbooks/commerce-storefront-client-credentials.md#before-the-first-deployment-of-this-release) before rollout and [revocations before rollback](../../../../docs/runbooks/commerce-storefront-client-credentials.md#roll-back). Confirm each service's Shell URL, module credential and per-release `ONTOS_GATEWAY_MODULE_BINDINGS`.  |
+| Shell, Storefront Registry and Market Catalog (#1417) | Per tenant register the application, origins, Channels, sellers and Markets. Enrol a dedicated service Principal with the client and lookup workloads using `pnpm storefront:client` and provision its managed key. Verify issue, exchange, rotation, revocation and suspension. Record trusted proxy hops, ingress and Shell token limits.                                                                                                                                                                                     |
+| Edge and Operations                                   | Supply `ONTOS_STOREFRONT_CURSOR_KEY` and all 59 [route budgets and client limits](deployment-and-core-contracts.md#limits-and-load). Prove positive and boundary requests, per-instance sizing and safe rotation.                                                                                                                                                                                                                                                                                                               |
+| Customer Context and Identity                         | Check `COMMERCE_PORTAL_AUTH_*`, trusted origins, `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` and `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT`. Verify `ONTOS_GUEST_SESSION_LIFETIME`, `ONTOS_PURCHASING_CONTEXT_KEY` and company Purchase Currency policy against supported currencies. Adopt current Retail and Counterparty role capabilities, change lookup, user binding, profile grants and operator revoke authority. Verify the three [Consent capabilities](acceptance.md#owner-gates) through actual provisioning. |
+| Shell and Security                                    | Confirm the storefront's `gateway-context` grant and exact per-tenant `delegation-revalidate` pairs with `sourceAudience`. Pricing to Customer Context, Catalog and Market Catalog requires relay review. Keep Promotion off until its [separate review](../../../../docs/adr/0035-delegation-for-signed-in-shop-customers.md#amendment-19-december-2026-pricing-to-promotion). Customer Context calls Payment Term Catalog and Party Registry. Privacy calls Customer Context. A grant without its source admits no pair.      |
+| Product owners                                        | Verify active Catalog, Assortment visibility rules, separate `PURCHASE` authority, Pricing, applicable Promotion and Tax dependencies, an Inventory customer configuration per tenant in `ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS`, Search data and the current Storefront registration. Check Content publication, Core media grants and object bytes. Check Order's buyer-invoice read independently.                                                                                                                      |
+
+### Invitation delivery
+
+**BLOCKED at [OD-6](../../architecture/DEPLOYMENT.md#L1224-L1258) and [#2379](https://github.com/TechsioCZ/ontos/issues/2379).**
+There is no supported production writer for the six relay workload bindings on the tenant's integration
+Principal. **Leave `COMMERCE_INVITATION_PROOF_SEAL_KEY` unset until OD-6 is resolved and the relay is bound.**
+Then require the following evidence before enabling delivery.
+
+- Customer Context must deploy the `commerce.customer-context.request-counterparty-invitation-communication`
+  worker before issuance. Core does not backfill `commerce.customer-context.counterparty-invitation-delivery-requested.v1`
+  for a late subscriber. Verify existing system enrollment, relay credentials per tenant, Shell and Customer
+  Context URLs, the issuing company's scope, current grantor and verified original Party contact at its revision.
+- Privacy must approve a current pre-verification policy for that tenant, company, purpose and resource.
+  Communications needs its handoff enrollment after Party activation, the sender and approved company display
+  name, and tenant preparation and activation of approved CS/EN v1. The [claim template](../../architecture/DEPLOYMENT.md#L1266-L1277)
+  needs a working page and exactly one each of `{invitationId}`, `{proofReference}` and `{proof}`, with proof
+  in the fragment. Leave it unset without the page.
+- D21 and D22 must join the original intent and attempt through the adapter to a real provider response and
+  return the observed result to Customer Context. Record inbox evidence independently. The [CI doubles](acceptance.md#invitation-evidence)
+  exercise only the stated hops.
+
+## Proposed error texts
+
+**BLOCKED for PO approval.** These 13 codes are marked `proposed` in the
+[error catalogue](../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts).
+Approve or replace the Czech text per entry. Keep codes, statuses and recovery unchanged.
+The invitation email approval is separate.
+
+- `ACTION_IDEMPOTENCY_KEY_REQUIRED`, `CUSTOMER_DATA_NOT_FOUND`, `CUSTOMER_ENROLLMENT_NOT_FOUND`
+- `CUSTOMER_SESSION_INVALID`, `CUSTOMER_SESSION_REQUIRED`, `MARKET_UNAVAILABLE_FOR_SELECTION`
+- `ORIGIN_NOT_ALLOWED`, `SEARCH_RESTART_REQUIRED`, `SEARCH_UNAVAILABLE`
+- `STOREFRONT_CHANNEL_FORBIDDEN`, `STOREFRONT_CONFIGURATION_UNAVAILABLE`, `STOREFRONT_NOT_CURRENT`, `STOREFRONT_NOT_PERMITTED`
+
+## Earlier handoff notes
+
+The records below describe the December reviews and requester answers at the time. For present route
+behaviour, owner decisions and limits use the sections above. In particular, #327 now has both owner
+answers in PostgreSQL and the 3, 8 and 9 December decisions remain confined to the historical assessment.
+
+<details>
+<summary>December review, risks and requester answers</summary>
 
 ## Kept against the answer "move out"
 
@@ -130,71 +142,6 @@ stands until they decide again; each row says plainly what depends on the item.
 | The staff Consent withdrawal and Notice acknowledgement rewiring in Privacy, from #325 (AD-6)                                   | Both now read the Retail Binding through Customer Context's `retail-consent-binding` read, and their tests were rewritten for it. Reverting them means restoring the earlier authority code and tests outside D24 and removing that read.                                   |
 
 None of these is a Product Owner decision. Each can be peeled later with the dependency stated to its owner.
-
-## Deployment prerequisites
-
-The steps and settings are owned by the
-[Storefront Client credentials runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md)
-and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before first use:
-
-1. Rebase, pass CI, and run the runbook's pre-deployment query: Principals with the storefront
-   workload become token-only. Follow its rollback step before ever rolling Shell back.
-2. Apply every Customer Context migration this branch adds (among them Permission grants with
-   backfill, reconciliation, the customer's profile list and index and Counterparty subjects), the two new
-   Storefront Registry migrations (client bindings and their routines) and the seven new Assortment
-   migrations (guest browse context and its guards, candidate read, decision evidence write, evidence
-   identity and reuse, candidate read without lock) before the new builds start; they need them
-   all. A not yet replaced
-   deployment refuses a Binding with a narrowed Permission set during rollout. In a Tenant that
-   already has the Retail portal role, adopt its new capabilities
-   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-signed-in-customer-routes)).
-3. Provision the new `commerce-storefront-api` service, its module credential and its entry in the
-   gateway module bindings (updated every release). Product routes also need Assortment's module
-   credential and binding: Assortment calls three owners while it answers.
-4. Set on Shell `ONTOS_STOREFRONT_TOKEN_LIMITS` (clients are Storefront Registry records, enrolled with
-   `pnpm storefront:client`); on the edge
-   `ONTOS_STOREFRONT_ROUTE_LIMITS`, with an entry for **every published** route key, and the new secret
-   `ONTOS_STOREFRONT_CURSOR_KEY`. A route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`, and no
-   other route is affected. The REST rework adds `products.price` (`maxOwnerAttempts` at least 6),
-   `products.availability` (at least 5), `contents.read`, `contents.list` and `contents.changes` (at least 4),
-   `contents.product-read` and `contents.variant-read` (at least 6), `counterparty-invitation.create` and
-   `counterparty-invitation.deliver` (at least 3 each: the delivery record is read after the change),
-   `counterparty-invitation-detail.read` and `counterparty-invitation.revoke` (at least 2 each),
-   `retail-payment-term-preference.clear` and `retail-payment-term-preference.set` (at least 3),
-   `invitation-acceptance.accept` (at least 2), and drops the three `change-resolution` keys.
-   `products.list` needs at least 49, and its deadline also bounds its candidate scan
-   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)).
-   A Tenant that already has the Retail or Counterparty portal role adopts the change lookup capability into it
-   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#repeated-changes)). Content routes
-   need Content installed and active
-   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#content-routes)).
-5. For customer routes also set the Commerce Portal realm (`COMMERCE_PORTAL_AUTH_*`),
-   `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` and `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT`.
-   `zerops.yaml` supplies neither the realm values nor the external identity deployment.
-6. Per Tenant: register the service Principal, its two workload bindings and key; activate
-   `commerce.storefront-api`; register the application, Channels and Market association; give
-   administrators the Retail grant and revoke permissions where needed. Product browsing also needs
-   `commerce.storefront-registry`, `commerce.market-catalog`, `commerce.catalog` and
-   `commerce.assortment` active, and visibility rules with at least one `ALLOW`; D24 delivers no
-   way for staff to publish them ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#visibility-rules)).
-7. For invitation create and delivery: set Customer Context's `COMMERCE_INVITATION_PROOF_SEAL_KEY`, and per Tenant
-   grant `delegation-revalidate` for the `party-registry` destination with `"sourceAudience":
-   "commerce-customer-context"` (ADR-0035 amendment of 8 December 2026,
-   [runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#invitation-contact-customer-context-to-party-registry)).
-   A grant that names no source admits no relay of any pair: replace any unnamed `delegation-revalidate` entry left
-   from an earlier release with one that names its source, or remove it. Without the grant Shell refuses the relay
-   and Customer Context cannot ask Party Registry, so a create or delivery is expected to answer 503
-   `ACTION_SERVICE_UNAVAILABLE`; that case is not composed. Nothing sends the message until Communications and its
-   worker run (#1405). An invitation lives at most 7 days (Product Owner decision of 8 December 2026). For a customer
-   to accept one, each claim link template of `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` states `{invitationId}`,
-   `{proofReference}` and `{proof}` exactly once ([Deployment](../../architecture/DEPLOYMENT.md)); a template without
-   them releases nothing.
-8. Limit requests without a valid token at the ingress, verify the trusted proxy hop count, size
-   `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` for the
-   number of edge instances, and replace placeholder limits with measured values.
-
-Behaviour change to announce: every Commerce-namespace gateway context now requires the session
-credential. No production caller was found in this repository.
 
 ## Fixed since the review of 2 December 2026
 
@@ -349,3 +296,5 @@ Observed on 1 December 2026:
 24. **Answered by the requester, 2 December 2026: keep `CUSTOMER_SESSION_INVALID` for Launch.** An idle-expired session is reported as invalid, not expired. Is `CUSTOMER_SESSION_EXPIRED`
     required for it? The portal realm would have to keep evidence of removed sessions, with retention
     under #509.
+
+</details>

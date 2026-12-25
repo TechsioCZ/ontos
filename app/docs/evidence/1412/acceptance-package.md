@@ -1,9 +1,61 @@
-# D24 acceptance package — #1412 / #1427 (2 December 2026)
+# D24 acceptance package — #1412 / #1427
+
+## Release assessment
+
+**26 December 2026 · #2358.** The [30-row matrix](acceptance.md#matrix) covers `99656a3056`. The
+[executing jobs](run-output/2026-12-26-suite-map.md) ran on the identical tree before the successful
+merge queue result. The subsequent documentation and comment changes through `7e5f43420b` leave the
+tested behaviour unchanged.
+
+| Decision             | Result                                                        | What would change it                                                                                                                                                                                                                                                                                                                               |
+| -------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D24 acceptance       | **BLOCKED** · 19 PASS within the cited tests, 11 BLOCKED      | Complete the missing cases below. Record the [original owners' decisions](acceptance.md#owner-gates) and [exception decisions](acceptance.md#release-decisions) for this release.                                                                                                                                                                  |
+| Production readiness | **BLOCKED** · target measurements and correlation NOT_RUN     | Operations and Platform must identify the deployed Composition, verify [tenant prerequisites](handoff.md#deployment-prerequisites), attach [load and request records](deployment-and-core-contracts.md) and obtain Security, Privacy and PO approvals.                                                                                             |
+| Guest purchase       | **BLOCKED** · no published Cart, Checkout or order submission | [#1997](https://github.com/TechsioCZ/ontos/issues/1997), [#2171](https://github.com/TechsioCZ/ontos/issues/2171) and [#341](https://github.com/TechsioCZ/ontos/issues/341) must trace anonymous recovery and submission to one Accepted Order attributed to the correct Party and Retail Profile. D24 acceptance alone cannot establish that path. |
+
+## Evidence still required
+
+- **ID-06, RD-03, RD-04, RD-05, RD-07.** Demonstrate protected Guest authority, the optional note warning,
+  [individual Pricing outcomes](acceptance.md#pricing-outcomes), [binding availability and exact Variant Content](acceptance.md#stock-and-content).
+  Pending tests in #2354, #2357, #2371 and #2372 supply no evidence for this build.
+- **ACT-03 and ACT-06.** Decide whether Launch needs Retail payment terms. Prove real eligibility if required.
+  Join [the four invitation results](acceptance.md#invitation-evidence) through the authorised relay
+  and live provider. Receipt in a real inbox remains unknown.
+- **RD-10, SEC-02, SEC-03, SEC-04.** Verify all 59 operation budgets and requests, safe diagnostics,
+  authorisation, retention and measured thresholds. Complete [H1–H9](acceptance.md#required-outputs-1427-h1h9)
+  including [the 13 proposed texts](handoff.md#proposed-error-texts) and handoff from #1427.
+
+Carry-over of the 3, 8 and 9 December decisions is **not confirmed**. ACT-02 has a technical PASS for
+the actual Privacy change with fixture grants. No tests-only invitation waiver or operational waiver has
+been applied. See [issue roll-ups](rollups.md) and [downstream use](handoff.md).
+
+## Draft for #1427
+
+For the owner to post after integration. Pin the evidence links to the integrated revision and update
+any affected cases first. No GitHub post is part of this package.
+
+> The [D24 assessment](https://github.com/TechsioCZ/ontos/blob/main/app/docs/evidence/1412/acceptance.md#matrix)
+> on `99656a3056` records 19 scoped passes and 11 blocked scenarios. The
+> [suite map](https://github.com/TechsioCZ/ontos/blob/main/app/docs/evidence/1412/run-output/2026-12-26-suite-map.md)
+> identifies the jobs behind [queue run 51858629857](https://github.com/TechsioCZ/ontos/actions/runs/51858629857).
+> D24 acceptance and production readiness remain blocked. The
+> [handoff](https://github.com/TechsioCZ/ontos/blob/main/app/docs/evidence/1412/handoff.md) and
+> [deployment record](https://github.com/TechsioCZ/ontos/blob/main/app/docs/evidence/1412/deployment-and-core-contracts.md)
+> identify the missing owner decisions, delivery evidence and target checks. Please record which December
+> decisions apply to the release. Guest purchase remains blocked separately on #1997, #2171 and #341.
+
+## Historical package of 2–9 December 2026
+
+The branch status, decisions and test claims below apply only to that package. Its
+[9 December local run](run-output/2026-12-09-final.md) used `279a8c88e7`.
+
+<details>
+<summary>Original package and amendments</summary>
 
 **State: of the 30 matrix rows, 25 are PASS, none is FAIL and 5 are BLOCKED and out of D24's scope (ID-06, RD-03, RD-04,
 RD-05, RD-07); every other row is PASS. ACT-06 was re-graded to PASS on 9 December 2026 on tests only (the Product Owner's decision of 9 December 2026 (the user, in chat, as Product Owner and invitation owner); see its row): the transport is not proven and the #1427 rule "BLOCKED without a proven transport" is overridden by that decision, which the Product Owner confirmed again on 9 December 2026; the grade stands. ACT-02 was re-graded to PASS on 8 December 2026: the Product Owner's
 order of that day brought it back into D24's scope, and it is implemented and composed. D24 acceptance requires every row in D24's scope to be PASS
-([Acceptance of D24](acceptance.md#acceptance-of-d24)).** Statuses are the #1427 model's: PASS, FAIL, BLOCKED, not run.
+([Acceptance of D24](acceptance.md#historical-acceptance-of-d24)).** Statuses are the #1427 model's: PASS, FAIL, BLOCKED, not run.
 Preparing a contract for an owner does not change a row's status. On 3 December 2026 the Product Owner (the user, in chat)
 decided that what is out of D24's scope does not block acceptance and that RD-10, SEC-03 and SEC-04 are accepted without
 a deployment (PASS, with a caveat in each row). 1 of 15 sub-issues is fully met
@@ -56,7 +108,7 @@ rows has read it.
 
 These rows stay BLOCKED until the proof exists, except ACT-06 (PASS on tests only since 9 December 2026, transport not proven, the #1427 rule overridden by the Product Owner and confirmed again on 9 December 2026; listed for its caveat). Every row below except SEC-02 and ACT-06 is **out of D24 scope: owned by the issue in its
 Gate cell; does not block D24 acceptance (Product Owner decision, 3 December 2026)**. For RD-03 and RD-04 the decision names
-only a part (the Content part, the Guest half); the in-scope remainder, named in [the acceptance section](acceptance.md#acceptance-of-d24),
+only a part (the Content part, the Guest half); the in-scope remainder, named in [the acceptance section](acceptance.md#historical-acceptance-of-d24),
 is not proven. The contract D24 prepared states what the owner must deliver; it is not a pass.
 
 | Row    | Status  | Gate                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Missing proof                                                                                                                                                                                                                                                     | Contract D24 prepared                                                                                                  |
@@ -91,3 +143,5 @@ import them as a stable contract; only the unit test below reads the files.
   names are provisional until #1460 is on `main`.
 - Pinned by `tests/unit/owner-contract-drafts.test.ts`. To publish: add the route to the channel inventory and manifest,
   its route-limit key, ingress and owner calls, then the composed proof.
+
+</details>
