@@ -1,6 +1,10 @@
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { selectionStockMeaningOperation } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
-import { Effect, Match, Schema } from 'effect';
+import {
+  SelectionStockMeaningAnswerSchema,
+  SelectionStockMeaningItemSchema,
+} from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import type { SelectionStockMeaningAnswer } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import { Effect, Match, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -9,10 +13,13 @@ import {
 } from '../../shared/domain/availability-owner-ports.ts';
 import type { AvailabilityOwnerFailure } from '../../shared/domain/availability-owner-ports.ts';
 import type { AvailabilityOwnerAttestation } from '../../shared/domain/availability-owner-attestation.ts';
-import { availabilityCatalogOwnerService } from '../../src/services/availability-catalog-owner.service.ts';
+import {
+  availabilityCatalogOwnerService,
+  stockMeaningsForSet,
+} from '../../src/services/availability-catalog-owner.service.ts';
 import { makeCurrentnessInput } from '../support/availability-currentness.ts';
 
-type Response = typeof selectionStockMeaningOperation.response.Type;
+type Response = Exclude<SelectionStockMeaningAnswer, { readonly outcome: 'NOT_FOUND' | 'UNAVAILABLE' }>;
 
 const { subject, useBoundary } = makeCurrentnessInput(['3'], '2');
 const scope = {
@@ -25,7 +32,7 @@ const scope = {
 };
 const question = { scope, subject, useBoundary };
 const meaning = { id: 'catalog-variant:variant-1', kind: 'PRODUCT_VARIANT' as const };
-const stated = Schema.decodeUnknownSync(selectionStockMeaningOperation.response)({
+const stated: Response = Schema.decodeUnknownSync(SelectionStockMeaningAnswerSchema.members[0])({
   assessedAt: useBoundary.requiredAt,
   exactSelectionMeaning: meaning,
   outcome: 'STATED',
@@ -106,5 +113,41 @@ it.effect('keeps an unverifiable Catalog apart from an unavailable one', () =>
       expect(isExpected(yield* owner.resolveStockMeaning({ subject }).pipe(Effect.flip))).toBe(true);
       expect(isExpected(yield* owner.attest(question).pipe(Effect.flip))).toBe(true);
     }
+  }),
+);
+
+it.effect('puts the items of a set in one read and hands each what Catalog says of it', () =>
+  Effect.gen(function* wholeSet() {
+    const items = ['1', '2', '3', '4'].map((amount) =>
+      Schema.decodeUnknownSync(Schema.toType(SelectionStockMeaningItemSchema))({
+        amount,
+        selection: subject.selection,
+        unitRef: subject.quantity.unitRef,
+      }),
+    );
+    const stating = new Map<string, SelectionStockMeaningAnswer>([
+      ['1', stated],
+      ['2', { outcome: 'NOT_FOUND' }],
+      ['3', { outcome: 'UNAVAILABLE' }],
+      ['4', { outcome: 'UNIT_NOT_SUPPORTED' }],
+    ]);
+    const asked: (readonly string[])[] = [];
+    const answers = yield* stockMeaningsForSet(({ items: together }) =>
+      Effect.sync(() => {
+        asked.push(together.map(({ amount }) => amount));
+        return {
+          _tag: 'Ok' as const,
+          value: { answers: together.flatMap(({ amount }) => stating.get(amount) ?? []) },
+        };
+      }),
+    )(items);
+    expect(asked).toEqual([['1', '2', '3', '4']]);
+    // Each reads as a call that asked for the item alone: absent, down, or Catalog's own refusal.
+    expect(answers.map(Result.getOrThrow)).toMatchObject([
+      { _tag: 'Ok', value: stated },
+      { _tag: 'NotFound' },
+      { _tag: 'Unavailable', retryable: true },
+      { _tag: 'Ok', value: { outcome: 'UNIT_NOT_SUPPORTED' } },
+    ]);
   }),
 );

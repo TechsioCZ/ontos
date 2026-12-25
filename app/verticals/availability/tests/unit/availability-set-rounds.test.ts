@@ -156,6 +156,40 @@ describe('the rounds of one availability set', () => {
     }),
   );
 
+  it.effect('begins the questions of three steps at once only when the last of them is asked', () =>
+    Effect.gen(function* threeSteps() {
+      const owners = [observedOwner(), observedOwner(), observedOwner(() => Effect.sleep(90))] as const;
+      const rounds = openAvailabilitySetRounds();
+      const [askContext, askPurchase, askCatalog] = [
+        rounds.askTogether(owners[0].answer),
+        rounds.askTogether(owners[1].answer),
+        rounds.askTogether(owners[2].answer),
+      ];
+      const running = yield* Effect.forkChild(
+        rounds.forItems(
+          [5, 20],
+          Effect.fnUntraced(function* item(delay) {
+            yield* rounds.sideBySide(
+              rounds.sideBySide(askContext('context'), askPurchase('purchase')),
+              Effect.sleep(delay).pipe(Effect.andThen(askCatalog('catalog'))),
+            );
+            yield* askCatalog('after');
+          }),
+        ),
+      );
+      yield* TestClock.adjust('1 second');
+      yield* Fiber.join(running);
+      expect(owners.map(({ reads }) => reads)).toEqual([
+        [{ questions: ['context', 'context'], startedAt: 20 }],
+        [{ questions: ['purchase', 'purchase'], startedAt: 20 }],
+        [
+          { questions: ['catalog', 'catalog'], startedAt: 20 },
+          { questions: ['after', 'after'], startedAt: 120 },
+        ],
+      ]);
+    }),
+  );
+
   it.effect('keeps nobody waiting for a step that puts no question, fails or is given up', () =>
     Effect.gen(function* halfSteps() {
       const { answer, reads } = observedOwner();
@@ -170,16 +204,18 @@ describe('the rounds of one availability set', () => {
           .sideBySide(ask('impatient'), ask('impatient too'))
           .pipe(Effect.timeoutOrElse({ duration: 5, orElse: () => Effect.void })),
         rounds.sideBySide(silent, ask('beside silent')),
+        rounds.sideBySide(rounds.sideBySide(ask('failing pair'), ask('failing pair too')), refused).pipe(Effect.ignore),
+        rounds.sideBySide(rounds.sideBySide(refused, ask('failing in pair')), ask('beside pair')).pipe(Effect.ignore),
         Effect.sleep(50).pipe(Effect.andThen(rounds.sideBySide(ask('slow'), silent))),
       ];
       const running = yield* Effect.forkChild(rounds.forItems(steps, (step) => Effect.andThen(step, ask('next'))));
       yield* TestClock.adjust('1 second');
-      expect(yield* Fiber.join(running)).toHaveLength(5);
+      expect(yield* Fiber.join(running)).toHaveLength(7);
       // Those that failed or gave up go on to their next question, and nothing they withdrew is read.
       expect(
         reads.map(({ questions, startedAt }) => [startedAt, questions.toSorted((a, b) => a.localeCompare(b))]),
       ).toEqual([
-        [50, ['beside silent', 'next', 'next', 'next', 'slow']],
+        [50, ['beside silent', 'next', 'next', 'next', 'next', 'next', 'slow']],
         [60, ['next', 'next']],
       ]);
     }),

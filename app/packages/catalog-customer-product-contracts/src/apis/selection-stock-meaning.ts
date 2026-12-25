@@ -10,7 +10,14 @@ import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources
 const PurchaseAmountSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000), Schema.isTrimmed());
 const MeaningTextSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed());
 
-export const SelectionStockMeaningRequestSchema = Schema.Struct({
+/**
+ * How many Selections one read answers. Assortment decides, and Availability verifies, at most as many in one step, so
+ * neither ever has to split its question.
+ */
+export const SELECTION_STOCK_MEANING_ITEMS_MAXIMUM = 12;
+
+/** One exact question: Selection, Unit and Quantity. */
+export const SelectionStockMeaningItemSchema = Schema.Struct({
   amount: PurchaseAmountSchema,
   selection: CatalogSelectionSchema,
   unitRef: ProductUnitRefSchema,
@@ -21,13 +28,22 @@ export const SelectionStockMeaningRequestSchema = Schema.Struct({
     ),
   )
   .annotate({ parseOptions: { onExcessProperty: 'error' } });
+export type SelectionStockMeaningItem = typeof SelectionStockMeaningItemSchema.Type;
+
+export const SelectionStockMeaningRequestSchema = Schema.Struct({
+  items: Schema.Array(SelectionStockMeaningItemSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(SELECTION_STOCK_MEANING_ITEMS_MAXIMUM),
+  ),
+}).annotate({ parseOptions: { onExcessProperty: 'error' } });
 export type SelectionStockMeaningRequest = typeof SelectionStockMeaningRequestSchema.Type;
 
 /**
  * Catalog's answer for one exact Selection, Unit and Quantity. Only `STATED` carries a meaning; every other outcome
- * says why Catalog states none, and none of them is a stock fact.
+ * says why Catalog states none, and none of them is a stock fact. `NOT_FOUND` is a Product the trusted Tenant does not
+ * have. `UNAVAILABLE` is an item whose own facts could not be established now; it may be asked again.
  */
-export const SelectionStockMeaningResponseSchema = Schema.Union([
+export const SelectionStockMeaningAnswerSchema = Schema.Union([
   Schema.Struct({
     assessedAt: CatalogRevisionInstantSchema,
     exactSelectionMeaning: Schema.Struct({ id: MeaningTextSchema, kind: Schema.Literal('PRODUCT_VARIANT') }),
@@ -45,7 +61,15 @@ export const SelectionStockMeaningResponseSchema = Schema.Union([
       'UNVERIFIABLE',
     ]),
   }),
+  Schema.Struct({ outcome: Schema.Literal('NOT_FOUND') }),
+  Schema.Struct({ outcome: Schema.Literal('UNAVAILABLE') }),
 ]);
+export type SelectionStockMeaningAnswer = typeof SelectionStockMeaningAnswerSchema.Type;
+
+export const SelectionStockMeaningResponseSchema = Schema.Struct({
+  /** One answer per item, in the order asked. An item's answer says nothing about the others. */
+  answers: Schema.Array(SelectionStockMeaningAnswerSchema),
+});
 export type SelectionStockMeaningResponse = typeof SelectionStockMeaningResponseSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */

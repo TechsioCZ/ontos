@@ -1267,7 +1267,11 @@ Before those reads, Availability asks Catalog for the exact selection stock mean
 Selection, Unit and Quantity (`commerce.catalog.selection-stock-meaning`). For a plain Variant that
 meaning is `catalog-variant:<variantId>`; a Package Option, configuration or Set composition has none
 published, and a quantity the Variant's Unit rule would round, another Unit or a Selection that is no
-longer sold is not stated. Each of those is `INDETERMINATE`.
+longer sold is not stated. Each of those is `INDETERMINATE`. One request names up to 12 such items and
+gets one answer for each, in the order asked; an item that is refused (`NOT_FOUND` for a Product the
+Tenant does not have) or whose facts cannot be read (`UNAVAILABLE`) changes no other answer. The stock
+of a listing therefore asks Catalog once before the Inventory reads and once more to verify, for every
+12 Variants. If Catalog does not answer the whole request, each item is asked about alone.
 
 Availability also asks Assortment, on every use, whether the exact Selection may be purchased
 (`commerce.assortment.storefront-purchase-eligibility`). Assortment decides from its own `PURCHASE`

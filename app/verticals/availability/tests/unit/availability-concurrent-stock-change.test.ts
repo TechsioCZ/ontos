@@ -1,4 +1,4 @@
-import { selectionStockMeaningOperation } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import { SelectionStockMeaningAnswerSchema } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { CustomerConfigurationIdSchema } from '@app/inventory/launch-scope';
@@ -326,7 +326,7 @@ const catalogReplies = (secondId: string = meaningA.id) => {
     answers.push(exactSelectionMeaning.id);
     return Effect.succeed(
       ok(
-        Schema.decodeUnknownSync(selectionStockMeaningOperation.response)({
+        Schema.decodeUnknownSync(SelectionStockMeaningAnswerSchema.members[0])({
           assessedAt: at,
           exactSelectionMeaning,
           outcome: 'STATED',

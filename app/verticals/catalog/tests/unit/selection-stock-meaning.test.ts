@@ -9,16 +9,21 @@ import {
   CatalogSelectionValidEvidenceSchema,
 } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
-import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
+import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { SelectionStockMeaningRequestSchema } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
-import type { SelectionStockMeaningRequest } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
-import { readSelectionStockMeaning } from '../../src/api/selection-stock-meaning.read.ts';
+import {
+  SELECTION_STOCK_MEANING_ITEMS_MAXIMUM,
+  SelectionStockMeaningItemSchema,
+  SelectionStockMeaningRequestSchema,
+} from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import type { SelectionStockMeaningItem } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import { readSelectionStockMeanings } from '../../src/api/selection-stock-meaning.read.ts';
 import type { CatalogQuantityPreparation } from '../../src/persistence/catalog-quantity-preparation.ts';
 import type { CatalogSelectionEvidenceServiceResult } from '../../src/persistence/catalog-selection-evidence-service.ts';
+import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
 import type { SelectionStockMeaningSource } from '../../src/persistence/selection-stock-meaning.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -32,7 +37,7 @@ const productRef = catalogRef('product', '22222222-2222-4222-8222-222222222222')
 const variantRef = catalogRef('variant', '33333333-3333-4333-8333-333333333333');
 const unitRef = catalogRef('product-unit', '44444444-4444-4444-8444-444444444444');
 const selection = Schema.decodeUnknownSync(CatalogSelectionSchema)({ productRef, variantRef });
-const request = Schema.decodeUnknownSync(SelectionStockMeaningRequestSchema)({ amount: '2', selection, unitRef });
+const request = Schema.decodeUnknownSync(SelectionStockMeaningItemSchema)({ amount: '2', selection, unitRef });
 const at = '2026-12-01T08:00:00.000Z';
 
 const valid = Schema.decodeUnknownSync(CatalogSelectionValidEvidenceSchema)({
@@ -107,12 +112,18 @@ const sourceWith = (
   evidence: CatalogSelectionEvidenceServiceResult['evidence'],
   preparation: CatalogQuantityPreparation = prepared(),
 ): SelectionStockMeaningSource => ({
-  assess: () => Effect.succeed({ evidence, missingRoles: [] }),
-  prepareQuantity: () => Effect.succeed(preparation),
+  assessMany: (requests) => Effect.succeed(requests.map(() => ({ evidence, missingRoles: [] }))),
+  observeQuantities: () => Effect.succeed(() => Effect.succeed(preparation)),
 });
 
-const ask = (source: SelectionStockMeaningSource, input: SelectionStockMeaningRequest = request) =>
-  readSelectionStockMeaning(input, tenantId, source).pipe(Effect.provide(NodeCrypto.layer));
+const askAll = (source: SelectionStockMeaningSource, items: readonly SelectionStockMeaningItem[]) =>
+  readSelectionStockMeanings({ items }, tenantId, source).pipe(
+    Effect.map(({ answers }) => answers),
+    Effect.provide(NodeCrypto.layer),
+  );
+/** What Catalog answers about one item asked on its own. */
+const ask = (source: SelectionStockMeaningSource, item: SelectionStockMeaningItem = request) =>
+  askAll(source, [item]).pipe(Effect.map(([only]) => only));
 
 it.effect('states the meaning of a plain Variant with the revisions it rests on', () =>
   Effect.gen(function* stated() {
@@ -146,7 +157,7 @@ const packageCase = (revision: number) => {
     resourceRef: packageRef,
     revision,
   });
-  const input = Schema.decodeUnknownSync(SelectionStockMeaningRequestSchema)({
+  const input = Schema.decodeUnknownSync(SelectionStockMeaningItemSchema)({
     ...request,
     selection: { ...selection, packageOption: { contentRevision: content, optionRef: packageRef } },
   });
@@ -199,7 +210,7 @@ it.effect('does not state Variant stock from evidence or quantity prepared for a
       sources: { ...base.sources, variant },
     };
     for (const source of [sourceWith(evidence), sourceWith(valid, preparation), sourceWith(evidence, preparation)]) {
-      expect((yield* ask(source)).outcome).not.toBe('STATED');
+      expect(yield* ask(source)).not.toMatchObject({ outcome: 'STATED' });
     }
   }),
 );
@@ -218,7 +229,7 @@ it.effect('does not state Variant stock when prepared revisions, Unit target, ru
       { ...base, quantity: { ...quantity, requested: '4' } },
       { ...base, quantity: { ...quantity, resulting: '4' } },
     ]) {
-      expect((yield* ask(sourceWith(valid, preparation))).outcome).not.toBe('STATED');
+      expect(yield* ask(sourceWith(valid, preparation))).not.toMatchObject({ outcome: 'STATED' });
     }
   }),
 );
@@ -238,7 +249,7 @@ it.effect('derives no meaning for a Set or configured selection', () =>
         },
       },
     ]) {
-      const composed = Schema.decodeUnknownSync(SelectionStockMeaningRequestSchema)({
+      const composed = Schema.decodeUnknownSync(SelectionStockMeaningItemSchema)({
         amount: '2',
         selection: { productRef, variantRef, ...extra },
         unitRef,
@@ -268,14 +279,14 @@ it.effect('is unavailable rather than negative when Catalog cannot read, and hid
   Effect.gen(function* failures() {
     const unavailable = yield* ask(sourceWith({ kind: 'UNAVAILABLE', reason: 'controlled' })).pipe(Effect.flip);
     expect(Schema.is(ReadHandlerUnavailable)(unavailable)).toBe(true);
-    const foreign = yield* readSelectionStockMeaning(
-      request,
-      '99999999-9999-4999-8999-999999999999',
-      sourceWith(valid),
-    ).pipe(Effect.provide(NodeCrypto.layer), Effect.flip);
-    expect(Schema.is(ReadHandlerNotFound)(foreign)).toBe(true);
+    // Nothing of a foreign Selection is read, not even when it is all that is asked.
+    const foreign = yield* readSelectionStockMeanings({ items: [request] }, '99999999-9999-4999-8999-999999999999', {
+      assessMany: () => Effect.die('A foreign Selection is not assessed'),
+      observeQuantities: () => Effect.die('A foreign quantity is not observed'),
+    }).pipe(Effect.provide(NodeCrypto.layer));
+    expect(foreign).toEqual({ answers: [{ outcome: 'NOT_FOUND' }] });
     expect(() =>
-      Schema.decodeUnknownSync(SelectionStockMeaningRequestSchema)({
+      Schema.decodeUnknownSync(SelectionStockMeaningItemSchema)({
         amount: '2',
         selection,
         unitRef: { ...unitRef, tenantId: '99999999-9999-4999-8999-999999999999' },
@@ -283,3 +294,140 @@ it.effect('is unavailable rather than negative when Catalog cannot read, and hid
     ).toThrow('Unit and Selection must share one Tenant');
   }),
 );
+
+/* Several items in one request. */
+
+const persistenceUnavailable = new CatalogPersistenceUnavailable({
+  code: 'catalog_persistence_unavailable',
+  reason: 'controlled',
+});
+const variantId = (n: number) => `33333333-3333-4333-8333-${String(n).padStart(12, '0')}`;
+const itemOf = (n: number, tenant = tenantId) => {
+  const ofTenant = (reference: ReturnType<typeof catalogRef>) => ({ ...reference, tenantId: tenant });
+  return Schema.decodeUnknownSync(SelectionStockMeaningItemSchema)({
+    amount: '2',
+    selection: { productRef: ofTenant(productRef), variantRef: ofTenant(catalogRef('variant', variantId(n))) },
+    unitRef: ofTenant(unitRef),
+  });
+};
+const evidenceOf = ({ selection: { variantRef: asked }, selection: own }: SelectionStockMeaningItem) =>
+  Schema.decodeUnknownSync(CatalogSelectionValidEvidenceSchema)({
+    ...valid,
+    basis: valid.basis.map((entry) =>
+      entry.role === 'VARIANT' ? { ...entry, source: { resourceRef: asked, revision: 5 } } : entry,
+    ),
+    membership: { ...valid.membership, variant: { resourceRef: asked, revision: 5 } },
+    selection: own,
+  });
+type Assessment = CatalogSelectionEvidenceServiceResult;
+const assessmentOf = (n: number): Assessment => {
+  const evidence = evidenceOf(itemOf(n));
+  switch (n) {
+    case 2: {
+      return { evidence: refused('INVALID'), missingRoles: [] };
+    }
+    case 3: {
+      return { evidence: refused('INDETERMINATE'), missingRoles: [], sourceChanged: true };
+    }
+    case 4: {
+      return { evidence: { kind: 'UNAVAILABLE', reason: 'controlled' }, missingRoles: [] };
+    }
+    default: {
+      return { evidence, missingRoles: [] };
+    }
+  }
+};
+const numberOf = (resourceId: string) => Number(resourceId.slice(-12));
+/** Every Variant its own facts: 2 has ended, 3 changed while it was assessed, 4 and 5 cannot be read, 6 is rounded. */
+const mixedSource = () => {
+  const reads: (readonly [string, readonly number[]])[] = [];
+  const source: SelectionStockMeaningSource = {
+    assessMany: (requests) =>
+      Effect.sync(() => {
+        const asked = requests.map(({ selection: { variantRef: own } }) => numberOf(own.resourceId));
+        reads.push(['assess', asked]);
+        return asked.map(assessmentOf);
+      }),
+    observeQuantities: (selections) =>
+      Effect.sync(() => {
+        reads.push(['quantities', selections.map(({ variantRef: own }) => numberOf(own.resourceId))]);
+        return ({ selection: own }) => {
+          const n = numberOf(own.variantRef.resourceId);
+          if (n === 5) {
+            return Effect.fail(persistenceUnavailable);
+          }
+          const base = prepared({ changed: n === 6 });
+          return Effect.succeed({
+            ...base,
+            quantity: { ...base.quantity, targetId: own.variantRef.resourceId },
+            selection: own,
+            sources: {
+              ...base.sources,
+              variant: Schema.decodeUnknownSync(VariantSelectionRevisionSchema)({
+                resourceRef: own.variantRef,
+                revision: 5,
+              }),
+            },
+          });
+        };
+      }),
+  };
+  return { reads, source };
+};
+
+it.effect('answers a mixed set in the order asked, each item exactly as it is answered alone', () =>
+  Effect.gen(function* mixedSet() {
+    const foreign = itemOf(8, '99999999-9999-4999-8999-999999999999');
+    const items = [itemOf(7), itemOf(6), itemOf(5), foreign, itemOf(4), itemOf(3), itemOf(2), itemOf(1)];
+    const { reads, source } = mixedSource();
+    const together = yield* askAll(source, items);
+    expect(together.map(({ outcome }) => outcome)).toEqual([
+      'STATED',
+      'QUANTITY_NOT_SUPPORTED',
+      'UNAVAILABLE',
+      'NOT_FOUND',
+      'UNAVAILABLE',
+      'UNAVAILABLE',
+      'SELECTION_NOT_CURRENT',
+      'STATED',
+    ]);
+    // One assessment and one later observation for the whole set, and nothing observed for an item that has its answer.
+    expect(reads).toEqual([
+      ['assess', [7, 6, 5, 4, 3, 2, 1]],
+      ['quantities', [7, 6, 5, 1]],
+    ]);
+    for (const [index, item] of items.entries()) {
+      // Alone, an item whose rows cannot be read fails the Read, which its caller takes for the same outage.
+      const alone = yield* ask(mixedSource().source, item).pipe(
+        Effect.catchTag('ReadHandlerUnavailable', () => Effect.succeed({ outcome: 'UNAVAILABLE' as const })),
+      );
+      expect(alone).toEqual(together[index]);
+    }
+  }),
+);
+
+it.effect('fails the whole Read, so that each item can be asked alone, when rows all items share cannot be read', () =>
+  Effect.gen(function* sharedOutage() {
+    const { source } = mixedSource();
+    for (const broken of [
+      sourceWith({ kind: 'UNAVAILABLE', reason: 'controlled' }),
+      { ...source, observeQuantities: () => Effect.fail(persistenceUnavailable) },
+    ]) {
+      const failure = yield* askAll(broken, [itemOf(1), itemOf(2)]).pipe(Effect.flip);
+      expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+    }
+  }),
+);
+
+it('takes one item to as many as its callers put in one step', () => {
+  const accepts = Schema.is(SelectionStockMeaningRequestSchema);
+  const itemsOf = (length: number) => ({ items: Array.from({ length }, (_, index) => itemOf(index + 1)) });
+  expect(
+    [0, 1, SELECTION_STOCK_MEANING_ITEMS_MAXIMUM, SELECTION_STOCK_MEANING_ITEMS_MAXIMUM + 1].map((length) =>
+      accepts(itemsOf(length)),
+    ),
+  ).toEqual([false, true, true, false]);
+  expect(SELECTION_STOCK_MEANING_ITEMS_MAXIMUM).toBe(12);
+  // The form that asked about one Selection is gone.
+  expect(accepts(itemOf(1))).toBe(false);
+});

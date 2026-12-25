@@ -12,8 +12,9 @@ const amount = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100
 const revisionRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed());
 
 /**
- * How many Selections one read answers; a larger set is asked in parts. Every item costs two Catalog questions per
- * attempt, and all of them have to fit within the calls Core allows one Read, also when facts change and are read again.
+ * How many Selections one read answers; a larger set is asked in parts. An attempt makes 8 owner calls whatever the
+ * number of items. When Catalog answers neither of its two questions for the set, every item is asked about alone: 24
+ * calls more, so that both attempts take exactly the 64 calls Core allows one Read. Catalog states as many at once.
  */
 export const STOREFRONT_PURCHASE_ELIGIBILITY_ITEMS_MAXIMUM = 12;
 

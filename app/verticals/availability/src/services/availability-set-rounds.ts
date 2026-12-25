@@ -15,7 +15,7 @@ export interface AvailabilitySetRounds {
     items: readonly Item[],
     answerItem: (item: Item) => Effect.Effect<Answer, Failure, Services>,
   ) => Effect.Effect<readonly Answer[], Failure, Services>;
-  /** Two steps an item takes at once, when each may put a question. A round then waits for both of them. */
+  /** Two steps an item takes at once, each of which may put a question or be two again. A round waits for all of them. */
   readonly sideBySide: <First, Second, Failure, Services>(
     first: Effect.Effect<First, Failure, Services>,
     second: Effect.Effect<Second, Failure, Services>,
@@ -28,8 +28,8 @@ interface Asker<Question, Answer, Failure> {
 }
 
 /**
- * The items being answered. An item is one line of work, or two while it takes two steps side by side; a line is busy
- * unless it waits for a round or has ended.
+ * The items being answered. An item is one line of work, and one more for every step it takes beside another; a line is
+ * busy unless it waits for a round or has ended.
  */
 interface Gathering {
   busy: number;
@@ -165,9 +165,10 @@ const takeSideBySide = <First, Second, Failure, Services>(
   });
 
 /**
- * Items that take their steps together. Core lets one Read make 64 owner calls. Each item makes two of its own and a
- * step makes the rest once for all, so twelve items need 37 and leave room to read a changed one again. Assortment
- * decides no more than twelve at once.
+ * Items that take their steps together: as many as Assortment decides and Catalog states in one read, so that no step
+ * asks either of them twice. Core lets one Read make 64 owner calls. Every step makes its calls once for all, so items
+ * of one Position each need 14 however many they are, after one for the context they share; the 30 items of the largest
+ * set need 43. Reading changed ones again takes 14 more.
  */
 const ITEMS_TOGETHER = 12;
 

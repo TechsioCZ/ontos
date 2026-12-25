@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { AssortmentProductClassificationBatchV1ResponseSchema } from '@app/catalog/api/assortment-product-classification-batch-v1';
 import type { AssortmentProductClassificationBatchV1Request } from '@app/catalog/api/assortment-product-classification-batch-v1';
 import { SelectionStockMeaningResponseSchema } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
-import type { SelectionStockMeaningRequest } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import type {
+  SelectionStockMeaningAnswer,
+  SelectionStockMeaningItem,
+  SelectionStockMeaningRequest,
+} from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type { ResolveCommerceMarketRequest } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { CallUnavailableSchema } from '@app/core-runtime/sdk';
@@ -47,13 +51,12 @@ export interface OwnerWorld {
   >;
   readonly meaningId?: string;
   readonly meaningRevision: number;
+  /** How Catalog fails a question about more than one item; it answers one about a single item. */
+  readonly meaningSets?: 'INCOMPLETE' | 'REFUSED';
   readonly meaningSources?: readonly [string, ...string[]];
   readonly meaningTimes?: (
     now: DateTime.Utc,
-  ) => Pick<
-    Extract<typeof SelectionStockMeaningResponseSchema.Type, { outcome: 'STATED' }>,
-    'assessedAt' | 'validUntil'
-  >;
+  ) => Pick<Extract<SelectionStockMeaningAnswer, { outcome: 'STATED' }>, 'assessedAt' | 'validUntil'>;
   readonly products: ReadonlyMap<string, CatalogProductFact>;
   /** The Channels the application states as open to anyone for publication; it states none by default. */
   readonly publicChannels?: readonly ('B2B' | 'B2C')[];
@@ -243,27 +246,43 @@ export const classificationAnswer = (
   });
 };
 
-const meaningAnswer = (world: OwnerWorld, { selection }: SelectionStockMeaningRequest) =>
-  DateTime.now.pipe(
+const itemMeaning = (
+  world: OwnerWorld,
+  { selection: { variantRef } }: SelectionStockMeaningItem,
+  now: DateTime.Utc,
+) => {
+  const own = { ...world, ...world.meaningByVariant?.get(variantRef.resourceId) };
+  if (own.unavailable === 'meaning') {
+    return { outcome: 'UNAVAILABLE' };
+  }
+  return own.meaning === 'STATED'
+    ? {
+        ...(own.meaningTimes?.(now) ?? { assessedAt: DateTime.formatIso(now) }),
+        exactSelectionMeaning: {
+          id: own.meaningId ?? `catalog-variant:${variantRef.resourceId}`,
+          kind: 'PRODUCT_VARIANT',
+        },
+        outcome: 'STATED',
+        sourceRevisionRefs: own.meaningSources ?? [
+          `commerce.catalog.variant:${variantRef.resourceId}@${own.meaningRevision}`,
+        ],
+      }
+    : { outcome: own.meaning };
+};
+
+const meaningAnswer = (world: OwnerWorld, { items }: SelectionStockMeaningRequest) => {
+  if (items.length > 1 && world.meaningSets === 'REFUSED') {
+    return down;
+  }
+  const answering = items.length > 1 && world.meaningSets === 'INCOMPLETE' ? items.slice(1) : items;
+  return DateTime.now.pipe(
     Effect.flatMap((now) =>
-      answered(
-        SelectionStockMeaningResponseSchema,
-        world.meaning === 'STATED'
-          ? {
-              ...(world.meaningTimes?.(now) ?? { assessedAt: DateTime.formatIso(now) }),
-              exactSelectionMeaning: {
-                id: world.meaningId ?? `catalog-variant:${selection.variantRef.resourceId}`,
-                kind: 'PRODUCT_VARIANT',
-              },
-              outcome: 'STATED',
-              sourceRevisionRefs: world.meaningSources ?? [
-                `commerce.catalog.variant:${selection.variantRef.resourceId}@${world.meaningRevision}`,
-              ],
-            }
-          : { outcome: world.meaning },
-      ),
+      answered(SelectionStockMeaningResponseSchema, {
+        answers: answering.map((item) => itemMeaning(world, item, now)),
+      }),
     ),
   );
+};
 
 export const OwnerCallSchema = Schema.Literals([
   'application',
@@ -277,7 +296,7 @@ type OwnerCall = typeof OwnerCallSchema.Type;
 export interface VisibilityContextOptions {
   /**
    * Called before each foreign call is answered, with the number of calls already answered for that owner and what the
-   * call asks about: the Variant whose meaning is asked, or the Products to classify.
+   * call asks about: the Variants whose meaning is asked, or the Products to classify.
    */
   readonly onCall?: (owner: OwnerCall, previous: number, about: readonly string[]) => Effect.Effect<void>;
   /** The owners' facts; read again for every call so a test can change them mid-request. */
@@ -327,12 +346,8 @@ const ownerAnswers = (fixture: StorefrontOwnerFixture, { onCall, world }: Visibi
       owner(
         'meaning',
         'meaning',
-        () => {
-          const facts = world();
-          const own = { ...facts, ...facts.meaningByVariant?.get(request.selection.variantRef.resourceId) };
-          return own.unavailable === 'meaning' ? down : meaningAnswer(own, request);
-        },
-        [request.selection.variantRef.resourceId],
+        () => meaningAnswer(world(), request),
+        request.items.map(({ selection: { variantRef } }) => variantRef.resourceId),
       ),
   };
 };

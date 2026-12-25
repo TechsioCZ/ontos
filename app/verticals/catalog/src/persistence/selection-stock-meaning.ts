@@ -5,33 +5,38 @@ import {
   CatalogSelectionSchema,
 } from '@app/catalog-selection-contracts/catalog-selection';
 import { CatalogResourceRefSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
-import { Effect, Match, Schema } from 'effect';
+import { Array as Arr, Effect, Match, Result, Schema } from 'effect';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizePurchaseQuantity } from '../../shared/domain/purchase-quantity.ts';
 import type { SecureRandom } from 'effect/crypto';
 
 import type {
-  SelectionStockMeaningRequest,
-  SelectionStockMeaningResponse,
+  SelectionStockMeaningAnswer,
+  SelectionStockMeaningItem,
 } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { loadVariantQuantityRows } from './catalog-selection-rows-load.ts';
 import { catalogQuantityPreparationForScope } from './catalog-quantity-preparation.ts';
 import type { CatalogQuantityPreparation } from './catalog-quantity-preparation.ts';
 import { catalogSelectionEvidenceForScope } from './catalog-selection-evidence-service.ts';
 import type { CatalogSelectionEvidenceServiceResult } from './catalog-selection-evidence-service.ts';
-import type { CatalogPersistenceUnavailable } from './errors.ts';
+import { CatalogPersistenceUnavailable } from './errors.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 
+type PrepareQuantity = (input: {
+  readonly amount: string;
+  readonly selection: CatalogSelection;
+}) => Effect.Effect<CatalogQuantityPreparation, CatalogPersistenceUnavailable>;
+
 export interface SelectionStockMeaningSource {
-  readonly assess: (input: {
-    readonly purpose: 'AVAILABILITY_ELIGIBILITY';
-    readonly selection: CatalogSelection;
-  }) => Effect.Effect<CatalogSelectionEvidenceServiceResult, never, SecureRandom.SecureRandom>;
-  readonly prepareQuantity: (input: {
-    readonly amount: string;
-    readonly selection: CatalogSelection;
-  }) => Effect.Effect<CatalogQuantityPreparation, CatalogPersistenceUnavailable>;
+  /** One result per request, in the order asked: each from one read of all rows, and again from a second one. */
+  readonly assessMany: (
+    requests: readonly { readonly purpose: 'AVAILABILITY_ELIGIBILITY'; readonly selection: CatalogSelection }[],
+  ) => Effect.Effect<readonly CatalogSelectionEvidenceServiceResult[], never, SecureRandom.SecureRandom>;
+  /** Observes the quantity rows of these Selections anew, and prepares each quantity from that observation. */
+  readonly observeQuantities: (
+    selections: readonly CatalogSelection[],
+  ) => Effect.Effect<PrepareQuantity, CatalogPersistenceUnavailable>;
 }
 
 /**
@@ -46,7 +51,7 @@ const plainVariantMeaning = ({ variantRef }: CatalogSelection) => ({
 const isPlainVariant = ({ configuration, packageOption, setComposition }: CatalogSelection) =>
   configuration === undefined && packageOption === undefined && setComposition === undefined;
 
-const none = (outcome: Exclude<SelectionStockMeaningResponse['outcome'], 'STATED'>): SelectionStockMeaningResponse => ({
+const none = (outcome: Exclude<SelectionStockMeaningAnswer['outcome'], 'STATED'>): SelectionStockMeaningAnswer => ({
   outcome,
 });
 
@@ -73,7 +78,7 @@ const matchesBasis = ({ basis, membership, selection }: ValidEvidence, sources: 
   );
 };
 
-const matchesQuantity = ({ amount, selection, unitRef }: SelectionStockMeaningRequest, preparation: Prepared) => {
+const matchesQuantity = ({ amount, selection, unitRef }: SelectionStockMeaningItem, preparation: Prepared) => {
   const { divisible, quantity, sources } = preparation;
   const { resourceId: unitId, tenantId } = unitRef;
   const expected = normalizePurchaseQuantity(
@@ -84,20 +89,19 @@ const matchesQuantity = ({ amount, selection, unitRef }: SelectionStockMeaningRe
   return expected.status === 'VALID' && !expected.changed && isDeepStrictEqual(expected, quantity);
 };
 
+/** An item whose Selection Catalog holds Current and has a published meaning for; only its quantity is still open. */
+interface CurrentItem {
+  readonly evidence: ValidEvidence;
+  readonly item: SelectionStockMeaningItem;
+}
+
 /** The meaning of a Selection that Catalog holds Current, for exactly the asked Unit and Quantity. */
 const stateCurrentSelection = Effect.fn('SelectionStockMeaning.state')(function* state(
-  request: SelectionStockMeaningRequest,
-  evidence: ValidEvidence,
-  source: SelectionStockMeaningSource,
-): Effect.fn.Return<SelectionStockMeaningResponse, CatalogPersistenceUnavailable> {
-  const { amount, selection, unitRef } = request;
-  if (!isPlainVariant(selection)) {
-    return none('MEANING_NOT_PUBLISHED');
-  }
-  if (evidence.purpose !== 'AVAILABILITY_ELIGIBILITY' || !sameSelection(selection, evidence.selection)) {
-    return none('UNVERIFIABLE');
-  }
-  const preparation = yield* source.prepareQuantity({ amount, selection });
+  { evidence, item }: CurrentItem,
+  prepareQuantity: PrepareQuantity,
+): Effect.fn.Return<SelectionStockMeaningAnswer, CatalogPersistenceUnavailable> {
+  const { amount, selection, unitRef } = item;
+  const preparation = yield* prepareQuantity({ amount, selection });
   if (preparation.status !== 'PREPARED') {
     return none(preparation.status === 'INVALID' ? 'QUANTITY_NOT_SUPPORTED' : 'UNVERIFIABLE');
   }
@@ -112,7 +116,7 @@ const stateCurrentSelection = Effect.fn('SelectionStockMeaning.state')(function*
   if (quantity.changed) {
     return none('QUANTITY_NOT_SUPPORTED');
   }
-  if (!matchesQuantity(request, preparation)) {
+  if (!matchesQuantity(item, preparation)) {
     return none('UNVERIFIABLE');
   }
   const stated = {
@@ -130,30 +134,80 @@ const stateCurrentSelection = Effect.fn('SelectionStockMeaning.state')(function*
   return evidence.validUntil === undefined ? stated : { ...stated, validUntil: evidence.validUntil };
 });
 
-const sourceUnavailable = { outcome: 'SOURCE_UNAVAILABLE' as const };
+/** The rows behind the assessment could not be read. */
+const isUnread = ({ evidence }: CatalogSelectionEvidenceServiceResult) =>
+  Match.value(evidence).pipe(
+    Match.when({ kind: 'UNAVAILABLE' }, () => true),
+    Match.orElse(() => false),
+  );
 
-/** An unavailable Catalog source is no answer at all; the caller turns it into a retryable Read failure. */
-export const readSelectionStockMeaningWith = Effect.fn('SelectionStockMeaning.read')(function* read(
-  request: SelectionStockMeaningRequest,
-  source: SelectionStockMeaningSource,
-): Effect.fn.Return<
-  SelectionStockMeaningResponse | typeof sourceUnavailable,
-  CatalogPersistenceUnavailable,
-  SecureRandom.SecureRandom
-> {
-  const { evidence, sourceChanged } = yield* source.assess({
-    purpose: 'AVAILABILITY_ELIGIBILITY',
-    selection: request.selection,
-  });
+/** The answer the assessment alone gives, or the item whose quantity has to be observed first. */
+const assessedItem = (
+  item: SelectionStockMeaningItem,
+  { evidence, sourceChanged }: CatalogSelectionEvidenceServiceResult,
+): Result.Result<CurrentItem, SelectionStockMeaningAnswer> => {
   if (sourceChanged === true) {
-    return sourceUnavailable;
+    return Result.fail(none('UNAVAILABLE'));
   }
-  return yield* Match.value(evidence).pipe(
-    Match.when({ status: 'VALID' }, (current) => stateCurrentSelection(request, current, source)),
-    Match.when({ status: 'INVALID' }, () => Effect.succeed(none('SELECTION_NOT_CURRENT'))),
-    Match.when({ status: 'INDETERMINATE' }, () => Effect.succeed(none('UNVERIFIABLE'))),
+  return Match.value(evidence).pipe(
+    Match.when({ status: 'VALID' }, (current) => {
+      if (!isPlainVariant(item.selection)) {
+        return Result.fail(none('MEANING_NOT_PUBLISHED'));
+      }
+      return current.purpose === 'AVAILABILITY_ELIGIBILITY' && sameSelection(item.selection, current.selection)
+        ? Result.succeed({ evidence: current, item })
+        : Result.fail(none('UNVERIFIABLE'));
+    }),
+    Match.when({ status: 'INVALID' }, () => Result.fail(none('SELECTION_NOT_CURRENT'))),
+    Match.when({ status: 'INDETERMINATE' }, () => Result.fail(none('UNVERIFIABLE'))),
     // An outcome that is no product-rule decision, such as an unreadable source, states nothing about the Selection.
-    Match.orElse(() => Effect.succeed(sourceUnavailable)),
+    Match.orElse(() => Result.fail(none('UNAVAILABLE'))),
+  );
+};
+
+/**
+ * One answer per item, in the order asked. The rows behind all items are read together, for the assessment, again for
+ * its revalidation, and once more for the quantities; what the rules make of them is each item's own. An item whose own
+ * facts cannot be read is UNAVAILABLE and takes nothing from the others.
+ *
+ * Rows that cannot be read for any item are no answer at all: the caller turns that into a retryable Read failure.
+ */
+export const readSelectionStockMeaningsWith = Effect.fn('SelectionStockMeaning.readAll')(function* readAll(
+  items: readonly SelectionStockMeaningItem[],
+  source: SelectionStockMeaningSource,
+): Effect.fn.Return<readonly SelectionStockMeaningAnswer[], CatalogPersistenceUnavailable, SecureRandom.SecureRandom> {
+  const assessments = yield* source.assessMany(
+    items.map(({ selection }) => ({ purpose: 'AVAILABILITY_ELIGIBILITY', selection })),
+  );
+  if (assessments.length !== items.length || assessments.every(isUnread)) {
+    return yield* new CatalogPersistenceUnavailable({
+      code: 'catalog_persistence_unavailable',
+      reason: 'Catalog Current basis is temporarily unavailable',
+    });
+  }
+  const assessed = assessments.flatMap((assessment, index) => {
+    const item = items[index];
+    return item === undefined ? [] : [assessedItem(item, assessment)];
+  });
+  const current = Arr.getSuccesses(assessed);
+  if (current.length === 0) {
+    return Arr.getFailures(assessed);
+  }
+  const prepareQuantity = yield* source.observeQuantities(current.map(({ item }) => item.selection));
+  return yield* Effect.forEach(
+    assessed,
+    Result.match({
+      onFailure: Effect.succeed,
+      onSuccess: (one) =>
+        stateCurrentSelection(one, prepareQuantity).pipe(
+          Effect.catchTag('CatalogPersistenceUnavailable', (cause) =>
+            Effect.logWarning('Catalog cannot prepare the quantity of one Selection', cause).pipe(
+              Effect.as(none('UNAVAILABLE')),
+            ),
+          ),
+        ),
+    }),
+    { concurrency: 1 },
   );
 });
 
@@ -161,13 +215,14 @@ export const selectionStockMeaningSourceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
 ): SelectionStockMeaningSource => ({
-  assess: catalogSelectionEvidenceForScope(transaction, scope).assess,
-  prepareQuantity: (input) =>
-    // stateCurrentSelection has already required a plain Variant. Observe its quantity
-    // in one fresh statement, independent of both selection assessments above.
-    loadVariantQuantityRows(transaction, scope.tenantId, [input.selection]).pipe(
-      Effect.flatMap((rows) =>
-        catalogQuantityPreparationForScope(transaction, scope, rows).prepare({ ...input, phase: 'PREPARE' }),
-      ),
+  assessMany: catalogSelectionEvidenceForScope(transaction, scope).assessMany,
+  observeQuantities: (selections) =>
+    // Only plain Variants are asked about here. Their quantities are observed in one fresh statement, independent of
+    // both selection assessments above.
+    loadVariantQuantityRows(transaction, scope.tenantId, selections).pipe(
+      Effect.map((rows) => {
+        const { prepare } = catalogQuantityPreparationForScope(transaction, scope, rows);
+        return (input) => prepare({ ...input, phase: 'PREPARE' });
+      }),
     ),
 });

@@ -4,13 +4,16 @@ import type {
   StorefrontPurchaseEligibilityItem,
   StorefrontPurchaseEligibilityRequest,
 } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
-import { selectionStockMeaningOperation } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
-import type { SelectionStockMeaningResponse } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import { SelectionStockMeaningAnswerSchema } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
+import type {
+  SelectionStockMeaningAnswer,
+  selectionStockMeaningOperation,
+} from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import type { ReadHandlerUnavailable, ReadServiceFactory } from '@app/core-runtime';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { DateTime, Effect, Option, Order, Result, Schema } from 'effect';
+import { Array as Arr, DateTime, Effect, Option, Order, Result, Schema } from 'effect';
 
 import {
   AssortmentCatalogSelectionSchema,
@@ -86,8 +89,8 @@ const INDETERMINATE: StorefrontPurchaseEligibilityAnswer = { outcome: 'INDETERMI
 /** The item's own facts cannot be established now. */
 const UNAVAILABLE: StorefrontPurchaseEligibilityAnswer = { outcome: 'UNAVAILABLE' };
 
-/** How many Selections Catalog is asked about at once; it states one meaning per question. */
-const MEANINGS_AT_ONCE = 4;
+/** How many items Catalog is asked about at once when it answers no set of them. */
+const ITEMS_ASKED_ALONE_AT_ONCE = 4;
 
 /** One item of the set, known by its place in the request. */
 interface Asked {
@@ -115,7 +118,6 @@ const takeStep =
   <Open extends Asked, Next>(
     open: readonly Open[],
     step: (asked: Open) => Effect.Effect<Step<Next>, ReadHandlerUnavailable>,
-    concurrency = 1,
   ): Effect.Effect<readonly Next[]> =>
     Effect.forEach(
       open,
@@ -135,7 +137,7 @@ const takeStep =
         }
         return [];
       }),
-      { concurrency },
+      { concurrency: 1 },
     ).pipe(Effect.map((next) => next.flat()));
 
 /** Only a plain Variant has a published Catalog meaning, so only a plain Variant is ever decided. */
@@ -146,23 +148,55 @@ const isPlainVariant = ({
 }: StorefrontPurchaseEligibilityItem['selection']) =>
   configuration === undefined && packageOption === undefined && setComposition === undefined;
 
-type Stated = Extract<SelectionStockMeaningResponse, { readonly outcome: 'STATED' }>;
+type Stated = Extract<SelectionStockMeaningAnswer, { readonly outcome: 'STATED' }>;
 
 const liveAt = ({ assessedAt, validUntil }: Stated, now: DateTime.Utc) =>
   DateTime.isLessThanOrEqualTo(DateTime.makeUnsafe(assessedAt), now) &&
   (validUntil === undefined || DateTime.isLessThan(now, DateTime.makeUnsafe(validUntil)));
 
+/** What Catalog answered about each item of one question, by the item's place in the request. */
+type Meanings = ReadonlyMap<number, SelectionStockMeaningAnswer>;
+
+/**
+ * Asks Catalog now about all of these items, in one call. Only an answer is shared: when Catalog answers nothing, or
+ * not one answer per item, each is asked about alone and keeps what is said of it. Nothing is kept for later.
+ */
+const askMeanings = Effect.fn('StorefrontPurchase.askMeanings')(function* askMeanings(
+  context: StorefrontPurchaseContext,
+  asked: readonly Asked[],
+): Effect.fn.Return<Meanings> {
+  const ask = Effect.fnUntraced(function* ask(part: readonly Asked[]) {
+    const answer = callAnswer(yield* context.call('selectionMeaning', { items: part.map(({ item }) => item) }));
+    return Option.isSome(answer) && answer.value.answers.length === part.length
+      ? Option.some(
+          Arr.zip(
+            part.map(({ index }) => index),
+            answer.value.answers,
+          ),
+        )
+      : Option.none();
+  });
+  if (asked.length === 0) {
+    return new Map();
+  }
+  const together = yield* ask(asked);
+  if (Option.isSome(together) || asked.length === 1) {
+    return new Map(Option.getOrElse(together, () => []));
+  }
+  const alone = yield* Effect.forEach(asked, (one) => ask([one]), { concurrency: ITEMS_ASKED_ALONE_AT_ONCE });
+  return new Map(Arr.getSomes(alone).flat());
+});
+
 /** Catalog owns the opaque meaning identity for the exact Selection, Unit and Quantity requested. */
 const statedMeaning = Effect.fn('StorefrontPurchase.statedMeaning')(function* statedMeaning(
-  context: StorefrontPurchaseContext,
-  { amount, selection, unitRef }: StorefrontPurchaseEligibilityItem,
+  meanings: Meanings,
+  { index }: Asked,
 ) {
-  const request = yield* decode(Schema.toType(selectionStockMeaningOperation.request), { amount, selection, unitRef });
-  const answer = callAnswer(yield* context.call('selectionMeaning', request));
-  if (Option.isNone(answer)) {
+  const answer = meanings.get(index);
+  if (answer === undefined || answer.outcome === 'NOT_FOUND' || answer.outcome === 'UNAVAILABLE') {
     return yield* unavailable('Catalog did not answer for the Selection');
   }
-  const statement = yield* decode(selectionStockMeaningOperation.response, answer.value);
+  const statement = yield* decode(SelectionStockMeaningAnswerSchema, answer);
   if (statement.outcome !== 'STATED') {
     return Option.none<Stated>();
   }
@@ -185,14 +219,14 @@ interface Opened extends Asked {
 }
 
 const openItem = Effect.fn('StorefrontPurchase.openItem')(function* openItem(
-  context: StorefrontPurchaseContext,
+  meanings: Meanings,
   asked: Asked,
 ): Effect.fn.Return<Step<Opened>, ReadHandlerUnavailable> {
   const { item } = asked;
   if (!isPlainVariant(item.selection)) {
     return isAnswered(INDETERMINATE);
   }
-  const stated = yield* statedMeaning(context, item);
+  const stated = yield* statedMeaning(meanings, asked);
   if (Option.isNone(stated)) {
     return isAnswered(INDETERMINATE);
   }
@@ -205,6 +239,13 @@ const openItem = Effect.fn('StorefrontPurchase.openItem')(function* openItem(
   });
   return goesOn({ ...asked, selection, stated: stated.value });
 });
+
+/** Opens each item with what Catalog states of it now. Catalog is not asked about one it publishes no meaning for. */
+const openItems = (context: StorefrontPurchaseContext, asked: readonly Asked[], ended: Answers) =>
+  askMeanings(
+    context,
+    asked.filter(({ item }) => isPlainVariant(item.selection)),
+  ).pipe(Effect.flatMap((meanings) => takeStep(ended)(asked, (one) => openItem(meanings, one))));
 
 /** What all items of one attempt rest on: the verified storefront, its owner facts and one browse context. */
 interface Attempt {
@@ -316,6 +357,17 @@ interface Restated extends Decided {
   readonly final: Stated;
 }
 
+/** What Catalog states of a decided item now; an item it states anything else of has to be decided again. */
+const restate = (finals: Meanings, item: Decided) =>
+  statedMeaning(finals, item).pipe(
+    Effect.map(
+      Option.match({
+        onNone: (): Step<Restated> => HAS_CHANGED,
+        onSome: (final) => (sameMeaning(item.stated, final) ? goesOn({ ...item, final }) : HAS_CHANGED),
+      }),
+    ),
+  );
+
 /**
  * One order for every request that records the same decisions. Two requests that first record them at the same time
  * wait for each other's rows; in any other order each could hold what the other waits for.
@@ -371,7 +423,7 @@ const evaluateOnce = Effect.fn('StorefrontPurchase.evaluateOnce')(function* eval
   const [ownersAnswer, openedAnswer] = yield* Effect.all(
     [
       Effect.exit(establishOwners(context, storefront, operationTime, marketId)),
-      Effect.exit(takeStep(ended)(asked, (one) => openItem(context, one), MEANINGS_AT_ONCE)),
+      Effect.exit(openItems(context, asked, ended)),
     ],
     { concurrency: 2 },
   );
@@ -447,19 +499,7 @@ const evaluateOnce = Effect.fn('StorefrontPurchase.evaluateOnce')(function* eval
     [
       ownersStillCurrent(context, storefront, operationTime, marketId, owners),
       classificationsStillCurrent(context, classified, decided),
-      each(
-        decided,
-        (item) =>
-          statedMeaning(context, item.item).pipe(
-            Effect.map(
-              Option.match({
-                onNone: () => HAS_CHANGED,
-                onSome: (final) => (sameMeaning(item.stated, final) ? goesOn({ ...item, final }) : HAS_CHANGED),
-              }),
-            ),
-          ),
-        MEANINGS_AT_ONCE,
-      ),
+      askMeanings(context, decided).pipe(Effect.flatMap((finals) => each(decided, (item) => restate(finals, item)))),
     ],
     { concurrency: 3 },
   );

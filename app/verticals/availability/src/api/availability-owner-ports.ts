@@ -1,9 +1,8 @@
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { Context, Effect, Semaphore } from 'effect';
+import { Context, Effect } from 'effect';
 
 import { availabilityInventoryEvidenceForSet } from '../services/availability-inventory-evidence.service.ts';
 import type { AvailabilityInventoryReads } from '../services/availability-inventory-evidence.service.ts';
-import { OWNER_CALL_CONCURRENCY } from '../services/availability-owner-set-call.ts';
 import type { CurrentAvailabilityCalls } from './current-availability.read.ts';
 import { AvailabilityConsumerOwner } from '../../shared/domain/availability-consumer-owner-port.ts';
 import { AvailabilityCurrentnessEvaluator } from '../../shared/domain/availability-currentness-evaluator-port.ts';
@@ -14,7 +13,10 @@ import {
   availabilityAssortmentOwnerService,
   purchaseDecisionsForSet,
 } from '../services/availability-assortment-owner.service.ts';
-import { availabilityCatalogOwnerService } from '../services/availability-catalog-owner.service.ts';
+import {
+  availabilityCatalogOwnerService,
+  stockMeaningsForSet,
+} from '../services/availability-catalog-owner.service.ts';
 import { availabilityConsumerOwnerService } from '../services/availability-consumer-owner.service.ts';
 import { availabilityCustomerConfigurationFor } from '../services/availability-customer-configuration.service.ts';
 import { availabilityEvaluationService } from '../services/availability-evaluation.service.ts';
@@ -82,17 +84,12 @@ export const availabilitySelectionOwnerPorts = Effect.fn('AvailabilitySelectionO
   return { ports, purchasingContext, rounds };
 });
 
-export const availabilityOwnerPorts = Effect.fn('AvailabilityOwnerPorts.make')(function* availabilityOwnerPorts(
-  context: AvailabilityOwnerContext,
-) {
-  // Catalog answers one item at a time, so the items of a set take turns.
-  const catalogTurns = yield* Semaphore.make(OWNER_CALL_CONCURRENCY);
-  return yield* availabilitySelectionOwnerPorts(context, ({ askTogether }) => ({
+export const availabilityOwnerPorts = (context: AvailabilityOwnerContext) =>
+  availabilitySelectionOwnerPorts(context, ({ askTogether }) => ({
     assortment: availabilityAssortmentOwnerService(
       askTogether(purchaseDecisionsForSet((request) => context.call('assortment', request))),
     ),
-    catalog: availabilityCatalogOwnerService((request) =>
-      catalogTurns.withPermit(context.call('selectionMeaning', request)),
+    catalog: availabilityCatalogOwnerService(
+      askTogether(stockMeaningsForSet((request) => context.call('selectionMeaning', request))),
     ),
   }));
-});
