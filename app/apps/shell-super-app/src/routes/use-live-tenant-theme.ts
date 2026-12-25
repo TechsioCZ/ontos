@@ -1,3 +1,4 @@
+import { changeConcerns, moduleChangeEvent } from '@app/shared-contracts/page-data';
 import { Effect, Fiber, FiberHandle } from 'effect';
 import { useEffect, useState } from 'react';
 
@@ -6,8 +7,11 @@ import { browserRuntime } from '../runtime/browser-effect-runtime.ts';
 import { businessShellTheme, readShellTheme } from './tenant-theme.ts';
 import type { ShellTheme } from './tenant-theme.ts';
 
-/** How often an open, visible signed-in Shell asks whether its tenant's theme changed. */
-const REFRESH_INTERVAL = '15 seconds';
+/**
+ * How long a live change waits for others before one theme read answers them all. A theme save arrives as a change of
+ * `shell`, but so does every other Core change, and an import storing images in Core Media reports them continuously.
+ */
+const CHANGE_WINDOW = '15 seconds';
 
 interface FreshTheme {
   /** The revision of the page model this read replaced; a newer page model brings its own theme. */
@@ -25,7 +29,7 @@ const shownTheme = (loaded: ShellTheme | undefined, fresh: FreshTheme | undefine
 /**
  * Reads the tenant's theme on every trigger and reports a revision other than the one on screen. One read runs at a
  * time, the latest trigger's: a new trigger interrupts the read in flight, so an older answer that lands late never
- * replaces a newer one, and the cleanup interrupts the read with the polling.
+ * replaces a newer one, and the cleanup interrupts the read with the watching.
  */
 const watchTenantTheme = (shownRevision: string, onChange: (theme: ShellTheme) => void) => {
   const refresh = readShellTheme().pipe(
@@ -52,23 +56,31 @@ const watchTenantTheme = (shownRevision: string, onChange: (theme: ShellTheme) =
         const onVisibilityChange = () => {
           read(refreshWhenVisible);
         };
+        const followChanges = yield* FiberHandle.runtime(yield* FiberHandle.make())();
+        const onModuleChange = (event: Event) => {
+          // A hidden Shell reads the theme when it is shown again.
+          if (document.visibilityState === 'visible' && changeConcerns(event, ['shell'])) {
+            followChanges(Effect.sleep(CHANGE_WINDOW).pipe(Effect.andThen(Effect.sync(onVisibilityChange))), {
+              onlyIfMissing: true,
+            });
+          }
+        };
         yield* Effect.acquireRelease(
           Effect.sync(() => {
             window.addEventListener('focus', onFocus);
             window.addEventListener(TENANT_THEME_CHANGED_EVENT, onFocus);
+            window.addEventListener(moduleChangeEvent, onModuleChange);
             document.addEventListener('visibilitychange', onVisibilityChange);
           }),
           () =>
             Effect.sync(() => {
               window.removeEventListener('focus', onFocus);
               window.removeEventListener(TENANT_THEME_CHANGED_EVENT, onFocus);
+              window.removeEventListener(moduleChangeEvent, onModuleChange);
               document.removeEventListener('visibilitychange', onVisibilityChange);
             }),
         );
-        return yield* Effect.sleep(REFRESH_INTERVAL).pipe(
-          Effect.andThen(FiberHandle.run(reading, refreshWhenVisible)),
-          Effect.forever,
-        );
+        return yield* Effect.never;
       }),
     ),
   );
@@ -85,8 +97,9 @@ const unwatched = () => {
 /**
  * The theme an open Shell shows, kept fresh without a reload. `loaded` is the theme the current page model carries
  * (none without a session). While signed in, the Shell reads the tenant's theme again when the window regains focus
- * or becomes visible, every 15 seconds while visible, and at once after a save or attach made in this browser; a new
- * revision replaces the shown theme until the next page model brings its own.
+ * or becomes visible, at once after a save or attach made in this browser, and while visible within 15 seconds of the
+ * live channel reporting a change of Core data. Nothing polls. A new revision replaces the shown theme until the next
+ * page model brings its own.
  */
 export const useLiveTenantTheme = (loaded: ShellTheme | undefined): ShellTheme => {
   const [fresh, setFresh] = useState<FreshTheme>();
