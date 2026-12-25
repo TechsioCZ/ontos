@@ -6,7 +6,7 @@ import type { PricingCommitmentConfirmationIssued } from '@app/pricing-contracts
 import type { PricingQuotationIssued } from '@app/pricing-contracts/domain/quotation';
 import { Schema } from 'effect';
 
-import { OrderCommitmentStateSchema } from '../../shared/domain/order-commitment.ts';
+import { CommittedOrderSchema, OrderCommitmentStateSchema } from '../../shared/domain/order-commitment.ts';
 import type { OrderCommitmentState } from '../../shared/domain/order-commitment.ts';
 import {
   OrderFinalizationContextSchema,
@@ -793,3 +793,62 @@ export const genuineConsumptionResult = (state: OrderCommitmentState) =>
       status: consumedStatus,
     },
   });
+
+/** Rebind both mandatory proofs when exercising projections of a stored v1 Order. */
+export const storedApprovalEvidence = (
+  buyerPrincipalId: string,
+  correlation: string,
+  request: { readonly resourceId: string; readonly tenantId: string },
+  binding: {
+    readonly attemptRef: { readonly resourceId: string };
+    readonly bundleHash: string;
+    readonly bundleRef: { readonly resourceId: string };
+    readonly bundleVersion: string;
+  },
+) => {
+  const { order } = makeGatewayConsumptionState(gatewayQuotation, gatewayConfirmation);
+  const { approvalProof, pricingProof } = Schema.decodeUnknownSync(Schema.toType(CommittedOrderSchema))(order);
+  const { confirmation } = pricingProof;
+  const proofs = {
+    approvalIssuer: { buyerPrincipalId, kind: 'BUYER' },
+    approvalProof: {
+      ...approvalProof,
+      evidence: {
+        ...approvalProof.evidence,
+        actorPrincipalId: buyerPrincipalId,
+        commitmentCorrelationId: correlation,
+        finalBindingEvidence: {
+          binding,
+          observedAt: approvalProof.checkedAt,
+          provenance: 'commerce.order.fixture',
+          validUntil: approvalProof.validUntil,
+        },
+      },
+      requestRef: request,
+    },
+    commitmentCorrelationId: correlation,
+    pricingProof: {
+      ...pricingProof,
+      confirmation: {
+        ...confirmation,
+        binding: {
+          ...confirmation.binding,
+          attemptRef: binding.attemptRef.resourceId,
+          decisionBundleHash: binding.bundleHash,
+          decisionBundleRef: binding.bundleRef.resourceId,
+          decisionBundleVersion: binding.bundleVersion,
+        },
+      },
+    },
+  };
+  const { fields } = CommittedOrderSchema;
+  return {
+    ...proofs,
+    approvalProof: Schema.encodeSync(Schema.toCodecJson(fields.approvalProof))(
+      Schema.decodeUnknownSync(Schema.toType(fields.approvalProof))(proofs.approvalProof),
+    ),
+    pricingProof: Schema.encodeSync(Schema.toCodecJson(fields.pricingProof))(
+      Schema.decodeUnknownSync(Schema.toType(fields.pricingProof))(proofs.pricingProof),
+    ),
+  };
+};

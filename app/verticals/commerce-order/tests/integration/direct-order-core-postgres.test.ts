@@ -483,6 +483,25 @@ it.live(
       expect(yield* Effect.flip(commitWith('too-low', [commitRight], 19_999))).toMatchObject(
         denied('deny.amount_exceeds_ceiling'),
       );
+      const denials =
+        yield* admin`select i.idempotency_key, a.principal_id, a.tenant_id, a.legal_entity_id, a.evidence_json
+        from core.audit_events a join core.action_invocations i using (action_invocation_id)
+        where a.outcome='denied' and i.idempotency_key in ('missing','no-field','too-low')
+        order by i.idempotency_key`;
+      expect(denials).toEqual(
+        ['missing', 'no-field', 'too-low'].map((key) => ({
+          evidence_json: {
+            actionKey:
+              key === 'no-field'
+                ? prepareOrderCommitmentAction.descriptor.actionKey
+                : commitOrderAction.descriptor.actionKey,
+          },
+          idempotency_key: key,
+          legal_entity_id: principal.legalEntityId,
+          principal_id: principal.principalId,
+          tenant_id: principal.tenantId,
+        })),
+      );
       const forged = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema.fields.purchaseValue))({
         ...commit.purchaseValue,
         monetaryAmount: { ...commit.purchaseValue.monetaryAmount, amount: '199' },

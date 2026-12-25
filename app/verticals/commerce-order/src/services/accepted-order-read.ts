@@ -1,8 +1,8 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema, Struct } from 'effect';
 
-import { DirectBindingSchema, DirectOrderSchema, validDirectPurchase } from '../../shared/domain/direct-order.ts';
+import { DirectOrderSchema, validCommitAuthority, validDirectPurchase } from '../../shared/domain/direct-order.ts';
 import {
   CommittedOrderSchema,
   OrderAcceptanceBundleSchema,
@@ -10,7 +10,7 @@ import {
 } from '../../shared/domain/order-commitment.ts';
 import { OrderRefSchema } from '../../shared/resources/order.ts';
 import { acceptanceBundles, commitmentAttempts, committedOrders, consumptionObligations } from '../db/schema.ts';
-import { hashOrderIdentity } from './order-commitment-persistence.ts';
+import { hashOrderIdentity, sameOrderBinding } from './order-commitment-persistence.ts';
 import { decodeDirectBundle } from './direct-order-persistence.ts';
 
 const acceptedOrderColumns = {
@@ -71,6 +71,7 @@ export interface StoredAcceptedOrder {
   readonly bundleHash: string;
   readonly bundleId: string;
   readonly buyerPrincipalId: string | null;
+  readonly commitmentCorrelationId: string;
   readonly committedAt: Date;
   readonly consumptionIntent: string | null;
   readonly legalEntityId: string;
@@ -93,12 +94,10 @@ const TimesSchema = Schema.Struct({
   acceptedAt: Schema.DateTimeUtcFromString,
   committedAt: Schema.DateTimeUtcFromString,
 });
-const LegacyCommitSchema = Schema.Struct({
-  approvalRequestRef: CommittedOrderSchema.fields.approvalRequestRef,
-  binding: CommittedOrderSchema.fields.binding,
-  consumptionIntent: CommittedOrderSchema.fields.consumptionIntent,
-  orderRef: OrderRefSchema,
-});
+// Order number and consumption status live outside the immutable v1 snapshot.
+const LegacyCommitSchema = Schema.toCodecJson(
+  Schema.Struct(Struct.omit(CommittedOrderSchema.fields, ['orderNumber', 'consumptionStatus'])),
+);
 const LegacyBundleSchema = Schema.Struct({
   approvalRequestRef: OrderAcceptanceBundleSchema.fields.approvalRequestRef,
   bundleRef: OrderAcceptanceBundleSchema.fields.bundleRef,
@@ -106,19 +105,33 @@ const LegacyBundleSchema = Schema.Struct({
   legalEntityId: OrderAcceptanceBundleSchema.fields.legalEntityId,
   orderCommitmentTime: OrderAcceptanceBundleSchema.fields.orderCommitmentTime,
 });
-const DirectCommitSchema = Schema.Struct({
-  ...TimesSchema.fields,
-  binding: DirectBindingSchema,
-  orderNumber: Schema.String,
-  orderRef: OrderRefSchema,
-  version: DirectOrderSchema.fields.version,
-});
-
 const invalid = () =>
   new OrderCommitmentRejected({
     code: 'order_commitment_unavailable',
     reason: 'Accepted Order binding is unavailable',
   });
+
+const mismatchedProofs = (row: StoredAcceptedOrder, commit: typeof LegacyCommitSchema.Type) => {
+  const { approvalIssuer, approvalProof, binding, commitmentCorrelationId, pricingProof } = commit;
+  const price = pricingProof.confirmation.binding;
+  const { evidence } = approvalProof;
+  const finalBinding = evidence.finalBindingEvidence?.binding;
+  return (
+    approvalProof.status !== 'APPROVAL_VALID' ||
+    approvalIssuer.buyerPrincipalId !== row.buyerPrincipalId ||
+    evidence.actorPrincipalId !== row.buyerPrincipalId ||
+    commitmentCorrelationId !== row.commitmentCorrelationId ||
+    evidence.commitmentCorrelationId !== commitmentCorrelationId ||
+    approvalProof.requestRef.tenantId !== row.tenantId ||
+    approvalProof.requestRef.resourceId !== row.approvalRequestId ||
+    finalBinding === undefined ||
+    !sameOrderBinding(binding, finalBinding) ||
+    price.attemptRef !== row.attemptId ||
+    price.decisionBundleRef !== row.bundleId ||
+    price.decisionBundleHash !== row.bundleHash ||
+    price.decisionBundleVersion !== binding.bundleVersion
+  );
+};
 
 const validateLegacy = Effect.fn('AcceptedOrder.validateLegacy')(function* validateLegacy(
   row: StoredAcceptedOrder,
@@ -129,13 +142,10 @@ const validateLegacy = Effect.fn('AcceptedOrder.validateLegacy')(function* valid
   // Hash the original JSON without imposing today's projection shape on historical optional fields.
   const { bundleHash, ...identity } = yield* Schema.decodeUnknownEffect(LegacyIdentitySchema)(row.bundle);
   const legacy = yield* Schema.decodeUnknownEffect(LegacyBundleSchema)(identity);
-  const {
-    approvalRequestRef,
-    binding,
-    consumptionIntent,
-    orderRef: storedRef,
-  } = yield* Schema.decodeUnknownEffect(LegacyCommitSchema)(row.snapshot);
+  const commit = yield* Schema.decodeUnknownEffect(LegacyCommitSchema)(row.snapshot);
+  const { approvalRequestRef, binding, consumptionIntent, orderRef: storedRef } = commit;
   if (
+    mismatchedProofs(row, commit) ||
     consumptionIntent !== row.consumptionIntent ||
     !matches(storedRef, row.orderId) ||
     !matches(binding.attemptRef, row.attemptId) ||
@@ -148,7 +158,6 @@ const validateLegacy = Effect.fn('AcceptedOrder.validateLegacy')(function* valid
     !matches(legacy.approvalRequestRef, row.approvalRequestId) ||
     row.bundleApprovalRequestId !== row.approvalRequestId ||
     DateTime.toEpochMillis(times.acceptedAt) !== DateTime.toEpochMillis(legacy.orderCommitmentTime) ||
-    DateTime.toEpochMillis(times.committedAt) < DateTime.toEpochMillis(times.acceptedAt) ||
     row.submissionId !== null ||
     bundleHash !== row.bundleHash ||
     (yield* hashOrderIdentity(identity)) !== row.bundleHash
@@ -167,7 +176,10 @@ export const acceptedOrderOf = Effect.fn('AcceptedOrder.read')(function* accepte
     tenantId: row.tenantId,
   });
   const times = yield* Schema.decodeUnknownEffect(TimesSchema)(row.snapshot);
-  if (DateTime.toEpochMillis(times.committedAt) !== DateTime.toEpochMillis(DateTime.makeUnsafe(row.committedAt))) {
+  if (
+    DateTime.isLessThan(times.committedAt, times.acceptedAt) ||
+    DateTime.toEpochMillis(times.committedAt) !== DateTime.toEpochMillis(DateTime.makeUnsafe(row.committedAt))
+  ) {
     return yield* invalid();
   }
   const common = { ...times, orderNumber: row.orderNumber, orderRef };
@@ -175,21 +187,20 @@ export const acceptedOrderOf = Effect.fn('AcceptedOrder.read')(function* accepte
     const bundle = yield* validateLegacy(row, times);
     return { ...common, bundle, bundleVersion } as const;
   }
-  const commit = yield* Schema.decodeUnknownEffect(DirectCommitSchema)(row.snapshot);
+  const commit = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(DirectOrderSchema))(row.snapshot);
   const bundle = yield* decodeDirectBundle(row.bundle, row.bundleHash);
   const { purchase } = bundle;
   const { binding } = commit;
   if (
-    row.consumptionIntent !== null ||
-    row.approvalRequestId !== null ||
-    row.bundleApprovalRequestId !== null ||
+    row.commitmentCorrelationId !== row.submissionId ||
+    commit.expectedRevision + 1 !== commit.revision ||
+    !validCommitAuthority(commit, bundle, DateTime.formatIso(commit.committedAt)) ||
+    [row.consumptionIntent, row.approvalRequestId, row.bundleApprovalRequestId].some((value) => value !== null) ||
     row.buyerPrincipalId !== purchase.buyer.principalId ||
-    DateTime.isLessThan(commit.committedAt, commit.acceptedAt) ||
     row.submissionId !== purchase.submissionId ||
     DateTime.formatIso(commit.acceptedAt) !== bundle.orderCommitmentTime ||
     commit.orderNumber !== row.orderNumber ||
-    commit.orderRef.tenantId !== row.tenantId ||
-    commit.orderRef.resourceId !== row.orderId ||
+    !Schema.toEquivalence(OrderRefSchema)(commit.orderRef, orderRef) ||
     binding.tenantId !== row.tenantId ||
     binding.legalEntityId !== row.legalEntityId ||
     !validDirectPurchase(bundle, binding) ||

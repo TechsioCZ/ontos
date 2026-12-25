@@ -1,3 +1,4 @@
+import { storedApprovalEvidence } from '../support/order-approval-gateway-state.ts';
 import { hashOrderIdentity } from '../../src/services/order-commitment-persistence.ts';
 import { DATABASE_POOLS, loadDatabaseConnectionPair, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
@@ -285,6 +286,12 @@ describe('Order staff search entries on native PostgreSQL', () => {
               orderNumber,
               snapshot: {
                 ...prepared,
+                ...storedApprovalEvidence(
+                  principalId,
+                  `correlation-${attemptId}`,
+                  prepared.approvalRequestRef,
+                  prepared.binding,
+                ),
                 acceptedAt: committedAt,
                 committedAt,
                 consumptionIntent: `consume:${attemptId}`,
