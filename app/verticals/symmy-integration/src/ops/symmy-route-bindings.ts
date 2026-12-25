@@ -38,6 +38,7 @@ import type { readScopedWorkloadEnrollment, WorkloadBindingHolder } from '@app/c
 import { resolveReceiverExecutorEnrollment } from '@app/core-runtime/modules/manifest';
 import { Option, Result, Schema } from 'effect';
 
+import { symmyBulkOwnerOperationOf } from '../../shared/domain/symmy-bulk-owner-operations.ts';
 import { admitSymmyJobAction } from '../actions/admit-symmy-job.action.ts';
 import { admitSymmySyncAction } from '../actions/admit-symmy-sync.action.ts';
 import { symmyJobStatusRead } from '../api/symmy-job-status.read.ts';
@@ -507,6 +508,11 @@ const symmyRouteCalls = (input: RouteBindingInput): RouteCalls => {
       (call) => inMode(call) && call.recoveryOf?.actionKey === operation.entrypointKey,
     )) {
       own(recovery, operation.entrypointKey);
+    }
+    // The job worker sends an operation with a bulk form in it, and recovers it by sending the pinned call again.
+    const bulk = admission === 'job' ? symmyBulkOwnerOperationOf(operation.entrypointKey) : undefined;
+    if (bulk !== undefined) {
+      own({ entrypointKey: bulk.actionKey, schemaVersion: '1' });
     }
   }
   for (const operation of input.inventory.admissionOperations ?? []) {

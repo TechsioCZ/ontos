@@ -231,7 +231,7 @@ it.effect('the live Action binding re-plans under the SQL fence without remote I
     const prepared = yield* prepare(gateInput);
     expect(prepared.decision.outcome).toBe('ALLOWED');
     const calls = fixture.remoteCalls();
-    const requestReads = fixture.request.calls.readCells;
+    const requestReads = fixture.request.calls.readCellsMany;
     yield* fixture.executor.transaction((transaction) =>
       Effect.gen(function* ownerRecheck() {
         const before = fixture.statements.length;
@@ -243,7 +243,7 @@ it.effect('the live Action binding re-plans under the SQL fence without remote I
       }).pipe(insideDatabaseTransaction(CAPABILITY)),
     );
     expect(fixture.remoteCalls()).toBe(calls);
-    expect(fixture.request.calls.readCells).toBe(requestReads);
+    expect(fixture.request.calls.readCellsMany).toBe(requestReads);
     return yield* Effect.void;
   }),
 );
@@ -348,7 +348,7 @@ it.effect('a bound decision reads the request authority until a transaction is n
     // Preflight: no transaction is named, so the request authority answers.
     expect((yield* bound.decide(gateInput)).outcome).toBe('ALLOWED');
     const requestReads = request.calls.readScope;
-    const requestCellReads = request.calls.readCells;
+    const requestCellReads = request.calls.readCellsMany;
     expect(requestReads).toBeGreaterThan(0);
     expect(requestCellReads).toBeGreaterThan(0);
     expect(joined.calls.readScope).toBe(0);
@@ -358,14 +358,14 @@ it.effect('a bound decision reads the request authority until a transaction is n
     const ownerDecision = yield* executor.transaction((transaction) => bound.decide(gateInput, transaction));
     expect(ownerDecision.outcome).toBe('ALLOWED');
     expect(joined.calls.readScope).toBeGreaterThan(0);
-    expect(joined.calls.readCells).toBeGreaterThan(0);
+    expect(joined.calls.readCellsMany).toBeGreaterThan(0);
     const joinedReads = joined.calls.readScope;
     const decideMany = bound.decideMany ?? (() => Effect.die('The bound gate must answer joined batches'));
     const ownerBatch = yield* executor.transaction((transaction) => decideMany([gateInput, gateInput], transaction));
     expect(ownerBatch.map(({ outcome }) => outcome)).toEqual(['ALLOWED', 'ALLOWED']);
     expect(joined.calls.readScope).toBeGreaterThan(joinedReads);
     expect(request.calls.readScope).toBe(requestReads);
-    expect(request.calls.readCells).toBe(requestCellReads);
+    expect(request.calls.readCellsMany).toBe(requestCellReads);
   }),
 );
 

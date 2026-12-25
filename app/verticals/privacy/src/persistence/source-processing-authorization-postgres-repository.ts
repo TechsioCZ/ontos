@@ -11,7 +11,7 @@ import {
   readScopedSourceExecutionFence,
 } from '@app/core-runtime/access/enforcement';
 import { and, eq, inArray, isNull, lt } from 'drizzle-orm';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Option, Schema } from 'effect';
 
 import {
   SourceProcessingAuthorizationSchema,
@@ -19,6 +19,7 @@ import {
   sourceProcessingIdentityKey,
 } from '../../shared/domain/privacy-source-processing-authorization.ts';
 import type { SourceProcessingAuthorization } from '../../shared/domain/privacy-source-processing-authorization.ts';
+import { PrivacySubjectRecordSchema } from '../../shared/domain/privacy-subject.ts';
 import { sourceChildBindingCommitment } from '../services/source-child-binding-commitment.ts';
 
 import { privacySubjects, sourceProcessingAdmissions, sourceProcessingAuthorizations } from '../database/schema.ts';
@@ -82,6 +83,34 @@ const encodeAuthorization = (authorization: SourceProcessingAuthorization) =>
     Effect.mapError(persistenceFailure('Source Processing Authorization could not be encoded')),
   );
 
+type AdmissionInput = Parameters<SourceProcessingAuthorizationRepositoryService['admit']>[0];
+/** One item of an admission with the entry its answer is about: the subject's own source, or the one membership. */
+const keyedAdmissionItem = Effect.fn('SourceProcessingAuthorizationRepository.keyedItem')(function* keyedItem({
+  membershipRoot,
+  sources,
+  subjectId,
+}: AdmissionInput['items'][number]) {
+  const entries = sources.map(({ role, source }) => ({
+    key: sourceProcessingIdentityKey(source),
+    role,
+    source,
+    subjectId,
+  }));
+  const roots = entries.filter(({ role }) => role === 'SUBJECT');
+  if (membershipRoot === undefined) {
+    const [subject] = roots;
+    return roots.length === 1 && subject !== undefined
+      ? { entries, subject }
+      : yield* conflict('An admission requires exactly one subject source');
+  }
+  const [membership] = entries;
+  return entries.length === 1 &&
+    membership?.role === 'CHILD' &&
+    membership.source.recordType === 'CUSTOMER_GROUP_MEMBERSHIP'
+    ? { entries, subject: membership }
+    : yield* conflict('A membership must describe just one existing customer');
+});
+
 const makeRepository = (
   transaction: ScopedTransaction,
   scope: Readonly<{
@@ -142,10 +171,8 @@ const makeRepository = (
       return authorizations.filter(belongsToScope);
     });
 
-  const effectiveRows = Effect.fn('SourceProcessingAuthorizationRepository.effectiveRows')(function* effectiveRows(
-    keys: readonly string[],
-  ) {
-    const rows = yield* transaction
+  const admissionRows = (keys: readonly string[]) =>
+    transaction
       .select({
         authorizationId: sourceProcessingAdmissions.authorizationId,
         firstAdmittedAt: sourceProcessingAdmissions.firstAdmittedAt,
@@ -161,39 +188,78 @@ const makeRepository = (
       .from(sourceProcessingAdmissions)
       .where(and(...admissionScope, inArray(sourceProcessingAdmissions.sourceIdentityKey, keys)))
       .pipe(Effect.mapError(persistenceFailure('Source admissions could not be resolved')));
-    return yield* Effect.filter(
-      rows,
-      (row) => {
-        if (row.role === 'SUBJECT') {
-          return Effect.succeed(row.invocation === null && row.preparation === null && row.principal === null);
-        }
-        if (row.role !== 'CHILD' || row.invocation === null || row.preparation === null || row.principal === null) {
-          return Effect.fail(conflict('A child source cannot be resolved without its original receipt'));
-        }
-        const commitment = sourceChildBindingCommitment(
-          row.authorizationId,
-          row.privacyInvocationId,
-          row.key,
-          row.privacySubjectId,
-        );
-        return readScopedPreparedSourceExecutionFence(transaction, row.invocation, row.preparation, commitment).pipe(
-          Effect.map(
-            Option.exists(
-              (fence) =>
-                fence.actionKey === 'integration.symmy.admit-symmy-job' &&
-                fence.originalPrincipalId === row.principal &&
-                Option.getOrUndefined(fence.legalEntityId) === scope.legalEntityId,
-            ),
-          ),
-          Effect.mapError(persistenceFailure('Committed source preparation could not be verified')),
-        );
+  type AdmissionRow = Effect.Success<ReturnType<typeof admissionRows>>[number];
+  /** A child row counts only once the native admission it was prepared for has committed with its exact receipt. */
+  const isEffective = (row: AdmissionRow) => {
+    if (row.role === 'SUBJECT') {
+      return Effect.succeed(row.invocation === null && row.preparation === null && row.principal === null);
+    }
+    if (row.role !== 'CHILD' || row.invocation === null || row.preparation === null || row.principal === null) {
+      return Effect.fail(conflict('A child source cannot be resolved without its original receipt'));
+    }
+    const commitment = sourceChildBindingCommitment(
+      row.authorizationId,
+      row.privacyInvocationId,
+      row.key,
+      row.privacySubjectId,
+    );
+    return readScopedPreparedSourceExecutionFence(transaction, row.invocation, row.preparation, commitment).pipe(
+      Effect.map(
+        Option.exists(
+          (fence) =>
+            fence.actionKey === 'integration.symmy.admit-symmy-job' &&
+            fence.originalPrincipalId === row.principal &&
+            Option.getOrUndefined(fence.legalEntityId) === scope.legalEntityId,
+        ),
+      ),
+      Effect.mapError(persistenceFailure('Committed source preparation could not be verified')),
+    );
+  };
+  const effectiveOf = (rows: readonly AdmissionRow[]) => Effect.filter(rows, isEffective, { concurrency: 1 });
+  const subjectIdsOf: SourceProcessingAuthorizationRepositoryService['sourceSubjectIds'] = Effect.fn(
+    'SourceProcessingAuthorizationRepository.sourceSubjectIds',
+  )(function* sourceSubjectIds(sources) {
+    if (sources.length === 0) {
+      return new Map();
+    }
+    const rows = yield* transaction
+      .select({ id: privacySubjects.privacySubjectId, key: privacySubjects.sourceIdentityKey })
+      .from(privacySubjects)
+      .where(
+        and(
+          eq(privacySubjects.tenantId, scope.tenantId),
+          eq(privacySubjects.legalEntityId, scope.legalEntityId),
+          inArray(privacySubjects.sourceIdentityKey, sources.map(sourceProcessingIdentityKey)),
+        ),
+      )
+      .pipe(Effect.mapError(persistenceFailure('Source subjects could not be resolved')));
+    return new Map(rows.flatMap(({ id, key }) => (key === null ? [] : [[key, id] as const])));
+  });
+  const admissionsOf: SourceProcessingAuthorizationRepositoryService['admissions'] = Effect.fn(
+    'SourceProcessingAuthorizationRepository.admissions',
+  )(function* admissions(sources) {
+    const effective = yield* effectiveOf(yield* admissionRows(sources.map(sourceProcessingIdentityKey)));
+    const resolved = yield* Effect.forEach(
+      Object.entries(EffectArray.groupBy(effective, ({ key }) => key)),
+      ([key, rows]) => {
+        const [first] = rows;
+        return rows.some((row) => row.role !== first.role || row.privacySubjectId !== first.privacySubjectId)
+          ? Effect.fail(conflict('Effective source admissions disagree'))
+          : decodeAdmissionRow({ ...first, ...admissionPeriod(rows, first) }).pipe(
+              Effect.map((admission) => [key, admission] as const),
+            );
       },
       { concurrency: 1 },
     );
+    return new Map(resolved);
   });
   const requirePreparing = Effect.fn('SourceProcessingAuthorizationRepository.requirePreparing')(
-    function* requirePreparing(input: Parameters<SourceProcessingAuthorizationRepositoryService['admit']>[0]) {
-      if (input.sources.some(({ role }) => role === 'CHILD') !== (input.preparation !== undefined)) {
+    function* requirePreparing(input: AdmissionInput) {
+      if (
+        input.items.some(
+          ({ sources }) => sources.some(({ role }) => role === 'CHILD') !== (input.preparation !== undefined),
+        )
+      ) {
         return yield* conflict('Child admissions require a native preparation');
       }
       if (input.preparation !== undefined) {
@@ -210,138 +276,117 @@ const makeRepository = (
   );
   return SourceProcessingAuthorizationRepository.of({
     activeForRoute: forRoute(true),
-    admission: Effect.fn('SourceProcessingAuthorizationRepository.admission')(function* admission(source) {
-      const rows = yield* effectiveRows([sourceProcessingIdentityKey(source)]);
-      const [first] = rows;
-      if (first === undefined) {
-        return Option.none();
-      }
-      if (rows.some((row) => row.role !== first.role || row.privacySubjectId !== first.privacySubjectId)) {
-        return yield* conflict('Effective source admissions disagree');
-      }
-      return Option.some(yield* decodeAdmissionRow({ ...first, ...admissionPeriod(rows, first) }));
-    }),
+    admission: (source) =>
+      admissionsOf([source]).pipe(
+        Effect.map((admissions) => Option.fromUndefinedOr(admissions.get(sourceProcessingIdentityKey(source)))),
+      ),
+    admissions: admissionsOf,
     admit: Effect.fn('SourceProcessingAuthorizationRepository.admit')(function* admit(input) {
       yield* requirePreparing(input);
-      const keyed = input.sources.map((entry) => ({ ...entry, key: sourceProcessingIdentityKey(entry.source) }));
-      const roots = keyed.filter(({ role }) => role === 'SUBJECT');
-      const subject = input.membershipRoot === undefined ? roots[0] : keyed[0];
-      if (input.membershipRoot !== undefined) {
-        if (
-          keyed.length !== 1 ||
-          subject?.role !== 'CHILD' ||
-          subject.source.recordType !== 'CUSTOMER_GROUP_MEMBERSHIP'
-        ) {
-          return yield* conflict('A membership must describe just one existing customer');
-        }
-        const [bound] = yield* transaction
-          .select({ id: privacySubjects.privacySubjectId })
-          .from(privacySubjects)
-          .where(
-            and(
-              eq(privacySubjects.tenantId, scope.tenantId),
-              eq(privacySubjects.legalEntityId, scope.legalEntityId),
-              eq(privacySubjects.sourceIdentityKey, sourceProcessingIdentityKey(input.membershipRoot)),
-            ),
-          )
-          .limit(1)
-          .pipe(Effect.mapError(persistenceFailure('Membership subject could not be checked')));
-        if (bound?.id !== input.subjectId) {
-          return yield* conflict('Membership subject does not match its Profile');
-        }
+      const items = yield* Effect.forEach(input.items, keyedAdmissionItem, { concurrency: 1 });
+      const entries = items.flatMap(({ entries: keyed }) => keyed);
+      const byKey = new Map(entries.map((entry) => [entry.key, entry]));
+      const [first] = entries;
+      if (first === undefined || byKey.size !== entries.length) {
+        return yield* conflict('An admission names each source record once');
       }
-      if ((input.membershipRoot === undefined && roots.length !== 1) || subject === undefined) {
-        return yield* conflict('An admission requires exactly one subject source');
+      const roots = yield* subjectIdsOf(input.items.flatMap(({ membershipRoot }) => membershipRoot ?? []));
+      if (
+        input.items.some(
+          ({ membershipRoot, subjectId }) =>
+            membershipRoot !== undefined && roots.get(sourceProcessingIdentityKey(membershipRoot)) !== subjectId,
+        )
+      ) {
+        return yield* conflict('Membership subject does not match its Profile');
       }
-      const [current] = yield* forRoute(true)(subject.source, 'admission');
+      const [current] = yield* forRoute(true)(first.source, 'admission');
       if (
         current?.authorizationRef.resourceId !== input.authorizationId ||
-        keyed.some(({ source }) => !sourceIsOnRoute(current.source, source))
+        entries.some(({ source }) => !sourceIsOnRoute(current.source, source))
       ) {
         return yield* conflict('The source authorization is no longer active for these sources');
       }
-      const keys = keyed.map(({ key }) => key);
-      const [existing, aliases] = yield* Effect.all(
+      const [rows, aliases] = yield* Effect.all(
         [
-          effectiveRows(keys),
-          transaction
-            .select({ subjectId: privacySubjects.privacySubjectId })
-            .from(privacySubjects)
-            .where(
-              and(
-                eq(privacySubjects.tenantId, scope.tenantId),
-                eq(privacySubjects.legalEntityId, scope.legalEntityId),
-                inArray(
-                  privacySubjects.sourceIdentityKey,
-                  keyed.flatMap(({ key, role }) => (role === 'CHILD' ? [key] : [])),
-                ),
-              ),
-            ),
+          admissionRows([...byKey.keys()]),
+          subjectIdsOf(entries.flatMap(({ role, source }) => (role === 'CHILD' ? [source] : []))),
         ],
         { concurrency: 1 },
-      ).pipe(Effect.mapError(persistenceFailure('Source admissions could not be resolved')));
-      if (aliases.length > 0) {
+      );
+      if (aliases.size > 0) {
         return yield* conflict('A child source record is already a Privacy subject of its own');
       }
-      const known = new Set(existing.map((row) => row.key));
-      if (
-        existing.some(
-          (row) =>
-            row.privacySubjectId !== input.subjectId || keyed.find((entry) => entry.key === row.key)?.role !== row.role,
-        )
-      ) {
+      // Only a row of another subject or role can refuse the admission, so only such a child row needs its proof.
+      const disagreeing = yield* effectiveOf(
+        rows.filter((row) => {
+          const entry = byKey.get(row.key);
+          return entry?.subjectId !== row.privacySubjectId || entry.role !== row.role;
+        }),
+      );
+      if (disagreeing.length > 0) {
         return yield* conflict('A source record is already admitted for a different subject or role');
       }
-      yield* Effect.forEach(
-        keyed,
-        Effect.fn('SourceProcessingAuthorizationRepository.admitSource')(function* admitSource(entry) {
-          const sourceRecord = yield* Schema.encodeEffect(PrivacySourceRecordIdentitySchema)(entry.source).pipe(
-            Effect.mapError(persistenceFailure('Source record could not be encoded')),
-          );
-          yield* (
-            known.has(entry.key) && entry.role === 'SUBJECT'
-              ? transaction
-                  .update(sourceProcessingAdmissions)
-                  .set({ lastActionInvocationId: input.actionInvocationId, lastAdmittedAt: date(input.admittedAt) })
-                  .where(
-                    and(
-                      ...admissionScope,
-                      isNull(sourceProcessingAdmissions.symmyInvocationId),
-                      lt(sourceProcessingAdmissions.lastAdmittedAt, date(input.admittedAt)),
-                      eq(sourceProcessingAdmissions.sourceIdentityKey, entry.key),
-                    ),
-                  )
-              : transaction.insert(sourceProcessingAdmissions).values({
-                  authorizationId: input.authorizationId,
-                  firstAdmittedAt: date(input.admittedAt),
-                  lastActionInvocationId: input.actionInvocationId,
-                  lastAdmittedAt: date(input.admittedAt),
-                  legalEntityId: scope.legalEntityId,
-                  privacySubjectId: input.subjectId,
-                  role: entry.role satisfies SourceProcessingAdmissionRole,
-                  sourceIdentityKey: entry.key,
-                  sourceRecord,
-                  symmyInvocationId: entry.role === 'CHILD' ? (input.preparation?.invocationId ?? null) : null,
-                  symmyPreparationId: entry.role === 'CHILD' ? (input.preparation?.preparationId ?? null) : null,
-                  symmyPrincipalId: entry.role === 'CHILD' ? (scope.principalId ?? null) : null,
-                  tenantId: scope.tenantId,
-                })
-          ).pipe(Effect.mapError(persistenceFailure('Source admission could not be recorded')));
-        }),
-        { concurrency: 1, discard: true },
-      );
-      const prior = existing.filter((row) => row.key === subject.key);
       const observed = date(input.admittedAt);
-      const period = admissionPeriod(prior, {
-        firstAdmittedAt: prior[0]?.firstAdmittedAt ?? observed,
-        lastAdmittedAt: observed,
+      const known = new Set(rows.flatMap(({ key, role }) => (role === 'SUBJECT' ? [key] : [])));
+      if (known.size > 0) {
+        yield* transaction
+          .update(sourceProcessingAdmissions)
+          .set({ lastActionInvocationId: input.actionInvocationId, lastAdmittedAt: observed })
+          .where(
+            and(
+              ...admissionScope,
+              isNull(sourceProcessingAdmissions.symmyInvocationId),
+              lt(sourceProcessingAdmissions.lastAdmittedAt, observed),
+              inArray(sourceProcessingAdmissions.sourceIdentityKey, [...known]),
+            ),
+          )
+          .pipe(Effect.mapError(persistenceFailure('Source admissions could not be refreshed')));
+      }
+      const added = yield* Effect.forEach(
+        entries.filter(({ key }) => !known.has(key)),
+        (entry) =>
+          Schema.encodeEffect(PrivacySourceRecordIdentitySchema)(entry.source).pipe(
+            Effect.mapError(persistenceFailure('Source record could not be encoded')),
+            Effect.map((sourceRecord) => ({
+              authorizationId: input.authorizationId,
+              firstAdmittedAt: observed,
+              lastActionInvocationId: input.actionInvocationId,
+              lastAdmittedAt: observed,
+              legalEntityId: scope.legalEntityId,
+              privacySubjectId: entry.subjectId,
+              role: entry.role satisfies SourceProcessingAdmissionRole,
+              sourceIdentityKey: entry.key,
+              sourceRecord,
+              symmyInvocationId: entry.role === 'CHILD' ? (input.preparation?.invocationId ?? null) : null,
+              symmyPreparationId: entry.role === 'CHILD' ? (input.preparation?.preparationId ?? null) : null,
+              symmyPrincipalId: entry.role === 'CHILD' ? (scope.principalId ?? null) : null,
+              tenantId: scope.tenantId,
+            })),
+          ),
+        { concurrency: 1 },
+      );
+      if (added.length > 0) {
+        yield* transaction
+          .insert(sourceProcessingAdmissions)
+          .values(added)
+          .pipe(Effect.mapError(persistenceFailure('Source admissions could not be recorded')));
+      }
+      // A subject's own rows are effective as they are; a membership's earlier rows count only with their proof.
+      const answered = new Set(items.map(({ subject }) => subject.key));
+      const prior = yield* effectiveOf(rows.filter(({ key }) => answered.has(key)));
+      return items.map(({ subject }) => {
+        const earlier = prior.filter(({ key }) => key === subject.key);
+        const period = admissionPeriod(earlier, {
+          firstAdmittedAt: earlier[0]?.firstAdmittedAt ?? observed,
+          lastAdmittedAt: observed,
+        });
+        return {
+          firstAdmittedAt: iso(period.firstAdmittedAt),
+          lastAdmittedAt: iso(period.lastAdmittedAt),
+          role: subject.role,
+          subjectId: subject.subjectId,
+        } satisfies SourceProcessingAdmissionRow;
       });
-      return {
-        firstAdmittedAt: iso(period.firstAdmittedAt),
-        lastAdmittedAt: iso(period.lastAdmittedAt),
-        role: subject.role,
-        subjectId: input.subjectId,
-      } satisfies SourceProcessingAdmissionRow;
     }),
     create: Effect.fn('SourceProcessingAuthorizationRepository.create')(
       function* create(authorization, actionInvocationId) {
@@ -365,6 +410,39 @@ const makeRepository = (
           })
           .pipe(Effect.mapError(persistenceFailure('Source Processing Authorization could not be recorded')));
         return authorization;
+      },
+    ),
+    createSourceSubjects: Effect.fn('SourceProcessingAuthorizationRepository.createSourceSubjects')(
+      function* createSourceSubjects(subjects) {
+        const values = yield* Effect.forEach(
+          subjects,
+          Effect.fnUntraced(function* subjectRow(record) {
+            if (record.subject.kind !== 'SOURCE_ASSERTED' || record.subjectRef.tenantId !== scope.tenantId) {
+              return yield* conflict('A source route admits only subjects its own source records assert');
+            }
+            return {
+              createdAt: date(record.createdAt),
+              legalEntityId: scope.legalEntityId,
+              privacySubjectId: record.subjectRef.resourceId,
+              sourceIdentityKey: sourceProcessingIdentityKey(record.subject.source),
+              subjectKind: record.subject.kind,
+              subjectRecord: yield* Schema.encodeEffect(PrivacySubjectRecordSchema)(record).pipe(
+                Effect.mapError(persistenceFailure('Source subject could not be encoded')),
+              ),
+              tenantId: scope.tenantId,
+              updatedAt: date(record.updatedAt),
+            };
+          }),
+          { concurrency: 1 },
+        );
+        // The source identity is unique per company, so a record another writer bound first refuses the whole set.
+        if (values.length > 0) {
+          yield* transaction
+            .insert(privacySubjects)
+            .values(values)
+            .pipe(Effect.mapError(persistenceFailure('Source subjects could not be created')));
+        }
+        return yield* Effect.void;
       },
     ),
     end: Effect.fn('SourceProcessingAuthorizationRepository.end')(
@@ -436,23 +514,11 @@ const makeRepository = (
           : Option.none();
       },
     ),
-    sourceSubjectId: Effect.fn('SourceProcessingAuthorizationRepository.sourceSubjectId')(
-      function* sourceSubjectId(source) {
-        const [row] = yield* transaction
-          .select({ id: privacySubjects.privacySubjectId })
-          .from(privacySubjects)
-          .where(
-            and(
-              eq(privacySubjects.tenantId, scope.tenantId),
-              eq(privacySubjects.legalEntityId, scope.legalEntityId),
-              eq(privacySubjects.sourceIdentityKey, sourceProcessingIdentityKey(source)),
-            ),
-          )
-          .limit(1)
-          .pipe(Effect.mapError(persistenceFailure('Source subject could not be resolved')));
-        return Option.fromUndefinedOr(row?.id);
-      },
-    ),
+    sourceSubjectId: (source) =>
+      subjectIdsOf([source]).pipe(
+        Effect.map((subjectIds) => Option.fromUndefinedOr(subjectIds.get(sourceProcessingIdentityKey(source)))),
+      ),
+    sourceSubjectIds: subjectIdsOf,
   });
 };
 

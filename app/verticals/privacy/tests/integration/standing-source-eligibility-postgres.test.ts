@@ -225,8 +225,7 @@ it.live('checks standing source-route authorization against the native Privacy l
             actionInvocationId: yield* nextId(),
             admittedAt: fixture.from,
             authorizationId: fixture.authorization.authorizationRef.resourceId,
-            sources: [{ role: 'SUBJECT', source: { ...fixture.route, recordId } }],
-            subjectId,
+            items: [{ sources: [{ role: 'SUBJECT', source: { ...fixture.route, recordId } }], subjectId }],
           });
         }
       }),

@@ -223,6 +223,10 @@ export const sourceProcessingIdentityKey = (source: PrivacySourceRecordIdentity)
     routeRef: source.routeRef,
   });
 
+type SourceRouteIdentity = Pick<PrivacySourceRecordIdentity, 'issuer' | 'namespace' | 'routeRef'>;
+const sameSourceRoute = (left: SourceRouteIdentity, right: SourceRouteIdentity): boolean =>
+  left.issuer === right.issuer && left.namespace === right.namespace && left.routeRef === right.routeRef;
+
 export const sourceIsOnRoute = (route: SourceProcessingRoute, source: Omit<PrivacySourceRecordIdentity, 'recordId'>) =>
   source.issuer === route.issuer &&
   source.namespace === route.namespace &&
@@ -340,7 +344,7 @@ export const EndSourceProcessingAuthorizationPayloadSchema = Schema.Struct({
  * The source record of one person or organization and the child records that describe the same subject (its
  * contacts, addresses and memberships). Children share the subject; a different source record never does.
  */
-export const AdmitSourceProcessingSubjectPayloadSchema = Schema.Struct({
+const SourceProcessingSubjectItemSchema = Schema.Struct({
   childSources: Schema.Array(PrivacySourceRecordIdentitySchema).check(Schema.isMaxLength(256)),
   /** For ERP membership, the exact customer record Commerce resolved before the assertion was planned. */
   membershipCustomer: Schema.optionalKey(PrivacySourceRecordIdentitySchema),
@@ -350,40 +354,59 @@ export const AdmitSourceProcessingSubjectPayloadSchema = Schema.Struct({
       resourceId: Schema.toEncoded(Uuid.pipe(Schema.brand('PrivacySourceTargetId'))),
     }),
   ),
-  preparation: Schema.optionalKey(SourceChildPreparationSchema),
   source: PrivacySourceRecordIdentitySchema,
 }).check(
-  Schema.makeFilter(({ childSources, membershipCustomer, membershipProfile, source }) => {
-    if (
-      // The customer's record type is the one its own route authorizes; the admission checks it on that route.
-      (membershipCustomer !== undefined && membershipProfile === undefined) ||
-      (source.recordType === 'CUSTOMER_GROUP_MEMBERSHIP') !== (membershipProfile !== undefined) ||
-      (membershipProfile !== undefined && childSources.length !== 0) ||
-      [source, ...childSources].some((entry) => entry.recordType === 'CUSTOMER_GROUP') ||
-      childSources.some((entry) => entry.recordType === 'CUSTOMER_GROUP_MEMBERSHIP')
-    ) {
-      return 'A group is not a person; a membership requires a single owner-bound Profile';
+  Schema.makeFilter(({ childSources, membershipCustomer, membershipProfile, source }) =>
+    // The customer's record type is the one its own route authorizes; the admission checks it on that route.
+    (membershipCustomer !== undefined && membershipProfile === undefined) ||
+    (source.recordType === 'CUSTOMER_GROUP_MEMBERSHIP') !== (membershipProfile !== undefined) ||
+    (membershipProfile !== undefined && childSources.length !== 0) ||
+    [source, ...childSources].some((entry) => entry.recordType === 'CUSTOMER_GROUP') ||
+    childSources.some((entry) => entry.recordType === 'CUSTOMER_GROUP_MEMBERSHIP')
+      ? 'A group is not a person; a membership requires a single owner-bound Profile'
+      : undefined,
+  ),
+);
+
+/** The most subjects one admission takes: above every unit an integration cuts a request into. */
+export const SOURCE_PROCESSING_SUBJECT_SET_MAX = 256;
+
+/**
+ * The subjects of one unit of a source route, admitted together or not at all. Each item is one subject of its own.
+ * Child records and memberships are only prepared, for the one native admission the preparation names; subjects
+ * without them are admitted without a preparation.
+ */
+export const AdmitSourceProcessingSubjectsPayloadSchema = Schema.Struct({
+  items: Schema.Array(SourceProcessingSubjectItemSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(SOURCE_PROCESSING_SUBJECT_SET_MAX),
+  ),
+  preparation: Schema.optionalKey(SourceChildPreparationSchema),
+}).check(
+  Schema.makeFilter(({ items }) => {
+    const sources = items.flatMap(({ childSources, source }) => [source, ...childSources]);
+    if (new Set(sources.map(sourceProcessingIdentityKey)).size !== sources.length) {
+      return 'Subject and child sources are distinct from each other';
     }
-    const keys = [source, ...childSources].map(sourceProcessingIdentityKey);
-    if (new Set(keys).size !== keys.length) {
-      return 'Child sources are distinct from each other and from the subject source';
-    }
-    return childSources.every(
-      (child) =>
-        child.issuer === source.issuer && child.namespace === source.namespace && child.routeRef === source.routeRef,
-    )
+    const [first] = sources;
+    return first !== undefined && sources.every((source) => sameSourceRoute(source, first))
       ? undefined
-      : 'Child sources come from the same source route as their subject';
+      : 'The subjects and child sources of one admission come from one source route';
   }),
 );
 
-/** Which subject a source record of an authorization resolves to, and when the route last used it. */
-export const SourceProcessingAdmissionSchema = Schema.Struct({
+/** Which subject each source record of an authorization resolves to, in request order, and when the route used it. */
+export const SourceProcessingAdmissionsSchema = Schema.Struct({
   authorizationRef: SourceProcessingAuthorizationRefSchema,
-  bindingCommitments: Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))),
-  childSources: AdmitSourceProcessingSubjectPayloadSchema.fields.childSources,
-  firstAdmittedAt: PrivacyIsoTimestampSchema,
-  lastAdmittedAt: PrivacyIsoTimestampSchema,
-  source: PrivacySourceRecordIdentitySchema,
-  subjectRef: PrivacySubjectRefSchema,
+  items: Schema.Array(
+    Schema.Struct({
+      /** One for each child record of the item, in its order; for a membership, the one of its own record. */
+      bindingCommitments: Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))),
+      childSources: SourceProcessingSubjectItemSchema.fields.childSources,
+      firstAdmittedAt: PrivacyIsoTimestampSchema,
+      lastAdmittedAt: PrivacyIsoTimestampSchema,
+      source: PrivacySourceRecordIdentitySchema,
+      subjectRef: PrivacySubjectRefSchema,
+    }),
+  ).check(Schema.isMaxLength(SOURCE_PROCESSING_SUBJECT_SET_MAX)),
 });

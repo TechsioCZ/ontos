@@ -14,8 +14,8 @@ import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner
 // <generated-module-manifest-imports>
 import { acknowledgePrivacyNoticeAction } from './src/actions/acknowledge-privacy-notice.action.ts';
 import { addProcessingPurposeVersionAction } from './src/actions/add-processing-purpose-version.action.ts';
-import { admitSourceProcessingSubjectAction } from './src/actions/admit-source-processing-subject.action.ts';
-import { AdmitSourceProcessingSubjectActionApi } from './shared/apis/admit-source-processing-subject-action.ts';
+import { AdmitSourceProcessingSubjectsActionApi } from './shared/apis/admit-source-processing-subjects-action.ts';
+import { admitSourceProcessingSubjectsAction } from './src/actions/admit-source-processing-subjects.action.ts';
 import { ApplicabilityDecisionsApi } from './shared/apis/applicability-decisions.ts';
 import { assignDsrResolverAction } from './src/actions/assign-dsr-resolver.action.ts';
 import { assignLegalBasisAction } from './src/actions/assign-legal-basis.action.ts';
@@ -137,7 +137,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       // <generated-module-manifest-actions>
       acknowledgePrivacyNoticeAction,
       addProcessingPurposeVersionAction,
-      admitSourceProcessingSubjectAction,
+      admitSourceProcessingSubjectsAction,
       assignDsrResolverAction,
       assignLegalBasisAction,
       assignPrivacyResponsibilityAction,
@@ -182,7 +182,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
     ],
     api: {
       // <generated-module-manifest-apis>
-      'admit-source-processing-subject-action': AdmitSourceProcessingSubjectActionApi,
+      'admit-source-processing-subjects-action': AdmitSourceProcessingSubjectsActionApi,
       'applicability-decisions': ApplicabilityDecisionsApi,
       'bind-pre-verification-subject-action': BindPreVerificationSubjectActionApi,
       'current-consent': CurrentConsentApi,
@@ -214,9 +214,9 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       {
-        apiKey: 'admit-source-processing-subject-action',
-        operationKey: 'admitSourceProcessingSubjectAction.execute',
-        registration: admitSourceProcessingSubjectAction,
+        apiKey: 'admit-source-processing-subjects-action',
+        operationKey: 'admitSourceProcessingSubjectsAction.execute',
+        registration: admitSourceProcessingSubjectsAction,
       },
       {
         apiKey: 'bind-pre-verification-subject-action',
@@ -554,7 +554,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       },
       {
         condition: currentPersonCondition,
-        entrypointKey: 'privacy.core.admit-source-processing-subject',
+        entrypointKey: 'privacy.core.admit-source-processing-subjects',
         evidence: [currentPersonEvidence],
         key: 'privacy.core.requirement.admit-profile-subject',
         provider: {

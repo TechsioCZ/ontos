@@ -29,7 +29,7 @@ route an operator enrolled is left alone: enable it again from the company's Int
 inventory.
 
 A person, and a contact or saved address of any customer, is personal data: the admission first admits its Privacy
-subject (`privacy.core.admit-source-processing-subject`), which requires an active Privacy source-processing
+subject (`privacy.core.admit-source-processing-subjects`), which requires an active Privacy source-processing
 authorization of the customers route (`symmy-akros` / `akros-erp` / route `5158ef08-…`) granting `integration.symmy`
 `CUSTOMER_SOURCE_INTAKE` and listing both identities the intake runs as: the integration principal (`api_key`) and the
 native Privacy receiver, the one holder of `privacy.core.source-processing-check` (`system`). Privacy checks every
@@ -107,10 +107,21 @@ run):
 | 20,000 products, batch 16, submit concurrency 4                                    | 312.1 s | 64.08 products/s | 48.0 s    | 20,000 accepted effects; identifier, name and one variant identifier, no variant SKU.        |
 | 1,024 products with `ONTOS_PRODUCT_BENCH_VARIANT_SKU=true`, batch 8, concurrency 4 | 37.1 s  | 27.63 products/s | 4.9 s     | 2,048 accepted effects; extrapolated 20,000 ≈ 12 min.                                        |
 
-The customer path costs three owner Actions per customer (`create-party`, `counterparty-customer-onboard`,
-`ensure-retail-customer-profile`) plus one Privacy subject admission and one Privacy eligibility check per customer.
+The customer run above was measured when the job worker sent every step of every customer in an owner Action of its own:
+three per customer (create the Party, onboard the counterparty, create the retail or purchasing profile). It now sends
+the steps of one operation that are ready together in one bulk owner Action, one to 16 in a call
+([`symmy-bulk-owner-operations.ts`](../../verticals/symmy-integration/shared/domain/symmy-bulk-owner-operations.ts)). A
+request is cut into jobs of 16 plan items first: 16 persons are one job and three owner calls instead of 48, 16
+companies are two jobs of eight and six calls instead of 48. A contact point or an address is a plan item and an owner
+Action of its own, and so is a changed company name; admission still asks Privacy about every item. The benchmark has
+not been repeated since.
+
 Every owner Action runs in a transaction holding Core's tenant-wide write lock (`ModuleStateGate.recheckWrite` locks
 `core.tenants FOR NO KEY UPDATE`), so worker concurrency above 4 thrashes the lock queue and slows the import (a local
-512-customer run took 95.4 s at concurrency 8 versus 88.8 s at concurrency 4). Raising the customer import above
-~6 customers/s needs bulk owner Actions (one transaction per batch of customers), not a larger Symmy batch or more
-worker concurrency.
+512-customer run took 95.4 s at concurrency 8 versus 88.8 s at concurrency 4). Fewer owner calls make an import faster;
+more worker concurrency does not.
+
+Every effect of a bulk call holds that call's key and its list of effects in `symmy_integration.job_effects.owner_call`.
+Core records the call once, under that key, so look an invocation up by `owner_call->>'idempotencyKey'`; an effect
+without a call was sent alone, under its effect id. A lost reply is recovered by sending the same call again, which Core
+answers from its saved reply.

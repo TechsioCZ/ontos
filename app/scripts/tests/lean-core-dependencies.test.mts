@@ -43,6 +43,13 @@ for (const [importer, suffixes] of [
     ],
   ],
   [
+    'verticals/symmy-integration/src/services/symmy-bulk-owner-calls.ts',
+    [
+      'create-counterparty-purchasing-profiles-bulk-action/client',
+      'ensure-retail-customer-profiles-bulk-action/client',
+    ],
+  ],
+  [
     'apps/shell-super-app/api/symmy/source-read-projections.ts',
     [
       'customer-profile-ico/client',

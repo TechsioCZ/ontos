@@ -186,6 +186,8 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
         en: 'Create a partner purchasing profile',
       },
     },
+    // Integration engines carry their items' keys; an agent creates one profile at a time.
+    'create-counterparty-purchasing-profiles-bulk': OntosMcpHidden,
     'create-customer-group': {
       title: {
         cs: 'Vytvořit zákaznickou skupinu',

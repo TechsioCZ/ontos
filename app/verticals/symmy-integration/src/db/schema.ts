@@ -21,6 +21,7 @@ import type {
   SymmyFixtureExecutionPlan,
   SymmyPinnedEffect,
   SymmyPinnedJobPlan,
+  SymmyOwnerCall,
   SymmyOwnerReceipt,
 } from '../../shared/domain/symmy-job-execution.ts';
 import { Schema } from 'effect';
@@ -546,6 +547,8 @@ export const symmyJobEffects = symmyIntegrationSchema.table.withRLS(
     leaseUntil: timestamp('lease_until', { withTimezone: true }),
     outcome: jsonb('outcome').$type<SymmyExecutionOutcome>(),
     ownerAuthContextRef: text('owner_auth_context_ref'),
+    /** The bulk owner call the pinned request belongs to; none for a request that is this effect's alone. */
+    ownerCall: jsonb('owner_call').$type<SymmyOwnerCall>(),
     ownerExecutorPrincipalId: uuid('owner_executor_principal_id'),
     ownerInvocationId: uuid('owner_invocation_id'),
     ownerReceipt: jsonb('owner_receipt').$type<SymmyOwnerReceipt>(),

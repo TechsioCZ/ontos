@@ -68,6 +68,7 @@ import { CounterpartyOrderHistoryDetailApi } from './apis/counterparty-order-his
 import { CreateApprovalHierarchyActionApi } from './apis/create-approval-hierarchy-action.ts';
 import { CreateCounterpartyAccessInvitationActionApi } from './apis/create-counterparty-access-invitation-action.ts';
 import { CreateCounterpartyPurchasingProfileActionApi } from './apis/create-counterparty-purchasing-profile-action.ts';
+import { CreateCounterpartyPurchasingProfilesBulkActionApi } from './apis/create-counterparty-purchasing-profiles-bulk-action.ts';
 import { CreateCustomerGroupActionApi } from './apis/create-customer-group-action.ts';
 import { CreatePurchaseProposalRevisionActionApi } from './apis/create-purchase-proposal-revision-action.ts';
 import { CustomerArchiveApi } from './apis/customer-archive.ts';
@@ -385,6 +386,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CreateApprovalHierarchyActionApi
   | typeof CreateCounterpartyAccessInvitationActionApi
   | typeof CreateCounterpartyPurchasingProfileActionApi
+  | typeof CreateCounterpartyPurchasingProfilesBulkActionApi
   | typeof CreateCustomerGroupActionApi
   | typeof CreatePurchaseProposalRevisionActionApi
   | typeof CustomerArchiveApi
@@ -595,6 +597,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(CreateApprovalHierarchyActionApi)
   .addHttpApi(CreateCounterpartyAccessInvitationActionApi)
   .addHttpApi(CreateCounterpartyPurchasingProfileActionApi)
+  .addHttpApi(CreateCounterpartyPurchasingProfilesBulkActionApi)
   .addHttpApi(CreateCustomerGroupActionApi)
   .addHttpApi(CreatePurchaseProposalRevisionActionApi)
   .addHttpApi(CustomerArchiveApi)
