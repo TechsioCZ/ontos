@@ -302,6 +302,7 @@ Wording and error contract:
 5. Approve or change every entry marked `proposed` in the
    [error catalogue](../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts).
    **Answered 2 December 2026 by the requester; that is not a Product Owner approval (AD-4). The entries keep the `proposed` marker in code and wait for Product Owner approval:** `ACTION_IDEMPOTENCY_KEY_REQUIRED`, `CUSTOMER_DATA_NOT_FOUND`, `CUSTOMER_SESSION_INVALID`, `CUSTOMER_SESSION_REQUIRED`, `MARKET_UNAVAILABLE_FOR_SELECTION`, `STOREFRONT_CHANNEL_FORBIDDEN`, `STOREFRONT_CONFIGURATION_UNAVAILABLE` (added 2 December 2026, d24r-07, never asked), `STOREFRONT_NOT_CURRENT`, `STOREFRONT_NOT_PERMITTED`.
+   Added 25 December 2026 (#2355), marked `proposed` in the same catalogue and never asked: `CUSTOMER_ENROLLMENT_NOT_FOUND`, `ORIGIN_NOT_ALLOWED`, `SEARCH_RESTART_REQUIRED`, `SEARCH_UNAVAILABLE`. **All 13 are open, each waiting for the Product Owner to approve its Czech text or give another one.** The catalogue is the only source of the wording, so no text is copied here; the codes, statuses and recovery stay as they are whatever the answer.
 6. A repeated key whose commit is stored answers the original success again; #1423/#1427 describe
    `ACTION_ALREADY_COMMITTED`, which now appears only when the owner cannot replay. Accept? **Answered by the requester, 2 December 2026: accepted.**
 7. "Read Current state" replaces resolving the original invocation. Accept for Launch? **Answered by the requester,
