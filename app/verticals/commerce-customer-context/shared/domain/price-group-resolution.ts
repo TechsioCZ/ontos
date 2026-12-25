@@ -1,5 +1,5 @@
 /* eslint-disable effect-native/no-manual-tag-comparison -- These checks narrow external catalog and persisted assignment discriminants into exact public resolution outcomes; expires: 2027-03-01. */
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import type {
   CommerceCustomerProfileTarget,
   CustomerPriceGroupAssignment,
@@ -27,6 +27,31 @@ const broken = (
   reason: outcome._tag,
 });
 
+const currentAssignmentsAt = (
+  profile: CommerceCustomerProfileTarget,
+  assignments: readonly CustomerPriceGroupAssignment[],
+  effectiveAt: PriceGroupInstant,
+) =>
+  assignments.filter(
+    (assignment) =>
+      sameProfileTarget(profile, assignment.profile) && isCustomerPriceGroupAssignmentCurrent(assignment, effectiveAt),
+  );
+
+/** The resolution the owner's own set already decides. `none`: exactly one Current assignment, which the Catalog decides. */
+export const resolveCustomerPriceGroupWithoutCatalog = (
+  profile: CommerceCustomerProfileTarget,
+  assignments: readonly CustomerPriceGroupAssignment[],
+  effectiveAt: PriceGroupInstant,
+): Option.Option<Extract<CustomerPriceGroupResolution, { readonly _tag: 'INCONSISTENT' | 'NONE' }>> => {
+  const current = currentAssignmentsAt(profile, assignments, effectiveAt);
+  if (current.length === 0) {
+    return Option.some({ _tag: 'NONE' });
+  }
+  return current.length > 1
+    ? Option.some({ _tag: 'INCONSISTENT', currentAssignmentCount: current.length })
+    : Option.none();
+};
+
 /**
  * Resolves one profile at a caller-supplied trusted operation time. Catalog failures remain errors:
  * they must never be collapsed into NONE, because that would silently grant default pricing.
@@ -38,20 +63,12 @@ export const resolveCustomerPriceGroupAt = Effect.fn('CustomerPriceGroup.resolve
     effectiveAt: PriceGroupInstant,
     catalog: PriceGroupCatalogPort,
   ) {
-    const current = assignments.filter(
-      (assignment) =>
-        sameProfileTarget(profile, assignment.profile) &&
-        isCustomerPriceGroupAssignmentCurrent(assignment, effectiveAt),
-    );
-
-    if (current.length === 0) {
-      return { _tag: 'NONE' } as const;
-    }
-    if (current.length > 1) {
-      return { _tag: 'INCONSISTENT', currentAssignmentCount: current.length } as const;
+    const decided = resolveCustomerPriceGroupWithoutCatalog(profile, assignments, effectiveAt);
+    if (Option.isSome(decided)) {
+      return decided.value;
     }
 
-    const [assignment] = current;
+    const [assignment] = currentAssignmentsAt(profile, assignments, effectiveAt);
     if (assignment === undefined) {
       return { _tag: 'NONE' } as const;
     }
