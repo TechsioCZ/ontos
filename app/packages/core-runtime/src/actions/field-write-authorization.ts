@@ -95,8 +95,6 @@ export interface FieldWriteAuthorizationInput<Payload> {
   readonly target?: AccessRecordTarget;
 }
 
-const NO_FIELD_WRITE_GROUPS: readonly AccessFieldGroup[] = Object.freeze([]);
-
 const approvedOrDenied = (outcome: AccessDecision['outcome']): 'allowed' | 'denied' | 'unavailable' => {
   if (outcome === 'UNAVAILABLE') {
     return 'unavailable';
@@ -104,22 +102,13 @@ const approvedOrDenied = (outcome: AccessDecision['outcome']): 'allowed' | 'deni
   return outcome === 'ALLOWED' ? 'allowed' : 'denied';
 };
 
-const refusalOf = <Payload>(
+/** The refusal of the governed paths this payload writes and this caller may not. */
+const refusalOf = (
   denied: readonly { readonly decision: AccessDecision; readonly group: AccessFieldGroup }[],
-  payload: Payload,
-): ActionPermissionDenied | undefined => {
-  const written = denied.flatMap(({ decision, group }) => {
-    const paths = writtenFieldPaths(group, payload);
-    return paths.length === 0 ? [] : [{ decision, paths }];
-  });
-  if (written.length === 0) {
-    // Every governed field this caller may not write is absent from this payload, so nothing to
-    // refuse: the Action's other fields stay writable (O74).
-    return undefined;
-  }
-  const reasons = [...new Set(written.flatMap(({ decision }) => decision.reasons.map(({ code }) => code)))];
-  const fields = written.flatMap(({ paths }) => paths.map((segments) => segments.join('.')));
-  return written.some(({ decision }) => decision.outcome === 'NEEDS_APPROVAL')
+): ActionPermissionDenied => {
+  const reasons = [...new Set(denied.flatMap(({ decision }) => decision.reasons.map(({ code }) => code)))];
+  const fields = denied.flatMap(({ group }) => group.fields);
+  return denied.some(({ decision }) => decision.outcome === 'NEEDS_APPROVAL')
     ? new ActionPermissionDenied({
         code: 'action_approval_required',
         reason: `This Action needs an approved mandate to write ${fields.join(', ')}`,
@@ -138,13 +127,15 @@ const refusalOf = <Payload>(
  * Field access rides the parent read it belongs to: on a record-scoped Action that is the Action's
  * own capability with the record it acts on, and on a scope-wide Action it is the same capability
  * decided scope-wide in this same scope, with no record to name. The engine evaluates each group and
- * its parent read in one snapshot; only a capability the caller really writes is refused, so an
+ * its parent read in one snapshot; only a path the payload really writes is asked about, so an
  * Action that governs one sensitive field keeps every other field writable for the same caller.
  */
 export const authorizeDeclaredFieldWrites = <Payload>(
   input: FieldWriteAuthorizationInput<Payload>,
 ): Effect.Effect<FieldWriteAuthorization> => {
-  const groups = input.groups.length === 0 ? NO_FIELD_WRITE_GROUPS : individualFieldPaths(input.groups);
+  const groups = individualFieldPaths(input.groups).filter(
+    (group) => writtenFieldPaths(group, input.payload).length > 0,
+  );
   if (groups.length === 0) {
     return Effect.succeed({ outcome: 'allowed' });
   }
@@ -182,11 +173,7 @@ export const authorizeDeclaredFieldWrites = <Payload>(
         const group = groups[index];
         return group === undefined || approvedOrDenied(decision.outcome) !== 'denied' ? [] : [{ decision, group }];
       });
-      if (denied.length === 0) {
-        return { outcome: 'allowed' };
-      }
-      const failure = refusalOf(denied, input.payload);
-      return failure === undefined ? { outcome: 'allowed' } : { failure, outcome: 'denied' };
+      return denied.length === 0 ? { outcome: 'allowed' } : { failure: refusalOf(denied), outcome: 'denied' };
     }),
   );
 };
