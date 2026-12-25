@@ -75,6 +75,8 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
       Layer.succeed(AccessIntent, ports.intent),
       Layer.succeed(AccessPrincipalKindSource, {
         readKind: (query, transaction) => {
+          expect(query.scope.tenantId).toBe(tenantId);
+          expect(query.principalId).toBe(principalId);
           kindQueries.push(query);
           return ports.principalKinds.readKind(query, transaction);
         },
