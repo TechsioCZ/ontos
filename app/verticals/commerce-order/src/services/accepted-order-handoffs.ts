@@ -1,3 +1,4 @@
+import { shippingChargeOf } from './accepted-order-facts.ts';
 import { OriginalRecipientBindingSchema } from '@app/communications-contracts/communication-request';
 import { Effect, Match, Predicate, Schema } from 'effect';
 import { isAcceptedPurchaseValid } from '../../shared/domain/accepted-purchase.ts';
@@ -144,7 +145,7 @@ export const acceptedOrderHandoff = Effect.fn('AcceptedOrder.handoff')(function*
         paymentTerms: payment.resolution,
         pricing: commercial.pricing,
         purpose,
-        shippingCharge: delivery?.price,
+        shippingCharge: delivery === null ? undefined : shippingChargeOf(delivery),
         source: 'ORDER_SNAPSHOT',
         tax: tax.handoff.outcome,
       } as const;
@@ -178,7 +179,7 @@ export const acceptedOrderHandoff = Effect.fn('AcceptedOrder.handoff')(function*
           payable,
           prices: commercial.pricing.lines,
           purpose,
-          shippingCharge: delivery?.price,
+          shippingCharge: delivery === null ? undefined : shippingChargeOf(delivery),
           target,
         }) as const,
     ),

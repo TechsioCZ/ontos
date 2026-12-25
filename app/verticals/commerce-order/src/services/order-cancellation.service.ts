@@ -2,14 +2,20 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, eq, sum } from 'drizzle-orm';
 import { BigDecimal as Decimal, Effect, Schema } from 'effect';
-import { balanceQuantity, CancellationRejected } from '../../shared/actions/cancel-unshipped.ts';
+import {
+  balanceQuantity,
+  CancellationRejected,
+  CancelUnshippedPayloadSchema,
+} from '../../shared/actions/cancel-unshipped.ts';
 import type { Cancellation } from '../../shared/actions/cancel-unshipped.ts';
 import { orderCancellations as changes } from '../db/order-cancellations.ts';
 import { loadCancellableLine } from './direct-order-persistence.ts';
 
 type Line = Pick<Cancellation, 'orderId' | 'lineId'> & { legalEntityId: string; tenantId: string };
-type Dispatch = Line &
-  Pick<Cancellation, 'dispatchRevision' | 'shipped' | 'unit'> & { protectedThroughCommit: boolean };
+type Observation = Line & Pick<Cancellation, 'dispatchRevision' | 'shipped' | 'unit'>;
+type Dispatch = Observation & { protectedThroughCommit: boolean };
+/** A read never acquires the commit protection required by the Action. */
+export type ReadDispatch = (line: Line) => Effect.Effect<Observation, CancellationRejected>;
 /** Fulfillment must exclude dispatch of these units until the Order transaction commits. */
 export type Fulfillment = (line: Line) => Effect.Effect<Dispatch, CancellationRejected>;
 const unavailable = (cause?: unknown) =>
@@ -37,6 +43,15 @@ export const quantityText = (amount: Decimal.BigDecimal) => {
   return `${padded.slice(0, -scale)}.${padded.slice(-scale)}`;
 };
 
+export const matchesDispatch = (dispatch: Observation, line: Line, unit: string) =>
+  dispatch.tenantId === line.tenantId &&
+  dispatch.legalEntityId === line.legalEntityId &&
+  dispatch.orderId === line.orderId &&
+  dispatch.lineId === line.lineId &&
+  dispatch.unit === unit &&
+  Schema.is(CancelUnshippedPayloadSchema.fields.dispatchRevision)(dispatch.dispatchRevision) &&
+  valid(dispatch.shipped);
+
 export const cancellationBalance = Effect.fn('Order.cancellationBalance')(function* balance(
   request: Cancellation,
   line: Line,
@@ -46,12 +61,7 @@ export const cancellationBalance = Effect.fn('Order.cancellationBalance')(functi
 ) {
   if (
     !dispatch.protectedThroughCommit ||
-    dispatch.tenantId !== line.tenantId ||
-    dispatch.legalEntityId !== line.legalEntityId ||
-    dispatch.orderId !== line.orderId ||
-    dispatch.lineId !== line.lineId ||
-    dispatch.unit !== original.unit ||
-    !valid(dispatch.shipped) ||
+    !matchesDispatch(dispatch, line, original.unit) ||
     !valid(previous) ||
     !valid(original.quantity)
   ) {

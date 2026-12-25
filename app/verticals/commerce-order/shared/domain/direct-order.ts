@@ -8,6 +8,7 @@ import {
   isAcceptedPricingValid,
   PreparedPricingSchema,
   preparedPricingOf,
+  requiresPricingHandoff,
 } from './accepted-pricing.ts';
 
 const id = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(256));
@@ -177,8 +178,9 @@ const matches = (line: Line) => (item: DirectBundle['prospective'][number] | Com
 export const validDirectPurchase = (bundle: DirectBundle, binding: DirectBinding) => {
   const { commercial, orderCommitmentTime, prospective, purchase } = bundle;
   return (
-    (bundle.preparedPricing === undefined ||
-      (preparedPricingOf(bundle) !== undefined && bundle.preparedPricing.cartCandidateHash === bundle.candidateHash)) &&
+    (bundle.preparedPricing === undefined
+      ? !requiresPricingHandoff(commercial.pricing)
+      : preparedPricingOf(bundle) !== undefined) &&
     DateTime.formatIso(purchase.operationTime) === orderCommitmentTime &&
     purchase.tenantId === binding.tenantId &&
     purchase.legalEntityId === binding.legalEntityId &&

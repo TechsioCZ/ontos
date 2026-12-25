@@ -127,10 +127,28 @@ export const preparedPricingOf = (bundle: DirectBundle): typeof PreparedPricingS
     : undefined;
 };
 
+// The controlled Current receipt only attests unadjusted merchandise. Contributions, even
+// offsetting ones, require the Pricing owner's complete calculation and allocation evidence.
+export const requiresPricingHandoff = ({
+  breakdown,
+  lines,
+  promotionResultRef,
+}: (typeof gateCurrent.Type)['pricing']) =>
+  promotionResultRef !== undefined ||
+  [
+    breakdown.promotionAllocationTotal,
+    breakdown.pricingOwnedDiscountTotal,
+    breakdown.commercialFeeTotal,
+    breakdown.zeroFloorAdjustmentTotal,
+    breakdown.pricingLineRoundingAdjustmentTotal,
+  ].some(({ amount }) => amount !== '0') ||
+  lines.some(({ roundingAdjustment }) => roundingAdjustment.amount !== '0');
+
 const matchesGate = (pricing: typeof gateCurrent.Type, bundle: DirectBundle, binding: DirectBinding, now: string) => {
   const { commercial, orderCommitmentTime } = bundle;
   return (
     bundle.preparedPricing === undefined &&
+    !requiresPricingHandoff(commercial.pricing) &&
     pricing.attemptId === binding.attemptId &&
     pricing.bundleId === binding.bundleId &&
     pricing.bundleHash === binding.bundleHash &&
@@ -165,6 +183,41 @@ const buyerMatches = (
           (buyer.kind === 'COUNTERPARTY' &&
             subject.authorizationSubject.counterpartyRef.resourceId === buyer.counterpartyId));
 };
+const promotionMatches = (
+  expected: DirectBundle['commercial'],
+  terms: (typeof PricingAcceptedOrderHandoffWireSchema.Type)['terms'],
+) => {
+  const { promotionComposition } = terms.sourceEvidence.preRound.rawComposition;
+  const { promotionResultRef } = expected.pricing;
+  if (
+    promotionComposition.kind === 'PROMOTION_NOT_SELECTED' ||
+    promotionComposition.composition.promotion.outcome !== 'PROMOTION_APPLIED'
+  ) {
+    return promotionResultRef === undefined || expected.delivery?.origin.kind === 'PROMOTION';
+  }
+  // The replay proof identifies the applied merchandise result, distinct from an Attempt usage proof.
+  return promotionComposition.composition.currentnessEvidence.replay.proofId === promotionResultRef;
+};
+
+const lineageMatches = (
+  lineage: (typeof PricingAcceptedOrderHandoffWireSchema.Type)['lineage'],
+  bundle: DirectBundle,
+  binding: DirectBinding,
+) => {
+  const { commercial, preparedPricing } = bundle;
+  return (
+    lineage.attemptRef === binding.attemptId &&
+    lineage.decisionBundleRef === binding.bundleId &&
+    lineage.decisionBundleHash === binding.bundleHash &&
+    lineage.decisionBundleVersion === bundle.bundleVersion &&
+    (lineage.kind === 'CURRENT_TO_CONFIRMATION'
+      ? preparedPricing?.quotationRef === undefined
+      : preparedPricing?.quotationRef === lineage.quotationRef &&
+        commercial.pricingResultId === lineage.quotationRef &&
+        commercial.pricingResultRevision === 1)
+  );
+};
+
 export const isAcceptedPricingValid = (
   pricing: typeof AcceptedPricingSchema.Type,
   bundle: DirectBundle,
@@ -196,12 +249,9 @@ export const isAcceptedPricingValid = (
   const expected = commercial.pricing;
   return (
     buyerMatches(purchase, terms) &&
+    promotionMatches(commercial, terms) &&
+    lineageMatches(lineage, bundle, binding) &&
     confirmation.issuedAt < frozen.validUntil &&
-    lineage.attemptRef === binding.attemptId &&
-    lineage.decisionBundleRef === binding.bundleId &&
-    lineage.decisionBundleHash === binding.bundleHash &&
-    lineage.decisionBundleVersion === bundle.bundleVersion &&
-    (lineage.kind === 'CURRENT_TO_CONFIRMATION' ? undefined : lineage.quotationRef) === frozen.quotationRef &&
     samePurchase(confirmation.binding.purchase, frozen.purchase) &&
     timely(confirmation.issuedAt, acceptedAt, confirmation.expiresAt, orderCommitmentTime, now) &&
     terms.pricingNetCommercialTotal.amount === expected.pricingNetCommercialTotal.amount &&

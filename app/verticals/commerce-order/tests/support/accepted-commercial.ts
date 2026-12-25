@@ -8,8 +8,6 @@ const defaultTime = '2026-12-20T10:00:00.000Z';
 const money = (amount: string) => ({ amount, currency: 'CZK' });
 const priced = (amount: string) => ({ amount, currencyCode: 'CZK' });
 const rational = (numerator: string, denominator = '1') => ({ denominator, numerator });
-const pricingResultId = 'pricing-result-1';
-
 const shippingSourceRef = { revision: 1, shippingAmountId: 'shipping-1' };
 
 const taxRoundingPolicy = { currency: 'CZK', mode: 'ROUND_HALF_UP', precision: '0.01', revision: 1 };
@@ -31,6 +29,20 @@ const scenarios = {
     shipping: '99',
     units: [rounding('227.18', rational('2499', '11'), rational('-1', '550'))],
     vat: '227.18',
+  },
+  cuts: {
+    basis: 'NET',
+    included: '0',
+    line: '100',
+    net: '200',
+    payable: '242',
+    shipping: '0',
+    units: [
+      rounding('21.00', rational('21'), rational('0')),
+      rounding('0.00', rational('0'), rational('0')),
+      rounding('21.00', rational('21'), rational('0')),
+    ],
+    vat: '42.00',
   },
   free: {
     basis: 'GROSS',
@@ -78,15 +90,33 @@ const scenarios = {
     units: [rounding('0.00', rational('0'), rational('0'))],
     vat: '0.00',
   },
+  promotion: {
+    basis: 'GROSS',
+    included: '0',
+    line: '60',
+    net: '60',
+    payable: '72.60',
+    shipping: '0',
+    units: [rounding('12.60', rational('63', '5'), rational('0'))],
+    vat: '12.60',
+  },
 };
 type Scenario = typeof scenarios.card;
+const resultId = (scenario: Scenario) =>
+  scenario === scenarios.promotion ? 'quotation:order-finalization' : 'pricing-result-1';
+
+const lineAmount = (scenario: Scenario, index: number) =>
+  scenario === scenarios.cuts && index === 1 ? '0' : scenario.line;
 const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
   const { buyer, tenantId } = p;
+  const pricingResultId = resultId(scenario);
+  const noDelivery = p.deliveryDestination.result === 'DELIVERY_NOT_REQUIRED';
   const purchaseTaxTotal = money(scenario.vat);
   const rows = p.lines.map((line, index) => {
     const { occurrenceId } = line;
     const { packageOption, set } = line;
     const catalogSelection = {
+      ...(line.configuration.length > 0 && { productConfigurationRef: line.selectionId }),
       productRef: line.product.id,
       variantRef: line.variant.id,
       ...(packageOption && {
@@ -101,7 +131,7 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
     };
     const taxableSupplyUnitId = `unit-${index}`;
     const pricingLineRef = `price-${occurrenceId}`;
-    const ratePercent = index === 0 ? '21' : '12';
+    const ratePercent = noDelivery || index === 0 ? '21' : '12';
     const basisComponent = {
       _tag: 'SHIPPING_ALLOCATION',
       amountBasis: scenario.basis,
@@ -131,12 +161,12 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
           components: [
             {
               _tag: 'LINE_COMMERCIAL_VALUE',
-              amount: rational(scenario.line),
+              amount: rational(lineAmount(scenario, index)),
               amountBasis: 'NET',
               occurrenceId,
               pricingLineRef,
             },
-            basisComponent,
+            ...(noDelivery ? [] : [basisComponent]),
           ],
         },
         taxableSupplyUnit: {
@@ -181,7 +211,7 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
           ? { _tag: 'COUNTERPARTY', counterpartyRef: buyer.counterpartyId }
           : { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: buyer.partyId },
       sellingLegalEntityRef: p.legalEntityId,
-      shippingSourceRef,
+      ...(!noDelivery && { shippingSourceRef }),
       tenantId,
       traceabilityContext:
         buyer.principalId === null
@@ -204,10 +234,12 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
           })),
         }
       : {
-          shippingAllocation: {
-            ownerIssuedShippingAmount: rational(scenario.shipping),
-            unitAllocations: rows.map((row) => row.allocation),
-          },
+          ...(!noDelivery && {
+            shippingAllocation: {
+              ownerIssuedShippingAmount: rational(scenario.shipping),
+              unitAllocations: rows.map((row) => row.allocation),
+            },
+          }),
           units: rows.map((row) => row.unit),
         }),
     taxEvaluationTime: t,
@@ -272,6 +304,7 @@ export const commercialScenario = (
   const { buyer, cartId, cartRevision, submissionId, tenantId } = purchase;
   const binding = { cartId, cartRevision, submissionId };
   const scenario = scenarios[key];
+  const pricingResultId = resultId(scenario);
   const definition = {
     code: 'PREPAID',
     compatibilityId: 'prepaid',
@@ -290,33 +323,44 @@ export const commercialScenario = (
     semantics: { calculationRuleVersion: 2, calendarRule: 'NOT_APPLICABLE', kind: 'IMMEDIATE' },
   };
   return Schema.decodeUnknownSync(AcceptedCommercialSchema)({
-    checkoutNetTax: { card: ['210'], free: ['210'], GROSS: ['21', '12'], NET: [], nonpayer: [] }[key].map(
-      (exactAmount, index) => ({ exactAmount, taxableSupplyUnitId: `unit-${index}` }),
-    ),
-    delivery: {
-      ...binding,
-      amountBasis: scenario.basis,
-      correlationRef: 'delivery-1',
-      destinationRef: purchase.deliveryDestination.evidence.id,
-      language: 'cs',
-      method: 'HOME_DELIVERY',
-      name: 'Kurýr',
-      offerId: 'offer-1',
-      offerRevision: 1,
-      origin: { kind: 'TARIFF', tariffRef: 'tariff-1' },
-      price: money(scenario.shipping),
-      restrictions: [],
-      service: 'STANDARD',
+    checkoutNetTax: {
+      card: ['210'],
+      cuts: [],
+      free: ['210'],
+      GROSS: ['21', '12'],
+      NET: [],
+      nonpayer: [],
+      promotion: ['12.6'],
+    }[key].map((exactAmount, index) => ({ exactAmount, taxableSupplyUnitId: `unit-${index}` })),
+    delivery:
+      purchase.deliveryDestination.result === 'DELIVERY_NOT_REQUIRED'
+        ? null
+        : {
+            ...binding,
+            amountBasis: scenario.basis,
+            correlationRef: 'delivery-1',
+            destinationRef: purchase.deliveryDestination.evidence.id,
+            displayBasis: key === 'nonpayer' ? 'FINAL' : 'GROSS',
+            displayMinor: key === 'NET' ? 11_551 : Number(scenario.shipping) * 100,
+            language: 'cs',
+            method: 'HOME_DELIVERY',
+            name: 'Kurýr',
+            offerId: 'offer-1',
+            offerRevision: 1,
+            origin: { kind: 'TARIFF', tariffRef: 'tariff-1' },
+            price: money(scenario.shipping),
+            restrictions: [],
+            service: 'STANDARD',
 
-      shipping: {
-        affectedOccurrenceIds: purchase.lines.map((l) => l.occurrenceId),
-        source: {
-          _tag: 'CURRENT',
-          amount: { amount: rational(scenario.shipping), amountBasis: scenario.basis, currency: 'CZK' },
-          shippingSourceRef,
-        },
-      },
-    },
+            shipping: {
+              affectedOccurrenceIds: purchase.lines.map((l) => l.occurrenceId),
+              source: {
+                _tag: 'CURRENT',
+                amount: { amount: rational(scenario.shipping), amountBasis: scenario.basis, currency: 'CZK' },
+                shippingSourceRef,
+              },
+            },
+          },
     foreignEvidenceRef: 'gate-sources-1',
     includedShippingTax: money(scenario.included),
     payable: money(scenario.payable),
@@ -350,11 +394,11 @@ export const commercialScenario = (
         promotionAllocationTotal: priced('0'),
         zeroFloorAdjustmentTotal: priced('0'),
       },
-      lines: purchase.lines.map(({ occurrenceId, selectionId, selectionRevision }) => ({
+      lines: purchase.lines.map(({ occurrenceId, selectionId, selectionRevision }, index) => ({
         occurrenceId,
         pricingLineRef: `price-${occurrenceId}`,
         publicationProfile: PRICING_CZK_PUBLICATION_PROFILE,
-        publishedLineValue: priced(scenario.line),
+        publishedLineValue: priced(lineAmount(scenario, index)),
         roundingAdjustment: priced('0'),
         selectionId,
         selectionRevision,

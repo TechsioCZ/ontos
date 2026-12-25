@@ -14,7 +14,12 @@ import { orderDetailRows, readGrantedOrderLine } from '../../src/services/order-
 import { directOrderInput } from '../support/direct-order.ts';
 import { inScope, orderRecordsLayer } from '../support/order-records-database.ts';
 
-import { freshScope, request, history } from '../support/direct-order-database.ts';
+import { eq } from 'drizzle-orm';
+import { PricingAcceptedOrderHandoffWireSchema } from '@app/pricing-contracts/domain/accepted-order-handoff';
+import { finalizationIntents } from '../../src/db/schema.ts';
+import { acceptedPricing } from '../support/accepted-pricing.ts';
+import { orderCandidateQuotation } from '../support/pricing-candidate-evidence.ts';
+import { scopeOf, freshScope, request, history } from '../support/direct-order-database.ts';
 
 it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   excludeTestServices: true,
@@ -39,6 +44,35 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       });
     }),
   );
+  suite.effect('refuses 210 minus 10 CZK without the Promotion application set even after rehashing', () =>
+    Effect.gen(function* abbreviatedPromotion() {
+      const scope = yield* freshScope;
+      const { prepare } = yield* directOrderInput(scope, 'RETAIL', 'incomplete', 'NET');
+      const { commercial } = prepare.bundle;
+      const { pricing } = commercial;
+      const { breakdown } = pricing;
+      const bundle = {
+        ...prepare.bundle,
+        commercial: {
+          ...commercial,
+          pricing: {
+            ...pricing,
+            breakdown: {
+              ...breakdown,
+              baseLineTotal: { ...breakdown.baseLineTotal, amount: '210' },
+              promotionAllocationTotal: { ...breakdown.promotionAllocationTotal, amount: '-10' },
+            },
+            promotionResultRef: 'prom-1',
+          },
+        },
+      };
+      const binding = { ...prepare.binding, bundleHash: yield* directBundleHash(bundle) };
+      expect(yield* request(scope, (s) => s.prepare({ binding, bundle })).pipe(Effect.flip)).toMatchObject({
+        code: 'order_commitment_conflict',
+      });
+      expect(yield* history(scope)).toEqual([]);
+    }),
+  );
   for (const [basis, payable, tax] of [
     ['NET', '348.51', '49.51'],
     ['GROSS', '332', '47.02'],
@@ -47,6 +81,17 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       Effect.gen(function* mixed() {
         const scope = yield* freshScope;
         const { commit, prepare } = yield* directOrderInput(scope, 'RETAIL', 'mixed', basis);
+        const { bundle } = prepare;
+        const { commercial } = bundle;
+        if (commercial.delivery === null) {
+          throw new Error('Missing selected offer');
+        }
+        const { delivery } = commercial;
+        for (const change of [{ displayBasis: 'NET' as const }, { displayMinor: 1 }]) {
+          const changed = { ...bundle, commercial: { ...commercial, delivery: { ...delivery, ...change } } };
+          expect(yield* directBundleHash(changed)).not.toBe(prepare.binding.bundleHash);
+          yield* request(scope, (s) => s.prepare({ ...prepare, bundle: changed })).pipe(Effect.flip);
+        }
         expect(yield* request(scope, (s) => s.prepare(prepare))).toMatchObject({ status: 'READY' });
         const governed = { currency: 'CZK', minor: 20_000 };
         expect(prepareOrderCommitmentAction.descriptor.accessAmount?.(prepare, scope)).toEqual(governed);
@@ -72,11 +117,20 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         const { result } = yield* request(scope, (s) => s.commit(commit));
         const detail = (lineId?: string) =>
           inScope(scope, (tx) => orderDetailRows(tx, result.orderRef.resourceId, lineId));
+        expect(yield* history(scope)).toMatchObject([{ bundle: { commercial: { delivery } } }]);
         const rows = yield* detail();
         expect(rows).toMatchObject([
           {
             record: {
-              delivery: { shippingCharge: { amount: '99', currency: 'CZK' } },
+              delivery: {
+                shippingCharge: {
+                  amount: '99',
+                  amountBasis: basis,
+                  currency: 'CZK',
+                  displayBasis: 'GROSS',
+                  displayMinor: basis === 'NET' ? 11_551 : 9900,
+                },
+              },
               lines: [
                 {
                   lineId: 'line-1',
@@ -131,6 +185,56 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       }),
     );
   }
+  suite.effect('adopts Pricing #789 with ordered Promotion allocations and replays after expiry', () =>
+    Effect.gen(function* promoted() {
+      yield* TestClock.setTime(Date.parse('2026-09-28T12:00:07.000Z'));
+      const { binding: candidate } = orderCandidateQuotation;
+      const scope = scopeOf(candidate.tenantId, candidate.commercialScope.sellingLegalEntityId);
+      const { commit, prepare } = yield* directOrderInput(scope, 'RETAIL', 'promo', 'promotion');
+      yield* request(scope, (s) => s.prepare(prepare));
+      const abbreviated = acceptedPricing(prepare.bundle, commit.binding);
+      expect(
+        yield* request(scope, (s) => s.record({ ...commit.proofs, pricing: abbreviated })).pipe(Effect.flip),
+      ).toMatchObject({ code: 'order_commitment_conflict' });
+      yield* request(scope, (s) => s.record(commit.proofs));
+      const { result } = yield* request(scope, (s) => s.commit(commit));
+      yield* TestClock.adjust('1 day');
+      expect(yield* request(scope, (s) => s.commit(commit))).toEqual({ first: false, result });
+      const [stored] = yield* inScope(scope, (tx) =>
+        tx
+          .select({ result: finalizationIntents.result })
+          .from(finalizationIntents)
+          .where(eq(finalizationIntents.intentId, commit.proofs.requestId)),
+      );
+      const proofs = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(CommitDirectSchema.fields.proofs))(
+        stored?.result,
+      );
+      expect(proofs.pricing).toEqual(commit.proofs.pricing);
+      const handoff = yield* Schema.decodeUnknownEffect(PricingAcceptedOrderHandoffWireSchema)(proofs.pricing);
+      expect(handoff.acceptedAt).toBe('2026-09-28T12:00:01.000Z');
+      expect(handoff.terms.sourceEvidence.preRound.rawComposition.promotionComposition).toMatchObject({
+        composition: {
+          promotion: {
+            applicationSet: {
+              applications: [{ allocations: [{ amount: '10', occurrenceId: 'line-779' }], layer: 'CART' }],
+              cartRanking: { policyRevision: 7 },
+            },
+            ownerDecisionRevision: 'promotion-r779',
+          },
+        },
+      });
+      const [order] = yield* history(scope);
+      expect(order?.acceptedAt.epochMilliseconds).toBe(Date.parse(prepare.bundle.orderCommitmentTime));
+      expect(order?.committedAt.epochMilliseconds).toBe(Date.parse('2026-09-28T12:00:07.000Z'));
+      const [row] = yield* inScope(scope, (tx) => orderDetailRows(tx, result.orderRef.resourceId));
+      expect(row?.record).toMatchObject({
+        lines: [{ publishedLineValue: { amount: '60' } }],
+        payable: { amount: '72.60' },
+        purchaseValue: { amount: '60' },
+      });
+      expect(JSON.stringify(row?.record)).not.toContain('promotion-proof-779');
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
   suite.effect('keeps accepted B2B terms, address and contacts after their sources change and proofs expire', () =>
     Effect.gen(function* independentHistory() {
       const scope = yield* freshScope;
@@ -205,6 +309,49 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       return yield* Effect.void;
     }).pipe(Effect.provide(TestClock.layer())),
   );
+  suite.effect('keeps distinct cuts and identical occurrences, a free item and no Delivery Offer', () =>
+    Effect.gen(function* configured() {
+      const scope = yield* freshScope;
+      const { commit, prepare } = yield* directOrderInput(scope, 'GUEST', 'cuts', 'cuts');
+      yield* request(scope, (s) => s.prepare(prepare));
+      yield* request(scope, (s) => s.record(commit.proofs));
+      const { result } = yield* request(scope, (s) => s.commit(commit));
+      const orderId = result.orderRef.resourceId;
+      const [row] = yield* inScope(scope, (tx) => orderDetailRows(tx, orderId));
+      expect(yield* history(scope)).toMatchObject([
+        { bundle: { commercial: { delivery: null }, purchase: { lines: prepare.bundle.purchase.lines } } },
+      ]);
+      expect(row?.record.delivery).toEqual({ kind: 'DELIVERY_NOT_REQUIRED' });
+      expect(row?.record.deliveryAddress).toBeUndefined();
+      expect(row?.record.lines).toMatchObject(
+        prepare.bundle.purchase.lines.map((line, index) => ({
+          configuration: [
+            { choiceKey: 'length', definition: { id: 'cut', revision: 2 }, unit: 'm', value: index === 1 ? '2' : '1' },
+          ],
+          lineId: line.lineId,
+          occurrenceId: line.occurrenceId,
+          publishedLineValue: { amount: index === 1 ? '0' : '100', currency: 'CZK' },
+          quantity: '1',
+          selectionId: line.selectionId,
+          taxUnits: [{ unitId: `unit-${index}` }],
+          unit: 'pcs',
+          variant: { id: 'variant-1' },
+        })),
+      );
+      const grant = {
+        allowed: true,
+        legalEntityId: commit.binding.legalEntityId,
+        lineId: 'line-2',
+        orderId,
+        principalId: scope.principalId,
+        tenantId: scope.tenantId,
+      };
+      const read = (id: string) => inScope(scope, (tx) => readGrantedOrderLine(tx, scope, orderId, id, grant));
+      expect(yield* read('line-2')).toEqual(row?.record.lines[1]);
+      expect(yield* read('line-1')).toBeNull();
+      expect(yield* read('variant-1')).toBeNull();
+    }),
+  );
   suite.effect('retains a zero-priced delivery with its method and goods VAT', () =>
     Effect.gen(function* free() {
       const scope = yield* freshScope;
@@ -215,7 +362,7 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       expect(yield* inScope(scope, (tx) => orderDetailRows(tx, result.orderRef.resourceId))).toMatchObject([
         {
           record: {
-            delivery: { method: 'HOME_DELIVERY', shippingCharge: { amount: '0', currency: 'CZK' } },
+            delivery: { method: 'HOME_DELIVERY', shippingCharge: { amount: '0', currency: 'CZK', displayMinor: 0 } },
             payable: { amount: '1210' },
             purchaseTaxTotal: { amount: '210.00' },
           },

@@ -4,6 +4,11 @@ import { Effect, Predicate, Schema } from 'effect';
 import { DirectOrderLineSchema } from '../../shared/domain/order-staff-record.ts';
 import { OrderCommitmentRejected } from '../../shared/domain/order-commitment.ts';
 
+export const shippingChargeOf = (delivery: NonNullable<AcceptedCommercial['delivery']>) => {
+  const { amountBasis, displayBasis, displayMinor, price } = delivery;
+  return { ...price, amountBasis, displayBasis, displayMinor };
+};
+
 const invalid = () =>
   new OrderCommitmentRejected({
     code: 'order_commitment_unavailable',
@@ -67,7 +72,7 @@ export const directOrderFacts = Effect.fn('AcceptedOrder.directFacts')(function*
     delivery:
       commercial.delivery === null
         ? target
-        : { ...target, method: commercial.delivery.method, shippingCharge: commercial.delivery.price },
+        : { ...target, method: commercial.delivery.method, shippingCharge: shippingChargeOf(commercial.delivery) },
     invoiceAddress: purchase.invoiceRecipient.address,
     lines,
     payable: commercial.payable,
