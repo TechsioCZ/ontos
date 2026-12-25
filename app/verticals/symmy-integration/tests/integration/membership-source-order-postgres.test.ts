@@ -243,6 +243,12 @@ const membershipEnrollment = (sourceNamespace: string) =>
     ],
   });
 
+/** The stored values of a row by column, without the empty ones: a table reads alike before and after a new column. */
+const storedFacts = (table: 'import_jobs' | 'job_effects') => ({
+  facts: sql`(select jsonb_object_agg(field.key, field.value) from jsonb_each(to_jsonb(${sql.identifier(table)})) as field
+    where field.value <> 'null'::jsonb)`,
+});
+
 it.effect(
   'orders ERP memberships of one profile in its ledger alone, delivers them in order and never skips an earlier one',
   () =>
@@ -418,7 +424,7 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
       };
       /** Inserts one admitted job with its effects, as the admission does after it pinned the plan. */
       const insertJob = (
-        writer: Pick<FixtureTransaction, 'insert' | 'execute'>,
+        writer: Pick<FixtureTransaction, 'execute'>,
         routeCode: keyof typeof routeIds,
         idempotencyDigest: string,
         pins: readonly ReturnType<typeof membershipEffect>[],
@@ -457,18 +463,13 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
             values(${admissionInvocationId}::uuid,${executionPlan}::jsonb,${fixtureId},${idempotencyDigest},
               ${idempotencyDigest},${jobId}::uuid,${legalEntityId}::uuid,'mapping-1','admitted',${principalId}::uuid,
               ${routeCode},${routeIds[routeCode]}::uuid,'customerGroupCustomersBatch','route-1',${tenantId}::uuid)`);
-          yield* writer.insert(symmyJobEffects).values(
-            pins.map(({ effect, effectId, itemId }) => ({
-              effect,
-              effectId,
-              effectKey: effect.effectKey,
-              itemId,
-              jobId,
-              state: 'planned' as const,
-              tenantId,
-              version: 0,
-            })),
+          const effects = Schema.encodeSync(Schema.fromJsonString(Schema.Array(SymmyPinnedEffectSchema)))(
+            pins.map(({ effect }) => effect),
           );
+          yield* writer.execute(sql`insert into symmy_integration.job_effects
+            (effect,effect_id,effect_key,item_id,job_id,state,tenant_id,version)
+            select pin,(pin#>>'{ref,effectId}')::uuid,pin->>'effectKey',(pin->>'itemId')::uuid,${jobId}::uuid,'planned',
+              ${tenantId}::uuid,0 from jsonb_array_elements(${effects}::jsonb) pin`);
           return jobId;
         });
       /**
@@ -634,18 +635,16 @@ export default { ...config, out: ${JSON.stringify(migrationsFolder)} };
         .update(symmyImportJobs)
         .set({ intentDigest: legacyIntentDigest })
         .where(eq(symmyImportJobs.jobId, legacyJobId));
+      // Every stored value stays as it was, and a column the upgrade adds is empty: the job is no part of a request,
+      // refused nothing and names no request body, and no effect was sent in a bulk owner call. The empty columns are
+      // left out, so both sides compare.
       const retainedRows = admin
-        .select()
+        .select(storedFacts('job_effects'))
         .from(symmyJobEffects)
         .where(eq(symmyJobEffects.tenantId, tenantId))
         .orderBy(symmyJobEffects.effectId);
-      // Every stored value stays as it was, and a column the upgrade adds is empty: the job is no part of a request,
-      // refused nothing and names no request body. The empty columns are left out, so both sides compare.
       const retainedJobs = admin
-        .select({
-          facts: sql`(select jsonb_object_agg(field.key, field.value) from jsonb_each(to_jsonb(import_jobs)) as field
-            where field.value <> 'null'::jsonb)`,
-        })
+        .select(storedFacts('import_jobs'))
         .from(symmyImportJobs)
         .where(eq(symmyImportJobs.tenantId, tenantId))
         .orderBy(symmyImportJobs.jobId);
