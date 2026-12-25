@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { getDictionary } from "@/i18n";
 import { getCatalog } from "@/ontos/catalog";
 import { CategoryView } from "@/features/category-view";
-import { catalogPage } from "@/ontos/catalog-navigation";
+import { catalogPage, categoryTrail } from "@/ontos/catalog-navigation";
 import { CatalogState } from "@/features/catalog-state";
 
 const CategoryPage = async ({
@@ -22,11 +22,34 @@ const CategoryPage = async ({
   if (result.state === "unavailable") {
     return <CatalogState kind="category" />;
   }
-  const category = result.catalog.categories.find((item) => item.slug === slug);
+  const { categories, ...catalog } = result.catalog;
+  const trail = categoryTrail(categories, slug);
+  const category = trail.at(-1);
   if (!category && result.catalog.configured) {
     notFound();
   }
-  return <CategoryView catalog={result.catalog} dictionary={d} locale={locale} slug={slug} />;
+  // The layout can predate this listing on a soft navigation.
+  const subcategories = [];
+  for (const item of categories) {
+    if (item.parentId === category?.id) {
+      subcategories.push({
+        id: item.id,
+        name: item.name,
+        parentId: item.parentId,
+        slug: item.slug,
+      });
+    }
+  }
+  return (
+    <CategoryView
+      catalog={catalog}
+      dictionary={d}
+      locale={locale}
+      slug={slug}
+      subcategories={subcategories}
+      trail={trail}
+    />
+  );
 };
 
 export default CategoryPage;

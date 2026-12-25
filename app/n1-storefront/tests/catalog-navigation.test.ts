@@ -1,5 +1,10 @@
 import { describe, expect, it } from "effect-rstest";
-import { categoryTrail, categoryTree, catalogPage } from "../src/ontos/catalog-navigation";
+import {
+  categoryTrail,
+  categoryTree,
+  catalogPage,
+  listingCategories,
+} from "../src/ontos/catalog-navigation";
 
 const categories = [
   { id: "root", name: "Root", parentId: null, slug: "root" },
@@ -23,6 +28,23 @@ describe("owner category navigation", () => {
         name: "Root",
       },
     ]);
+  });
+  it("uses each listing's path and children without changing the persistent shell", () => {
+    const added = {
+      heading: "New heading",
+      id: "added",
+      name: "Added",
+      parentId: "root",
+      slug: "added",
+    };
+    const moved = { ...categories[2], parentId: added.id };
+    const next = listingCategories(categories, [categories[0], added], [moved]);
+    expect(categoryTrail(next, moved.slug)).toEqual([categories[0], added, moved]);
+    expect(categoryTree(next)[0].children.map((item) => item.id)).toEqual(["child", "added"]);
+    expect(listingCategories(categories, categories.slice(0, 2), [])).toEqual(
+      categories.slice(0, 2),
+    );
+    expect(categoryTrail(categories, "leaf")).toEqual(categories);
   });
   it("terminates a malformed cycle and does not invent missing parents", () => {
     const cycle = [{ ...categories[0], parentId: "child" }, categories[1]];

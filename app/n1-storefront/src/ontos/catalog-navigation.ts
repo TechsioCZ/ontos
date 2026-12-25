@@ -52,3 +52,26 @@ export const categoryTree = (categories: readonly Category[]): CategoryNode[] =>
   };
   return childrenOf(null, new Set());
 };
+
+/** Keep the layout's sibling order, but use the listing's path and direct children on navigation. */
+export const listingCategories = (
+  shared: readonly Category[],
+  trail: readonly Category[],
+  children: readonly Category[],
+) => {
+  const current = trail.at(-1);
+  const byId = new Map<string, Category>();
+  for (const item of shared) {
+    if (item.parentId !== current?.id) {
+      byId.set(item.id, item);
+    }
+  }
+  for (const item of trail) {
+    byId.set(item.id, item);
+  }
+  for (const item of children) {
+    byId.delete(item.id);
+    byId.set(item.id, item);
+  }
+  return [...byId.values()];
+};
