@@ -504,6 +504,11 @@ it.live(
               key === 'no-field'
                 ? prepareOrderCommitmentAction.descriptor.actionKey
                 : commitOrderAction.descriptor.actionKey,
+            // Core records why the gate refused, beside the refused Action.
+            reasonCodes:
+              key === 'too-low'
+                ? ['deny.amount_exceeds_ceiling', 'deny.insufficient_grant']
+                : ['deny.insufficient_grant'],
           },
           idempotency_key: key,
           legal_entity_id: principal.legalEntityId,
