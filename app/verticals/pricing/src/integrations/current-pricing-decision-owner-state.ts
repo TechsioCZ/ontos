@@ -6,6 +6,7 @@ import {
 } from '@app/core-runtime';
 import type { OperationalScope, ReadOwnerTransaction, ReadServiceFactory } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
+import { openSharedOwnerRead } from './shared-owner-read.ts';
 
 import type { CurrencySupportPersistence } from '../persistence/currency-support-persistence.ts';
 import { currencySupportPersistenceForScope } from '../persistence/currency-support-persistence.ts';
@@ -47,6 +48,30 @@ export interface CurrentPricingDecisionOwnerState {
     Pick<PricePersistence, 'readSchedule'>;
   readonly tier: Pick<QuantityTierPersistence, 'readCurrentSet'>;
 }
+
+/**
+ * A currency proof is about a Tenant and instant, never a line. Group siblings before opening the
+ * short SQL transaction (historical read, revalidation, proof issuance). Once it starts, no later
+ * question may join. The exact-lookup recheck and every final fence still read fresh owner state.
+ */
+export const alternativeCurrencyReads = (
+  load: CurrencySupportPersistence['loadCurrent'],
+  scope: OperationalScope,
+  compositionRevision: string,
+) => {
+  type Question = Parameters<typeof load>[0];
+  type Outcome = ReturnType<typeof load>;
+  const ask = openSharedOwnerRead<Question, Effect.Success<Outcome>>(
+    (a, b) => a.tenantId === b.tenantId && a.effectiveAt === b.effectiveAt,
+  );
+  const read =
+    (phase: 'ATTEMPT' | 'VERIFY'): typeof load =>
+    (payload) =>
+      ask({ compositionRevision, correlation: scope.correlationId, payload, phase, scope }, Effect.yieldNow, () =>
+        load(payload),
+      );
+  return { initial: read('ATTEMPT'), recheck: read('VERIFY') };
+};
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 

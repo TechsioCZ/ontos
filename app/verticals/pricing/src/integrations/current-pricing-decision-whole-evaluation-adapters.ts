@@ -132,6 +132,7 @@ import {
 import { currentPricingDecisionExternalOwnerEvidencePortFromEnvironment } from './current-pricing-decision-external-owner-evidence-live.ts';
 import type { CurrentPricingDecisionOwnerState } from './current-pricing-decision-owner-state.ts';
 import {
+  alternativeCurrencyReads,
   currentPricingDecisionOwnerStateInTransaction,
   currentPricingDecisionOwnerStatePerRead,
 } from './current-pricing-decision-owner-state.ts';
@@ -2719,8 +2720,12 @@ const adaptersFor = (
                     ).pipe(Effect.andThen(() => priceGroupCompatibility.validate(input))),
                 },
         });
+        const currency =
+          requirements === currentPricingAlternativesRequirements
+            ? alternativeCurrencyReads(ownerState.currency.loadCurrent, scope, compositionRevision)
+            : { initial: ownerState.currency.loadCurrent, recheck: ownerState.currency.loadCurrent };
         const exactPrice = makeExactPriceResolutionService({
-          loadCurrencySupport: ownerState.currency.loadCurrent,
+          loadCurrencySupport: currency.recheck,
           lookupExact: ownerState.price.exactLookup,
         });
         return {
@@ -2728,7 +2733,7 @@ const adaptersFor = (
             catalogQuantity: scopedQuantity,
             exactPrice,
             interpreter,
-            loadCurrencySupport: ownerState.currency.loadCurrent,
+            loadCurrencySupport: currency.initial,
             priceCandidateSets: ownerState.price,
           }),
           composition: makeCurrentPricingDecisionWholeComposition(

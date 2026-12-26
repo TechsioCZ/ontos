@@ -19,6 +19,7 @@ import { TestClock } from 'effect/testing';
 import { withModuleOperationExecution } from '../../../../packages/core-runtime/src/modules/module-operation-execution.ts';
 import { makeCatalogQuantityBasisCompatibilityPort } from '../../src/integrations/catalog-quantity-basis-compatibility.ts';
 import { resolveAlternativeAssignments } from '../../src/integrations/commerce-price-group-resolution.ts';
+import { alternativeCurrencyReads } from '../../src/integrations/current-pricing-decision-owner-state.ts';
 import { makeCurrentPricingDecisionExternalOwnerEvidenceLivePort } from '../../src/integrations/current-pricing-decision-external-owner-evidence-live.ts';
 import {
   makePricingCurrentDecisionCatalogOwnerFinalFenceGateway,
@@ -209,8 +210,14 @@ const readAlternatives = Effect.fn('test.readAlternatives')(function* readAltern
     paced.pace,
   );
 
+  let currencyReads = 0;
   const loadCurrencySupport = () =>
     instantNow.pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          currencyReads += 1;
+        }),
+      ),
       Effect.map((observedAt) => ({
         _tag: 'current' as const,
         current: {
@@ -222,6 +229,7 @@ const readAlternatives = Effect.fn('test.readAlternatives')(function* readAltern
         },
       })),
     );
+  const currency = alternativeCurrencyReads(loadCurrencySupport, scope, testCompositionRevision);
   const priceEvidence = instantNow.pipe(Effect.map((observedAt) => ({ ...usedPrice.evidence, observedAt })));
   const isAbsent = (key: typeof usedPrice.request.exactKey) =>
     key.catalogSelection.variantRef.resourceId === unpricedVariantId;
@@ -238,7 +246,7 @@ const readAlternatives = Effect.fn('test.readAlternatives')(function* readAltern
       execute: owners.quantity,
     }),
     exactPrice: makeExactPriceResolutionService({
-      loadCurrencySupport,
+      loadCurrencySupport: currency.recheck,
       lookupExact: (request) =>
         priceEvidence.pipe(
           Effect.map((evidence) =>
@@ -260,7 +268,7 @@ const readAlternatives = Effect.fn('test.readAlternatives')(function* readAltern
       }),
       compatibility: { validate: unexpected },
     }),
-    loadCurrencySupport,
+    loadCurrencySupport: currency.initial,
     priceCandidateSets: {
       readExactCandidateSet: (query) =>
         priceEvidence.pipe(
@@ -474,7 +482,7 @@ const readAlternatives = Effect.fn('test.readAlternatives')(function* readAltern
       Effect.provideService(FetchHttpClient.Fetch, answerContext),
     ),
   );
-  return { calls: paced.log, result };
+  return { calls: paced.log, currencyReads, result };
 });
 
 const services = Layer.mergeAll(NodeCrypto.layer, pricingOrdinaryCurrentPublicationLive);
@@ -502,7 +510,9 @@ it.layer(services)('owner waves of one alternatives Read', (suite) => {
   // nine answers one after another. Before Catalog took the questions of one step together, it was called 22 times here
   // and all owners 34 times.
   suite.effect('answers three prices and one absence after five waves, with both fences for every price', () =>
-    scenario({ absent: ['D'], priced: ['A', 'B', 'C'] }, ({ calls, result }) => {
+    scenario({ absent: ['D'], priced: ['A', 'B', 'C'] }, ({ calls, currencyReads, result }) => {
+      // Initial proof and fresh exact lookup, then both again for the absence replay.
+      expect(currencyReads).toBe(4);
       assert(result.kind === 'verified');
       expect(result.prices.map(({ amount, occurrenceId }) => [occurrenceId, amount])).toEqual([
         ['A', '100'],
