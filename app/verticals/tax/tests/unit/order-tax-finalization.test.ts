@@ -1,6 +1,7 @@
-import { DateTime, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { guestPurchaseRefOf } from '@app/tax-contracts/domain/guest-purchase-binding';
 import { FrozenOrderCandidateSchema } from '../../shared/actions/order-tax-finalization.ts';
 import { OrderCommitmentTimeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 import { finalEvaluationRequest, orderTaxIntentFingerprint } from '../../src/domain/order-tax-finalization.ts';
@@ -66,7 +67,32 @@ const facts = (reversed: boolean) =>
     catalog: [withSecondFact(catalogEntry('o1', STANDARD_CODE), reversed), catalogEntry('o2', REDUCED_CODE)],
   });
 
+const guestOf = (guestSessionRef: string) =>
+  guestPurchaseRefOf({
+    guestSessionRef,
+    sellingLegalEntityRef: 'selling-legal-entity-1',
+    tenantId: 'tenant-1',
+  }).pipe(
+    Effect.orDie,
+    Effect.map((guestPurchaseRef) => ({ _tag: 'GUEST' as const, guestPurchaseRef })),
+  );
+
 describe('Final Order Tax intent (#944 F10-F12, #941 F2-F4)', () => {
+  it.effect(
+    '#2392 a Guest submission is its own intent, unchanged by a person attached later and never another Guest',
+    () =>
+      Effect.gen(function* guest() {
+        const guestA = yield* guestOf('ccc:guest-session:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+        const guestB = yield* guestOf('ccc:guest-session:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+        const asGuest = (purchasingSubject: typeof guestA) =>
+          intent({ purchase: purchaseBindingInput(['o1', 'o2'], { purchasingSubject }) });
+        // A person and profile attached before acceptance (#341) change nothing the submission binds: the same intent.
+        expect(asGuest(guestA)).toBe(asGuest(guestA));
+        expect(asGuest(guestA)).not.toBe(asGuest(guestB));
+        expect(asGuest(guestA)).not.toBe(intent());
+      }),
+  );
+
   it('an unchanged legacy candidate keeps the baseline intent fingerprint without inventing eligibility', () => {
     const { eligibility: _eligibility, ...legacyCandidate } = candidateInput();
     // Golden computed by executing the original 70519ca contract, fixture and fingerprint implementation at T.

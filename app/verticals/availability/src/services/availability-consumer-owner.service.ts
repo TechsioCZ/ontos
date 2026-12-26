@@ -1,4 +1,5 @@
 import {
+  asksAboutPurchaseCandidate,
   sameAvailabilityQuantity,
   totalAvailabilityDemand,
 } from '@app/availability-contracts/current-availability-values';
@@ -241,9 +242,10 @@ export const availabilityConsumerOwnerService = ({
     if (input.selection.productRef.tenantId !== scope.tenantId || input.quantity.unitRef.tenantId !== scope.tenantId) {
       return yield* unresolved('The requested Selection is outside the trusted Tenant');
     }
-    // Cart preparation asks about the whole of one exact Selection: its quantity is the exact sum of the independent
-    // occurrences, and no other use may carry occurrences or Cart evidence.
-    const preparing = input.requestedUse === 'CART_PREPARATION';
+    // A purchase candidate use (Cart preparation, or the checkout submission of the candidate) asks about the whole of
+    // one exact Selection: its quantity is the exact sum of the independent occurrences, and no other use may carry
+    // occurrences or Cart evidence.
+    const preparing = asksAboutPurchaseCandidate(input);
     const demand = input.demand === undefined ? Option.none() : totalAvailabilityDemand(input.demand);
     if (
       preparing

@@ -5,7 +5,7 @@ import { Effect, Layer, Schema } from 'effect';
 
 import type { PaymentPurchasingContext } from '../../shared/domain/applicability-purchasing-context.ts';
 import type { PaymentCodCarrier, PaymentGatewayAccountBinding } from '../../shared/domain/payment-execution-binding.ts';
-import type { PaymentMethod } from '../../shared/domain/payment-vocabulary.ts';
+import type { PaymentMethod, PaymentTermOrigin } from '../../shared/domain/payment-vocabulary.ts';
 import { DeliveryCapabilityPort } from '../../src/ports/delivery-capability-port.ts';
 import type {
   PaymentCodCapability,
@@ -118,10 +118,15 @@ export const purchasingContextFor = (
   ...overrides,
 });
 
-export const usableTerm = (snapshot: PaymentTermDefinitionSnapshot, entitlementEvidenceRef: string) =>
+export const usableTerm = (
+  snapshot: PaymentTermDefinitionSnapshot,
+  entitlementEvidenceRef: string,
+  origin: PaymentTermOrigin = 'EXPLICIT_CHOICE',
+) =>
   ({
     _tag: 'USABLE',
     entitlementEvidenceRef,
+    origin,
     paymentTermRef: snapshot.paymentTermRef,
     semanticSnapshot: snapshot,
   }) satisfies PaymentTermUseEvidence;
@@ -137,6 +142,8 @@ export interface OwnerEvidenceCalls {
   readonly gatewayListings: number[];
   readonly pickupCapabilities: string[];
   readonly termMethods: PaymentMethod[];
+  /** The term origin each term-use question stated, in call order. */
+  readonly termOrigins: (PaymentTermOrigin | undefined)[];
   /** The exact purchase each term-use question was scoped to, in call order. */
   readonly termPurchases: PaymentTermPurchase[];
 }
@@ -165,11 +172,13 @@ export const applicabilityOwnerEvidenceFixture = (script: ApplicabilityOwnerEvid
     gatewayListings: [],
     pickupCapabilities: [],
     termMethods: [],
+    termOrigins: [],
     termPurchases: [],
   };
   const termEvidence: PaymentTermEvidenceService = {
-    verifyTermUse: ({ method, purchase }) => {
+    verifyTermUse: ({ method, paymentTermOrigin, purchase }) => {
       calls.termMethods.push(method);
+      calls.termOrigins.push(paymentTermOrigin);
       calls.termPurchases.push(purchase);
       const answer = script.termUse(method, purchase);
       return answer === OWNER_EVIDENCE_UNAVAILABLE

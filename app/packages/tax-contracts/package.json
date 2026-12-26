@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     "./actions/tax-governance": "./src/actions/tax-governance.ts",
+    "./domain/guest-purchase-binding": "./src/domain/guest-purchase-binding.ts",
     "./domain/purchase-purpose-tax-contracts": "./src/domain/purchase-purpose-tax-contracts.ts",
     "./domain/seller-vat-regime-contracts": "./src/domain/seller-vat-regime-contracts.ts",
     "./domain/tax-evaluation-contracts": "./src/domain/tax-evaluation-contracts.ts",

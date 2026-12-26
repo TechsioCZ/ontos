@@ -4,7 +4,9 @@
  * TAX never takes the published amounts of a request as facts: it verifies the Pricing terms by their reference with
  * Pricing, prices nothing itself, and evaluates Tax on exactly the published lines Pricing states. The customer display
  * mode (#2284) is TAX's answer too. Four answers stay apart: a verified zero, an unsupported case, an outage and a
- * missing fact. Shipping is not part of this answer: an unknown Delivery Offer is neither zero nor a blocker.
+ * missing fact. Without a selected Delivery Offer the answer is the merchandise alone: an unknown Delivery Offer is neither
+ * zero nor a blocker. With one, the answer covers the shipping the Delivery handoff states (#2132, #1966), and its origin
+ * is stated per family (#2393): a fact TAX did not verify with its owner is never reported as verified.
  */
 import {
   PricingPurchaseTermsRefSchema,
@@ -14,7 +16,9 @@ import {
 import { PurchaseCandidateDigestSchema } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
 import { Schema } from 'effect';
 
-import { TaxEvaluationRequestSchema } from './tax-evaluation-contracts.ts';
+import { ShippingEvaluationInputSchema, TaxEvaluationRequestSchema } from './tax-evaluation-contracts.ts';
+import { PurchaseDemandOccurrenceIdSchema, ShippingSourceRefSchema } from './tax-kernel/purchase-binding.ts';
+import { TaxAmountBasisSchema } from './tax-kernel/taxable-basis.ts';
 import {
   CustomerSafeSellerNotVatPayerSchema,
   CustomerSafeTaxAmountSchema,
@@ -32,12 +36,18 @@ export const TaxMerchandiseEvidenceRefSchema = Schema.String.check(
  * category of every selection, the seller's place, the Launch eligibility, the time and the Seller VAT Regime. There is
  * deliberately no field for any of them, so a caller cannot state them (Effect `Struct` decoding drops an excess key). The
  * Delivery Destination and the Invoice Recipient are not material to this preview; the final Tax is decided again at
- * commitment. The buyer's VAT status is a fact of the Counterparty that no owner states to TAX yet.
+ * commitment. The buyer's VAT status is TAX's own declaration about the verified Counterparty.
+ *
+ * `shipping` is the Delivery handoff of the selected Delivery Offer (#1966): its amount with its NET or GROSS basis, its
+ * exact source revision and every occurrence it relates to, also when it is zero. It is present exactly when
+ * `purchase.shippingSourceRef` names the same source. TAX has no Delivery verification of it yet, so an answer that
+ * includes it is not owner-verified (#2393).
  */
 export const PurchasePurposeTaxInputSchema = Schema.Struct({
   decompositionNeed: TaxEvaluationRequestSchema.fields.decompositionNeed,
   /** The exact purchase TAX binds to; TAX checks it against the Pricing terms it verified, it takes no amount from it. */
   purchase: TaxEvaluationRequestSchema.fields.purchase,
+  shipping: Schema.optionalKey(ShippingEvaluationInputSchema),
 });
 export type PurchasePurposeTaxInput = typeof PurchasePurposeTaxInputSchema.Type;
 
@@ -65,7 +75,66 @@ export const PurchasePurposeEvidenceOriginsSchema = Schema.Struct({
   eligibility: EvidenceOriginSchema,
   pricing: EvidenceOriginSchema,
   sellerPlace: EvidenceOriginSchema,
+  /** Present exactly when the answer includes shipping. */
+  shipping: Schema.optionalKey(EvidenceOriginSchema),
 });
+
+const ProvenanceRefSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500));
+
+/**
+ * What each input TAX actually used rests on (#2393): its owner, where TAX took it from, its reference and revision, and
+ * the purchase it is bound to. Only the inputs of this evaluation are listed; an input TAX did not use is absent, never
+ * reported as verified. A consumer reads it as evidence for its own readiness step and never upgrades an origin.
+ */
+export const PurchasePurposeTaxProvenanceSchema = Schema.Struct({
+  /** The exact purchase candidate every input below is bound to. */
+  candidateDigest: PurchaseCandidateDigestSchema,
+  /** Catalog's tax category of each occurrence that has one, as Catalog stated it to TAX. */
+  catalog: Schema.Array(
+    Schema.Struct({
+      factRef: ProvenanceRefSchema,
+      factRevisionRef: ProvenanceRefSchema,
+      occurrenceId: PurchaseDemandOccurrenceIdSchema,
+      origin: EvidenceOriginSchema,
+      owner: Schema.Literal('commerce.catalog'),
+    }),
+  ),
+  /** TAX's own Launch eligibility of this candidate at the Tax-Relevant Time. */
+  eligibility: Schema.Struct({
+    origin: EvidenceOriginSchema,
+    owner: Schema.Literal('commerce.tax'),
+    ownerEvidenceRef: ProvenanceRefSchema,
+    revision: ProvenanceRefSchema,
+  }),
+  /** The Pricing terms TAX verified with Pricing for this candidate; the published amounts are taken from them only. */
+  pricing: Schema.Struct({
+    origin: EvidenceOriginSchema,
+    owner: Schema.Literal('commerce.pricing'),
+    pricingResultRevision: Schema.Int,
+    termsRef: PricingPurchaseTermsRefSchema,
+  }),
+  /** The seller's registration country, from Core, with TAX's own place rules. */
+  sellerPlace: Schema.Struct({
+    countryCode: ProvenanceRefSchema,
+    evidenceRef: ProvenanceRefSchema,
+    origin: EvidenceOriginSchema,
+    owner: Schema.Literal('core.identity'),
+  }),
+  /** The selected shipping of the Delivery handoff (#1966), when the answer includes it; a zero amount is stated as zero. */
+  shipping: Schema.optionalKey(
+    Schema.Struct({
+      affectedOccurrenceIds: Schema.NonEmptyArray(PurchaseDemandOccurrenceIdSchema),
+      amountBasis: TaxAmountBasisSchema,
+      origin: EvidenceOriginSchema,
+      owner: Schema.Literal('commerce.delivery'),
+      shippingSourceRef: ShippingSourceRefSchema,
+      zeroAmount: Schema.Boolean,
+    }),
+  ),
+  /** TAX's own clock at which every input above was used. */
+  taxRelevantTime: Schema.DateTimeUtcFromString,
+});
+export type PurchasePurposeTaxProvenance = typeof PurchasePurposeTaxProvenanceSchema.Type;
 
 const answerBase = {
   candidateDigest: PurchaseCandidateDigestSchema,
@@ -78,15 +147,17 @@ export const PurchasePurposeTaxedSchema = Schema.Struct({
   displayMode: PurchasePurposeDisplayModeSchema,
   evidenceOrigins: PurchasePurposeEvidenceOriginsSchema,
   evidenceRef: TaxMerchandiseEvidenceRefSchema,
+  /** What each input TAX used rests on (#2393). Optional only so that earlier answers still decode; TAX always states it. */
+  provenance: Schema.optionalKey(PurchasePurposeTaxProvenanceSchema),
+  status: Schema.Literal('TAXED'),
   /** The verified Pricing subject; the consumer compares it with its own first-hop actor. */
   subject: PurchasePurposePricingVerifiedSubjectSchema,
   /** The customer-safe Tax with the amount per Taxable Supply Unit when the caller asked for it. */
   tax: Schema.Union([CustomerSafeTaxAmountSchema, CustomerSafeSellerNotVatPayerSchema]),
+  /** True only when every foreign evidence family used is owner-verified (#1958, #2393); readiness requires it. */
+  verifiedForReadiness: Schema.Boolean,
   /** True only when TAX itself decided the Tax is zero; a missing amount is never a zero. */
   verifiedZero: Schema.Boolean,
-  /** True only when every foreign evidence family is owner-verified (#1958); readiness requires it. */
-  status: Schema.Literal('TAXED'),
-  verifiedForReadiness: Schema.Boolean,
 });
 
 export const PurchasePurposeTaxUnsupportedSchema = Schema.Struct({

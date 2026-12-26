@@ -1,8 +1,9 @@
 import { OrderNumberSchema } from '@app/commerce-order-contracts/order-invoice';
-import { DateTime, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { OrderRefSchema } from '../resources/order.ts';
 import { AcceptedPurchaseSchema, isAcceptedPurchaseValid } from './accepted-purchase.ts';
-import { AcceptedCommercialSchema, isAcceptedCommercialValid } from './accepted-commercial.ts';
+import { AcceptedCommercialSchema, commercialTrustOf, isAcceptedCommercialValid } from './accepted-commercial.ts';
+import type { CommercialAdmission, CommercialTrust } from './accepted-commercial.ts';
 import {
   AcceptedPricingSchema,
   isAcceptedPricingValid,
@@ -175,7 +176,7 @@ const matches = (line: Line) => (item: DirectBundle['prospective'][number] | Com
   item.selectionId === line.selectionId &&
   item.selectionRevision === line.selectionRevision;
 
-export const validDirectPurchase = (bundle: DirectBundle, binding: DirectBinding) => {
+const validDirectPurchase = (bundle: DirectBundle, binding: DirectBinding, trust: CommercialTrust) => {
   const { commercial, orderCommitmentTime, prospective, purchase } = bundle;
   return (
     (bundle.preparedPricing === undefined
@@ -187,11 +188,17 @@ export const validDirectPurchase = (bundle: DirectBundle, binding: DirectBinding
     purchase.submissionId === binding.submissionId &&
     purchase.authority.proof.id === binding.continuityId &&
     isAcceptedPurchaseValid(purchase) &&
-    isAcceptedCommercialValid(commercial, purchase, orderCommitmentTime) &&
+    isAcceptedCommercialValid(commercial, purchase, orderCommitmentTime, trust) &&
     prospective.length === purchase.lines.length &&
     purchase.lines.every((line) => prospective.some(matches(line)))
   );
 };
+
+/** `validDirectPurchase` with the trusted facts it needs; a new admission and a retained Bundle differ (#2394). */
+export const verifyDirectPurchase = (bundle: DirectBundle, binding: DirectBinding, admission: CommercialAdmission) =>
+  commercialTrustOf(bundle.purchase, admission).pipe(
+    Effect.map((trust) => validDirectPurchase(bundle, binding, trust)),
+  );
 
 type Evidence =
   | CommitDirect['authority']

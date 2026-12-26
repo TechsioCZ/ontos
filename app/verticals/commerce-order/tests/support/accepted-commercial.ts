@@ -1,8 +1,62 @@
 import { PRICING_CZK_PUBLICATION_PROFILE } from '@app/pricing-contracts/domain/exact-decimal';
-import { Schema } from 'effect';
+import { GUEST_PURCHASE_REF_PREFIX, GuestPurchaseRefSchema } from '@app/tax-contracts/domain/guest-purchase-binding';
+import type { TaxPurchaser } from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
+import { Option, Predicate, Schema } from 'effect';
+import { Hex } from 'effect/encoding';
 import { AcceptedCommercialSchema } from '../../shared/domain/accepted-commercial.ts';
-import type { AcceptedCommercial } from '../../shared/domain/accepted-commercial.ts';
+import type {
+  AcceptedCommercial,
+  CommercialAdmission,
+  CommercialTrust,
+} from '../../shared/domain/accepted-commercial.ts';
 import type { AcceptedPurchase } from '../../shared/domain/accepted-purchase.ts';
+
+/**
+ * A synchronous copy of TAX's `guestPurchaseRefOf` for fixtures. `accepted-commercial.test.ts` proves it gives the
+ * same reference as TAX's own function, so a change of TAX's derivation fails that test instead of hiding here.
+ */
+export const fixtureGuestPurchaseRef = ({ buyer, legalEntityId, tenantId }: AcceptedPurchase) =>
+  buyer.kind === 'GUEST'
+    ? GuestPurchaseRefSchema.make(
+        `${GUEST_PURCHASE_REF_PREFIX}${Hex.encode(
+          sha256(utf8ToBytes(JSON.stringify(['tax:guest-purchase:v1', tenantId, legalEntityId, buyer.guestId]))),
+        )}`,
+      )
+    : undefined;
+/** TAX's purchaser of the fixture purchase: a Guest by its own purchase, never by the attributed Party (#2394). */
+const purchaserOf = (p: AcceptedPurchase) => {
+  const { buyer } = p;
+  if (buyer.kind === 'COUNTERPARTY') {
+    return { _tag: 'COUNTERPARTY', counterpartyRef: buyer.counterpartyId } as const;
+  }
+  if (buyer.kind === 'GUEST') {
+    return { _tag: 'GUEST', guestPurchaseRef: fixtureGuestPurchaseRef(p) } as const;
+  }
+  return { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: buyer.profileId } as const;
+};
+/** The same commercial terms whose final TAX names another purchaser; the change is still decoded by the contract. */
+export const withTaxPurchaser = (
+  commercial: AcceptedCommercial,
+  purchasingSubject: TaxPurchaser,
+): AcceptedCommercial => {
+  const { result } = commercial.tax;
+  if (!Predicate.isTagged(result, 'FINALIZED') || !Predicate.isTagged(result.handoff.outcome, 'TAX_DETERMINED')) {
+    throw new Error('The fixture holds a final TAX decision');
+  }
+  const { outcome } = result.handoff;
+  const purchaseBinding = { ...outcome.decision.purchaseBinding, purchasingSubject };
+  const handoff = { ...result.handoff, outcome: { ...outcome, decision: { ...outcome.decision, purchaseBinding } } };
+  return Schema.decodeUnknownSync(Schema.toType(AcceptedCommercialSchema))({
+    ...commercial,
+    tax: { result: { ...result, handoff } },
+  });
+};
+export const fixtureTrust = (purchase: AcceptedPurchase, admission: CommercialAdmission = 'NEW'): CommercialTrust => ({
+  admission,
+  guestPurchaseRef: Option.fromUndefinedOr(fixtureGuestPurchaseRef(purchase)),
+});
 
 const defaultTime = '2026-12-20T10:00:00.000Z';
 const money = (amount: string) => ({ amount, currency: 'CZK' });
@@ -206,10 +260,7 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
       pricingResultRef: { pricingResultId, revision: 1 },
       purchaseCandidateRef: p.cartId,
       purchaseDemandOccurrences: rows.map((row) => row.occurrence),
-      purchasingSubject:
-        buyer.kind === 'COUNTERPARTY'
-          ? { _tag: 'COUNTERPARTY', counterpartyRef: buyer.counterpartyId }
-          : { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: buyer.partyId },
+      purchasingSubject: purchaserOf(p),
       sellingLegalEntityRef: p.legalEntityId,
       ...(!noDelivery && { shippingSourceRef }),
       tenantId,

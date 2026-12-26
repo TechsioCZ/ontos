@@ -1,28 +1,54 @@
 import { DateTime } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import type { BuyerVatStatusSource } from '../../shared/actions/buyer-vat-status-declaration.ts';
 import {
   buyerVatStatusAt,
+  buyerVatStatusAuthorityAt,
   buyerVatStatusHead,
   evaluateBuyerVatStatusIntent,
 } from '../../src/domain/buyer-vat-status-timeline.ts';
-import type { BuyerVatStatusIntent, BuyerVatStatusRevision } from '../../src/domain/buyer-vat-status-timeline.ts';
+import type {
+  BuyerVatStatusIntent,
+  BuyerVatStatusRevision,
+  BuyerVatStatusSourceHandover,
+} from '../../src/domain/buyer-vat-status-timeline.ts';
 
 const at = (iso: string) => DateTime.makeUnsafe(iso);
+/** When a fixture revision was stored, unless a test places it in another source period. */
+const RECORDED = '2026-01-15T00:00:00.000Z';
 const declared = (
   revision: number,
   status: 'NON_PAYER' | 'VAT_PAYER',
   validFrom: string,
   validTo?: string,
+  stated: { readonly recordedAt?: DateTime.Utc; readonly source?: BuyerVatStatusSource } = {},
 ): BuyerVatStatusRevision => ({
   kind: 'DECLARED',
+  recordedAt: stated.recordedAt ?? at(RECORDED),
   revision,
+  source: stated.source ?? 'ONTOS_MANUAL',
   status,
   validFrom: at(validFrom),
   validTo: validTo === undefined ? undefined : at(validTo),
 });
-const withdrawn = (revision: number): BuyerVatStatusRevision => ({ kind: 'WITHDRAWN', revision });
+const withdrawn = (revision: number, recordedAt: string = RECORDED): BuyerVatStatusRevision => ({
+  kind: 'WITHDRAWN',
+  recordedAt: at(recordedAt),
+  revision,
+  source: 'ONTOS_MANUAL',
+});
+const handover = (source: BuyerVatStatusSource, since: string): BuyerVatStatusSourceHandover => ({
+  since: at(since),
+  source,
+});
 const NOW = at('2026-07-01T00:00:00.000Z');
+const periodEnd = (moment: DateTime.Utc | undefined) => (moment === undefined ? 'OPEN' : DateTime.formatIso(moment));
+/** The source period of an instant as `[source, since, until]`, an open end shown as `OPEN`. */
+const periodAt = (handovers: readonly BuyerVatStatusSourceHandover[], instant: DateTime.Utc) => {
+  const { since, source, until } = buyerVatStatusAuthorityAt(handovers, instant);
+  return [source, periodEnd(since), periodEnd(until)];
+};
 
 const declare = (expectedCurrentRevision: number, validFrom = '2026-06-01T00:00:00.000Z', validTo?: string) =>
   ({
@@ -33,8 +59,11 @@ const declare = (expectedCurrentRevision: number, validFrom = '2026-06-01T00:00:
   }) satisfies BuyerVatStatusIntent;
 const withdraw = (expectedCurrentRevision: number) =>
   ({ action: 'withdraw', expectedCurrentRevision }) satisfies BuyerVatStatusIntent;
-const evaluate = (intent: BuyerVatStatusIntent, revisions: readonly BuyerVatStatusRevision[]) =>
-  evaluateBuyerVatStatusIntent({ intent, operationTime: NOW, revisions });
+const evaluate = (
+  intent: BuyerVatStatusIntent,
+  revisions: readonly BuyerVatStatusRevision[],
+  handovers: readonly BuyerVatStatusSourceHandover[] = [],
+) => evaluateBuyerVatStatusIntent({ handovers, intent, operationTime: NOW, revisions });
 
 describe('buyer VAT status at an instant', () => {
   it('nothing declared is a missing fact, never a non-payer', () => {
@@ -109,5 +138,110 @@ describe('evaluating a declaration intent', () => {
       reason: 'NOTHING_TO_WITHDRAW',
       verdict: 'REJECTED',
     });
+  });
+});
+
+describe('the single source of the buyer VAT status (#2395)', () => {
+  const TO_ERP = '2026-03-01T00:00:00.000Z';
+  const BACK_TO_MANUAL = '2026-05-01T00:00:00.000Z';
+
+  it('manual administration holds without a handover, and a handover opens and closes its period', () => {
+    expect(periodAt([], NOW)).toStrictEqual(['ONTOS_MANUAL', 'OPEN', 'OPEN']);
+    const handovers = [handover('ONTOS_MANUAL', BACK_TO_MANUAL), handover('ERP_VIA_SYMMY', TO_ERP)];
+    expect(periodAt(handovers, at('2026-02-28T23:59:59.999Z'))).toStrictEqual(['ONTOS_MANUAL', 'OPEN', TO_ERP]);
+    // The handover moment belongs to the new source.
+    expect(periodAt(handovers, at(TO_ERP))).toStrictEqual(['ERP_VIA_SYMMY', TO_ERP, BACK_TO_MANUAL]);
+    expect(periodAt(handovers, NOW)).toStrictEqual(['ONTOS_MANUAL', BACK_TO_MANUAL, 'OPEN']);
+  });
+
+  it('after a handover to the ERP the earlier manual declaration still answers before it and never after it', () => {
+    const revisions = [declared(1, 'VAT_PAYER', '2026-01-01T00:00:00.000Z')];
+    const handovers = [handover('ERP_VIA_SYMMY', TO_ERP)];
+    expect(buyerVatStatusAt(revisions, at('2026-02-15T00:00:00.000Z'), handovers)).toStrictEqual({
+      revision: 1,
+      state: 'DECLARED',
+      status: 'VAT_PAYER',
+    });
+    // Unknown is never a non-payer and the manual declaration never stands in for the ERP.
+    expect(buyerVatStatusAt(revisions, at(TO_ERP), handovers)).toStrictEqual({
+      reason: 'NOT_DELIVERED_BY_SOURCE',
+      state: 'MISSING',
+    });
+    expect(buyerVatStatusAt([], NOW, handovers)).toStrictEqual({ reason: 'NOT_DELIVERED_BY_SOURCE', state: 'MISSING' });
+  });
+
+  it('a statement of the ERP answers only within the ERP period', () => {
+    const erp = declared(1, 'NON_PAYER', '2026-03-01T00:00:00.000Z', undefined, {
+      recordedAt: at('2026-03-02T00:00:00.000Z'),
+      source: 'ERP_VIA_SYMMY',
+    });
+    const handovers = [handover('ERP_VIA_SYMMY', TO_ERP), handover('ONTOS_MANUAL', BACK_TO_MANUAL)];
+    expect(buyerVatStatusAt([erp], at('2026-04-01T00:00:00.000Z'), handovers)).toStrictEqual({
+      revision: 1,
+      state: 'DECLARED',
+      status: 'NON_PAYER',
+    });
+    // Back under manual administration nothing is declared yet: the ERP statement does not carry over.
+    expect(buyerVatStatusAt([erp], NOW, handovers)).toStrictEqual({ reason: 'NOT_DECLARED', state: 'MISSING' });
+    // An ERP statement recorded outside an ERP period is never taken, even while the ERP holds.
+    const delayed = declared(1, 'VAT_PAYER', '2026-01-01T00:00:00.000Z', undefined, { source: 'ERP_VIA_SYMMY' });
+    expect(buyerVatStatusAt([delayed], at('2026-04-01T00:00:00.000Z'), handovers)).toStrictEqual({
+      reason: 'NOT_DELIVERED_BY_SOURCE',
+      state: 'MISSING',
+    });
+  });
+
+  it('a return to manual administration starts without a status and the earlier period keeps its own', () => {
+    const handovers = [handover('ERP_VIA_SYMMY', TO_ERP), handover('ONTOS_MANUAL', BACK_TO_MANUAL)];
+    const before = declared(1, 'VAT_PAYER', '2026-01-01T00:00:00.000Z');
+    const after = declared(2, 'NON_PAYER', '2026-05-01T00:00:00.000Z', undefined, {
+      recordedAt: at('2026-05-02T00:00:00.000Z'),
+    });
+    expect(buyerVatStatusAt([before], NOW, handovers)).toStrictEqual({ reason: 'NOT_DECLARED', state: 'MISSING' });
+    expect(buyerVatStatusAt([before, after], NOW, handovers)).toStrictEqual({
+      revision: 2,
+      state: 'DECLARED',
+      status: 'NON_PAYER',
+    });
+    expect(buyerVatStatusAt([before, after], at('2026-02-01T00:00:00.000Z'), handovers)).toStrictEqual({
+      revision: 1,
+      state: 'DECLARED',
+      status: 'VAT_PAYER',
+    });
+  });
+
+  it('refuses a manual declaration or withdrawal while the ERP holds, whatever its basis', () => {
+    const erpNow = [handover('ERP_VIA_SYMMY', TO_ERP)];
+    const one = [declared(1, 'VAT_PAYER', '2026-01-01T00:00:00.000Z')];
+    for (const [intent, revisions] of [
+      [declare(0), []],
+      [declare(1), one],
+      [declare(0), one],
+      [withdraw(1), one],
+    ] as const) {
+      expect(evaluate(intent, revisions, erpNow)).toStrictEqual({
+        reason: 'SOURCE_NOT_AUTHORITATIVE',
+        verdict: 'REJECTED',
+      });
+    }
+    // A handover that has not happened yet leaves manual administration in charge until its moment.
+    expect(evaluate(declare(1), one, [handover('ERP_VIA_SYMMY', '2026-07-01T00:00:00.001Z')])).toStrictEqual({
+      revision: 2,
+      verdict: 'ACCEPTED',
+    });
+  });
+
+  it('after a return to manual administration a declaration continues the history and only it can be withdrawn', () => {
+    const handovers = [handover('ERP_VIA_SYMMY', TO_ERP), handover('ONTOS_MANUAL', BACK_TO_MANUAL)];
+    const before = declared(1, 'VAT_PAYER', '2026-01-01T00:00:00.000Z');
+    expect(evaluate(withdraw(1), [before], handovers)).toStrictEqual({
+      reason: 'NOTHING_TO_WITHDRAW',
+      verdict: 'REJECTED',
+    });
+    expect(evaluate(declare(1), [before], handovers)).toStrictEqual({ revision: 2, verdict: 'ACCEPTED' });
+    const after = declared(2, 'NON_PAYER', '2026-05-01T00:00:00.000Z', undefined, {
+      recordedAt: at('2026-05-02T00:00:00.000Z'),
+    });
+    expect(evaluate(withdraw(2), [before, after], handovers)).toStrictEqual({ revision: 3, verdict: 'ACCEPTED' });
   });
 });

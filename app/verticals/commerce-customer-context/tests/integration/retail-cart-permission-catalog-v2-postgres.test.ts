@@ -153,7 +153,7 @@ const grantsOf = (admin: OwnerDatabase, tenantId: string, bindingId: string) =>
     .pipe(Effect.map((rows) => rows.map(({ permission_code }) => permission_code)));
 
 it.live(
-  'keeps a pre-v2 Binding at its grants, gives a new Binding all ten codes and its successor none it never held',
+  'keeps a pre-v2 Binding at its grants, gives a new Binding every head code and its successor none it never held',
   () =>
     Effect.scoped(
       Effect.gen(function* retailCartPermissionCodes() {
@@ -208,14 +208,16 @@ it.live(
         // 1. The pre-v2 Binding keeps exactly the grants it held: no Cart code is regranted.
         expect(yield* grantsOf(admin, tenantId, before)).toStrictEqual(heldBefore);
 
-        // 2. A Binding enrolled at head holds all ten codes.
+        // 2. A Binding enrolled at head holds every Self-Service code of the head catalog, the Cart codes included.
         const other = yield* crypto.uuidV4();
         const profileC = yield* ensureProfile(admin, scope);
         const created = yield* transition(admin, scope, { operation: 'BIND', principalId: other, profileId: profileC });
         expect(yield* grantsOf(admin, tenantId, created)).toStrictEqual(
           EffectArray.sort(RETAIL_PORTAL_SELF_SERVICE_BASELINE, Order.String),
         );
-        expect(RETAIL_PORTAL_SELF_SERVICE_BASELINE).toHaveLength(10);
+        expect(RETAIL_PORTAL_SELF_SERVICE_BASELINE).toEqual(
+          expect.arrayContaining(['retail.cart.read', 'retail.cart.prepare']),
+        );
 
         // 3. The successor of the pre-v2 Binding: the reconciliation retires profile A into the survivor S, and P is
         // enrolled for S. It is granted what the retired Binding held, and no Cart code it never held.

@@ -174,6 +174,8 @@ export const handleCreatePayment = Effect.fn('CreatePaymentAction.handle')(funct
       payableAmount: payload.payableAmount,
       purchaseCorrelationId: payload.purchaseCorrelationId,
     },
+    // Schema v1 payloads carry no origin: their term is the customer's explicit choice.
+    paymentTermOrigin: payload.paymentTermOrigin ?? 'EXPLICIT_CHOICE',
     paymentTermRef: payload.paymentTermRef,
     purchase: { _tag: 'PURCHASING_CONTEXT', purchasingContext: payload.purchasingContext },
     scope: { legalEntityId, tenantId },

@@ -17,6 +17,9 @@ import { blockedOrderDeletion, orderCopyInventory, orderPrivacyCoverage } from '
 import { orderMarketAffectedUseService } from '../../src/services/market-affected-use.service.ts';
 import { orderStaffRecordsOf } from '../../src/services/order-staff-records.ts';
 import { directOrderInput } from '../support/direct-order.ts';
+import { withTaxPurchaser } from '../support/accepted-commercial.ts';
+import { guestPurchaseRefOf } from '@app/tax-contracts/domain/guest-purchase-binding';
+import { directBundleHash } from '../../src/services/direct-order-persistence.ts';
 import { inScope, OrderRecordsDatabase, orderRecordsLayer } from '../support/order-records-database.ts';
 import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
 
@@ -529,6 +532,36 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         expect(yield* staff(other, result.orderRef.resourceId)).toEqual([]);
         expect(yield* history(other)).toEqual([]);
       }
+    }),
+  );
+  // #2394: a new Guest admission needs the final TAX of that Guest's own purchase, not the attributed Party
+  // (#2044) and not another Guest with the same e-mail and price; nothing is written for either.
+  suite.effect('refuses a Guest whose final TAX names another purchaser before any Attempt exists', () =>
+    Effect.gen(function* foreignGuestTax() {
+      const scope = yield* freshScope;
+      const { prepare } = yield* directOrderInput(scope);
+      const { bundle } = prepare;
+      // Another Guest session of the same seller: same lines, e-mail and price, another purchase.
+      const otherGuest = {
+        _tag: 'GUEST',
+        guestPurchaseRef: yield* guestPurchaseRefOf({
+          guestSessionRef: 'guest-2',
+          sellingLegalEntityRef: bundle.purchase.legalEntityId,
+          tenantId: bundle.purchase.tenantId,
+        }),
+      } as const;
+      for (const purchasingSubject of [
+        { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: bundle.purchase.buyer.partyId } as const,
+        otherGuest,
+      ]) {
+        const changed = { ...bundle, commercial: withTaxPurchaser(bundle.commercial, purchasingSubject) };
+        const binding = { ...prepare.binding, bundleHash: yield* directBundleHash(changed) };
+        expect(yield* request(scope, (s) => s.prepare({ binding, bundle: changed })).pipe(Effect.flip)).toMatchObject({
+          code: 'order_commitment_conflict',
+        });
+        expect(yield* request(scope, (s) => s.outcome(binding))).toEqual({ status: 'UNKNOWN' });
+      }
+      expect(yield* request(scope, (s) => s.prepare(prepare))).toMatchObject({ status: 'READY' });
     }),
   );
 });

@@ -16,6 +16,7 @@ import { Context, DateTime, Effect, Layer, Match, Redacted, Schema } from 'effec
 import { SecureRandom } from 'effect/crypto';
 
 import { PaymentPurchasingContextSchema } from '../../shared/domain/applicability-purchasing-context.ts';
+import type { PaymentTermOrigin } from '../../shared/domain/payment-vocabulary.ts';
 import { sameAmount } from '../domain/money.ts';
 import { computePaymentMaterialHash } from '../persistence/payment-aggregate-persistence.ts';
 import { ownerEvidenceUnavailable } from '../ports/owner-evidence-unavailable.ts';
@@ -29,7 +30,9 @@ import { PaymentPurchaseEvidencePort } from '../ports/purchase-evidence-port.ts'
 import type { PaymentPurchaseEvidence } from '../ports/purchase-evidence-port.ts';
 
 type VerifyInput = Parameters<PaymentTermEvidenceService['verifyTermUse']>[0];
-type AuthorizedTermInput = Extract<PaymentTermsResolutionResponse, { readonly _tag: 'EXPLICIT_CHOICE' }>;
+/** The request with the origin it is verified for: stated by the caller, or the purchase owner's for a retained Payment. */
+type OriginVerifyInput = VerifyInput & { readonly paymentTermOrigin: PaymentTermOrigin };
+type ResolvedTerm = Extract<PaymentTermsResolutionResponse, { readonly _tag: PaymentTermOrigin }>;
 
 export const paymentTermRequirements = {
   APPLICABILITY: {
@@ -69,18 +72,31 @@ const purchaseMatches = (input: VerifyInput, call: PaymentTermOwnerCall, owner: 
   owner.customerConfigurationId === input.customerConfigurationId &&
   sameAmount(owner.payableAmount, call.payableAmount) &&
   sameTermRef(owner.paymentTermRef, input.paymentTermRef) &&
+  (input.paymentTermOrigin === undefined || owner.paymentTermOrigin === input.paymentTermOrigin) &&
   (call.purchaseCorrelationId === undefined || owner.purchaseCorrelationId === call.purchaseCorrelationId);
 
-const useResolvedTerm = (input: VerifyInput, owner: PaymentPurchaseEvidence, resolved: AuthorizedTermInput) => {
+/**
+ * The resolved term is usable only when Customer Context resolved exactly the stated term from exactly the
+ * stated origin (#1960): a policy default or an entitled preference is never verified as an explicit choice,
+ * and an explicit request answered from another origin is contradictory evidence, not a substitute.
+ */
+const useResolvedTerm = (
+  input: OriginVerifyInput,
+  owner: PaymentPurchaseEvidence,
+  origin: PaymentTermOrigin,
+  resolved: ResolvedTerm,
+) => {
   if (
+    origin !== input.paymentTermOrigin ||
     resolved.purchasingContextRevision !== owner.purchasingContext.contextRevision ||
     !sameTermRef(resolved.definition.paymentTermRef, input.paymentTermRef) ||
     resolved.definition.semantics.calculationRuleVersion !== 2
   ) {
-    return Effect.fail(unavailable('Customer Context did not verify the exact Current Payment Term and purchase'));
+    return Effect.fail(
+      unavailable('Customer Context did not verify the exact Current Payment Term, origin and purchase'),
+    );
   }
-  // Derive a stable audit reference from the exact authoritative evidence. Observation time is not material.
-  return computePaymentMaterialHash({
+  const material = {
     customerPaymentTermsRevision: resolved.customerPaymentTermsRevision,
     entitlementRef: resolved.sourceEntitlementRef ?? null,
     policyRevision: resolved.policyRevision,
@@ -88,11 +104,19 @@ const useResolvedTerm = (input: VerifyInput, owner: PaymentPurchaseEvidence, res
     purchaseEvidenceRef: owner.evidenceRef,
     purchasingContextRevision: resolved.purchasingContextRevision,
     semanticRevisionId: resolved.definition.semanticRevisionId,
-  }).pipe(
+  };
+  // Derive a stable audit reference from the exact authoritative evidence. Observation time is not material.
+  // An explicit choice keeps its v1 material, so proofs already issued on it stay comparable.
+  return computePaymentMaterialHash(
+    origin === 'EXPLICIT_CHOICE'
+      ? material
+      : { ...material, origin, preferenceEffectiveFrom: resolved.sourcePreferenceEffectiveFrom ?? null },
+  ).pipe(
     Effect.mapError((cause) => unavailable('The resolved Payment Term evidence could not be referenced', cause)),
     Effect.map((hash): PaymentTermUseEvidence => ({
       _tag: 'USABLE',
       entitlementEvidenceRef: `ccc:${hash}`,
+      origin,
       paymentTermRef: input.paymentTermRef,
       semanticSnapshot: resolved.definition,
     })),
@@ -104,7 +128,7 @@ const notUsable = (
   reason: 'ENTITLEMENT_NOT_CURRENT' | 'POLICY_DENIED',
 ) => Effect.succeed<PaymentTermUseEvidence>({ _tag: 'NOT_USABLE', paymentTermRef, reason });
 
-const termUse = (input: VerifyInput, owner: PaymentPurchaseEvidence, resolved: PaymentTermsResolutionResponse) =>
+const termUse = (input: OriginVerifyInput, owner: PaymentPurchaseEvidence, resolved: PaymentTermsResolutionResponse) =>
   Match.value(resolved).pipe(
     Match.tagsExhaustive({
       BROKEN_ENTITLEMENT: ({ reason }) =>
@@ -112,17 +136,20 @@ const termUse = (input: VerifyInput, owner: PaymentPurchaseEvidence, resolved: P
           ? notUsable(input.paymentTermRef, 'ENTITLEMENT_NOT_CURRENT')
           : Effect.fail(unavailable('Customer Context could not establish the Payment Term entitlement')),
       BROKEN_PAYMENT_TERM_POLICY: () => Effect.fail(unavailable('The Current Payment Term policy is broken')),
-      EXPLICIT_CHOICE: (term) => useResolvedTerm(input, owner, term),
-      EXPLICIT_CHOICE_INVALID: () => notUsable(input.paymentTermRef, 'POLICY_DENIED'),
+      EXPLICIT_CHOICE: (term) => useResolvedTerm(input, owner, 'EXPLICIT_CHOICE', term),
+      // Only an explicit choice can be invalid; the same answer to a default request is contradictory.
+      EXPLICIT_CHOICE_INVALID: () =>
+        input.paymentTermOrigin === 'EXPLICIT_CHOICE'
+          ? notUsable(input.paymentTermRef, 'POLICY_DENIED')
+          : Effect.fail(unavailable('Customer Context judged an explicit choice that Payment did not state')),
       INCONSISTENT_CONFIGURATION: () => Effect.fail(unavailable('The Current Payment Term configuration conflicts')),
       INCONSISTENT_PAYMENT_TERM_POLICY: () => Effect.fail(unavailable('The Current Payment Term policy conflicts')),
       MISSING_PAYMENT_TERM_POLICY: () => Effect.fail(unavailable('The Current Payment Term policy is missing')),
       NO_USABLE_PAYMENT_TERM: () => notUsable(input.paymentTermRef, 'ENTITLEMENT_NOT_CURRENT'),
       PAYMENT_TERM_POLICY_UNVERIFIABLE: () =>
         Effect.fail(unavailable('The Current Payment Term policy is unverifiable')),
-      POLICY_FALLBACK: () => Effect.fail(unavailable('Customer Context did not verify the explicit Payment Term')),
-      PREFERRED_ENTITLEMENT: () =>
-        Effect.fail(unavailable('Customer Context did not verify the explicit Payment Term')),
+      POLICY_FALLBACK: (term) => useResolvedTerm(input, owner, 'POLICY_FALLBACK', term),
+      PREFERRED_ENTITLEMENT: (term) => useResolvedTerm(input, owner, 'PREFERRED_ENTITLEMENT', term),
     }),
   );
 
@@ -194,6 +221,10 @@ const makeGovernedPaymentTermEvidence = Effect.fn('PaymentTermEvidence.makeGover
     if (!purchaseMatches(input, call, owner)) {
       return yield* unavailable('The requested Payment does not match the Current purchasing-owner evidence');
     }
+    const verified: OriginVerifyInput = {
+      ...input,
+      paymentTermOrigin: input.paymentTermOrigin ?? owner.paymentTermOrigin,
+    };
     const { purchasingContext: purchase } = owner;
     const { subject } = purchase;
     if (
@@ -202,6 +233,10 @@ const makeGovernedPaymentTermEvidence = Effect.fn('PaymentTermEvidence.makeGover
         subject.profileRef.resourceType !== 'commerce.customer-context.counterparty-purchasing-profile')
     ) {
       return yield* notUsable(input.paymentTermRef, 'POLICY_DENIED');
+    }
+    // Guest resolution is policy-only (#1960): it has no profile, entitlement or preference to prefer.
+    if (subject.kind === 'GUEST' && verified.paymentTermOrigin === 'PREFERRED_ENTITLEMENT') {
+      return yield* unavailable('A Guest Payment Term cannot come from an entitled preference');
     }
     const requirement = requirementFor(call.consumer, subject.kind);
     if (requirement === undefined) {
@@ -223,9 +258,8 @@ const makeGovernedPaymentTermEvidence = Effect.fn('PaymentTermEvidence.makeGover
       crypto,
     ).pipe(Effect.mapError((cause) => unavailable('The Customer Context delegation is unavailable', cause)));
     const options = { baseUrl: issued.apiBaseUrl, compositionRevision: issued.compositionRevision };
-    const common = {
+    const resolution = {
       at: DateTime.formatIso(yield* DateTime.now),
-      explicitChoice: input.paymentTermRef,
       purchasingContext: {
         channelId: purchase.channelId,
         contextRevision: purchase.contextRevision,
@@ -234,13 +268,18 @@ const makeGovernedPaymentTermEvidence = Effect.fn('PaymentTermEvidence.makeGover
         storefrontId: owner.storefrontId,
       },
     };
+    // Only an explicit choice is stated as one; a default is re-resolved by the owner without a choice.
+    const common =
+      verified.paymentTermOrigin === 'EXPLICIT_CHOICE'
+        ? { ...resolution, explicitChoice: input.paymentTermRef }
+        : resolution;
     if (subject.kind === 'GUEST') {
       const result = yield* executeGuest(common, issued.authorization, operationScope.correlationId, options).pipe(
         Effect.mapError((cause) =>
           unavailable('Customer Context could not verify the Current Guest Payment Term', cause),
         ),
       );
-      return yield* termUse(input, owner, result);
+      return yield* termUse(verified, owner, result);
     }
     const member = yield* Schema.decodeUnknownEffect(PaymentTermsResolutionRequestSchema)({
       ...common,
@@ -256,7 +295,7 @@ const makeGovernedPaymentTermEvidence = Effect.fn('PaymentTermEvidence.makeGover
         unavailable('Customer Context could not verify the Current member Payment Term', cause),
       ),
     );
-    return yield* termUse(input, owner, result);
+    return yield* termUse(verified, owner, result);
   });
   return { verifyTermUse } satisfies PaymentTermEvidenceService;
 });

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   CART_AUTHORITY_PERMISSIONS,
+  CHECKOUT_SUBMIT_PERMISSIONS,
   decideCartAuthority,
+  decideCheckoutAuthority,
   requiredCartPermission,
 } from '../../src/domain/cart-authority.ts';
 
@@ -68,5 +70,47 @@ describe('Cart authority rule (#1932, #1933)', () => {
       }).allowed,
     ).toBe(false);
     expect(decideCartAuthority({ audience: 'RETAIL', held: [], operation: 'READ' }).allowed).toBe(false);
+  });
+});
+
+describe('Checkout authority rule (E33 #2113, #2114)', () => {
+  it('names a submit permission of its own per audience, never a Cart permission', () => {
+    expect(CHECKOUT_SUBMIT_PERMISSIONS).toStrictEqual({
+      COUNTERPARTY: 'counterparty.purchase.submit',
+      RETAIL: 'retail.purchase.submit',
+    });
+    const cart = Object.values(CART_AUTHORITY_PERMISSIONS).flatMap((operations) => Object.values(operations));
+    for (const submit of Object.values(CHECKOUT_SUBMIT_PERMISSIONS)) {
+      expect(cart).not.toContain(submit);
+    }
+  });
+
+  it('needs read for any authority, read and prepare for PREPARE, and all three for SUBMIT', () => {
+    for (const audience of ['RETAIL', 'COUNTERPARTY'] as const) {
+      const read = requiredCartPermission(audience, 'READ');
+      const prepare = requiredCartPermission(audience, 'PREPARE');
+      const submit = CHECKOUT_SUBMIT_PERMISSIONS[audience];
+      expect(decideCheckoutAuthority({ audience, held: [] })).toBeUndefined();
+      expect(decideCheckoutAuthority({ audience, held: [prepare, submit] })).toBeUndefined();
+      expect(decideCheckoutAuthority({ audience, held: [read] })).toBe('READ');
+      expect(decideCheckoutAuthority({ audience, held: [read, submit] })).toBe('READ');
+      expect(decideCheckoutAuthority({ audience, held: [read, prepare] })).toBe('PREPARE');
+      expect(decideCheckoutAuthority({ audience, held: [submit, prepare, read] })).toBe('SUBMIT');
+    }
+  });
+
+  it('never takes the permissions of the other audience', () => {
+    expect(
+      decideCheckoutAuthority({
+        audience: 'RETAIL',
+        held: ['retail.cart.read', 'retail.cart.prepare', 'counterparty.purchase.submit'],
+      }),
+    ).toBe('PREPARE');
+    expect(
+      decideCheckoutAuthority({
+        audience: 'COUNTERPARTY',
+        held: ['counterparty.cart.read', 'counterparty.purchase.prepare', 'retail.purchase.submit'],
+      }),
+    ).toBe('PREPARE');
   });
 });

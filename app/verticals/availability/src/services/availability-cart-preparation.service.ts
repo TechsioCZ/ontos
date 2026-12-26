@@ -1,3 +1,4 @@
+import { asksAboutPurchaseCandidate } from '@app/availability-contracts/current-availability-values';
 import type {
   AvailabilityConsumerRequest,
   AvailabilityConsumerResponse,
@@ -37,9 +38,10 @@ export interface CartPreparationPorts {
 }
 
 /**
- * The answer of one Cart preparation, with the evidence bound to its candidate when a known outcome stands on exact
- * current authority. A purchase-purpose context nobody could verify leaves the preparation undecided, never AVAILABLE,
- * and binds nothing. Other uses are decided as before, without evidence.
+ * The answer of one Cart preparation, or of one checkout submission that names its candidate (#2148), with the evidence
+ * bound to its candidate when a known outcome stands on exact current authority of that use. A purchase-purpose context
+ * nobody could verify leaves the decision undecided, never AVAILABLE, and binds nothing. Other uses are decided as
+ * before, without evidence.
  */
 const refusal = (reason: string) => new ReadPermissionDenied({ code: 'read_permission_denied', reason });
 
@@ -47,12 +49,13 @@ export const prepareCartAvailability = Effect.fn('AvailabilityCartPreparation.pr
   input: AvailabilityConsumerRequest,
   ports: CartPreparationPorts,
 ) {
-  if (input.requestedUse === 'CART_PREPARATION' && ports.scope.authMethod === 'session') {
+  const candidate = asksAboutPurchaseCandidate(input);
+  if (candidate && ports.scope.authMethod === 'session') {
     // The decision is the storefront workload's; a signed-in customer's own session only admits the candidate (Q2).
-    return yield* refusal('A Cart preparation is asked by the storefront workload, never on a customer session');
+    return yield* refusal('A purchase candidate is decided for the storefront workload, never on a customer session');
   }
   let verified = Option.none<PurchasePurposeContextEvidence>();
-  if (input.requestedUse === 'CART_PREPARATION' && input.purchaseContext !== undefined) {
+  if (candidate && input.purchaseContext !== undefined) {
     // A claim of another Tenant, company or Storefront than the operation's own is refused before any owner is asked.
     if (!claimMatchesOperation(input.purchaseContext.claim.scope, ports.scope)) {
       return yield* refusal('The purchase-purpose claim is not the trusted Tenant, company and Storefront');

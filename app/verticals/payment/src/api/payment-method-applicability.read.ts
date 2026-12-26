@@ -73,6 +73,8 @@ export const readPaymentMethodApplicability = Effect.fn('PaymentMethodApplicabil
       customerConfigurationId: input.customerConfigurationId,
       enablements,
       gateways: services.gateways,
+      // Schema v1 requests carry no origin: their term is the customer's explicit choice.
+      paymentTermOrigin: input.paymentTermOrigin ?? 'EXPLICIT_CHOICE',
       paymentTermRef: input.paymentTermRef,
       purchase: { _tag: 'PURCHASING_CONTEXT', purchasingContext: input.purchasingContext },
       scope,

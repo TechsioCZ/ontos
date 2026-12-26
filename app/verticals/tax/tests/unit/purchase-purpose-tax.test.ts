@@ -2,13 +2,15 @@ import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { PurchasePurposePricingVerificationResponseSchema } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import type { PurchasePurposePricingVerificationResponse } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import type { OperationalScope } from '@app/core-runtime';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Record, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ApplicableTaxRuleSetResponseSchema } from '../../shared/apis/applicable-tax-rule-set.ts';
+import { guestPurchaseRefOf } from '@app/tax-contracts/domain/guest-purchase-binding';
 import { PurchasePurposeTaxInputSchema } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
 import type { PurchasePurposeTaxResponse } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
+import type { TaxPurchaserSchema } from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
 import { SellerVatRegimeAtInstantResponseContractSchema } from '@app/tax-contracts/domain/seller-vat-regime-contracts';
 import { taxEvaluationIsOwnerVerified } from '@app/tax-contracts/domain/tax-evaluation-contracts';
 import type { BuyerVatStatusAt } from '../../src/domain/buyer-vat-status-timeline.ts';
@@ -186,13 +188,43 @@ interface ExtraCallerFields {
 }
 
 interface TaxInputOptions {
+  /** The verified Counterparty as the purchaser; the same as `purchaser: 'COUNTERPARTY'`. */
   readonly counterparty?: boolean;
   /** What a caller may still send besides what the contract states: it decides nothing and is dropped on decode. */
   readonly extra?: ExtraCallerFields;
+  /** Who the purchase is bound to; a Guest by default, as the default Pricing subject is. */
+  readonly purchaser?: 'COUNTERPARTY' | 'GUEST' | 'RETAIL';
   readonly selection?: Partial<
     ReturnType<typeof purchaseBindingInput>['purchaseDemandOccurrences'][number]['catalogSelection']
   >;
+  readonly shipping?: object;
+  readonly shippingSourceRef?: object;
 }
+
+/** TAX's reference of the default Guest's purchase, derived from the verified session as every caller derives it. */
+const guestPurchaser = (
+  session = guestSessionRef,
+  tenantId = 'tenant-1',
+  sellingLegalEntityRef = 'selling-legal-entity-1',
+) =>
+  guestPurchaseRefOf({ guestSessionRef: session, sellingLegalEntityRef, tenantId }).pipe(
+    Effect.orDie,
+    Effect.map((guestPurchaseRef) => ({ _tag: 'GUEST' as const, guestPurchaseRef })),
+  );
+
+const purchaserOf = (options: TaxInputOptions) => {
+  const kind = options.counterparty === true ? 'COUNTERPARTY' : (options.purchaser ?? 'GUEST');
+  return Match.value(kind).pipe(
+    Match.when('COUNTERPARTY', () =>
+      Effect.succeed({ _tag: 'COUNTERPARTY' as const, counterpartyRef: counterpartyResourceId }),
+    ),
+    Match.when('RETAIL', () =>
+      Effect.succeed({ _tag: 'RETAIL_CUSTOMER' as const, purchasingSubjectRef: retailProfileId }),
+    ),
+    Match.when('GUEST', () => guestPurchaser()),
+    Match.exhaustive,
+  );
+};
 
 const taxInput = (options: TaxInputOptions) => {
   const base = purchaseBindingInput(['o1'], {
@@ -209,15 +241,20 @@ const taxInput = (options: TaxInputOptions) => {
             catalogSelection: { ...occurrence.catalogSelection, ...options.selection },
           })),
         };
-  const purchase =
-    options.counterparty === true
-      ? { ...withSelection, purchasingSubject: { _tag: 'COUNTERPARTY' as const, counterpartyRef: 'counterparty-1' } }
-      : withSelection;
-  return Schema.decodeUnknownEffect(PurchasePurposeTaxInputSchema)({
-    ...options.extra,
-    decompositionNeed: 'PER_TAXABLE_SUPPLY_UNIT',
-    purchase,
-  });
+  return purchaserOf(options).pipe(
+    Effect.flatMap((purchasingSubject) =>
+      Schema.decodeUnknownEffect(PurchasePurposeTaxInputSchema)({
+        ...options.extra,
+        decompositionNeed: 'PER_TAXABLE_SUPPLY_UNIT',
+        purchase: {
+          ...withSelection,
+          purchasingSubject,
+          ...Record.getSomes({ shippingSourceRef: Option.fromUndefinedOr(options.shippingSourceRef) }),
+        },
+        ...Record.getSomes({ shipping: Option.fromUndefinedOr(options.shipping) }),
+      }),
+    ),
+  );
 };
 
 /** What Catalog states for the one selection of the purchase, and Core for the seller. */
@@ -251,7 +288,7 @@ const guestSubject = { guestSessionRef, kind: 'GUEST' } as const;
 const currentPricing = (
   amount: string,
   subject:
-    | typeof guestSubject
+    | { readonly guestSessionRef: string; readonly kind: 'GUEST' }
     | { readonly kind: 'PROFILE'; readonly principalId: string; readonly subjectResourceId: string } = guestSubject,
   currencyCode = 'CZK',
 ) =>
@@ -384,7 +421,7 @@ const decideAs = (
 ) =>
   Effect.gen(function* decided() {
     yield* atTaxTime;
-    const tax = yield* taxInput({});
+    const tax = yield* taxInput({ purchaser: subject.kind === 'GUEST' ? 'GUEST' : 'RETAIL' });
     const pricing = yield* verified;
     return yield* taxPurchasePurposeMerchandise(
       { pricing: pricingView('o1', subject), tax },
@@ -423,7 +460,7 @@ describe('TAX decides for a signed-in customer only for the customer own admissi
   it.effect('states an unavailable TAX state when the admission cannot be read, and asks nothing for a Guest', () =>
     Effect.gen(function* unreadable() {
       yield* atTaxTime;
-      const tax = yield* taxInput({});
+      const tax = yield* taxInput({ purchaser: 'RETAIL' });
       const pricing = yield* currentPricing('1000', retailVerifiedSubject);
       const failing = {
         ...portsFor('VAT_PAYER', Effect.succeed(pricing), { trusted: signedInWorkload }),
@@ -564,7 +601,9 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
         displayMode: 'GROSS',
         status: 'TAXED',
       });
-      expect(yield* modeOf('VAT_PAYER', retailSubject, retail, claim, signedInWorkload)).toMatchObject({
+      expect(
+        yield* modeOf('VAT_PAYER', retailSubject, retail, { ...claim, purchaser: 'RETAIL' }, signedInWorkload),
+      ).toMatchObject({
         displayMode: 'GROSS',
         status: 'TAXED',
       });
@@ -702,7 +741,7 @@ describe('TAX purchase-purpose merchandise Tax (#1958, #892)', () => {
     () =>
       Effect.gen(function* actors() {
         yield* atTaxTime;
-        const tax = yield* taxInput({});
+        const tax = yield* taxInput({ purchaser: 'RETAIL' });
         const guest = yield* currentPricing('1000');
         const retail = yield* currentPricing('1000', retailVerifiedSubject);
         const mismatch = { candidateDigest, reason: 'ACTOR_MISMATCH', status: 'REJECTED' };
@@ -1094,13 +1133,18 @@ const viewOfLines = (occurrenceIds: readonly string[]): PricingCandidateView => 
 };
 
 const taxOfLines = (occurrenceIds: readonly [string, ...string[]]) =>
-  Schema.decodeUnknownEffect(PurchasePurposeTaxInputSchema)({
-    decompositionNeed: 'PER_TAXABLE_SUPPLY_UNIT',
-    purchase: purchaseBindingInput(occurrenceIds, {
-      pricingResultRef: { pricingResultId: termsRef, revision: 1 },
-      purchaseCandidateRef: candidateDigest,
-    }),
-  });
+  guestPurchaser().pipe(
+    Effect.flatMap((purchasingSubject) =>
+      Schema.decodeUnknownEffect(PurchasePurposeTaxInputSchema)({
+        decompositionNeed: 'PER_TAXABLE_SUPPLY_UNIT',
+        purchase: purchaseBindingInput(occurrenceIds, {
+          pricingResultRef: { pricingResultId: termsRef, revision: 1 },
+          purchaseCandidateRef: candidateDigest,
+          purchasingSubject,
+        }),
+      }),
+    ),
+  );
 
 const taxTotalOf = (answer: PurchasePurposeTaxResponse): string =>
   Match.value(answer).pipe(
@@ -1336,6 +1380,237 @@ describe('TAX takes every published line once and waits for nothing only Checkou
       }
       const decided = yield* decideLines([lineOf('o1', '1000')]);
       expect(decided.answer.status).toBe('TAXED');
+    }),
+  );
+});
+
+/** The Delivery handoff of a selected Delivery Offer (#1966): its amount, basis, exact source revision and occurrences. */
+const shippingOf = (numerator: string, amountBasis: 'GROSS' | 'NET' = 'GROSS') => ({
+  shipping: {
+    affectedOccurrenceIds: ['o1'],
+    source: {
+      _tag: 'CURRENT',
+      amount: { amount: { denominator: '1', numerator }, amountBasis, currency: 'CZK' },
+      shippingSourceRef: { revision: 1, shippingAmountId: 'shipping-amount-1' },
+    },
+  },
+  shippingSourceRef: { revision: 1, shippingAmountId: 'shipping-amount-1' },
+});
+
+const askGuest = (tax: typeof PurchasePurposeTaxInputSchema.Type) =>
+  Effect.gen(function* asked() {
+    yield* atTaxTime;
+    return yield* taxPurchasePurposeMerchandise(
+      { pricing: pricingView(), tax },
+      portsFor('VAT_PAYER', Effect.succeed(yield* currentPricing('1000'))),
+    );
+  });
+
+describe('TAX binds the Tax of a first Guest to that Guest purchase, with no profile (#2392)', () => {
+  const notBound = { candidateDigest, reason: 'REQUEST_NOT_BOUND_TO_ONE_PURCHASE', status: 'REJECTED' };
+
+  it.effect('decides for the Guest whose verified session TAX derives the purchase reference from', () =>
+    Effect.gen(function* guest() {
+      const answer = yield* askGuest(yield* taxInput({}));
+      expect(answer).toMatchObject({
+        status: 'TAXED',
+        subject: { guestSessionRef, kind: 'GUEST' },
+        tax: { purchaseTaxTotal: { amount: '210.00' } },
+        verifiedForReadiness: true,
+      });
+    }),
+  );
+
+  it.effect('refuses a session reference stated as a Retail customer, and any made-up or foreign Guest reference', () =>
+    Effect.gen(function* refused() {
+      const base = yield* taxInput({});
+      const withPurchaser = (purchasingSubject: typeof TaxPurchaserSchema.Encoded) =>
+        Schema.decodeUnknownEffect(PurchasePurposeTaxInputSchema)({
+          ...base,
+          purchase: { ...base.purchase, purchasingSubject },
+        }).pipe(Effect.orDie);
+      // The earlier edge stated the Guest's session as a Retail customer: a session or an invented customer binds nothing.
+      expect(
+        yield* askGuest(yield* withPurchaser({ _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: guestSessionRef })),
+      ).toStrictEqual(notBound);
+      // The reference of another Guest, or of this session in another Tenant or company, is another purchase.
+      for (const other of [
+        yield* guestPurchaser('ccc:guest-session:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'),
+        yield* guestPurchaser(guestSessionRef, 'tenant-2'),
+        yield* guestPurchaser(guestSessionRef, 'tenant-1', 'selling-legal-entity-2'),
+      ]) {
+        expect(yield* askGuest(yield* withPurchaser(other))).toStrictEqual(notBound);
+      }
+    }),
+  );
+
+  it.effect('refuses a Guest claimed for a signed-in customer and a Retail customer other than the verified one', () =>
+    Effect.gen(function* kinds() {
+      yield* atTaxTime;
+      const retail = yield* currentPricing('1000', retailVerifiedSubject);
+      const ask = (tax: typeof PurchasePurposeTaxInputSchema.Type) =>
+        taxPurchasePurposeMerchandise(
+          { pricing: pricingView('o1', retailSubject), tax },
+          portsFor('VAT_PAYER', Effect.succeed(retail), { trusted: signedInWorkload }),
+        );
+      expect(yield* ask(yield* taxInput({}))).toStrictEqual(notBound);
+      const own = yield* taxInput({ purchaser: 'RETAIL' });
+      expect(yield* ask(own)).toMatchObject({ status: 'TAXED' });
+      const other = yield* Schema.decodeUnknownEffect(PurchasePurposeTaxInputSchema)({
+        ...own,
+        purchase: { ...own.purchase, purchasingSubject: { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: 'retail-2' } },
+      }).pipe(Effect.orDie);
+      expect(yield* ask(other)).toStrictEqual(notBound);
+    }),
+  );
+
+  it.effect('never lets two Guests with the same lines and price share or verify each other Tax', () =>
+    Effect.gen(function* twoGuests() {
+      yield* atTaxTime;
+      const otherSession = 'ccc:guest-session:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const otherVerified = yield* currentPricing('1000', { guestSessionRef: otherSession, kind: 'GUEST' });
+      const otherView = pricingView('o1', { ...guestViewSubject, guestSessionRef: otherSession });
+      const first = yield* taxedOrDie(yield* askGuest(yield* taxInput({})));
+      const otherTax = yield* Schema.decodeUnknownEffect(PurchasePurposeTaxInputSchema)({
+        ...(yield* taxInput({})),
+        purchase: { ...(yield* taxInput({})).purchase, purchasingSubject: yield* guestPurchaser(otherSession) },
+      }).pipe(Effect.orDie);
+      const second = yield* taxedOrDie(
+        yield* taxPurchasePurposeMerchandise(
+          { pricing: otherView, tax: otherTax },
+          portsFor('VAT_PAYER', Effect.succeed(otherVerified)),
+        ),
+      );
+      expect(second.tax).toStrictEqual(first.tax);
+      expect(second.evidenceRef).not.toBe(first.evidenceRef);
+      // The second Guest cannot present the first Guest's reference as its own current Tax.
+      expect(
+        yield* verifyPurchasePurposeTax(
+          { evidenceRef: first.evidenceRef, pricing: otherView, tax: otherTax },
+          portsFor('VAT_PAYER', Effect.succeed(otherVerified)),
+        ),
+      ).toMatchObject({ currentEvidenceRef: second.evidenceRef, status: 'STALE' });
+    }),
+  );
+});
+
+const decideWith = (input: TaxInputOptions, regime: Regime = 'VAT_PAYER') =>
+  Effect.gen(function* decided() {
+    yield* atTaxTime;
+    const origins: (string | undefined)[] = [];
+    const ports = portsFor(regime, Effect.succeed(yield* currentPricing('1000')));
+    const answer = yield* taxPurchasePurposeMerchandise(
+      { pricing: pricingView(), tax: yield* taxInput(input) },
+      {
+        ...ports,
+        evaluate: (request, origin) => {
+          origins.push(origin);
+          return ports.evaluate(request, origin);
+        },
+      },
+    );
+    return { answer, origins };
+  });
+
+describe('TAX states the origin of every input it used, and adds the selected shipping (#2393, #2132, #1966)', () => {
+  it.effect('names each owner-verified input with its reference and revision, bound to the one candidate', () =>
+    Effect.gen(function* provenance() {
+      const { answer, origins } = yield* decideWith({});
+      const taxed = yield* taxedOrDie(answer);
+      expect(origins).toStrictEqual(['OWNER_VERIFIED']);
+      expect(taxed.evidenceOrigins).toStrictEqual({
+        catalog: 'OWNER_VERIFIED',
+        eligibility: 'OWNER_VERIFIED',
+        pricing: 'OWNER_VERIFIED',
+        sellerPlace: 'OWNER_VERIFIED',
+      });
+      expect(taxed.provenance).toStrictEqual({
+        candidateDigest,
+        catalog: [
+          {
+            factRef: 'o1:tax-category',
+            factRevisionRef: 'r1',
+            occurrenceId: 'o1',
+            origin: 'OWNER_VERIFIED',
+            owner: 'commerce.catalog',
+          },
+        ],
+        eligibility: {
+          origin: 'OWNER_VERIFIED',
+          owner: 'commerce.tax',
+          ownerEvidenceRef: `tax:launch-eligibility:${candidateDigest}`,
+          revision: 'v1',
+        },
+        pricing: { origin: 'OWNER_VERIFIED', owner: 'commerce.pricing', pricingResultRevision: 1, termsRef },
+        sellerPlace: {
+          countryCode: 'CZ',
+          evidenceRef: 'core.identity:legal-entity:selling-legal-entity-1@r1',
+          origin: 'OWNER_VERIFIED',
+          owner: 'core.identity',
+        },
+        taxRelevantTime: DateTime.makeUnsafe('2026-10-13T12:00:00.000Z'),
+      });
+      expect(taxed.verifiedForReadiness).toBe(true);
+    }),
+  );
+
+  it.effect('adds the paid shipping of a first Guest and states it as not verified by its owner', () =>
+    Effect.gen(function* shipping() {
+      // 1 000 Kč NET of goods at 21 % is 1 210 Kč; 99 Kč GROSS of shipping holds 17.18 Kč of it: 1 309 Kč in all.
+      const { answer, origins } = yield* decideWith(shippingOf('99'));
+      const taxed = yield* taxedOrDie(answer);
+      expect(taxed.tax).toMatchObject({ purchaseTaxTotal: { amount: '227.18', currency: 'CZK' } });
+      // TAX has no Delivery verification of the shipping yet: one caller-supplied family, never labelled verified.
+      expect(origins).toStrictEqual(['CALLER_SUPPLIED_UNVERIFIED']);
+      expect(taxed.evidenceOrigins.shipping).toBe('CALLER_SUPPLIED_UNVERIFIED');
+      expect(taxed.evidenceOrigins.pricing).toBe('OWNER_VERIFIED');
+      expect(taxed.verifiedForReadiness).toBe(false);
+      expect(taxed.verifiedZero).toBe(false);
+      expect(taxed.provenance?.shipping).toStrictEqual({
+        affectedOccurrenceIds: ['o1'],
+        amountBasis: 'GROSS',
+        origin: 'CALLER_SUPPLIED_UNVERIFIED',
+        owner: 'commerce.delivery',
+        shippingSourceRef: { revision: 1, shippingAmountId: 'shipping-amount-1' },
+        zeroAmount: false,
+      });
+      // The merchandise alone and the merchandise with shipping are two different decisions.
+      const goods = yield* taxedOrDie((yield* decideWith({})).answer);
+      expect(goods.evidenceRef).not.toBe(taxed.evidenceRef);
+    }),
+  );
+
+  it.effect('keeps a free shipping as a stated zero with its source, never as missing shipping', () =>
+    Effect.gen(function* free() {
+      const taxed = yield* taxedOrDie((yield* decideWith(shippingOf('0'))).answer);
+      expect(taxed.tax).toMatchObject({ purchaseTaxTotal: { amount: '210.00' } });
+      expect(taxed.provenance?.shipping).toMatchObject({
+        shippingSourceRef: { revision: 1, shippingAmountId: 'shipping-amount-1' },
+        zeroAmount: true,
+      });
+      expect(taxed.verifiedForReadiness).toBe(false);
+    }),
+  );
+
+  it.effect('keeps the whole charged shipping of a seller who is no VAT payer, with no Tax split out of it', () =>
+    Effect.gen(function* nonPayer() {
+      const taxed = yield* taxedOrDie((yield* decideWith(shippingOf('99'), 'NON_PAYER')).answer);
+      expect(taxed).toMatchObject({ displayMode: 'NO_TAX_ADDED', tax: { _tag: 'SELLER_NOT_VAT_PAYER' } });
+      expect(taxed.provenance?.shipping).toMatchObject({ amountBasis: 'GROSS', zeroAmount: false });
+    }),
+  );
+
+  it.effect('refuses shipping that is not the source the purchase names, or that names an occurrence of no line', () =>
+    Effect.gen(function* unbound() {
+      const notBound = { candidateDigest, reason: 'REQUEST_NOT_BOUND_TO_ONE_PURCHASE', status: 'REJECTED' };
+      const { shipping, shippingSourceRef } = shippingOf('99');
+      expect((yield* decideWith({ shipping })).answer).toStrictEqual(notBound);
+      expect(
+        (yield* decideWith({ shipping, shippingSourceRef: { ...shippingSourceRef, revision: 2 } })).answer,
+      ).toStrictEqual(notBound);
+      expect(
+        (yield* decideWith({ shipping: { ...shipping, affectedOccurrenceIds: ['o9'] }, shippingSourceRef })).answer,
+      ).toStrictEqual(notBound);
     }),
   );
 });
