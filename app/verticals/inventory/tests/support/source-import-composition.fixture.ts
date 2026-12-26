@@ -8,7 +8,7 @@ import {
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
 import { makeCoreDatabase, DATABASE_POOLS } from '@app/core-runtime/db/client';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { makeOwnerApplicationCompositionFixture } from '@app/core-runtime/testing/module-contract';
 import {
   GATEWAY_ASSERTION_TTL_SECONDS,
   GatewayContextProtectedHeaderSchema,
@@ -45,7 +45,12 @@ const encodeSourceClaims = Schema.encodeSync(Schema.fromJsonString(GatewayContex
 
 /** Derive the actual owner descriptors; only hosting placement is an internal test fixture. */
 export const sourceImportCompositionFixture = Effect.gen(function* sourceImportCompositionFixture() {
-  const base = yield* makeApplicationCompositionSnapshotFixture(['inventory'], ultramodernApiMarker.buildMarker);
+  // Start with the native Shell's dependency enforcement, then publish the full API and event contracts below.
+  const { snapshot: base } = yield* makeOwnerApplicationCompositionFixture({
+    appId: ultramodernApiMarker.appId,
+    buildMarker: ultramodernApiMarker.buildMarker,
+    ownerRegistration: inventoryRegistration,
+  });
   const owner = yield* Effect.try({
     catch: unavailable,
     try: () => extractVerticalRuntimeSafeDescriptors(inventoryRegistration),
