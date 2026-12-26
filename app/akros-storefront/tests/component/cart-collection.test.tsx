@@ -27,6 +27,7 @@ const Probe = () => {
     cart,
     carts,
     dispatch,
+    ready: cartReady,
     removeCart,
     renameCart,
     selectCart,
@@ -83,7 +84,12 @@ const Probe = () => {
       >
         Move
       </button>
-      <button data-testid="create-cart" onClick={() => addCart("Third")} type="button">
+      <button
+        data-testid="create-cart"
+        disabled={!cartReady}
+        onClick={() => addCart("Third")}
+        type="button"
+      >
         Create cart
       </button>
       <button data-testid="delete-active" onClick={() => removeCart(activeCartId)} type="button">
@@ -272,8 +278,12 @@ describe("named demo carts", () => {
   it("creates an empty cart, restores a surviving cart when deleting and keeps the last cart", async () => {
     const user = userEvent.setup();
     await renderCarts();
-    await screen.findByTestId("cart-default");
-    await user.click(screen.getByTestId("create-cart"));
+    // The guest placeholder is also called "default". The real selector enables Create only after hydration.
+    const create = screen.getByTestId<HTMLButtonElement>("create-cart");
+    await waitFor(() => expect(create.disabled).toBe(false));
+    expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("5");
+    expect(screen.getByTestId<HTMLInputElement>("cart-count").value).toBe("2");
+    await user.click(create);
     await waitForCheckoutReads();
     expect(screen.getByTestId<HTMLInputElement>("Quantity").value).toBe("0");
     expect(screen.getByTestId<HTMLInputElement>("cart-count").value).toBe("3");
