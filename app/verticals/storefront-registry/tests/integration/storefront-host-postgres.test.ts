@@ -3,7 +3,7 @@ import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Cause, Effect, Layer, Option, Predicate, Redacted, Schema, Stream, Result } from 'effect';
+import { Cause, Effect, Layer, Option, Predicate, Redacted, Schema, Stream, Result, Exit } from 'effect';
 import { ChildProcess } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
 import { normalizeStorefrontHost } from '@app/storefront-registry-contracts/storefront-host';
@@ -405,6 +405,78 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry host rese
         ),
         Effect.scoped,
       ),
+  );
+
+  suite.effect('keeps the public grant through language operations, and lets a routed revision state or clear it', () =>
+    fixture().pipe(
+      Effect.flatMap(({ runtime }) =>
+        Effect.gen(function* keepPublicGrant() {
+          const id = yield* registerApplication(runtime, 1, 'shop-cz');
+          const preferredHost = 'obchod.example.cz';
+          yield* claim(runtime, 2, { appId: 'shop-cz', id }, preferredHost);
+          const languages = (enabled: boolean) => [
+            {
+              catalogLocale: 'cs-CZ',
+              enabled,
+              language: 'cs',
+              namespaces: { content: 'clanky', product: 'produkt', productCategory: 'kategorie' },
+              preferredHost,
+            },
+          ];
+          const routing = (enabled: boolean) => ({
+            defaultLanguage: 'cs',
+            indexable: true,
+            languages: languages(enabled),
+          });
+          const operation = (name: string, enabled: boolean) => ({
+            defaultLanguage: 'cs',
+            language: 'cs',
+            languages: languages(enabled),
+            operation: name,
+          });
+          const revise = (expectedRevision: number, change: RoutinePayload) =>
+            call(runtime, tenantId, 'revise_storefront_application', {
+              ...context(expectedRevision + 2),
+              allowedChannels: ['B2C'],
+              allowedOrigins: [],
+              effectiveInterval: { effectiveFrom: '2026-12-01T00:00:00.000Z' },
+              expectedRevision,
+              lifecycle: 'ACTIVE',
+              reason: 'Revise the storefront configuration.',
+              ...change,
+              storefrontApplicationRef: {
+                moduleId: 'commerce.storefront-registry',
+                resourceId: id,
+                resourceType: 'commerce.storefront-registry.storefront-application',
+                tenantId,
+              },
+            });
+          const granted = call(runtime, tenantId, 'read_current_storefront_application', {
+            effectiveAt: '2026-12-10T10:00:00.000Z',
+            storefrontAppId: 'shop-cz',
+          });
+          const steps: readonly (readonly [RoutinePayload, readonly string[]])[] = [
+            [{ publicPublicationChannels: ['B2C'] }, ['B2C']],
+            [operation('CREATE', false), ['B2C']],
+            [operation('ENABLE', true), ['B2C']],
+            [operation('DISABLE', false), ['B2C']],
+            // A language operation cannot state a grant of its own.
+            [{ ...operation('ENABLE', true), publicPublicationChannels: [] }, ['B2C']],
+            [{ routing: routing(true) }, []],
+            [operation('DISABLE', false), []],
+            [{ publicPublicationChannels: ['B2C'], routing: routing(false) }, ['B2C']],
+          ];
+          for (const [index, [change, publicPublicationChannels]] of steps.entries()) {
+            const revision = index + 2;
+            expect(yield* revise(index + 1, change)).toMatchObject({ outcome: 'revised', revision });
+            expect(yield* granted).toMatchObject({ current: { publicPublicationChannels, revision } });
+          }
+          const foreign = { publicPublicationChannels: ['B2B'] };
+          expect(Exit.isFailure(yield* revise(steps.length + 1, foreign).pipe(Effect.exit))).toBe(true);
+        }),
+      ),
+      Effect.scoped,
+    ),
   );
 
   suite.effect('revises routes atomically with the application and requires a current host to enable them', () =>

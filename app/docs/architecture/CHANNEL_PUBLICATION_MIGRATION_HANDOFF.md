@@ -46,7 +46,7 @@ Check attempt time, evidence expiry, failures and invalidations alongside the pu
 
 For feeds use `deactivate-feed` and inspect the [actual withdrawal paths](CHANNEL_PUBLICATION_HANDOFF.md#reading-the-outcomes). Resolve [unknown outcomes](CHANNEL_PUBLICATION_HANDOFF.md#lost-response-and-recovery) before another request. A D47 rollback needs fresh owner evidence and authorized intent. There is no archived file to restore and a withdrawn feed needs separate reactivation. Attest registration release only after verifying that pickup has ended.
 
-Follow the [restore runbook](../../../docs/runbooks/channel-publication-restore.md#after-a-restore) before any process connects. An unannounced rollback is undetected. The product owner and operations have yet to identify the lift authority in [#2376](../evidence/1710/2376.md). This handoff grants none.
+Follow the [restore runbook](../../../docs/runbooks/channel-publication-restore.md#after-a-restore) before any process connects. An unannounced rollback is undetected. The product owner and operations have yet to identify the lift authority in [#2376](../evidence/1710/2376.md). This handoff grants none. After an announced restore, an active target serves its restored revision from the lift until its next issue when no change was applied again. Whether that is acceptable is an [open decision](CHANNEL_PUBLICATION_GAPS.md#open-items).
 
 ## Plan and evidence matrix for H1 to H4 (DEV-10)
 
