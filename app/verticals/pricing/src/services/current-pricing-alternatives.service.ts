@@ -261,7 +261,9 @@ const confirmAtCut = Effect.fn('Pricing.confirmAlternativeAtCut')(function* conf
     purchase.evidence.currentness.validTo,
     catalogBoundary(choice),
     ...request.ownerFenceRequest.sources.map((source) =>
-      'sourceEvidence' in source ? source.sourceEvidence.completeness.temporal.nextMaterialBoundary : undefined,
+      'sourceEvidence' in source
+        ? source.sourceEvidence.completeness.temporal.nextMaterialBoundary
+        : source.verificationMaterial.evidence.currentness.validTo,
     ),
   ]
     .filter((instant) => instant !== null && instant !== undefined)

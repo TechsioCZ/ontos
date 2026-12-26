@@ -1353,7 +1353,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
     const owner = customerContext(true);
     return withModuleOperationExecution(
       execution,
-      Effect.gen(function* secondDenied() {
+      Effect.gen(function* denied() {
         const a = yield* choice('A');
         const b = yield* choice('B');
         yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(unitPriceFixtureEffectiveAt)));
@@ -1364,10 +1364,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
             makeScoped: () => ({ confirmThrough: unexpected, prepare: unexpected }),
           }),
         );
-        expect(owner.calls.map(({ headers }) => headers.get('authorization'))).toEqual([
-          'Bearer grant-1',
-          'Bearer grant-2',
-        ]);
+        expect(owner.calls.map(({ headers }) => headers.get('authorization'))).toEqual(['Bearer grant-1']);
         expect(result).toStrictEqual({ kind: 'unavailable' });
       }),
     ).pipe(...owner.services);

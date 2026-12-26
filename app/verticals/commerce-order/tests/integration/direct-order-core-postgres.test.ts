@@ -117,7 +117,8 @@ const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scena
   yield* admin`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,
     authentication_namespace_id,provider,subject_type,provider_subject_id,status)
     values (${authBindingId},${tenantId},${principalId},${authenticationNamespaceId},'test','api_key','gate','active')`;
-  yield* writeTestTenantScopes(owner, { legalEntityIds: [legalEntityId], principalId, tenantId });
+  // Scopes are written through the shared runtime identity, the one role that installs a tenant scope.
+  yield* writeTestTenantScopes(executor, { legalEntityIds: [legalEntityId], principalId, tenantId });
   const options = {
     applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
     databaseIdentities,

@@ -9,7 +9,7 @@ import { makeTestDatabase } from '../../../../packages/core-runtime/tests/suppor
 /*
  * Runs a Catalog write or read against small in-memory tables and records every statement Drizzle sends, in order,
  * with the row lock it asks for. It answers only what the product import's statements ask: equalities and lists on the
- * main table, inserted and updated values, and the first row of a joined table. It proves how many statements an
+ * main table, inserted and updated values, and the first matching row of a joined table. It proves how many statements an
  * operation sends and which rows it asks to lock; what PostgreSQL answers is proved by the integration tests.
  */
 
@@ -21,7 +21,10 @@ export type LedgerTables = Readonly<Record<string, readonly LedgerRow[]>>;
 
 export interface LedgerStatement {
   readonly kind: 'delete' | 'insert' | 'select' | 'update';
-  readonly lock?: string;
+  /** The lock a statement asks for on its own rows. */
+  readonly lock: string | undefined;
+  /** `table lock` of everything the statement asks to lock, in the order it locks it. */
+  readonly lockSteps: readonly string[];
   readonly params: readonly unknown[];
   readonly sql: string;
   readonly table: string;
@@ -123,6 +126,46 @@ const meets = (sql: string, params: readonly unknown[], table: string, row: Ledg
   });
 };
 
+/** The rows one result row is made of, by the name its columns are selected under. */
+type Joined = ReadonlyMap<string, LedgerRow | undefined>;
+interface JoinStep {
+  readonly alias: string;
+  readonly condition: string;
+  readonly table: string;
+}
+const NAMED_COLUMN = /^"(?:catalog"\.")?(?<owner>\w+)"\."(?<column>\w+)"$/u;
+const JOIN_KEYS = /"(?<table>\w+)"\."(?<column>\w+)" = "(?:catalog"\.")?(?<other>\w+)"\."(?<otherColumn>\w+)"/gu;
+
+/** The steps of a statement that locks one table after another, each naming the row the step before it locked. */
+const lockingSteps = (sql: string): readonly (JoinStep & { readonly lock: string })[] =>
+  sql.includes(' left join lateral ')
+    ? sql.split(/ left join lateral | from (?=\(select )/u).flatMap((step) => {
+        const { alias, condition, lock, table } =
+          / from "catalog"\."(?<table>\w+)" where (?<condition>.*) for (?<lock>share|update)\) "(?<alias>\w+)"/u.exec(
+            step,
+          )?.groups ?? {};
+        return alias === undefined || condition === undefined || lock === undefined || table === undefined
+          ? []
+          : [{ alias, condition, lock, table }];
+      })
+    : [];
+
+const leftJoins = (sql: string): readonly JoinStep[] =>
+  [
+    ...sql.matchAll(/ left join "catalog"\."(?<table>\w+)" on (?<condition>.*?)(?= (?:left|inner) join | where |$)/gu),
+  ].flatMap(({ groups }) => {
+    const { condition, table } = groups ?? {};
+    return condition === undefined || table === undefined ? [] : [{ alias: table, condition, table }];
+  });
+
+/** The names of the families a statement answers as one object of lists, or none for any other statement. */
+const familiesOf = (sql: string, params: readonly unknown[]): readonly string[] =>
+  sql.includes(' as selection_facts')
+    ? [...sql.matchAll(/(?<name>\$\d+)::text, coalesce\(/gu)].map(({ groups }) =>
+        String(parameterOf(groups?.['name'] ?? '', params)),
+      )
+    : [];
+
 const positional = (cells: readonly Cell[]) => Object.fromEntries(cells.map((cell, index) => [String(index), cell]));
 
 /** An expression of a select list: aggregates find nothing, a staff entry revision is the raised one. */
@@ -147,6 +190,27 @@ class LedgerStore {
     const owner = groups['table'] ?? table;
     const source = owner === table ? row : this.tables.get(owner)?.[0];
     return source?.[groups['column'] ?? ''] ?? null;
+  }
+
+  /** Joins to `row` the first row of each later table whose keys equal those of the rows joined before it. */
+  private join(alias: string, row: LedgerRow, steps: readonly JoinStep[]): Joined {
+    const joined = new Map<string, LedgerRow | undefined>([[alias, row]]);
+    for (const step of steps) {
+      const keys = [...step.condition.matchAll(JOIN_KEYS)].map(({ groups }) => ({
+        column: groups?.['column'] ?? '',
+        value: joined.get(groups?.['other'] ?? '')?.[groups?.['otherColumn'] ?? ''] ?? null,
+      }));
+      const match = (this.tables.get(step.table) ?? []).find((candidate) =>
+        keys.every(({ column, value }) => value !== null && candidate[column] === value),
+      );
+      joined.set(step.alias, match);
+    }
+    return joined;
+  }
+
+  private joinedCell(item: string, table: string, rows: Joined): Cell {
+    const { column = '', owner = '' } = NAMED_COLUMN.exec(item.replace(/::text$/u, ''))?.groups ?? {};
+    return rows.has(owner) ? (rows.get(owner)?.[column] ?? null) : this.cell(item, table, rows.get(table));
   }
 
   private returned(sql: string, table: string, rows: readonly LedgerRow[]) {
@@ -194,7 +258,16 @@ class LedgerStore {
     const kind = kindOf(sql);
     const table = kind === 'select' ? fromTable(sql) : mainTable(sql);
     const lock = / for (?<lock>no key update|update|key share|share)(?: of [^ ]+)?$/u.exec(sql)?.groups?.['lock'];
-    this.statements.push(lock === undefined ? { kind, params, sql, table } : { kind, lock, params, sql, table });
+    const steps = lockingSteps(sql);
+    const locks = steps.map((step) => `${step.table} ${step.lock}`);
+    this.statements.push({
+      kind,
+      lock,
+      lockSteps: lock === undefined ? locks : [`${table} ${lock}`],
+      params,
+      sql,
+      table,
+    });
     if (kind === 'insert') {
       return this.insert(sql, params, table);
     }
@@ -204,12 +277,27 @@ class LedgerStore {
     if (kind === 'delete') {
       return [];
     }
+    const families = familiesOf(sql, params);
+    if (families.length > 0) {
+      // The cards have no values, axes, units or decisions, so every family is read and found empty.
+      return [positional([Object.fromEntries(families.map((family) => [family, []]))])];
+    }
     const items = listItems(selectList(sql));
+    const [first, ...later] = steps;
+    if (first !== undefined) {
+      return (this.tables.get(first.table) ?? [])
+        .filter((row) => meets(` where ${first.condition}`, params, first.table, row))
+        .map((row) => this.join(first.alias, row, later))
+        .map((rows) => positional(items.map((item) => this.joinedCell(item, first.table, rows))));
+    }
     const rows = (this.tables.get(table) ?? []).filter((row) => meets(sql, params, table, row));
     if (items.length === 1 && items[0]?.startsWith('count(') === true) {
       return [positional([String(rows.length)])];
     }
-    return rows.map((row) => positional(items.map((item) => this.cell(item, table, row))));
+    const joins = leftJoins(sql);
+    return rows
+      .map((row) => this.join(table, row, joins))
+      .map((joined) => positional(items.map((item) => this.joinedCell(item, table, joined))));
   }
 }
 
@@ -242,4 +330,4 @@ export const recordStatements = <Value, Failure, Requirements>(
 
 /** `table` or `table lock` of every row lock a run asked for, in order. */
 export const lockedRowsOf = (statements: readonly LedgerStatement[]): readonly string[] =>
-  statements.flatMap(({ lock, table }) => (lock === undefined ? [] : [`${table} ${lock}`]));
+  statements.flatMap(({ lockSteps }) => lockSteps);

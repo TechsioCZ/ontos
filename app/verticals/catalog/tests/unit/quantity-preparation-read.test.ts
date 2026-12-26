@@ -55,7 +55,10 @@ describe('Catalog governed Quantity preparation', () => {
 
   it.effect('rejects a foreign Product before owner-local persistence', () =>
     Effect.gen(function* rejectsForeignProduct() {
-      const services = { prepare: () => Effect.die('must not read') };
+      const services = {
+        prepare: () => Effect.die('must not read'),
+        prepareTogether: () => Effect.die('must not read'),
+      };
       const failure = yield* readQuantityPreparation(request, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', services).pipe(
         Effect.flip,
       );

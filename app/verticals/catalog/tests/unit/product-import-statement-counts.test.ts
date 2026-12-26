@@ -226,7 +226,15 @@ const onlyReady = (productId: string) => {
 
 const TENANT_ROW = 'product_category_hierarchy_revisions update';
 /** One assessment locks the selection basis of its Product; it is made and then revalidated. */
-const ASSESSMENT = ['products share', 'product_type_assignments share', 'product_variants share'];
+const ASSESSMENT_BEFORE = ['products share', 'product_type_assignments share', 'product_variants share'];
+/** The first four are the steps of one statement; a Product without a Product Type has no row for the last two. */
+const ASSESSMENT = [
+  'products share',
+  'product_type_assignments share',
+  'product_types share',
+  'product_type_revisions share',
+  'product_variants share',
+];
 
 const createPayload = Schema.decodeUnknownSync(CreateProductPayloadSchema)({
   name: 'Card 1',
@@ -297,7 +305,7 @@ describe('what one Product card costs the Catalog', () => {
       const active = yield* lookup('ACTIVE');
       expectCost(active.statements, {
         after: { locks: [], statements: 7 },
-        before: { locks: [...ASSESSMENT, ...ASSESSMENT], statements: 37 },
+        before: { locks: [...ASSESSMENT_BEFORE, ...ASSESSMENT_BEFORE], statements: 37 },
       });
       expect(active.value.items[0]).toMatchObject({
         localized: { name: 'Karta 1', revision: 1 },
@@ -314,9 +322,8 @@ describe('what one Product card costs the Catalog', () => {
     Effect.gen(function* pages() {
       const page = yield* readPage(20);
       expect(page.value.items).toHaveLength(20);
-      // Before: 6 for the page and 31 for each of its Products.
-      expect(6 + 31 * 20).toBe(626);
-      expect(page.statements).toHaveLength(75);
+      // Before: 6 for the page and 31 for each of its Products, 626 in all.
+      expect(page.statements).toHaveLength(55);
       // The assessment and its revalidation each lock the Variants of one Product at a time.
       expect(lockedRowsOf(page.statements).filter((lock) => lock === 'product_variants share')).toHaveLength(40);
       const single = yield* readPage(1);
@@ -371,14 +378,14 @@ describe('what one Product card costs the Catalog', () => {
     Effect.gen(function* lifecycle() {
       const activated = yield* updateLifecycle('DRAFT');
       expectCost(activated.statements, {
-        after: { locks: [...ASSESSMENT, ...ASSESSMENT], statements: 34 },
-        before: { locks: [...ASSESSMENT, ...ASSESSMENT], statements: 44 },
+        after: { locks: [...ASSESSMENT, ...ASSESSMENT], statements: 14 },
+        before: { locks: [...ASSESSMENT_BEFORE, ...ASSESSMENT_BEFORE], statements: 44 },
       });
       expect(activated.value).toMatchObject({ changed: true, product: { lifecycle: 'ACTIVE', revision: 2 } });
       const repeated = yield* updateLifecycle('ACTIVE');
       expectCost(repeated.statements, {
-        after: { locks: [...ASSESSMENT, ...ASSESSMENT], statements: 31 },
-        before: { locks: [...ASSESSMENT, ...ASSESSMENT], statements: 32 },
+        after: { locks: [...ASSESSMENT, ...ASSESSMENT], statements: 11 },
+        before: { locks: [...ASSESSMENT_BEFORE, ...ASSESSMENT_BEFORE], statements: 32 },
       });
       expect(repeated.value).toMatchObject({ changed: false, product: { revision: 1 } });
     }).pipe(provided),

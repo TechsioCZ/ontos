@@ -743,7 +743,7 @@ const unwrapCommand = (input: readonly string[]) => {
 // generator/typecheck prerequisite and a required-success RHS; a successful CI job therefore executed both.
 const understoodAndLists = new Set([
   'node ../../scripts/generate-ontos-module-contract.mts --vertical communications --target dist && node ../../scripts/generate-ontos-module-contract.mts --vertical privacy --target dist && rstest --project integration',
-  'node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && rstest --project integration',
+  'node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && node ../../scripts/generate-ontos-module-contract.mts --vertical pricing --target dist && rstest --project integration',
   'node ../../scripts/generate-ontos-module-contract.mts --vertical content --target dist && rstest --project integration',
   'node ../../scripts/generate-ontos-module-contract.mts --vertical channel-publication --target dist && rstest --project integration',
   'ultramodern-create ultramodern typecheck --project tests/tsconfig.json && ultramodern-create ultramodern typecheck --project tests/client-runtime-types.tsconfig.json',

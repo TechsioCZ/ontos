@@ -34,15 +34,13 @@ const readPublishedModule = Effect.fn('PromotionTest.publishedModule')(function*
   const contract = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(
     document,
   );
+  const origin = `https://${contract.deployment.appId}.native-tests.example`;
   const module: ApplicationComposition['modules'][number] = {
     allowedContributions: Object.values(contract.manifest.publicSurface.shellContributions).flatMap((items) =>
       items.map(({ contributionKey }) => contributionKey),
     ),
-    backend: { baseUrl: 'https://promotion.native-tests.example/', transport: 'node-http' },
-    contract: {
-      sha256: digest(document),
-      url: 'https://promotion.native-tests.example/.well-known/ontos-module-manifest.json',
-    },
+    backend: { baseUrl: `${origin}/`, transport: 'node-http' },
+    contract: { sha256: digest(document), url: `${origin}/.well-known/ontos-module-manifest.json` },
     contractDocument: document,
     dependencies: [],
     deployment: contract.deployment,

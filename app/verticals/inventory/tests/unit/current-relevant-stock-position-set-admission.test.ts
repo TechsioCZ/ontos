@@ -76,7 +76,9 @@ it.layer(NodeCrypto.layer)('Inventory Position-set admission', (suite) => {
         registration: currentRelevantStockPositionSetRead,
         transport: { correlationId: scope.correlationId },
       });
-      expect(result).toEqual({ outcome: 'UNPROVEN', reason: 'COMMERCE_CONTEXT_UNVERIFIABLE' });
+      expect(result).toEqual({
+        answers: [{ outcome: 'UNPROVEN', reason: 'COMMERCE_CONTEXT_UNVERIFIABLE' }],
+      });
       expect(gate.accessDecision.askedDecisions).toHaveLength(1);
       expect(harness.snapshot().ownerQueries).toEqual([]);
       expect(harness.snapshot().evidenceWrites).toBe(1);
