@@ -65,7 +65,7 @@ import {
   PricingLineSchema,
   PricingUnitBasisSchema,
 } from '@app/pricing-contracts/pricing-decision';
-import { Context, DateTime, Deferred, Effect, Fiber, Match, Option, Schema } from 'effect';
+import { Context, DateTime, Deferred, Effect, Fiber, FiberSet, Match, Option, Schema } from 'effect';
 import type { Scope } from 'effect';
 
 import type {
@@ -295,6 +295,7 @@ export interface CurrentPricingDecisionCalculated {
 export interface CurrentPricingDecisionExternalOwnerEvidencePort {
   readonly loadFresh: (input: {
     readonly calculated: Effect.Effect<CurrentPricingDecisionCalculated>;
+    readonly dispatchCatalog: CatalogDispatch;
     readonly found: Effect.Effect<CurrentPricingDecisionFoundPrices>;
     readonly purchaseContextEvidence: CurrentPricingDecisionSubjectAuthorityEvidence;
     readonly request: CurrentPricingDecisionRequest;
@@ -865,6 +866,25 @@ const comparisonPrice = (value: ExactPriceFoundResolution) => {
     : { ...value, path: { ...path, usedPrice } };
 };
 
+type CatalogDispatch = <A, E>(call: Effect.Effect<A, E>) => Effect.Effect<A, E>;
+
+/**
+ * A missing Price or a local refusal must stop the speculative evidence builder, not abort a Catalog
+ * batch it sent for other purchases too. Only complete questions run here, never a wait for a Price or
+ * a calculation. Drain them after the builder has stopped, before retry or Read settlement. Interrupting
+ * the enclosing request still cancels the entire set, including a stalled transport.
+ */
+export const withCatalogDispatches = <A, E>(attempt: (dispatch: CatalogDispatch) => Effect.Effect<A, E>) =>
+  Effect.scoped(
+    Effect.gen(function* runAttempt() {
+      const pending = yield* FiberSet.make();
+      const dispatch: CatalogDispatch = (call) => FiberSet.run(pending, call).pipe(Effect.flatMap(Fiber.join));
+      const answer = yield* attempt(dispatch);
+      yield* FiberSet.awaitEmpty(pending);
+      return answer;
+    }),
+  );
+
 const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.loadFresh')(
   function* evaluateWholeAttemptProgram(
     dependencies: {
@@ -879,11 +899,13 @@ const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.lo
     request: CurrentPricingDecisionRequest,
     trustedScope: CurrentPricingDecisionTrustedScope,
     ordinal: 1 | 2,
+    dispatchCatalog: CatalogDispatch,
   ): Effect.fn.Return<CurrentPricingDecisionWholeAttempt, never, Scope.Scope> {
     const found = yield* Deferred.make<CurrentPricingDecisionFoundPrices>();
     const calculated = yield* Deferred.make<CurrentPricingDecisionCalculated>();
     const ownerEvidence = dependencies.externalOwnerEvidence.loadFresh({
       calculated: Deferred.await(calculated),
+      dispatchCatalog,
       found: Deferred.await(found),
       purchaseContextEvidence: trustedScope.purchaseContextEvidence,
       request,
@@ -1314,5 +1336,6 @@ export const makeCurrentPricingDecisionWholeEvaluationService = (dependencies: {
   readonly floorReader: CurrentPricingDecisionZeroFloorSetReaderPort;
   readonly tierReader: CurrentPricingDecisionTierSetReaderPort;
 }): CurrentPricingDecisionWholeEvaluationPort => ({
-  loadFresh: (request, trustedScope, ordinal) => evaluateWholeAttempt(dependencies, request, trustedScope, ordinal),
+  loadFresh: (request, trustedScope, ordinal) =>
+    withCatalogDispatches((dispatch) => evaluateWholeAttempt(dependencies, request, trustedScope, ordinal, dispatch)),
 });

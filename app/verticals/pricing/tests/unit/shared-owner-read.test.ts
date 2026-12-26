@@ -4,6 +4,7 @@ import { assert, describe, expect, it } from 'effect-rstest';
 
 import { catalogAnswers, openOwnerSetRead, openSharedOwnerRead } from '../../src/integrations/shared-owner-read.ts';
 import type { OwnerQuestion } from '../../src/integrations/shared-owner-read.ts';
+import { withCatalogDispatches } from '../../src/services/current-pricing-decision-whole-evaluation.service.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 
 const identity = {
@@ -304,6 +305,65 @@ describe('one owner call that carries the different questions of one Read', () =
       expect(together.calls[0]).toEqual(payloads);
       expect(together.calls).toHaveLength(3);
       expect(together.calls.slice(1).flat().toSorted()).toEqual(['C', 'D']);
+    }),
+  );
+
+  it.effect('drains a dispatched Catalog batch even when its first purchase closes without a Price', () =>
+    Effect.gen(function* finishSharedRead() {
+      const ask = openSet();
+      const credential = yield* Deferred.make<string>();
+      const sent = yield* Deferred.make<boolean>();
+      const release = yield* Deferred.make<boolean>();
+      const stopped = yield* Deferred.make<boolean>();
+      const owner = setOwner((payloads) =>
+        Deferred.succeed(sent, true).pipe(Effect.andThen(Deferred.await(release)), Effect.andThen(answerAll(payloads))),
+      );
+      const put = (id: string) => ask(ofPayload(id), Deferred.await(credential), owner.read);
+      const first = yield* Effect.forkChild(
+        withCatalogDispatches((dispatch) =>
+          Effect.scoped(
+            Effect.gen(function* noPrice() {
+              yield* Effect.forkScoped(dispatch(put('A')).pipe(Effect.ensuring(Deferred.succeed(stopped, true))));
+              yield* Deferred.await(sent);
+              return 'absent';
+            }),
+          ),
+        ),
+      );
+      yield* Effect.yieldNow;
+      const sibling = yield* Effect.forkChild(withCatalogDispatches((dispatch) => dispatch(put('B'))));
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(credential, 'issued');
+      yield* Deferred.await(stopped);
+      expect(first.pollUnsafe()).toBeUndefined();
+      yield* Deferred.succeed(release, true);
+      expect(yield* Fiber.join(first)).toBe('absent');
+      expect(yield* Fiber.join(sibling)).toBe(answerOf('B'));
+      expect(owner.calls).toEqual([['A', 'B']]);
+    }),
+  );
+
+  it.effect('cancels a stalled dispatch when the enclosing request ends', () =>
+    Effect.gen(function* cancelRequest() {
+      const sent = yield* Deferred.make<boolean>();
+      let ended = false;
+      const request = yield* Effect.forkChild(
+        withCatalogDispatches((dispatch) =>
+          dispatch(
+            Deferred.succeed(sent, true).pipe(
+              Effect.andThen(Effect.never),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  ended = true;
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+      yield* Deferred.await(sent);
+      yield* Fiber.interrupt(request);
+      expect(ended).toBe(true);
     }),
   );
 

@@ -15,6 +15,7 @@ export const afterCalculation = ({
   request,
 }: CurrentPricingDecisionCalculated & Pick<LoadInput, 'purchaseContextEvidence' | 'request'>): LoadInput => ({
   calculated: Effect.succeed({ attempt, commercialTotal }),
+  dispatchCatalog: (call) => call,
   found: Effect.succeed({
     exactPrices: commercialTotal.sourceEvidence.preRound.rawComposition.lines.map(
       ({ unitPriceCalculation }) => unitPriceCalculation.input.exactPrice,

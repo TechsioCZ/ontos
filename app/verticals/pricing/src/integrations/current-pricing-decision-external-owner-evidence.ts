@@ -90,6 +90,7 @@ export interface CurrentPricingDecisionExternalOwnerEvidenceDependencies {
     readonly loadFresh: (
       question: CurrentPricingDecisionExternalOwnerEvidenceQuestion,
       found: Effect.Effect<CurrentPricingDecisionExternalOwnerEvidenceReadContext>,
+      dispatch: CurrentPricingDecisionExternalOwnerEvidenceLoadInput['dispatchCatalog'],
     ) => Effect.Effect<CurrentPricingDecisionCatalogEvidenceRead, CurrentPricingDecisionOwnerReadFailure>;
   };
   readonly customerContext: {
@@ -457,7 +458,7 @@ export const makeCurrentPricingDecisionExternalOwnerEvidencePort = (
     const found = input.found.pipe(Effect.map((prices) => ({ ...question, ...prices })));
     const answered = yield* Effect.all(
       {
-        catalog: dependencies.catalog.loadFresh(question, found),
+        catalog: dependencies.catalog.loadFresh(question, found, input.dispatchCatalog),
         customerContext: found.pipe(Effect.flatMap(dependencies.customerContext.loadFresh)),
         market: found.pipe(Effect.flatMap(dependencies.market.loadFresh)),
         // Which Promotion took part is known only from the calculation.

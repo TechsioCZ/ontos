@@ -58,6 +58,7 @@ import { makeCurrentPricingDecisionExternalOwnerEvidencePort } from './current-p
 import type {
   CurrentPricingDecisionCatalogEvidenceRead,
   CurrentPricingDecisionCustomerContextEvidenceRead,
+  CurrentPricingDecisionExternalOwnerEvidenceLoadInput,
   CurrentPricingDecisionExternalOwnerEvidenceQuestion,
   CurrentPricingDecisionExternalOwnerEvidenceReadContext,
   CurrentPricingDecisionMarketEvidenceRead,
@@ -277,6 +278,7 @@ const makeCatalogReader = (
   loadFresh: Effect.fn('CurrentPricingDecisionCatalogEvidence.loadFresh')(function* loadFresh(
     question: CurrentPricingDecisionExternalOwnerEvidenceQuestion,
     found: Effect.Effect<CurrentPricingDecisionExternalOwnerEvidenceReadContext>,
+    dispatch: CurrentPricingDecisionExternalOwnerEvidenceLoadInput['dispatchCatalog'],
   ) {
     const [initialLine] = question.request.decision.lines;
     if (initialLine === undefined) {
@@ -307,19 +309,21 @@ const makeCatalogReader = (
             scope: environment.scope,
           })
           .pipe(Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog owner credential is unavailable')));
-        const raw = yield* dependencies.catalogEquivalence(
-          evidenceQuestion(environment, request),
-          connect,
-          ({ baseUrl, credential }, questions) =>
-            dependencies
-              .execute({ questions }, credential, environment.requestCorrelation, {
-                baseUrl,
-                compositionRevision: environment.compositionRevision,
-              })
-              .pipe(
-                catalogAnswers(questions),
-                Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog equivalence read is unavailable')),
-              ),
+        const raw = yield* dispatch(
+          dependencies.catalogEquivalence(
+            evidenceQuestion(environment, request),
+            connect,
+            ({ baseUrl, credential }, questions) =>
+              dependencies
+                .execute({ questions }, credential, environment.requestCorrelation, {
+                  baseUrl,
+                  compositionRevision: environment.compositionRevision,
+                })
+                .pipe(
+                  catalogAnswers(questions),
+                  Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog equivalence read is unavailable')),
+                ),
+          ),
         );
         const response = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceAnswerSchema)(raw).pipe(
           Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog equivalence response is unverifiable')),
@@ -395,19 +399,21 @@ const makeCatalogReader = (
             Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog quantity operation is unavailable')),
           );
         }
-        const compatibilityRaw = yield* dependencies.catalogQuantity(
-          evidenceQuestion(environment, compatibilityRequest),
-          connect,
-          ({ baseUrl, credential }, questions) =>
-            dependencies
-              .executeCompatibility({ questions }, credential, environment.requestCorrelation, {
-                baseUrl,
-                compositionRevision: environment.compositionRevision,
-              })
-              .pipe(
-                catalogAnswers(questions),
-                Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog compatibility replay is unavailable')),
-              ),
+        const compatibilityRaw = yield* dispatch(
+          dependencies.catalogQuantity(
+            evidenceQuestion(environment, compatibilityRequest),
+            connect,
+            ({ baseUrl, credential }, questions) =>
+              dependencies
+                .executeCompatibility({ questions }, credential, environment.requestCorrelation, {
+                  baseUrl,
+                  compositionRevision: environment.compositionRevision,
+                })
+                .pipe(
+                  catalogAnswers(questions),
+                  Effect.mapError(mapFailure(CATALOG_OWNER, 'Catalog compatibility replay is unavailable')),
+                ),
+          ),
         );
         const compatibilityResponse = yield* Schema.decodeUnknownEffect(QuantityBasisCompatibilityAnswerSchema)(
           compatibilityRaw,
