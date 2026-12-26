@@ -16,6 +16,7 @@ import {
 import type { PricingLine, PricingNoApplicablePrice } from '@app/pricing-contracts/pricing-decision';
 import { DateTime, Effect, Option, Schema, Semaphore } from 'effect';
 
+import { parallelAlternativePreparations } from '../integrations/current-pricing-decision-owner-state.ts';
 import { pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead } from '../integrations/current-pricing-decision-owner-final-fence.ts';
 import { currentPricingDecisionWholeEvaluationPerRead } from '../integrations/current-pricing-decision-whole-evaluation-adapters.ts';
 import { currentPricingDecisionCustomerContextSubjectAuthorityForIssuer } from '../integrations/customer-context-subject-authority.ts';
@@ -447,7 +448,7 @@ export const makeCurrentPricingAlternativesEvaluator = (
       // One instant requests them all, so owners asked the same about each are asked the same question.
       const requestedAt = yield* readClock();
       const attempts = yield* Effect.forEach(purchases, (purchase) => preparePurchase(purchase, requestedAt), {
-        concurrency: 6,
+        concurrency: parallelAlternativePreparations,
       });
       // An absence is proven again on unchanged material: a price that started, or any changed material, leaves no
       // answer rather than a stale absence.

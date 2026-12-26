@@ -2802,7 +2802,12 @@ export const currentPricingDecisionWholeEvaluationAdaptersPerRead = (
   requirements?: PricingWholeEvaluationRequirements,
 ) =>
   adaptersFor(
-    currentPricingDecisionOwnerStatePerRead(ownerTransaction, scope, compositionRevision),
+    currentPricingDecisionOwnerStatePerRead(
+      ownerTransaction,
+      scope,
+      compositionRevision,
+      requirements === currentPricingAlternativesRequirements,
+    ),
     scope,
     compositionRevision,
     requirements,
@@ -2816,7 +2821,7 @@ export const currentPricingDecisionWholeEvaluationForScope = (
   requirements?: PricingWholeEvaluationRequirements,
 ) => scopedAdapters(transaction, scope, compositionRevision, requirements).pipe(Effect.map(wholeEvaluationFrom));
 
-/** In a Read's `finish`: every owner-state read opens its own short owner transaction, between the remote calls. */
+/** In a Read's `finish`: short Pricing transactions between remote calls, grouped by operation for alternatives. */
 export const currentPricingDecisionWholeEvaluationPerRead = (
   ownerTransaction: ReadOwnerTransaction,
   scope: OperationalScope,
@@ -2824,7 +2829,12 @@ export const currentPricingDecisionWholeEvaluationPerRead = (
   requirements?: PricingWholeEvaluationRequirements,
 ) =>
   adaptersFor(
-    currentPricingDecisionOwnerStatePerRead(ownerTransaction, scope, compositionRevision),
+    currentPricingDecisionOwnerStatePerRead(
+      ownerTransaction,
+      scope,
+      compositionRevision,
+      requirements === currentPricingAlternativesRequirements,
+    ),
     scope,
     compositionRevision,
     requirements,
