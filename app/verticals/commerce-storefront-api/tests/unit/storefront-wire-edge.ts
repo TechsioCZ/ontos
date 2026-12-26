@@ -50,6 +50,7 @@ export const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.
 const decodeAsk = Schema.decodeUnknownSync(
   Schema.Struct({
     audience: Schema.optionalKey(Schema.String),
+    legalEntityScope: Schema.optionalKey(Schema.String),
     subject: Schema.optionalKey(Schema.Struct({ sourceAssertion: Schema.String })),
   }),
 );
@@ -127,6 +128,7 @@ const routeLimitsOf = (deadlineMillis: number, addressAttempts?: number) =>
 interface WireOptions {
   readonly addressAttempts?: number;
   readonly deadlineMillis?: number;
+  readonly exchange?: (audience: string, legalEntityScope: string | undefined) => Response | null;
   /** The Channels the Registry states as published to anyone; it states none by default. */
   readonly publicPublicationChannels?: readonly ('B2B' | 'B2C')[];
 }
@@ -211,10 +213,13 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
     const text = await request.text();
     const body = text === '' ? undefined : decodeJson(text);
     if (pathname.endsWith('/gateway-context')) {
-      // Shell issues every credential, the workload's and the customer's, for the audience asked.
       delegations.push(body ?? null);
       const asked = decodeAsk(body);
       const audience = asked.audience ?? 'unknown';
+      const failure = options.exchange?.(audience, asked.legalEntityScope) ?? null;
+      if (failure !== null) {
+        return failure;
+      }
       // Shell binds a credential to the Tenant of the verified assertion it was asked about, as the real Shell does.
       const tenantId = asked.subject === undefined ? client.tenantId : tenantOfAssertion(asked.subject.sourceAssertion);
       return json(200, {

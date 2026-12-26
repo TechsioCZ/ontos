@@ -1105,17 +1105,17 @@ const noteAnswers = {
 const decodeNoteUse = Schema.decodeUnknownSync(
   Schema.Struct({ use: Schema.Struct({ useKey: Schema.Literals(Struct.keys(noteAnswers)) }) }),
 );
+const address = {
+  _tag: 'FOUND',
+  alternates: [],
+  disposition: 'CANONICAL',
+  host: route.preferredHost,
+  path: '/cs/produkt/item',
+  revision: 7,
+  target: product,
+};
 const noteOwners: Owners = (request) => {
   if (request.pathname.endsWith('/reads/storefront-application-hosts')) {
-    const address = {
-      _tag: 'FOUND',
-      alternates: [],
-      disposition: 'CANONICAL',
-      host: route.preferredHost,
-      path: '/cs/produkt/item',
-      revision: 7,
-      target: product,
-    };
     return registryAnswering(bound({ address, routing: { indexable: true, languages: [route] } }))(request);
   }
   return request.pathname.endsWith('/reads/published-content')
@@ -1194,6 +1194,208 @@ const refusedNote = {
   offline: noteAnswers.offline,
 };
 
+const holdBody = (response: Response, until: Promise<null>) =>
+  new Response(response.body?.pipeThrough(new TransformStream({ start: () => until })), {
+    headers: response.headers,
+    status: response.status,
+  });
+
+const publishedUse = ({ context, language, use }: ReturnType<typeof decodeNote>) => {
+  const { subject: _subject, ...page } = scopedPage(language);
+  const text = { ...page, blocks: [], matchedTarget: targetOfContext(context), use };
+  return json(200, use.subject === undefined ? text : { ...text, subject: use.subject });
+};
+
+const forbiddenExchange = () =>
+  json(403, {
+    _tag: 'GatewayForbiddenProblem',
+    detail: 'private delegation refusal',
+    status: 403,
+    title: 'forbidden',
+    type: 'https://ontos.dev/problems/refused',
+  });
+
+for (const held of ['exchange', 'note'] as const) {
+  it.live(`withholds all notes sharing a refused Shell delegation with the ${held} finishing last`, () =>
+    Effect.gen(function* exchangeRefusal() {
+      const ready = Promise.withResolvers<null>();
+      let subjects = 0;
+      const owners: Owners = (request) => {
+        if (!request.pathname.endsWith('/reads/published-content')) {
+          return noteOwners(request);
+        }
+        const note = decodeNote(request.body);
+        const answer = publishedUse(note);
+        return held === 'note' && note.use.useKey === 'care' ? holdBody(answer, ready.promise) : answer;
+      };
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners, {
+        exchange: (audience, scope) => {
+          if (audience === 'content' && scope === 'tenant') {
+            // Only a worker that finished one of the first two reads can start the Tenant read.
+            ready.resolve(null);
+          } else if (audience === 'content' && scope === 'subject') {
+            subjects += 1;
+            if (subjects === 2) {
+              return held === 'exchange' ? holdBody(forbiddenExchange(), ready.promise) : forbiddenExchange();
+            }
+          }
+          return null;
+        },
+      });
+      const answer = yield* wire.send(pageWithNotes('STOREFRONT:care,STOREFRONT:fault,TENANT:about-us,CHANNEL:sale'));
+      expect(answer.status, answer.text).toBe(200);
+      expect(answer.text).not.toContain('private delegation refusal');
+      expect(resourceOf(answer.text)).toMatchObject({
+        product: { notices: [contentNotice], productId },
+        texts: [{ content: { useKey: 'about-us' }, contentScope: 'TENANT' }],
+      });
+    }),
+  );
+}
+
+const homepageAndNotes = (notes = 'STOREFRONT:care,CHANNEL:sale,TENANT:about-us', scope = 'STOREFRONT') => ({
+  ...readHome,
+  path: `${pageWithNotes(notes).path}&includeHomepage=true&homepageUses=${scope}:home`,
+});
+const withHomepage =
+  (home: (use: ReturnType<typeof decodeNote>) => Response): Owners =>
+  (request) => {
+    if (
+      request.pathname.endsWith('/reads/storefront-application-hosts') &&
+      JSON.stringify(request.body).includes('"homepage"')
+    ) {
+      return json(
+        200,
+        bound({
+          address: { ...address, path: '/cs', target: { kind: 'HOMEPAGE' } },
+          routing: { indexable: true, languages: [route] },
+        }),
+      );
+    }
+    if (request.pathname.endsWith('/reads/published-content')) {
+      const note = decodeNote(request.body);
+      return note.use.useKey === 'home' ? home(note) : publishedUse(note);
+    }
+    return noteOwners(request);
+  };
+
+for (const primary of ['article', 'homepage'] as const) {
+  it.live(`withholds mandatory ${primary} text when an optional read is refused for its context`, () =>
+    Effect.gen(function* mandatoryText() {
+      const home = primary === 'homepage';
+      const owners: Owners = (request) => {
+        if (request.pathname.endsWith('/reads/published-content')) {
+          const note = decodeNote(request.body);
+          return note.language === 'sk' || note.use.useKey === 'home' ? refusedNote.forbidden() : publishedUse(note);
+        }
+        if (JSON.stringify(request.body).includes('"homepage"')) {
+          return withHomepage(refusedNote.forbidden)(request);
+        }
+        const page = {
+          ...address,
+          alternates: home ? [{ host: route.preferredHost, language: 'sk', path: '/sk' }] : [],
+          path: home ? '/cs' : '/cs/clanky/item',
+          target: home ? { kind: 'HOMEPAGE' } : content,
+        };
+        const routing = {
+          indexable: true,
+          languages: home ? [route, { ...route, language: 'sk', urlSegment: 'sk' }] : [route],
+        };
+        return registryAnswering(bound({ address: page, routing }))(request);
+      };
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const path = home
+        ? `${readHome.path}&uses=TENANT:about-us`
+        : `${articleAt('/cs/clanky/item')}&includeHomepage=true&homepageUses=TENANT:home`;
+      const answer = yield* wire.send({ ...readHome, path });
+      expect(answer.status, answer.text).toBe(403);
+      expect(codeOf(answer.text)).toBe('STOREFRONT_NOT_PERMITTED');
+      expect(answer.text).not.toContain('about-us');
+    }),
+  );
+}
+
+it.live('drops a verified homepage link only when a later refusal covers one of its uses', () =>
+  Effect.gen(function* laterRefusal() {
+    const home = withHomepage(publishedUse);
+    for (const scope of ['TENANT', 'STOREFRONT'] as const) {
+      const owners: Owners = (request) =>
+        request.pathname.endsWith('/reads/published-content') && decodeNote(request.body).use.useKey === 'fault'
+          ? refusedNote.forbidden()
+          : home(request);
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const answer = yield* wire.send(homepageAndNotes(`${scope}:fault`));
+      expect(answer.status, answer.text).toBe(200);
+      const resource = resourceOf(answer.text);
+      expect(resource).toMatchObject({ product: { notices: [contentNotice] }, texts: [] });
+      expect(Predicate.hasProperty(resource, 'homepage')).toBe(scope === 'TENANT');
+    }
+  }),
+);
+
+for (const [reason, home, refused] of [
+  ['forbidden', refusedNote.forbidden, true],
+  ['inactive', refusedNote.inactive, true],
+  ['offline', refusedNote.offline, false],
+  ['not selected', noteAnswers['not-selected'], false],
+] as const) {
+  it.live(`checks the exact Product note context when the optional homepage use is ${reason}`, () =>
+    Effect.gen(function* optionalHomepage() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, withHomepage(home));
+      const answer = yield* wire.send(homepageAndNotes());
+      expect(answer.status, answer.text).toBe(200);
+      const resource = resourceOf(answer.text);
+      expect(resource).not.toHaveProperty('homepage');
+      expect(resource).toMatchObject({
+        product: { notices: refused ? [contentNotice] : [], productId },
+        texts: [
+          ...(refused ? [] : [{ contentScope: 'STOREFRONT' }]),
+          { contentScope: 'CHANNEL' },
+          { contentScope: 'TENANT' },
+        ],
+      });
+    }),
+  );
+}
+
+it.live('distinguishes a refused homepage delegation from a Shell outage and preserves the point error', () =>
+  Effect.gen(function* failedExchange() {
+    for (const [scope, delegation, failure, status, code, kept] of [
+      ['STOREFRONT', 'subject', forbiddenExchange, 403, 'STOREFRONT_NOT_PERMITTED', ['TENANT']],
+      ['TENANT', 'tenant', forbiddenExchange, 403, 'STOREFRONT_NOT_PERMITTED', ['STOREFRONT', 'CHANNEL']],
+      [
+        'STOREFRONT',
+        'subject',
+        () => ownerUnavailable('GatewayUnavailableProblem'),
+        503,
+        'AUTHORIZATION_UNAVAILABLE',
+        ['STOREFRONT', 'CHANNEL', 'TENANT'],
+      ],
+    ] as const) {
+      let exchanges = 0;
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, withHomepage(noteAnswers.offline), {
+        exchange: (audience, asked) => {
+          if (audience === 'content' && asked === delegation) {
+            exchanges += 1;
+            return exchanges === 1 ? failure() : null;
+          }
+          return null;
+        },
+      });
+      const answer = yield* wire.send(homepageAndNotes(undefined, scope));
+      expect(answer.status, answer.text).toBe(200);
+      expect(resourceOf(answer.text)).toMatchObject({
+        product: { notices: status === 403 ? [contentNotice] : [], productId },
+        texts: kept.map((contentScope) => ({ contentScope })),
+      });
+      exchanges = 0;
+      const path = `/products/${productId}/contents/care?language=cs&contentScope=${scope}`;
+      const point = yield* wire.send({ ...readHome, path });
+      expect([point.status, codeOf(point.text)]).toStrictEqual([status, code]);
+    }
+  }),
+);
+
 for (const reason of Struct.keys(refusedNote)) {
   it.live(`keeps only confirmed contexts when Content answers ${reason}, in either completion order`, () =>
     Effect.gen(function* contextRefusal() {
@@ -1205,20 +1407,14 @@ for (const reason of Struct.keys(refusedNote)) {
             if (!request.pathname.endsWith('/reads/published-content')) {
               return noteOwners(request);
             }
-            const { context, use } = decodeNote(request.body);
+            const note = decodeNote(request.body);
+            const { use } = note;
             if (use.useKey === 'about-us') {
               ready.resolve(null);
               return noteAnswers['about-us']();
             }
-            const response =
-              use.useKey === 'fault'
-                ? refusedNote[reason]()
-                : json(200, { ...scopedPage('cs'), blocks: [], matchedTarget: targetOfContext(context), use });
-            if (use.useKey !== first) {
-              return response;
-            }
-            const body = response.body?.pipeThrough(new TransformStream({ start: () => ready.promise }));
-            return new Response(body, { headers: response.headers, status: response.status });
+            const response = use.useKey === 'fault' ? refusedNote[reason]() : publishedUse(note);
+            return use.useKey === first ? holdBody(response, ready.promise) : response;
           };
           const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
           const answer = yield* wire.send(pageWithNotes(`${scope}:care,${scope}:fault,TENANT:about-us`));
@@ -1317,15 +1513,6 @@ it.live('says nothing about Content on a product page that asked for no note', (
   }),
 );
 
-const address = {
-  _tag: 'FOUND',
-  alternates: [],
-  disposition: 'CANONICAL',
-  host: route.preferredHost,
-  path: '/cs/produkt/item',
-  revision: 7,
-  target: product,
-};
 const campaignOwners: Owners = (request) =>
   request.pathname.endsWith('/reads/storefront-application-hosts')
     ? json(

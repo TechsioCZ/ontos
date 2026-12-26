@@ -1407,9 +1407,10 @@ the storefront does not show is left out and nothing is said about it. A note Co
 conflict or a `422`, for example because the text is too large to answer, reaches the edge as `CONTENT_NOT_FOUND` and is
 also left out without a notice, so a missing note alone does not prove that no text exists. When reading or verifying a
 note fails in any other way, for example because Content is down, the note is left out and the product carries the
-`OPTIONAL_CONTENT_UNAVAILABLE` notice once. The API answers `200` with the product. A Content `403` or an unpinned
-`NOT_FOUND` for a Channel or Storefront removes every note of that context. An ordinary `503` affects only its own
-note. Reads and optional destinations share the first three quarters of the route deadline. Completed notes keep
+`OPTIONAL_CONTENT_UNAVAILABLE` notice once. The API answers `200` with the product. A [refusal by Shell or Content](CONTENT_HANDOFF.md#channel-and-storefront-reads-by-the-storefront-client)
+applies across the page, including alternate and homepage checks. The edge drops all affected notes and any
+homepage link that depends on a refused context. It withholds the page if required text is affected.
+An ordinary `503` affects only its own read. Reads and optional destinations share the first three quarters of the route deadline. Completed notes keep
 their order and text even if the links time out. The reference storefront omits missing notes without displaying the
 API warning.
 

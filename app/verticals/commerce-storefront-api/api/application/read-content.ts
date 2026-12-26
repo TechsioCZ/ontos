@@ -3,7 +3,10 @@ import { executeStorefrontProductListingWithAuthorization } from '@app/assortmen
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { StorefrontProblemSchema } from '@app/commerce-storefront-api-contracts/problems';
 import type { StorefrontProblem } from '@app/commerce-storefront-api-contracts/problems';
-import { STOREFRONT_CONTENT_PAGE_MAXIMUM } from '@app/commerce-storefront-api-contracts/contents';
+import {
+  STOREFRONT_CONTENT_PAGE_MAXIMUM,
+  StorefrontContentScopeSchema,
+} from '@app/commerce-storefront-api-contracts/contents';
 import type {
   StorefrontContentChangesQuery,
   StorefrontContentScope,
@@ -204,13 +207,34 @@ const answersUse = (request: PublishedContentRequest, answer: PublishedContent, 
   );
 };
 
+export type RefusedContentContexts = Map<StorefrontContentScope, true>;
+
 /** A page must drop sibling notes in this context. A point read keeps its existing public refusal. */
 class ContentContextRefused extends Schema.TaggedError<ContentContextRefused>()('ContentContextRefused', {
   problem: StorefrontProblemSchema,
-}) {}
+  scopes: Schema.Array(StorefrontContentScopeSchema),
+}) {
+  recordIn(refused: RefusedContentContexts) {
+    for (const scope of this.scopes) {
+      refused.set(scope, true);
+    }
+  }
+}
 
-const pointFailure = (failure: StorefrontProblem | ContentContextRefused) =>
-  Predicate.isTagged(failure, 'ContentContextRefused') ? failure.problem : failure;
+const permissionFailure =
+  (...scopes: StorefrontContentScope[]) =>
+  (problem: StorefrontProblem) =>
+    problem.code === 'STOREFRONT_NOT_PERMITTED' ? new ContentContextRefused({ problem, scopes }) : problem;
+
+const pointFailure = (refused?: RefusedContentContexts) => (failure: StorefrontProblem | ContentContextRefused) => {
+  if (!Predicate.isTagged(failure, 'ContentContextRefused')) {
+    return failure;
+  }
+  if (refused !== undefined) {
+    failure.recordIn(refused);
+  }
+  return failure.problem;
+};
 
 /**
  * One published text of one use, with every unit about a Product or Variant the storefront does not show withheld.
@@ -249,21 +273,25 @@ const readText = Effect.fnUntraced(function* readText(
       ? base
       : { ...base, mediaPublicUse: { storefrontApplicationId: channel.storefrontApplicationId } },
   );
-  const [credential, options] = ownerCall(yield* contentCredential(channel, target));
-  const answer = yield* callStorefrontOwner(
-    channel,
-    executePublishedContentWithAuthorization(payload, credential, channel.correlationId, options),
-    mapContentReadFailure('published', target.scope),
-  ).pipe(
-    Effect.mapError((problem) =>
-      problem.code === 'STOREFRONT_NOT_PERMITTED' ? new ContentContextRefused({ problem }) : problem,
+  // Shell only sees the delegated identity. Content sees the exact selection context as well.
+  const answer = yield* contentCredential(channel, target).pipe(
+    Effect.mapError(
+      target.delegation === 'tenant' ? permissionFailure('TENANT') : permissionFailure('CHANNEL', 'STOREFRONT'),
     ),
+    Effect.flatMap((delegation) => {
+      const [credential, options] = ownerCall(delegation);
+      return callStorefrontOwner(
+        channel,
+        executePublishedContentWithAuthorization(payload, credential, channel.correlationId, options),
+        mapContentReadFailure('published', target.scope),
+      ).pipe(Effect.mapError(permissionFailure(target.scope)));
+    }),
   );
   // Without a pin, NOT_FOUND on a registered context means the owner no longer confirms it.
   if (answer.outcome === 'NOT_FOUND' && target.scope !== 'TENANT' && contentId === undefined) {
     return yield* channel
       .refuse(contentOutcomeRefusals.NOT_FOUND)
-      .pipe(Effect.mapError((problem) => new ContentContextRefused({ problem })));
+      .pipe(Effect.mapError((problem) => new ContentContextRefused({ problem, scopes: [target.scope] })));
   }
   if (answer.outcome !== 'PUBLISHED') {
     return yield* channel.refuse(contentOutcomeRefusals[answer.outcome]);
@@ -311,8 +339,9 @@ const routeProduct = Effect.fnUntraced(function* routeProduct(
 export const answerRead = Effect.fn('ContentsIngress.read')(function* read(
   { params, query }: { readonly params: { readonly useKey: string }; readonly query: StorefrontContentReadQuery },
   channel: StorefrontChannelRequestContext,
+  refused?: RefusedContentContexts,
 ) {
-  return yield* readText(channel, query, { useKey: params.useKey }).pipe(Effect.mapError(pointFailure));
+  return yield* readText(channel, query, { useKey: params.useKey }).pipe(Effect.mapError(pointFailure(refused)));
 });
 
 export const readVisibleProductText = Effect.fn('Storefront.visibleProductText')(function* productText(
@@ -334,9 +363,12 @@ export const answerProductRead = Effect.fn('ContentsIngress.productRead')(functi
     readonly query: StorefrontContentReadQuery;
   },
   channel: StorefrontChannelRequestContext,
+  refused?: RefusedContentContexts,
 ) {
   const product = yield* routeProduct(channel, query, params.productId);
-  return yield* readVisibleProductText(channel, query, product, params.useKey).pipe(Effect.mapError(pointFailure));
+  return yield* readVisibleProductText(channel, query, product, params.useKey).pipe(
+    Effect.mapError(pointFailure(refused)),
+  );
 });
 
 export const answerVariantRead = Effect.fn('ContentsIngress.variantRead')(function* variantRead(
@@ -356,7 +388,7 @@ export const answerVariantRead = Effect.fn('ContentsIngress.variantRead')(functi
   }
   const subject = catalogRef(channel, 'commerce.catalog.variant', params.variantId);
   return yield* readText(channel, query, { subject, useKey: params.useKey }, product).pipe(
-    Effect.mapError(pointFailure),
+    Effect.mapError(pointFailure()),
   );
 });
 
