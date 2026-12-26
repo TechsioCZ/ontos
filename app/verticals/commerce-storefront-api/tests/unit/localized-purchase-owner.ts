@@ -55,11 +55,11 @@ const resolvedWire = (occurrenceId: string) => ({
   retryable: false,
 });
 
-/** Owner answers for one visible Variant, one unit and one display context. */
-export const purchaseOwner = (productId: string): Owners => {
+export const preparedQuantity = (productId: string, variant: string) => {
   const productRef = catalogRef('product', productId);
-  const selection = { productRef, variantRef };
-  const catalog = {
+  const selectedRef = catalogRef('variant', variant);
+  const selection = { productRef, variantRef: selectedRef };
+  return {
     completeness: {
       nextApplicabilityBoundary: validUntil,
       observedAt: instant,
@@ -72,7 +72,7 @@ export const purchaseOwner = (productId: string): Owners => {
       assessedAt: instant,
       basis: [
         { role: 'PRODUCT', source: { resourceRef: productRef, revision: 1 } },
-        { role: 'VARIANT', source: { resourceRef: variantRef, revision: 2 } },
+        { role: 'VARIANT', source: { resourceRef: selectedRef, revision: 2 } },
         {
           provenance: 'CATALOG_OWNER_CONFIRMED_UNTYPED_DECISION',
           role: 'PRODUCT_TYPE_UNTYPED_DECISION',
@@ -84,7 +84,7 @@ export const purchaseOwner = (productId: string): Owners => {
         observedAt: instant,
         productRef,
         source: 'CATALOG_OWNER_CURRENT_READ',
-        variant: { resourceRef: variantRef, revision: 2 },
+        variant: { resourceRef: selectedRef, revision: 2 },
       },
       purpose: 'PRICING',
       selection,
@@ -101,14 +101,14 @@ export const purchaseOwner = (productId: string): Owners => {
       rounding: 'HALF_UP',
       status: 'VALID',
       step: '1',
-      targetId: variantRef.resourceId,
+      targetId: selectedRef.resourceId,
       tenantId,
       unitId: unitRef.resourceId,
       unitRuleRevision: 7,
     },
     quantityBasis: {
       targetDivisibilityRevision: 3,
-      targetRef: variantRef,
+      targetRef: selectedRef,
       unitRef,
       unitRuleRevision: 7,
     },
@@ -116,7 +116,11 @@ export const purchaseOwner = (productId: string): Owners => {
     status: 'READY',
     unitRef,
   };
-
+};
+/** Owner answers for one visible Variant, one unit and one display context. */
+export const purchaseOwner = (productId: string): Owners => {
+  const productRef = catalogRef('product', productId);
+  const selection = { productRef, variantRef };
   // The issued context's interval, which the stock answer's purchasing-context evidence must repeat exactly.
   let issued = { operationTime: instant, validUntil };
   const stockAnswer = () => {
@@ -200,7 +204,7 @@ export const purchaseOwner = (productId: string): Owners => {
       });
     }
     if (pathname.endsWith('/reads/quantity-preparation')) {
-      return json(200, catalog);
+      return json(200, { items: [preparedQuantity(productId, variantId)] });
     }
     if (pathname.endsWith('/reads/current-pricing-decision')) {
       return json(200, resolvedWire('storefront-display'));

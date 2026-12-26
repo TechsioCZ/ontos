@@ -2731,13 +2731,15 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
     const prepareFreshHandoff = Effect.fn('PublicPricingReadHarness.prepareFreshHandoff')(function* prepareFresh(
       selection: typeof CatalogSelectionSchema.Type,
     ) {
-      const fresh = yield* executeQuantityPreparationWithAuthorization(
-        { amount: '1', purpose: 'PRICING', selection },
+      const {
+        items: [fresh],
+      } = yield* executeQuantityPreparationWithAuthorization(
+        { items: [{ amount: '1', purpose: 'PRICING', selection }] },
         yield* authorization(yield* DateTime.now),
         yield* nextId,
         endpoint,
       );
-      if (fresh.status !== 'READY') {
+      if (fresh?.status !== 'READY') {
         return yield* unavailable('fresh-handoff-not-ready');
       }
       return fresh;

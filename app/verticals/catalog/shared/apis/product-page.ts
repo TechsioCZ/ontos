@@ -11,6 +11,7 @@ import {
   ProductRevisionSchema,
   ProductVariantLifecycleSchema,
 } from '../domain/product.ts';
+import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { ProductCategoryRefSchema } from '../resources/product-category.ts';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
@@ -35,9 +36,8 @@ const ProductPageLocalizedSchema = Schema.Union([
  * One page of the trusted Tenant's Products in the requested lifecycle states, ordered by their name in
  * `locale` (Products without one last) and then by Product id. `search` keeps the Products whose name in
  * `locale` contains the text, ignoring case; `categoryRef` keeps the Products directly assigned to that
- * Category. Paging and search are those of the source product page. On the demo line DRAFT and ACTIVE are listed
- * to every admitted caller, since an ERP import creates DRAFT Products that cannot be activated from the import;
- * RETIRED is listed only to a caller who may read the detail of any Product. `includeCategories` adds every ACTIVE
+ * Category. Paging and search are those of the source product page. The delegated Storefront API must name
+ * exact ACTIVE ids. RETIRED is listed only to a caller who may read the detail of any Product. `includeCategories` adds every ACTIVE
  * Category of the Tenant (the staff ERP editor's category list), likewise only for that caller.
  */
 export const ProductPageRequestSchema = Schema.Struct({
@@ -52,6 +52,13 @@ export const ProductPageRequestSchema = Schema.Struct({
   limit: CatalogSourceProductPageRequestSchema.fields.limit,
   locale: StoredCatalogLocaleSchema,
   offset: CatalogSourceProductPageRequestSchema.fields.offset,
+  /** Exact selectors for a single page; the other filters, tenant and lifecycle still apply. */
+  productIds: Schema.optionalKey(
+    Schema.NonEmptyArray(ProductRefSchema.fields.resourceId).check(
+      Schema.isMaxLength(50),
+      Schema.makeFilter((ids) => new Set(ids).size === ids.length || 'Products must be unique'),
+    ),
+  ),
   search: CatalogSourceProductPageRequestSchema.fields.search,
 });
 export type ProductPageRequest = typeof ProductPageRequestSchema.Type;
@@ -69,10 +76,15 @@ const ProductPageVariantSchema = Schema.Struct({
   localizedRevision: Schema.optionalKey(Schema.Int),
   options: RecordedVariantSchema.fields.values,
   /** The Variant's current revision, for staff lifecycle edits. */
+  displayDescription: Schema.optionalKey(Schema.NonEmptyString),
+  displaySku: Schema.optionalKey(SkuCodeSchema),
   revision: Schema.optionalKey(Schema.Int),
   sku: Schema.optionalKey(SkuCodeSchema),
   /** The current revision of the Variant's SKU, for staff renames. */
   skuRevision: Schema.optionalKey(Schema.Int),
+  unit: Schema.optionalKey(
+    Schema.Struct({ label: Schema.NonEmptyString, unitId: ProductUnitRefSchema.fields.resourceId }),
+  ),
   variantRef: VariantRefSchema,
 });
 
@@ -82,6 +94,8 @@ const ProductPageVariantSchema = Schema.Struct({
  * stock.
  */
 const ProductPageItemSchema = Schema.Struct({
+  /** The customer readiness assessment for an exact-id page. */
+  catalogReady: Schema.optionalKey(Schema.Boolean),
   categories: ProductCategoryClassificationResponseSchema.fields.categoryNames,
   lifecycle: ProductLifecycleSchema,
   localized: ProductPageLocalizedSchema,
@@ -125,6 +139,16 @@ export type ProductPageCategory = typeof ProductPageCategorySchema.Type;
  */
 export const ProductPageResponseSchema = Schema.Struct({
   categories: Schema.optionalKey(Schema.Array(ProductPageCategorySchema)),
+  /** Only the paths of this exact page's assigned Categories. No staff counts or other branches. */
+  branches: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        categoryId: ProductCategoryRefSchema.fields.resourceId,
+        name: Schema.NonEmptyString,
+        parentId: Schema.optionalKey(ProductCategoryRefSchema.fields.resourceId),
+      }),
+    ),
+  ),
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   items: Schema.Array(ProductPageItemSchema),
 });

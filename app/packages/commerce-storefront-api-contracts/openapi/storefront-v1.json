@@ -39147,14 +39147,6 @@
                         }
                       ]
                     },
-                    "warehouseDisplay": {
-                      "type": "string",
-                      "enum": [
-                        "availability",
-                        "quantity",
-                        "hidden"
-                      ]
-                    },
                     "market": {
                       "type": "object",
                       "properties": {
@@ -41909,6 +41901,14 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "warehouseDisplay": {
+                      "type": "string",
+                      "enum": [
+                        "availability",
+                        "quantity",
+                        "hidden"
+                      ]
                     }
                   },
                   "required": [
@@ -42701,14 +42701,6 @@
                           "type": "string",
                           "pattern": "^[a-f0-9]{64}$"
                         }
-                      ]
-                    },
-                    "warehouseDisplay": {
-                      "type": "string",
-                      "enum": [
-                        "availability",
-                        "quantity",
-                        "hidden"
                       ]
                     },
                     "market": {
@@ -45445,6 +45437,14 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "warehouseDisplay": {
+                      "type": "string",
+                      "enum": [
+                        "availability",
+                        "quantity",
+                        "hidden"
+                      ]
                     }
                   },
                   "required": [
@@ -48848,14 +48848,6 @@
                         }
                       ]
                     },
-                    "warehouseDisplay": {
-                      "type": "string",
-                      "enum": [
-                        "availability",
-                        "quantity",
-                        "hidden"
-                      ]
-                    },
                     "market": {
                       "type": "object",
                       "properties": {
@@ -51610,6 +51602,14 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "warehouseDisplay": {
+                      "type": "string",
+                      "enum": [
+                        "availability",
+                        "quantity",
+                        "hidden"
+                      ]
                     }
                   },
                   "required": [
@@ -52186,14 +52186,6 @@
                           "type": "string",
                           "pattern": "^[a-f0-9]{64}$"
                         }
-                      ]
-                    },
-                    "warehouseDisplay": {
-                      "type": "string",
-                      "enum": [
-                        "availability",
-                        "quantity",
-                        "hidden"
                       ]
                     },
                     "market": {
@@ -54930,6 +54922,14 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "warehouseDisplay": {
+                      "type": "string",
+                      "enum": [
+                        "availability",
+                        "quantity",
+                        "hidden"
+                      ]
                     }
                   },
                   "required": [
@@ -57977,6 +57977,2430 @@
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
+    "/storefront/v1/catalog-reads/product-facts": {
+      "post": {
+        "tags": [
+          "storefront-catalog-reads"
+        ],
+        "operationId": "storefront-catalog-reads.product-facts",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "categories": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "categoryId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid",
+                            "allOf": [
+                              {
+                                "pattern": "^[^A-Z]*$"
+                              }
+                            ]
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "parentId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid",
+                            "allOf": [
+                              {
+                                "pattern": "^[^A-Z]*$"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "categoryId",
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "categoryIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
+                              ]
+                            }
+                          },
+                          "description": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "imageAssetIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
+                              ]
+                            }
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "productId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid",
+                            "allOf": [
+                              {
+                                "pattern": "^[^A-Z]*$"
+                              }
+                            ]
+                          },
+                          "url": {
+                            "type": "string",
+                            "maxLength": 2400,
+                            "pattern": "^https?:\\/\\/"
+                          },
+                          "variants": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "description": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "sku": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "unit": {
+                                  "type": "object",
+                                  "properties": {
+                                    "label": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "unitId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "label",
+                                    "unitId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "variantId": {
+                                  "type": "string",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                  "format": "uuid",
+                                  "allOf": [
+                                    {
+                                      "pattern": "^[^A-Z]*$"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "variantId"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "maxItems": 200
+                          }
+                        },
+                        "required": [
+                          "categoryIds",
+                          "imageAssetIds",
+                          "name",
+                          "productId",
+                          "variants"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "maxItems": 24
+                    },
+                    "locale": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64,
+                      "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                    },
+                    "marketId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid",
+                      "allOf": [
+                        {
+                          "pattern": "^[^A-Z]*$"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "categories",
+                    "items",
+                    "locale",
+                    "marketId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Current B2C facts for up to 24 exact Product ids in request order. Only visible, ACTIVE, Catalog-ready Products named in this locale, their active Variants, assigned image ids, displayable category branches and verified public links. No offer, price, stock or staff inventory.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "locale": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                  },
+                  "marketId": {
+                    "type": "string",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                    "format": "uuid",
+                    "allOf": [
+                      {
+                        "pattern": "^[^A-Z]*$"
+                      }
+                    ]
+                  },
+                  "productIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid",
+                      "allOf": [
+                        {
+                          "pattern": "^[^A-Z]*$"
+                        }
+                      ]
+                    },
+                    "minItems": 1,
+                    "maxItems": 24
+                  }
+                },
+                "required": [
+                  "locale",
+                  "marketId",
+                  "productIds"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/catalog-product-facts.test.ts",
+              "rows": [
+                "ID-03",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/catalog-product-facts.test.ts",
+              "rows": [
+                "RD-02"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2C"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ASSORTMENT_VERIFICATION_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "INTERNAL_ERROR",
+          "MARKET_SELECTION_REQUIRED",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 4,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.assortment.api.storefront-product-listing",
+          "commerce.catalog.api.product-page",
+          "commerce.storefront-registry.api.storefront-application-hosts"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
+    "/storefront/v1/catalog-reads/product-groups": {
+      "post": {
+        "tags": [
+          "storefront-catalog-reads"
+        ],
+        "operationId": "storefront-catalog-reads.product-groups",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "categories": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "categoryId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid",
+                            "allOf": [
+                              {
+                                "pattern": "^[^A-Z]*$"
+                              }
+                            ]
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "parentId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid",
+                            "allOf": [
+                              {
+                                "pattern": "^[^A-Z]*$"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "categoryId",
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "categoryIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
+                              ]
+                            }
+                          },
+                          "groupId": {
+                            "type": "string",
+                            "maxLength": 120,
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+                          },
+                          "members": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "productId": {
+                                  "type": "string",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                  "format": "uuid",
+                                  "allOf": [
+                                    {
+                                      "pattern": "^[^A-Z]*$"
+                                    }
+                                  ]
+                                },
+                                "variantId": {
+                                  "type": "string",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                  "format": "uuid",
+                                  "allOf": [
+                                    {
+                                      "pattern": "^[^A-Z]*$"
+                                    }
+                                  ]
+                                },
+                                "imageAssetIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid",
+                                    "allOf": [
+                                      {
+                                        "pattern": "^[^A-Z]*$"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "memberId": {
+                                  "type": "string",
+                                  "maxLength": 120,
+                                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+                                },
+                                "unit": {
+                                  "type": "object",
+                                  "properties": {
+                                    "label": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    },
+                                    "unitId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "label",
+                                    "unitId"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "productId",
+                                "variantId",
+                                "imageAssetIds",
+                                "memberId"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "minItems": 1,
+                            "maxItems": 24
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "revision": {
+                            "type": "integer",
+                            "maximum": 9007199254740991,
+                            "exclusiveMinimum": 0
+                          },
+                          "slug": {
+                            "type": "string",
+                            "maxLength": 240,
+                            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                          }
+                        },
+                        "required": [
+                          "categoryIds",
+                          "groupId",
+                          "members",
+                          "name",
+                          "revision",
+                          "slug"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "maxItems": 24
+                    },
+                    "locale": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64,
+                      "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                    },
+                    "marketId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid",
+                      "allOf": [
+                        {
+                          "pattern": "^[^A-Z]*$"
+                        }
+                      ]
+                    },
+                    "nextCursor": {
+                      "type": "string",
+                      "maxLength": 1024,
+                      "pattern": "^[\\w-]+$"
+                    }
+                  },
+                  "required": [
+                    "categories",
+                    "groups",
+                    "locale",
+                    "marketId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "B2C listing groups by ID or locale slug, by category in group id order (PAGE), or by ranked exact selections (MEMBERS). Only visible ACTIVE selections, their assigned images and displayable paths. A page scans at most 24 members. Follow nextCursor even after an empty page; combine fragments by group id and revision. SEARCH_RESTART_REQUIRED discards earlier pages. MEMBERS returns only the named selections, once per group in first visible match order.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "cursor": {
+                    "type": "string",
+                    "maxLength": 1024,
+                    "pattern": "^[\\w-]+$"
+                  },
+                  "locale": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                  },
+                  "marketId": {
+                    "type": "string",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                    "format": "uuid",
+                    "allOf": [
+                      {
+                        "pattern": "^[^A-Z]*$"
+                      }
+                    ]
+                  },
+                  "selector": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "groupId": {
+                            "type": "string",
+                            "maxLength": 120,
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+                          },
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "ID"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "groupId",
+                          "operation"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "SLUG"
+                            ]
+                          },
+                          "slug": {
+                            "type": "string",
+                            "maxLength": 240,
+                            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                          }
+                        },
+                        "required": [
+                          "operation",
+                          "slug"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "categoryId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid",
+                            "allOf": [
+                              {
+                                "pattern": "^[^A-Z]*$"
+                              }
+                            ]
+                          },
+                          "limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 24
+                          },
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "PAGE"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "limit",
+                          "operation"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "MEMBERS"
+                            ]
+                          },
+                          "selections": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "productId": {
+                                  "type": "string",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                  "format": "uuid",
+                                  "allOf": [
+                                    {
+                                      "pattern": "^[^A-Z]*$"
+                                    }
+                                  ]
+                                },
+                                "variantId": {
+                                  "type": "string",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                  "format": "uuid",
+                                  "allOf": [
+                                    {
+                                      "pattern": "^[^A-Z]*$"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "productId",
+                                "variantId"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "minItems": 1,
+                            "maxItems": 24
+                          }
+                        },
+                        "required": [
+                          "operation",
+                          "selections"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "locale",
+                  "marketId",
+                  "selector"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/catalog-product-groups.test.ts",
+              "rows": [
+                "ID-03",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/catalog-product-groups.test.ts",
+              "rows": [
+                "RD-02"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2C"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ASSORTMENT_VERIFICATION_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "INTERNAL_ERROR",
+          "MARKET_SELECTION_REQUIRED",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "SEARCH_RESTART_REQUIRED",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 4,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.catalog.api.listing-groups",
+          "commerce.assortment.api.storefront-product-listing",
+          "commerce.catalog.api.product-page"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
+    "/storefront/v1/catalog-reads/prices": {
+      "post": {
+        "tags": [
+          "storefront-catalog-reads"
+        ],
+        "operationId": "storefront-catalog-reads.prices",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads and changes: an absent session is a `401`, and so is one the owner does not accept. On the enrollment start it is needed only for an existing account, and its portal cookies are handed to the realm unverified. A secret, never logged."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "currencyCode": {
+                      "type": "string",
+                      "pattern": "^[A-Z]{3}$"
+                    },
+                    "dealerDiscountBps": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9999
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "productId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "unitId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "variantId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "outcome": {
+                                "type": "string",
+                                "enum": [
+                                  "NO_PRICE",
+                                  "UNAVAILABLE"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "productId",
+                              "unitId",
+                              "variantId",
+                              "outcome"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "productId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "unitId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "variantId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "baseNetAmount": {
+                                "type": "string",
+                                "pattern": "^(?:0|[1-9]\\d{0,28})(?:\\.\\d{1,9})?$"
+                              },
+                              "display": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "authority": {
+                                        "type": "string",
+                                        "enum": [
+                                          "DISPLAY_ONLY"
+                                        ]
+                                      },
+                                      "packageOptionId": {
+                                        "type": "string",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                        "format": "uuid",
+                                        "allOf": [
+                                          {
+                                            "pattern": "^[^A-Z]*$"
+                                          }
+                                        ]
+                                      },
+                                      "quantity": {
+                                        "type": "string",
+                                        "maxLength": 40,
+                                        "pattern": "^(?=.*[1-9])(?:0|[1-9]\\d{0,17})(?:\\.\\d{1,9})?$"
+                                      },
+                                      "unitId": {
+                                        "type": "string",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                        "format": "uuid",
+                                        "allOf": [
+                                          {
+                                            "pattern": "^[^A-Z]*$"
+                                          }
+                                        ]
+                                      },
+                                      "variantId": {
+                                        "type": "string",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                        "format": "uuid",
+                                        "allOf": [
+                                          {
+                                            "pattern": "^[^A-Z]*$"
+                                          }
+                                        ]
+                                      },
+                                      "amount": {
+                                        "type": "string",
+                                        "maxLength": 80,
+                                        "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                      },
+                                      "currencyCode": {
+                                        "type": "string",
+                                        "pattern": "^[A-Z]{3}$"
+                                      },
+                                      "evaluatedAt": {
+                                        "type": "string"
+                                      },
+                                      "outcome": {
+                                        "type": "string",
+                                        "enum": [
+                                          "PRICED"
+                                        ]
+                                      },
+                                      "taxBasis": {
+                                        "type": "string",
+                                        "enum": [
+                                          "PRE_TAX"
+                                        ]
+                                      },
+                                      "taxInclusive": {
+                                        "type": "object",
+                                        "properties": {
+                                          "amount": {
+                                            "type": "string",
+                                            "maxLength": 80,
+                                            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                          },
+                                          "currencyCode": {
+                                            "type": "string",
+                                            "pattern": "^[A-Z]{3}$"
+                                          },
+                                          "reduction": {
+                                            "type": "object",
+                                            "properties": {
+                                              "endsAt": {
+                                                "type": "string"
+                                              },
+                                              "referenceAmount": {
+                                                "type": "string",
+                                                "maxLength": 80,
+                                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                              },
+                                              "startedAt": {
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "referenceAmount",
+                                              "startedAt"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "vatRatePercent": {
+                                            "type": "string",
+                                            "maxLength": 80,
+                                            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                          }
+                                        },
+                                        "required": [
+                                          "amount",
+                                          "currencyCode"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "authority",
+                                      "quantity",
+                                      "unitId",
+                                      "variantId",
+                                      "amount",
+                                      "currencyCode",
+                                      "evaluatedAt",
+                                      "outcome",
+                                      "taxBasis"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "authority": {
+                                        "type": "string",
+                                        "enum": [
+                                          "DISPLAY_ONLY"
+                                        ]
+                                      },
+                                      "packageOptionId": {
+                                        "type": "string",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                        "format": "uuid",
+                                        "allOf": [
+                                          {
+                                            "pattern": "^[^A-Z]*$"
+                                          }
+                                        ]
+                                      },
+                                      "quantity": {
+                                        "type": "string",
+                                        "maxLength": 40,
+                                        "pattern": "^(?=.*[1-9])(?:0|[1-9]\\d{0,17})(?:\\.\\d{1,9})?$"
+                                      },
+                                      "unitId": {
+                                        "type": "string",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                        "format": "uuid",
+                                        "allOf": [
+                                          {
+                                            "pattern": "^[^A-Z]*$"
+                                          }
+                                        ]
+                                      },
+                                      "variantId": {
+                                        "type": "string",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                        "format": "uuid",
+                                        "allOf": [
+                                          {
+                                            "pattern": "^[^A-Z]*$"
+                                          }
+                                        ]
+                                      },
+                                      "outcome": {
+                                        "type": "string",
+                                        "enum": [
+                                          "NO_PRICE",
+                                          "INDETERMINATE",
+                                          "STALE",
+                                          "CONFIGURATION_ERROR",
+                                          "CONFLICT"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "authority",
+                                      "quantity",
+                                      "unitId",
+                                      "variantId",
+                                      "outcome"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              },
+                              "group": {
+                                "type": "object",
+                                "properties": {
+                                  "netAmount": {
+                                    "type": "string",
+                                    "pattern": "^(?:0|[1-9]\\d{0,28})(?:\\.\\d{1,9})?$"
+                                  },
+                                  "priceGroupId": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid"
+                                  }
+                                },
+                                "required": [
+                                  "netAmount",
+                                  "priceGroupId"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "outcome": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICED"
+                                ]
+                              },
+                              "tiers": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "netAmount": {
+                                      "type": "string",
+                                      "pattern": "^(?:0|[1-9]\\d{0,28})(?:\\.\\d{1,9})?$"
+                                    },
+                                    "thresholdQuantity": {
+                                      "type": "string",
+                                      "maxLength": 40,
+                                      "pattern": "^(?=.*[1-9])(?:0|[1-9]\\d{0,17})(?:\\.\\d{1,9})?$"
+                                    }
+                                  },
+                                  "required": [
+                                    "netAmount",
+                                    "thresholdQuantity"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              }
+                            },
+                            "required": [
+                              "productId",
+                              "unitId",
+                              "variantId",
+                              "baseNetAmount",
+                              "display",
+                              "outcome",
+                              "tiers"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "minItems": 1,
+                      "maxItems": 30
+                    },
+                    "marketId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid",
+                      "allOf": [
+                        {
+                          "pattern": "^[^A-Z]*$"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "currencyCode",
+                    "items",
+                    "marketId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "headers": {
+              "ontos-portal-set-cookies": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/json",
+                  "contentSchema": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 4096,
+                      "pattern": "^(?:__Secure-)?commerce-portal\\.[\\w.-]+=[^\\r\\n]*$"
+                    },
+                    "maxItems": 16
+                  }
+                },
+                "required": false
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Display prices for up to 30 visible Variants in one Market, in request order. Hidden and absent Products are indistinguishable and never priced. With customer=true the portal must prove Ontos-Customer-Session; the account rate is separate from the net amounts. No order commitment.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "customer": {
+                    "type": "boolean"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "productId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid",
+                          "allOf": [
+                            {
+                              "pattern": "^[^A-Z]*$"
+                            }
+                          ]
+                        },
+                        "unitId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid",
+                          "allOf": [
+                            {
+                              "pattern": "^[^A-Z]*$"
+                            }
+                          ]
+                        },
+                        "variantId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid",
+                          "allOf": [
+                            {
+                              "pattern": "^[^A-Z]*$"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "productId",
+                        "unitId",
+                        "variantId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 1,
+                    "maxItems": 30
+                  },
+                  "locale": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                  },
+                  "marketId": {
+                    "type": "string",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                    "format": "uuid",
+                    "allOf": [
+                      {
+                        "pattern": "^[^A-Z]*$"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "customer",
+                  "items",
+                  "locale",
+                  "marketId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/catalog-prices.test.ts",
+              "rows": [
+                "ID-03",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/catalog-prices.test.ts",
+              "rows": [
+                "RD-04"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest",
+            "portal"
+          ],
+          "channels": [
+            "B2C"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ASSORTMENT_VERIFICATION_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "INTERNAL_ERROR",
+          "MARKET_SELECTION_REQUIRED",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "PRODUCT_NOT_FOUND_OR_VISIBLE",
+          "PROFILE_ACCESS_DENIED",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 9,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.assortment.api.storefront-product-listing",
+          "commerce.catalog.api.product-page",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "commerce.customer-context.api.portal-auth.catalog-page-prices",
+          "commerce.catalog.api.quantity-preparation",
+          "commerce.catalog.api.catalog-tax-category",
+          "commerce.pricing.api.public-offer-price",
+          "commerce.tax.api.public-gross-price"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
+    "/storefront/v1/catalog-reads/stock": {
+      "post": {
+        "tags": [
+          "storefront-catalog-reads"
+        ],
+        "operationId": "storefront-catalog-reads.stock",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "productId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "unitId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "variantId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "UNKNOWN"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "productId",
+                              "unitId",
+                              "variantId",
+                              "state"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "productId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "unitId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "variantId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid",
+                                "allOf": [
+                                  {
+                                    "pattern": "^[^A-Z]*$"
+                                  }
+                                ]
+                              },
+                              "amount": {
+                                "type": "string",
+                                "maxLength": 128,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d*[1-9])?$"
+                              },
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "IN_STOCK",
+                                  "OUT_OF_STOCK"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "productId",
+                              "unitId",
+                              "variantId",
+                              "amount",
+                              "state"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "minItems": 1,
+                      "maxItems": 30
+                    },
+                    "marketId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid",
+                      "allOf": [
+                        {
+                          "pattern": "^[^A-Z]*$"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "marketId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Current informational stock for up to 30 distinct Variants in the selected B2C Market, in request order. Availability states a reusable amount in the requested Unit only when proven. Hidden, absent and unverified selections are UNKNOWN without an amount. No reservation or purchase promise.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "productId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid",
+                          "allOf": [
+                            {
+                              "pattern": "^[^A-Z]*$"
+                            }
+                          ]
+                        },
+                        "unitId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid",
+                          "allOf": [
+                            {
+                              "pattern": "^[^A-Z]*$"
+                            }
+                          ]
+                        },
+                        "variantId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid",
+                          "allOf": [
+                            {
+                              "pattern": "^[^A-Z]*$"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "productId",
+                        "unitId",
+                        "variantId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 1,
+                    "maxItems": 30
+                  },
+                  "marketId": {
+                    "type": "string",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                    "format": "uuid",
+                    "allOf": [
+                      {
+                        "pattern": "^[^A-Z]*$"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "items",
+                  "marketId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/catalog-stock.test.ts",
+              "rows": [
+                "ID-03",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/catalog-stock.test.ts",
+              "rows": [
+                "RD-05"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2C"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ASSORTMENT_VERIFICATION_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "INTERNAL_ERROR",
+          "MARKET_SELECTION_REQUIRED",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 4,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.assortment.api.storefront-product-listing",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "commerce.availability.api.current-availability-set"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
     "/storefront/v1/catalog-reads/market-catalog": {
       "post": {
         "tags": [
@@ -59079,6 +61503,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "customerConfigurationId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
                   "display": {
                     "type": "string",
                     "enum": [
@@ -59086,11 +61515,6 @@
                       "quantity",
                       "hidden"
                     ]
-                  },
-                  "customerConfigurationId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 300
                   },
                   "variantIds": {
                     "type": "array",

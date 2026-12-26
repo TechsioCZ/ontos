@@ -48,6 +48,8 @@ export const GatewayConfigurationResponseSchema = Schema.Struct({
   bindings: Schema.Array(GatewayConfigurationBindingSchema),
   enablements: Schema.Array(GatewayConfigurationEnablementSchema),
   observedAt: Schema.DateTimeUtcFromString,
+  /** Only for a named Customer Configuration: the independent ONLINE_GATEWAY switch, if configured. */
+  onlineGatewayMethod: Schema.optionalKey(Schema.Struct({ enabled: Schema.Boolean, revision: PaymentRevisionSchema })),
   truncated: Schema.Boolean,
 });
 export type GatewayConfigurationResponse = typeof GatewayConfigurationResponseSchema.Type;

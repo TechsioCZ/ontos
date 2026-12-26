@@ -480,11 +480,10 @@ it.effect('releases lean Core with no business module, so Communications is neit
 
 it.effect('releases the reviewed unrelated composition without Communications or its configuration', () =>
   Effect.gen(function* unrelatedSelection() {
-    expect(reviewedIntent.modules.map(({ appId }) => appId)).not.toContain(COMMUNICATIONS_APP_ID);
+    const modules = reviewedIntent.modules.filter(({ appId }) => appId !== COMMUNICATIONS_APP_ID);
+    const selection = yield* selectApplicationReleaseUnits({ modules }, available, []);
 
-    const selection = yield* selectApplicationReleaseUnits(reviewedIntent, available, []);
-
-    expect(selection.complete.map(({ id }) => id)).toEqual(reviewedIntent.modules.map(({ appId }) => appId));
+    expect(selection.complete.map(({ id }) => id)).toEqual(modules.map(({ appId }) => appId));
     expect(selection.complete.map(({ id }) => id)).not.toContain(COMMUNICATIONS_APP_ID);
     expect(selection.fresh.map(({ id }) => id)).not.toContain(COMMUNICATIONS_APP_ID);
     expect(selection.retained.map(({ id }) => id)).not.toContain(COMMUNICATIONS_APP_ID);
@@ -493,15 +492,10 @@ it.effect('releases the reviewed unrelated composition without Communications or
 
 it.effect('selects Communications only when a reviewed intent names it, and then only that deployment', () =>
   Effect.gen(function* explicitSelection() {
-    const withCommunications = yield* selectApplicationReleaseUnits(
-      { modules: [...reviewedIntent.modules, { appId: COMMUNICATIONS_APP_ID }] },
-      available,
-      [],
-    );
-    expect(withCommunications.complete.map(({ id }) => id)).toEqual([
-      ...reviewedIntent.modules.map(({ appId }) => appId),
-      COMMUNICATIONS_APP_ID,
-    ]);
+    const selection = yield* selectApplicationReleaseUnits(reviewedIntent, available, []);
+    const ids = selection.complete.map(({ id }) => id);
+    expect(ids).toEqual(reviewedIntent.modules.map(({ appId }) => appId));
+    expect(ids.filter((id) => id === COMMUNICATIONS_APP_ID)).toEqual([COMMUNICATIONS_APP_ID]);
   }),
 );
 
@@ -633,6 +627,7 @@ it('gives every workload key of the Communications owner chain to one job, so on
     ['commerce.customer-context.communications-invitation-assessment', handoff],
     ['commerce.customer-context.communications-invitation-release', handoff],
     ['privacy.core.communications-pre-verification-check', handoff],
+    ['privacy.core.communications-source-processing-check', handoff],
     ['communications.core.request-source', source],
     ['privacy.core.pre-verification-subject-source', source],
     ['party.registry.invitation-original-address-read', handoff],

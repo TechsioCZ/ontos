@@ -125,6 +125,9 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
         en: 'Assortment rule details',
       },
     },
+    'storefront-defaults': {
+      title: { cs: 'Výchozí pravidlo sortimentu pro e-shop', en: 'Storefront assortment default' },
+    },
     // Owner-to-owner reads of the storefront channel; they answer only a verified storefront, never an agent.
     'storefront-product-listing': OntosMcpHidden,
     'storefront-product-visibility': OntosMcpHidden,

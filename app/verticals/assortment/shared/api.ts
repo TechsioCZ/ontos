@@ -32,6 +32,7 @@ import { RuleRevisionDetailApi } from './apis/rule-revision-detail.ts';
 import { SealCounterpartyDiscoveryCoverageApi } from '@app/assortment-contracts/seal-counterparty-discovery-coverage';
 import { SealGuestDiscoveryCoverageApi } from '@app/assortment-contracts/seal-guest-discovery-coverage';
 import { StableRuleDetailApi } from './apis/stable-rule-detail.ts';
+import { StorefrontDefaultsApi } from './apis/storefront-defaults.ts';
 import { SetSourceProductVisibilityActionApi } from './apis/set-source-product-visibility-action.ts';
 import { StorefrontProductListingApi } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { StorefrontProductVisibilityApi } from '@app/assortment-storefront-contracts/storefront-product-visibility';
@@ -92,6 +93,7 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(SealCounterpartyDiscoveryCoverageApi)
   .addHttpApi(SealGuestDiscoveryCoverageApi)
   .addHttpApi(StableRuleDetailApi)
+  .addHttpApi(StorefrontDefaultsApi)
   .addHttpApi(SetSourceProductVisibilityActionApi)
   .addHttpApi(StorefrontProductListingApi)
   .addHttpApi(StorefrontProductVisibilityApi)

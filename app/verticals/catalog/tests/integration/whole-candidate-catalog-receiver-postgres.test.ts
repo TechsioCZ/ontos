@@ -324,9 +324,13 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
     const beforeTransportRefusal = yield* fixture.evidence(coreEvidenceExecutor);
     const http = yield* HttpClient.HttpClient;
     const quantityPayload = yield* Schema.encodeEffect(Schema.fromJsonString(QuantityPreparationRequestSchema))({
-      amount: '1',
-      purpose: 'PRICING',
-      selection: p1,
+      items: [
+        {
+          amount: '1',
+          purpose: 'PRICING',
+          selection: p1,
+        },
+      ],
     });
     for (const [credential, expectedStatus, problemSchema] of [
       [yield* authorization({ expired: true }), 401, QuantityPreparationAuthenticationProblemSchema],
@@ -470,16 +474,16 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
     const reused = yield* authorization();
     expect(
       (yield* executeQuantityPreparationWithAuthorization(
-        { amount: '1', purpose: 'PRICING', selection: p1 },
+        { items: [{ amount: '1', purpose: 'PRICING', selection: p1 }] },
         reused,
         yield* nextId,
         endpoint,
-      )).status,
-    ).toBe('READY');
+      )).items,
+    ).toMatchObject([{ status: 'READY' }]);
     expect(
       Schema.is(QuantityPreparationAuthenticationProblemSchema)(
         yield* executeQuantityPreparationWithAuthorization(
-          { amount: '1', purpose: 'PRICING', selection: p1 },
+          { items: [{ amount: '1', purpose: 'PRICING', selection: p1 }] },
           reused,
           yield* nextId,
           endpoint,
@@ -490,7 +494,7 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       expect(
         Schema.is(QuantityPreparationAuthenticationProblemSchema)(
           yield* executeQuantityPreparationWithAuthorization(
-            { amount: '1', purpose: 'PRICING', selection: p1 },
+            { items: [{ amount: '1', purpose: 'PRICING', selection: p1 }] },
             credential,
             yield* nextId,
             endpoint,
@@ -525,7 +529,7 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
     expect(
       Schema.is(QuantityPreparationForbiddenProblemSchema)(
         yield* executeQuantityPreparationWithAuthorization(
-          { amount: '1', purpose: 'PRICING', selection: p1 },
+          { items: [{ amount: '1', purpose: 'PRICING', selection: p1 }] },
           yield* deniedCredential(),
           yield* nextId,
           endpoint,
@@ -569,7 +573,7 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       expect(
         Schema.is(QuantityPreparationForbiddenProblemSchema)(
           yield* executeQuantityPreparationWithAuthorization(
-            { amount: '1', purpose: 'PRICING', selection: p1 },
+            { items: [{ amount: '1', purpose: 'PRICING', selection: p1 }] },
             yield* authorization(scope),
             yield* nextId,
             endpoint,
@@ -674,12 +678,12 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
       expect(yield* outage.child.exitCode).toBe(0);
       expect(
         (yield* executeQuantityPreparationWithAuthorization(
-          { amount: '1', purpose: 'PRICING', selection: p1 },
+          { items: [{ amount: '1', purpose: 'PRICING', selection: p1 }] },
           yield* authorization(),
           yield* nextId,
           endpoint,
-        )).status,
-      ).toBe('READY');
+        )).items,
+      ).toMatchObject([{ status: 'READY' }]);
       yield* send({ type: 'stop', version });
       yield* Queue.end(commands);
       expect(yield* child.exitCode).toBe(0);
@@ -695,12 +699,15 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
         endpoint,
       )).answers[0]?.outcome,
     ).not.toBe('NO_CONVERSION_REQUIRED');
-    const refreshed = yield* executeQuantityPreparationWithAuthorization(
-      { amount: '1', purpose: 'PRICING', selection: p1 },
+    const {
+      items: [refreshed],
+    } = yield* executeQuantityPreparationWithAuthorization(
+      { items: [{ amount: '1', purpose: 'PRICING', selection: p1 }] },
       yield* authorization(),
       yield* nextId,
       endpoint,
     );
+    assert(refreshed !== undefined);
     assert(refreshed.status === 'READY');
     // The targets are indivisible, so the finer 0.5 step keeps the whole amount; only the revised rule changes.
     expect(refreshed.quantity).toMatchObject({ resulting: '1', step: '0.5', unitRuleRevision: 2 });

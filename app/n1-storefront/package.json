@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "compare:owners": "../node_modules/.bin/esbuild scripts/compare-owner-reads.mts --bundle --platform=node --format=cjs --packages=external --alias:server-only=next/dist/compiled/server-only/empty.js --outfile=node_modules/.cache/compare-n1.cjs && node node_modules/.cache/compare-n1.cjs",
     "theme:generate": "node scripts/render-figma-theme.mts",
     "theme:check": "node scripts/render-figma-theme.mts --check",
     "dev": "next dev --webpack --hostname 127.0.0.1 --port 3071",
@@ -16,6 +17,7 @@
   },
   "dependencies": {
     "@app/commerce-customer-context": "catalog:",
+    "@app/commerce-storefront-api-contracts": "workspace:*",
     "@app/merchandise": "workspace:*",
     "@app/merchandise-storefront-contracts": "workspace:*",
     "@app/shared-contracts": "catalog:",

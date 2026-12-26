@@ -18,9 +18,9 @@ import type { StorefrontPrice } from '@app/commerce-storefront-api-contracts/pri
 import type { StorefrontPublicB2bPriceResponse } from '@app/commerce-storefront-api-contracts/products';
 import { Duration, Effect, Option } from 'effect';
 
-import { asked, prepareQuantity, remainingUntil } from './product-price.ts';
+import { asked, prepareQuantities, remainingUntil } from './product-price.ts';
 import type { ExactPurchase, PriceChannel } from './product-price.ts';
-import { askPublicPrice, readGrossOfPublicPrice } from './product-price-tax.ts';
+import { askPublicPrices, readGrossOfPublicPrice } from './product-price-tax.ts';
 import type { StatedNetPrice } from './product-price-tax.ts';
 
 /** What Customer Context states to anyone about the display of this Channel: its Market and Purchase Currency. */
@@ -70,14 +70,22 @@ const askPublic = Effect.fnUntraced(function* ask(
   purchase: ExactPurchase,
   context: PublicPriceContext,
 ) {
-  const preparation = yield* prepareQuantity(channel, purchase);
-  if (preparation.status === 'UNPRICEABLE') {
+  const [preparation] = yield* prepareQuantities(channel, [purchase]);
+  if (preparation?.status === 'UNPRICEABLE') {
     return withoutAmount(purchase, 'NO_PRICE', STOREFRONT_OWNER_CAPABILITIES.priceQuantity);
   }
-  if (preparation.status === 'UNVERIFIED') {
+  if (preparation?.status !== 'PRICEABLE') {
     return unanswered(purchase);
   }
-  const stated = yield* askPublicPrice(channel, purchase, context, preparation.handoff, context.currencyCode);
+  const [stated] = yield* askPublicPrices(
+    channel,
+    [{ handoff: preparation.handoff, purchase }],
+    context,
+    context.currencyCode,
+  );
+  if (stated === undefined) {
+    return unanswered(purchase);
+  }
   const suppliedBy = STOREFRONT_PUBLIC_B2B_OWNER_CAPABILITIES.price;
   if (stated.outcome === 'NO_PRICE' || stated.outcome === 'CONFLICT') {
     return withoutAmount(purchase, stated.outcome, suppliedBy);

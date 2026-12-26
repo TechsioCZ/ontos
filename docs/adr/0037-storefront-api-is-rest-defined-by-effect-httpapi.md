@@ -505,6 +505,25 @@ gains an optional `warehouseDisplay` telling the storefront which display to req
 `availability` (show availability without counts), `quantity` (show counts) or `hidden` (omit warehouse stock).
 No route or required field changes. The catalogue reports the effective choice, not the shop's settings.
 
+## Amendment, 26 December 2026: catalogue reads for the demo storefronts
+
+**Scope.** The move from the demo Merchandise copy to the owning modules needs four additive B2C questions
+on the demo branch. This does not change the main branch's published interface or authorize a shop cutover.
+Each is a `POST` below `/storefront/v1/catalog-reads/` with a strict JSON body. Existing routes are unchanged.
+
+- `product-facts` returns the displayable facts and links for up to 24 exact Products. Catalog must confirm
+  readiness and Assortment must allow visibility. Never substitute staff data for a missing display fact.
+- `product-groups` keeps a curated public grouping separate from Product and Variant ownership. A scan covers
+  at most 24 members. Return only eligible selections, not the membership of a hidden group. A continuation
+  can follow an empty page. Discard earlier fragments on `SEARCH_RESTART_REQUIRED`.
+- `prices` asks Pricing and Tax for display amounts for up to 30 selections. A personal question requires
+  the portal session; no anonymous price substitutes for failed customer authorization.
+- `stock` asks Availability about up to 30 selections. Missing evidence is `UNKNOWN`, never a numeric balance.
+
+These questions do not grant purchase authority, reserve stock or supply an Order price. The deadline stays
+at ten seconds per question. Batch by owner, not one call per Variant. Registry admission counts towards the
+four owner attempts for each facts, grouping or stock page and the nine attempts for a personal price page.
+
 ## Considered options
 
 1. **Keep the generator as the source.** Rejected: a route would be stated in command-line flags, the HttpApi it

@@ -2,7 +2,7 @@ import { ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { PackageDefinitionRefSchema } from '@app/catalog-selection-contracts/resources/package-definition';
-import { PublicOfferPriceRequestSchema } from '@app/pricing-contracts/public-offer-price';
+import { PublicOfferPriceQuestionSchema } from '@app/pricing-contracts/public-offer-price';
 import {
   QuantityTierIdentityKeySchema,
   ScheduledQuantityTierRevisionSchema,
@@ -39,7 +39,7 @@ const unitRef = {
 };
 
 const request = (quantity: string, unitRuleRevision = 3) =>
-  Schema.decodeUnknownSync(PublicOfferPriceRequestSchema)({
+  Schema.decodeUnknownSync(PublicOfferPriceQuestionSchema)({
     channelId: 'B2C',
     currencyCode: 'CZK',
     marketId: 'cz-launch',
@@ -223,11 +223,14 @@ const systemScope: OperationalScope = {
 };
 
 const admitted = (operationalScope: OperationalScope) =>
-  readPublicOfferPrice(request('1'), {
-    readKey: 'commerce.pricing.api.public-offer-price',
-    scope: operationalScope,
-    services: sources(),
-  }).pipe(Effect.match({ onFailure: ({ _tag }) => _tag, onSuccess: () => 'admitted' as const }));
+  readPublicOfferPrice(
+    { items: [request('1')] },
+    {
+      readKey: 'commerce.pricing.api.public-offer-price',
+      scope: operationalScope,
+      services: sources(),
+    },
+  ).pipe(Effect.match({ onFailure: ({ _tag }) => _tag, onSuccess: () => 'admitted' as const }));
 
 it.layer(NodeCrypto.layer)('Pricing public offer price admission', (suite) => {
   suite.effect('admits a person and the storefront edge, and no machine key of its own', () =>
@@ -246,3 +249,33 @@ it.layer(NodeCrypto.layer)('Pricing public offer price admission', (suite) => {
     }),
   );
 });
+
+it.effect('prices a mixed page in order with the same evidence as independent offers and one currency proof', () =>
+  Effect.gen(function* mixed() {
+    const items = [request('1'), request('10', 4), request('10'), request('1', 4), request('1')];
+    const single = yield* Effect.forEach(items, (item) => resolvePublicOfferPrice(item, scope, at, sources()), {
+      concurrency: 1,
+    });
+    let proofs = 0;
+    const services = sources({
+      supportedCurrencies: (instant) => {
+        proofs += 1;
+        return sources().supportedCurrencies(instant);
+      },
+    });
+    const answer = yield* readPublicOfferPrice(
+      { items },
+      {
+        readKey: 'commerce.pricing.api.public-offer-price',
+        scope: { ...systemScope, authMethod: 'session' },
+        services,
+      },
+    );
+    expect(answer).toEqual({ evidence: { resultCount: 4 }, result: { items: single } });
+    expect(answer.result.items[0]).toMatchObject({
+      schedule: { baseNetAmount: '10.005', tiers: [{ netAmount: '8', thresholdQuantity: '10' }] },
+    });
+    expect(answer.result.items[3]).not.toHaveProperty('schedule');
+    expect(proofs).toBe(1);
+  }),
+);

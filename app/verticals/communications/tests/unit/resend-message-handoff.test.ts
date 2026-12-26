@@ -61,6 +61,16 @@ describe('the handoff port composed from the deployment variables (#1638)', () =
     ['only the digest key', { [CONTENT_DIGEST_KEY_VARIABLE]: DIGEST_KEY }, BROKEN],
     ['only webhook entries', { [PROVIDER_WEBHOOKS_VARIABLE]: '[]' }, BROKEN],
     ['an approved sender of the Tenant', CONFIGURED, 'resend:account-a:production'],
+    [
+      'a Cloudflare sender of the Tenant without a Resend webhook',
+      {
+        ...CONFIGURED,
+        [PROVIDER_SENDERS_VARIABLE]: encodeJson([
+          { ...SENDER, accountRef: '0123456789abcdef0123456789abcdef', provider: 'cloudflare' },
+        ]),
+      },
+      'cloudflare:0123456789abcdef0123456789abcdef:production',
+    ],
     ['senders that cannot be read', { ...CONFIGURED, [PROVIDER_SENDERS_VARIABLE]: 're_fictional_secret' }, BROKEN],
     ['senders without a digest key', { [PROVIDER_SENDERS_VARIABLE]: encodeJson([SENDER]) }, BROKEN],
     // an empty variable is set: a template or secret that resolved to nothing, never a deployment without an adapter

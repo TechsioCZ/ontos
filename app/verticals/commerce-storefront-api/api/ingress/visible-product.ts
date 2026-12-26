@@ -75,19 +75,17 @@ const withPublicChannel = <Question>(
   };
 };
 
-export const readVisibleProduct = Effect.fn('StorefrontProduct.readVisible')(function* readVisible(
+interface ProductQuestion {
+  readonly locale: string;
+  readonly marketId?: string;
+  readonly productId: string;
+  readonly purchase?: AskedPurchase | undefined;
+}
+
+/** A detail may be asked only with the disclosure Assortment granted for this Product. */
+export const discloseProduct = Effect.fn('StorefrontProduct.disclose')(function* disclose(
   channel: StorefrontChannelRequestContext,
-  {
-    locale,
-    marketId,
-    productId,
-    purchase,
-  }: {
-    readonly locale: string;
-    readonly marketId?: string;
-    readonly productId: string;
-    readonly purchase?: AskedPurchase | undefined;
-  },
+  { locale, marketId, productId, purchase }: ProductQuestion,
 ) {
   const visibilityPayload = yield* ownerRequest(
     channel,
@@ -112,13 +110,22 @@ export const readVisibleProduct = Effect.fn('StorefrontProduct.readVisible')(fun
   if (visibility.channel !== channel.channel) {
     return yield* channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' });
   }
-  const payload = yield* ownerRequest(channel, CustomerProductDetailRequestSchema, { locale, productId });
-  const [catalog, catalogOptions] = ownerCall(yield* catalogCredential(channel));
-  const product = yield* callStorefrontOwner(
-    channel,
-    executeCustomerProductDetailWithAuthorization(payload, catalog, channel.correlationId, catalogOptions),
-    mapCatalogProductDetailFailure,
-  );
-  /** `marketId` is the Market Assortment decided, which anything asked about the Product is asked in. */
-  return { marketId: visibility.marketId, product, purchaseEligibility: visibility.purchase };
+  const detail = Effect.gen(function* readDisclosedDetail() {
+    const payload = yield* ownerRequest(channel, CustomerProductDetailRequestSchema, { locale, productId });
+    const [catalog, catalogOptions] = ownerCall(yield* catalogCredential(channel));
+    return yield* callStorefrontOwner(
+      channel,
+      executeCustomerProductDetailWithAuthorization(payload, catalog, channel.correlationId, catalogOptions),
+      mapCatalogProductDetailFailure,
+    );
+  });
+  return { detail, marketId: visibility.marketId, purchaseEligibility: visibility.purchase };
+});
+
+export const readVisibleProduct = Effect.fn('StorefrontProduct.readVisible')(function* readVisible(
+  channel: StorefrontChannelRequestContext,
+  question: ProductQuestion,
+) {
+  const { detail, marketId, purchaseEligibility } = yield* discloseProduct(channel, question);
+  return { marketId, product: yield* detail, purchaseEligibility };
 });

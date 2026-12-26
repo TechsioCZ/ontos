@@ -40,8 +40,23 @@ const localizedProductOwners = [
   'commerce.availability.api.current-availability',
 ];
 
+const pricePageOwners = [
+  'commerce.storefront-registry.api.current-storefront-application',
+  'commerce.assortment.api.storefront-product-listing',
+  'commerce.catalog.api.product-page',
+  'commerce.customer-context.api.storefront-purchasing-context',
+  'commerce.customer-context.api.portal-auth.catalog-page-prices',
+  'commerce.catalog.api.quantity-preparation',
+  'commerce.catalog.api.catalog-tax-category',
+  'commerce.pricing.api.public-offer-price',
+  'commerce.tax.api.public-gross-price',
+];
+
 /** How many owner calls a route may make, including the storefront registration read. */
 const maximumOwnerCalls = (routeKey: string): number => {
+  if (routeKey === 'storefront-catalog-reads.prices') {
+    return pricePageOwners.length;
+  }
   if (routeKey === 'products.detail') {
     return localizedProductOwners.length;
   }
@@ -100,6 +115,7 @@ describe('Commerce Storefront route table', () => {
   });
 
   it('restricts context to market selection, the binding and the owners that establish public visibility', () => {
+    expect(channelRoutes['storefront-catalog-reads.prices'].ownerCalls).toStrictEqual(pricePageOwners);
     expect(channelRoutes['context.read'].ownerCalls).toStrictEqual(pageOwners.slice(0, 2));
     expect(channelRoutes['products.detail'].ownerCalls).toStrictEqual(localizedProductOwners);
     expect(channelRoutes['contents.list'].ownerCalls).toStrictEqual(contentListOwners);
@@ -116,6 +132,10 @@ describe('Commerce Storefront route table', () => {
         expect(form).toBe('publicRead');
       } else if (
         routeKey.startsWith('retail-') ||
+        routeKey === 'storefront-catalog-reads.product-facts' ||
+        routeKey === 'storefront-catalog-reads.prices' ||
+        routeKey === 'storefront-catalog-reads.product-groups' ||
+        routeKey === 'storefront-catalog-reads.stock' ||
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
         routeKey.startsWith('customer-enrollment') ||

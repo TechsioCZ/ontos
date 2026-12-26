@@ -931,6 +931,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.assortment.storefront-defaults.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "configuration",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.assortment.api.storefront-defaults",
+            "moduleKey": "commerce.assortment",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.assortment.storefront-product-listing.read",
             "kind": "read",
             "modes": [
@@ -4236,6 +4263,98 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.catalog.listing-group-state.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "product",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.listing-group-state",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.catalog.listing-group.manage",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "product",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.manage-listing-group",
+            "moduleKey": "commerce.catalog",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "commerce.catalog.listing-groups.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "product",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.listing-groups",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.catalog.local-override.activate",
             "kind": "action",
             "modes": [
@@ -4315,6 +4434,33 @@
             "entrypointKey": "commerce.catalog.release-local-override",
             "moduleKey": "commerce.catalog",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.catalog.manage-listing-group-recovery.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "product",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.manage-listing-group-recovery",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -5528,6 +5674,15 @@
             "moduleKey": "commerce.catalog",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -16464,6 +16619,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.inventory.stock-sharing-eligibility.list",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "stock-sharing",
+              "level": "manage"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.inventory.api.stock-sharing-position-page",
+            "moduleKey": "commerce.inventory",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.inventory.stock-sharing-eligibility.resolve",
             "kind": "read",
             "modes": [
@@ -16716,6 +16898,7 @@
             "callers": [
               "assortment",
               "commerce-storefront-api",
+              "inventory",
               "pricing"
             ],
             "subject": "identity",
@@ -20498,7 +20681,8 @@
               "commerce-customer-context",
               "commerce-market-catalog",
               "commerce-storefront-api",
-              "content"
+              "content",
+              "inventory"
             ],
             "subject": "identity",
             "subjectWorkloads": [

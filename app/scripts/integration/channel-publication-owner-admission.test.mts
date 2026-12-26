@@ -405,9 +405,13 @@ const operatorDeclaresFeed = Effect.fn('E2E.operatorDeclaresFeed')(function* ope
   // every owner was asked as the person, never as a workload, and each answered under that person's permission
   const owners = yield* Ref.get(asked);
   const asTheOperator = owners.filter(({ principalId }) => principalId === operator.principalId);
-  const answers = asTheOperator.map(({ answer, owner }) =>
-    [owner, 'outcome' in answer ? answer.outcome : answer.kind].join(':'),
-  );
+  const answers = asTheOperator.map(({ answer, owner }) => {
+    if ('outcome' in answer) {
+      return `${owner}:${answer.outcome}`;
+    }
+    const decision = 'kind' in answer ? answer.kind : answer.items[0]?.outcome;
+    return `${owner}:${decision}`;
+  });
   expect(answers).toContain(`${REGISTRY_APP}:CURRENT`);
   expect(answers).toContain(`${MARKET_APP}:MARKET_RESOLVED`);
   expect(owners.filter(({ caller }) => caller !== undefined)).toEqual([]);
@@ -636,12 +640,17 @@ describe('The owner admission of Channel Publication (#1722)', () => {
             .map(({ answer, legalEntityId, owner, principalId }) => ({ answer, legalEntityId, owner, principalId })),
         ).toMatchObject([
           {
-            answer: { netAmount: '30.02', outcome: 'PRICED' },
+            answer: { items: [{ netAmount: '30.02', outcome: 'PRICED' }] },
             legalEntityId: w.sellerId,
             owner: PRICING_APP,
             principalId: w.builder,
           },
-          { answer: { outcome: 'GROSS' }, legalEntityId: w.sellerId, owner: TAX_APP, principalId: w.builder },
+          {
+            answer: { items: [{ outcome: 'GROSS' }] },
+            legalEntityId: w.sellerId,
+            owner: TAX_APP,
+            principalId: w.builder,
+          },
         ]);
         const disclosures = owners.filter(({ owner }) => owner === ASSORTMENT_APP);
         expect(disclosures.length).toBeGreaterThanOrEqual(3);

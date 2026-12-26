@@ -38,6 +38,11 @@ describe('Commerce Storefront API definition', () => {
       expect(annotations.audience).toStrictEqual({ actors: ['guest', 'retail', 'b2b'], channels: ['B2C', 'B2B'] });
       return;
     }
+    if (operationId === 'storefront-catalog-reads.prices') {
+      expect(route.form).toBe('publicRead');
+      expect(annotations.audience).toStrictEqual({ actors: ['guest', 'portal'], channels: ['B2C'] });
+      return;
+    }
     expect(annotations.audience.actors).toStrictEqual(
       route.form === 'publicRead' || route.form === 'publicAction'
         ? [isPortalRoute(operationId) ? 'portal' : 'guest']

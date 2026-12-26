@@ -4,7 +4,7 @@
  * locking, because a rule's `for share` question answered from loaded rows takes no lock of its own. So it locks only
  * what every assessment that gets past the target checks locks first: the Product, its Product Type assignment, Type
  * and Type revision. A lock the rules reach only for some outcomes stays with the rule's own query: the Product's
- * Variants, one query for each Product, and the Category classification, read for all of the Products at the first
+ * Variants (locked together before facts on a Pricing handoff), and the Category classification, read for all of the Products at the first
  * question about one.
  */
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
@@ -569,13 +569,38 @@ export const loadVariantQuantityRows = Effect.fn('CatalogSelectionRows.loadVaria
 const load = Effect.fn('CatalogSelectionRows.load')(function* load(
   context: Load,
   requests: readonly CatalogSelectionRowsRequest[],
+  lockTogether: boolean,
 ) {
   const targets = yield* loadTargets(
     context,
     requests.map(({ selection }) => selection),
   );
   if (targets.products.length > 0) {
-    yield* loadFacts(context, targets, yield* loadLocked(context, targets.products));
+    const locked = yield* loadLocked(context, targets.products);
+    if (lockTogether) {
+      // Type readiness asks for every Variant of a Product, including retired ones. Lock the full rosters
+      // after the Products and Types, in identity order, before loading the facts those locks protect.
+      const variants = yield* context.transaction
+        .select()
+        .from(productVariants)
+        .where(
+          and(eq(productVariants.tenantId, context.tenantId), inArray(productVariants.productId, targets.products)),
+        )
+        .orderBy(asc(productVariants.productId), asc(productVariants.variantId))
+        .for('share');
+      context.loads.add({
+        coverages: [
+          by('productId', targets.products),
+          by(
+            'variantId',
+            variants.map(({ variantId }) => variantId),
+          ),
+        ],
+        rows: variants,
+        table: 'productVariants',
+      });
+    }
+    yield* loadFacts(context, targets, locked);
   }
 });
 
@@ -585,14 +610,15 @@ export const loadCatalogSelectionRows = Effect.fn('CatalogSelectionRows.loadSele
     transaction: ScopedTransaction,
     scope: OperationalScope,
     requests: readonly CatalogSelectionRowsRequest[],
-    variantLockWait?: CatalogVariantLockWait,
+    variantLocks?: CatalogVariantLockWait | 'TOGETHER',
   ) {
     const { tenantId } = scope;
     const loads = catalogRowLoads(tenantId);
     // A selection the rules refuse outright is not read at all.
     const own = requests.filter(({ purpose, selection }) => requestProblem(selection, purpose, tenantId) === null);
     const observedAt = yield* DateTime.now;
-    yield* load({ loads, tenantId, transaction }, own);
+    const variantLockWait = variantLocks === 'TOGETHER' ? undefined : variantLocks;
+    yield* load({ loads, tenantId, transaction }, own, variantLocks === 'TOGETHER');
     const productIds = unique(own.map(({ selection }) => selection.productRef.resourceId));
     const categories = {
       productIds: new Set<string>(productIds),

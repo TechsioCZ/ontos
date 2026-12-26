@@ -12,6 +12,8 @@ import type {
   GatewayConfigurationRequest,
   GatewayConfigurationResponse,
 } from '../../shared/apis/gateway-configuration.ts';
+import { paymentApplicabilityPersistenceForTransaction } from '../persistence/payment-applicability-persistence.ts';
+import type { PaymentApplicabilityPersistence } from '../persistence/payment-applicability-persistence.ts';
 import { pspEnablementPersistenceForTransaction } from '../persistence/psp-enablement-persistence.ts';
 import type { PspEnablementPersistence } from '../persistence/psp-enablement-persistence.ts';
 
@@ -23,7 +25,8 @@ const gatewayConfigurationEntrypoint = defineTenantModuleEntrypoint({
   role: 'api',
 });
 
-type GatewayConfigurationServices = Pick<PspEnablementPersistence, 'listBindings' | 'listEnablements'>;
+type GatewayConfigurationServices = Pick<PspEnablementPersistence, 'listBindings' | 'listEnablements'> &
+  Pick<PaymentApplicabilityPersistence, 'loadCurrentEnablements'>;
 
 /** Unreadable configuration is an outage of Payment's own state, never "nothing configured". */
 const unavailable = (cause: unknown) =>
@@ -55,7 +58,13 @@ export const readGatewayConfiguration = Effect.fn('GatewayConfigurationRead.read
     ],
     { concurrency: 1 },
   ).pipe(Effect.mapError(unavailable));
-  return {
+  const online =
+    input.customerConfigurationId === undefined
+      ? undefined
+      : (yield* services.loadCurrentEnablements(input.customerConfigurationId).pipe(Effect.mapError(unavailable))).find(
+          ({ method }) => method === 'ONLINE_GATEWAY',
+        );
+  const response: GatewayConfigurationResponse = {
     bindings: bindings.slice(0, GATEWAY_CONFIGURATION_LIMIT).map((binding) => ({
       bindingId: binding.bindingId,
       configuredAt: binding.configuredAt,
@@ -81,7 +90,10 @@ export const readGatewayConfiguration = Effect.fn('GatewayConfigurationRead.read
     })),
     observedAt: yield* DateTime.now,
     truncated: bindings.length > GATEWAY_CONFIGURATION_LIMIT || enablements.length > GATEWAY_CONFIGURATION_LIMIT,
-  } satisfies GatewayConfigurationResponse;
+  };
+  return online === undefined
+    ? response
+    : { ...response, onlineGatewayMethod: { enabled: online.enabled, revision: online.revision } };
 });
 
 export const gatewayConfigurationRead = defineRead(
@@ -111,9 +123,16 @@ export const gatewayConfigurationRead = defineRead(
   (input, context: ReadHandlerContext<GatewayConfigurationServices>) =>
     readGatewayConfiguration(input, context.services).pipe(
       Effect.map((result) => ({
-        evidence: { resultCount: result.bindings.length + result.enablements.length },
+        evidence: {
+          resultCount:
+            result.bindings.length + result.enablements.length + (result.onlineGatewayMethod === undefined ? 0 : 1),
+        },
         result,
       })),
     ),
-  (transaction) => Effect.succeed<GatewayConfigurationServices>(pspEnablementPersistenceForTransaction(transaction)),
+  (transaction) =>
+    Effect.succeed<GatewayConfigurationServices>({
+      ...pspEnablementPersistenceForTransaction(transaction),
+      loadCurrentEnablements: paymentApplicabilityPersistenceForTransaction(transaction).loadCurrentEnablements,
+    }),
 );

@@ -5,7 +5,7 @@ import type {
   ApplicableTaxRuleSetRequest,
   ApplicableTaxRuleSetResponse,
 } from '../../shared/apis/applicable-tax-rule-set.ts';
-import type { PublicGrossPriceRequest, PublicGrossPriceResponse } from '@app/tax-contracts/public-gross-price';
+import type { PublicGrossPriceQuestion, PublicGrossPriceAnswer } from '@app/tax-contracts/public-gross-price';
 import type { SellerVatRegimeAtInstantResponse } from '../../shared/apis/seller-vat-regime-at-instant.ts';
 import {
   NonNegativeTaxExactRationalSchema,
@@ -61,11 +61,11 @@ export interface PublicGrossPriceSources {
   ) => Effect.Effect<boolean, ReadHandlerUnavailable>;
 }
 
-type Reason = Extract<PublicGrossPriceResponse, { readonly outcome: 'INDETERMINATE' }>['reason'];
+type Reason = Extract<PublicGrossPriceAnswer, { readonly outcome: 'INDETERMINATE' }>['reason'];
 
-const indeterminate = (reason: Reason): PublicGrossPriceResponse => ({ outcome: 'INDETERMINATE', reason });
+const indeterminate = (reason: Reason): PublicGrossPriceAnswer => ({ outcome: 'INDETERMINATE', reason });
 
-const classify = (input: PublicGrossPriceRequest) => {
+const classify = (input: PublicGrossPriceQuestion) => {
   if (!Schema.is(TaxClassificationCodeSchema)(input.category)) {
     return Option.none();
   }
@@ -112,7 +112,7 @@ const grossAt = Effect.fnUntraced(function* grossAt(
   classification: typeof TaxClassificationCodeSchema.Type,
   now: DateTime.Utc,
   sources: PublicGrossPriceSources,
-): Effect.fn.Return<PublicGrossPriceResponse, ReadHandlerUnavailable> {
+): Effect.fn.Return<PublicGrossPriceAnswer, ReadHandlerUnavailable> {
   // The request schema admits non-negative decimals only, which are exact rationals.
   const net = NonNegativeTaxExactRationalSchema.make(Option.getOrThrow(taxExactRationalFromDecimal(netInput)));
   const netAmount = publishedTaxAmountRoundedHalfUp(net);
@@ -131,7 +131,7 @@ const grossAt = Effect.fnUntraced(function* grossAt(
       outcome: 'GROSS' as const,
       ownerRevision: `seller-vat-regime:${declarationRevisionRef.revision}`,
     };
-    return boundedBy(untaxed, [nextChangeAt]) satisfies PublicGrossPriceResponse;
+    return boundedBy(untaxed, [nextChangeAt]) satisfies PublicGrossPriceAnswer;
   }
   const rules = yield* sources.applicableTaxRuleSet({
     jurisdiction: 'CZ_DOMESTIC',
@@ -153,7 +153,7 @@ const grossAt = Effect.fnUntraced(function* grossAt(
     ownerRevision: `seller-vat-regime:${declarationRevisionRef.revision}:${rules.completeness.setFingerprint}`,
     vatRatePercent: rule.ratePercent,
   };
-  const response: PublicGrossPriceResponse = boundedBy(gross, [rule.effectiveTo, rule.endedEffectiveTo, nextChangeAt]);
+  const response: PublicGrossPriceAnswer = boundedBy(gross, [rule.effectiveTo, rule.endedEffectiveTo, nextChangeAt]);
   return response;
 });
 
@@ -221,7 +221,7 @@ const amountsFrom = Effect.fnUntraced(function* amountsFrom(
  * instant of that period or the category was stated only during it.
  */
 const lowestPriorGross = Effect.fnUntraced(function* lowestPriorGross(
-  priorPrice: NonNullable<PublicGrossPriceRequest['priorPrice']>,
+  priorPrice: NonNullable<PublicGrossPriceQuestion['priorPrice']>,
   classification: typeof TaxClassificationCodeSchema.Type,
   sources: PublicGrossPriceSources,
 ) {
@@ -252,7 +252,7 @@ const lowestPriorGross = Effect.fnUntraced(function* lowestPriorGross(
  * declared reduction it also states the lowest amount of the prior period, computed the same way at each past instant.
  */
 export const resolvePublicGrossPrice = Effect.fn('PublicGrossPrice.resolve')(function* resolve(
-  input: PublicGrossPriceRequest,
+  input: PublicGrossPriceQuestion,
   now: DateTime.Utc,
   sources: PublicGrossPriceSources,
 ) {

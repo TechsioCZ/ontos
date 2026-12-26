@@ -20,7 +20,7 @@ import {
   PurchaseCurrencyPolicyAdministrationPayloadSchema,
 } from '../verticals/commerce-customer-context/shared/domain/customer-commerce-policy-administration.ts';
 import { CurrentMarketCatalogResponseSchema } from '../verticals/commerce-market-catalog/shared/apis/current-market-catalog.ts';
-import { QuantityPreparationResponseSchema } from '../verticals/catalog/shared/apis/quantity-preparation.ts';
+import { QuantityPreparationAnswerSchema } from '../verticals/catalog/shared/apis/quantity-preparation.ts';
 
 const tenantId = '70000000-0000-4000-8000-000000000010';
 const sellingLegalEntityId = '71000000-0000-4000-8000-000000000010';
@@ -572,7 +572,7 @@ const buildCzechLaunchStorefrontAssociation = (definitionRevisionRef: MarketDefi
   storefrontRef,
 });
 
-const CurrentCatalogQuantityEvidenceSchema = QuantityPreparationResponseSchema.check(
+const CurrentCatalogQuantityEvidenceSchema = QuantityPreparationAnswerSchema.check(
   Schema.makeFilter((evidence) =>
     evidence.status === 'READY' ? undefined : 'Czech Launch activation requires READY Catalog quantity evidence',
   ),

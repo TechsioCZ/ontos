@@ -4,7 +4,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import { executeQuantityPreparationWithAuthorization } from '@app/catalog/api/quantity-preparation-client';
 import { executeOrderServiceApprovalEvidenceWithAuthorization } from '@app/commerce-customer-context/api/order-service-approval-evidence/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Config, DateTime, Effect, Schema } from 'effect';
+import { Array as Arr, Config, DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { CartHeldSelection } from '@app/commerce-cart-contracts/domain/cart-draft';
 import { CartDraftRejected } from '@app/commerce-cart-contracts/domain/cart-draft';
@@ -84,18 +84,34 @@ export const finalCartCandidateOwnersService = Effect.fn('FinalCartCandidateOwne
         ),
         Effect.mapError(unavailable),
       );
-    const prepareQuantity = (entry: CartHeldSelection, correlation: string, compositionRevision: string) =>
-      credential('catalog', correlation, compositionRevision).pipe(
-        Effect.flatMap((authorization) =>
-          executeQuantityPreparationWithAuthorization(
-            { amount: entry.quantity.amount, purpose: 'PRICING', selection: entry.selection },
+    const prepareQuantities = (
+      entries: readonly CartHeldSelection[],
+      correlation: string,
+      compositionRevision: string,
+    ) =>
+      Effect.forEach(
+        Arr.chunksOf(entries, 30),
+        Effect.fnUntraced(function* preparePage(page) {
+          const authorization = yield* credential('catalog', correlation, compositionRevision);
+          const { items } = yield* executeQuantityPreparationWithAuthorization(
+            {
+              items: page.map((entry) => ({
+                amount: entry.quantity.amount,
+                purpose: 'PRICING' as const,
+                selection: entry.selection,
+              })),
+            },
             authorization,
             correlation,
             { baseUrl: configured.catalogBaseUrl, compositionRevision },
-          ),
-        ),
-        Effect.mapError(unavailable),
-      );
-    return { loadApproved, prepareQuantity };
+          ).pipe(Effect.mapError(unavailable));
+          if (items.length !== page.length) {
+            return yield* unavailable();
+          }
+          return items;
+        }),
+        { concurrency: 1 },
+      ).pipe(Effect.map((pages) => pages.flat()));
+    return { loadApproved, prepareQuantities };
   },
 );

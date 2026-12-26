@@ -6,6 +6,11 @@ import {
   defineRead,
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
+import {
+  CustomerProductIdSchema,
+  CustomerVariantIdSchema,
+} from '@app/catalog-customer-product-contracts/customer-product';
+import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { canRun, readAnswer } from '@app/core-runtime/sdk/read';
 import type { ReadLoadContextWithAnswers, RunAnswer } from '@app/core-runtime/sdk/read';
 import { Effect, Option, Schema } from 'effect';
@@ -35,10 +40,8 @@ const productPageEntrypoint = defineTenantModuleEntrypoint({
  * Catalog Products carry no company, so the page is decided in the tenant context. Its scope is optional: a staff
  * member pages it from a Shell session with a selected company, a storefront workload with or without one.
  *
- * Demo-line rule: any caller admitted to the page may page DRAFT and ACTIVE Products, because every Product an ERP
- * import (Symmy) creates is a DRAFT with WORK_IN_PROGRESS Variants and Catalog's path to ACTIVE cannot be driven
- * from an import. Only RETIRED stays reserved to whoever may read the detail of any Product, whatever its lifecycle;
- * no registered workload is admitted to that declaration, so a storefront never pages RETIRED Products.
+ * The direct editor and import BFF retain their original admission. The delegated Storefront API only requests
+ * exact ACTIVE ids after Assortment disclosure, never the staff tree, drafts or retired products.
  */
 const productPageQuestions = { unpublished: canRun(productDetailRead) };
 
@@ -150,6 +153,103 @@ const readPageItem = Effect.fn('ProductPageRead.item')(function* readPageItem(
   return { ...page, productRef, revision, variants: pageVariants };
 });
 
+/** The direct assignments and their ACTIVE ancestors, never the staff category inventory. */
+const exactBranches = Effect.fnUntraced(function* exactBranches(
+  items: readonly ProductPageItem[],
+  locale: string,
+  services: ProductPageServices,
+) {
+  const direct = items.flatMap((item) => item.categories.map(({ categoryRef }) => categoryRef.resourceId));
+  if (direct.length === 0) {
+    return [];
+  }
+  const rows = yield* services.page.hierarchy(locale).pipe(Effect.mapError(unavailable));
+  const byId = new Map(rows.map((node) => [node.categoryId, node]));
+  const included = new Set<string>();
+  for (const id of direct) {
+    let next: string | null = id;
+    const path = new Set<string>();
+    while (next !== null && !included.has(next)) {
+      const node: (typeof rows)[number] | undefined = byId.get(next);
+      if (node === undefined) {
+        // A missing DISPLAY grant on any ancestor withholds the whole path.
+        path.clear();
+        break;
+      }
+      if (path.has(next)) {
+        return yield* unavailable();
+      }
+      path.add(next);
+      next = node.parentId;
+    }
+    for (const visited of path) {
+      included.add(visited);
+    }
+  }
+  return rows.flatMap(({ categoryId, name, parentId }) => {
+    if (!included.has(categoryId)) {
+      return [];
+    }
+    return [parentId === null ? { categoryId, name } : { categoryId, name, parentId }];
+  });
+});
+
+/** An exact batch uses the same bounded readiness assessment and active Units as the customer Product routes. */
+const exactFacts = Effect.fnUntraced(function* exactFacts(
+  items: readonly ProductPageItem[],
+  locale: string,
+  services: ProductPageServices,
+) {
+  const ids = yield* Schema.decodeUnknownEffect(Schema.Array(CustomerProductIdSchema))(
+    items.map(({ productRef }) => productRef.resourceId),
+  ).pipe(Effect.mapError(unavailable));
+  if (ids.length === 0) {
+    return { branches: [], items: [] };
+  }
+  const { customer } = services;
+  yield* customer.prepare(ids, locale).pipe(Effect.mapError(unavailable));
+  const ready = yield* Effect.forEach(ids, (id) => customer.isCatalogReady(id), { concurrency: 1 }).pipe(
+    Effect.mapError(unavailable),
+  );
+  const variantIds = items.flatMap((item) =>
+    item.variants.flatMap((variant) => (variant.lifecycle === 'ACTIVE' ? [variant.variantRef.resourceId] : [])),
+  );
+  const selectors = yield* Schema.decodeUnknownEffect(Schema.Array(CustomerVariantIdSchema))(variantIds).pipe(
+    Effect.mapError(unavailable),
+  );
+  const units = yield* customer.variantUnits(selectors).pipe(Effect.mapError(unavailable));
+  const display =
+    variantIds.length === 0
+      ? []
+      : yield* services.page.variantDisplay(variantIds, locale).pipe(Effect.mapError(unavailable));
+  const grants = new Set(display.map(({ field, variantId }) => `${field}:${variantId}`));
+  const byId = new Map<string, ProductPageItem['variants'][number]['unit']>(units);
+  return {
+    branches: yield* exactBranches(items, locale, services),
+    items: items.map((item, index) => ({
+      ...item,
+      catalogReady: ready[index] === true,
+      variants: item.variants.map((variant) => {
+        const id = variant.variantRef.resourceId;
+        const unit = byId.get(id);
+        const displayed: ProductPageItem['variants'][number] =
+          unit === undefined ? { ...variant } : { ...variant, unit };
+        if (variant.sku !== undefined && grants.has(`SKU:${id}`)) {
+          Object.assign(displayed, { displaySku: variant.sku });
+        }
+        if (
+          variant.localized.kind === 'PRESENT' &&
+          variant.localized.description !== undefined &&
+          grants.has(`VARIANT_DESCRIPTION:${id}`)
+        ) {
+          Object.assign(displayed, { displayDescription: variant.localized.description });
+        }
+        return displayed;
+      }),
+    })),
+  };
+});
+
 export const readProductPage = Effect.fn('ProductPageRead.read')(function* readProductPage(
   input: ProductPageRequest,
   trustedTenantId: string,
@@ -183,6 +283,12 @@ export const readProductPage = Effect.fn('ProductPageRead.read')(function* readP
     (productId) => readPageItem(productId, input, trustedTenantId, services),
     { concurrency: 1 },
   );
+  if (input.productIds !== undefined && input.includeCategories !== true) {
+    const facts = yield* exactFacts(items, input.locale, services);
+    return yield* Schema.decodeUnknownEffect(ProductPageResponseSchema)({ count: total, ...facts }).pipe(
+      Effect.mapError(unavailable),
+    );
+  }
   if (input.includeCategories !== true) {
     return yield* Schema.decodeUnknownEffect(ProductPageResponseSchema)({ count: total, items }).pipe(
       Effect.mapError(unavailable),
@@ -209,13 +315,33 @@ export const readProductPage = Effect.fn('ProductPageRead.read')(function* readP
 const loadProductPage = (
   input: ProductPageRequest,
   context: ReadLoadContextWithAnswers<ProductPageServices, typeof productPageQuestions>,
-) =>
-  readProductPage(input, context.scope.tenantId, context.access.unpublished, context.services).pipe(
+) => {
+  if (
+    readVerifiedGatewayActor(context.scope)?.appId === 'commerce-storefront-api' &&
+    (input.productIds === undefined ||
+      input.includeCategories === true ||
+      input.lifecycles.some((state) => state !== 'ACTIVE'))
+  ) {
+    return Effect.fail(
+      new ReadPermissionDenied({
+        code: 'read_permission_denied',
+        reason: 'The Storefront API may request exact ACTIVE Products only',
+      }),
+    );
+  }
+  return readProductPage(input, context.scope.tenantId, context.access.unpublished, context.services).pipe(
     Effect.map((result) => readAnswer(result, { resultCount: result.items.length })),
   );
+};
 
 export const productPageRead = defineRead(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason: 'The Storefront API reads an exact ACTIVE batch after Assortment disclosure for a Storefront Client.',
+      subject: 'rights',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.catalog.product-page.read',
       kind: 'read',

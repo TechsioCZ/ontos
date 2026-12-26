@@ -42,9 +42,9 @@ export const currentMarketCatalogRead = defineRead(
   {
     accessActor: {
       // Demo divergence: the Storefront API edge relays the demo storefronts' market directory (`storefront-catalog-reads`).
-      callers: ['pricing', 'assortment', 'commerce-storefront-api'],
+      callers: ['pricing', 'assortment', 'commerce-storefront-api', 'inventory'],
       reason:
-        'Pricing and Assortment read Current Markets on behalf of the verified requester; the Storefront API edge relays a registered demo storefront.',
+        'Pricing, Assortment and Inventory read Current Markets on behalf of the verified requester; the Storefront API edge relays a registered demo storefront.',
       subject: 'identity',
       subjectWorkloads: ['commerce.market-catalog.source-read', 'commerce.storefront-client'],
     },

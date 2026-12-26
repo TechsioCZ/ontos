@@ -14,7 +14,8 @@ import type { MerchandiseCommandPayloadSchema, MerchandiseErrorSchema } from '..
 import { ApplyCommandResultSchema } from '../../shared/actions/apply-command.ts';
 import { recordsCarrier } from '../../shared/access-declarations.ts';
 import { AKROS_LEGAL_ENTITY_ID, ESHOP_LEGAL_ENTITY_ID } from '../../shared/actions/command-guard.ts';
-import { merchandiseRecordsGrants } from '../../src/services/persistence.service.ts';
+import { RecordsRequestSchema } from '../../shared/apis/records.ts';
+import { merchandiseRecordsGrants, merchandiseRecordsPreparation } from '../../src/services/persistence.service.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 import { manageCatalogAction } from '../../src/actions/manage-catalog.action.ts';
 import { manageMarketsAction } from '../../src/actions/manage-markets.action.ts';
@@ -348,6 +349,45 @@ it.effect('records authority alone does not become a catalog write or typed prop
     expect(grants.proposeOrderChanges).toBe(false);
   }),
 );
+it.effect('a saved cart requires the relayed account but does not refresh Tax until a catalogue is requested', () =>
+  Effect.gen(function* cartPreparation() {
+    const view = {
+      storefront: true,
+      storefrontCustomerCarts: {
+        customerAccountId: '20000000-0000-4000-8000-000000000001',
+        marketId: '30000000-0000-4000-8000-000000000001',
+      },
+    };
+    const relayed = makeTestAccessDecision({
+      defaultAnswer: { outcome: 'ALLOWED', reasons: ['allow.actor_identity'] },
+    });
+    const direct = makeTestAccessDecision({ defaultAnswer: { outcome: 'ALLOWED', reasons: ['allow.workload'] } });
+    const cart = Schema.decodeUnknownSync(RecordsRequestSchema)({ view });
+    const prepared = yield* merchandiseRecordsPreparation(scope, cart).pipe(
+      Effect.provideService(AccessDecisionGate, relayed),
+      Effect.provideService(TaxRateSource, { read: () => Effect.die('Unexpected Tax request for a saved cart') }),
+    );
+    expect(relayed.askedDecisions).toHaveLength(1);
+    expect(prepared).not.toHaveProperty('tax');
+    expect(
+      yield* merchandiseRecordsPreparation(scope, cart).pipe(
+        Effect.provideService(AccessDecisionGate, direct),
+        Effect.provideService(TaxRateSource, { read: () => Effect.die('Unexpected Tax request before refusal') }),
+        Effect.flip,
+      ),
+    ).toMatchObject({ code: 'merchandise_permission_denied' });
+    const combined = Schema.decodeUnknownSync(RecordsRequestSchema)({
+      view: { ...view, storefrontCatalog: { fields: 'card' } },
+    });
+    expect(
+      yield* merchandiseRecordsPreparation(scope, combined).pipe(
+        Effect.provideService(AccessDecisionGate, relayed),
+        Effect.provideService(TaxRateSource, { read: () => Effect.succeed(TEST_TAX_BOOK) }),
+      ),
+    ).toHaveProperty('tax');
+  }),
+);
+
 it.effect('a storefront view receives no staff write capabilities even if its gate could grant them', () =>
   Effect.gen(function* storefront() {
     const gate = makeTestAccessDecision({ defaultAnswer: { outcome: 'ALLOWED' } });

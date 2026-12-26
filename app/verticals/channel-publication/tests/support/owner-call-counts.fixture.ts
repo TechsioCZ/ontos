@@ -378,16 +378,24 @@ interface WireRead {
 /** Every Read of the wire the builders make: its owner for the count, and the answer of its own schema. */
 const WIRE_READS = {
   'catalog-tax-category': {
-    answer: (body) =>
-      valid(CatalogTaxCategoryResponseSchema)({
-        category: 'STANDARD',
-        factRef: 'commerce.catalog.attribute-value:tax:variant',
-        factRevisionRef: 'commerce.catalog.attribute-value:tax:variant@2',
-        observedAt: at,
-        outcome: 'STATED',
-        productId: textOf(body, 'productId'),
-        variantId: textOf(body, 'variantId'),
-      }),
+    answer: (body) => {
+      const [question] = Schema.decodeUnknownSync(Schema.Tuple([Schema.Record(Schema.String, Schema.Json)]))(
+        body['items'],
+      );
+      return valid(CatalogTaxCategoryResponseSchema)({
+        items: [
+          {
+            category: 'STANDARD',
+            factRef: 'commerce.catalog.attribute-value:tax:variant',
+            factRevisionRef: 'commerce.catalog.attribute-value:tax:variant@2',
+            observedAt: at,
+            outcome: 'STATED',
+            productId: textOf(question, 'productId'),
+            variantId: textOf(question, 'variantId'),
+          },
+        ],
+      });
+    },
     owner: 'Catalog',
   },
   'current-storefront-application': { answer: registryAnswer, owner: 'Registry' },
@@ -395,12 +403,16 @@ const WIRE_READS = {
   'public-gross-price': {
     answer: () =>
       valid(PublicGrossPriceResponseSchema)({
-        ...PUBLIC_VALIDITY,
-        currencyCode: 'CZK',
-        grossAmount: '121.00',
-        outcome: 'GROSS',
-        ownerRevision: 'seller-vat-regime:2',
-        vatRatePercent: '21',
+        items: [
+          {
+            ...PUBLIC_VALIDITY,
+            currencyCode: 'CZK',
+            grossAmount: '121.00',
+            outcome: 'GROSS',
+            ownerRevision: 'seller-vat-regime:2',
+            vatRatePercent: '21',
+          },
+        ],
       }),
     owner: 'Tax',
   },
@@ -417,12 +429,16 @@ const WIRE_READS = {
   'public-offer-price': {
     answer: () =>
       valid(PublicOfferPriceResponseSchema)({
-        ...PUBLIC_VALIDITY,
-        currencyCode: 'CZK',
-        monetaryBoundary: 'PRE_TAX',
-        netAmount: '100.00',
-        outcome: 'PRICED',
-        ownerRevision: 'price:4',
+        items: [
+          {
+            ...PUBLIC_VALIDITY,
+            currencyCode: 'CZK',
+            monetaryBoundary: 'PRE_TAX',
+            netAmount: '100.00',
+            outcome: 'PRICED',
+            ownerRevision: 'price:4',
+          },
+        ],
       }),
     owner: 'Pricing',
   },

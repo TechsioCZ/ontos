@@ -6,13 +6,23 @@ import { CatalogQuantityHandoffSchema } from '@app/catalog-selection-contracts/c
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { CatalogSelectionPurposeSchema } from '../domain/catalog-selection-purpose.ts';
 
-export const QuantityPreparationRequestSchema = Schema.Struct({
+export const QuantityPreparationQuestionSchema = Schema.Struct({
   amount: Schema.String.check(Schema.isMaxLength(1000)),
   purpose: CatalogSelectionPurposeSchema,
   selection: CatalogSelectionSchema,
 });
+export type QuantityPreparationQuestion = typeof QuantityPreparationQuestionSchema.Type;
+export const QuantityPreparationAnswerSchema = CatalogQuantityHandoffSchema;
+export type QuantityPreparationAnswer = typeof QuantityPreparationAnswerSchema.Type;
+
+/** Each question has one independent answer in request order, including repeated questions and refusals. */
+export const QuantityPreparationRequestSchema = Schema.Struct({
+  items: Schema.Array(QuantityPreparationQuestionSchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+});
 export type QuantityPreparationRequest = typeof QuantityPreparationRequestSchema.Type;
-export const QuantityPreparationResponseSchema = CatalogQuantityHandoffSchema;
+export const QuantityPreparationResponseSchema = Schema.Struct({
+  items: Schema.Array(QuantityPreparationAnswerSchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+});
 export type QuantityPreparationResponse = typeof QuantityPreparationResponseSchema.Type;
 
 export const QuantityPreparationAuthenticationProblemSchema = makeProblemDetailsSchema(

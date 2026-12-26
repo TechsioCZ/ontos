@@ -1,5 +1,11 @@
-import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { Context, Effect, Option } from 'effect';
+import { OperationContextUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import type {
+  ActionServiceFactory,
+  ActionServicePreparationContext,
+  OperationalScope,
+  ReadServiceFactory,
+} from '@app/core-runtime';
+import { Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import type {
@@ -10,7 +16,10 @@ import type {
   EndStockSharingEligibilityPayload,
   EndStockSharingEligibilityResult,
 } from '../../shared/actions/end-stock-sharing-eligibility.ts';
-import { StockSharingEligibilityLifecycleRejected } from '../../shared/actions/establish-stock-sharing-eligibility.ts';
+import {
+  EstablishStockSharingEligibilityPayloadSchema,
+  StockSharingEligibilityLifecycleRejected,
+} from '../../shared/actions/establish-stock-sharing-eligibility.ts';
 import type {
   EstablishStockSharingEligibilityPayload,
   EstablishStockSharingEligibilityResult,
@@ -22,7 +31,12 @@ import type {
   StockSharingEligibilityPersistence,
 } from '../../shared/domain/stock-sharing-eligibility.ts';
 import { StockSharingEligibilityRejected } from '../../shared/domain/stock-sharing-eligibility.ts';
-import { StockSharingEligibilityUnavailable } from '../../shared/domain/stock-sharing-eligibility-unavailable.ts';
+import { stockPositionPersistenceForScope } from '../persistence/stock-position-repository.ts';
+import {
+  observeStockSharingCommerceScope,
+  preparedStockSharingCommerceValidator,
+  sharingUnavailable,
+} from './stock-sharing-commerce-scope.ts';
 import { stockSharingEligibilityPersistenceForScope } from '../persistence/stock-sharing-eligibility-repository.ts';
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- This #851 lifecycle boundary composes the existing owner service inside the Core-provided transaction-scoped Action factory; expires: 2027-03-31.
 import { makeStockSharingEligibilityService } from './stock-sharing-eligibility-service.ts';
@@ -30,19 +44,8 @@ import { makeStockSharingEligibilityService } from './stock-sharing-eligibility-
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 type LifecycleFailure = StockSharingEligibilityError | StockSharingEligibilityLifecycleRejected;
 
-class StockSharingCommerceScopeValidatorService extends Context.Service<
-  StockSharingCommerceScopeValidatorService,
-  StockSharingCommerceScopeValidator
->()('@app/inventory/services/stock-sharing-eligibility-action.service/StockSharingCommerceScopeValidatorService') {}
-
-const unavailable = () =>
-  new StockSharingEligibilityUnavailable({
-    code: 'stock_sharing_eligibility_unavailable',
-    reason: 'Stock Sharing Eligibility persistence or owner validation is temporarily unavailable',
-  });
-
 export const unavailableStockSharingCommerceScopeValidator: StockSharingCommerceScopeValidator = Object.freeze({
-  validateCurrent: () => Effect.fail(unavailable()),
+  validateCurrent: () => Effect.fail(sharingUnavailable()),
 });
 
 export const stockSharingEligibilityAuditEvidence = (
@@ -112,7 +115,7 @@ const requireExistingRelation = (
     ),
   );
 
-// oxlint-disable-next-line effect-native/require-context-service-for-service-interface -- This transaction-scoped factory result is embedded directly in ActionHandlerContext; the separately injected Commerce validator above owns the runtime Context identity; expires: 2027-03-31.
+// oxlint-disable-next-line effect-native/require-context-service-for-service-interface -- This transaction-scoped factory result is embedded directly in ActionHandlerContext; the invocation-local Commerce validator is bound by Action preparation; expires: 2027-03-31.
 export interface StockSharingEligibilityActionService {
   readonly change: (
     payload: ChangeStockSharingEligibilityPayload,
@@ -173,11 +176,60 @@ export const makeStockSharingEligibilityActionService = (dependencies: {
 export const stockSharingEligibilityActionServiceForScope = Effect.fn('StockSharingEligibilityActionService.forScope')(
   function* forScope(transaction: ScopedTransaction, operationScope: OperationalScope) {
     const crypto = yield* SecureRandom.SecureRandom;
-    const validator = yield* Effect.serviceOption(StockSharingCommerceScopeValidatorService);
     return makeStockSharingEligibilityActionService({
-      commerceValidator: Option.getOrElse(validator, () => unavailableStockSharingCommerceScopeValidator),
+      commerceValidator: unavailableStockSharingCommerceScopeValidator,
       makeEligibilityId: crypto.uuidV4(),
       persistence: stockSharingEligibilityPersistenceForScope(transaction, operationScope),
     });
+  },
+);
+
+const samePrincipal = Schema.toEquivalence(TrustedPrincipalContextSchema);
+
+/** Core invokes this after authorization but before opening the write transaction. Ending needs no foreign evidence. */
+export const prepareStockSharingEligibilityServices = Effect.fn('StockSharingEligibilityActionService.prepare')(
+  function* prepare(
+    payload: EstablishStockSharingEligibilityPayload | ChangeStockSharingEligibilityPayload,
+    context: ActionServicePreparationContext,
+  ) {
+    const { scope } = context;
+    if (scope.legalEntityId === undefined) {
+      return yield* lifecycleRejected('TRUSTED_LEGAL_ENTITY_MISMATCH');
+    }
+    yield* requireTrustedSeller(payload, scope.legalEntityId);
+    const establish = Schema.is(EstablishStockSharingEligibilityPayloadSchema)(payload);
+    const selection = establish
+      ? { effectiveAt: payload.effectiveFrom, positionRef: payload.scope.positionRef, subject: payload.subject }
+      : { effectiveAt: payload.changedAt, positionRef: payload.positionRef, subject: payload.subject };
+    const observation = yield* observeStockSharingCommerceScope(establish ? 'establish' : 'change', selection, context);
+    const crypto = yield* SecureRandom.SecureRandom;
+    const factory: ActionServiceFactory<StockSharingEligibilityActionService> = (transaction, trusted, revision) => {
+      if (
+        revision !== context.compositionRevision ||
+        !samePrincipal(scope, trusted) ||
+        scope.correlationId !== trusted.correlationId ||
+        scope.legalEntityId !== trusted.legalEntityId ||
+        scope.tenantId !== trusted.tenantId
+      ) {
+        return Effect.fail(
+          new OperationContextUnavailable({
+            code: 'operation_context_unavailable',
+            reason: 'Prepared Stock Sharing proof belongs to another operation',
+          }),
+        );
+      }
+      return Effect.succeed(
+        makeStockSharingEligibilityActionService({
+          commerceValidator: preparedStockSharingCommerceValidator(
+            selection,
+            observation,
+            stockPositionPersistenceForScope(transaction, trusted),
+          ),
+          makeEligibilityId: crypto.uuidV4(),
+          persistence: stockSharingEligibilityPersistenceForScope(transaction, trusted),
+        }),
+      );
+    };
+    return factory;
   },
 );

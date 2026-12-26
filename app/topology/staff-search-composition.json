@@ -2353,6 +2353,10 @@
       ]
     },
     {
+      "moduleId": "communications.core",
+      "staffSearch": []
+    },
+    {
       "moduleId": "crm.activities",
       "staffSearch": [
         {
@@ -4138,6 +4142,108 @@
             "moduleId": "party.registry",
             "resourceType": "party.registry.party",
             "writerModuleKey": "party.registry"
+          }
+        }
+      ]
+    },
+    {
+      "moduleId": "payment.core",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "payment-root-id"
+          },
+          "unit": {
+            "moduleId": "payment.core",
+            "resourceType": "payment.core.payment-root",
+            "writerModuleKey": "payment.core"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": true,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": true
+          },
+          "fields": {
+            "body": [
+              "references"
+            ],
+            "identifiers": [
+              "payment-id",
+              "purchase-correlation",
+              "intent-key"
+            ],
+            "secondary": [
+              "method"
+            ],
+            "title": "summary"
+          },
+          "listRead": {
+            "accessDeclaration": {
+              "key": "payment.core.payment.read",
+              "kind": "read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "payments",
+                "level": "basic"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            "accessFieldGroups": [],
+            "fieldGates": [
+              {
+                "field": "summary",
+                "gates": []
+              },
+              {
+                "field": "method",
+                "gates": []
+              },
+              {
+                "field": "references",
+                "gates": []
+              },
+              {
+                "field": "payment-id",
+                "gates": []
+              },
+              {
+                "field": "purchase-correlation",
+                "gates": []
+              },
+              {
+                "field": "intent-key",
+                "gates": []
+              }
+            ],
+            "readKey": "payment.core.api.current-payment"
+          },
+          "unit": {
+            "moduleId": "payment.core",
+            "resourceType": "payment.core.payment",
+            "writerModuleKey": "payment.core"
           }
         }
       ]

@@ -40,8 +40,8 @@ import { CatalogMediaContentApi } from './apis/catalog-media-content.ts';
 import { CatalogMediaCurrentApi } from './apis/catalog-media-current.ts';
 import { CatalogProductInventoryApi } from '@app/catalog-selection-contracts/catalog-product-inventory';
 import { CatalogPublicationSourceApi } from '@app/catalog-selection-contracts/catalog-publication-source';
-import { CatalogSearchCurrentnessApi } from '@app/catalog-selection-contracts/catalog-search-currentness';
 import { CatalogRetailSearchPricingApi } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import { CatalogSearchCurrentnessApi } from '@app/catalog-selection-contracts/catalog-search-currentness';
 import { CatalogSearchPricingApi } from '@app/catalog-selection-contracts/catalog-search-pricing';
 import { CatalogSearchSelectionsApi } from '@app/catalog-selection-contracts/catalog-search-selections';
 import { CatalogSearchSourceApi } from '@app/catalog-selection-contracts/catalog-search-source';
@@ -70,6 +70,7 @@ import { CorrectProductActionApi } from './apis/correct-product-action.ts';
 import { CorrectProductRecoveryApi } from './apis/correct-product-recovery.ts';
 import { CorrectSkuActionApi } from './apis/correct-sku-action.ts';
 import { CorrectSkuRecoveryApi } from './apis/correct-sku-recovery.ts';
+import { CounterpartyClassificationFenceApi } from '@app/catalog-selection-contracts/counterparty-classification-fence';
 import { CreateAttributeDefinitionActionApi } from './apis/create-attribute-definition-action.ts';
 import { CreateAttributeDefinitionRecoveryApi } from './apis/create-attribute-definition-recovery.ts';
 import { CreateBrandActionApi } from './apis/create-brand-action.ts';
@@ -111,13 +112,16 @@ import { GovernVariantAxesActionApi } from './apis/govern-variant-axes-action.ts
 import { GovernVariantAxesRecoveryApi } from './apis/govern-variant-axes-recovery.ts';
 import { GtinCurrentApi } from './apis/gtin-current.ts';
 import { GtinHistoryApi } from './apis/gtin-history.ts';
-import { CounterpartyClassificationFenceApi } from '@app/catalog-selection-contracts/counterparty-classification-fence';
 import { GuestProductClassificationApi } from '@app/catalog-selection-contracts/guest-product-classification';
 import { ImportSourceAssertionActionApi } from './apis/import-source-assertion-action.ts';
 import { ImportSourceAssertionRecoveryApi } from './apis/import-source-assertion-recovery.ts';
+import { ListingGroupsApi } from './apis/listing-groups.ts';
+import { ListingGroupStateApi } from './apis/listing-group-state.ts';
 import { ListProductCategoriesApi } from './apis/list-product-categories.ts';
 import { ListProductsApi } from './apis/list-products.ts';
 import { ListRecordedVariantsApi } from './apis/list-recorded-variants.ts';
+import { ManageListingGroupActionApi } from './apis/manage-listing-group-action.ts';
+import { ManageListingGroupRecoveryApi } from './apis/manage-listing-group-recovery.ts';
 import { ManufacturerRelationCurrentApi } from './apis/manufacturer-relation-current.ts';
 import { ManufacturerRelationHistoryApi } from './apis/manufacturer-relation-history.ts';
 import { MarkGtinUnresolvedActionApi } from './apis/mark-gtin-unresolved-action.ts';
@@ -134,8 +138,8 @@ import { ProductCategoryClassificationApi } from './apis/product-category-classi
 import { ProductCategoryHistoryApi } from './apis/product-category-history.ts';
 import { ProductDetailApi } from '@app/catalog-selection-contracts/product-detail';
 import { ProductHistoryApi } from './apis/product-history.ts';
-import { ProductPageApi } from './apis/product-page.ts';
 import { ProductImportStateApi } from './apis/product-import-state.ts';
+import { ProductPageApi } from './apis/product-page.ts';
 import { ProductRelationshipCurrentApi } from './apis/product-relationship-current.ts';
 import { ProductRelationshipHistoryApi } from './apis/product-relationship-history.ts';
 import { ProductSizeCurrentApi } from './apis/product-size-current.ts';
@@ -254,8 +258,8 @@ import { SetVariantLocalizedFactsRecoveryApi } from './apis/set-variant-localize
 import { SkuLookupApi } from './apis/sku-lookup.ts';
 import { UpdateProductActionApi } from './apis/update-product-action.ts';
 import { UpdateProductRecoveryApi } from './apis/update-product-recovery.ts';
-import { VariantDetailApi } from './apis/variant-detail.ts';
 import { VariantCodesApi } from './apis/variant-codes.ts';
+import { VariantDetailApi } from './apis/variant-detail.ts';
 import { VariantGtinAssignmentsApi } from './apis/variant-gtin-assignments.ts';
 import { VariantHistoryApi } from './apis/variant-history.ts';
 // </generated-governed-http-api-imports>
@@ -287,6 +291,10 @@ export const catalogFoundationApi = HttpApi.make('CatalogApiFoundation').add(
 type GroupsOf<Api> = Api extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
 
 type CatalogApiGroups = GroupsOf<
+  | typeof ListingGroupsApi
+  | typeof ListingGroupStateApi
+  | typeof ManageListingGroupActionApi
+  | typeof ManageListingGroupRecoveryApi
   | typeof BindInitialVariantSourceRecoveryApi
   | typeof BindInitialVariantSourceActionApi
   | typeof CatalogSourceProductsApi
@@ -571,14 +579,14 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(BrandCurrentApi)
   .addHttpApi(BrandHistoryApi)
   .addHttpApi(CatalogCategorySourceApi)
-  .addHttpApi(CatalogDocumentDisclosureApi)
   .addHttpApi(CatalogDocumentCurrentApi)
+  .addHttpApi(CatalogDocumentDisclosureApi)
   .addHttpApi(CatalogMediaContentApi)
   .addHttpApi(CatalogMediaCurrentApi)
   .addHttpApi(CatalogProductInventoryApi)
   .addHttpApi(CatalogPublicationSourceApi)
-  .addHttpApi(CatalogSearchCurrentnessApi)
   .addHttpApi(CatalogRetailSearchPricingApi)
+  .addHttpApi(CatalogSearchCurrentnessApi)
   .addHttpApi(CatalogSearchPricingApi)
   .addHttpApi(CatalogSearchSelectionsApi)
   .addHttpApi(CatalogSearchSourceApi)
@@ -607,6 +615,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(CorrectProductRecoveryApi)
   .addHttpApi(CorrectSkuActionApi)
   .addHttpApi(CorrectSkuRecoveryApi)
+  .addHttpApi(CounterpartyClassificationFenceApi)
   .addHttpApi(CreateAttributeDefinitionActionApi)
   .addHttpApi(CreateAttributeDefinitionRecoveryApi)
   .addHttpApi(CreateBrandActionApi)
@@ -648,13 +657,16 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(GovernVariantAxesRecoveryApi)
   .addHttpApi(GtinCurrentApi)
   .addHttpApi(GtinHistoryApi)
-  .addHttpApi(CounterpartyClassificationFenceApi)
   .addHttpApi(GuestProductClassificationApi)
   .addHttpApi(ImportSourceAssertionActionApi)
   .addHttpApi(ImportSourceAssertionRecoveryApi)
+  .addHttpApi(ListingGroupsApi)
+  .addHttpApi(ListingGroupStateApi)
   .addHttpApi(ListProductCategoriesApi)
   .addHttpApi(ListProductsApi)
   .addHttpApi(ListRecordedVariantsApi)
+  .addHttpApi(ManageListingGroupActionApi)
+  .addHttpApi(ManageListingGroupRecoveryApi)
   .addHttpApi(ManufacturerRelationCurrentApi)
   .addHttpApi(ManufacturerRelationHistoryApi)
   .addHttpApi(MarkGtinUnresolvedActionApi)
@@ -671,8 +683,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(ProductCategoryHistoryApi)
   .addHttpApi(ProductDetailApi)
   .addHttpApi(ProductHistoryApi)
-  .addHttpApi(ProductPageApi)
   .addHttpApi(ProductImportStateApi)
+  .addHttpApi(ProductPageApi)
   .addHttpApi(ProductRelationshipCurrentApi)
   .addHttpApi(ProductRelationshipHistoryApi)
   .addHttpApi(ProductSizeCurrentApi)
@@ -791,8 +803,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(SkuLookupApi)
   .addHttpApi(UpdateProductActionApi)
   .addHttpApi(UpdateProductRecoveryApi)
-  .addHttpApi(VariantDetailApi)
   .addHttpApi(VariantCodesApi)
+  .addHttpApi(VariantDetailApi)
   .addHttpApi(VariantGtinAssignmentsApi)
   .addHttpApi(VariantHistoryApi)
   // </generated-governed-http-api-additions>
@@ -1464,6 +1476,30 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'product',
     permission: 'commerce.catalog.read.list-recorded-variants',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.listing-group-state': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.listing-group-state',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.listing-groups': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.listing-groups',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.manage-listing-group-recovery': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.manage-listing-group-recovery',
     scope: 'tenant',
     version: '1',
   },
@@ -2403,6 +2439,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.manage-listing-group': {
+    accessKind: 'action',
+    authorityBundle: 'PRODUCT_EDITOR',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.manage-listing-group',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.mark-gtin-unresolved': {
     accessKind: 'action',
     authorityBundle: 'PRODUCT_EDITOR',
@@ -2931,6 +2975,9 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.assign-catalog-media-recovery',
     'commerce.catalog.read.assert-size-equivalence-recovery',
     'commerce.catalog.read.add-product-category-assignment-recovery',
+    'commerce.catalog.read.listing-groups',
+    'commerce.catalog.read.listing-group-state',
+    'commerce.catalog.read.manage-listing-group-recovery',
     'commerce.catalog.read.set-product-category-assignments-recovery',
     'commerce.catalog.read.activate-package-option-recovery',
     'commerce.catalog.read.activate-package-definition-recovery',
@@ -3053,6 +3100,7 @@ export const catalogAuthorityBundles = {
   PRODUCT_EDITOR: [
     bindInitialVariantSourcePermission,
     'commerce.catalog.add-product-category-assignment',
+    'commerce.catalog.manage-listing-group',
     'commerce.catalog.set-product-category-assignments',
     'commerce.catalog.assign-catalog-media',
     'commerce.catalog.assign-sku',

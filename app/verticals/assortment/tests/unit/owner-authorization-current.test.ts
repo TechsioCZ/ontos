@@ -1513,3 +1513,99 @@ it.effect(
       ).toBe('denied');
     }),
 );
+
+const defaultBindingRequest = (channel: string) => {
+  const payload = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+    audience: { kind: 'SHARED' },
+    commercialScope: { ...retailScope, channelRef: { ...retailScope.channelRef, resourceId: channel } },
+    effectiveFrom: '2021-01-01T00:00:00.000Z',
+    provenanceRef: 'source',
+    reason: 'shop default',
+    ruleRevisionRef: {
+      ownerModuleId: 'commerce.assortment',
+      revision: '1',
+      sourceRef: { ...revisionRef, tenantId },
+    },
+  });
+  return ownerInput(createBindingCurrentnessTarget(payload, scope), {
+    operationKey: 'commerce.assortment.create-applicability-binding',
+  });
+};
+it.effect('admits fingerprinted ALL rules only through verified shared B2C bindings for each purpose', () =>
+  Effect.gen(function* defaults() {
+    const overlay = yield* OwnerAuthorizationOverlay;
+    const b2c = defaultBindingRequest('B2C');
+    for (const purpose of ['VISIBILITY', 'PURCHASE'] as const) {
+      const rule = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
+        effect: 'ALLOW',
+        provenanceRef: 'source',
+        purpose,
+        reason: 'shop default',
+        selector: { kind: 'ALL' },
+        stableCode: 'shop-default',
+      });
+      const request = ownerInput(createRuleCurrentnessTarget(rule, revisionScope), {
+        operationKey: 'commerce.assortment.create-rule',
+        scope: revisionScope,
+      });
+      expect(yield* overlay.authorize(revisionTransaction([]), request)).toBe('allowed');
+      expect(
+        yield* overlay.authorize(revisionTransaction([]), {
+          ...request,
+          ownerFacts: { ...request.ownerFacts, 'assortment.currentness.proposedFingerprint': 'stale' },
+        }),
+      ).toBe('unavailable');
+      const row = {
+        ...allRevision,
+        purpose,
+        selectorTargetOwnerModuleId: null,
+        selectorTargetResourceId: null,
+        selectorTargetResourceType: null,
+        stableRuleId: stableRule.stableRuleId,
+      };
+      expect(yield* overlay.authorize(transaction([[row], []]), b2c)).toBe('allowed');
+      expect(yield* overlay.authorize(transaction([[row], []]), defaultBindingRequest('B2B'))).toBe('unavailable');
+      expect(yield* overlay.authorize(transaction([[row], [{ effectiveAt: at }]]), b2c)).toBe('unavailable');
+      expect(yield* overlay.authorize(transaction([[{ ...row, recordedAt: futureAt }], []]), b2c)).toBe('unavailable');
+      expect(yield* overlay.authorize(transaction([[{ ...row, revisionNumber: 2 }], []]), b2c)).toBe('unavailable');
+      expect(yield* overlay.authorize(transaction([[{ ...row, selectorTargetResourceId: 'wrong' }], []]), b2c)).toBe(
+        'unavailable',
+      );
+    }
+    const exception = { ...oldProductRevision, effect: 'DENY', purpose: 'PURCHASE' };
+    expect(yield* overlay.authorize(transaction([[exception], []]), b2c)).toBe('allowed');
+    expect(yield* overlay.authorize(transaction([[exception], []]), defaultBindingRequest('B2B'))).toBe('unavailable');
+  }).pipe(Effect.provide(proposedOwner)),
+);
+
+it.effect('refuses a shared default when the Market and storefront binding cannot be verified', () =>
+  Effect.gen(function* missingBindingScope() {
+    const b2c = defaultBindingRequest('B2C');
+    const unverified = yield* OwnerAuthorizationOverlay.pipe(
+      Effect.provide(
+        Layer.provide(
+          assortmentOwnerAuthorizationOverlayLive,
+          Layer.merge(
+            Layer.succeed(AssortmentFixtureOwnerCurrentness, { check: () => Effect.die('unexpected fixture') }),
+            Layer.succeed(AssortmentProposedOwnerCurrentness, {
+              bindingScope: () => Effect.succeed(false),
+              counterparty: () => Effect.die('unexpected company'),
+              product: () => Effect.die('unexpected product'),
+            }),
+          ),
+        ),
+      ),
+    );
+    for (const purpose of ['VISIBILITY', 'PURCHASE'] as const) {
+      const row = {
+        ...allRevision,
+        purpose,
+        selectorTargetOwnerModuleId: null,
+        selectorTargetResourceId: null,
+        selectorTargetResourceType: null,
+        stableRuleId: stableRule.stableRuleId,
+      };
+      expect(yield* unverified.authorize(transaction([[row], []]), b2c)).toBe('unavailable');
+    }
+  }),
+);

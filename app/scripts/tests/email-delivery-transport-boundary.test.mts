@@ -24,12 +24,14 @@ const PACKAGE_ENTRIES = ['package.json', 'rstest.config.ts', 'src', 'tests', 'ts
 /** Installed packages and tool output, which are not part of the package's source. */
 const GENERATED_ENTRIES: ReadonlySet<string> = new Set(['coverage', 'dist', 'node_modules']);
 const MODULES = [
+  'cloudflare-api.ts',
   'configuration-error.ts',
   'indeterminate.ts',
   'invalid-message.ts',
   'rejected.ts',
   'resend.ts',
   'server.ts',
+  'submission.ts',
   'unavailable.ts',
 ] as const;
 
@@ -72,7 +74,10 @@ const IMPORTABLE = new Map<string, ReadonlyMap<string, ReadonlySet<string>>>([
       [
         'Schema',
         new Set([
+          // Cloudflare names accepted and refused recipients in separate lists under a success flag.
+          'Array',
           'Int',
+          'Literal',
           'Literals',
           'String',
           'Struct',
@@ -301,7 +306,7 @@ const ManifestSchema = Schema.Struct({
 const sortedEntries = (names: readonly string[]) => EffectArray.sort(names, Order.String);
 
 describe('the shared email package stays a transport (#1615)', () => {
-  it('depends on effect alone, runs only its checks and publishes only the neutral seam and Resend', () => {
+  it('depends on effect alone, runs only its checks and publishes only the neutral seam, Cloudflare and Resend', () => {
     const manifest = Schema.decodeUnknownSync(Schema.fromJsonString(ManifestSchema))(
       readFileSync(path.join(packageRoot, 'package.json'), 'utf-8'),
     );
@@ -318,7 +323,11 @@ describe('the shared email package stays a transport (#1615)', () => {
     expect(manifest.optionalDependencies).toBeUndefined();
     expect(manifest.peerDependencies).toBeUndefined();
     expect(manifest.imports).toBeUndefined();
-    expect(manifest.exports).toStrictEqual({ './resend': './src/resend.ts', './server': './src/server.ts' });
+    expect(manifest.exports).toStrictEqual({
+      './cloudflare': './src/cloudflare-api.ts',
+      './resend': './src/resend.ts',
+      './server': './src/server.ts',
+    });
   });
 
   it('holds no source beside src and tests', () => {

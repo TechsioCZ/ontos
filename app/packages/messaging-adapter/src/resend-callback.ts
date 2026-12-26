@@ -379,7 +379,7 @@ const readingOf = (
     observationKey: ProviderObservationKeySchema.make(observationKey.value),
     // when the event was created, never when this delivery of it was signed
     observedAt: event.created_at,
-    providerKey: providerKeyOf(accountRef, environment),
+    providerKey: providerKeyOf('resend', accountRef, environment),
     tenantId: claimed,
   };
   return {

@@ -21,6 +21,7 @@ import type { GatewayEnvironment } from '../../shared/domain/psp-vocabulary.ts';
 import { configureGatewayEnablementAction } from '../../src/actions/configure-gateway-enablement.action.ts';
 import { readGatewayConfiguration } from '../../src/api/gateway-configuration.read.ts';
 import { gatewayBindingServiceForTransaction } from '../../src/integrations/psp/gateway-binding-live.ts';
+import { paymentApplicabilityPersistenceForTransaction } from '../../src/persistence/payment-applicability-persistence.ts';
 import { paymentEvidencePersistenceForTransaction } from '../../src/persistence/payment-evidence-persistence.ts';
 import { paymentSourcePersistenceForTransaction } from '../../src/persistence/payment-source-persistence.ts';
 import {
@@ -581,12 +582,23 @@ describe('#1155 gateway-configuration Read', () => {
         const harness = yield* harnessFor(runtime, scope, 'allowed');
         yield* runEnablement(harness, scope, payloadFor(gopay));
 
+        const provenance = yield* provenanceFor(scope);
+        yield* inTransaction(runtime, scope, (transaction) =>
+          paymentApplicabilityPersistenceForTransaction(transaction).configureEnablement({
+            customerConfigurationId: 'cc-gateway',
+            enabled: false,
+            expectedRevision: Option.none(),
+            method: 'ONLINE_GATEWAY',
+            provenance,
+            reason: 'Method is independently disabled',
+          }),
+        );
         const read = (selected: PaymentTestScope, customerConfigurationId?: string) =>
           inTransaction(runtime, selected, (transaction) =>
-            readGatewayConfiguration(
-              customerConfigurationId === undefined ? {} : { customerConfigurationId },
-              pspEnablementPersistenceForTransaction(transaction),
-            ),
+            readGatewayConfiguration(customerConfigurationId === undefined ? {} : { customerConfigurationId }, {
+              ...pspEnablementPersistenceForTransaction(transaction),
+              loadCurrentEnablements: paymentApplicabilityPersistenceForTransaction(transaction).loadCurrentEnablements,
+            }),
           );
         const result = yield* read(scope);
         expect(result.bindings.map(({ bindingId, status }) => ({ bindingId, status }))).toEqual([
@@ -596,6 +608,10 @@ describe('#1155 gateway-configuration Read', () => {
           { bindingId: gopay.bindingId, customerConfigurationId: 'cc-gateway', enabled: true, revision: 1 },
         ]);
         expect(result.truncated).toBe(false);
+        expect(result.onlineGatewayMethod).toBeUndefined();
+        expect((yield* read(scope, 'cc-gateway')).onlineGatewayMethod).toEqual({ enabled: false, revision: 1 });
+        expect((yield* read(scope, 'cc-other')).onlineGatewayMethod).toBeUndefined();
+        expect((yield* read(otherLegalEntity, 'cc-gateway')).onlineGatewayMethod).toBeUndefined();
         expect((yield* read(scope, 'cc-other')).enablements).toEqual([]);
         // RLS and the owner filter: the other Legal Entity's binding is not visible.
         expect((yield* read(otherLegalEntity)).bindings.map(({ providerFamily }) => providerFamily)).toEqual([

@@ -772,12 +772,13 @@ const serveCatalog = Effect.fn('WholeCandidateCatalog.serve')(function* serveCat
             if (authorization === undefined) {
               return yield* unavailable('prepare-credential-count');
             }
-            return yield* executeQuantityPreparationWithAuthorization(
-              { amount: '1', purpose: 'PRICING', selection },
+            const { items } = yield* executeQuantityPreparationWithAuthorization(
+              { items: [{ amount: '1', purpose: 'PRICING', selection }] },
               Redacted.value(authorization),
               yield* nextId,
               { baseUrl: new URL(`http://127.0.0.1:${fields.port}`), compositionRevision: fields.compositionRevision },
             );
+            return items[0];
           }),
         { concurrency: 1 },
       );

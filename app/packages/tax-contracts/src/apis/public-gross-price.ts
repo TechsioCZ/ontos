@@ -21,7 +21,7 @@ const NetAmountSchema = Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d{0,11
 /** One part of the period before a declared price reduction and the net amount charged in it (Pricing's). */
 const PriorChargeSchema = Schema.Struct({ from: text(40), netAmount: NetAmountSchema, to: text(40) });
 
-export const PublicGrossPriceRequestSchema = Schema.Struct({
+export const PublicGrossPriceQuestionSchema = Schema.Struct({
   category: text(200),
   currencyCode: text(3),
   factRef: text(300),
@@ -47,9 +47,9 @@ export const PublicGrossPriceRequestSchema = Schema.Struct({
   productId: canonicalUuid.pipe(Schema.brand('ProductId')),
   variantId: canonicalUuid.pipe(Schema.brand('VariantId')),
 });
-export type PublicGrossPriceRequest = typeof PublicGrossPriceRequestSchema.Type;
+export type PublicGrossPriceQuestion = typeof PublicGrossPriceQuestionSchema.Type;
 
-export const PublicGrossPriceResponseSchema = Schema.Union([
+export const PublicGrossPriceAnswerSchema = Schema.Union([
   Schema.Struct({
     currencyCode: Schema.Literal('CZK'),
     grossAmount: text(20),
@@ -67,16 +67,26 @@ export const PublicGrossPriceResponseSchema = Schema.Union([
   }),
   Schema.Struct({
     outcome: Schema.Literal('INDETERMINATE'),
-    reason: Schema.Literals(['CLASSIFICATION', 'CURRENCY', 'SELLER_VAT_REGIME', 'TAX_RULE']),
+    reason: Schema.Literals(['CLASSIFICATION', 'CURRENCY', 'SELLER_VAT_REGIME', 'TAX_RULE', 'UNAVAILABLE']),
   }),
 ]);
+export type PublicGrossPriceAnswer = typeof PublicGrossPriceAnswerSchema.Type;
+
+/** Each question has one independent answer in request order, including repeated questions and refusals. */
+export const PublicGrossPriceRequestSchema = Schema.Struct({
+  items: Schema.Array(PublicGrossPriceQuestionSchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+});
+export type PublicGrossPriceRequest = typeof PublicGrossPriceRequestSchema.Type;
+export const PublicGrossPriceResponseSchema = Schema.Struct({
+  items: Schema.Array(PublicGrossPriceAnswerSchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+});
 export type PublicGrossPriceResponse = typeof PublicGrossPriceResponseSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */
 export const publicGrossPriceOperation = moduleOperation({
   kind: 'read',
   path: '/reads/public-gross-price',
-  provider: { entrypointKey: 'commerce.tax.api.public-gross-price', moduleId: 'commerce.tax', schemaVersion: '1' },
+  provider: { entrypointKey: 'commerce.tax.api.public-gross-price', moduleId: 'commerce.tax', schemaVersion: '2' },
   request: PublicGrossPriceRequestSchema,
   response: PublicGrossPriceResponseSchema,
 });

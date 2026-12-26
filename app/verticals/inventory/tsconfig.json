@@ -30,6 +30,12 @@
       "path": "../commerce-customer-context"
     },
     {
+      "path": "../commerce-market-catalog"
+    },
+    {
+      "path": "../../packages/storefront-registry-contracts"
+    },
+    {
       "path": "../../packages/catalog-selection-contracts"
     },
     {

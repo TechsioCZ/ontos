@@ -2,7 +2,7 @@ import { deepStrictEqual, equal, ok } from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { DateTime, Effect, Exit, Layer, ManagedRuntime, Option, Schema } from 'effect';
+import { DateTime, Effect, Exit, Layer, ManagedRuntime, Option, Predicate, Schema } from 'effect';
 import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { symmyJobRoutes } from '../../verticals/symmy-integration/src/db/schema.ts';
 import {
@@ -175,10 +175,14 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
       deepStrictEqual(ready.catalogReadiness, {
         divisible: false,
         kind: 'AXIS_FREE_UNTYPED',
-        locale: 'en',
+        locale: 'cs',
         unitRef,
       });
       deepStrictEqual(yield* symmyDemoCatalogReadinessConfiguration(ready, inventorySource), ready);
+      const withLocale = (locale: string) =>
+        decodeFixturePlan({ ...ready, catalogReadiness: { ...ready.catalogReadiness, locale } });
+      deepStrictEqual(yield* symmyDemoCatalogReadinessConfiguration(withLocale('en'), inventorySource), ready);
+      ok(Exit.isFailure(yield* Effect.exit(symmyDemoCatalogReadinessConfiguration(withLocale('sk'), inventorySource))));
       const request = Schema.decodeUnknownSync(SymmyRouteEnrollmentRequestSchema)({
         configuration: ready,
         legalEntityId: symmyDemoPolicyScope.legalEntityId,
@@ -202,7 +206,7 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
           {
             identifier: { type: 'erpId', value: 'new-demo-product' },
             lifecycle: 'ACTIVE',
-            name: 'Approved demo product',
+            name: 'Šroub',
             unsupported: [],
             variants: [
               {
@@ -228,6 +232,25 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
       ok(Option.isSome(plan));
       const effects = plan.value.items.flatMap((item) => item.effects);
       equal(effects.filter(({ effectKey }) => effectKey.startsWith('readiness-')).length, 6);
+      const naming = effects.find(({ effectKey }) => effectKey === 'readiness-name')?.intent;
+      ok(
+        Predicate.isTagged(naming, 'CatalogProductDependentEffect') &&
+          Predicate.isTagged(naming.request, 'CatalogReadiness'),
+      );
+      equal(naming.request.locale, 'cs');
+      equal(naming.request.name, 'Šroub');
+      // NAME fills only a missing name. The explicit cs effect must settle first.
+      const explicit = yield* buildSymmyProductPlan({
+        ...planInput,
+        rows: Schema.decodeUnknownSync(SymmyProductRowsSchema)(
+          planInput.rows.map((row) => ({ ...row, localized: [{ locale: 'cs', name: 'Výslovný název' }] })),
+        ),
+      });
+      ok(Option.isSome(explicit));
+      const axes = explicit.value.items
+        .flatMap((item) => item.effects)
+        .find(({ effectKey }) => effectKey === 'readiness-axes');
+      ok(axes?.dependsOn?.some((ref) => !Predicate.isString(ref) && ref.effectKey === 'product-facts-0') === true);
       for (const operation of readinessOperations) {
         ok(
           effects.some(

@@ -264,7 +264,7 @@ customer ([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price)
 **before or with** the release:
 
 1. **Route limits.** `products.price` needs `maxOwnerAttempts` of at least 6, and
-   `retail-product-price.read` at least 7 with a deadline for several relays (locally 30000). A
+   `retail-product-price.read` at least 7 with a 10000 deadline. A
    missing key or a smaller number answers that route 503.
 2. **Modules active** for the Tenant: `commerce.pricing`, `commerce.customer-context`,
    `commerce.market-catalog` and `commerce.catalog`. Pricing's database migrations are applied.

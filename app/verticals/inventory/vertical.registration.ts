@@ -52,6 +52,7 @@ import { stockIssueAction } from './src/actions/stock-issue.action.ts';
 import { stockLocationDetailRead } from './src/api/stock-location-detail.read.ts';
 import { stockReceiptAction } from './src/actions/stock-receipt.action.ts';
 import { stockSharingEligibilityResolutionRead } from './src/api/stock-sharing-eligibility-resolution.read.ts';
+import { stockSharingPositionPageRead } from './src/api/stock-sharing-position-page.read.ts';
 // </generated-module-registration-imports>
 
 export const inventoryRegistration = defineVerticalRuntimeRegistration({
@@ -110,6 +111,7 @@ export const inventoryRegistration = defineVerticalRuntimeRegistration({
       'source-stock-position-resolution': () => import('./src/api/source-stock-position-resolution-client.ts'),
       'stock-location-detail': () => import('./src/api/stock-location-detail-client.ts'),
       'stock-sharing-eligibility-resolution': () => import('./src/api/stock-sharing-eligibility-resolution-client.ts'),
+      'stock-sharing-position-page': () => import('./src/api/stock-sharing-position-page-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -157,6 +159,7 @@ export const inventoryRegistration = defineVerticalRuntimeRegistration({
     sourceStockPositionResolutionRead,
     stockLocationDetailRead,
     stockSharingEligibilityResolutionRead,
+    stockSharingPositionPageRead,
     // </generated-module-registration-reads>
   ],
 });

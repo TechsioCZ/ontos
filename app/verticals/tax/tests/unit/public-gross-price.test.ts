@@ -1,7 +1,8 @@
-import { PublicGrossPriceRequestSchema } from '@app/tax-contracts/public-gross-price';
+import { PublicGrossPriceQuestionSchema } from '@app/tax-contracts/public-gross-price';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { readPublicGrossPrice } from '../../src/api/public-gross-price.read.ts';
 import { resolvePublicGrossPrice } from '../../src/services/public-gross-price.service.ts';
 import type { PublicGrossPriceSources } from '../../src/services/public-gross-price.service.ts';
 
@@ -18,7 +19,7 @@ const request = (
     readonly priorPrice?: object;
   } = {},
 ) =>
-  Schema.decodeUnknownSync(PublicGrossPriceRequestSchema)({
+  Schema.decodeUnknownSync(PublicGrossPriceQuestionSchema)({
     category: 'cz-standard-goods',
     currencyCode: 'CZK',
     factRef: 'commerce.catalog.attribute-value:definition:variant',
@@ -250,3 +251,44 @@ describe('Tax public reference price', () => {
     }),
   );
 });
+
+it.effect('keeps mixed Tax decisions, refusals and evidence in the question order', () =>
+  Effect.gen(function* mixed() {
+    const items = [
+      request('30.02'),
+      request('1', { currencyCode: 'EUR' }),
+      request('0'),
+      request('1', { category: 'unrecognized' }),
+      request('30.02'),
+    ];
+    const single = yield* Effect.forEach(items, (item) => resolvePublicGrossPrice(item, now, sources()), {
+      concurrency: 1,
+    });
+    const answer = yield* readPublicGrossPrice(
+      { items },
+      {
+        readKey: 'commerce.tax.api.public-gross-price',
+        scope: {
+          authBindingId: uuid('d3000000'),
+          authContextRef: 'test',
+          authMethod: 'session',
+          correlationId: 'test',
+          legalEntityId: uuid('d4000000'),
+          principalId: uuid('d5000000'),
+          tenantId: uuid('d6000000'),
+        },
+        services: sources(),
+      },
+    );
+    const [at] = answer.result.items;
+    expect(at?.outcome).toBe('GROSS');
+    expect(answer).toEqual({
+      evidence: { resultCount: 3 },
+      result: {
+        items: single.map((item) =>
+          item.outcome === 'GROSS' && at?.outcome === 'GROSS' ? { ...item, observedAt: at.observedAt } : item,
+        ),
+      },
+    });
+  }),
+);

@@ -184,10 +184,18 @@ it.effect('derives no identity URL from a remote, malformed or missing runtime U
 );
 
 const decodeRouteLimits = Schema.decodeUnknownSync(Schema.fromJsonString(ChannelRouteLimitsSchema));
+/** A priced answer that needs longer is too slow: fix its cause, never this number. */
 const checkListingBudget = (limits: typeof ChannelRouteLimitsSchema.Type) => {
-  expect(limits['search.list'].deadlineMillis).toBeGreaterThanOrEqual(
-    limits['retail-product-price.read'].deadlineMillis,
-  );
+  for (const key of [
+    'search.list',
+    'retail-product-price.read',
+    'storefront-catalog-reads.product-facts',
+    'storefront-catalog-reads.product-groups',
+    'storefront-catalog-reads.prices',
+    'storefront-catalog-reads.stock',
+  ] as const) {
+    expect(limits[key].deadlineMillis, key).toBeLessThanOrEqual(10_000);
+  }
   expect(limits['search.list'].maxOwnerAttempts).toBeGreaterThanOrEqual(channelRouteOwnerAttempts('search.list'));
 };
 

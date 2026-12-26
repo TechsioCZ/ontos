@@ -704,26 +704,33 @@ const produce = Effect.gen(function* producePreproposalCatalogBasis() {
     }),
   };
   // CCC prepares Catalog lines for PRICING, whose genuine owner basis also requires CATEGORY.
-  const pricingQuantity = yield* record(
+  const {
+    items: [pricingQuantity],
+  } = yield* record(
     'pricingQuantityPreparation',
     QuantityPreparationResponseSchema,
     executeQuantityPreparationWithAuthorization(
-      { amount: '1', purpose: 'PRICING', selection: configuredSelection },
+      { items: [{ amount: '1', purpose: 'PRICING', selection: configuredSelection }] },
       credential('pricingQuantityPreparation'),
       correlation('pricingQuantityPreparation'),
       options,
     ),
   );
-  const quantity = yield* record(
+  const {
+    items: [quantity],
+  } = yield* record(
     'quantityPreparation',
     QuantityPreparationResponseSchema,
     executeQuantityPreparationWithAuthorization(
-      { amount: '1', purpose: 'PURCHASE_ACCEPTANCE', selection: configuredSelection },
+      { items: [{ amount: '1', purpose: 'PURCHASE_ACCEPTANCE', selection: configuredSelection }] },
       credential('quantityPreparation'),
       correlation('quantityPreparation'),
       options,
     ),
   );
+  if (pricingQuantity === undefined || quantity === undefined) {
+    return yield* unavailable('quantity-cardinality');
+  }
   return {
     pricingQuantity,
     protocol: producerProtocol,

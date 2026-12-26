@@ -10,7 +10,6 @@ import { Config, ConfigProvider, Effect, Option, Redacted } from 'effect';
 
 import { DATABASE_IDENTITIES } from '../database/identity-enrollment.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../packages/core-runtime/src/db/database-identities.ts';
-import type { ChannelRouteKey } from '@app/commerce-storefront-api-contracts/deployment';
 
 const assignmentPattern = /^(?<key>[A-Z][A-Z0-9_]*)=(?<value>.*)$/u;
 
@@ -65,21 +64,12 @@ export const localPublicClientValues = (lines: readonly string[], topology: Loca
 const LOCAL_STOREFRONT_TOKEN_LIMITS =
   '{"failedAttemptsPerSource":10,"forwardedForHops":1,"maxBodyBytes":4096,"requestsPerSource":120,"requestsTotal":600,"windowSeconds":60}';
 
-/**
- * A priced listing asks Pricing between two independently authorized Search reads. The first read and Pricing alone
- * took 9.4s in the composed run, so allow the same window as a signed-in product price, not the single-read budget.
- */
-const localRouteDeadlineMillis = new Map<ChannelRouteKey, number>([
-  ['retail-product-price.read', 30_000],
-  ['search.list', 30_000],
-]);
-
 /** Local deadlines and budgets of every declared edge route; a deployment sets its own measured values. */
 const localStorefrontRouteLimits = () =>
   `{${channelRouteKeys
     .map(
       (routeKey) =>
-        `"${routeKey}":{"deadlineMillis":${localRouteDeadlineMillis.get(routeKey) ?? 10_000},"maxBodyBytes":16384,"maxOwnerAttempts":${isLocalizedResourceKey(routeKey) ? routingOwnerAttempts(true) : channelRouteOwnerAttempts(routeKey)}}`,
+        `"${routeKey}":{"deadlineMillis":10000,"maxBodyBytes":16384,"maxOwnerAttempts":${isLocalizedResourceKey(routeKey) ? routingOwnerAttempts(true) : channelRouteOwnerAttempts(routeKey)}}`,
     )
     .join(',')}}`;
 

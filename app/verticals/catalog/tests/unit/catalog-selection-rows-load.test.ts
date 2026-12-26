@@ -674,7 +674,14 @@ it.effect('reads one handoff in eight statements and a whole roster in little mo
     expect((yield* singleHandoffs(ready, [first])).statements).toBe(8);
     // Only the Variants' lock is taken again, for each selection.
     expect((yield* rosterHandoffs(ready, selections)).statements).toBe(7 + selections.length);
-    expect((yield* togetherHandoffs(ready, selections)).statements).toBe(7 + selections.length);
+    // A prepared page locks every selected Product's Variant roster in one statement before the facts.
+    expect((yield* togetherHandoffs(ready, selections)).statements).toBe(8);
+    expect(
+      (yield* togetherHandoffs(
+        ready,
+        Array.from({ length: 30 }, () => first),
+      )).statements,
+    ).toBe(8);
   }),
 );
 
@@ -698,6 +705,11 @@ it.effect(
         Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provideMerge(Reactivity.layer))),
         Effect.provide(NodeCrypto.layer),
       );
+      const rosterLock = statements.findIndex(
+        (text) => text.includes('from "catalog"."product_variants"') && text.includes('for share'),
+      );
+      expect(rosterLock).toBeGreaterThan(statements.findIndex((text) => text.includes('left join lateral')));
+      expect(rosterLock).toBeLessThan(statements.findIndex((text) => text.includes('selection_facts')));
       const lastLock = statements.findLastIndex((text) => text.includes('for share'));
       const observations = statements.flatMap((text, index) =>
         text.includes('left join "catalog"."product_unit_rule_revisions"') ? [index] : [],

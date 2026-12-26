@@ -63,7 +63,9 @@ import { sealCounterpartyDiscoveryCoverageRead } from './src/api/seal-counterpar
 import { SealGuestDiscoveryCoverageApi } from '@app/assortment-contracts/seal-guest-discovery-coverage';
 import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
 import { StableRuleDetailApi } from './shared/apis/stable-rule-detail.ts';
+import { StorefrontDefaultsApi } from './shared/apis/storefront-defaults.ts';
 import { stableRuleDetailRead } from './src/api/stable-rule-detail.read.ts';
+import { storefrontDefaultsRead } from './src/api/storefront-defaults.read.ts';
 import { SetSourceProductVisibilityActionApi } from './shared/apis/set-source-product-visibility-action.ts';
 import { setSourceProductVisibilityAction } from './src/actions/set-source-product-visibility.action.ts';
 import { stableRuleResourceDescriptor } from './shared/resources/stable-rule.ts';
@@ -313,6 +315,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       'seal-guest-discovery-coverage': SealGuestDiscoveryCoverageApi,
       'set-source-product-visibility-action': SetSourceProductVisibilityActionApi,
       'stable-rule-detail': StableRuleDetailApi,
+      'storefront-defaults': StorefrontDefaultsApi,
       'storefront-product-listing': StorefrontProductListingApi,
       'storefront-product-visibility': StorefrontProductVisibilityApi,
       'storefront-purchase-eligibility': StorefrontPurchaseEligibilityApi,
@@ -388,6 +391,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         registration: sealGuestDiscoveryCoverageRead,
       },
       { apiKey: 'stable-rule-detail', operationKey: 'stableRuleDetail.execute', registration: stableRuleDetailRead },
+      {
+        apiKey: 'storefront-defaults',
+        operationKey: 'storefrontDefaults.execute',
+        registration: storefrontDefaultsRead,
+      },
       {
         apiKey: 'set-source-product-visibility-action',
         operationKey: 'setSourceProductVisibilityAction.execute',

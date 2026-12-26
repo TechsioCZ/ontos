@@ -14,6 +14,7 @@ import {
   AKROS_PLAYGROUND_TENANT_ID,
   commerceOfferModuleKeys,
   contentModuleKey,
+  paymentModuleKey,
   sellingModuleKeys,
   stageActivationScopes,
   stageReleaseModuleRules,
@@ -25,19 +26,21 @@ import {
 const tax = 'commerce.tax';
 const assortment = 'commerce.assortment';
 const selling = ['demo.merchandise', 'finance.billing'];
-it('the release derives its Tenants from a rule, never from a list: Tax wherever a Tenant sells or invoices, Content, Delivery, Assortment and Availability wherever Symmy feeds the AKROS playground', () => {
+it('the release derives its Tenants from a rule, never from a list: Tax wherever a Tenant sells or invoices, Content, Delivery, Assortment, Availability and Payment wherever Symmy feeds the AKROS playground', () => {
   expect(stageReleaseModuleRules).toEqual([
     { moduleKey: tax, whereActive: selling },
     { moduleKey: contentModuleKey, whereActive: [symmyModuleKey] },
     { moduleKey: 'commerce.delivery', whereActive: [symmyModuleKey] },
     { moduleKey: assortment, whereActive: [symmyModuleKey] },
     { moduleKey: 'commerce.availability', whereActive: [symmyModuleKey] },
+    { moduleKey: 'payment.core', whereActive: [symmyModuleKey] },
   ]);
   expect([...sellingModuleKeys]).toEqual(selling);
   expect(stageReleaseModuleRules.map(({ moduleKey }) => moduleKey)).toEqual([
     taxModuleKey,
     contentModuleKey,
     ...commerceOfferModuleKeys,
+    paymentModuleKey,
   ]);
 });
 

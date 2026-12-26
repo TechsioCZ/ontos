@@ -91,10 +91,10 @@ describe('Commerce Market Catalog current read workload admission', () => {
       modes: ['run'],
       risk: 'routine',
     });
-    // Pricing and Assortment act for the verified requester; the Storefront API edge relays a registered demo
+    // Pricing, Assortment and Inventory act for the verified requester; the Storefront API edge relays a registered demo
     // storefront's market directory (demo divergence, `storefront-catalog-reads`).
     expect(descriptor.accessActor).toMatchObject({
-      callers: ['pricing', 'assortment', 'commerce-storefront-api'],
+      callers: ['pricing', 'assortment', 'commerce-storefront-api', 'inventory'],
       subject: 'identity',
     });
     expect(descriptor.accessActor?.subjectWorkloads).toEqual([sourceReadWorkload, storefrontWorkload]);

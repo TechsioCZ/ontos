@@ -263,6 +263,7 @@ export const catalogQuantityHandoffForScope = (transaction: ScopedTransaction, s
         transaction,
         scope,
         inputs.filter(({ purpose }) => purpose === 'PRICING'),
+        'TOGETHER',
       ),
     );
     const observe = loadVariantQuantityRows(

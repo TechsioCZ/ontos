@@ -9,10 +9,42 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { storefrontEndpoints } from './annotations.ts';
+import { catalogPricesEndpoint, catalogPricesFacts } from './catalog-prices.ts';
+import { productFacts, productFactsEndpoint } from './catalog-product-facts.ts';
+import { productGroups, productGroupsEndpoint } from './catalog-product-groups.ts';
+import { catalogStockEndpoint, catalogStockFacts } from './catalog-stock.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { edgeTest, publicRead } from './endpoint-facts.ts';
 import type { StorefrontProblemCode } from './error-catalogue.ts';
 import { storefrontProblemSchemas } from './problems.ts';
+
+export {
+  STOREFRONT_PRICE_PAGE_MAXIMUM,
+  StorefrontCatalogPricesQuestionSchema,
+  StorefrontCatalogPricesSchema,
+  type StorefrontCatalogPrices,
+  type StorefrontCatalogPricesQuestion,
+} from './catalog-prices.ts';
+export {
+  STOREFRONT_PRODUCT_FACTS_MAXIMUM,
+  StorefrontProductFactsQuestionSchema,
+  StorefrontProductFactsSchema,
+  type StorefrontProductFacts,
+  type StorefrontProductFactsQuestion,
+} from './catalog-product-facts.ts';
+export {
+  StorefrontProductGroupsQuestionSchema,
+  StorefrontProductGroupsSchema,
+  type StorefrontProductGroups,
+  type StorefrontProductGroupsQuestion,
+} from './catalog-product-groups.ts';
+export {
+  STOREFRONT_STOCK_MAXIMUM,
+  StorefrontCatalogStockQuestionSchema,
+  StorefrontCatalogStockSchema,
+  type StorefrontCatalogStock,
+  type StorefrontCatalogStockQuestion,
+} from './catalog-stock.ts';
 
 /** The Market Catalog's current markets and storefront associations. */
 export const CURRENT_MARKET_CATALOG = 'commerce.market-catalog.api.current-market-catalog';
@@ -134,6 +166,10 @@ const readCodes = [
 ] as const satisfies readonly StorefrontProblemCode[];
 
 const storefrontCatalogReadsEndpoints = [
+  productFactsEndpoint,
+  productGroupsEndpoint,
+  catalogPricesEndpoint,
+  catalogStockEndpoint,
   HttpApiEndpoint.post('market-catalog', '/storefront/v1/catalog-reads/market-catalog', {
     error: storefrontProblemSchemas,
     payload: StorefrontMarketCatalogQuestionSchema,
@@ -184,6 +220,10 @@ export const StorefrontCatalogReadsChannelApi = HttpApi.make('StorefrontCatalogR
           purpose:
             'One rendition of an image Catalog assigns to a Product of the storefront’s Tenant, as base64 with its SHA-256 and media type; `404` `PRODUCT_NOT_FOUND_OR_VISIBLE` when Catalog does not serve it (removed, retired). Catalog records every delivery.',
         }),
+        prices: catalogPricesFacts,
+        'product-facts': productFacts,
+        'product-groups': productGroups,
+        stock: catalogStockFacts,
       }),
     ),
 );

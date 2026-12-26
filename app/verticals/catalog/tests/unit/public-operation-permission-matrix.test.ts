@@ -181,7 +181,14 @@ import { catalogSourceProductsRead } from '../../src/api/catalog-source-products
 
 import { bindInitialVariantSourceRecoveryRead } from '../../src/api/bind-initial-variant-source-recovery.read.ts';
 
+import { listingGroupsRead } from '../../src/api/listing-groups.read.ts';
+import { listingGroupStateRead } from '../../src/api/listing-group-state.read.ts';
+import { manageListingGroupRecoveryRead } from '../../src/api/manage-listing-group-recovery.read.ts';
+
 const reads = [
+  manageListingGroupRecoveryRead,
+  listingGroupStateRead,
+  listingGroupsRead,
   bindInitialVariantSourceRecoveryRead,
   catalogSourceProductPageRead,
   customerProductDetailRead,
@@ -597,7 +604,7 @@ const resourceTargetInputs = (tenantId = targetTenantId, productType = 'commerce
       ],
     },
     media: { target: productRef },
-    preparation: { amount: '2', purpose: 'PRICING', selection },
+    preparation: { items: [{ amount: '2', purpose: 'PRICING', selection }] },
   };
 };
 

@@ -12,7 +12,7 @@ import {
   makeTestDatabaseFromClient,
   testDatabaseClients,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { PublicGrossPriceRequestSchema } from '@app/tax-contracts/public-gross-price';
+import { PublicGrossPriceQuestionSchema } from '@app/tax-contracts/public-gross-price';
 import { publicGrossPriceSources } from '../../src/api/public-gross-price.read.ts';
 import { resolvePublicGrossPrice } from '../../src/services/public-gross-price.service.ts';
 import { scheduleNonPayer, seedStandardVat } from '../support/public-gross-price.fixture.ts';
@@ -66,7 +66,7 @@ const publicGrossPrice = Effect.scoped(
             charges: [{ from: '2026-11-10T00:00:00.000Z', netAmount: priorNetAmount, to: '2026-12-10T00:00:00.000Z' }],
           };
           return yield* resolvePublicGrossPrice(
-            yield* Schema.decodeUnknownEffect(PublicGrossPriceRequestSchema)({
+            yield* Schema.decodeUnknownEffect(PublicGrossPriceQuestionSchema)({
               ...(priorPrice === false ? undefined : { priorPrice }),
               category,
               currencyCode: 'CZK',

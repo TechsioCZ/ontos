@@ -114,11 +114,14 @@ export const catalogTaxCategoryRead = defineRead(
     policies: [],
     readKey: 'commerce.catalog.api.catalog-tax-category',
     resultSchema: CatalogTaxCategoryResponseSchema,
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   (input, context) =>
     readCatalogTaxCategoryAnswer(input, context.scope, context.services).pipe(
-      Effect.map((result) => ({ evidence: { resultCount: result.outcome === 'STATED' ? 1 : 0 }, result })),
+      Effect.map((result) => ({
+        evidence: { resultCount: result.items.filter(({ outcome }) => outcome === 'STATED').length },
+        result,
+      })),
     ),
   catalogTaxCategoryForScope,
 );

@@ -71,8 +71,18 @@ export const readPublicGrossPrice = Effect.fn('PublicGrossPriceRead.handle')(fun
       reason: 'The public gross price admits no other caller',
     });
   }
-  const result = yield* resolvePublicGrossPrice(input, yield* DateTime.now, services);
-  return { evidence: { resultCount: result.outcome === 'GROSS' ? 1 : 0 }, result };
+  const now = yield* DateTime.now;
+  const items = yield* Effect.forEach(
+    input.items,
+    (question) =>
+      resolvePublicGrossPrice(question, now, services).pipe(
+        Effect.catchTag('ReadHandlerUnavailable', () =>
+          Effect.succeed({ outcome: 'INDETERMINATE', reason: 'UNAVAILABLE' } as const),
+        ),
+      ),
+    { concurrency: 1 },
+  );
+  return { evidence: { resultCount: items.filter(({ outcome }) => outcome === 'GROSS').length }, result: { items } };
 });
 
 const publicGrossPriceEntrypoint = defineTenantModuleEntrypoint({
@@ -118,7 +128,7 @@ export const publicGrossPriceRead = defineRead(
     policies: [],
     readKey: 'commerce.tax.api.public-gross-price',
     resultSchema: PublicGrossPriceResponseSchema,
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   { load: readPublicGrossPrice },
   publicGrossPriceSources,

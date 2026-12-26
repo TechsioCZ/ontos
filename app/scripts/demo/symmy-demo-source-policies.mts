@@ -293,12 +293,14 @@ export const symmyDemoCatalogReadinessConfiguration = (
     const catalogReadiness = {
       divisible: false,
       kind: 'AXIS_FREE_UNTYPED',
-      locale: 'en',
+      locale: 'cs',
       unitRef: inventorySource.unitRef,
     } as const;
     if (
       configuration.catalogReadiness !== undefined &&
-      !isDeepStrictEqual(configuration.catalogReadiness, catalogReadiness)
+      !isDeepStrictEqual(configuration.catalogReadiness, catalogReadiness) &&
+      // Only the previous AKROS policy mislabeled the untagged ERP name. A different Unit or rule is not ours.
+      !isDeepStrictEqual(configuration.catalogReadiness, { ...catalogReadiness, locale: 'en' })
     ) {
       return yield* fail('An existing different Catalog readiness policy is never overwritten');
     }

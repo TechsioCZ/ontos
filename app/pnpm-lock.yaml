@@ -1065,6 +1065,9 @@ importers:
       '@app/commerce-customer-context':
         specifier: 'catalog:'
         version: link:../verticals/commerce-customer-context
+      '@app/commerce-storefront-api-contracts':
+        specifier: workspace:*
+        version: link:../packages/commerce-storefront-api-contracts
       '@app/merchandise':
         specifier: workspace:*
         version: link:../verticals/merchandise
@@ -4461,6 +4464,9 @@ importers:
       '@app/commerce-customer-context':
         specifier: workspace:*
         version: link:../commerce-customer-context
+      '@app/commerce-market-catalog':
+        specifier: workspace:*
+        version: link:../commerce-market-catalog
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
@@ -4470,6 +4476,9 @@ importers:
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
+      '@app/storefront-registry-contracts':
+        specifier: workspace:*
+        version: link:../../packages/storefront-registry-contracts
       '@effect/opentelemetry':
         specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4)

@@ -27,6 +27,8 @@ export const taxModuleKey = 'commerce.tax';
 export const contentModuleKey = 'commerce.content';
 /** Delivery offers and tariffs, and the stock answer with the purchase rules it asks. */
 export const commerceOfferModuleKeys = ['commerce.delivery', 'commerce.assortment', 'commerce.availability'] as const;
+/** Payment methods, collection and provider notifications; without an enabled provider account it offers no method. */
+export const paymentModuleKey = 'payment.core';
 const marketCatalogModuleKey = 'commerce.market-catalog';
 export const stageMarketModuleKeys = [
   contentModuleKey,
@@ -112,10 +114,12 @@ export const activationSellingEvidence = (
  * The release's own rules: `commerce.tax` wherever a Tenant sells or invoices; `commerce.content` wherever Symmy C14
  * feeds the AKROS playground (`integration.symmy` is active only there, by the reviewed activation), so the blog
  * reads Content after a deploy alone. Delivery and Availability follow the same Tenant, whose Catalog, Pricing and
- * Inventory Symmy fills. Assortment comes with them: Availability asks it whether a Variant may be bought.
+ * Inventory Symmy fills. Assortment comes with them: Availability asks it whether a Variant may be bought. Payment
+ * follows it too, so its provider accounts can be set up there.
  */
 export const stageReleaseModuleRules: readonly ReleaseModuleRule[] = [
   { moduleKey: taxModuleKey, whereActive: sellingModuleKeys },
   { moduleKey: contentModuleKey, whereActive: [symmyModuleKey] },
   ...commerceOfferModuleKeys.map((moduleKey) => ({ moduleKey, whereActive: [symmyModuleKey] })),
+  { moduleKey: paymentModuleKey, whereActive: [symmyModuleKey] },
 ];

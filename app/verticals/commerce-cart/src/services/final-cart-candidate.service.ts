@@ -300,12 +300,13 @@ export const finalCartCandidateService = (transaction: ScopedTransactionExecutor
         'The approved proposal does not bind the durable Cart buyer and exact revision',
       );
     }
+    const quantities = yield* owners.prepareQuantities(cart.entries, scope.correlationId, compositionRevision);
     const lines = yield* Effect.forEach(
       cart.entries,
       Effect.fn(function* prepareFinalCartLine(entry, position) {
         const proposed = approved.proposal.lines[position];
-        const catalog = yield* owners.prepareQuantity(entry, scope.correlationId, compositionRevision);
-        if (catalog.status !== 'READY') {
+        const catalog = quantities[position];
+        if (catalog?.status !== 'READY') {
           return yield* failure('cart_input_invalid', 'Catalog cannot prepare this exact final selection');
         }
         const configured =
@@ -325,10 +326,7 @@ export const finalCartCandidateService = (transaction: ScopedTransactionExecutor
           proposed.productRef.resourceId !== entry.selection.productRef.resourceId ||
           proposed.productRef.tenantId !== entry.selection.productRef.tenantId ||
           !sameSelection(catalog.selection, entry.selection) ||
-          catalog.unitRef.resourceId !== entry.quantity.unitRef.resourceId ||
-          catalog.unitRef.moduleId !== entry.quantity.unitRef.moduleId ||
-          catalog.unitRef.resourceType !== entry.quantity.unitRef.resourceType ||
-          catalog.unitRef.tenantId !== entry.quantity.unitRef.tenantId
+          !sameReference(catalog.unitRef, entry.quantity.unitRef)
         ) {
           return yield* failure(
             'cart_input_invalid',

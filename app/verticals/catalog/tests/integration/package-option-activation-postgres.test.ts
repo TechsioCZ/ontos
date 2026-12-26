@@ -215,10 +215,14 @@ it.live(
             Effect.all(
               {
                 category: readCatalogTaxCategory(transaction, scope, {
-                  packageDefinitionId: pack.resourceId,
-                  productId: form.productRef.resourceId,
-                  variantId: form.variantRef.resourceId,
-                }),
+                  items: [
+                    {
+                      packageDefinitionId: pack.resourceId,
+                      productId: form.productRef.resourceId,
+                      variantId: form.variantRef.resourceId,
+                    },
+                  ],
+                }).pipe(Effect.map(({ items }) => items[0])),
                 name: readPackageOptionName(transaction, scope, pack.resourceId, contentRevision, 'cs'),
                 nameInEnglish: readPackageOptionName(transaction, scope, pack.resourceId, contentRevision, 'en'),
               },

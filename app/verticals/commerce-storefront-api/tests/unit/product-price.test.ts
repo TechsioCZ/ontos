@@ -279,7 +279,7 @@ const answeringOwners =
     asked.push(read);
     return request.json().then((body) => {
       sent.set(read, body);
-      return Response.json(Object.entries(owners).find(([name]) => name === read)?.[1]);
+      return Response.json({ items: [Object.entries(owners).find(([name]) => name === read)?.[1]] });
     });
   };
 
@@ -332,7 +332,7 @@ describe('The price with Tax of a shown price', () => {
         vatRatePercent: '21',
       });
       expect(referenced.sent.get('public-gross-price')).toMatchObject({
-        priorPrice: { categoryStatedSince: '2026-01-01T00:00:00.000Z', charges },
+        items: [{ priorPrice: { categoryStatedSince: '2026-01-01T00:00:00.000Z', charges } }],
       });
       const unreferenced = yield* taxed(answers);
       expect(Option.getOrThrow(unreferenced.stated)).not.toHaveProperty('reduction');

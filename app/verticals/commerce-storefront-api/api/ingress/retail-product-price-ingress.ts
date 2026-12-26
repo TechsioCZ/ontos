@@ -16,7 +16,7 @@ import type { StorefrontPriceProvenance } from '@app/commerce-storefront-api-con
 import { readStandalonePrice } from './product-price.ts';
 import type { ExactPurchase } from './product-price.ts';
 import { askStorefrontPurchasingContext, issuedPriceContext, retailContextCall } from './purchasing-context.ts';
-import { finishByOf, readVisibleProduct } from './visible-product.ts';
+import { discloseProduct, finishByOf } from './visible-product.ts';
 
 export const retailProductPriceChannelEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -28,18 +28,11 @@ export const retailProductPriceChannelEntrypoint = defineTenantModuleEntrypoint(
 
 const customerPriceContext = Effect.fn('RetailProductPriceIngress.context')(function* customerContext(
   channel: StorefrontCustomerChannelContext,
-  marketId: string,
+  marketContextRef: string,
   profileId: string,
 ) {
-  const market = yield* callStorefrontOwner(channel, askStorefrontPurchasingContext(channel, marketId));
-  if (market.outcome !== 'ISSUED') {
-    return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
-  }
   const delegation = yield* channel.customer.delegate('commerce-customer-context');
-  const view = yield* callCustomerOwner(
-    channel,
-    retailContextCall(channel, market.marketContextRef, profileId, delegation),
-  );
+  const view = yield* callCustomerOwner(channel, retailContextCall(channel, marketContextRef, profileId, delegation));
   if (view.outcome === 'PROFILE_NOT_AVAILABLE') {
     return yield* channel.refuse({ code: 'PROFILE_ACCESS_DENIED' });
   }
@@ -66,15 +59,33 @@ const answerRead = Effect.fn('RetailProductPriceIngress.read')(function* readRet
 ) {
   const { productId, profileId, variantId } = params;
   const { quantity, unitId } = query;
-  const visible = yield* readVisibleProduct(channel, { ...query, productId });
-  if (!visible.product.variants.some((variant) => variant.variantId === variantId)) {
+  const { detail, marketId } = yield* discloseProduct(channel, { ...query, productId });
+  // The guest Market depends on disclosure, not on the detail. Keep the Variant refusal first, and do not
+  // ask for the customer's context before both are established. Its issuance must precede the handoff.
+  const { market, product } = yield* Effect.all(
+    {
+      market: Effect.result(callStorefrontOwner(channel, askStorefrontPurchasingContext(channel, marketId))),
+      product: detail,
+    },
+    { concurrency: 2 },
+  );
+  if (!product.variants.some((variant) => variant.variantId === variantId)) {
     return yield* channel.refuse({ code: 'REQUEST_INVALID' });
   }
   const finishBy = yield* finishByOf('retail-product-price.read', channel.startedAtMillis).pipe(
     Effect.catchTag('ConfigError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
   );
   const purchase: ExactPurchase = { productId, quantity, unitId, variantId };
-  const context = yield* customerPriceContext(channel, visible.marketId, profileId);
+  const issued = yield* Effect.fromResult(market);
+  if (
+    issued.outcome !== 'ISSUED' ||
+    issued.marketId !== marketId ||
+    issued.channelId !== channel.channel ||
+    issued.sellingLegalEntityId !== channel.sellingLegalEntityId
+  ) {
+    return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+  }
+  const context = yield* customerPriceContext(channel, issued.marketContextRef, profileId);
   const { notices, price, suppliedBy } = yield* readStandalonePrice(
     channel,
     purchase,

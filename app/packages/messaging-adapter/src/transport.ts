@@ -8,6 +8,11 @@ import type {
   PreparedSubmission,
   ProviderBinding,
 } from '@app/communications-contracts/prepared-submission';
+import {
+  cloudflareSendUrl,
+  DEFAULT_CLOUDFLARE_TIMEOUT,
+  makeCloudflareEmailDelivery,
+} from '@app/email-delivery/cloudflare';
 import { DEFAULT_RESEND_TIMEOUT, makeResendEmailDelivery, RESEND_EMAILS_ENDPOINT } from '@app/email-delivery/resend';
 import type { EmailDeliveryMessage, EmailDeliveryServiceContract } from '@app/email-delivery/server';
 import { Cause, Duration, Effect, Exit, Option, Redacted } from 'effect';
@@ -51,14 +56,18 @@ interface Transport {
 }
 
 const transportOf = Effect.fnUntraced(function* transport([tenant, sender]: readonly [string, ProviderSender]) {
-  // the transport's own default, handed to it explicitly: the timeout the caller plans with is the one the request is held to
-  const timeout = sender.delivery.timeout ?? DEFAULT_RESEND_TIMEOUT;
-  const delivery = { ...sender.delivery, timeout };
+  const cloudflare = sender.provider === 'cloudflare';
+  const timeout = cloudflare ? DEFAULT_CLOUDFLARE_TIMEOUT : DEFAULT_RESEND_TIMEOUT;
+  const delivery = cloudflare
+    ? makeCloudflareEmailDelivery({
+        accountId: sender.accountRef,
+        apiToken: sender.delivery.apiKey,
+        from: sender.delivery.from,
+        timeout,
+      })
+    : makeResendEmailDelivery({ ...sender.delivery, timeout });
   const [{ send }, { send: check }] = yield* Effect.all(
-    [
-      makeResendEmailDelivery(delivery),
-      makeResendEmailDelivery(delivery).pipe(Effect.updateService(HttpClient.HttpClient, () => noRequest)),
-    ],
+    [delivery, delivery.pipe(Effect.updateService(HttpClient.HttpClient, () => noRequest))],
     { concurrency: 1 },
   );
   const callTimeoutMs = Duration.toMillis(Duration.fromInputUnsafe(timeout));
@@ -174,15 +183,13 @@ const sameCall = (left: CallAuthorization, right: CallAuthorization) =>
 
 const bindingOf = (message: PreparedSubmission, { sender }: Transport): ProviderBinding => {
   const { accountRef, configurationRef, delivery, digestKey, environment, providerKey } = sender;
-  const tags = tagsOf(message);
+  const cloudflare = sender.provider === 'cloudflare';
+  const tags = cloudflare ? {} : tagsOf(message);
+  const endpoint = cloudflare ? cloudflareSendUrl(accountRef) : String(delivery.endpoint ?? RESEND_EMAILS_ENDPOINT);
   return {
     accountRef,
     configurationRef,
-    contentDigest: contentDigestOf(
-      message,
-      { endpoint: String(delivery.endpoint ?? RESEND_EMAILS_ENDPOINT), from: delivery.from, providerKey, tags },
-      digestKey,
-    ),
+    contentDigest: contentDigestOf(message, { endpoint, from: delivery.from, providerKey, tags }, digestKey),
     digestKeyRef: digestKey.ref,
     environment,
     // one key for one attempt in one environment: it stays the same when a credential of the account is rotated

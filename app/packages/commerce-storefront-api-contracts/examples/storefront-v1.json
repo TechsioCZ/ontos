@@ -6333,6 +6333,261 @@
         }
       ]
     },
+    "storefront-catalog-reads.prices": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/catalog-reads/prices",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "customer": false,
+              "locale": "cs-CZ",
+              "marketId": "10000000-0000-4000-8000-000000000001",
+              "items": [
+                {
+                  "productId": "20000000-0000-4000-8000-000000000001",
+                  "variantId": "30000000-0000-4000-8000-000000000001",
+                  "unitId": "40000000-0000-4000-8000-000000000001"
+                }
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "marketId": "10000000-0000-4000-8000-000000000001",
+              "currencyCode": "CZK",
+              "items": [
+                {
+                  "productId": "20000000-0000-4000-8000-000000000001",
+                  "variantId": "30000000-0000-4000-8000-000000000001",
+                  "unitId": "40000000-0000-4000-8000-000000000001",
+                  "outcome": "PRICED",
+                  "baseNetAmount": "200",
+                  "display": {
+                    "outcome": "PRICED",
+                    "authority": "DISPLAY_ONLY",
+                    "variantId": "30000000-0000-4000-8000-000000000001",
+                    "unitId": "40000000-0000-4000-8000-000000000001",
+                    "quantity": "1",
+                    "amount": "200",
+                    "currencyCode": "CZK",
+                    "evaluatedAt": "2026-12-01T08:00:00.000Z",
+                    "taxBasis": "PRE_TAX",
+                    "taxInclusive": {
+                      "amount": "242",
+                      "currencyCode": "CZK",
+                      "vatRatePercent": "21"
+                    }
+                  },
+                  "tiers": [
+                    {
+                      "thresholdQuantity": "10",
+                      "netAmount": "190"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/catalog-reads/prices",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "customer": false,
+              "locale": "cs-CZ",
+              "marketId": "10000000-0000-4000-8000-000000000001",
+              "items": [
+                {
+                  "productId": "20000000-0000-4000-8000-000000000001",
+                  "variantId": "30000000-0000-4000-8000-000000000001",
+                  "unitId": "40000000-0000-4000-8000-000000000001"
+                }
+              ]
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Produkt není dostupný.",
+              "status": 404,
+              "title": "product not found or visible",
+              "type": "https://ontos.dev/problems/commerce-storefront/product-not-found-or-visible",
+              "code": "PRODUCT_NOT_FOUND_OR_VISIBLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.product.notFoundOrVisible",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "storefront-catalog-reads.product-facts": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/catalog-reads/product-facts",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "locale": "cs-CZ",
+              "marketId": "10000000-0000-4000-8000-000000000001",
+              "productIds": [
+                "20000000-0000-4000-8000-000000000001"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "locale": "cs-CZ",
+              "marketId": "10000000-0000-4000-8000-000000000001",
+              "categories": [],
+              "items": [
+                {
+                  "productId": "20000000-0000-4000-8000-000000000001",
+                  "name": "Kladivo",
+                  "categoryIds": [],
+                  "imageAssetIds": [],
+                  "variants": [
+                    {
+                      "variantId": "30000000-0000-4000-8000-000000000001"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/catalog-reads/product-facts",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "locale": "cs-CZ",
+              "marketId": "10000000-0000-4000-8000-000000000001",
+              "productIds": [
+                "20000000-0000-4000-8000-000000000001"
+              ]
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "_tag": "StorefrontInvalidRequestProblem",
+              "detail": "Požadavek obsahuje neplatné údaje.",
+              "status": 400,
+              "title": "request invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/request-invalid",
+              "code": "REQUEST_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.request.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "storefront-catalog-reads.product-groups": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/catalog-reads/product-groups",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "locale": "cs-CZ",
+              "marketId": "10000000-0000-4000-8000-000000000001",
+              "selector": {
+                "operation": "SLUG",
+                "slug": "kladivo"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "locale": "cs-CZ",
+              "marketId": "10000000-0000-4000-8000-000000000001",
+              "categories": [],
+              "groups": [
+                {
+                  "groupId": "product-1",
+                  "name": "Kladivo",
+                  "slug": "kladivo",
+                  "revision": 1,
+                  "categoryIds": [],
+                  "members": [
+                    {
+                      "memberId": "item-1",
+                      "productId": "20000000-0000-4000-8000-000000000001",
+                      "variantId": "30000000-0000-4000-8000-000000000001",
+                      "imageAssetIds": []
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/catalog-reads/product-groups",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "locale": "cs-CZ",
+              "marketId": "10000000-0000-4000-8000-000000000001",
+              "selector": {
+                "operation": "SLUG",
+                "slug": "kladivo"
+              }
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "_tag": "StorefrontInvalidRequestProblem",
+              "detail": "Požadavek obsahuje neplatné údaje.",
+              "status": 400,
+              "title": "request invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/request-invalid",
+              "code": "REQUEST_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.request.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
     "storefront-catalog-reads.media": {
       "availability": "PUBLISHED",
       "exchanges": [
@@ -6384,6 +6639,80 @@
               "code": "PRODUCT_NOT_FOUND_OR_VISIBLE",
               "correlationId": "example-correlation-1",
               "messageKey": "storefront.product.notFoundOrVisible",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "storefront-catalog-reads.stock": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/catalog-reads/stock",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "marketId": "10000000-0000-4000-8000-000000000001",
+              "items": [
+                {
+                  "productId": "20000000-0000-4000-8000-000000000001",
+                  "variantId": "30000000-0000-4000-8000-000000000001",
+                  "unitId": "40000000-0000-4000-8000-000000000001"
+                }
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "marketId": "10000000-0000-4000-8000-000000000001",
+              "items": [
+                {
+                  "productId": "20000000-0000-4000-8000-000000000001",
+                  "variantId": "30000000-0000-4000-8000-000000000001",
+                  "unitId": "40000000-0000-4000-8000-000000000001",
+                  "state": "IN_STOCK",
+                  "amount": "12.375"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/catalog-reads/stock",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "marketId": "10000000-0000-4000-8000-000000000001",
+              "items": [
+                {
+                  "productId": "20000000-0000-4000-8000-000000000001",
+                  "variantId": "30000000-0000-4000-8000-000000000001",
+                  "unitId": "40000000-0000-4000-8000-000000000001"
+                }
+              ]
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "_tag": "StorefrontInvalidRequestProblem",
+              "detail": "Požadavek obsahuje neplatné údaje.",
+              "status": 400,
+              "title": "request invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/request-invalid",
+              "code": "REQUEST_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.request.invalid",
               "severity": "error"
             }
           }

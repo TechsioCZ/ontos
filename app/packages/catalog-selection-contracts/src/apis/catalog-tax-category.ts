@@ -19,15 +19,15 @@ export const CATALOG_TAX_CATEGORY_MEANING = 'TAX_CATEGORY';
 const text = (maxLength: number) =>
   Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(maxLength), Schema.isTrimmed());
 
-export const CatalogTaxCategoryRequestSchema = Schema.Struct({
+export const CatalogTaxCategoryQuestionSchema = Schema.Struct({
   /** Present when the sale is of this Package Option of the Variant. */
   packageDefinitionId: Schema.optionalKey(PackageDefinitionRefSchema.fields.resourceId),
   productId: ProductRefSchema.fields.resourceId,
   variantId: VariantRefSchema.fields.resourceId,
 });
-export type CatalogTaxCategoryRequest = typeof CatalogTaxCategoryRequestSchema.Type;
+export type CatalogTaxCategoryQuestion = typeof CatalogTaxCategoryQuestionSchema.Type;
 
-export const CatalogTaxCategoryResponseSchema = Schema.Union([
+export const CatalogTaxCategoryAnswerSchema = Schema.Union([
   Schema.Struct({
     category: text(200),
     factRef: text(300),
@@ -42,6 +42,16 @@ export const CatalogTaxCategoryResponseSchema = Schema.Union([
   }),
   Schema.Struct({ outcome: Schema.Literals(['AMBIGUOUS', 'INDETERMINATE', 'NOT_STATED']) }),
 ]);
+export type CatalogTaxCategoryAnswer = typeof CatalogTaxCategoryAnswerSchema.Type;
+
+/** Each question has one independent answer in request order, including repeated questions and refusals. */
+export const CatalogTaxCategoryRequestSchema = Schema.Struct({
+  items: Schema.Array(CatalogTaxCategoryQuestionSchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+});
+export type CatalogTaxCategoryRequest = typeof CatalogTaxCategoryRequestSchema.Type;
+export const CatalogTaxCategoryResponseSchema = Schema.Struct({
+  items: Schema.Array(CatalogTaxCategoryAnswerSchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+});
 export type CatalogTaxCategoryResponse = typeof CatalogTaxCategoryResponseSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */
@@ -51,7 +61,7 @@ export const catalogTaxCategoryOperation = moduleOperation({
   provider: {
     entrypointKey: 'commerce.catalog.api.catalog-tax-category',
     moduleId: 'commerce.catalog',
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   request: CatalogTaxCategoryRequestSchema,
   response: CatalogTaxCategoryResponseSchema,

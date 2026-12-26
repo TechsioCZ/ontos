@@ -6,15 +6,15 @@ import type {
 } from './server.ts';
 import {
   EmailDeliveryAcceptanceIndeterminate,
-  EmailDeliveryInvalidMessage,
   EmailDeliveryRejected,
   EmailDeliveryService,
   EmailDeliveryUnavailable,
 } from './server.ts';
+import { hasHeaderControlCharacter, submissionClient, validateAddress, validateMessage } from './submission.ts';
 import { ResendEmailDeliveryConfigurationError } from './configuration-error.ts';
 import { Config, ConfigProvider, Context, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
 import type { Duration } from 'effect';
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
+import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
 /** The sole production endpoint used by the initial Resend adapter. */
 export const RESEND_EMAILS_ENDPOINT = 'https://api.resend.com/emails';
@@ -22,16 +22,6 @@ export const RESEND_EMAILS_ENDPOINT = 'https://api.resend.com/emails';
 /** The bound of one submission request when the configuration states none. */
 export const DEFAULT_RESEND_TIMEOUT: Duration.Input = '10 seconds';
 const MAX_API_KEY_LENGTH = 512;
-const MAX_CONTENT_LENGTH = 1_000_000;
-const MAX_EMAIL_ADDRESS_LENGTH = 320;
-const MAX_HEADER_LENGTH = 998;
-const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
-
-/**
- * `fetch` follows a redirect by itself, and a 307 or 308 posts the message a second time. One `send` is one request, so
- * a fetch based client returns the redirect answer instead. This replaces the client's own fetch defaults for this request.
- */
-const NO_REDIRECT_FOLLOWING: globalThis.RequestInit = { redirect: 'manual' };
 
 export interface ResendEmailDeliveryConfigValue {
   readonly apiKey: Redacted.Redacted;
@@ -57,84 +47,6 @@ const configSource = Config.all({
   from: Config.String('RESEND_FROM_EMAIL'),
 });
 
-const emailAddress = /^[^\s@<>()[\],:;]+@[^\s@<>()[\],:;]+$/u;
-
-const hasForbiddenControlCharacter = (value: string, allows: (codePoint: number) => boolean): boolean => {
-  for (const character of value) {
-    const codePoint = character.codePointAt(0);
-    if (
-      codePoint !== undefined &&
-      (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f)) &&
-      !allows(codePoint)
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
-
-const hasHeaderControlCharacter = (value: string): boolean => hasForbiddenControlCharacter(value, () => false);
-const hasBodyControlCharacter = (value: string): boolean =>
-  hasForbiddenControlCharacter(value, (codePoint) => codePoint === 0x09 || codePoint === 0x0a || codePoint === 0x0d);
-
-type InvalidField = EmailDeliveryInvalidMessage['field'];
-type InvalidReason = EmailDeliveryInvalidMessage['reason'];
-
-const invalid = (field: InvalidField, reason: InvalidReason) => new EmailDeliveryInvalidMessage({ field, reason });
-
-const extractAddress = (value: string): string | undefined => {
-  const trimmed = value.trim();
-  const opening = trimmed.indexOf('<');
-  if (opening === -1) {
-    return trimmed;
-  }
-  if (!trimmed.endsWith('>') || trimmed.indexOf('>', opening + 1) !== trimmed.length - 1) {
-    return undefined;
-  }
-  return trimmed.slice(opening + 1, -1).trim();
-};
-
-const validateAddress = (field: InvalidField, value: string): EmailDeliveryInvalidMessage | undefined => {
-  if (value.trim().length === 0) {
-    return invalid(field, 'empty');
-  }
-  if (value.length > MAX_EMAIL_ADDRESS_LENGTH || hasHeaderControlCharacter(value)) {
-    return invalid(field, value.length > MAX_EMAIL_ADDRESS_LENGTH ? 'too_long' : 'control_character');
-  }
-  const address = extractAddress(value);
-  return address === undefined || !emailAddress.test(address) ? invalid(field, 'invalid_format') : undefined;
-};
-
-const validateHeader = (field: InvalidField, value: string): EmailDeliveryInvalidMessage | undefined => {
-  if (value.trim().length === 0) {
-    return invalid(field, 'empty');
-  }
-  if (value.length > MAX_HEADER_LENGTH) {
-    return invalid(field, 'too_long');
-  }
-  return hasHeaderControlCharacter(value) ? invalid(field, 'control_character') : undefined;
-};
-
-const validateContent = (field: InvalidField, value: string): EmailDeliveryInvalidMessage | undefined => {
-  if (value.length === 0) {
-    return invalid(field, 'empty');
-  }
-  if (value.length > MAX_CONTENT_LENGTH) {
-    return invalid(field, 'too_long');
-  }
-  return hasBodyControlCharacter(value) ? invalid(field, 'control_character') : undefined;
-};
-
-const validateIdempotencyKey = (value: string): EmailDeliveryInvalidMessage | undefined => {
-  if (value.length === 0) {
-    return invalid('idempotencyKey', 'empty');
-  }
-  if (value.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
-    return invalid('idempotencyKey', 'too_long');
-  }
-  return hasHeaderControlCharacter(value) ? invalid('idempotencyKey', 'control_character') : undefined;
-};
-
 const resolveEndpoint = (endpoint: string | URL | undefined): string | undefined => {
   try {
     const parsed = new URL(endpoint ?? RESEND_EMAILS_ENDPOINT);
@@ -155,38 +67,6 @@ const validateConfiguration = (configuration: ResendEmailDeliveryConfigValue): b
   validApiKey(configuration.apiKey) &&
   validateAddress('from', configuration.from) === undefined &&
   resolveEndpoint(configuration.endpoint) !== undefined;
-
-const validateMessage = (
-  configuration: ResendEmailDeliveryConfigValue,
-  message: EmailDeliveryMessage,
-): EmailDeliveryInvalidMessage | undefined => {
-  const addressFailure = validateAddress('to', message.to);
-  if (addressFailure !== undefined) {
-    return addressFailure;
-  }
-  const subjectFailure = validateHeader('subject', message.subject);
-  if (subjectFailure !== undefined) {
-    return subjectFailure;
-  }
-  const text = Redacted.value(message.text);
-  const textFailure = validateContent('text', text);
-  if (textFailure !== undefined) {
-    return textFailure;
-  }
-  if (message.html !== undefined) {
-    const htmlFailure = validateContent('html', Redacted.value(message.html));
-    if (htmlFailure !== undefined) {
-      return htmlFailure;
-    }
-  }
-  if (message.idempotencyKey !== undefined) {
-    const idempotencyFailure = validateIdempotencyKey(message.idempotencyKey);
-    if (idempotencyFailure !== undefined) {
-      return idempotencyFailure;
-    }
-  }
-  return validateAddress('from', configuration.from);
-};
 
 interface ResendEmailPayload {
   readonly from: string;
@@ -416,12 +296,7 @@ export const ResendEmailDeliveryConfigLive = Layer.effect(
 export const makeResendEmailDelivery = Effect.fn('Resend.makeEmailDelivery')(function* makeResendEmailDeliveryEffect(
   configuration: ResendEmailDeliveryConfigValue,
 ): Effect.fn.Return<EmailDeliveryServiceContract, never, HttpClient.HttpClient> {
-  const httpClient = HttpClient.transformResponse(
-    yield* HttpClient.HttpClient,
-    Effect.updateContext((context: Context.Context<never>) =>
-      Context.add(context, FetchHttpClient.RequestInit, NO_REDIRECT_FOLLOWING),
-    ),
-  );
+  const httpClient = submissionClient(yield* HttpClient.HttpClient);
   const service: EmailDeliveryServiceContract = {
     send: (message) => sendWithResend(httpClient, configuration, message),
   };

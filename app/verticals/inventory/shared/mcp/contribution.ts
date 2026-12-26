@@ -205,5 +205,6 @@ export const inventoryMcpContribution = defineOntosMcpContribution({
       },
     },
     'stock-sharing-eligibility-resolution': 'hidden',
+    'stock-sharing-position-page': 'hidden',
   },
 });

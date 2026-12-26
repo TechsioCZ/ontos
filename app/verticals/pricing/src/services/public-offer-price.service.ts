@@ -18,8 +18,8 @@ import type { ScheduledQuantityTierRevision } from '@app/pricing-contracts/domai
 import { roundPricingExactDecimalHalfUp } from '@app/pricing-contracts/domain/rounding-boundary';
 import type {
   PublicOfferPriceCharge,
-  PublicOfferPriceRequest,
-  PublicOfferPriceResponse,
+  PublicOfferPriceQuestion,
+  PublicOfferPriceAnswer,
 } from '@app/pricing-contracts/public-offer-price';
 import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
 import type {
@@ -30,7 +30,7 @@ import type {
   QuantityTierPersistence,
   ReadCurrentQuantityTierSetPersistenceOutcome,
 } from './quantity-tier-persistence.service.ts';
-import { exact, tierUnitPrice, withLineFees } from './public-price-arithmetic.ts';
+import { exact, publicUnitTiers, tierUnitPrice, withLineFees } from './public-price-arithmetic.ts';
 import type { PublicPriceFee } from './public-price-arithmetic.ts';
 import { chargesBetween } from './public-price-history.ts';
 import type { PublicPriceHistory } from './public-price-history.ts';
@@ -119,15 +119,15 @@ export interface PublicOfferPriceScope {
   readonly tenantId: string;
 }
 
-type Stated<Outcome> = Extract<PublicOfferPriceResponse, { readonly outcome: Outcome }>;
+type Stated<Outcome> = Extract<PublicOfferPriceAnswer, { readonly outcome: Outcome }>;
 
-const indeterminate = (reason: Stated<'INDETERMINATE'>['reason']): PublicOfferPriceResponse => ({
+const indeterminate = (reason: Stated<'INDETERMINATE'>['reason']): PublicOfferPriceAnswer => ({
   outcome: 'INDETERMINATE',
   reason,
 });
-const conflict = (reason: Stated<'CONFLICT'>['reason']): PublicOfferPriceResponse => ({ outcome: 'CONFLICT', reason });
+const conflict = (reason: Stated<'CONFLICT'>['reason']): PublicOfferPriceAnswer => ({ outcome: 'CONFLICT', reason });
 
-const noPrice = (reason: Stated<'NO_PRICE'>['reason']): PublicOfferPriceResponse => ({ outcome: 'NO_PRICE', reason });
+const noPrice = (reason: Stated<'NO_PRICE'>['reason']): PublicOfferPriceAnswer => ({ outcome: 'NO_PRICE', reason });
 
 /** The earliest instant at which a fact this price rests on changes by the clock. */
 const earliest = (boundaries: readonly (string | undefined)[]) =>
@@ -138,7 +138,7 @@ const isoBoundary = (boundary: DateTime.Utc | undefined) =>
 
 /** The catalog references and exact Price key of one offer, as the Price owner keys them. Fees are per Variant. */
 const priceKeyOf = Effect.fnUntraced(function* priceKeyOf(
-  input: PublicOfferPriceRequest,
+  input: PublicOfferPriceQuestion,
   scope: PublicOfferPriceScope,
 ) {
   const catalog = (resourceType: string, resourceId: string) => ({
@@ -157,7 +157,7 @@ const priceKeyOf = Effect.fnUntraced(function* priceKeyOf(
     catalog('commerce.catalog.variant', input.variantId),
   );
   // A pack has its own Price, keyed by that exact Package Option and content revision; a Variant's Price is not its.
-  const packOf = ({ packageDefinitionId, revision }: NonNullable<PublicOfferPriceRequest['packageOption']>) => {
+  const packOf = ({ packageDefinitionId, revision }: NonNullable<PublicOfferPriceQuestion['packageOption']>) => {
     const optionRef = catalog('commerce.catalog.package-definition', packageDefinitionId);
     return { contentRevision: { resourceRef: optionRef, revision }, optionRef };
   };
@@ -186,7 +186,7 @@ type FoundPrice = Extract<ExactPriceLookup, { readonly _tag: 'FOUND' }>;
 interface StatedReduction {
   /** The next instant at which the statement itself starts or ends. */
   readonly boundary?: PublicOfferPriceCharge['from'];
-  readonly reduction?: Extract<PublicOfferPriceResponse, { readonly outcome: 'PRICED' }>['reduction'];
+  readonly reduction?: Extract<PublicOfferPriceAnswer, { readonly outcome: 'PRICED' }>['reduction'];
 }
 
 /**
@@ -196,7 +196,7 @@ interface StatedReduction {
  * reduction and leaves the price as it is.
  */
 const reductionOf = Effect.fnUntraced(function* reductionOf(
-  input: PublicOfferPriceRequest,
+  input: PublicOfferPriceQuestion,
   price: FoundPrice,
   netAmount: string,
   effectiveAt: string,
@@ -255,7 +255,7 @@ const reductionOf = Effect.fnUntraced(function* reductionOf(
  * has identified.
  */
 export const resolvePublicOfferPrice = Effect.fn('PublicOfferPrice.resolve')(function* resolve(
-  input: PublicOfferPriceRequest,
+  input: PublicOfferPriceQuestion,
   scope: PublicOfferPriceScope,
   effectiveAt: string,
   sources: PublicOfferPriceSources,
@@ -332,7 +332,8 @@ export const resolvePublicOfferPrice = Effect.fn('PublicOfferPrice.resolve')(fun
     isoBoundary(tiers.tierSet.completenessEvidence.nextApplicabilityBoundary),
     fees.feeSet.completenessEvidence.nextApplicabilityBoundary,
   ]);
-  const priced = {
+  const breaks = publicUnitTiers(input, tiers.tierSet.currentTiers, fees.feeSet.fees);
+  const decision = {
     currencyCode: input.currencyCode,
     monetaryBoundary: 'PRE_TAX' as const,
     netAmount,
@@ -340,7 +341,19 @@ export const resolvePublicOfferPrice = Effect.fn('PublicOfferPrice.resolve')(fun
     outcome: 'PRICED' as const,
     ownerRevision: price.evidence.ownerRevision,
   };
+  const priced =
+    breaks === undefined
+      ? decision
+      : {
+          ...decision,
+          schedule: {
+            baseNetAmount: price.priceRevision.monetaryAmount.amount,
+            priceId: price.priceRef.resourceId,
+            revisionId: price.priceRevision.revisionId,
+            tiers: breaks,
+          },
+        };
   const bounded = validUntil === undefined ? priced : { ...priced, validUntil };
-  const response: PublicOfferPriceResponse = reduction === undefined ? bounded : { ...bounded, reduction };
+  const response: PublicOfferPriceAnswer = reduction === undefined ? bounded : { ...bounded, reduction };
   return response;
 });

@@ -1,10 +1,15 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, asc, count, eq, exists, ilike, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, asc, count, eq, exists, gt, ilike, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { Effect } from 'effect';
 
+import { DISCOVERY_SCOPE, DISCOVERY_VARIANT_TYPE } from '../../shared/domain/discovery-field-use.ts';
 import type { ProductPageRequest } from '../../shared/apis/product-page.ts';
 import {
   commercialSkuReservations,
+  discoveryFieldGrantRevisions as decisions,
+  discoveryFieldGrants as grants,
+  discoveryLocalizedLabelRevisions as labels,
+  discoveryLocalizedLabels as localizedLabels,
   productCategories,
   productCategoryAssignments,
   productLocalizedFacts,
@@ -18,6 +23,8 @@ import type { CatalogPersistence } from './catalog-persistence.ts';
 import { containsPattern } from './catalog-source-correlation.ts';
 import { categoryClassificationPersistenceForScope } from './category-classification-persistence.ts';
 import type { CategoryClassificationPersistence } from './category-classification-persistence.ts';
+import { customerProductReadsForScope } from './customer-product-reads.ts';
+import type { CustomerProductReads } from './customer-product-reads.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 import { localizedFactsReadsForScope } from './localized-facts-reads.ts';
 import type { LocalizedFactsReads } from './localized-facts-reads.ts';
@@ -62,7 +69,17 @@ export interface ProductPageReads {
     { readonly skus: ReadonlyMap<string, number>; readonly variants: ReadonlyMap<string, number> },
     CatalogPersistenceUnavailable
   >;
+  readonly hierarchy: (
+    locale: string,
+  ) => Effect.Effect<
+    readonly { readonly categoryId: string; readonly name: string; readonly parentId: string | null }[],
+    CatalogPersistenceUnavailable
+  >;
   readonly productIds: (input: ProductPageRequest) => Effect.Effect<readonly string[], CatalogPersistenceUnavailable>;
+  readonly variantDisplay: (
+    ids: readonly string[],
+    locale: string,
+  ) => Effect.Effect<readonly { readonly field: string; readonly variantId: string }[], CatalogPersistenceUnavailable>;
 }
 
 /** The owner services the page composes for each Product it returns. */
@@ -70,6 +87,7 @@ export interface ProductPageServices {
   readonly axes: VariantAxisPersistence;
   readonly catalog: Pick<CatalogPersistence, 'getCurrent'>;
   readonly categories: CategoryClassificationPersistence;
+  readonly customer: Pick<CustomerProductReads, 'prepare' | 'isCatalogReady' | 'variantUnits'>;
   readonly localized: Pick<LocalizedFactsReads, 'currentProduct' | 'currentVariant'>;
   readonly media: CatalogMediaReads;
   readonly page: ProductPageReads;
@@ -87,6 +105,39 @@ const nameInLocale = (locale: string) =>
   );
 
 const productPageForTransaction = (transaction: ScopedTransaction, tenantId: string): ProductPageReads => {
+  // LOOKUP/MATCH is not DISPLAY. Read the current grant and its in-force decision together.
+  const currentDecision = and(
+    eq(decisions.tenantId, grants.tenantId),
+    eq(decisions.grantId, grants.grantId),
+    eq(decisions.revision, grants.currentRevision),
+  );
+  const display = and(
+    eq(grants.tenantId, tenantId),
+    eq(grants.scope, DISCOVERY_SCOPE),
+    eq(grants.use, 'DISPLAY'),
+    isNull(grants.attributeDefinitionId),
+    eq(decisions.state, 'GRANTED'),
+    lte(decisions.effectiveFrom, sql`now()`),
+    or(isNull(decisions.effectiveTo), gt(decisions.effectiveTo, sql`now()`)),
+  );
+  const categoryType = 'commerce.catalog.product-category';
+  const categoryGrant = (field: 'CATEGORY_IDENTITY' | 'CATEGORY_LABEL', locale: string) =>
+    exists(
+      transaction
+        .select({ grantId: grants.grantId })
+        .from(grants)
+        .innerJoin(decisions, currentDecision)
+        .where(
+          and(
+            display,
+            eq(grants.resourceType, categoryType),
+            eq(grants.resourceId, productCategories.categoryId),
+            isNull(grants.memberVariantId),
+            eq(grants.field, field),
+            field === 'CATEGORY_IDENTITY' ? isNull(grants.language) : eq(grants.language, locale),
+          ),
+        ),
+    );
   const directlyIn = (categoryId: string) =>
     exists(
       transaction
@@ -105,6 +156,7 @@ const productPageForTransaction = (transaction: ScopedTransaction, tenantId: str
     and(
       eq(products.tenantId, tenantId),
       inArray(products.lifecycleState, [...input.lifecycles]),
+      input.productIds === undefined ? undefined : inArray(products.productId, [...input.productIds]),
       input.search === undefined ? undefined : ilike(productLocalizedFacts.name, containsPattern(input.search)),
       input.categoryRef === undefined ? undefined : directlyIn(input.categoryRef.resourceId),
     );
@@ -214,6 +266,42 @@ const productPageForTransaction = (transaction: ScopedTransaction, tenantId: str
               variants: new Map(variants.map(({ revision, variantId }) => [variantId, revision])),
             })),
           ),
+    hierarchy: (locale) =>
+      transaction
+        .select({
+          categoryId: productCategories.categoryId,
+          name: labels.label,
+          parentId: productCategories.parentCategoryId,
+        })
+        .from(productCategories)
+        .innerJoin(
+          localizedLabels,
+          and(
+            eq(localizedLabels.tenantId, productCategories.tenantId),
+            eq(localizedLabels.resourceId, productCategories.categoryId),
+            eq(localizedLabels.resourceType, categoryType),
+            eq(localizedLabels.locale, locale),
+          ),
+        )
+        .innerJoin(
+          labels,
+          and(
+            eq(labels.tenantId, localizedLabels.tenantId),
+            eq(labels.labelId, localizedLabels.labelId),
+            eq(labels.revision, localizedLabels.currentRevision),
+          ),
+        )
+        .where(
+          and(
+            eq(productCategories.tenantId, tenantId),
+            eq(productCategories.lifecycleState, 'ACTIVE'),
+            eq(productCategories.hidden, false),
+            eq(labels.state, 'APPROVED'),
+            categoryGrant('CATEGORY_IDENTITY', locale),
+            categoryGrant('CATEGORY_LABEL', locale),
+          ),
+        )
+        .pipe(Effect.mapError(unavailable)),
     productIds: (input) =>
       transaction
         .select({ productId: products.productId })
@@ -228,6 +316,24 @@ const productPageForTransaction = (transaction: ScopedTransaction, tenantId: str
           Effect.mapError(unavailable),
           Effect.map((rows) => rows.map(({ productId }) => productId)),
         ),
+    variantDisplay: (ids, locale) =>
+      transaction
+        .select({ field: grants.field, variantId: grants.resourceId })
+        .from(grants)
+        .innerJoin(decisions, currentDecision)
+        .where(
+          and(
+            display,
+            eq(grants.resourceType, DISCOVERY_VARIANT_TYPE),
+            eq(grants.memberVariantId, grants.resourceId),
+            inArray(grants.resourceId, [...ids]),
+            or(
+              and(eq(grants.field, 'SKU'), isNull(grants.language)),
+              and(eq(grants.field, 'VARIANT_DESCRIPTION'), eq(grants.language, locale)),
+            ),
+          ),
+        )
+        .pipe(Effect.mapError(unavailable)),
   };
 };
 
@@ -246,6 +352,7 @@ export const productPageServicesForScope = (
         axes: variantAxisPersistenceForScope(transaction, scope),
         catalog,
         categories,
+        customer: customerProductReadsForScope(transaction, scope),
         localized: { currentProduct: localized.currentProduct, currentVariant: localized.currentVariant },
         media: catalogMediaReadsForScope(transaction, scope),
         page: productPageForTransaction(transaction, scope.tenantId),

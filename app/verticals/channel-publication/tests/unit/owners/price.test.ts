@@ -128,10 +128,13 @@ const ask = (answers: Answers = {}) => {
     const request = new Request(input, init);
     return request.json().then((body) => {
       const path = new URL(request.url).pathname.split('/').at(-1) ?? '';
-      asked.push({ body, path });
+      const {
+        items: [question],
+      } = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Tuple([Schema.Json]) }))(body);
+      asked.push({ body: question, path });
       const [schema, answer] = answerOf.get(path) ?? [Schema.Never, null];
-      Schema.decodeUnknownSync(schema)(answer);
-      return Response.json(answer);
+      Schema.decodeUnknownSync(schema)({ items: [answer] });
+      return Response.json({ items: [answer] });
     });
   };
   const outcome = PublicPricePort.pipe(

@@ -5,7 +5,7 @@ import {
 import { priceDecimalValuesEqual } from '@app/pricing-contracts/domain/price-definition';
 import type { ScheduledQuantityTierRevision } from '@app/pricing-contracts/domain/quantity-tier';
 import { roundPricingExactDecimalHalfUp } from '@app/pricing-contracts/domain/rounding-boundary';
-import type { PublicOfferPriceCharge, PublicOfferPriceRequest } from '@app/pricing-contracts/public-offer-price';
+import type { PublicOfferPriceCharge, PublicOfferPriceQuestion } from '@app/pricing-contracts/public-offer-price';
 import { DateTime, Effect, Option, Result } from 'effect';
 
 import { exact, tierUnitPrice, withLineFees } from './public-price-arithmetic.ts';
@@ -74,7 +74,7 @@ const changeInstants = (history: PublicPriceHistory, from: number, to: number): 
 };
 
 const chargedAt = Effect.fnUntraced(function* chargedAt(
-  input: PublicOfferPriceRequest,
+  input: PublicOfferPriceQuestion,
   history: PublicPriceHistory,
   instant: number,
 ) {
@@ -129,7 +129,7 @@ const merged = (
  * establish an amount for every instant of it.
  */
 export const chargesBetween = Effect.fn('PublicPriceHistory.chargesBetween')(function* charges(
-  input: PublicOfferPriceRequest,
+  input: PublicOfferPriceQuestion,
   history: PublicPriceHistory,
   from: string,
   to: string,

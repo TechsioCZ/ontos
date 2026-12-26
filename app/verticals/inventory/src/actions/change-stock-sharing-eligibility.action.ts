@@ -17,6 +17,7 @@ import {
 } from '../../shared/actions/establish-stock-sharing-eligibility.ts';
 import type { StockSharingEligibilityActionService } from '../services/stock-sharing-eligibility-action.service.ts';
 import {
+  prepareStockSharingEligibilityServices,
   stockSharingEligibilityActionServiceForScope,
   stockSharingEligibilityAuditEvidence,
 } from '../services/stock-sharing-eligibility-action.service.ts';
@@ -98,6 +99,7 @@ export const changeStockSharingEligibilityAction = defineAction(
   },
   handleChangeStockSharingEligibility,
   (transaction, scope) => stockSharingEligibilityActionServiceForScope(transaction, scope),
+  { prepareServices: prepareStockSharingEligibilityServices },
 );
 
 export {

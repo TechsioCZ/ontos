@@ -52,6 +52,7 @@ import { StockIssueActionApi } from './apis/stock-issue-action.ts';
 import { StockLocationDetailApi } from './apis/stock-location-detail.ts';
 import { StockReceiptActionApi } from './apis/stock-receipt-action.ts';
 import { StockSharingEligibilityResolutionApi } from './apis/stock-sharing-eligibility-resolution.ts';
+import { StockSharingPositionPageApi } from './apis/stock-sharing-position-page.ts';
 // </generated-governed-http-api-imports>
 
 export const inventoryMarkerSchema = Schema.Struct({
@@ -121,6 +122,7 @@ type InventoryApiGroups = GroupsOf<
   | typeof StockLocationDetailApi
   | typeof StockReceiptActionApi
   | typeof StockSharingEligibilityResolutionApi
+  | typeof StockSharingPositionPageApi
   | typeof OwnerActionApprovalApi
 >;
 
@@ -173,6 +175,7 @@ export const inventoryApi: InventoryApi = HttpApi.make('InventoryApi')
   .addHttpApi(StockLocationDetailApi)
   .addHttpApi(StockReceiptActionApi)
   .addHttpApi(StockSharingEligibilityResolutionApi)
+  .addHttpApi(StockSharingPositionPageApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

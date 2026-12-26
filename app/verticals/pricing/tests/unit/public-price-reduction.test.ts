@@ -1,5 +1,5 @@
 import { ReadHandlerUnavailable } from '@app/core-runtime';
-import { PublicOfferPriceRequestSchema } from '@app/pricing-contracts/public-offer-price';
+import { PublicOfferPriceQuestionSchema } from '@app/pricing-contracts/public-offer-price';
 import { Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -23,7 +23,7 @@ const started = '2026-12-10T00:00:00.000Z';
 const windowStart = '2026-11-10T00:00:00.000Z';
 const recorded = '2026-01-01T00:00:00.000Z';
 
-const request = Schema.decodeUnknownSync(PublicOfferPriceRequestSchema)({
+const request = Schema.decodeUnknownSync(PublicOfferPriceQuestionSchema)({
   channelId: 'B2C',
   currencyCode: 'CZK',
   marketId: 'cz-launch',

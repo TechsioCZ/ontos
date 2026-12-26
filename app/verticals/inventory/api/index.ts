@@ -103,6 +103,7 @@ import { stockIssueActionApiLive } from './stock-issue-action-server.ts';
 import { stockLocationDetailReadApiLive } from './stock-location-detail-read-server.ts';
 import { stockReceiptActionApiLive } from './stock-receipt-action-server.ts';
 import { stockSharingEligibilityResolutionReadApiLive } from './stock-sharing-eligibility-resolution-read-server.ts';
+import { stockSharingPositionPageReadApiLive } from './stock-sharing-position-page-read-server.ts';
 // </generated-governed-http-handler-imports>
 
 import { microVerticalOperationAttributes } from '@app/shared-contracts';
@@ -324,6 +325,7 @@ export const makeInventoryApiRuntime = (
     stockLocationDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     stockReceiptActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     stockSharingEligibilityResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    stockSharingPositionPageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(
     Layer.provide(inventoryStaffWritersLive),

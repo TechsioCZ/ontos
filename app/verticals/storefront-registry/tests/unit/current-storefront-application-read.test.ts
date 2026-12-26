@@ -1001,7 +1001,7 @@ describe('Current Storefront Application governed owner read', () => {
     ).toBe(false);
   });
 
-  it('is relayed by the Assortment, Availability, Market, customer, Storefront API edge, Content and Channel Publication modules only', () => {
+  it('is relayed by the Assortment, Availability, Market, customer, Storefront API edge, Content, Channel Publication and Inventory modules only', () => {
     const { accessActor, accessWorkload } = currentStorefrontApplicationRead.descriptor;
     expect({
       callers: accessActor?.callers,
@@ -1018,6 +1018,7 @@ describe('Current Storefront Application governed owner read', () => {
         'commerce-storefront-api',
         'content',
         'channel-publication',
+        'inventory',
       ],
       relaysWorkloads: true,
       subject: 'identity',

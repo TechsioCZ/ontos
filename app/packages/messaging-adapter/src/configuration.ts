@@ -1,5 +1,6 @@
 import { ObservationTenantIdSchema, ProviderKeySchema } from '@app/communications-contracts/message-handoff';
 import { ProviderBindingSchema } from '@app/communications-contracts/prepared-submission';
+import { isCloudflareEmailApiConfigured, validCloudflareSender } from '@app/email-delivery/cloudflare';
 import { parseResendEmailDeliveryConfig, RESEND_EMAILS_ENDPOINT } from '@app/email-delivery/resend';
 import type { ResendEmailDeliveryConfigValue } from '@app/email-delivery/resend';
 import { Effect, Option, Redacted, Schema } from 'effect';
@@ -52,6 +53,7 @@ const SenderEntrySchema = Schema.Struct({
   endpoint: Schema.optionalKey(Schema.String),
   environment: EnvironmentSchema,
   from: Schema.String,
+  provider: Schema.optionalKey(Schema.Literals(['cloudflare', 'resend'])),
   sharedAccount: Schema.optionalKey(Schema.Boolean),
   tenantId: ObservationTenantIdSchema,
 });
@@ -72,9 +74,10 @@ export interface ContentDigestKey {
 export interface ProviderSender {
   readonly accountRef: string;
   readonly configurationRef: string;
-  readonly delivery: ResendEmailDeliveryConfigValue;
+  readonly delivery: { readonly apiKey: Redacted.Redacted; readonly endpoint?: string | URL; readonly from: string };
   readonly digestKey: ContentDigestKey;
   readonly environment: string;
+  readonly provider: NonNullable<SenderEntry['provider']>;
   readonly providerKey: typeof ProviderKeySchema.Type;
 }
 
@@ -93,8 +96,8 @@ const read = <S extends Schema.Top & { readonly DecodingServices: never }>(schem
   ).pipe(Effect.option);
 
 /** The one name of a provider account in an environment, used for a submission and for what a later callback proves. */
-export const providerKeyOf = (accountRef: string, environment: string) =>
-  ProviderKeySchema.make(`resend:${accountRef}:${environment}`);
+export const providerKeyOf = (provider: ProviderSender['provider'], accountRef: string, environment: string) =>
+  ProviderKeySchema.make(`${provider}:${accountRef}:${environment}`);
 
 const tenantOf = ({ tenantId }: { readonly tenantId: string }) => tenantId.toLowerCase();
 
@@ -113,6 +116,8 @@ const unapprovedSharers = (
   });
 };
 
+const providerAccountOf = ({ accountRef, provider = 'resend' }: SenderEntry) => `${provider}:${accountRef}`;
+
 const oneOf = (values: readonly string[]) => new Set(values).size === 1;
 
 /**
@@ -121,20 +126,29 @@ const oneOf = (values: readonly string[]) => new Set(values).size === 1;
  */
 const unsharedTenants = (entries: readonly SenderEntry[]): ReadonlySet<string> =>
   new Set([
-    ...unapprovedSharers(
-      entries,
-      (entry) => entry.accountRef,
-      (group) => oneOf(group.map(({ environment }) => environment)),
-    ),
+    ...unapprovedSharers(entries, providerAccountOf, (group) => oneOf(group.map(({ environment }) => environment))),
     ...unapprovedSharers(
       entries,
       (entry) => Redacted.value(entry.apiKey),
-      (group) => oneOf(group.map(({ accountRef }) => accountRef)),
+      (group) => oneOf(group.map(providerAccountOf)),
     ),
   ]);
 
 /** The email transport's own reading of a credential, sender and endpoint, so an entry it would refuse is refused here. */
-const deliveryOf = ({ apiKey, endpoint, from }: SenderEntry) => {
+const deliveryOf = ({
+  accountRef,
+  apiKey,
+  endpoint,
+  from,
+  provider,
+}: SenderEntry): Effect.Effect<Option.Option<ProviderSender['delivery']>> => {
+  if (provider === 'cloudflare') {
+    return endpoint === undefined &&
+      validCloudflareSender(from) &&
+      isCloudflareEmailApiConfigured({ accountId: accountRef, apiToken: apiKey })
+      ? Effect.succeed(Option.some({ apiKey, from: from.trim() }))
+      : Effect.succeedNone;
+  }
   const credential = Redacted.value(apiKey);
   // the transport's reading takes an empty value for an unset one, and would put its default endpoint in its place
   if (!VISIBLE_ASCII.test(credential) || endpoint === '') {
@@ -166,7 +180,7 @@ const senderOf = Effect.fnUntraced(function* sender(
   digestKey: ContentDigestKey,
   webhookAccounts: Option.Option<WebhookAccounts>,
 ) {
-  if (Option.isSome(webhookAccounts) && !hasRoute(entry, webhookAccounts.value)) {
+  if (entry.provider !== 'cloudflare' && Option.isSome(webhookAccounts) && !hasRoute(entry, webhookAccounts.value)) {
     yield* report('PROVIDER_SENDER_WITHOUT_WEBHOOK', PROVIDER_WEBHOOKS_VARIABLE);
     return [];
   }
@@ -184,18 +198,19 @@ const senderOf = Effect.fnUntraced(function* sender(
     yield* report('PROVIDER_SENDER_UNUSABLE', PROVIDER_SENDERS_VARIABLE);
     return [];
   }
-  if (!isResendOrigin(delivery.value.endpoint)) {
+  if (entry.provider !== 'cloudflare' && !isResendOrigin(delivery.value.endpoint)) {
     yield* report('PROVIDER_SENDER_ENDPOINT_NOT_ALLOWED', PROVIDER_SENDERS_VARIABLE);
     return [];
   }
-  const { accountRef, configurationRef, environment } = entry;
+  const { accountRef, configurationRef, environment, provider = 'resend' } = entry;
   const providerSender: ProviderSender = {
     accountRef,
     configurationRef,
     delivery: delivery.value,
     digestKey,
     environment,
-    providerKey: providerKeyOf(accountRef, environment),
+    provider,
+    providerKey: providerKeyOf(provider, accountRef, environment),
   };
   return [[tenantOf(entry), providerSender] as const];
 });

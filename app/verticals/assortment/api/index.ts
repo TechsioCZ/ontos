@@ -99,6 +99,7 @@ import { ruleRevisionDetailReadApiLive } from './rule-revision-detail-read-serve
 import { sealCounterpartyDiscoveryCoverageReadApiLive } from './seal-counterparty-discovery-coverage-read-server.ts';
 import { sealGuestDiscoveryCoverageReadApiLive } from './seal-guest-discovery-coverage-read-server.ts';
 import { stableRuleDetailReadApiLive } from './stable-rule-detail-read-server.ts';
+import { storefrontDefaultsReadApiLive } from './storefront-defaults-read-server.ts';
 import { setSourceProductVisibilityActionApiLive } from './set-source-product-visibility-action-server.ts';
 import { storefrontProductListingReadApiLive } from './storefront-product-listing-read-server.ts';
 import { storefrontProductVisibilityReadApiLive } from './storefront-product-visibility-read-server.ts';
@@ -346,6 +347,7 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
     sealCounterpartyDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sealGuestDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     stableRuleDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    storefrontDefaultsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setSourceProductVisibilityActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     storefrontProductListingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontProductVisibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

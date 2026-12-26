@@ -2745,12 +2745,15 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
       expect(assessment.handoff.quantityBasis.unitRuleRevision).toBe(revised.ruleRevision);
       expect(assessment.handoff.quantity.unitRuleRevision).not.toBe(handoffP1.quantity.unitRuleRevision);
     }
-    const fresh = yield* executeQuantityPreparationWithAuthorization(
-      { amount: '1', purpose: 'PRICING', selection: p1 },
+    const {
+      items: [fresh],
+    } = yield* executeQuantityPreparationWithAuthorization(
+      { items: [{ amount: '1', purpose: 'PRICING', selection: p1 }] },
       yield* authorization(yield* DateTime.now),
       yield* nextId,
       endpoint,
     );
+    assert(fresh !== undefined);
     expect(fresh.status).toBe('READY');
     if (fresh.status !== 'READY') {
       return yield* unavailable('fresh-owner-retry-ready');

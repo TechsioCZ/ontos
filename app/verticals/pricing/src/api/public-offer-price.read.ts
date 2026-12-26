@@ -102,13 +102,19 @@ export const readPublicOfferPrice = Effect.fn('PublicOfferPriceRead.handle')(fun
     });
   }
   const effectiveAt = DateTime.formatIso(yield* DateTime.now);
-  const result = yield* resolvePublicOfferPrice(
-    input,
-    { sellingLegalEntityId: legalEntityId, tenantId },
-    effectiveAt,
-    services,
-  ).pipe(Effect.catchTag('SchemaError', (cause) => Effect.fail(unavailable(cause))));
-  return { evidence: { resultCount: result.outcome === 'PRICED' ? 1 : 0 }, result };
+  const currency = yield* services.supportedCurrencies(effectiveAt);
+  const sources = { ...services, supportedCurrencies: () => Effect.succeed(currency) };
+  const items = yield* Effect.forEach(
+    input.items,
+    (question) =>
+      resolvePublicOfferPrice(question, { sellingLegalEntityId: legalEntityId, tenantId }, effectiveAt, sources).pipe(
+        Effect.catchTag('SchemaError', () =>
+          Effect.succeed({ outcome: 'INDETERMINATE', reason: 'PRICE_UNVERIFIED' } as const),
+        ),
+      ),
+    { concurrency: 1 },
+  );
+  return { evidence: { resultCount: items.filter(({ outcome }) => outcome === 'PRICED').length }, result: { items } };
 });
 
 const publicOfferPriceEntrypoint = defineTenantModuleEntrypoint({
@@ -153,7 +159,7 @@ export const publicOfferPriceRead = defineRead(
     policies: [],
     readKey: 'commerce.pricing.api.public-offer-price',
     resultSchema: PublicOfferPriceResponseSchema,
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   { load: readPublicOfferPrice },
   publicOfferPriceSources,

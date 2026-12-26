@@ -4,6 +4,7 @@
 import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner-api';
 import {
   defineOntosModuleManifest,
+  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
   shellRecordViewContribution,
@@ -12,6 +13,7 @@ import {
 } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
+import { stockSharingOwnerRequirements } from './src/services/stock-sharing-commerce-scope.ts';
 import { inventoryAuditReadPermission } from './shared/permissions/inventory-audit-read.ts';
 import { inventoryCatalogToStockBindingManagePermission } from './shared/permissions/inventory-catalog-to-stock-binding-manage.ts';
 import { inventoryCommitmentProtectionEstablishPermission } from './shared/permissions/inventory-commitment-protection-establish.ts';
@@ -93,7 +95,9 @@ import { stockLocationResourceDescriptor } from './shared/resources/stock-locati
 import { stockPositionResourceDescriptor } from './shared/resources/stock-position.ts';
 import { stockReceiptAction } from './src/actions/stock-receipt.action.ts';
 import { StockSharingEligibilityResolutionApi } from './shared/apis/stock-sharing-eligibility-resolution.ts';
+import { StockSharingPositionPageApi } from './shared/apis/stock-sharing-position-page.ts';
 import { stockSharingEligibilityResolutionRead } from './src/api/stock-sharing-eligibility-resolution.read.ts';
+import { stockSharingPositionPageRead } from './src/api/stock-sharing-position-page.read.ts';
 import { stockSharingEligibilityResourceDescriptor } from './shared/resources/stock-sharing-eligibility.ts';
 // </generated-module-manifest-imports>
 import { inventoryMcpContribution } from './shared/mcp/contribution.ts';
@@ -215,6 +219,7 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
       'source-stock-position-resolution': SourceStockPositionResolutionApi,
       'stock-location-detail': StockLocationDetailApi,
       'stock-sharing-eligibility-resolution': StockSharingEligibilityResolutionApi,
+      'stock-sharing-position-page': StockSharingPositionPageApi,
       // </generated-module-manifest-apis>
     },
     businessPermissions: [
@@ -301,6 +306,11 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
         apiKey: 'stock-sharing-eligibility-resolution',
         operationKey: 'stockSharingEligibilityResolution.execute',
         registration: stockSharingEligibilityResolutionRead,
+      },
+      {
+        apiKey: 'stock-sharing-position-page',
+        operationKey: 'stockSharingPositionPage.execute',
+        registration: stockSharingPositionPageRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -392,6 +402,12 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
       nothingToSearch(stockSharingEligibilityResourceDescriptor, LEGAL_ENTITY_RECORD),
       ...inventoryStaffSearchRegistrations,
     ],
+  },
+  requirements: {
+    coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
+    intrinsic: [],
+    operations: stockSharingOwnerRequirements,
+    schemaVersion: '1',
   },
   systemWorkloads: [inventorySourceProvisionSystemWorkload],
 });

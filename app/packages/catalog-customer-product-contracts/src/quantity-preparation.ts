@@ -30,7 +30,7 @@ const packageDefinitionRef = Schema.Struct({
   tenantId: Schema.toEncoded(uuid.pipe(Schema.brand('CatalogTenantId'))),
 });
 
-export const QuantityPreparationViewRequestSchema = Schema.Struct({
+export const QuantityPreparationViewQuestionSchema = Schema.Struct({
   amount: Schema.String.check(Schema.isMaxLength(1000)),
   purpose: Schema.Literal('PRICING'),
   selection: Schema.Struct({
@@ -48,10 +48,20 @@ export const QuantityPreparationViewRequestSchema = Schema.Struct({
     variantRef,
   }),
 });
-export type QuantityPreparationViewRequest = typeof QuantityPreparationViewRequestSchema.Type;
+export type QuantityPreparationViewQuestion = typeof QuantityPreparationViewQuestionSchema.Type;
 
 /** Catalog's own quantity handoff. A request contract decides what it prices; the edge only relays it. */
-export const QuantityPreparationViewResponseSchema = CatalogQuantityHandoffSchema;
+export const QuantityPreparationViewAnswerSchema = CatalogQuantityHandoffSchema;
+
+/** Each question has one independent answer in request order, including repeated questions and refusals. */
+export const QuantityPreparationViewRequestSchema = Schema.Struct({
+  items: Schema.Array(QuantityPreparationViewQuestionSchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+});
+export type QuantityPreparationViewRequest = typeof QuantityPreparationViewRequestSchema.Type;
+export const QuantityPreparationViewResponseSchema = Schema.Struct({
+  items: Schema.Array(QuantityPreparationViewAnswerSchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+});
+export type QuantityPreparationViewResponse = typeof QuantityPreparationViewResponseSchema.Type;
 
 const problems = [
   makeProblemDetailsSchema('QuantityPreparationInvalidProblem', 400),

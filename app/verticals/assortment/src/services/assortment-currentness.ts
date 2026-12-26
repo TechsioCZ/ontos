@@ -316,15 +316,24 @@ export class AssortmentFixtureOwnerCurrentness extends Context.Service<
   { readonly check: FixtureCurrentnessCheck }
 >()('@app/assortment/services/assortment-currentness/AssortmentFixtureOwnerCurrentness') {}
 
-const proposedBindingProduct = Effect.fn('Assortment.proposedBindingProduct')(function* readBindingProduct(
+type BindingSelector =
+  | { readonly kind: 'ALL' }
+  | { readonly kind: 'PRODUCT'; readonly productRef: typeof CatalogProductRefSchema.Type };
+const selectsAll = (row: typeof ruleRevisions.$inferSelect) =>
+  row.selectorKind === 'ALL' &&
+  row.selectorTargetOwnerModuleId === null &&
+  row.selectorTargetResourceType === null &&
+  row.selectorTargetResourceId === null;
+
+const proposedBindingSelector = Effect.fn('Assortment.proposedBindingSelector')(function* readBindingSelector(
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
   at: DateTime.Utc,
   { ownerModuleId, revision, sourceRef }: CreateApplicabilityBindingPayload['ruleRevisionRef'],
-  requiredEffect?: 'DENY',
+  audience: 'sharedB2C' | 'retail' | 'visibilityProduct' = 'visibilityProduct',
 ) {
   if (sourceRef.tenantId !== scope.tenantId || ownerModuleId !== 'commerce.assortment') {
-    return Option.none();
+    return Option.none<BindingSelector>();
   }
   const [row] = yield* transaction
     .select()
@@ -336,11 +345,10 @@ const proposedBindingProduct = Effect.fn('Assortment.proposedBindingProduct')(fu
     row.ruleRevisionId !== sourceRef.resourceId ||
     String(row.revisionNumber) !== revision ||
     row.recordedAt.getTime() > DateTime.toEpochMillis(at) ||
-    row.purpose !== 'VISIBILITY' ||
-    (requiredEffect !== undefined && row.effect !== requiredEffect) ||
-    row.selectorKind !== 'PRODUCT'
+    (row.purpose !== 'VISIBILITY' && !(audience === 'sharedB2C' && row.purpose === 'PURCHASE')) ||
+    (audience === 'retail' && row.effect !== 'DENY')
   ) {
-    return Option.none();
+    return Option.none<BindingSelector>();
   }
   const [retired] = yield* transaction
     .select()
@@ -350,14 +358,24 @@ const proposedBindingProduct = Effect.fn('Assortment.proposedBindingProduct')(fu
     )
     .limit(1);
   if (retired !== undefined && retired.effectiveAt.getTime() <= DateTime.toEpochMillis(at)) {
-    return Option.none();
+    return Option.none<BindingSelector>();
+  }
+  // ALL names no Catalog resource. Only a shared B2C Binding can use a default, never a profile or company.
+  if (audience === 'sharedB2C' && selectsAll(row)) {
+    return Option.some<BindingSelector>({ kind: 'ALL' });
+  }
+  if (row.selectorKind !== 'PRODUCT' || (row.purpose === 'PURCHASE' && row.effect !== 'DENY')) {
+    return Option.none<BindingSelector>();
   }
   return Schema.decodeUnknownOption(CatalogProductRefSchema)({
     moduleId: row.selectorTargetOwnerModuleId,
     resourceId: row.selectorTargetResourceId,
     resourceType: row.selectorTargetResourceType,
     tenantId: scope.tenantId,
-  }).pipe(Option.filter((productRef) => hasCanonicalAssortmentSelectorReference({ kind: 'PRODUCT', productRef })));
+  }).pipe(
+    Option.map((productRef): BindingSelector => ({ kind: 'PRODUCT', productRef }) as const),
+    Option.filter((selector) => hasCanonicalAssortmentSelectorReference(selector)),
+  );
 });
 
 type ProposedCurrentnessCheck = (
@@ -576,7 +594,7 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
         return ownerDecisionFor(local.status);
       }
       if (
-        proposal.purpose !== 'VISIBILITY' ||
+        (proposal.purpose !== 'VISIBILITY' && proposal.effect !== 'DENY') ||
         proposal.selector.kind !== 'PRODUCT' ||
         proposal.selector.productRef.tenantId !== scope.tenantId
       ) {
@@ -617,24 +635,25 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
       if (company !== 'allowed') {
         return company;
       }
-      const previous = yield* proposedBindingProduct(
+      const previous = yield* proposedBindingSelector(
         transaction,
         scope,
         operationAt,
         currentBinding.value.ruleRevision,
       );
-      if (Option.isNone(previous)) {
+      if (Option.isNone(previous) || previous.value.kind !== 'PRODUCT') {
         return 'unavailable' as const;
       }
-      const next = yield* proposedBindingProduct(transaction, scope, operationAt, binding.ruleRevisionRef);
+      const next = yield* proposedBindingSelector(transaction, scope, operationAt, binding.ruleRevisionRef);
       if (
         Option.isNone(next) ||
-        !sameProduct(previous.value, next.value) ||
+        next.value.kind !== 'PRODUCT' ||
+        !sameProduct(previous.value.productRef, next.value.productRef) ||
         !(yield* bindingScope(scope, operationAt, binding))
       ) {
         return 'unavailable' as const;
       }
-      return productDecision(yield* product(scope, operationAt, next.value));
+      return productDecision(yield* product(scope, operationAt, next.value.productRef));
     }).pipe(Effect.orElseSucceed((): OwnerAuthorizationOutcome => 'unavailable'));
 
   const bindingDecision: ProposedCurrentnessCheck = (transaction, input, target) => {
@@ -650,7 +669,7 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
     const binding = target.proposal;
     const { channelRef, commerceMarketRef, storefrontRef } = binding.commercialScope;
     const retail = canonicalRetailBindingProfileId(binding.audience, scope.tenantId) !== undefined;
-    const company = canonicalCounterpartyBindingRef(binding.audience, scope.tenantId) !== undefined;
+    const sharedB2C = binding.audience.kind === 'SHARED' && channelRef.resourceId === 'B2C';
     // SHARED on B2C or B2B, a Retail profile on B2C, a company on B2B; a Customer Group never reaches a company (D3).
     if (
       provableBindingChannel(binding.audience, channelRef.resourceId, scope.tenantId) === undefined ||
@@ -660,18 +679,16 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
       return null;
     }
     return Effect.gen(function* proveProposedBinding() {
-      const selected = yield* proposedBindingProduct(
+      const individualAudience = retail ? 'retail' : 'visibilityProduct';
+      const selected = yield* proposedBindingSelector(
         transaction,
         scope,
         operationAt,
         binding.ruleRevisionRef,
-        retail ? 'DENY' : undefined,
+        sharedB2C ? 'sharedB2C' : individualAudience,
       );
       if (Option.isNone(selected)) {
-        if (retail || company) {
-          return 'unavailable' as const;
-        }
-        return yield* ordinaryOwnerDecision(transaction, input, target);
+        return 'unavailable' as const;
       }
       const companyAnswer = yield* companyDecision(scope, binding);
       if (companyAnswer !== 'allowed') {
@@ -680,7 +697,9 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
       if (!(yield* bindingScope(scope, operationAt, binding))) {
         return 'unavailable' as const;
       }
-      return productDecision(yield* product(scope, operationAt, selected.value));
+      return selected.value.kind === 'ALL'
+        ? ('allowed' as const)
+        : productDecision(yield* product(scope, operationAt, selected.value.productRef));
     }).pipe(Effect.orElseSucceed((): OwnerAuthorizationOutcome => 'unavailable'));
   };
 
@@ -703,11 +722,13 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
       operationKey === 'commerce.assortment.create-rule'
     ) {
       const { proposal } = target;
-      if (
-        proposal?.purpose !== 'VISIBILITY' ||
-        proposal.selector.kind !== 'PRODUCT' ||
-        scope.legalEntityId !== undefined
-      ) {
+      if (proposal === undefined || scope.legalEntityId !== undefined) {
+        return null;
+      }
+      if (proposal.selector.kind === 'ALL') {
+        return Effect.succeed('allowed' as const);
+      }
+      if (proposal.selector.kind !== 'PRODUCT' || (proposal.purpose !== 'VISIBILITY' && proposal.effect !== 'DENY')) {
         return null;
       }
       return product(scope, operationAt, proposal.selector.productRef).pipe(Effect.map(productDecision));

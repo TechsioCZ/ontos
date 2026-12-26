@@ -126,6 +126,7 @@ export {
   executeSetProductCategoryAssignmentsWithAuthorization,
 } from './set-product-category-assignments-action-client.ts';
 export type { SetProductCategoryAssignmentsActionClientOptions } from './set-product-category-assignments-action-client.ts';
+export * from './manage-listing-group-action-client.ts';
 // </generated-action-http-client-exports>
 export {
   executeAssortmentSelectionAssessmentV1,

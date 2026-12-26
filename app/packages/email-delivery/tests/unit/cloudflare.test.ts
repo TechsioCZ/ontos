@@ -1,14 +1,15 @@
-import { CloudflareEmailApiDeliveryLive, isCloudflareEmailApiConfigured } from '../../src/cloudflare-api.ts';
+import { isCloudflareEmailApiConfigured, makeCloudflareEmailDelivery } from '../../src/cloudflare-api.ts';
 import type { CloudflareEmailApiConfig } from '../../src/cloudflare-api.ts';
-import type { EmailDeliveryError } from '@app/email-delivery/server';
+import type { EmailDeliveryError } from '../../src/server.ts';
 import {
   EmailDeliveryAcceptanceIndeterminate,
   EmailDeliveryInvalidMessage,
   EmailDeliveryRejected,
   EmailDeliveryService,
   EmailDeliveryUnavailable,
-} from '@app/email-delivery/server';
-import { Effect, Redacted, Schema } from 'effect';
+} from '../../src/server.ts';
+import { Effect, Layer, Redacted, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 const ACCOUNT_ID = '384e8a94acf428ce447e7e73122d91d1';
@@ -46,7 +47,9 @@ const respondWith = (status: number, body: string): Fixture =>
   recording(() => new Response(body, { headers: { 'content-type': 'application/json' }, status }));
 
 const cloudflareTestLayer = (fetch: typeof globalThis.fetch, config: CloudflareEmailApiConfig = configuration) =>
-  CloudflareEmailApiDeliveryLive(config, fetch);
+  Layer.effect(EmailDeliveryService, makeCloudflareEmailDelivery(config)).pipe(
+    Layer.provide(FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)))),
+  );
 
 const encodeForAssertions = (error: EmailDeliveryError) =>
   Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(error);
@@ -69,6 +72,8 @@ it.layer(cloudflareTestLayer(success.fetch), { excludeTestServices: true })(
         if (request === undefined) {
           return;
         }
+        expect(success.requests).toHaveLength(1);
+        expect(request.redirect).toBe('manual');
         expect(request.method).toBe('POST');
         expect(request.url).toBe(`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/email/sending/send`);
         expect(request.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
@@ -176,12 +181,13 @@ const upstreamDown = respondWith(
 it.layer(cloudflareTestLayer(upstreamDown.fetch), { excludeTestServices: true })(
   'Cloudflare API upstream failure',
   (test) => {
-    test.effect('maps a 5xx response to provider unavailable, which is not a safe-retry signal', () =>
+    test.effect('marks a 5xx response unknown so the dispatcher cannot retry an accepted submission', () =>
       Effect.gen(function* upstream() {
         const service = yield* EmailDeliveryService;
         const error = yield* Effect.flip(service.send(message));
-        expect(error).toBeInstanceOf(EmailDeliveryUnavailable);
-        expect(error).toMatchObject({ reason: 'provider_unavailable', status: 503 });
+        expect(error).toBeInstanceOf(EmailDeliveryAcceptanceIndeterminate);
+        expect(error).toMatchObject({ reason: 'response_invalid', status: 503 });
+        expect(upstreamDown.requests).toHaveLength(1);
       }),
     );
   },

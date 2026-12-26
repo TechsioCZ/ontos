@@ -8,7 +8,12 @@ import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/var
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { PriceNonNegativeDecimalSchema, PricePositiveDecimalSchema } from '../domain/price-definition.ts';
+import {
+  PriceNonNegativeDecimalSchema,
+  PricePositiveDecimalSchema,
+  PriceRevisionSchema,
+} from '../domain/price-definition.ts';
+import { PriceRefSchema } from '../resources/price.ts';
 import { PricingChannelIdSchema, PricingMarketIdSchema } from '../domain/pricing-commercial-scope.ts';
 import { PricingCurrencyCodeSchema, PricingInstantSchema } from './current-supported-currencies.ts';
 
@@ -20,7 +25,7 @@ import { PricingCurrencyCodeSchema, PricingInstantSchema } from './current-suppo
  * price alone never is.
  */
 
-export const PublicOfferPriceRequestSchema = Schema.Struct({
+export const PublicOfferPriceQuestionSchema = Schema.Struct({
   channelId: PricingChannelIdSchema,
   currencyCode: PricingCurrencyCodeSchema,
   marketId: PricingMarketIdSchema,
@@ -38,7 +43,7 @@ export const PublicOfferPriceRequestSchema = Schema.Struct({
   unitRuleRevision: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 1 }))),
   variantId: VariantRefSchema.fields.resourceId,
 });
-export type PublicOfferPriceRequest = typeof PublicOfferPriceRequestSchema.Type;
+export type PublicOfferPriceQuestion = typeof PublicOfferPriceQuestionSchema.Type;
 
 /** What everybody was charged for the same offer over one part of the period before a reduction, before Tax. */
 export const PublicOfferPriceChargeSchema = Schema.Struct({
@@ -48,7 +53,7 @@ export const PublicOfferPriceChargeSchema = Schema.Struct({
 });
 export type PublicOfferPriceCharge = typeof PublicOfferPriceChargeSchema.Type;
 
-export const PublicOfferPriceResponseSchema = Schema.Union([
+export const PublicOfferPriceAnswerSchema = Schema.Union([
   Schema.Struct({
     currencyCode: PricingCurrencyCodeSchema,
     monetaryBoundary: Schema.Literal('PRE_TAX'),
@@ -66,6 +71,17 @@ export const PublicOfferPriceResponseSchema = Schema.Union([
         charges: Schema.Array(PublicOfferPriceChargeSchema).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
         endsAt: Schema.optionalKey(PricingInstantSchema),
         startedAt: PricingInstantSchema,
+      }),
+    ),
+    /** The complete, fee-free loose Unit schedule. A quantity break under a different Unit rule proves no schedule. */
+    schedule: Schema.optionalKey(
+      Schema.Struct({
+        baseNetAmount: PriceNonNegativeDecimalSchema,
+        priceId: PriceRefSchema.fields.resourceId,
+        revisionId: PriceRevisionSchema.fields.revisionId,
+        tiers: Schema.Array(
+          Schema.Struct({ netAmount: PriceNonNegativeDecimalSchema, thresholdQuantity: PricePositiveDecimalSchema }),
+        ),
       }),
     ),
     validUntil: Schema.optionalKey(PricingInstantSchema),
@@ -89,6 +105,16 @@ export const PublicOfferPriceResponseSchema = Schema.Union([
     reason: Schema.Literals(['COMMERCIAL_FEE_CONFLICT', 'PRICE_CONFLICT', 'QUANTITY_TIER_CONFLICT']),
   }),
 ]);
+export type PublicOfferPriceAnswer = typeof PublicOfferPriceAnswerSchema.Type;
+
+/** Each question has one independent answer in request order, including repeated questions and refusals. */
+export const PublicOfferPriceRequestSchema = Schema.Struct({
+  items: Schema.Array(PublicOfferPriceQuestionSchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+});
+export type PublicOfferPriceRequest = typeof PublicOfferPriceRequestSchema.Type;
+export const PublicOfferPriceResponseSchema = Schema.Struct({
+  items: Schema.Array(PublicOfferPriceAnswerSchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+});
 export type PublicOfferPriceResponse = typeof PublicOfferPriceResponseSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */
@@ -98,7 +124,7 @@ export const publicOfferPriceOperation = moduleOperation({
   provider: {
     entrypointKey: 'commerce.pricing.api.public-offer-price',
     moduleId: 'commerce.pricing',
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   request: PublicOfferPriceRequestSchema,
   response: PublicOfferPriceResponseSchema,

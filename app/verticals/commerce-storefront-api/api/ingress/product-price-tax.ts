@@ -9,6 +9,7 @@ import type {
   StorefrontChannelRequestContext,
   StorefrontOwnerDelegation,
 } from '@app/commerce-storefront-api-contracts/channel-request';
+import type { StorefrontPrice } from '@app/commerce-storefront-api-contracts/price';
 import type { PricingCatalogQuantityHandoff } from '@app/pricing-contracts/pricing-decision';
 import { PublicOfferPriceRequestSchema } from '@app/pricing-contracts/public-offer-price';
 import { executePublicOfferPriceWithAuthorization } from '@app/pricing-contracts/public-offer-price/client';
@@ -61,115 +62,137 @@ const pricedPack = ({ packageDefinitionId, revision }: NonNullable<TaxedPurchase
   revision,
 });
 
-const askCategory = Effect.fnUntraced(function* category(
+export const askCategories = Effect.fnUntraced(function* categories(
   channel: TaxChannel,
-  { packageOption, productId, variantId }: TaxedPurchase,
+  purchases: readonly TaxedPurchase[],
 ) {
-  const loose = { productId, variantId };
-  const request = yield* Schema.decodeUnknownEffect(CatalogTaxCategoryRequestSchema)(
-    packageOption === undefined ? loose : { ...loose, packageDefinitionId: packageOption.packageDefinitionId },
-  );
-  // Catalog facts belong to the Tenant: the owner admits no selling company on this Read.
+  const request = yield* Schema.decodeUnknownEffect(CatalogTaxCategoryRequestSchema)({
+    items: purchases.map(({ packageOption, productId, variantId }) =>
+      packageOption === undefined
+        ? { productId, variantId }
+        : { packageDefinitionId: packageOption.packageDefinitionId, productId, variantId },
+    ),
+  });
   const delegation = yield* channel.delegate('catalog', 'tenant');
-  return yield* executeCatalogTaxCategoryWithAuthorization(
+  const { items } = yield* executeCatalogTaxCategoryWithAuthorization(
     request,
     Redacted.value(delegation.authorization),
     channel.correlationId,
     ownerOptions(delegation),
   ).pipe(Effect.provideContext(channelOutboundTransport));
+  return items.length === purchases.length
+    ? items.map((answer, index) => {
+        const asked = request.items[index];
+        if (answer.outcome !== 'STATED') {
+          return answer;
+        }
+        return answer.productId === asked?.productId &&
+          answer.variantId === asked.variantId &&
+          answer.packageDefinitionId === asked.packageDefinitionId
+          ? answer
+          : { outcome: 'INDETERMINATE' as const };
+      })
+    : [];
 });
 
-export const askPublicPrice = Effect.fnUntraced(function* publicPrice(
+export const askPublicPrices = Effect.fnUntraced(function* publicPrices(
   channel: TaxChannel,
-  { packageOption, productId, unitId, variantId }: TaxedPurchase,
+  purchases: readonly { readonly handoff: QuantifiedPurchase; readonly purchase: TaxedPurchase }[],
   { channelId, marketId }: TaxedScope,
-  { quantity, quantityBasis }: QuantifiedPurchase,
   currencyCode: string,
 ) {
-  const loose = {
-    channelId,
-    currencyCode,
-    marketId,
-    productId,
-    quantity: quantity.resulting,
-    unitId,
-    unitRuleRevision: quantityBasis.unitRuleRevision,
-    variantId,
-  };
-  const request = yield* Schema.decodeUnknownEffect(PublicOfferPriceRequestSchema)(
-    packageOption === undefined ? loose : { ...loose, packageOption: pricedPack(packageOption) },
-  );
+  const request = yield* Schema.decodeUnknownEffect(PublicOfferPriceRequestSchema)({
+    items: purchases.map(
+      ({ handoff: { quantity, quantityBasis }, purchase: { packageOption, productId, unitId, variantId } }) => {
+        const question = {
+          channelId,
+          currencyCode,
+          marketId,
+          productId,
+          quantity: quantity.resulting,
+          unitId,
+          unitRuleRevision: quantityBasis.unitRuleRevision,
+          variantId,
+        };
+        return packageOption === undefined ? question : { ...question, packageOption: pricedPack(packageOption) };
+      },
+    ),
+  });
   const delegation = yield* channel.delegate('pricing');
-  return yield* executePublicOfferPriceWithAuthorization(
+  const { items } = yield* executePublicOfferPriceWithAuthorization(
     request,
     Redacted.value(delegation.authorization),
     channel.correlationId,
     ownerOptions(delegation),
   ).pipe(Effect.provideContext(channelOutboundTransport));
+  return items.length === purchases.length ? items : [];
 });
 
-type StatedCategory = Extract<Effect.Success<ReturnType<typeof askCategory>>, { readonly outcome: 'STATED' }>;
-
-type PublicOfferPrice = Effect.Success<ReturnType<typeof askPublicPrice>>;
-
-/** The net price Pricing stated to anyone, with the declared reduction it states beside it, if any. */
+type StatedCategory = Extract<Effect.Success<ReturnType<typeof askCategories>>[number], { readonly outcome: 'STATED' }>;
+type PublicOfferPrice = Effect.Success<ReturnType<typeof askPublicPrices>>[number];
 export type StatedNetPrice = Pick<
   Extract<PublicOfferPrice, { readonly outcome: 'PRICED' }>,
   'netAmount' | 'reduction'
-> & {
-  readonly currencyCode: string;
-};
+> & { readonly currencyCode: string };
+interface TaxQuestion {
+  readonly category: StatedCategory;
+  readonly net: StatedNetPrice;
+  readonly purchase: TaxedPurchase;
+}
 
-/**
- * The amount with Tax that Tax computes from the stated net amount, or none when it states none. A declared reduction is
- * stated only with the reference amount Tax computes for the period before it.
- */
-const askGross = Effect.fnUntraced(function* askTaxInclusive(
+/** A declared reduction needs continuous category evidence and Tax's own historical gross amount. */
+export const askGrossPrices = Effect.fnUntraced(function* grossPrices(
   channel: TaxChannel,
-  purchase: TaxedPurchase,
-  { category, factRef, factRevisionRef, statedSince }: StatedCategory,
-  { currencyCode, netAmount, reduction }: StatedNetPrice,
+  questions: readonly TaxQuestion[],
 ) {
-  // Without a statement of since when the category holds, no earlier price can be computed with it.
-  const priorPrice =
-    reduction === undefined || statedSince === undefined
-      ? undefined
-      : { categoryStatedSince: statedSince, charges: reduction.charges };
-  const loose = {
-    category,
-    currencyCode,
-    factRef,
-    factRevisionRef,
-    netAmount,
-    productId: purchase.productId,
-    variantId: purchase.variantId,
-  };
-  const asked = priorPrice === undefined ? loose : { ...loose, priorPrice };
-  const request = yield* Schema.decodeUnknownEffect(PublicGrossPriceRequestSchema)(
-    purchase.packageOption === undefined ? asked : { ...asked, packageOption: pricedPack(purchase.packageOption) },
-  );
+  const request = yield* Schema.decodeUnknownEffect(PublicGrossPriceRequestSchema)({
+    items: questions.map(
+      ({
+        category: { category, factRef, factRevisionRef, statedSince },
+        net: { currencyCode, netAmount, reduction },
+        purchase,
+      }) => {
+        const sale = {
+          category,
+          currencyCode,
+          factRef,
+          factRevisionRef,
+          netAmount,
+          productId: purchase.productId,
+          variantId: purchase.variantId,
+        };
+        const question =
+          purchase.packageOption === undefined ? sale : { ...sale, packageOption: pricedPack(purchase.packageOption) };
+        return reduction === undefined || statedSince === undefined
+          ? question
+          : { ...question, priorPrice: { categoryStatedSince: statedSince, charges: reduction.charges } };
+      },
+    ),
+  });
   const delegation = yield* channel.delegate('tax');
-  const gross = yield* executePublicGrossPriceWithAuthorization(
+  const { items } = yield* executePublicGrossPriceWithAuthorization(
     request,
     Redacted.value(delegation.authorization),
     channel.correlationId,
     ownerOptions(delegation),
   ).pipe(Effect.provideContext(channelOutboundTransport));
-  if (gross.outcome !== 'GROSS' || gross.currencyCode !== currencyCode) {
-    return Option.none();
-  }
-  const { grossAmount: amount, referenceGrossAmount, vatRatePercent } = gross;
-  const stated = {
-    amount,
-    currencyCode: gross.currencyCode,
-    ...(vatRatePercent === undefined ? undefined : { vatRatePercent }),
-  };
-  if (reduction === undefined || referenceGrossAmount === undefined) {
-    return Option.some(stated);
-  }
-  const { endsAt, startedAt } = reduction;
-  const reduced = { referenceAmount: referenceGrossAmount, startedAt };
-  return Option.some({ ...stated, reduction: endsAt === undefined ? reduced : { ...reduced, endsAt } });
+  return questions.map(
+    ({ net: { currencyCode, reduction } }, index): Extract<StorefrontPrice, { outcome: 'PRICED' }>['taxInclusive'] => {
+      const gross = items[index];
+      if (items.length !== questions.length || gross?.outcome !== 'GROSS' || gross.currencyCode !== currencyCode) {
+        return undefined;
+      }
+      const { grossAmount: amount, referenceGrossAmount, vatRatePercent } = gross;
+      const price = { amount, currencyCode: gross.currencyCode };
+      const stated = vatRatePercent === undefined ? price : { ...price, vatRatePercent };
+      if (reduction === undefined || referenceGrossAmount === undefined) {
+        return stated;
+      }
+      const { endsAt, startedAt } = reduction;
+      const reduced = { referenceAmount: referenceGrossAmount, startedAt };
+      return { ...stated, reduction: endsAt === undefined ? reduced : { ...reduced, endsAt } };
+    },
+  );
 });
 
 /**
@@ -181,8 +204,12 @@ export const readGrossOfPublicPrice = Effect.fn('StorefrontPrice.readGrossOfPubl
   purchase: TaxedPurchase,
   net: StatedNetPrice,
 ) {
-  const category = yield* askCategory(channel, purchase);
-  return category.outcome === 'STATED' ? yield* askGross(channel, purchase, category, net) : Option.none();
+  const [category] = yield* askCategories(channel, [purchase]);
+  if (category?.outcome !== 'STATED') {
+    return Option.none();
+  }
+  const [gross] = yield* askGrossPrices(channel, [{ category, net, purchase }]);
+  return Option.fromUndefinedOr(gross);
 });
 
 /** The price with Tax of the shown one, or none when an owner states no such thing about it. */
@@ -193,20 +220,24 @@ export const readTaxInclusivePrice = Effect.fn('StorefrontPrice.readTaxInclusive
   handoff: QuantifiedPurchase,
   shown: ShownPrice,
 ) {
-  const { category, net } = yield* Effect.all(
+  const {
+    category: [category],
+    net: [net],
+  } = yield* Effect.all(
     {
-      category: askCategory(channel, purchase),
-      net: askPublicPrice(channel, purchase, scope, handoff, shown.currencyCode),
+      category: askCategories(channel, [purchase]),
+      net: askPublicPrices(channel, [{ handoff, purchase }], scope, shown.currencyCode),
     },
     { concurrency: 2 },
   );
   if (
-    category.outcome !== 'STATED' ||
-    net.outcome !== 'PRICED' ||
+    category?.outcome !== 'STATED' ||
+    net?.outcome !== 'PRICED' ||
     net.currencyCode !== shown.currencyCode ||
     !sameAmount(net.netAmount, shown.amount)
   ) {
     return Option.none();
   }
-  return yield* askGross(channel, purchase, category, net);
+  const [gross] = yield* askGrossPrices(channel, [{ category, net, purchase }]);
+  return Option.fromUndefinedOr(gross);
 });

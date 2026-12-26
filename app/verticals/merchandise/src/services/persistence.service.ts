@@ -5678,7 +5678,12 @@ export const merchandiseRecordsPreparation = Effect.fn('Merchandise.recordsPrepa
   request: RecordsRequest,
 ) {
   const grants = yield* merchandiseRecordsGrants(scope, request);
-  if (request.agentHistory !== undefined) {
+  // Saved lines carry quantities and selections, not offers. Do not fetch Tax or materialise catalogue
+  // prices on account hydration. A combined catalogue request still needs the current rates.
+  const { view } = request;
+  const cartWithoutCatalog =
+    view?.storefront === true && view.storefrontCustomerCarts !== undefined && view.storefrontCatalog === undefined;
+  if (request.agentHistory !== undefined || cartWithoutCatalog) {
     return { grants } satisfies RecordsPrepared;
   }
   return { grants, tax: yield* prepareReadTaxRates(scope) } satisfies RecordsPrepared;

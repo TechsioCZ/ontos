@@ -1,15 +1,18 @@
-import { ConfigProvider, Context, Effect, Option } from 'effect';
-import type { Config } from 'effect';
+import { isCloudflareEmailApiConfigured, makeCloudflareEmailDelivery } from '@app/email-delivery/cloudflare';
+import { EmailDeliveryService } from '@app/email-delivery/server';
+import { Config, ConfigProvider, Context, Effect, Layer, Option } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 
-import {
-  CloudflareEmailApiDeliveryLive,
-  cloudflareEmailApiConfiguration,
-  isCloudflareEmailApiConfigured,
-} from './cloudflare-api.ts';
 import { testCaptureConfiguration } from './dispatcher/recipients.ts';
 import { SmtpEmailDeliveryLive, smtpConfiguration } from './smtp.ts';
 import { configuredProvider, emailSettings } from './transport-runtime.ts';
 import type { EmailEnvironment, EmailTransportRuntime } from './transport-runtime.ts';
+
+/** The plain account id and the existing secret-backed API token, read from the Node deployment environment. */
+const cloudflareEmailApiConfiguration = Config.all({
+  accountId: Config.String('CLOUDFLARE_EMAIL_ACCOUNT_ID').pipe(Config.option, Config.map(Option.getOrUndefined)),
+  apiToken: Config.Redacted('CLOUDFLARE_EMAIL_API_TOKEN').pipe(Config.option, Config.map(Option.getOrUndefined)),
+});
 
 // Keep an explicitly supplied request provider. The native environment fallback must not erase explicit blank values.
 const deployment = Effect.context().pipe(
@@ -57,7 +60,15 @@ export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.
       provider: configured
         ? { configured: true, label: 'Cloudflare Email Service API' }
         : { configured: false, label: null },
-      providerLayer: (from: string) => CloudflareEmailApiDeliveryLive({ ...cloudflareApi, from }),
+      providerLayer: (from: string) =>
+        Layer.effect(
+          EmailDeliveryService,
+          Layer.build(FetchHttpClient.layer).pipe(
+            Effect.flatMap((context) =>
+              makeCloudflareEmailDelivery({ ...cloudflareApi, from }).pipe(Effect.provideContext(context)),
+            ),
+          ),
+        ),
       testSinkLayer,
     };
   }

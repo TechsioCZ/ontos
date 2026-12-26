@@ -1,9 +1,9 @@
-import { CatalogTaxCategoryRequestSchema } from '@app/catalog-selection-contracts/catalog-tax-category';
-import type { CatalogTaxCategoryResponse } from '@app/catalog-selection-contracts/catalog-tax-category';
-import { PublicOfferPriceRequestSchema } from '@app/pricing-contracts/public-offer-price';
-import type { PublicOfferPriceResponse } from '@app/pricing-contracts/public-offer-price';
-import { PublicGrossPriceRequestSchema } from '@app/tax-contracts/public-gross-price';
-import type { PublicGrossPriceResponse } from '@app/tax-contracts/public-gross-price';
+import { CatalogTaxCategoryQuestionSchema } from '@app/catalog-selection-contracts/catalog-tax-category';
+import type { CatalogTaxCategoryAnswer } from '@app/catalog-selection-contracts/catalog-tax-category';
+import { PublicOfferPriceQuestionSchema } from '@app/pricing-contracts/public-offer-price';
+import type { PublicOfferPriceAnswer } from '@app/pricing-contracts/public-offer-price';
+import { PublicGrossPriceQuestionSchema } from '@app/tax-contracts/public-gross-price';
+import type { PublicGrossPriceAnswer } from '@app/tax-contracts/public-gross-price';
 import { DateTime, Effect, Layer, Match, Option, Predicate, Schema } from 'effect';
 
 import type { OfferFactRequest } from '../../ports/offer-fact.ts';
@@ -55,12 +55,17 @@ const pricedSubject = (
     : Option.map(packOfferedBy(catalog), (packageOption) => ({ packageOption }));
 };
 
-const asked = <Answer>(owner: string, call: Effect.Effect<Answer, OwnerCallFailed>) =>
+const asked = <Answer>(owner: string, call: Effect.Effect<{ readonly items: readonly Answer[] }, OwnerCallFailed>) =>
   call.pipe(
     Effect.tapError(({ failure }) =>
       Effect.logWarning(`${owner} could not be asked`).pipe(Effect.annotateLogs({ failure })),
     ),
     Effect.mapError(({ reason }) => unverifiable(reason, `${owner} did not answer`)),
+    Effect.flatMap(({ items }) =>
+      items.length === 1 && items[0] !== undefined
+        ? Effect.succeed(items[0])
+        : Effect.fail(unverifiable('INDETERMINATE', `${owner} did not answer one offer`)),
+    ),
   );
 
 const askable = <Request>(owner: string, request: Effect.Effect<Request, Schema.SchemaError>) =>
@@ -71,7 +76,7 @@ const askable = <Request>(owner: string, request: Effect.Effect<Request, Schema.
   );
 
 /** The Catalog's stated category, or the outcome that stands in place of a price. */
-const statedCategory = (answer: CatalogTaxCategoryResponse, catalog: CatalogAnswer<'quantified'>) =>
+const statedCategory = (answer: CatalogTaxCategoryAnswer, catalog: CatalogAnswer<'quantified'>) =>
   Match.value(answer).pipe(
     Match.when({ outcome: 'STATED' }, (stated) => Effect.succeed(stated)),
     Match.when({ outcome: 'NOT_STATED' }, () =>
@@ -87,7 +92,7 @@ const statedCategory = (answer: CatalogTaxCategoryResponse, catalog: CatalogAnsw
   );
 
 /** Pricing's amount before Tax, or the outcome that stands in place of a price. */
-const statedNet = (answer: PublicOfferPriceResponse, observedAt: string) =>
+const statedNet = (answer: PublicOfferPriceAnswer, observedAt: string) =>
   Match.value(answer).pipe(
     Match.when({ outcome: 'PRICED' }, (priced) => Effect.succeed(priced)),
     Match.when({ outcome: 'NO_PRICE' }, ({ reason }) =>
@@ -104,8 +109,8 @@ const statedNet = (answer: PublicOfferPriceResponse, observedAt: string) =>
 
 const usable = (
   request: OfferFactRequest,
-  gross: Extract<PublicGrossPriceResponse, { readonly outcome: 'GROSS' }>,
-  net: Extract<PublicOfferPriceResponse, { readonly outcome: 'PRICED' }>,
+  gross: Extract<PublicGrossPriceAnswer, { readonly outcome: 'GROSS' }>,
+  net: Extract<PublicOfferPriceAnswer, { readonly outcome: 'PRICED' }>,
   catalogValidUntil: string | undefined,
 ) => {
   const statedAt = DateTime.makeUnsafe(gross.observedAt);
@@ -184,7 +189,7 @@ export const publicPricePortWith = (ask: CatalogSourceAsk = catalogAskWith(), ac
           [
             askable(
               'The Catalog',
-              Schema.decodeUnknownEffect(CatalogTaxCategoryRequestSchema)(
+              Schema.decodeUnknownEffect(CatalogTaxCategoryQuestionSchema)(
                 packageOption === undefined
                   ? offered
                   : { ...offered, packageDefinitionId: packageOption.packageDefinitionId },
@@ -192,7 +197,7 @@ export const publicPricePortWith = (ask: CatalogSourceAsk = catalogAskWith(), ac
             ),
             askable(
               'Pricing',
-              Schema.decodeUnknownEffect(PublicOfferPriceRequestSchema)({
+              Schema.decodeUnknownEffect(PublicOfferPriceQuestionSchema)({
                 ...sold,
                 channelId: scope.channel,
                 currencyCode: scope.commercial.currency,
@@ -207,10 +212,10 @@ export const publicPricePortWith = (ask: CatalogSourceAsk = catalogAskWith(), ac
         );
         const [category, net] = yield* Effect.all(
           [
-            asked('The Catalog', calls.catalogTaxCategory(categoryQuestion)).pipe(
+            asked('The Catalog', calls.catalogTaxCategory({ items: [categoryQuestion] })).pipe(
               Effect.flatMap((answer) => statedCategory(answer, catalog)),
             ),
-            asked('Pricing', calls.publicOfferPrice(priceQuestion, sellingLegalEntityId)).pipe(
+            asked('Pricing', calls.publicOfferPrice({ items: [priceQuestion] }, sellingLegalEntityId)).pipe(
               Effect.flatMap((answer) => statedNet(answer, catalog.observedAt)),
             ),
           ],
@@ -223,7 +228,7 @@ export const publicPricePortWith = (ask: CatalogSourceAsk = catalogAskWith(), ac
             : { categoryStatedSince: category.statedSince, charges: net.reduction.charges };
         const grossQuestion = yield* askable(
           'Tax',
-          Schema.decodeUnknownEffect(PublicGrossPriceRequestSchema)({
+          Schema.decodeUnknownEffect(PublicGrossPriceQuestionSchema)({
             ...sold,
             ...(priorPrice === undefined ? undefined : { priorPrice }),
             category: category.category,
@@ -233,7 +238,7 @@ export const publicPricePortWith = (ask: CatalogSourceAsk = catalogAskWith(), ac
             netAmount: net.netAmount,
           }),
         );
-        const gross = yield* asked('Tax', calls.publicGrossPrice(grossQuestion, sellingLegalEntityId));
+        const gross = yield* asked('Tax', calls.publicGrossPrice({ items: [grossQuestion] }, sellingLegalEntityId));
         return gross.outcome === 'GROSS'
           ? usable(request, gross, net, catalog.validUntil)
           : unverifiable('INDETERMINATE', `Tax cannot tell (${gross.reason})`);

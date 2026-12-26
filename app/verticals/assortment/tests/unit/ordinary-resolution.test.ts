@@ -764,3 +764,77 @@ it.effect('applies a Package Option’s public PURCHASE rule to that pack and ne
     expect(decide(ref('catalog.owner', 'catalog.package-definition', 'pack-6'))).toBe('ADMITTED');
   }),
 );
+
+it('a shared B2C shop default admits a new Product, never a specifically denied Product or another shop', () => {
+  const commercialScope = {
+    channelRef: ref('commerce.channel', 'commerce.channel.channel', 'B2C'),
+    commerceMarketRef: ref('commerce.market-catalog', 'commerce.market-catalog.market', 'market'),
+    sellingLegalEntityRef,
+    storefrontRef: ref('commerce.storefront-registry', 'commerce.storefront-registry.storefront-application', 'shop'),
+  };
+  const current = { ...trustedContext, ...commercialScope };
+  const newProduct = ref('catalog.owner', 'catalog.product', 'later-import');
+  for (const decisionPurpose of ['VISIBILITY', 'PURCHASE'] as const) {
+    const rules = [
+      candidate({ commercialScope, decisionPurpose }),
+      candidate({
+        bindingRef: ref('commerce.assortment', 'commerce.assortment.applicability-binding', 'hidden-product'),
+        commercialScope: { channelRef: commercialScope.channelRef, sellingLegalEntityRef },
+        decisionPurpose,
+        effect: 'DENY',
+        ruleRevision: {
+          ownerModuleId: 'commerce.assortment',
+          revision: '1',
+          sourceRef: ref('commerce.assortment', 'commerce.assortment.rule-revision', 'hidden-revision'),
+        },
+        selector: { kind: 'PRODUCT', productRef },
+      }),
+    ];
+    const decide = (product: typeof productRef, context: ContextFixture = current) =>
+      resolveAssortmentOrdinary(
+        input(rules, {
+          decisionPurpose,
+          target:
+            decisionPurpose === 'VISIBILITY'
+              ? { kind: 'PRODUCT', productRef: product }
+              : {
+                  kind: 'CATALOG_SELECTION',
+                  selection: {
+                    configuration: { kind: 'NONE' },
+                    productRef: product,
+                    variantKind: 'ATOMIC',
+                    variantRef: ref('catalog.owner', 'catalog.variant', `variant-${product.resourceId}`),
+                  },
+                },
+          trustedContext: context,
+        }),
+      );
+    expect(decide(newProduct)).toMatchObject({ kind: 'RESOLVED', outcome: 'ELIGIBLE' });
+    expect(decide(productRef)).toMatchObject({ kind: 'RESOLVED', outcome: 'INELIGIBLE' });
+    for (const context of [
+      { ...current, channelRef: ref(current.channelRef.moduleId, current.channelRef.resourceType, 'B2B') },
+      {
+        ...current,
+        commerceMarketRef: ref(
+          current.commerceMarketRef.moduleId,
+          current.commerceMarketRef.resourceType,
+          'other-market',
+        ),
+      },
+      {
+        ...current,
+        storefrontRef: ref(current.storefrontRef.moduleId, current.storefrontRef.resourceType, 'other-shop'),
+      },
+      {
+        ...current,
+        sellingLegalEntityRef: ref(
+          current.sellingLegalEntityRef.moduleId,
+          current.sellingLegalEntityRef.resourceType,
+          'other-seller',
+        ),
+      },
+    ]) {
+      expect(decide(newProduct, context)).toMatchObject({ kind: 'MISSING_CONFIGURATION' });
+    }
+  }
+});

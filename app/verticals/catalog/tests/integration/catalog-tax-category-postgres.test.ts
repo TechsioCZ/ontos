@@ -67,7 +67,9 @@ it.live('states the one tax category of a Variant and never chooses between two'
           ),
         );
       const read = inTenant((transaction) =>
-        readCatalogTaxCategory(transaction, scope, { productId, variantId }).pipe(Effect.provide(NodeCrypto.layer)),
+        readCatalogTaxCategory(transaction, scope, { items: [{ productId, variantId }] })
+          .pipe(Effect.map(({ items }) => items[0]))
+          .pipe(Effect.provide(NodeCrypto.layer)),
       );
       const product = { principalId, productId, tenantId, typeId, variantId };
       const setCategory = (attributeDefinitionId: string, category: string) =>
@@ -131,10 +133,16 @@ it.live('states the one tax category of a Variant and never chooses between two'
       const readPack = (pack: string) =>
         inTenant((transaction) =>
           readCatalogTaxCategory(transaction, scope, {
-            packageDefinitionId: pack,
-            productId,
-            variantId,
-          }).pipe(Effect.provide(NodeCrypto.layer)),
+            items: [
+              {
+                packageDefinitionId: pack,
+                productId,
+                variantId,
+              },
+            ],
+          })
+            .pipe(Effect.map(({ items }) => items[0]))
+            .pipe(Effect.provide(NodeCrypto.layer)),
         );
       const statePack = (category: string, expectedCurrentRevision?: number, pack = packageDefinitionId) =>
         inTenant((transaction) =>
@@ -170,6 +178,22 @@ it.live('states the one tax category of a Variant and never chooses between two'
         // since when it holds, which dates how far back an earlier price can be computed with it (#1731)
         statedSince: expect.any(String),
       });
+      // A repeated loose Variant, an absent one and a pack retain the same evidence as independent reads.
+      const loose = { productId, variantId };
+      const missing = { productId, variantId: randomUUID() };
+      const pack = { ...loose, packageDefinitionId };
+      const ask = (items: readonly (typeof loose | typeof pack)[]) =>
+        inTenant((transaction) =>
+          readCatalogTaxCategory(transaction, scope, { items }).pipe(Effect.provide(NodeCrypto.layer)),
+        );
+      const mixed = yield* ask([loose, missing, pack, loose]);
+      const independent = yield* Effect.forEach([loose, missing, pack, loose], (item) => ask([item]));
+      expect(mixed.items).toEqual(
+        independent.flatMap(({ items }) =>
+          items.map((item) => (item.outcome === 'STATED' ? { ...item, observedAt: expect.any(String) } : item)),
+        ),
+      );
+
       expect(yield* readPack(randomUUID())).toEqual({ outcome: 'NOT_STATED' });
       expect(yield* read).toMatchObject({ category: 'STANDARD' });
 
@@ -240,9 +264,9 @@ it.live('states the one tax category of a Variant and never chooses between two'
       // The statement speaks for the Product's own Variants: a Variant it does not have gets none of it.
       expect(
         yield* inTenant((transaction) =>
-          readCatalogTaxCategory(transaction, scope, { productId, variantId: randomUUID() }).pipe(
-            Effect.provide(NodeCrypto.layer),
-          ),
+          readCatalogTaxCategory(transaction, scope, { items: [{ productId, variantId: randomUUID() }] })
+            .pipe(Effect.map(({ items }) => items[0]))
+            .pipe(Effect.provide(NodeCrypto.layer)),
         ),
       ).not.toHaveProperty('category');
       yield* supplement(2, { taxCategory: 'cz.vat.reduced' });

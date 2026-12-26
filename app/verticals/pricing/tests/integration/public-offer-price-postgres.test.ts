@@ -2,7 +2,7 @@ import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../../../../packages/core-
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { QuantityTierIdentityKeySchema } from '@app/pricing-contracts/domain/quantity-tier';
-import { PublicOfferPriceRequestSchema } from '@app/pricing-contracts/public-offer-price';
+import { PublicOfferPriceQuestionSchema } from '@app/pricing-contracts/public-offer-price';
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -125,7 +125,7 @@ const publicOfferPrice = Effect.scoped(
             variantId: askedVariantId,
           };
           return yield* resolvePublicOfferPrice(
-            yield* Schema.decodeUnknownEffect(PublicOfferPriceRequestSchema)(
+            yield* Schema.decodeUnknownEffect(PublicOfferPriceQuestionSchema)(
               pack === undefined ? asked : { ...asked, packageOption: pack },
             ),
             { sellingLegalEntityId, tenantId },

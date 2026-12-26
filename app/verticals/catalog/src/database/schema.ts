@@ -56,6 +56,11 @@ export const CATALOG_TABLE_INVENTORY = [
   'discovery_unit_binding_revisions',
   'discovery_unit_bindings',
   'gateway_assertion_redemptions',
+  'listing_group_categories',
+  'listing_group_images',
+  'listing_group_members',
+  'listing_group_texts',
+  'listing_groups',
   'manufacturer_relation_revisions',
   'manufacturer_relations',
   'package_content_revisions',
@@ -4828,7 +4833,146 @@ export const sellableStaffEntryRevisions = catalogSchema.table.withRLS(
   ],
 );
 
+/** Presentation only. Member rows are current claims; retirement releases them in the same transaction. */
+export const listingGroups = catalogSchema.table.withRLS(
+  'listing_groups',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    groupId: text('group_id').notNull(),
+    revision: integer('revision').notNull(),
+    retired: boolean('retired').default(false).notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.groupId], name: 'catalog_listing_groups_pk' }),
+    check('catalog_listing_groups_revision_ck', sql`${table.revision} > 0`),
+    check('catalog_listing_groups_id_ck', sql`${table.groupId} ~ '^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$'`),
+    ...tenantRlsPolicies('catalog_listing_groups_tenant', table.tenantId),
+  ],
+);
+
+export const listingGroupTexts = catalogSchema.table.withRLS(
+  'listing_group_texts',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    groupId: text('group_id').notNull(),
+    locale: text('locale').notNull(),
+    name: text('name').notNull(),
+    slug: text('slug').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.groupId, table.locale], name: 'catalog_listing_texts_pk' }),
+    unique('catalog_listing_texts_slug_uk').on(table.tenantId, table.locale, table.slug),
+    foreignKey({
+      columns: [table.tenantId, table.groupId],
+      foreignColumns: [listingGroups.tenantId, listingGroups.groupId],
+      name: 'catalog_listing_texts_group_fk',
+    }).onDelete('restrict'),
+    check(
+      'catalog_listing_texts_name_ck',
+      sql`${table.name} = btrim(${table.name}) and length(${table.name}) between 1 and 240`,
+    ),
+    check('catalog_listing_texts_locale_ck', sql`length(${table.locale}) between 2 and 64`),
+    check(
+      'catalog_listing_texts_slug_ck',
+      sql`length(${table.slug}) <= 240 and ${table.slug} ~ '^[a-z0-9]+(-[a-z0-9]+)*$'`,
+    ),
+    ...tenantRlsPolicies('catalog_listing_group_texts_tenant', table.tenantId),
+  ],
+);
+
+export const listingGroupCategories = catalogSchema.table.withRLS(
+  'listing_group_categories',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    groupId: text('group_id').notNull(),
+    categoryId: uuid('category_id').notNull(),
+    position: integer('position').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.groupId, table.categoryId], name: 'catalog_listing_categories_pk' }),
+    unique('catalog_listing_categories_position_uk').on(table.tenantId, table.groupId, table.position),
+    index('catalog_listing_categories_page_idx').on(table.tenantId, table.categoryId, table.groupId),
+    foreignKey({
+      columns: [table.tenantId, table.groupId],
+      foreignColumns: [listingGroups.tenantId, listingGroups.groupId],
+      name: 'catalog_listing_categories_group_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.categoryId],
+      foreignColumns: [productCategories.tenantId, productCategories.categoryId],
+      name: 'catalog_listing_categories_category_fk',
+    }).onDelete('restrict'),
+    check('catalog_listing_categories_position_ck', sql`${table.position} between 0 and 23`),
+    ...tenantRlsPolicies('catalog_listing_group_categories_tenant', table.tenantId),
+  ],
+);
+
+export const listingGroupMembers = catalogSchema.table.withRLS(
+  'listing_group_members',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    groupId: text('group_id').notNull(),
+    memberId: text('member_id').notNull(),
+    productId: uuid('product_id').notNull(),
+    variantId: uuid('variant_id').notNull(),
+    position: integer('position').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.groupId, table.memberId], name: 'catalog_listing_members_pk' }),
+    unique('catalog_listing_members_position_uk').on(table.tenantId, table.groupId, table.position),
+    unique('catalog_listing_members_variant_uk').on(table.tenantId, table.variantId),
+    foreignKey({
+      columns: [table.tenantId, table.groupId],
+      foreignColumns: [listingGroups.tenantId, listingGroups.groupId],
+      name: 'catalog_listing_members_group_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.productId, table.variantId],
+      foreignColumns: [productVariants.tenantId, productVariants.productId, productVariants.variantId],
+      name: 'catalog_listing_members_selection_fk',
+    }).onDelete('restrict'),
+    check('catalog_listing_members_position_ck', sql`${table.position} between 0 and 399`),
+    ...tenantRlsPolicies('catalog_listing_group_members_tenant', table.tenantId),
+  ],
+);
+
+export const listingGroupImages = catalogSchema.table.withRLS(
+  'listing_group_images',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    groupId: text('group_id').notNull(),
+    memberId: text('member_id').notNull(),
+    assignmentId: uuid('assignment_id').notNull(),
+    position: integer('position').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.groupId, table.memberId, table.assignmentId],
+      name: 'catalog_listing_images_pk',
+    }),
+    unique('catalog_listing_images_position_uk').on(table.tenantId, table.groupId, table.memberId, table.position),
+    foreignKey({
+      columns: [table.tenantId, table.groupId, table.memberId],
+      foreignColumns: [listingGroupMembers.tenantId, listingGroupMembers.groupId, listingGroupMembers.memberId],
+      name: 'catalog_listing_images_member_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.assignmentId],
+      foreignColumns: [catalogMediaAssignments.tenantId, catalogMediaAssignments.assignmentId],
+      name: 'catalog_listing_images_assignment_fk',
+    }).onDelete('restrict'),
+    check('catalog_listing_images_position_ck', sql`${table.position} between 0 and 11`),
+    ...tenantRlsPolicies('catalog_listing_group_images_tenant', table.tenantId),
+  ],
+);
+
 const catalogDatabaseSchema = {
+  listingGroups,
+  listingGroupCategories,
+  listingGroupImages,
+  listingGroupMembers,
+  listingGroupTexts,
   productInventoryEpochs,
   publicationSourceEpochs,
   catalogCategorySourceCorrelations,
@@ -4932,6 +5076,11 @@ const catalogDatabaseSchema = {
 } as const;
 
 export const CATALOG_TABLES = [
+  listingGroups,
+  listingGroupCategories,
+  listingGroupImages,
+  listingGroupMembers,
+  listingGroupTexts,
   productInventoryEpochs,
   publicationSourceEpochs,
   catalogCategorySourceCorrelations,

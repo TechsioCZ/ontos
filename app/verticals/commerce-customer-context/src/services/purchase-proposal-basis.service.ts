@@ -25,7 +25,7 @@ import {
 import { pricingQuotationMatchesCurrentDecision } from '@app/pricing-contracts/quotation-verification';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { BigDecimal, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Array as Arr, BigDecimal, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { Context } from 'effect';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -150,33 +150,46 @@ const prepareCatalogLines = Effect.fn('PurchaseProposalBasis.prepareCatalogLines
     requestCorrelation: OperationalScope['correlationId'],
   ) =>
     Effect.forEach(
-      entries,
-      Effect.fn('PurchaseProposalBasis.prepareCatalogLine')((entry) =>
-        Effect.gen(function* prepareCatalogLine() {
-          // Catalog redeems each gateway assertion once, so every entry needs its own credential.
-          const owner = yield* ownerCredential;
-          const catalog = yield* executeQuantityPreparationWithAuthorization(
-            { amount: entry.quantity.amount, purpose: 'PRICING', selection: entry.selection },
-            Redacted.value(owner.authorization),
-            requestCorrelation,
-            owner.options,
-          ).pipe(Effect.mapError(unavailable));
+      Arr.chunksOf(entries, 30),
+      Effect.fnUntraced(function* preparePage(page) {
+        // Each page redeems one fresh gateway assertion.
+        const owner = yield* ownerCredential;
+        const { items } = yield* executeQuantityPreparationWithAuthorization(
+          {
+            items: page.map((entry) => ({
+              amount: entry.quantity.amount,
+              purpose: 'PRICING' as const,
+              selection: entry.selection,
+            })),
+          },
+          Redacted.value(owner.authorization),
+          requestCorrelation,
+          owner.options,
+        ).pipe(Effect.mapError(unavailable));
+        if (items.length !== page.length) {
+          return yield* unavailable();
+        }
+        const lines = [];
+        for (const [index, entry] of page.entries()) {
+          const catalog = items[index];
           if (
-            catalog.status !== 'READY' ||
+            catalog?.status !== 'READY' ||
+            !Schema.toEquivalence(CatalogSelectionSchema)(catalog.selection, entry.selection) ||
             !sameRef(catalog.unitRef, entry.quantity.unitRef) ||
             !samePreparedQuantity(catalog.quantity.resulting, entry.quantity.amount)
           ) {
             return yield* missing();
           }
-          return {
+          lines.push({
             catalog,
             occurrenceId: entry.selectionId,
             pricingBasis: { quantity: '1', unitRef: catalog.unitRef },
-          };
-        }),
-      ),
+          });
+        }
+        return lines;
+      }),
       { concurrency: 1 },
-    ),
+    ).pipe(Effect.map((pages) => pages.flat())),
 );
 
 /**

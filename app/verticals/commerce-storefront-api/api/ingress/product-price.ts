@@ -112,7 +112,7 @@ type QuantityPreparation =
   | { readonly status: 'UNPRICEABLE' }
   | { readonly status: 'UNVERIFIED' };
 
-type PreparedQuantityView = typeof QuantityPreparationViewResponseSchema.Type;
+type PreparedQuantityView = (typeof QuantityPreparationViewResponseSchema.Type)['items'][number];
 
 /**
  * What Catalog's handoff means for the asked purchase. `INVALID`, and a quantity Catalog would round, convert or count
@@ -138,13 +138,7 @@ export const classifyQuantityPreparation = (
   );
 };
 
-/** Catalog's handoff for the asked selection, as the storefront workload: Catalog facts hold nothing about a customer. */
-export const prepareQuantity = Effect.fn('StorefrontPrice.prepareQuantity')(function* prepare(
-  channel: PriceChannel,
-  purchase: ExactPurchase,
-) {
-  const { tenantId } = channel;
-  const delegation = yield* channel.delegate('catalog');
+const quantityQuestion = (tenantId: string, purchase: ExactPurchase) => {
   const loose = {
     productRef: {
       ...catalogRef('commerce.catalog.product', purchase.productId, tenantId),
@@ -163,17 +157,51 @@ export const prepareQuantity = Effect.fn('StorefrontPrice.prepareQuantity')(func
     return { contentRevision: { resourceRef: optionRef, revision }, optionRef };
   };
   const { packageOption } = purchase;
-  const prepared = yield* executeQuantityPreparationViewWithAuthorization(
-    {
-      amount: purchase.quantity,
-      purpose: 'PRICING',
-      selection: packageOption === undefined ? loose : { ...loose, packageOption: packOf(packageOption) },
-    },
+  return {
+    amount: purchase.quantity,
+    purpose: 'PRICING' as const,
+    selection: packageOption === undefined ? loose : { ...loose, packageOption: packOf(packageOption) },
+  };
+};
+
+/** Each independently assessed handoff must be for the selection at that position, in this Tenant. */
+export const prepareQuantities = Effect.fn('StorefrontPrice.prepareQuantities')(function* prepare(
+  channel: PriceChannel,
+  purchases: readonly ExactPurchase[],
+) {
+  const delegation = yield* channel.delegate('catalog');
+  const { items } = yield* executeQuantityPreparationViewWithAuthorization(
+    { items: purchases.map((purchase) => quantityQuestion(channel.tenantId, purchase)) },
     delegation.authorization,
     channel.correlationId,
     ownerOptions(delegation),
   ).pipe(Effect.provideContext(channelOutboundTransport));
-  return yield* classifyQuantityPreparation(prepared, purchase);
+  return yield* Effect.forEach(
+    purchases,
+    (purchase, index) => {
+      const prepared = items[index];
+      if (items.length !== purchases.length || prepared === undefined) {
+        return Effect.succeed({ status: 'UNVERIFIED' } as const);
+      }
+      if (prepared.status === 'READY') {
+        const { packageOption, productRef, variantRef } = prepared.selection;
+        if (
+          productRef.tenantId !== channel.tenantId ||
+          variantRef.tenantId !== channel.tenantId ||
+          productRef.resourceId !== purchase.productId ||
+          variantRef.resourceId !== purchase.variantId ||
+          packageOption?.optionRef.resourceId !== purchase.packageOption?.packageDefinitionId ||
+          packageOption?.contentRevision.revision !== purchase.packageOption?.revision
+        ) {
+          return Effect.succeed({ status: 'UNVERIFIED' } as const);
+        }
+      }
+      return classifyQuantityPreparation(prepared, purchase).pipe(
+        Effect.catchTag('SchemaError', () => Effect.succeed({ status: 'UNVERIFIED' } as const)),
+      );
+    },
+    { concurrency: 1 },
+  );
 });
 
 /**
@@ -227,8 +255,8 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
   context: IssuedPriceContext,
   pricing: Effect.Effect<StorefrontOwnerDelegation, PricingError>,
 ) {
-  const preparation = yield* prepareQuantity(channel, purchase);
-  if (preparation.status === 'UNPRICEABLE') {
+  const [preparation] = yield* prepareQuantities(channel, [purchase]);
+  if (preparation?.status === 'UNPRICEABLE') {
     return {
       priced: statedWithoutAmount(
         purchase,
@@ -238,7 +266,7 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
       ),
     };
   }
-  if (preparation.status === 'UNVERIFIED') {
+  if (preparation?.status !== 'PRICEABLE') {
     return { priced: unansweredPrice(purchase) };
   }
   const { handoff } = preparation;

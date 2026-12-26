@@ -150,7 +150,7 @@ it.live('states the declared reduction of the public B2B price with the referenc
       const read = request.url.split('/reads/')[1] ?? '';
       return request.json().then((body) => {
         sent.set(read, body);
-        return Response.json(owners.get(read));
+        return Response.json({ items: [owners.get(read)] });
       });
     };
     const priced = yield* readPublicB2bPrice(
@@ -169,7 +169,7 @@ it.live('states the declared reduction of the public B2B price with the referenc
         vatRatePercent: '21',
       },
     });
-    expect(sent.get('public-gross-price')).toMatchObject({ priorPrice: { categoryStatedSince, charges } });
+    expect(sent.get('public-gross-price')).toMatchObject({ items: [{ priorPrice: { categoryStatedSince, charges } }] });
   }),
 );
 

@@ -179,6 +179,10 @@ describe('Catalog owner-authored dependency contracts', () => {
     expect(safe.requirements).toEqual(catalogManifest.requirements);
     expect(safe.operationContracts.map(({ apiKey }) => apiKey).toSorted()).toEqual(
       [
+        'listing-groups',
+        'listing-group-state',
+        'manage-listing-group-action',
+        'manage-listing-group-recovery',
         'product-import-state',
         'product-units-by-code',
         'variant-codes',

@@ -6,7 +6,7 @@ import {
   defineRead,
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
-import { Effect } from 'effect';
+import { Effect, Result } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import {
   QuantityPreparationRequestSchema,
@@ -29,31 +29,39 @@ const quantityPreparationEntrypoint = defineTenantModuleEntrypoint({
   role: 'api',
 });
 
-const unavailable = (cause: unknown) => {
-  const error = new ReadHandlerUnavailable({
-    code: 'read_handler_unavailable',
-    reason: 'Catalog Quantity preparation is temporarily unavailable',
-  });
-  Object.defineProperty(error, 'cause', { configurable: true, value: cause });
-  return error;
-};
-
 export const readQuantityPreparation = Effect.fn('QuantityPreparationRead.read')(function* readQuantityPreparation(
   input: QuantityPreparationRequest,
   tenantId: string,
-  services: ReturnType<typeof catalogQuantityHandoffForScope>,
+  services: Pick<ReturnType<typeof catalogQuantityHandoffForScope>, 'prepareTogether'>,
 ): Effect.fn.Return<
   QuantityPreparationResponse,
   ReadHandlerNotFound | ReadHandlerUnavailable,
   SecureRandom.SecureRandom
 > {
-  if (input.selection.productRef.tenantId !== tenantId) {
+  const own = input.items.filter(({ selection }) => selection.productRef.tenantId === tenantId);
+  if (own.length === 0) {
     return yield* new ReadHandlerNotFound({
       code: 'read_handler_not_found',
       reason: 'The requested Catalog Product does not exist in the trusted Tenant',
     });
   }
-  return yield* services.prepare(input).pipe(Effect.mapError(unavailable));
+  const prepared = yield* services.prepareTogether(own);
+  if (prepared.length !== own.length || prepared.every(Result.isFailure)) {
+    return yield* new ReadHandlerUnavailable({
+      code: 'read_handler_unavailable',
+      reason: 'Catalog Quantity preparation is temporarily unavailable',
+    });
+  }
+  // Repeated questions are separate observations even when the caller supplied the same object twice.
+  const answers = prepared.values();
+  return {
+    items: input.items.map((question) => {
+      const answer = question.selection.productRef.tenantId === tenantId ? answers.next().value : undefined;
+      return answer !== undefined && Result.isSuccess(answer)
+        ? answer.success
+        : { reason: 'Catalog Quantity preparation is temporarily unavailable', status: 'UNVERIFIABLE' as const };
+    }),
+  };
 });
 
 export const quantityPreparationRead = defineRead(
@@ -61,7 +69,7 @@ export const quantityPreparationRead = defineRead(
     accessActor: {
       callers: ['commerce-cart', 'commerce-customer-context', 'commerce-storefront-api'],
       reason:
-        'The Cart and Customer Context services prepare catalog quantity for a selection of the buyer during cart and approval work, and the Storefront API edge prepares the one line of a display price',
+        'The Cart and Customer Context services prepare catalog quantity for a selection of the buyer during cart and approval work, and the Storefront API edge prepares exact display quantities',
       subject: 'identity',
       subjectWorkloads: ['commerce.storefront-client'],
     },
@@ -85,7 +93,7 @@ export const quantityPreparationRead = defineRead(
     policies: [],
     readKey: 'commerce.catalog.api.quantity-preparation',
     resultSchema: QuantityPreparationResponseSchema,
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   {
     load: Effect.fn('QuantityPreparationRead.handler')(function* handler(
@@ -93,7 +101,7 @@ export const quantityPreparationRead = defineRead(
       context: ReadLoadContext<ReturnType<typeof catalogQuantityHandoffForScope>>,
     ) {
       const result = yield* readQuantityPreparation(input, context.scope.tenantId, context.services);
-      return { evidence: { resultCount: result.status === 'READY' ? 1 : 0 }, result };
+      return { evidence: { resultCount: result.items.filter(({ status }) => status === 'READY').length }, result };
     }),
   },
   (transaction, scope) => Effect.succeed(catalogQuantityHandoffForScope(transaction, scope)),

@@ -35,6 +35,8 @@ import { catalogRegistration } from '../../vertical.registration.ts';
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const foreignTenantId = '22222222-2222-4222-8222-222222222222';
 const principalId = '33333333-3333-4333-8333-333333333333';
+const activeProductId = 'a0000000-0000-4000-8000-000000000001';
+const draftProductId = 'a0000000-0000-4000-8000-000000000002';
 const categoryId = '55555555-5555-4555-8555-555555555555';
 const emptyCategoryId = '66666666-6666-4666-8666-666666666666';
 const compositionRevision = 'a'.repeat(64);
@@ -53,7 +55,7 @@ const request = (fields: Partial<typeof ProductPageRequestSchema.Encoded> = {}):
   });
 
 /** A storefront BFF's API-key principal or a staff session: no company, because Catalog has none. */
-const principalOf = (authMethod: 'api_key' | 'session') =>
+const principalOf = (authMethod: 'api_key' | 'session', relay = false) =>
   trustVerifiedGatewayPrincipalContext(
     Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
       authBindingId: '44444444-4444-4444-8444-444444444444',
@@ -63,6 +65,14 @@ const principalOf = (authMethod: 'api_key' | 'session') =>
       tenantId,
     }),
     compositionRevision,
+    undefined,
+    relay
+      ? {
+          appId: 'commerce-storefront-api',
+          buildMarker: 'test-build',
+          principalId: '77777777-7777-4777-8777-777777777777',
+        }
+      : undefined,
   );
 
 /** The real Core gate over a scripted principal kind and workload registry (O73); no grant is ever read. */
@@ -103,10 +113,10 @@ const emptyPage = ({ sql }: ReadTestOwnerQuery) => {
 const runPage = Effect.fn('ProductPageTest.runPage')(function* runPage(
   input: ProductPageRequest,
   caller:
-    | { readonly gate: BoundAccessGate; readonly method: 'api_key' }
+    | { readonly gate: BoundAccessGate; readonly method: 'api_key'; readonly relay?: boolean }
     | { readonly access: Readonly<Record<string, TestAccessOutcome>>; readonly method: 'session' },
 ) {
-  const principal = principalOf(caller.method);
+  const principal = principalOf(caller.method, caller.method === 'api_key' && caller.relay === true);
   const harness = yield* makeReadTestHarness({
     ...('gate' in caller ? { accessDecision: caller.gate } : { access: caller.access }),
     compositionRevision,
@@ -155,6 +165,9 @@ describe('Catalog product page request', () => {
       { lifecycles: ['WORK_IN_PROGRESS'] },
       { limit: 0 },
       { limit: 101 },
+      { productIds: [] },
+      { productIds: ['invalid'] },
+      { productIds: [categoryId, categoryId] },
       { offset: -1 },
       { search: '   ' },
       { search: 'x'.repeat(201) },
@@ -241,6 +254,39 @@ describe('Catalog product page admission and SQL', () => {
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
+  it.effect('admits only exact ACTIVE ids when the Storefront API relays that same workload', () =>
+    Effect.gen(function* relay() {
+      const caller = { gate: workloadGate('service', [storefrontWorkload]), method: 'api_key', relay: true } as const;
+      const exact = { productIds: [activeProductId] } as const;
+      const admitted = yield* runPage(request(exact), caller);
+      expect(admitted.exit).toEqual(Exit.succeed({ branches: [], count: 0, items: [] }));
+      for (const input of [
+        request(),
+        request({ ...exact, lifecycles: ['DRAFT', 'ACTIVE'] }),
+        request({ ...exact, includeCategories: true }),
+      ]) {
+        const denied = yield* runPage(input, caller);
+        expect(deniedReason(denied.exit)).toBe('The Storefront API may request exact ACTIVE Products only');
+        expect(denied.ownerQueries).toEqual([]);
+      }
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('intersects exact ids with the tenant and ACTIVE lifecycle for both the page and its count', () =>
+    Effect.gen(function* exactProducts() {
+      const { exit, ownerQueries } = yield* runPage(request({ productIds: [activeProductId, draftProductId] }), {
+        gate: workloadGate('service', [storefrontWorkload]),
+        method: 'api_key',
+      });
+      expect(exit).toEqual(Exit.succeed({ branches: [], count: 0, items: [] }));
+      expect(ownerQueries).toHaveLength(2);
+      for (const query of ownerQueries) {
+        expect(query.sql).toContain(`${tenantAndLifecycle} and ("catalog"."products"."product_id" in ($4, $5))`);
+        expect(query.params.slice(0, 5)).toEqual(['cs-CZ', tenantId, 'ACTIVE', activeProductId, draftProductId]);
+      }
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
   it.effect('refuses the storefront workload RETIRED Products before it reads a row', () =>
     Effect.gen(function* storefrontRetired() {
       const { exit, ownerQueries } = yield* runPage(request({ lifecycles: ['ACTIVE', 'RETIRED'] }), {
@@ -324,8 +370,6 @@ const categoryRefOf = (resourceId: string, categoryTenantId: string) =>
     resourceType: 'commerce.catalog.product-category',
     tenantId: categoryTenantId,
   }) as const;
-const activeProductId = 'a0000000-0000-4000-8000-000000000001';
-const draftProductId = 'a0000000-0000-4000-8000-000000000002';
 const activeVariantId = 'b0000000-0000-4000-8000-000000000001';
 const workVariantId = 'b0000000-0000-4000-8000-000000000002';
 const importedVariantId = 'b0000000-0000-4000-8000-000000000003';
@@ -455,6 +499,11 @@ const services = (): ProductPageServices => {
           ),
         ),
     },
+    customer: {
+      isCatalogReady: (id) => Effect.succeed(id === activeProductId),
+      prepare: () => Effect.void,
+      variantUnits: () => Effect.succeed(new Map()),
+    },
     localized: {
       // A description alone is no name: the detail read answers a missing translation for the DRAFT Product.
       currentProduct: (ref, locale) =>
@@ -493,12 +542,55 @@ const services = (): ProductPageServices => {
           skus: new Map(ids.includes(activeVariantId) ? [[activeVariantId, 1]] : []),
           variants: new Map(ids.map((id) => [id, 1])),
         }),
+      hierarchy: () =>
+        Effect.succeed([
+          { categoryId, name: 'Kladiva', parentId: ancestorId },
+          { categoryId: ancestorId, name: 'Nářadí', parentId: null },
+          { categoryId: emptyCategoryId, name: 'Internal', parentId: null },
+        ]),
       productIds: () => Effect.succeed([activeProductId, draftProductId]),
+      variantDisplay: () => Effect.succeed([]),
     },
   };
 };
 
 describe('Catalog product page items', () => {
+  it.effect('an exact page states readiness and only assigned paths, not the staff tree', () =>
+    Effect.gen(function* exactBranches() {
+      const page = yield* readProductPage(
+        request({ lifecycles: ['ACTIVE', 'DRAFT'], productIds: [activeProductId, draftProductId] }),
+        tenantId,
+        'denied',
+        services(),
+      );
+      expect(page.items[0]?.variants[0]?.sku).toBe('KL-500');
+      expect(page.items[0]?.variants[0]?.displaySku).toBeUndefined();
+      expect(page.items.map(({ catalogReady }) => catalogReady)).toEqual([true, false]);
+      expect(page.branches).toEqual([
+        { categoryId, name: 'Kladiva', parentId: ancestorId },
+        { categoryId: ancestorId, name: 'Nářadí' },
+      ]);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('an exact page can release a granted SKU but never an orphan of a withheld ancestor', () =>
+    Effect.gen(function* grantedFields() {
+      const owner = services();
+      const page = yield* readProductPage(request({ productIds: [activeProductId] }), tenantId, 'denied', {
+        ...owner,
+        page: {
+          ...owner.page,
+          count: () => Effect.succeed(1),
+          hierarchy: () => Effect.succeed([{ categoryId, name: 'Kladiva', parentId: ancestorId }]),
+          productIds: () => Effect.succeed([activeProductId]),
+          variantDisplay: () => Effect.succeed([{ field: 'SKU', variantId: activeVariantId }]),
+        },
+      });
+      expect(page.items[0]?.variants[0]?.displaySku).toBe('KL-500');
+      expect(page.branches).toEqual([]);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
   it.effect('answers only Catalog facts: text as the detail read does, direct Categories, media, SKU and options', () =>
     Effect.gen(function* pageItems() {
       const page = yield* readProductPage(

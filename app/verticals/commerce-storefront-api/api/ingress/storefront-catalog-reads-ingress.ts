@@ -15,7 +15,11 @@ import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Match, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
+import { readCatalogPrices } from './catalog-prices.ts';
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
+import { readCatalogProductFacts } from './catalog-product-facts.ts';
+import { readCatalogProductGroups } from './catalog-product-groups.ts';
+import { readCatalogStock } from './catalog-stock.ts';
 import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import { ownerJson, ownerReadCause } from './owner-json.ts';
 
@@ -166,6 +170,22 @@ export const storefrontCatalogReadsChannelIngressLive = HttpApiBuilder.group(
   'storefront-catalog-reads',
   (handlers) =>
     handlers
+      .handle(
+        'prices',
+        publicRead({ channels: ['B2C'], routeKey: 'storefront-catalog-reads.prices' }, readCatalogPrices),
+      )
+      .handle(
+        'product-facts',
+        publicRead({ channels: ['B2C'], routeKey: 'storefront-catalog-reads.product-facts' }, readCatalogProductFacts),
+      )
+      .handle(
+        'product-groups',
+        publicRead(
+          { channels: ['B2C'], routeKey: 'storefront-catalog-reads.product-groups' },
+          readCatalogProductGroups,
+        ),
+      )
+      .handle('stock', publicRead({ channels: ['B2C'], routeKey: 'storefront-catalog-reads.stock' }, readCatalogStock))
       .handle(
         'market-catalog',
         publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-catalog-reads.market-catalog' }, marketCatalog),

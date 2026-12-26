@@ -25,8 +25,8 @@ const relayedBy = (appId: string) =>
   });
 
 const admitted = (scope: OperationalScope) =>
-  readCatalogTaxCategoryAnswer({ productId: uuid('e5000000'), variantId: uuid('e6000000') }, scope, {
-    read: () => Effect.succeed({ outcome: 'NOT_STATED' as const }),
+  readCatalogTaxCategoryAnswer({ items: [{ productId: uuid('e5000000'), variantId: uuid('e6000000') }] }, scope, {
+    read: () => Effect.succeed({ items: [{ outcome: 'NOT_STATED' as const }] }),
   }).pipe(Effect.match({ onFailure: ({ _tag }) => _tag, onSuccess: () => 'admitted' as const }));
 
 it.effect('admits a person and the storefront edge, and neither another caller nor a machine key of its own', () =>
