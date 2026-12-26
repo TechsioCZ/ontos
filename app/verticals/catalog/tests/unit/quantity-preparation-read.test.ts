@@ -10,6 +10,7 @@ import {
 import type { QuantityPreparationRequest } from '../../shared/apis/quantity-preparation.ts';
 import { readQuantityPreparation, quantityPreparationRead } from '../../src/api/quantity-preparation.read.ts';
 
+const mustNotRead = () => Effect.die('must not read');
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const selection = {
   productRef: {
@@ -55,7 +56,7 @@ describe('Catalog governed Quantity preparation', () => {
 
   it.effect('rejects a foreign Product before owner-local persistence', () =>
     Effect.gen(function* rejectsForeignProduct() {
-      const services = { prepare: () => Effect.die('must not read') };
+      const services = { prepare: mustNotRead, prepareTogether: mustNotRead };
       const failure = yield* readQuantityPreparation(request, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', services).pipe(
         Effect.flip,
       );
