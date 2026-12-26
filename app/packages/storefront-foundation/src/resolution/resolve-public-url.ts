@@ -500,16 +500,24 @@ export const registryPageLayer = Layer.unwrap(
       direct: boolean,
     ): Effect.fn.Return<ProductNavigation | undefined, UrlRefusal, TargetOwners> {
       if (response !== undefined && Predicate.isTagged(response.page, 'FOUND')) {
-        // The authenticated resource already evaluated disclosure and the exact selection.
-        const { navigationHint, variantId } = response.page;
-        if (variantId === undefined) {
+        // The authenticated resource already evaluated disclosure, so only now may a link that names no Variant say so.
+        const { navigationHint, product, variantId } = response.page;
+        if (destination.target.kind !== 'PRODUCT') {
+          return undefined;
+        }
+        if (asked.query.variant.kind === 'ABSENT') {
           return navigationHint === undefined ? undefined : { navigationHint };
         }
-        const selectedVariant = decodeVariantParameter(profile.application, { kind: 'PRESENT', value: variantId });
-        if (Option.isNone(selectedVariant) || destination.target.kind !== 'PRODUCT') {
-          return yield* refuse({ reason: 'INVALID_SELECTION' });
+        const named = decodeVariantParameter(profile.application, asked.query.variant);
+        if (Option.isNone(named)) {
+          const canonicalProduct = Option.getOrUndefined(canonicalUrlOn(profile, destination));
+          return yield* refuse(withOptional({ reason: 'INVALID_SELECTION' }, 'canonicalProduct', canonicalProduct));
         }
-        return { selection: { kind: 'EXACT_VARIANT', variantRef: selectedVariant.value } };
+        // A redirect skips the page reads. Confirm membership here too, before releasing a Location.
+        if (variantId !== named.value.resourceId || product?.variants.some((v) => v.variantId === variantId) !== true) {
+          return yield* refuse({ reason: 'OWNER_RESPONSE_MISMATCH' });
+        }
+        return { selection: { kind: 'EXACT_VARIANT', variantRef: named.value } };
       }
       if (direct && plainProduct(asked, destination)) {
         return undefined;

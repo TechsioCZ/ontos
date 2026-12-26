@@ -32,6 +32,11 @@ const tenantId = '0198c000-0000-7000-8000-000000000001';
 export const productId = '11111111-1111-4111-8111-111111111111';
 export const variantId = '22222222-2222-4222-8222-222222222222';
 export const unitId = '33333333-3333-4333-8333-333333333333';
+export const secondVariantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+export const secondUnitId = '66666666-6666-4666-8666-666666666666';
+export const foreignVariantId = '55555555-5555-4555-8555-555555555555';
+/** A well-formed Variant this world answers as FOUND without confirming the selection, which the real API never does. */
+export const unconfirmedVariantId = '44444444-4444-4444-8444-444444444444';
 const identity = {
   storefrontAppId: 'reference-shop',
   storefrontApplicationId: '0198c000-0000-7000-8000-000000000003',
@@ -63,6 +68,7 @@ const profileOf = (
   homepageUses: readonly string[],
   designation: { readonly xDefaultLanguage?: WorldLanguage },
   unassigned: number,
+  variantParameter: string,
 ) =>
   Schema.decodeUnknownSync(StorefrontDeploymentProfileSchema)({
     application: identity,
@@ -92,12 +98,23 @@ const profileOf = (
       })),
     ],
     profileVersion: 1,
-    queryClasses: { measurementParameters: ['gclid'], measurementPrefixes: ['utm_'], variantParameter: 'variant' },
+    queryClasses: { measurementParameters: ['gclid'], measurementPrefixes: ['utm_'], variantParameter },
     ...designation,
     reservedPaths: ['/health'],
   });
 
 const uuid = (n: number): string => `0198c000-0000-7000-8000-${String(n).padStart(12, '0')}`;
+
+const variantsOf = (id: string) => {
+  if (id === productId) {
+    return [
+      { name: 'Základní', unitId, unitLabel: 'ks', variantId },
+      { name: 'Sada', unitId: secondUnitId, unitLabel: 'bal', variantId: secondVariantId },
+    ];
+  }
+  // The first linked Product (jiny-0) owns the foreign Variant.
+  return id === uuid(100) ? [{ name: 'Jiná', unitId, unitLabel: 'ks', variantId: foreignVariantId }] : [];
+};
 
 const productRefOf = (resourceId: string) => ({
   moduleId: 'commerce.catalog',
@@ -140,6 +157,8 @@ export interface ProductWorldOptions {
   readonly movedTo?: string;
   /** The public name every language's Product page starts with. */
   readonly name?: string;
+  /** How the API says a navigation hint was used; it is stated only where no exact Variant is asked for. */
+  readonly navigationHint?: 'APPLIED' | 'NOT_APPLIED';
   /** A valid Product by ID, missing the requested localized representation. */
   readonly plainProduct?: boolean;
   /** The text the Product's Content starts with. */
@@ -147,6 +166,7 @@ export interface ProductWorldOptions {
   readonly unassigned?: number;
   /** The Content uses of Product pages; each is read once. */
   readonly uses?: readonly string[];
+  readonly variantParameter?: string;
   readonly xDefaultLanguage?: WorldLanguage;
 }
 
@@ -184,14 +204,23 @@ export const productWorld = ({
   links = 0,
   movedTo,
   name = 'Vrtačka',
+  navigationHint,
   plainProduct = false,
   text = 'Text ',
   unassigned = 0,
   uses = ['product-description'],
+  variantParameter = 'variant',
   xDefaultLanguage,
 }: ProductWorldOptions = {}) => {
   const designation = xDefaultLanguage === undefined ? {} : { xDefaultLanguage };
-  const profile: StorefrontDeploymentProfile = profileOf(languages, uses, homepageUses, designation, unassigned);
+  const profile: StorefrontDeploymentProfile = profileOf(
+    languages,
+    uses,
+    homepageUses,
+    designation,
+    unassigned,
+    variantParameter,
+  );
   const slugOf = (language: WorldLanguage) =>
     language === 'cs' ? (movedTo ?? LANGUAGES.cs.product) : LANGUAGES[language].product;
   const placed = languages.flatMap((language) => {
@@ -246,13 +275,17 @@ export const productWorld = ({
           locale,
           name: `${publicName} ${language}`,
           productId: resourceId,
-          variants: [{ name: 'Základní', unitId, unitLabel: 'ks', variantId }],
+          variants: variantsOf(resourceId),
         },
       ),
     );
   };
   /** The text of every published Content of this world, in the language and use asked for. */
-  const publishedText = (seen: SeenRequest) => ({
+  const publishedText = (
+    seen: SeenRequest,
+    language = seen.url.searchParams.get('language') ?? 'cs',
+    useKey = seen.url.pathname.split('/').at(-1) ?? '',
+  ) => ({
     blocks: [
       {
         blockId: 'intro',
@@ -265,25 +298,44 @@ export const productWorld = ({
       hiddenIds.has(id)
         ? []
         : placed.flatMap((entry) =>
-            entry.language === seen.url.searchParams.get('language') &&
-            entry.target.kind === 'PRODUCT' &&
-            entry.target.productId === id
+            entry.language === language && entry.target.kind === 'PRODUCT' && entry.target.productId === id
               ? [{ productId: id, url: `https://${host}${entry.path}` }]
               : [],
           ),
     ),
-    language: seen.url.searchParams.get('language') ?? 'cs',
-    useKey: seen.url.pathname.split('/').at(-1) ?? '',
+    language,
+    useKey,
   });
+  /** The Product's own texts of the uses a localized read names, as the API adds them to the one answer. */
+  const productTexts = (seen: SeenRequest, language: WorldLanguage) =>
+    (seen.url.searchParams.get('productUses')?.split(',') ?? []).map((use) => {
+      const separator = use.indexOf(':');
+      return {
+        content: documented(
+          'contents.product-read',
+          200,
+          { language: 'cs-CZ' },
+          publishedText(seen, language, use.slice(separator + 1)),
+        ),
+        contentScope: use.slice(0, separator),
+      };
+    });
   const reply = (resource: Readonly<Record<string, Schema.Json>>) =>
     json(200, {
       hostRevision: 1,
       indexable: true,
+      variantParameter,
       ...designation,
       context: documented('context.read', 200),
       ...resource,
     });
   const localizedProduct = (seen: SeenRequest, language: WorldLanguage, id: string) => {
+    const variants = variantsOf(id);
+    const asked = seen.url.searchParams.get('variantId');
+    const choice = variants.find((variant) => variant.variantId === asked);
+    if (asked !== null && asked !== unconfirmedVariantId && choice === undefined) {
+      return null;
+    }
     const product = documented(
       PRODUCT_DETAIL,
       200,
@@ -292,23 +344,27 @@ export const productWorld = ({
         locale: LANGUAGES[language].locale,
         name: `${publicName} ${language}`,
         productId: id,
-        variants: [{ name: 'Základní', unitId, unitLabel: 'ks', variantId }],
+        variants,
       },
     );
-    if (seen.url.searchParams.get('variantId') !== variantId) {
-      return { product };
+    if (choice === undefined) {
+      return navigationHint === undefined ? { product } : { navigationHint, product };
     }
-    const selected = { product, variantId };
+    const selected = { product, variantId: choice.variantId };
     if (!seen.url.searchParams.has('quantity')) {
       return selected;
     }
     const quantity = askedQuantity(seen);
+    const purchase = { unitId: choice.unitId, variantId: choice.variantId };
     const price = changedAmount === undefined ? { quantity } : { amount: changedAmount, quantity };
     return {
       ...selected,
       purchase: {
-        availability: documented('products.availability', 200, undefined, { availability: stockOf(quantity) }),
-        price: documented('products.price', 200, undefined, { price }),
+        availability: documented('products.availability', 200, undefined, {
+          availability: { ...stockOf(quantity), ...purchase },
+          productId: id,
+        }),
+        price: documented('products.price', 200, undefined, { price: { ...price, ...purchase }, productId: id }),
       },
     };
   };
@@ -403,10 +459,15 @@ export const productWorld = ({
           }));
           return reply({ ...found, alternates: { entries, revision, status: alternateStatus }, entries: homepage });
         }
+        const localized = localizedProduct(seen, row.language, row.target.productId);
+        if (localized === null) {
+          return reply({ _tag: 'UNKNOWN' });
+        }
         return reply({
           ...found,
-          ...localizedProduct(seen, row.language, row.target.productId),
+          ...localized,
           alternates: { entries, revision, status: alternateStatus },
+          texts: productTexts(seen, row.language),
         });
       },
     ],
