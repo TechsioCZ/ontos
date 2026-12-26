@@ -130,8 +130,8 @@ export const malformedSetPage = (patch: Partial<EncodedResponse>): PublishedCont
 
 const decodePublished = Schema.decodeUnknownSync(PublishedContentResponseSchema);
 
-export const publishedUse = (n: number, language = 'cs', position = 7): PublishedContentResponse =>
-  decodePublished({
+export const publishedUse = (n: number, language = 'cs', position = 7) => {
+  const response = decodePublished({
     blocks: [],
     catalogVerification: 'NOT_VERIFIED_BY_CONTENT',
     changePosition: position,
@@ -146,6 +146,11 @@ export const publishedUse = (n: number, language = 'cs', position = 7): Publishe
     titleSubjects: [],
     use: { useKey: 'about-us' },
   });
+  if (response.outcome !== 'PUBLISHED') {
+    throw new Error('Expected a published page');
+  }
+  return response;
+};
 
 /** A published feed description of one Variant, written for the Storefront of an application. */
 export const publishedFeedText = (
@@ -193,13 +198,14 @@ export const unpublishedUse = (
     | 'SELECTED_NOT_PUBLISHED'
     | 'SELECTED_WITHDRAWN',
   position = 7,
+  content = 60,
 ): PublishedContentResponse =>
   outcome === 'SELECTED_NOT_PUBLISHED' || outcome === 'SELECTED_WITHDRAWN'
     ? decodePublished({
         changePosition: position,
-        contentRef: refs(60).contentRef,
+        contentRef: refs(content).contentRef,
         outcome,
-        variantRef: refs(60).variantRef,
+        variantRef: refs(content).variantRef,
       })
     : decodePublished({ changePosition: position, outcome });
 

@@ -1,5 +1,7 @@
 import type { PublishedContentRequest } from '@app/content-contracts/published-content';
-import { Effect, Layer, Match, Order, Predicate, Result, Schema } from 'effect';
+import { PublishedContentResponseSchema } from '@app/content-contracts/published-content';
+import { targetOfContext } from '@app/content-contracts/scope';
+import { Effect, Layer, Option, Order, Predicate, Result, Schema } from 'effect';
 import type { DateTime } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -7,13 +9,13 @@ import { ApplicationRefSchema } from '../../../src/domain/context.ts';
 import type { ApplicationRef } from '../../../src/domain/context.ts';
 import { decodeSetCursor } from '../../../src/owners/content/cursor.ts';
 import { translateSetFailure } from '../../../src/owners/content/published-content-set.ts';
-import { publishedContentRequestOf, translatePublishedContent } from '../../../src/owners/content/published-content.ts';
-import type { ContentReadScope } from '../../../src/owners/content/scope.ts';
+import { OwnerReadAuthority } from '../../../src/owners/authority.ts';
+import { contentOwnerPortsWith } from '../../../src/owners/content/ports.ts';
 import { ContentSelectionPort } from '../../../src/ports/content-selection.ts';
 import { OpaqueCursorSchema } from '../../../src/ports/outcomes.ts';
 import { SiteScopesPort } from '../../../src/ports/site-scopes.ts';
 import { intakeChangeSignals } from '../../../src/refresh/signals.ts';
-import { SitemapContentReadPort } from '../../../src/sitemap/content-read.ts';
+import { delivery as buildDelivery } from '../../support/owner-call-counts.fixture.ts';
 import {
   acceptanceServices,
   buildersOver,
@@ -33,7 +35,7 @@ import {
   siteOf,
   workerRun,
 } from '../../support/acceptance-world.fixture.ts';
-import { midPage, publishedUse, unpublishedUse } from '../../support/content-owner.fixture.ts';
+import { midPage, publishedUse } from '../../support/content-owner.fixture.ts';
 import type { LifecycleWorld } from '../../support/lifecycle-world.fixture.ts';
 import { testEvidence, testOwnerPorts } from '../../support/owner-ports.fixture.ts';
 import { instantIn } from '../../support/real-time.fixture.ts';
@@ -141,49 +143,34 @@ const onSlovakHost = (address: WorldAddress): WorldAddress => ({
 /** An address owner's inventory of these pages, answered in pages of three. */
 const factsOf = (pages: readonly WorldAddress[]) => ({ sitemap: { ...siteOf(pages).sitemap, pageSize: 3 } });
 
-const scopeOf = Match.type<Extract<Parameters<typeof keyOf>[0], { readonly _tag: 'ContentRoute' }>['scope']>().pipe(
-  Match.withReturnType<ContentReadScope>(),
-  Match.tag('TenantContentScope', () => 'TENANT'),
-  Match.tag('ChannelContentScope', () => 'CHANNEL'),
-  Match.tag('StorefrontContentScope', () => 'STOREFRONT'),
-  Match.exhaustive,
-);
-
-/**
- * A Content owner answering the published read of a page. Each request names the expected Content, the answers are ones
- * `content-contracts` accepts and the D27 translation turns them into the port's outcome.
- */
-const contentOwner = (tenantId: string, published: ReadonlySet<string>, asked: PublishedContentRequest[]) =>
-  Layer.succeed(SitemapContentReadPort, {
-    publishedRead: (application, channel, route, tag) =>
+/** Run the production point reader over Content answers for the pinned page, varying only the reply. */
+const contentOwner = (published: ReadonlySet<string>, asked: PublishedContentRequest[], crossed = false) =>
+  contentOwnerPortsWith({
+    changes: () => Effect.die('Unexpected changes read'),
+    published: (request) =>
       Effect.gen(function* publishedRead() {
-        const scope = scopeOf(route.scope);
-        const request = Result.getOrThrow(
-          publishedContentRequestOf(scope, application, channel, {
-            expectedContentRef: {
-              moduleId: 'commerce.content',
-              resourceId: route.contentId,
-              resourceType: 'commerce.content.content',
-              tenantId,
-            },
-            language: tag,
-            use: { useKey: route.pageUse },
-          }),
-        );
         asked.push(request);
-        const response = published.has(route.contentId)
-          ? publishedUse(1, tag)
-          : unpublishedUse('SELECTED_NOT_PUBLISHED');
-        const outcome = translatePublishedContent({
-          expectedContent: true,
-          now: yield* instantIn(0),
-          response,
-          scope,
-        });
-        return Predicate.isTagged(outcome, 'Usable')
-          ? { _tag: 'Usable' as const, evidence: outcome.evidence, value: 'READABLE' as const }
-          : outcome;
+        const contentRef = request.expectedContentRef;
+        const pageAnswer = publishedUse(1, request.language);
+        if (contentRef === undefined) {
+          return yield* Effect.die('Expected a pinned page');
+        }
+        const { tenantId } = contentRef;
+        const variantRef = { ...pageAnswer.variantRef, tenantId };
+        return yield* Schema.decodeUnknownEffect(PublishedContentResponseSchema)(
+          published.has(contentRef.resourceId)
+            ? {
+                ...pageAnswer,
+                contentRef,
+                matchedTarget: crossed ? { kind: 'TENANT' } : targetOfContext(request.context),
+                revisionRef: { ...pageAnswer.revisionRef, tenantId },
+                use: request.use,
+                variantRef,
+              }
+            : { changePosition: 7, contentRef, outcome: 'SELECTED_NOT_PUBLISHED', variantRef },
+        ).pipe(Effect.orDie);
       }),
+    set: () => Effect.die('The test supplies the set separately'),
   });
 
 /** The published Content set in two pages, the first of them empty and not the last. */
@@ -430,14 +417,23 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
             const published = new Set([Predicate.isTagged(privacy, 'ContentRoute') ? privacy.contentId : '']);
             const asked: PublishedContentRequest[] = [];
             const setPages: (string | undefined)[] = [];
-            const inputs = Layer.mergeAll(
-              ownerInputs({ sitemap: { ...siteOf(pages).sitemap } }),
-              contentSetInTwoPages(content, setPages),
-              contentOwner(tenantId, published, asked),
-            );
+            const inputsFor = (crossed: boolean) =>
+              Layer.mergeAll(
+                ownerInputs(siteOf(pages)),
+                contentOwner(published, asked, crossed),
+                contentSetInTwoPages(content, setPages),
+              );
+            const inputs = inputsFor(false);
+            const authority = Option.some({ _tag: 'Delivery' as const, context: { ...buildDelivery, tenantId } });
             const expectedRefs = () => asked.map((request) => request.expectedContentRef?.resourceId ?? '');
 
-            expect((yield* rebuild(world, target, inputs)).outcome).toBe('ISSUED');
+            const build = (crossed: boolean) =>
+              rebuild(world, target, inputsFor(crossed)).pipe(Effect.provideService(OwnerReadAuthority, authority));
+            expect(yield* build(true)).toMatchObject({ outcome: 'NOT_STAGED', reason: 'MANDATORY_FACT_UNVERIFIABLE' });
+            expect(yield* issuances(world, target)).toBe(0);
+            asked.length = 0;
+            setPages.length = 0;
+            expect((yield* build(false)).outcome).toBe('ISSUED');
             // The empty page is followed, both uses are asked with their expected Content, and the absent one is left
             // out without stopping the Storefront context.
             expect(setPages).toContain('second');
@@ -491,7 +487,10 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
             expect(reading).toEqual([undefined, 'page-2', 'page-2']);
             expect((yield* admit(world, target)).result.outcome).toBe('ADMITTED');
             asked.length = 0;
-            expect((yield* workerRun(world, target, buildersOver(world, inputs))).outcome).toBe('ISSUED');
+            const retried = yield* workerRun(world, target, buildersOver(world, inputs)).pipe(
+              Effect.provideService(OwnerReadAuthority, authority),
+            );
+            expect(retried.outcome).toBe('ISSUED');
             // Every use is read again, the one that was absent before included, and only then is the page listed.
             expect(new Set(expectedRefs()).size).toBe(2);
             expect(yield* listedIn(download, target)).toEqual(urlsOf(pages));

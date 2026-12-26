@@ -48,6 +48,13 @@ import { feedContext, otherApplication } from '../domain/fixtures.ts';
 
 const { application, channel } = feedContext();
 const tenantId = contentId(900);
+const feedVariant = uuid(11);
+const variantReference = {
+  moduleId: 'commerce.catalog',
+  resourceId: feedVariant,
+  resourceType: 'commerce.catalog.variant',
+  tenantId,
+};
 
 const delivery: OutboxWorkerHandlerContext = {
   attemptNumber: 1,
@@ -267,6 +274,42 @@ describe('Content ports over the governed Reads (#1722, #2230)', () => {
       ]);
     }),
   );
+
+  it.effect('requires the pinned sitemap page, exact selection and delivering Tenant in the point answer', () =>
+    Effect.gen(function* crossedPage() {
+      const read = readRoute({
+        ...route,
+        scope: { _tag: 'StorefrontContentScope', channel, storefrontAppId: application.storefrontAppId },
+      });
+      const page = publishedUse(1);
+      const matchedTarget = { channel, kind: 'STOREFRONT' as const, storefrontAppId: application.storefrontAppId };
+      const exact = { ...page, matchedTarget };
+      const decode = Schema.decodeUnknownSync(PublishedContentResponseSchema);
+      const control = world({ body: published(decode(exact)) });
+      expectTagged(yield* provided(control, read), 'Usable', { value: 'READABLE' });
+      const foreign = contentId(901);
+      const other = { ...matchedTarget, storefrontAppId: otherApplication.storefrontAppId };
+      for (const response of [
+        { ...exact, matchedTarget: other },
+        { ...exact, matchedTarget: { channel, kind: 'CHANNEL' } },
+        { ...exact, scope: other },
+        { ...exact, scope: { channel: 'B2B', kind: 'CHANNEL' } },
+        { ...exact, language: 'de' },
+        { ...exact, use: { useKey: 'delivery' } },
+        { ...exact, subject: variantReference },
+        { ...exact, use: { ...page.use, subject: variantReference } },
+        { ...exact, contentRef: { ...page.contentRef, tenantId: foreign } },
+        { ...exact, revisionRef: { ...page.revisionRef, tenantId: foreign } },
+        { ...exact, variantRef: { ...page.variantRef, tenantId: foreign } },
+        { ...unpublishedUse('SELECTED_WITHDRAWN'), contentRef: { ...page.contentRef, tenantId: foreign } },
+        unpublishedUse('SELECTED_NOT_PUBLISHED'),
+      ]) {
+        const owners = world({ body: published(decode(response)) });
+        expectTagged(yield* provided(owners, read), 'Unverifiable', { reason: 'OWNER_CONFLICT' });
+        expect(owners.asked).toEqual(control.asked);
+      }
+    }),
+  );
 });
 
 const variantId = contentId(21);
@@ -360,13 +403,6 @@ describe('The approved feed description of a Variant (#1730)', () => {
   );
 });
 
-const feedVariant = uuid(11);
-const variantReference = {
-  moduleId: 'commerce.catalog',
-  resourceId: feedVariant,
-  resourceType: 'commerce.catalog.variant',
-  tenantId,
-};
 const heading = (text: string) => [block(1, { level: 2, text, type: 'heading' })];
 
 const CATALOG = { brandName: 'Acme', description: 'Catalog text.', gtin: '4006381333931', name: 'Desk' };
