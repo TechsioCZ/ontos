@@ -8,7 +8,7 @@ import { CATALOG_DOCUMENT_DOWNLOAD_WORKLOAD } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { ConfigProvider, Effect, Predicate, Schema, Stream } from 'effect';
+import { ConfigProvider, Effect, Exit, Predicate, Schema, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -21,7 +21,17 @@ import { makeCompositionSnapshot } from '../fixtures/application-composition.ts'
 import { templateDatabaseLayer } from '../support/access-admin-real-gate-fixture.ts';
 import { MEDIA_CAPABILITIES, withMediaE2eWorld } from '../support/core-media-e2e-fixture.ts';
 import type { E2eActor, MediaE2eWorld, ShellEdge } from '../support/core-media-e2e-fixture.ts';
-import { bytesOf, downloadOf, metadataOf, putBytes, refOf, reserve } from '../support/core-media-e2e-steps.ts';
+import {
+  bytesOf,
+  downloadOf,
+  metadataOf,
+  patternBytes,
+  putBytes,
+  refOf,
+  reserve,
+  rowOf,
+  simulateRecordedPin,
+} from '../support/core-media-e2e-steps.ts';
 
 /*
  * EVIDENCE: INTEGRATION EXECUTED (#1791). The two real HTTP routes of the first document owner path on the production
@@ -221,15 +231,71 @@ const catalogAssetOf = (tenantId: string, mediaAssetId: string, documentId: stri
   mediaAssetRef: refOf(tenantId, mediaAssetId),
 });
 
-const catalogClientOf =
+const catalogStreamOf =
   (edge: ShellEdge, tenantId: string, apiKey: string) =>
   (mediaAssetId: string, documentId = DOCUMENT_A) =>
     fetchCatalogDocumentBytes(catalogAssetOf(tenantId, mediaAssetId, documentId), 'e2e-catalog-client').pipe(
-      Effect.flatMap((stream) => Stream.runCollect(stream)),
-      Effect.map((chunks) => Buffer.concat(chunks)),
       Effect.provide(FetchHttpClient.layer),
       Effect.provideService(ConfigProvider.ConfigProvider, catalogDeployment(edge, apiKey)),
     );
+
+const catalogClientOf =
+  (edge: ShellEdge, tenantId: string, apiKey: string) =>
+  (mediaAssetId: string, documentId = DOCUMENT_A) =>
+    catalogStreamOf(
+      edge,
+      tenantId,
+      apiKey,
+    )(mediaAssetId, documentId).pipe(
+      Effect.flatMap(Stream.runCollect),
+      Effect.map((chunks) => Buffer.concat(chunks)),
+    );
+
+/** A waiting caller can use the document only after consuming the whole response from the production client. */
+const checkWaitingClient = Effect.fn('CoreMediaE2e.waitingClient')(function* checkWaitingClient(
+  ctx: Parameters<typeof observeOutcome>[0],
+  edge: ShellEdge,
+  world: MediaE2eWorld,
+  apiKey: string,
+  id: string,
+  content: Uint8Array,
+) {
+  const request = catalogStreamOf(edge, world.tenantId, apiKey)(id);
+  let uses = 0;
+  let received = 0;
+  const count = (chunk: Uint8Array) =>
+    Effect.sync(() => {
+      received += chunk.byteLength;
+    });
+  const consume = Effect.gen(function* consume() {
+    // The production helper yields a stream only on 200. A refused head must fail the scenario.
+    const stream = yield* request;
+    received = 0;
+    return yield* stream.pipe(
+      Stream.tap(count),
+      Stream.runCollect,
+      Effect.map((chunks) => {
+        uses += 1;
+        return Buffer.concat(chunks);
+      }),
+      Effect.exit,
+    );
+  });
+  const healthy = yield* consume;
+  observeContent(ctx, 'document used after completion', content, yield* healthy);
+  observeOutcome(ctx, 'uses after clean end', 1, uses);
+  const damaged = content.map((byte, index) => (index === content.length - 1 ? (byte + 1) % 256 : byte));
+  yield* world.replaceStoredObject(id, damaged);
+  const corrupt = yield* consume;
+  observeOutcome(
+    ctx,
+    'Catalog accepted a 200 then received an incomplete prefix',
+    true,
+    received > 0 && received < content.byteLength,
+  );
+  observeOutcome(ctx, 'Catalog body failed', true, Exit.isFailure(corrupt));
+  observeOutcome(ctx, 'uses after corrupt tail', 1, uses);
+});
 
 const catalogCheckOf =
   (edge: ShellEdge, tenantId: string, apiKey: string) =>
@@ -300,13 +366,13 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 const edge = yield* world.shell;
 
                 const content = bytesOf('the datasheet of one product');
-                const upload = Effect.fn(function* uploadReady(key: string) {
-                  const { mediaAssetRef } = yield* reserve(world, uploader, content, { idempotencyKey: key });
+                const upload = Effect.fn(function* uploadReady(key: string, bytes = content) {
+                  const { mediaAssetRef } = yield* reserve(world, uploader, bytes, { idempotencyKey: key });
                   observeOutcome(
                     ctx,
                     `byte upload of the ${key} asset`,
                     200,
-                    (yield* putBytes(edge, uploader, mediaAssetRef.resourceId, content)).status,
+                    (yield* putBytes(edge, uploader, mediaAssetRef.resourceId, bytes)).status,
                   );
                   return mediaAssetRef.resourceId;
                 });
@@ -361,6 +427,68 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 const readable = catalogCheckOf(edge, world.tenantId, catalogKey);
                 observeOutcome(ctx, 'Catalog check of the linked asset', true, yield* readable(linked));
                 observeOutcome(ctx, 'Catalog check of an unlinked asset', false, yield* readable(unlinked));
+                // The same check on an object the store no longer proves to be the confirmed one (CONTROLLED FAULT
+                // INJECTION: out-of-band replacement, then the recorded pin removed). Its own asset, so nothing else moves.
+                const swapped = yield* upload('swapped');
+                const linkSwapped = { ...link, idempotencyKey: 'link-swapped', mediaAssetId: swapped };
+                observeOutcome(
+                  ctx,
+                  'link of the asset to be replaced',
+                  200,
+                  yield* linkStatus(edge, owner, world, linkSwapped),
+                );
+                observeOutcome(ctx, 'Catalog check before the replacement', true, yield* readable(swapped));
+                const refusedCheck = Effect.fn(function* refusedCheck(when: string) {
+                  const before = yield* rowOf(world, swapped);
+                  const failure = yield* Effect.flip(readable(swapped));
+                  observeOutcome(ctx, `Catalog check ${when}, reason`, 'REFUSED', failure.reason);
+                  observeOutcome(ctx, `Catalog check ${when}, status`, 503, failure.status ?? 'MISSING');
+                  const headers = yield* edge.request({
+                    actor: owner,
+                    method: 'HEAD',
+                    path: `/core/media/assets/${swapped}/content`,
+                  });
+                  observeOutcome(ctx, `person HEAD ${when}`, 204, headers.status);
+                  observeOutcome(ctx, `person HEAD body bytes ${when}`, 0, headers.bytes.byteLength);
+                  const row = yield* rowOf(world, swapped);
+                  expect(row).toEqual(before);
+                  observeOutcome(ctx, `row ${when}`, 'ready', row?.processing_status ?? 'MISSING');
+                });
+                yield* world.replaceStoredObject(
+                  swapped,
+                  content.map((byte, index) => (index === 3 ? (byte + 1) % 256 : byte)),
+                );
+                yield* refusedCheck('after a same length substitution');
+                yield* world.replaceStoredObject(swapped, content);
+                observeOutcome(ctx, 'Catalog check of the confirmed bytes again', true, yield* readable(swapped));
+                // Simulate a byte-identical restore whose original version id differs from the emulator's, then
+                // a legacy file with no recorded id. Both are readable after a fresh decision and full verification.
+                for (const [when, pin] of [
+                  ['after a restore with a new pin', 'prior-version'],
+                  ['without a recorded pin', null],
+                ] as const) {
+                  expect(yield* simulateRecordedPin(world, swapped, pin)).toHaveLength(1);
+                  yield* refusedCheck(when);
+                  const download = yield* downloadOf(edge, owner, swapped);
+                  observeOutcome(ctx, `person GET ${when}`, 200, download.status);
+                  observeContent(ctx, `person GET ${when}`, content, download.bytes);
+                }
+                // The full download hashes the bytes themselves, so the missing pin takes nothing away from it.
+                const withoutPin = yield* bytesFor(swapped, catalogKey);
+                observeOutcome(ctx, 'module download without a recorded pin', 200, withoutPin.status);
+                observeContent(ctx, 'module download without a recorded pin', content, withoutPin.bytes);
+
+                const large = patternBytes(786_433);
+                const waiting = yield* upload('waiting', large);
+                expect(
+                  yield* linkStatus(edge, owner, world, {
+                    ...link,
+                    idempotencyKey: 'link-waiting',
+                    mediaAssetId: waiting,
+                  }),
+                ).toBe(200);
+                yield* checkWaitingClient(ctx, edge, world, catalogKey, waiting, large);
+
                 // The link Catalog puts into a message opens only for a person who may download that exact asset now.
                 const { apiPrefix } = shellAuthenticationApiContract;
                 const opened = new URL(
@@ -615,12 +743,11 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 observeOutcome(ctx, 'disabled principal', 403, (yield* fetchWith('live')).status);
                 observeOutcome(ctx, 'disabled principal, Range', 403, (yield* fetchWith('live', 'bytes=4-')).status);
                 yield* principalOf('active');
-                observeOutcome(
-                  ctx,
-                  'principal active again, Range',
-                  200,
-                  (yield* fetchWith('live', 'bytes=4-')).status,
-                );
+                const resumed = yield* fetchWith('live', 'bytes=4-');
+                observeOutcome(ctx, 'principal active again, Range', 200, resumed.status);
+                observeContent(ctx, 'Range returns the whole document', content, resumed.bytes);
+                expect(resumed.headers.has('content-range')).toBe(false);
+                expect(resumed.headers.get('cache-control')).toBe('private, no-store');
                 yield* world.admin.unsafe(
                   `update core.principal_auth_bindings set status = 'revoked', revoked_at = now()
                    where principal_id = $1::uuid`,

@@ -17,7 +17,7 @@ import { SiteScopesPort } from '../../src/ports/site-scopes.ts';
 import { StorefrontContextPort } from '../../src/ports/storefront-context.ts';
 import { testOwnerPorts } from './owner-ports.fixture.ts';
 import { feedWorld, worldCategories } from './feed-world.fixture.ts';
-import type { WorldOffer } from './feed-world.fixture.ts';
+import type { WorldOffer, WorldOptions } from './feed-world.fixture.ts';
 import {
   sitemapChangePort,
   sitemapContentReadPort,
@@ -43,7 +43,7 @@ const sitemapPortsOf = (sitemap: SitemapWorld) =>
   }).pipe(Effect.provide(sitemapWorldPorts(sitemap)));
 
 /** What the feed world answers, read once. */
-const feedPortsOf = (offers: readonly WorldOffer[]) =>
+const feedPortsOf = (offers: readonly WorldOffer[], inventory: WorldOptions) =>
   Effect.gen(function* readFeedPorts() {
     return {
       availability: yield* AvailabilityPort,
@@ -57,15 +57,15 @@ const feedPortsOf = (offers: readonly WorldOffer[]) =>
       storefront: yield* StorefrontContextPort,
       text: yield* OfferTextPort,
     };
-  }).pipe(Effect.provide(feedWorld(offers)));
+  }).pipe(Effect.provide(feedWorld(offers, inventory)));
 
 /**
  * Every owner port in one layer, each question answered by the world that owns it: addresses, Content and route
  * disclosure by the sitemap world; the Catalog, the offer facts, the offer address and offer disclosure by the feed world.
  */
-const composedOwnerPorts = (sitemap: SitemapWorld, offers: readonly WorldOffer[]) =>
+const composedOwnerPorts = (sitemap: SitemapWorld, offers: readonly WorldOffer[], inventory: WorldOptions) =>
   Layer.unwrap(
-    Effect.all([sitemapPortsOf(sitemap), feedPortsOf(offers)]).pipe(
+    Effect.all([sitemapPortsOf(sitemap), feedPortsOf(offers, inventory)]).pipe(
       Effect.map(([fromSitemap, fromFeeds]) =>
         Layer.merge(
           testOwnerPorts({
@@ -108,9 +108,11 @@ export const composedBuilderInputs = (
   sitemap: SitemapWorld,
   offers: readonly WorldOffer[],
   configurations: ReadonlyMap<string, FeedConfiguration>,
+  /** How the Catalog answers for its inventory; a whole and established one when not given. */
+  inventory: WorldOptions = {},
 ) =>
   Layer.mergeAll(
-    composedOwnerPorts(sitemap, offers),
+    composedOwnerPorts(sitemap, offers, inventory),
     sitemapChangePort(),
     sitemapLocationPort(),
     worldCategories(offers),

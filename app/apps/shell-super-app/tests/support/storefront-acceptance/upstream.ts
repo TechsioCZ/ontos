@@ -4,26 +4,15 @@ import type { Repository } from './repository.ts';
 import { UpstreamKeySchema } from './scenario.ts';
 import type { UpstreamKey } from './scenario.ts';
 
-/*
- * The operations of other owners that D25 cannot do without and that are not published today. A scenario that needs one
- * is BLOCKED_UPSTREAM naming the operation and its owner issue, never FAIL and never a substitute. Where the OpenAPI
- * document the deployment serves can prove the absence it is read in this run, from the deployed Storefront API and
- * compared with the versioned file; otherwise the plan's own statement is the evidence, carries the date it was last
- * confirmed against the owner issue, and the report says so. A document that cannot be read is a defect of the run, never
- * a block: reading nothing proves no absence.
- */
-
+// A missing D24 operation blocks the row. A published capability still needs a runner and the right
+// fixtures (withheld.ts). The D24 document cannot decide whether a different owner serves a route.
 export interface UpstreamBlock {
   readonly detect:
-    | { readonly confirmedOn: string; readonly kind: 'declared'; readonly statement: string }
+    | { readonly blocked: boolean; readonly confirmedOn: string; readonly kind: 'declared'; readonly statement: string }
     | { readonly kind: 'openapi-absent'; readonly parameter?: string | undefined; readonly pathPattern: RegExp };
   readonly operation: string;
   readonly ownerIssues: readonly [number, ...number[]];
 }
-
-const planStatement = 'context.md lists this capability as blocked on its owner';
-/** The day the owner issues of the declared blocks were last read and found open. */
-const CONFIRMED_ON = '2026-12-11';
 
 const absentFromOpenApi = (pathPattern: RegExp, parameter?: string): UpstreamBlock['detect'] => ({
   kind: 'openapi-absent',
@@ -33,28 +22,19 @@ const absentFromOpenApi = (pathPattern: RegExp, parameter?: string): UpstreamBlo
 
 export const upstreamBlocks = {
   'availability-evidence': {
-    detect: {
-      confirmedOn: CONFIRMED_ON,
-      kind: 'declared',
-      statement: `The Availability read is a controlled owner answer, not a stock promise; ${planStatement} (#874).`,
-    },
-    operation: 'Availability evidence a storefront may show as a stock claim',
-    ownerIssues: [874],
+    detect: absentFromOpenApi(/\/products\/[^/]+\/variants\/[^/]+\/availability$/u),
+    operation: 'Informational availability for the selected Variant, quantity and unit',
+    ownerIssues: [874, 2354],
   },
   'b2b-browse': {
-    detect: {
-      confirmedOn: CONFIRMED_ON,
-      kind: 'declared',
-      statement:
-        'B2B and signed-in Product browse and price are not published by D24 (an undecided owner question tracked in #1562 section J3).',
-    },
-    operation: 'B2B or signed-in Product browse and price read',
-    ownerIssues: [1562],
+    detect: absentFromOpenApi(/\/b2b-products\/[^/]+\/variants\/[^/]+\/price$/u),
+    operation: 'Public B2B Variant price',
+    ownerIssues: [1562, 2377],
   },
   'category-public-read': {
     detect: absentFromOpenApi(/\/(?:product-)?categories\b/u),
     operation: 'GET /storefront/v1/product-categories (the public Product Category read)',
-    ownerIssues: [451, 700, 1422],
+    ownerIssues: [451, 700, 1422, 2373],
   },
   'guest-purchase-proof': {
     // A purchase needs a cart or an order operation of the Storefront API: while none is published there is no proof.
@@ -63,9 +43,14 @@ export const upstreamBlocks = {
     ownerIssues: [895, 1419],
   },
   'media-bytes': {
-    detect: absentFromOpenApi(/\/(?:media|images|assets)\b/u),
-    operation: 'a public Media bytes read of the Storefront API',
-    ownerIssues: [1428, 1422],
+    detect: {
+      blocked: false,
+      confirmedOn: '2026-12-26',
+      kind: 'declared',
+      statement: 'Core Media serves granted Content images at GET /core/media/public/{publicId} on the Shell (#2293).',
+    },
+    operation: 'Public Content image delivery by Core Media',
+    ownerIssues: [2293, 2357, 2369],
   },
   'scoped-content-read': {
     detect: absentFromOpenApi(/\/contents?\b/u, 'contentScope'),
@@ -169,8 +154,8 @@ export const detectUpstream = Effect.fn('StorefrontAcceptance.detectUpstream')(f
     findings.set(
       key,
       Match.value(how).pipe(
-        Match.discriminator('kind')('declared', ({ confirmedOn, statement }): UpstreamFinding => ({
-          blocked: true,
+        Match.discriminator('kind')('declared', ({ blocked, confirmedOn, statement }): UpstreamFinding => ({
+          blocked,
           evidence: { detail: `${statement} Last confirmed ${confirmedOn}.`, kind: 'DECLARED' },
         })),
         Match.discriminator('kind')('openapi-absent', (absent) =>

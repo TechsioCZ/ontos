@@ -1,17 +1,15 @@
 import type { PublishedContentResponse } from '@app/content-contracts/published-content';
 import { Match, Option, Predicate } from 'effect';
-import type { DateTime } from 'effect';
 
-import type { LanguageTag } from '../../domain/identifiers.ts';
 import type { OfferTextOutcome } from '../../ports/offer-text.ts';
 import { translatePublishedContent } from './published-content.ts';
+import type { PublishedContentRead } from './published-content.ts';
 
 /*
- * The approved feed description of one Variant (#1730, D23): Content's published Read of the use kept for product feeds,
- * with the Variant as its subject, in the Storefront context of the application. Publishing under that use is the
- * application's approval of the wording. Only a text that is wholly headings, paragraphs and bullet lists is taken, and
- * whole: a text with anything else cannot be written into a feed without changing what it says, so none of it is used.
- * No link address is ever carried, only the words of a link.
+ * D27 uses the published description selected for this standalone Variant, Storefront, use and language.
+ * The product owner, Catalog and D27 still need to decide whether publication approves this wording (#2368).
+ * Only headings, paragraphs and bullet lists are supported. Any other block rules out the whole text.
+ * Links contribute their words only.
  */
 
 /** The use a Tenant publishes a Variant's feed description under. */
@@ -39,31 +37,16 @@ const plainTextOf = (blocks: readonly Block[]): Option.Option<string> =>
     Option.filter((text) => text !== ''),
   );
 
-export interface OfferTextRead {
-  readonly language: LanguageTag;
-  readonly now: DateTime.Utc;
-  readonly response: PublishedContentResponse;
-  /** The subject the use was asked for. */
-  readonly variantId: string;
-}
-
-export const translateOfferText = ({ language, now, response, variantId }: OfferTextRead): OfferTextOutcome => {
-  const use = translatePublishedContent({ expectedContent: false, now, response, scope: 'STOREFRONT' });
+export const translateOfferText = (read: PublishedContentRead): OfferTextOutcome => {
+  const use = translatePublishedContent(read);
   // Only a published answer is usable; every other one is Content's own statement, handed on as it is.
   if (!Predicate.isTagged(use, 'Usable')) {
     return use;
   }
-  if (response.outcome !== 'PUBLISHED') {
+  if (read.response.outcome !== 'PUBLISHED') {
     return { _tag: 'Unverifiable', reason: 'OWNER_CONFLICT' };
   }
-  if (response.language !== language || response.use.subject?.resourceId !== variantId) {
-    return {
-      _tag: 'Unverifiable',
-      detail: 'Content answered for another language or subject than asked',
-      reason: 'OWNER_CONFLICT',
-    };
-  }
-  return Option.match(plainTextOf(response.blocks), {
+  return Option.match(plainTextOf(read.response.blocks), {
     onNone: (): OfferTextOutcome => ({ _tag: 'Absent', evidence: use.evidence, reason: 'NOT_ELIGIBLE' }),
     onSome: (text): OfferTextOutcome => ({ _tag: 'Usable', evidence: use.evidence, value: { text } }),
   });

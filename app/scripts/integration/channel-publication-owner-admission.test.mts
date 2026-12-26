@@ -1,16 +1,40 @@
 import { randomUUID } from 'node:crypto';
 
+import { ReadRuntime } from '@app/core-runtime';
+import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { staffAuthenticationNamespaceRegistryLayer } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { defineOutboxWorkerEntry, extractOutboxWorkerSubscriptions } from '@app/core-runtime/outbox/worker';
 import type { GatewayTrustedPrincipalContext } from '@app/shared-contracts';
-import { ConfigProvider, DateTime, Deferred, Effect, Layer, Match, Predicate, Ref, Schedule, Schema } from 'effect';
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
+import {
+  ConfigProvider,
+  DateTime,
+  Deferred,
+  Effect,
+  Layer,
+  Match,
+  Option,
+  Predicate,
+  Ref,
+  Schedule,
+  Schema,
+} from 'effect';
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServerResponse } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
 import { issueGatewayContextAssertion } from '../../apps/shell-super-app/api/auth/gateway-issuer.ts';
+import { PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD } from '../../packages/core-runtime/src/access/workloads/storefront-client-enrollment.ts';
 import { ultramodernApiMarker } from '../../verticals/channel-publication/shared/ultramodern-build.ts';
 import { StorefrontContextPort } from '../../verticals/channel-publication/src/ports/storefront-context.ts';
 import { CatalogCategoryConfirmationPort } from '../../verticals/channel-publication/src/operations/category-confirmation.ts';
 import { CatalogPublicationSourceResponseSchema } from '../../packages/catalog-selection-contracts/src/apis/catalog-publication-source.ts';
+import {
+  StorefrontAddressesRequestSchema,
+  StorefrontAddressesResponseSchema,
+} from '../../packages/storefront-url-contracts/src/apis/storefront-addresses.ts';
+import { executeStorefrontAddressesWithAuthorization } from '../../packages/storefront-url-contracts/src/api/storefront-addresses-client.ts';
+import { storefrontAddressesRead } from '../../verticals/storefront-registry/src/api/storefront-addresses.read.ts';
+import { registrySiteScopesPortWith } from '../../verticals/channel-publication/src/owners/storefront/storefront-context.ts';
+import { SiteScopesPort } from '../../verticals/channel-publication/src/ports/site-scopes.ts';
 import { RefreshSystemActions } from '../../verticals/channel-publication/src/refresh/system-actions.ts';
 import { withReadScope } from '../../verticals/channel-publication/src/owners/read-memos.ts';
 import {
@@ -31,7 +55,12 @@ import { ChangeSignalsPort } from '../../verticals/channel-publication/src/ports
 import type { ChangeRead } from '../../verticals/channel-publication/src/ports/change-signals.ts';
 import { ContentSelectionPort } from '../../verticals/channel-publication/src/ports/content-selection.ts';
 import { SitemapContentReadPort } from '../../verticals/channel-publication/src/sitemap/content-read.ts';
-import { sellingScopeOf, validatePublicationContext } from '../../verticals/channel-publication/src/domain/context.ts';
+import {
+  ApplicationRefSchema,
+  sellingScopeOf,
+  validatePublicationContext,
+} from '../../verticals/channel-publication/src/domain/context.ts';
+import type { ApplicationRef } from '../../verticals/channel-publication/src/domain/context.ts';
 import { minimumQuantityPortWith } from '../../verticals/channel-publication/src/owners/customer-context/minimum-quantity.ts';
 import { DisclosurePort } from '../../verticals/channel-publication/src/ports/disclosure.ts';
 import { MinimumQuantityPort } from '../../verticals/channel-publication/src/ports/minimum-quantity.ts';
@@ -92,7 +121,8 @@ import type { World, Asked } from './support/channel-publication-deployment.spec
  * owners' persistence), the publication target, the Catalog's Unit facts of one offer, and one category
  * question and the Content, disclosure and smallest-quantity questions put to their ports inside the delivery, because
  * this build stops before it would read them. Content and Assortment hold nothing for this Tenant, so their answers are
- * the empty or unprovable ones, and Customer Context permits no quantity. NOT RUN: the Shell's and the owners' HTTP
+ * the empty or unprovable ones, and Customer Context permits no quantity. The Registry's address Read answers only while
+ * the delivery asks for site scopes (#2388), so nothing else here has an address owner. NOT RUN: the Shell's and the owners' HTTP
  * servers (one loopback peer runs the real issuance and Reads), and Better Auth's API key check.
  */
 
@@ -351,6 +381,210 @@ const availabilityQuestions = (w: World, answers: Ref.Ref<readonly string[]>) =>
     return w.sellToAnyone.pipe(Effect.andThen(ask('3')), Effect.andThen(ask('4')));
   });
 
+/** The person's right to read the Registry's addresses, which stands in for neither half of the machine's access. */
+const ADDRESS_READ = 'commerce.storefront-registry.storefront-addresses.read';
+
+/** What the Registry answered one address question: who asked it, for which workload, and its answer or its refusal. */
+interface AddressAnswer {
+  readonly answer: string;
+  readonly caller: string | undefined;
+  readonly principalId: string;
+}
+
+const DELEGATION_FORBIDDEN = 'delegation forbidden';
+type AddressEvent = 'arrived' | typeof DELEGATION_FORBIDDEN | AddressAnswer;
+type AddressState = readonly [string, string, readonly AddressEvent[]];
+
+/** The refusal of an address question as the Registry's API states it. */
+const addressForbidden = (reason: string) =>
+  HttpServerResponse.json(
+    {
+      _tag: 'StorefrontAddressesForbiddenProblem',
+      detail: reason,
+      status: 403,
+      title: 'Forbidden',
+      type: 'about:blank',
+    },
+    { contentType: 'application/problem+json', status: 403 },
+  );
+
+const recordAnswer = (
+  answers: Ref.Ref<readonly AddressEvent[]>,
+  principal: GatewayTrustedPrincipalContext,
+  answer: string,
+) =>
+  Ref.update(answers, (all) => [
+    ...all,
+    { answer, caller: readVerifiedGatewayWorkload(principal)?.sourceAppId, principalId: principal.principalId },
+  ]);
+
+/** The Registry's production address Read behind the loopback peer, which has no such route while `open` is off. */
+const addressRoute =
+  (
+    w: World,
+    open: Ref.Ref<boolean>,
+    answers: Ref.Ref<readonly AddressEvent[]>,
+  ): NonNullable<Parameters<typeof servePeers>[2]> =>
+  ({ authorization, incoming, pathname }) =>
+    Effect.gen(function* answerAddresses() {
+      if (pathname !== `/${REGISTRY_APP}-api/reads/storefront-addresses` || !(yield* Ref.get(open))) {
+        return Option.none();
+      }
+      yield* Ref.update(answers, (all) => [...all, 'arrived'] as const);
+      const principal = yield* w.received(REGISTRY_APP, authorization);
+      const input = yield* incoming.json;
+      return yield* ReadRuntime.pipe(
+        Effect.flatMap((reads) =>
+          reads.runRead({
+            input,
+            principal,
+            registration: storefrontAddressesRead,
+            transport: { correlationId: randomUUID(), targetModuleKey: 'commerce.storefront-registry' },
+          }),
+        ),
+        Effect.provide(w.registryReads),
+        Effect.provide(staffAuthenticationNamespaceRegistryLayer([REGISTRY_APP])),
+        Effect.tap(({ _tag }) => recordAnswer(answers, principal, _tag)),
+        Effect.flatMap(Schema.encodeEffect(StorefrontAddressesResponseSchema)),
+        Effect.flatMap((body) => HttpServerResponse.json(body)),
+        Effect.catchTag('ReadPermissionDenied', ({ _tag, reason }) =>
+          Effect.andThen(recordAnswer(answers, principal, _tag), addressForbidden(reason)),
+        ),
+        Effect.map(Option.some),
+      );
+    });
+
+/** What the two routines below answer about the reader's grant or the registered application. */
+const RegistryWritten = Schema.Struct({
+  payload: Schema.Struct({
+    changed: Schema.optionalKey(Schema.Boolean),
+    storefrontApplicationId: Schema.optionalKey(ApplicationRefSchema.fields.storefrontApplicationId),
+  }),
+});
+
+/** One write of the Registry's own routines, as its Action persistence makes it. */
+const registryWrite = (
+  w: World,
+  routine: 'manage_storefront_reader' | 'register_storefront_application',
+  payload: Readonly<Record<string, Schema.Json>>,
+) =>
+  w.runtime
+    .withTransaction(
+      Effect.gen(function* writeRegistry() {
+        yield* w.runtime.unsafe("select set_config('ontos.tenant_id', $1, true)", [w.tenantId]);
+        const [row] = yield* w.runtime.unsafe(
+          `select payload from storefront_registry.${routine}($1::uuid, $2::jsonb)`,
+          [
+            w.tenantId,
+            json({ actionInvocationId: randomUUID(), principalId: w.integration, recordedAt: STARTS_AT, ...payload }),
+          ],
+        );
+        return (yield* Schema.decodeUnknownEffect(RegistryWritten)(row)).payload;
+      }),
+    )
+    .pipe(Effect.orDie);
+
+const applicationOf = (storefrontAppId: string, storefrontApplicationId: string) =>
+  Schema.decodeUnknownEffect(ApplicationRefSchema)({ storefrontAppId, storefrontApplicationId }).pipe(Effect.orDie);
+
+/** Ends or renews the one binding of a machine Principal with which it reads addresses; its others stay as they are. */
+const endAddressBinding = (w: World, principalId: string) =>
+  w.admin`update core.access_workload_bindings set status = 'revoked', revoked_at = now()
+    where tenant_id = ${w.tenantId}::uuid and principal_id = ${principalId}::uuid and status = 'active'
+      and workload_key = ${PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD} returning workload_key`.pipe(
+    Effect.tap((ended) => Effect.sync(() => expect(ended).toHaveLength(1))),
+    Effect.orDie,
+  );
+const renewAddressBinding = (w: World, principalId: string) =>
+  w.admin`insert into core.access_workload_bindings (binding_id, tenant_id, principal_id, workload_key, incarnation, status)
+    values (${randomUUID()}::uuid, ${w.tenantId}::uuid, ${principalId}::uuid,
+      ${PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD}, ${randomUUID()}::uuid, 'active')`.pipe(Effect.orDie);
+
+/**
+ * #2388: the machine reads the Registry's addresses only with both its address-reader binding and the live PUBLICATION
+ * grant of that application. The site scopes port is asked from the claimed delivery in every state of the two, and
+ * each entry is what the port made of it and what the Registry answered. Everything is left as it was found.
+ */
+const addressAccess = Effect.fn('E2E.addressAccess')(function* addressAccess(
+  w: World,
+  open: Ref.Ref<boolean>,
+  answers: Ref.Ref<readonly AddressEvent[]>,
+  states: Ref.Ref<readonly AddressState[]>,
+) {
+  const port = yield* SiteScopesPort.pipe(Effect.provide(registrySiteScopesPortWith()));
+  const application = yield* applicationOf(STOREFRONT_APP_ID, w.applicationId);
+  const registered = yield* registryWrite(w, 'register_storefront_application', {
+    allowedChannels: [w.channel],
+    allowedOrigins: [],
+    effectiveInterval: { effectiveFrom: STARTS_AT },
+    lifecycle: 'ACTIVE',
+    publicPublicationChannels: [w.channel],
+    reason: 'Approve another storefront application.',
+    storefrontAppId: 'other-shop-cz',
+  });
+  const another = yield* applicationOf('other-shop-cz', registered.storefrontApplicationId ?? '');
+  const grant = (operation: 'GRANT' | 'REVOKE', expectedRevision: number) =>
+    registryWrite(w, 'manage_storefront_reader', {
+      application: { ...application, tenantId: w.tenantId },
+      expectedRevision,
+      operation,
+      purpose: 'PUBLICATION',
+      readerPrincipalId: w.builder,
+      reason: 'The publication reader of this application.',
+    }).pipe(Effect.tap((answer) => Effect.sync(() => expect(answer).toMatchObject({ changed: true }))));
+  const ask = Effect.fnUntraced(function* askSiteScopes(state: string, asked: ApplicationRef = application) {
+    yield* Ref.set(answers, []);
+    const { _tag } = yield* withReadScope(port.siteScopes(asked, 'B2C'));
+    const answered = yield* Ref.get(answers);
+    yield* Ref.update(states, (all) => [...all, [state, _tag, answered] as const]);
+  });
+
+  yield* Ref.set(open, true);
+  yield* ask('binding, no grant');
+  yield* grant('GRANT', 0);
+  yield* ask('binding and grant');
+  yield* ask('another application', another);
+  yield* endAddressBinding(w, w.builder);
+  yield* ask('grant, builder binding ended');
+  yield* renewAddressBinding(w, w.builder);
+  yield* ask('builder binding renewed');
+  yield* endAddressBinding(w, w.integration);
+  yield* ask('grant, integration binding ended');
+  yield* renewAddressBinding(w, w.integration);
+  yield* ask('bindings renewed');
+  yield* grant('REVOKE', 1);
+  yield* ask('grant revoked');
+  yield* Ref.set(open, false);
+});
+
+/** A person of the Tenant who holds the address Read reads the same application under their own right. */
+const personReadsAddresses = Effect.fn('E2E.personReadsAddresses')(function* personReadsAddresses(
+  w: World,
+  origin: string,
+  open: Ref.Ref<boolean>,
+  principal: GatewayTrustedPrincipalContext,
+) {
+  const issued = yield* issueGatewayContextAssertion({
+    audience: REGISTRY_APP,
+    compositionRevision: w.revision,
+    principal,
+  }).pipe(Effect.provide(w.signer));
+  const request = yield* Schema.decodeUnknownEffect(StorefrontAddressesRequestSchema)({
+    application: {
+      storefrontAppId: STOREFRONT_APP_ID,
+      storefrontApplicationId: w.applicationId,
+      tenantId: w.tenantId,
+    },
+    query: { _tag: 'PROFILE' },
+  });
+  yield* Ref.set(open, true);
+  const answer = yield* executeStorefrontAddressesWithAuthorization(request, `Bearer ${issued.token}`, randomUUID(), {
+    baseUrl: `${origin}/${REGISTRY_APP}-api`,
+  }).pipe(Effect.provide(FetchHttpClient.layer));
+  yield* Ref.set(open, false);
+  return Predicate.isTagged(answer, 'PROFILE');
+});
+
 /** What declaring a feed needs of the person: the create Action and the two owners' own Reads. */
 const DECLARING_CAPABILITIES = [
   'commerce.channel-publication.target.create',
@@ -437,9 +671,25 @@ describe('The owner admission of Channel Publication (#1722)', () => {
         const sitemapBuilds = yield* Ref.make<readonly BuildOutcome[]>([]);
 
         // the environment of the deployment, as its processes read it
-        const origin = yield* servePeers(w, asked);
+        const addressesOpen = yield* Ref.make(false);
+        const addressAnswers = yield* Ref.make<readonly AddressEvent[]>([]);
+        const addressStates = yield* Ref.make<readonly AddressState[]>([]);
+        const origin = yield* servePeers(
+          w,
+          asked,
+          addressRoute(w, addressesOpen, addressAnswers),
+          ({ audience, subject }) =>
+            audience === REGISTRY_APP &&
+            Predicate.isTagged(subject, 'RegisteredWorkload') &&
+            subject.declarationKey === ADDRESS_READ
+              ? Ref.update(addressAnswers, (all) => [...all, DELEGATION_FORBIDDEN] as const)
+              : Effect.void,
+        );
         yield* stubDeploymentEnvironment(w, origin);
         const environment = ConfigProvider.fromEnv();
+        // before the machine holds a grant, a person of its Tenant already reads the same addresses by their own Role
+        const addressPerson = yield* signedInOperator(w, [ADDRESS_READ]);
+        expect(yield* personReadsAddresses(w, origin, addressesOpen, addressPerson)).toBe(true);
 
         // the production worker layer; the storefront port is observed and the Catalog port asked beside it
         const systemActions = yield* Deferred.make<(typeof RefreshSystemActions)['Service']>();
@@ -500,6 +750,7 @@ describe('The owner admission of Channel Publication (#1722)', () => {
                     ),
                     Effect.tap(() => askPublication),
                     Effect.tap(() => askAvailability),
+                    Effect.tap(addressAccess(w, addressesOpen, addressAnswers, addressStates)),
                     // the same delivery, still claimed, once the integration has lost the binding it admitted the work with
                     Effect.tap(observedWithoutBinding('confirmChannel', port.confirmChannel(application, channel))),
                   ),
@@ -671,6 +922,25 @@ describe('The owner admission of Channel Publication (#1722)', () => {
         );
         // a binding revoked during the work refuses the next call before the owner is reached
         expect(yield* Ref.get(revocation)).toContainEqual({ asked: 0, outcome: 'confirmChannel:Unverifiable' });
+        // #2388: the Registry answers the builder only with both its bindings and the application's own grant. The
+        // person's Role above stood in for neither, and a missing binding never reaches the Registry at all.
+        const asBuilder = (answer: string): AddressAnswer => ({
+          answer,
+          caller: PUBLICATION_APP,
+          principalId: w.builder,
+        });
+        const refusedByRegistry = ['arrived', asBuilder('ReadPermissionDenied')];
+        const answeredByRegistry = ['arrived', asBuilder('PROFILE')];
+        expect(yield* Ref.get(addressStates)).toEqual([
+          ['binding, no grant', 'Unverifiable', refusedByRegistry],
+          ['binding and grant', 'Usable', answeredByRegistry],
+          ['another application', 'Unverifiable', refusedByRegistry],
+          ['grant, builder binding ended', 'Unverifiable', [DELEGATION_FORBIDDEN]],
+          ['builder binding renewed', 'Usable', answeredByRegistry],
+          ['grant, integration binding ended', 'Unverifiable', [DELEGATION_FORBIDDEN]],
+          ['bindings renewed', 'Usable', answeredByRegistry],
+          ['grant revoked', 'Unverifiable', refusedByRegistry],
+        ]);
         // the Publication Context still has a dimension no owner answers, so nothing was built inside it
         expect(attempts).toHaveLength(1);
         yield* Effect.logInfo('The build attempt').pipe(Effect.annotateLogs({ attempt: json(attempts[0]) }));

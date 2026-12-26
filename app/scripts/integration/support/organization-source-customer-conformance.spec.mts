@@ -372,7 +372,7 @@ const verifyOrganizationOriginalReceipts = Effect.fn('OrganizationSourceCustomer
 const runKnownOrganizationFollowup = Effect.fn('OrganizationSourceCustomer.knownFollowup')(function* knownFollowup(
   fixture: OrganizationFixture,
   targets: KnownOrganizationTargets,
-  scenario: 'membership' | 'identity',
+  scenario: 'membership' | 'identity' | 'public',
 ) {
   const status = fixture.statusFor(fixture.accepted.jobId);
   const firstStatus = yield* status.pipe(
@@ -1297,10 +1297,11 @@ const verifyLostResponseRecoveryAuthority = Effect.fn('OrganizationSourceCustome
 );
 
 export const runOrganizationConformance = Effect.fn('runOrganizationConformance')(
-  function* organizationSourceCustomer(scenario: 'membership' | 'identity') {
-    const fixture = yield* makeOrganizationSourceCustomerOwnerFixture();
-    const rows = yield* fixture.awaitSettled(fixture.accepted.jobId, 5);
-    expect(rows).toHaveLength(5);
+  function* organizationSourceCustomer(scenario: 'membership' | 'identity' | 'public') {
+    const fixture = yield* makeOrganizationSourceCustomerOwnerFixture(scenario === 'public');
+    const expected = scenario === 'public' ? 4 : 5;
+    const rows = yield* fixture.awaitSettled(fixture.accepted.jobId, expected);
+    expect(rows).toHaveLength(expected);
     expect(rows.every((row) => row.state === 'settled')).toBe(true);
     const party = rows.find((row) => row.effectKey === 'party-create');
     const onboard = rows.find((row) => row.effectKey === 'counterparty-onboard');
@@ -1332,6 +1333,27 @@ export const runOrganizationConformance = Effect.fn('runOrganizationConformance'
       }>`select count(*)::integer as count from core.action_invocations a join symmy_integration.job_effects e on e.owner_invocation_id=a.action_invocation_id and e.tenant_id=a.tenant_id where a.action_invocation_id=${invocationId} and a.tenant_id=${fixture.tenantId} and a.legal_entity_id=${fixture.legalEntityId} and a.principal_id=${fixture.systemId} and a.status='succeeded' and e.effect_id=${effect.effectId} and e.owner_executor_principal_id=a.principal_id and e.owner_auth_context_ref=a.auth_context_ref and e.owner_request_hash=a.request_hash and a.idempotency_key=e.effect_id::text`;
       expect(native?.count).toBe(1);
     }
+    expect(yield* fixture.submit).toEqual(fixture.accepted);
+    const [count] = yield* fixture.admin<{
+      count: number;
+    }>`select count(*)::integer as count from core.action_invocations where tenant_id=${fixture.tenantId} and principal_id=${fixture.systemId} and action_key in ('party.registry.create-party','party.registry.counterparty-customer-onboard','commerce.customer-context.create-counterparty-purchasing-profile') and status='succeeded'`;
+    expect(count?.count).toBe(3);
+    expect(fixture.prepared.every((value) => value.intent.kind === 'SOURCE_ASSERTED')).toBe(true);
+    if (scenario === 'public') {
+      const names = rows.find(({ effectKey }) => effectKey === 'party-names');
+      assert.isDefined(names);
+      expect(Option.getOrNull(names.outcomeStatus)).toBe('accepted_no_change');
+      expect(Option.isNone(names.ownerInvocationId)).toBe(true);
+      const status = yield* fixture.statusFor(fixture.accepted.jobId).pipe(
+        Effect.repeat({
+          schedule: Schedule.spaced('200 millis'),
+          until: (observed) => observed.status === 'completed_all',
+        }),
+        Effect.timeout('30 seconds'),
+      );
+      expect(status).toEqual({ jobId: fixture.accepted.jobId, status: 'completed_all' });
+      return yield* Effect.void;
+    }
     const groupEffect = rows.find((row) => row.effectKey === 'organization-group-create');
     expect(Option.getOrNull(groupEffect?.outcomeStatus ?? Option.none())).toBe('accepted_change');
     expect(Option.getOrNull(groupEffect?.nativeStatus ?? Option.none())).toBe('succeeded');
@@ -1358,12 +1380,6 @@ export const runOrganizationConformance = Effect.fn('runOrganizationConformance'
     }
     const createdPrice = yield* Schema.decodeUnknownEffect(priceReceipt)(price.ownerReceipt);
     expect(createdPrice.priceGroupRef.tenantId).toBe(fixture.tenantId);
-    expect(yield* fixture.submit).toEqual(fixture.accepted);
-    const [count] = yield* fixture.admin<{
-      count: number;
-    }>`select count(*)::integer as count from core.action_invocations where tenant_id=${fixture.tenantId} and principal_id=${fixture.systemId} and action_key in ('party.registry.create-party','party.registry.counterparty-customer-onboard','commerce.customer-context.create-counterparty-purchasing-profile') and status='succeeded'`;
-    expect(count?.count).toBe(3);
-    expect(fixture.prepared.every((value) => value.intent.kind === 'SOURCE_ASSERTED')).toBe(true);
     if (Option.isNone(group)) {
       return yield* Effect.die('Native Group metadata is required for actual assignment');
     }

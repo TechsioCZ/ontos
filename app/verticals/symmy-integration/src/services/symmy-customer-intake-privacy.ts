@@ -28,7 +28,10 @@ import {
   symmyMembershipCustomerSource,
 } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import type { SymmyPartyCommerceIntent } from '../../shared/domain/symmy-party-commerce-intents.ts';
-import { projectSymmyOrganizationAcceptedEffect } from '../../shared/domain/symmy-source-organization-projections.ts';
+import {
+  projectSymmyOrganizationAcceptedEffect,
+  repeatsSymmyOrganizationName,
+} from '../../shared/domain/symmy-source-organization-projections.ts';
 import { SymmyJobStoreError } from '../persistence/symmy-job-store.ts';
 import { symmyPartyCommerceIntentMatchesEffect } from './symmy-party-commerce-adapters.ts';
 
@@ -170,8 +173,6 @@ const organizationBusinessUse = (
   }
   return Match.value(intent).pipe(
     Match.tags({
-      AlignPartyNamesFromParty: ({ payload }) =>
-        payload.businessName === undefined ? null : ('COMPANY_NAME' as const),
       AssignCounterpartyPriceGroup: ({ payload }) =>
         payload.processingKind === 'ORGANIZATION_BUSINESS' ? ('PRICE_GROUP_ASSIGNMENT' as const) : null,
       CustomerGroupMembership: ({ payload }) =>
@@ -194,6 +195,15 @@ const customerIntakeRequest = Effect.fn('SymmyCustomerIntakePrivacy.request')(fu
   scope: OperationalScope,
 ) {
   if (!Schema.is(SymmyPartyCommerceIntentSchema)(effect.intent)) {
+    return Option.none<SourceProcessingEligibilityRequest>();
+  }
+  if (
+    Predicate.isTagged(effect.intent, 'AlignPartyNamesFromParty') &&
+    effect.intent.payload.businessName !== undefined
+  ) {
+    if (!(yield* repeatsSymmyOrganizationName(plan, effect))) {
+      return yield* denied();
+    }
     return Option.none<SourceProcessingEligibilityRequest>();
   }
   if (Option.isSome(yield* projectSymmyOrganizationAcceptedEffect(plan, effect))) {

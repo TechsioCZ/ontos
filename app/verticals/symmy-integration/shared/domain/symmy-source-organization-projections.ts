@@ -9,7 +9,8 @@ import {
   OrganizationProfileSourceCreateTemplateSchema,
   fingerprintOrganizationProfileSourceCreateTemplate,
 } from '@app/commerce-customer-context/domain/organization-profile-source';
-import { Effect, Match, Option, Schema } from 'effect';
+import { Effect, Match, Option, Predicate, Schema } from 'effect';
+import { symmyCustomerNamesOccurrence } from './symmy-customer-batch.ts';
 import { SymmyPinnedEffectSchema } from './symmy-job-execution.ts';
 import type { SymmyPinnedEffect, SymmyPinnedJobPlan } from './symmy-job-execution.ts';
 import { SymmyPartyCommerceIntentSchema } from './symmy-party-commerce-intents.ts';
@@ -96,6 +97,81 @@ const baseProjection: (effect: SymmyPinnedEffect) => Effect.Effect<Option.Option
       ? Option.some({ ...projection.value, parents: [] })
       : Option.none();
   });
+type PartyIntent = typeof SymmyPartyCommerceIntentSchema.Type;
+const repeatsNameDigest = Effect.fn('SymmyOrganizationAccepted.repeatsNameDigest')(function* repeatsNameDigest(
+  original: Extract<PartyIntent, { readonly _tag: 'PartyCreate' | 'PartyMatch' }>,
+  intent: Extract<PartyIntent, { readonly _tag: 'AlignPartyNamesFromParty' }>,
+  ref: SymmyPinnedEffect['ref'],
+  inputDigest: string,
+) {
+  const { businessName, firstName, lastName, provenanceMethod, provenanceSource, subjectEvidence, validFrom } =
+    intent.payload;
+  const [assertion] = subjectEvidence ?? [];
+  if (
+    firstName !== undefined ||
+    lastName !== undefined ||
+    businessName === undefined ||
+    assertion?.kind !== 'CLIENT_SOURCE_ASSERTION' ||
+    subjectEvidence?.length !== 1 ||
+    assertion.occurrenceId !== symmyCustomerNamesOccurrence(ref.occurrence.occurrenceId)
+  ) {
+    return false;
+  }
+  const repeated = yield* organizationBusinessSourceInputDigest({
+    operation: Predicate.isTagged(original, 'PartyCreate') ? 'CREATE' : 'MATCH',
+    payload: {
+      candidate: {
+        ...original.payload.candidate,
+        businessName,
+        provenance: { method: provenanceMethod, source: provenanceSource },
+        subjectEvidence: [{ ...assertion, occurrenceId: ref.occurrence.occurrenceId }],
+        validFrom,
+      },
+    },
+  }).pipe(Effect.option);
+  return Option.isSome(repeated) && repeated.value.inputDigest === inputDigest;
+});
+
+/**
+ * The public name effect repeats the create/match assertion under its dedicated names occurrence. It has no
+ * independent Party target until the parent settles. Prove that the repeated facts give the same owner digest.
+ * This is intake evidence only: an actual update still needs Party's current target and Privacy decision.
+ */
+export const repeatsSymmyOrganizationName = Effect.fn('SymmyOrganizationAccepted.repeatsName')(function* repeatsName(
+  plan: SymmyPinnedJobPlan,
+  effect: SymmyPinnedEffect,
+) {
+  const { intent, ref } = effect;
+  if (
+    !Predicate.isTagged(intent, 'AlignPartyNamesFromParty') ||
+    !operationMatches(effect, partyModule, 'party.registry.update-party') ||
+    ref.originalTarget !== undefined ||
+    effect.dependsOn?.length !== 1 ||
+    !sourceMatches(effect, intent.sourceReference)
+  ) {
+    return false;
+  }
+  const parent = namedParent(plan, effect, intent.fromPartyEffect);
+  if (
+    Option.isNone(parent) ||
+    parent.value.itemId !== effect.itemId ||
+    parent.value.ref.mappingVersion !== ref.mappingVersion ||
+    parent.value.ref.routeRevision !== ref.routeRevision
+  ) {
+    return false;
+  }
+  const original = parent.value.intent;
+  if (!Predicate.isTagged(original, 'PartyCreate') && !Predicate.isTagged(original, 'PartyMatch')) {
+    return false;
+  }
+  const projection = yield* baseProjection(parent.value);
+  return (
+    Option.isSome(projection) &&
+    sourceMatches(effect, projection.value.sourceReference) &&
+    (yield* repeatsNameDigest(original, intent, ref, projection.value.inputDigest))
+  );
+});
+
 const onboardProjection: (
   plan: SymmyPinnedJobPlan,
   effect: SymmyPinnedEffect,

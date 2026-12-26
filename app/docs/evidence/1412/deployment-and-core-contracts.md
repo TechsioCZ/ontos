@@ -1,26 +1,105 @@
-# Contracts for the rows that need a deployment or a Core change (RD-10, SEC-03, SEC-01)
+# D24 deployment and Core evidence
 
-Two of these rows cannot be proven by D24 code: a measured number needs a deployed Composition, and a deployed
-Composition needs a deployment. Attributing a refused owner authentication needed Core, and Core has delivered it
-(SEC-01 below). D24 states what the owner of each remaining row must deliver and how it is judged; those rows are
-accepted without a deployment by the Product Owner decision of 3 December 2026 (RD-10, SEC-03: PASS with a caveat in the row). Related: [acceptance](acceptance.md),
-[acceptance package](acceptance-package.md), [handoff](handoff.md).
+**26 December 2026 · production readiness BLOCKED.** The [CI suite map](run-output/2026-12-26-suite-map.md)
+identifies the tested source `99656a3056089eeb4ac2149cd2a8b54662481864`. No target deployment, approval
+or load results are attached. The 3 December waiver for RD-10 and SEC-03/04 is
+[not confirmed](acceptance.md#release-decisions) for this release. Use the records below with the
+[tenant prerequisites](handoff.md#deployment-prerequisites). NOT_RUN identifies a missing target observation.
+BLOCKED identifies the owner decision or evidence needed before acceptance.
+
+## Limits and load
+
+**RD-10 · BLOCKED at Operations and PO.** [The route keys and limits](../../../packages/commerce-storefront-api-contracts/src/deployment.ts)
+and the [OpenAPI operation IDs](../../../packages/commerce-storefront-api-contracts/openapi/storefront-v1.json)
+agree on **59 distinct keys**. Supply an `ONTOS_STOREFRONT_ROUTE_LIMITS` entry for each one. The
+[edge decoder](../../../verticals/commerce-storefront-api/api/ingress/channel-routes.ts#L105-L130)
+rejects a missing or unusable entry for that route with 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE`.
+A missing or malformed document, including a non-scalar entry member, affects every route.
+
+For a full request use `x-ontos-owner-attempt-budget` on the operation. Examples at this revision follow.
+
+| Route                                                                        | Owner attempts to cover | Reason                                                                                                                                                         |
+| ---------------------------------------------------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `products.list`                                                              | 50                      | Two initial calls and four pages of up to 50 candidates each, with up to 12 calls per page. The requested page size is 1–50. The scan stops at 200 candidates. |
+| `products.detail`, `contents.read`, `contents.product-read`, `contents.list` | 51 each with alternates | Six plus five per language for the requested language and up to eight alternates. Base checks need 12 on detail and 11 on these Content reads.                 |
+| `markets.list`                                                               | 12                      | Includes ten display currency decisions.                                                                                                                       |
+| `products.price`, `products.b2b-price`, `retail-product-price.read`          | 9, 8, 7 respectively    | Separate owner paths. Count Catalog, Pricing, authority and Tax where declared.                                                                                |
+| `contents.variant-read`, `products.availability`                             | 8, 5 respectively       | Count scoped visibility and the declared owner calls.                                                                                                          |
+| `search.list`, `search.full`                                                 | 9, 5 respectively       | A minimum of 3 can admit a simple question. Priced or stocked questions check their own larger budgets.                                                        |
+
+These are code bounds. The [CI diagnostics](run-output/2026-12-26-suite-map.md#o09) and
+[configuration cases](run-output/2026-12-26-suite-map.md#o10) exercise refusals under fixture settings.
+The operator must fill in these target results on one deployed revision.
+
+| Field                        | Reference for the operator                                                                                                                                                                                                   | Target status and evidence required                                                                                                                                                                                                                 |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Environment and load profile | First deployment, same topology as SEC-03 below                                                                                                                                                                              | NOT_RUN · Operations records region, time, duration, warm-up, sample sizes, client and instance counts, throughput, mix, typical and worst pages, hidden candidates, payload sizes and concurrent changes.                                          |
+| Route limits                 | Positive integer `deadlineMillis` and `maxOwnerAttempts`, integer `maxBodyBytes` from 0 to 65,536                                                                                                                            | NOT_RUN · Operations records the chosen values per key, maximum valid body and page, replies at and beyond each boundary, deadlines, retries and observed 413, 429 with `Retry-After`, 503 and 504. Check that a retry creates no duplicate effect. |
+| Client rate and concurrency  | `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` defaults to 300 per 5 seconds and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` to 32. `ONTOS_STOREFRONT_CLIENT_LIMITS` can override them per client.                               | NOT_RUN · Operations measures visitors sharing one client, per-instance saturation and fleet totals. Record overrides and verify client isolation.                                                                                                  |
+| Ingress and Shell            | Limit unauthenticated traffic at ingress. `ONTOS_STOREFRONT_TOKEN_LIMITS` covers `maxBodyBytes`, `windowSeconds`, `requestsPerSource`, `failedAttemptsPerSource`, `requestsTotal` and `forwardedForHops` (1–8 trusted hops). | NOT_RUN · Platform records proxy chain, actual ingress limit, token rate, failures, burst behaviour and per-instance counters.                                                                                                                      |
+| Latency and downstream load  | Per operation and outcome, token endpoint and each called owner                                                                                                                                                              | **p50 and p99 NOT_RUN** · Operations records milliseconds, requests per second, errors, timeouts, attempts versus budget, fan-out into other owners, connection pools, lock waits and saturation. Include failures in the report.                   |
+| Acceptance                   | Client, route, token and ingress limits, thresholds and headroom on the selected topology                                                                                                                                    | BLOCKED · Operations proposes values from the results. PO records thresholds, approval, date and release. No target SLA has been supplied.                                                                                                          |
+
+## Deployed Composition
+
+**SEC-03 and SEC-04 H6 · BLOCKED at Platform and the release operator.** Record the following together.
+An impact plan is preparatory. The running Composition and matched observations establish what was served.
+
+| Field                           | Known at this revision                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Target status and owner                                                                                                                                                                                                                                                                          |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Release and configuration       | CI ran on the [same Git tree](run-output/2026-12-26-suite-map.md#which-run-tested-the-code) as the queue. No environment ID or rollout time is inferred.                                                                                                                                                                                                                                                                                                                                             | BLOCKED · Operations supplies environment, timestamp, release SHA, topology, deployment impact plan (`pnpm deployment-impact:plan`), publication record (`pnpm active-composition:publish`), active Composition ID and revision.                                                                 |
+| Builds and runtime dependencies | Shell, edge, Registry, Market Catalog, Catalog, Assortment, Customer Context, Pricing, Promotion where installed, Tax, Availability, Inventory, Search, Content, Core media, Party Registry, Payment Term Catalog, Privacy and Order. Invitation delivery adds Outbox, Communications, Messaging Adapter and provider.                                                                                                                                                                               | BLOCKED · Platform identifies build, module and configuration revisions for every participating process and worker, migrations, data stores, enabled modules, endpoint compatibility and identity binding revisions. Apply the [service and tenant checks](handoff.md#deployment-prerequisites). |
+| Contracts                       | REST v1, OpenAPI 3.1.0, Git blob `ab7cadb655ac11a38adc9e49ded8205234d15eb0`, [error catalogue v1](../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts#L10), gateway v2 access and v3 delegated assertions, [invitation request v1](handoff.md#invitation-delivery).                                                                                                                                                                                                           | NOT_RUN · Platform compares the served document, generated clients, owner contracts and event schemas with their actual producer and consumer revisions. Check mixed-version rollout and rollback.                                                                                               |
+| Identities                      | Separate module credentials, storefront client and seller, customer session and binding, named relay grants, per-tenant worker and integration Principals.                                                                                                                                                                                                                                                                                                                                           | BLOCKED · Shell and Security verify allowed and refused scopes, revocation and owner relay review. #2379 must resolve the invitation integration Principal before activation.                                                                                                                    |
+| Correlation                     | [CI owner records](run-output/2026-12-26-suite-map.md#o11) and [refusals](run-output/2026-12-26-suite-map.md#o07) check **40 of 59** operations in these two suites. That includes 36 foreign-subject refusals, `me.read`, `context.read`, `products.list` and `products.detail`. The [assertion](../../../apps/shell-super-app/tests/support/commerce-storefront-evidence.ts#L276-L295) matches one edge record and every listed owner by correlation ID. The 34 of 35 count belongs to 2 December. | **0 of 59 target operations recorded here · NOT_RUN.** Operations captures one request per published operation on this release. Core and every called owner must match the edge record as described below.                                                                                       |
+| Approval                        | No target handover recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | BLOCKED · Release operator and Platform sign the observed revisions and coverage. PO and original owners must separately accept [H8 and H9](acceptance.md#required-outputs-1427-h1h9) and resolve missing positive and negative cases.                                                           |
+
+For each operation retain the method, route key, time, safe scope, Composition and build reference, response
+status, outcome or notice, correlation and trace join, ordered owner calls and each owner's result. Check the
+failed owner and capability for refusals and the invocation, audit, governed read and effect count for changes
+and recovery. Use the **returned** correlation ID, particularly for Search questions that start a fresh trace.
+For a route that deliberately emits no Data Access Event, supply its request and owner diagnostics instead.
+Keep raw identifiers and traces in access-controlled storage. Link only sanitised records from #1427.
+
+## Cache and diagnostics
+
+**SEC-02 and SEC-04 H7 · BLOCKED at Platform, Security and Privacy.** RD-09 describes CI only.
+Check these boundaries with a warm cache, across tenants and applications, for the selected release.
+
+- **Edge and CDN.** Responses carry `Cache-Control: no-store`. Verify browser, BFF, CDN and proxy behaviour,
+  separation of Guest, Retail and B2B data and immediate denial after a permission change. Verification keys
+  live per process. A successful Composition snapshot lasts at most 30 seconds within its validity. A Product
+  cursor is client-held, sealed to the request context and expires in 30 minutes. Test rotation and expiry.
+- **Guest Search exception.** [ADR-0034](../../../../docs/adr/0034-commerce-storefront-api-edge.md#amendment-11-december-2026-the-storefront-search-read)
+  and the [edge implementation](../../../verticals/commerce-storefront-api/api/ingress/search-read-shares.ts)
+  permit successful admission and read assertion reuse for up to five seconds on `search.list`, `search.full`
+  and `search.suggestions` only. The assertion is scoped to tenant, client, seller, storefront and release.
+  Allow for credential, binding and origin changes within that window. Search checks application suspension
+  on the next request. Its separate Guest admission can last up to 60 seconds within validity while Registry,
+  Market and Customer Context generations agree. Test generation changes, failures and isolation from signed-in
+  traffic, preview and changes. Target cache tests are NOT_RUN.
+- **Redaction and access.** [Fixture scans](run-output/2026-12-26-suite-map.md#o09) and a
+  [server span negative control](run-output/2026-12-26-suite-map.md#u08) leave deployed export NOT_RUN.
+  Platform must remove identifiers from `url.path` and `url.full` before export. Scan logs, errors, responses,
+  spans and metric labels with artificial canaries for credentials, cookies, Guest references, invitation
+  proof, search terms and personal fields. Prove permitted lookup and denial with a known correlation ID.
+  Count outcomes and limit refusals by route and Composition without customer labels.
+- **Retention and approval.** Privacy and Operations must assign purpose, permitted readers, retention,
+  legal hold, disposition and deletion evidence per [record class](../../architecture/COMMERCE_STOREFRONT_API_CONSUMER.md#diagnostic-records).
+  Include platform and service logs, exported traces and metrics, invocations, audit and data access events,
+  Assortment evidence, operator enrollment audit and invitation records. Seven-day reply replay defines no
+  retention period. Approval is BLOCKED. [#509](https://github.com/TechsioCZ/ontos/issues/509) is closed.
+  Privacy must identify an open decision record and link the authorised approval, date and applicable release.
+
+## Historical measurements and Core work
+
+The 2 December figures, suggestions, route counts and 3 December waiver below apply only to the earlier
+revision. No target values or permissions are inherited.
+
+<details>
+<summary>Local method, relative cost, plan and earlier Core results</summary>
 
 ## RD-10: measured limits and load (owner: the operator of the first deployment)
-
-D24 delivers the mechanisms (per-route body, deadline and attempt budgets; per-client request rate and in-flight
-limits; 413, 429 with `Retry-After`, 504) with local placeholders. The deployment owner delivers numbers.
-
-| Setting                                                                                                                              | Where              | Measured from                                                                                                                                                                  |
-| ------------------------------------------------------------------------------------------------------------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ONTOS_STOREFRONT_ROUTE_LIMITS` (`deadlineMillis`, `maxBodyBytes`, `maxOwnerAttempts` per route key, all 37 declared at this commit) | edge               | p99 owner latency per route at the target request rate; `products.list` ≥ 49 attempts and `retail-product-price.read` ≥ 7 with a relay deadline (runbook values: 30 s locally) |
-| `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT`, `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`                                              | edge, per instance | expected client count and instance count; the limits are not fleet-wide                                                                                                        |
-| `ONTOS_STOREFRONT_TOKEN_LIMITS`                                                                                                      | Shell              | token endpoint request profile                                                                                                                                                 |
-| Ingress limit of requests without a valid token; trusted proxy hop count                                                             | ingress            | deployment topology                                                                                                                                                            |
-
-Accepted when the owner records, for the first deployment: the load profile used, the p50/p99 per route, the
-fan-out per route against its attempt budget, and the chosen values with the product owner's approval of the
-thresholds (D24 sets none). The edge's served refusals (413, 429, 504) are already proven composed.
 
 ### Measured on a laptop, 2 December 2026 (relative cost only)
 
@@ -147,18 +226,6 @@ in `handoff.md` (shared locks with `NOWAIT`, per-client limits), not defects fou
 
 ## SEC-03: a deployed Composition (owner: deployment)
 
-D24 delivers the release contracts (build and module revision recorded per module, Composition snapshot) and a
-composed proof that edge and owners built from this branch agree. The deployment owner delivers:
-
-1. `pnpm deployment-impact:plan` for the release, then `pnpm active-composition:publish`, with the recorded build
-   and configuration revisions of `commerce-storefront-api`, Shell and every owner it calls.
-2. The deployment prerequisites of the [handoff](handoff.md#deployment-prerequisites), including the new secrets
-   `ONTOS_STOREFRONT_CURSOR_KEY` and `ONTOS_PURCHASING_CONTEXT_KEY` and the Pricing relay opt-in per Tenant.
-3. One recorded request per published route against that deployment whose correlation id resolves in the edge and
-   owner records (SEC-01's attribution). Composed on this branch's own processes since 2 December 2026 for 34 of the
-   35 published routes (below); the deployment repeats it on its own logs.
-   Accepted when items 1 to 3 are recorded for a deployment of a commit that contains this branch.
-
 ### Locally derivable evidence, 2 December 2026 (not a deployment)
 
 What a developer can derive from this branch without any environment. None of it is item 1, 2 or 3 of a
@@ -218,3 +285,5 @@ resolves the customer's identity through Customer Context first, and a Customer 
 refuses the Shell's own call before the edge reaches any Action. No Core design decision was needed (no new table; a
 structured log record like the existing Read and Action records). The record carries no operational view and no
 metric (AD-13, platform owner).
+
+</details>

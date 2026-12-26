@@ -13,7 +13,7 @@ import {
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
-import { Config, DateTime, Effect, Option, Schema } from 'effect';
+import { Config, ConfigProvider, Context, DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import {
   SourceProcessingEligibilityRequestSchema,
@@ -72,10 +72,20 @@ import type { SourceProcessingAuthorizationRepositoryService } from '../persiste
 import type { ProfileTarget } from '../services/source-profile-subject.ts';
 import { isProfileTarget, readProfileSubject } from '../services/source-profile-subject.ts';
 
-const configuredContexts = Config.schema(
+const decodeContexts = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(SourceProcessingContextSchema).check(Schema.isMaxLength(4096))),
-  'ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS',
-).pipe(Config.withDefault([]));
+);
+// Only a missing key or a whole unresolved deployment variable names no contexts. Decode all supplied JSON as-is.
+const UNRESOLVED_REFERENCE = /^\$\{[a-zA-Z_][a-zA-Z0-9_]*\}$/u;
+const contextDocument = Config.String('ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS').pipe(Config.withDefault('[]'));
+const configuredContexts = Effect.gen(function* readContextDocument() {
+  // Effect's default environment provider drops literal empty strings. Preserve them for this Read alone.
+  const provider =
+    Context.getOrUndefined(yield* Effect.context(), ConfigProvider.ConfigProvider) ??
+    ConfigProvider.fromEnv({ preserveEmptyStrings: true });
+  const value = yield* contextDocument.parse(provider);
+  return yield* decodeContexts(UNRESOLVED_REFERENCE.test(value.trim()) ? '[]' : value);
+});
 
 const requestEquivalent = Schema.toEquivalence(SourceProcessingEligibilityRequestSchema);
 const sourcePersonRequirement = 'privacy.core.requirement.source-processing-source-person';

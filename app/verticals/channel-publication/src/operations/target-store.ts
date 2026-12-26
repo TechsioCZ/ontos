@@ -94,7 +94,7 @@ export const claimsOfTarget = (transaction: ScopedTransactionExecutor, targetId:
 
 /** The revision the target publishes now, as stored; none when it publishes nothing. */
 export const publishedRevisionOf = Effect.fn('TargetStore.publishedRevision')(function* publishedRevisionOf(
-  transaction: ScopedTransactionExecutor,
+  transaction: LifecycleTransaction,
   targetId: string,
 ) {
   const [row] = yield* transaction

@@ -1544,6 +1544,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     foreignShop,
     foreignStorefront,
     intercept,
+    issuerLayer,
     markerOf,
     marketId,
     otherCompanyProfile,

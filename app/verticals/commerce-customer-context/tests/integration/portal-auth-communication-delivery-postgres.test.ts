@@ -26,11 +26,13 @@ import { loadDatabaseConnectionPair } from '../../../../packages/core-runtime/sr
 import {
   accessScopeFences,
   accessScopes,
+  actionInvocations,
   coreRelations,
   outboxDeliveries,
   outboxMessages,
   principalAuthBindings,
   principals,
+  sourceExecutionFences,
   tenantModuleStates,
   tenants,
 } from '../../../../packages/core-runtime/src/db/schema.ts';
@@ -565,12 +567,20 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
       }),
     );
   });
+  /** The admissions of this Tenant whose execution fence is open, by the relay Action that was admitted. */
+  const openFences = coreAdmin
+    .select({ actionKey: actionInvocations.actionKey, status: actionInvocations.status })
+    .from(sourceExecutionFences)
+    .innerJoin(actionInvocations, eq(actionInvocations.actionInvocationId, sourceExecutionFences.admissionInvocationId))
+    .where(and(eq(sourceExecutionFences.tenantId, tenantId), eq(sourceExecutionFences.state, 'open')))
+    .orderBy(actionInvocations.actionKey);
   return {
     deliverAt,
     delivery,
     invitation,
     issuance,
     messages,
+    openFences,
     outbox,
     peers,
     redrive,
@@ -711,6 +721,25 @@ it.live(
         );
         expect(new Set(claims.map(Option.getOrUndefined)).size).toBe(8);
         expect(claims.every(Option.isSome)).toBe(true);
+      }),
+    ),
+  { timeout: 180_000 },
+);
+
+it.live(
+  '#2379: each relay opens the execution fence of its admission, without which no owner Action of the source worker commits',
+  () =>
+    native(
+      Effect.gen(function* fences() {
+        const world = yield* scenario({ outageCalls: 0, validForMinutes: 30 });
+        yield* world.relayAs(world.unboundPrincipalId);
+        expect(yield* world.openFences).toEqual([]);
+        expect(Result.isSuccess(yield* world.relayAs(world.relayPrincipalId))).toBe(true);
+        expect(Result.isSuccess(yield* world.relayInvitationAs(world.relayPrincipalId))).toBe(true);
+        expect(yield* world.openFences).toEqual([
+          { actionKey: relayCounterpartyInvitationCommunicationAction.descriptor.actionKey, status: 'succeeded' },
+          { actionKey: relayPortalAuthCommunicationRequestAction.descriptor.actionKey, status: 'succeeded' },
+        ]);
       }),
     ),
   { timeout: 180_000 },

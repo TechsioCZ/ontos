@@ -13,12 +13,15 @@ import { operatorEnrollmentReceipt } from './operator-enrollment.ts';
 import type { OperatorEnrollmentReceipt } from './operator-enrollment.ts';
 import {
   StorefrontClientRefusalCodeSchema,
+  communicationsHandoffRelayDecisions,
   coreMediaIngestDecisions,
   coreMediaOwnUploadMetadataDecisions,
   decidePublicationIntegrationRegistration,
   decidePublicationIntegrationRevocation,
   decideStorefrontClientRegistration,
   decideStorefrontClientRevocation,
+  invitationRelayDecisions,
+  portalAuthRelayDecisions,
 } from './storefront-client-enrollment.ts';
 import type { StorefrontClientRefusal } from './storefront-client-enrollment.ts';
 
@@ -198,4 +201,22 @@ export const changeCoreMediaIngestEnrollment = dedicatedEnrollment('core-media-i
 export const changeCoreMediaOwnUploadMetadataEnrollment = dedicatedEnrollment(
   'core-media-integration',
   coreMediaOwnUploadMetadataDecisions,
+);
+
+/** The relay that queues the handoff of every message Communications accepted for one Tenant (#2379). */
+export const changeCommunicationsHandoffRelayEnrollment = dedicatedEnrollment(
+  'communications-handoff-relay',
+  communicationsHandoffRelayDecisions,
+);
+
+/** The relay that passes Portal Auth's committed requests on for the realm's Tenant. */
+export const changePortalAuthRelayEnrollment = dedicatedEnrollment(
+  'portal-auth-communication-relay',
+  portalAuthRelayDecisions,
+);
+
+/** The relay that passes one Tenant's committed Counterparty invitations on. */
+export const changeInvitationRelayEnrollment = dedicatedEnrollment(
+  'invitation-communication-relay',
+  invitationRelayDecisions,
 );

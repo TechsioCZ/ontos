@@ -27,6 +27,7 @@ import {
   workerRun,
 } from '../../support/acceptance-world.fixture.ts';
 import { PublicationRevisionIdSchema } from '../../../src/domain/identifiers.ts';
+import type { Download } from '../../support/acceptance-world.fixture.ts';
 import { backupOf } from '../../support/backup.fixture.ts';
 import { offer, selectionOf, uuid as selectionId } from '../../support/feed-world.fixture.ts';
 import { holdText, restoreHoldOf, switchableRestoreHold } from '../../support/restore-hold.fixture.ts';
@@ -88,6 +89,32 @@ const pointerOf = (world: { readonly select: LifecycleWorld['select'] }, target:
     )
     .pipe(Effect.map(([row]) => row?.revisionId));
 
+/** Runbook steps 5 and 6, before the scheduler has had a chance to run. */
+const afterLift = Effect.fnUntraced(function* afterLift(
+  restored: LifecycleWorld,
+  target: SeededTarget,
+  original: Download,
+) {
+  const { etag } = original.headers;
+  if (etag === undefined) {
+    return yield* Effect.die('Missing validator on the original feed');
+  }
+  const restoreHold = restoreHoldOf(JSON.stringify([{ reconciliationRef: 'fixture-2376', tenantId: target.tenantId }]));
+  const { download } = yield* serve(restored, { restoreHold });
+  const path = documentPath(target);
+  const ordinary = yield* download(path);
+  const conditional = yield* download(path, { 'if-none-match': etag });
+  return {
+    download,
+    responses: {
+      conditional: [conditional.status, conditional.headers['cache-control']],
+      ordinary: [ordinary.status, ordinary.headers['cache-control']],
+      servedBackup: Buffer.from(ordinary.bytes).equals(original.bytes),
+    },
+    restoreHold,
+  };
+});
+
 /** What a restored database does while its Tenant is held: nothing is answered, built or issued for it. */
 const heldDuringRestore = Effect.fnUntraced(function* heldDuringRestore(
   restored: LifecycleWorld,
@@ -110,6 +137,46 @@ const heldDuringRestore = Effect.fnUntraced(function* heldDuringRestore(
 it.layer(Layer.mergeAll(NodeServices.layer, acceptanceServices), { excludeTestServices: true })(
   'acceptance #1747, #2244: a restored backup under the restore hold and late work of an earlier activation',
   (suite) => {
+    suite.effect(
+      '#2376, open decision: a lift with no reapplied change serves the restored feed until the next issue',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* beforeFirstIssue() {
+            const { target, world } = yield* issuedFeed();
+            const path = documentPath(target);
+            const { download } = yield* serve(world);
+            const original = yield* download(path);
+            expect(original.status).toBe(200);
+            expect(original.text).toContain('blue-offer');
+            const conditional = { 'if-none-match': original.headers['etag'] ?? '' };
+            expect((yield* download(path, conditional)).status).toBe(304);
+            const pointer = yield* pointerOf(world, target);
+            expect(pointer).toBeDefined();
+            const restore = yield* backupOf(world);
+            const restored = yield* restore;
+            const held = yield* serve(restored, { restoreHold: restoreHoldOf(holdText(target.tenantId)) });
+            expect((yield* held.download(path)).status).toBe(503);
+            expect((yield* held.download(path, conditional)).status).toBe(503);
+
+            const lifted = yield* afterLift(restored, target, original);
+            expect(yield* pointerOf(restored, target)).toBe(pointer);
+            expect(yield* issuedCount(restored, target)).toBe(1);
+            const fresh = yield* refresh(restored, target, facts, { restoreHold: lifted.restoreHold });
+            expect(fresh.outcome).toBe('ISSUED');
+            expect(yield* pointerOf(restored, target)).not.toBe(pointer);
+            expect((yield* lifted.download(path)).status).toBe(200);
+            // Records what happens today, not an accepted outcome: whether the restored revision may be served between the
+            // lift and the next issue is an open owner decision (docs/runbooks/channel-publication-restore.md).
+            expect(lifted.responses).toEqual({
+              conditional: [304, 'no-cache'],
+              ordinary: [200, 'no-cache'],
+              servedBackup: true,
+            });
+          }),
+        ),
+      { timeout: 180_000 },
+    );
+
     suite.effect(
       'a backup older than an exclusion is not served or rebuilt while held, and issues from the owners after the lift',
       () =>
@@ -136,12 +203,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, acceptanceServices), { excludeTestSe
             expect((yield* held.download(documentPath(target))).status).toBe(503);
 
             // Lifted: the next build is from the owners' facts and the exclusion applied again.
-            const run = yield* workerRun(restored, target, buildersOver(restored, ownerInputs(facts)));
+            const lifted = yield* afterLift(restored, target, backedUp);
+            const run = yield* workerRun(restored, target, buildersOver(restored, ownerInputs(facts)), {
+              restoreHold: lifted.restoreHold,
+            });
             expect(run.outcome).toBe('ISSUED');
-            const recovered = yield* (yield* serve(restored)).download(documentPath(target));
+            const recovered = yield* lifted.download(documentPath(target));
             expect(recovered.status).toBe(200);
             expect(recovered.text).toContain('red-offer');
             expect(recovered.text).not.toContain('blue-offer');
+            expect(lifted.responses).toEqual({
+              conditional: [503, 'no-store'],
+              ordinary: [503, 'no-store'],
+              servedBackup: false,
+            });
           }),
         ),
       { timeout: 180_000 },
@@ -201,6 +276,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, acceptanceServices), { excludeTestSe
             // and what a withdrawn target answers is the same under the hold.
             expect((yield* deactivate(restored, target)).outcome).toBe('WITHDRAWN');
             expect((yield* held.download(documentPath(target))).status).toBe(404);
+            expect((yield* afterLift(restored, target, backedUp)).responses).toEqual({
+              conditional: [404, 'no-store'],
+              ordinary: [404, 'no-store'],
+              servedBackup: false,
+            });
             const issuedBefore = yield* issuedCount(restored, target);
 
             // The lift alone brings nothing back: the target stays withdrawn and nothing is issued for it.

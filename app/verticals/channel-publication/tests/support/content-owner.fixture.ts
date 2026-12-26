@@ -130,8 +130,8 @@ export const malformedSetPage = (patch: Partial<EncodedResponse>): PublishedCont
 
 const decodePublished = Schema.decodeUnknownSync(PublishedContentResponseSchema);
 
-export const publishedUse = (n: number, language = 'cs', position = 7): PublishedContentResponse =>
-  decodePublished({
+export const publishedUse = (n: number, language = 'cs', position = 7) => {
+  const response = decodePublished({
     blocks: [],
     catalogVerification: 'NOT_VERIFIED_BY_CONTENT',
     changePosition: position,
@@ -146,6 +146,11 @@ export const publishedUse = (n: number, language = 'cs', position = 7): Publishe
     titleSubjects: [],
     use: { useKey: 'about-us' },
   });
+  if (response.outcome !== 'PUBLISHED') {
+    throw new Error('Expected a published page');
+  }
+  return response;
+};
 
 /** A published feed description of one Variant, written for the Storefront of an application. */
 export const publishedFeedText = (
@@ -153,7 +158,8 @@ export const publishedFeedText = (
   blocks: readonly unknown[],
   storefront: { readonly channel: string; readonly storefrontAppId: string },
   language = 'cs',
-): PublishedContentResponse => {
+  position = 7,
+) => {
   const subject = {
     moduleId: 'commerce.catalog',
     resourceId: variantId,
@@ -161,13 +167,13 @@ export const publishedFeedText = (
     tenantId,
   };
   const scope = { ...storefront, kind: 'STOREFRONT' };
-  return decodePublished({
+  const response = decodePublished({
     blocks,
     catalogVerification: 'NOT_VERIFIED_BY_CONTENT',
-    changePosition: 7,
-    ...refs(5),
+    changePosition: position,
+    ...refs(position),
     dependencies: noDependencies,
-    kind: 'PAGE',
+    kind: 'MARKETING_COPY',
     language,
     matchedTarget: scope,
     outcome: 'PUBLISHED',
@@ -177,6 +183,10 @@ export const publishedFeedText = (
     titleSubjects: [],
     use: { subject, useKey: 'product-feed-description' },
   });
+  if (response.outcome !== 'PUBLISHED') {
+    throw new Error('Expected published feed text');
+  }
+  return response;
 };
 
 export const unpublishedUse = (
@@ -188,13 +198,14 @@ export const unpublishedUse = (
     | 'SELECTED_NOT_PUBLISHED'
     | 'SELECTED_WITHDRAWN',
   position = 7,
+  content = 60,
 ): PublishedContentResponse =>
   outcome === 'SELECTED_NOT_PUBLISHED' || outcome === 'SELECTED_WITHDRAWN'
     ? decodePublished({
         changePosition: position,
-        contentRef: refs(60).contentRef,
+        contentRef: refs(content).contentRef,
         outcome,
-        variantRef: refs(60).variantRef,
+        variantRef: refs(content).variantRef,
       })
     : decodePublished({ changePosition: position, outcome });
 

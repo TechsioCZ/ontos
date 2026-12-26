@@ -48,6 +48,13 @@ const GOVERNED_CALLS =
  */
 const CATALOG_CONTRACTS = /^@app\/catalog-selection-contracts\/(?:catalog-publication-source|catalog-search-basis)$/u;
 const CATALOG_TRANSLATION = /(?:^|\/)src\/owners\/catalog\//u;
+/**
+ * The two Registry operations of the sitemap lookup (#2374) and the identity they share. Codesmith verifies a declared
+ * call only when the Read file itself imports its operation, so this one file is admitted and no `/client` is.
+ */
+const SITEMAP_LOOKUP_CONTRACTS =
+  /^@app\/(?:storefront-url-contracts(?:\/storefront-addresses)?|storefront-registry-contracts\/current-storefront-application)$/u;
+const SITEMAP_LOOKUP = /(?:^|\/)src\/api\/current-sitemap-targets\.read\.ts$/u;
 const RELATIVE_OR_BUILTIN = /^(?:\.{1,2}\/|node:)/u;
 
 const sourceFiles = (directory: string) =>
@@ -77,6 +84,7 @@ describe('Channel Publication owner dependency guard', () => {
             !RELATIVE_OR_BUILTIN.test(specifier) &&
             !ALLOWED_PACKAGE.test(specifier) &&
             !(CONTENT_CONTRACTS.test(specifier) && CONTENT_TRANSLATION.test(file)) &&
+            !(SITEMAP_LOOKUP_CONTRACTS.test(specifier) && SITEMAP_LOOKUP.test(file)) &&
             !(CATALOG_CONTRACTS.test(specifier) && CATALOG_TRANSLATION.test(file)) &&
             !(GOVERNED_CONTRACTS.some((contract) => contract.test(specifier)) && GOVERNED_CALLS.test(file)),
         )

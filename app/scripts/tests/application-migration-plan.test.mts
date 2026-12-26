@@ -12,6 +12,7 @@ import type {
   ApplicationMigrationRequirement,
   ApplicationMigrationRequirements,
 } from '../application-migration-plan.mts';
+import { readMigrations } from '../migration-reader.mts';
 
 const OBSERVED_JOURNAL = 'observed-journal' as const;
 const VERIFIED_TARGET = 'verified-target' as const;
@@ -252,6 +253,29 @@ it.effect('fails closed on name/hash divergence, unknown journal names and incon
       ]).pipe(Effect.flip);
       expect(Schema.is(ApplicationMigrationPlanError)(failure)).toBe(true);
     }
+  }),
+);
+
+it.effect('stops a Content upgrade if the journal records the earlier Storefront binding (#2365)', () =>
+  Effect.gen(function* earlierBinding() {
+    const name = '20261214095946_determination-storefront-registration';
+    const earlier = '170bf09c992d8168f605d51f6ef64a01daaa894d5c19e6865b9c74dceb838c26';
+    const migrations = readMigrations(new URL('../../verticals/content/drizzle/', import.meta.url)).map((entry) => ({
+      hash: entry.hash,
+      name: entry.name,
+    }));
+    const content = { ...owner('content'), migrations };
+    const throughBinding = migrations.slice(0, migrations.findIndex((entry) => entry.name === name) + 1);
+    const plan = (entries: typeof migrations) =>
+      selectApplicationMigrationPlan(
+        { mode: 'selected', owners: [requirement('content')] },
+        [content],
+        [observation(content, entries, OBSERVED_JOURNAL)],
+      );
+    expect((yield* plan(throughBinding)).owners[0]?.pendingMigrations).toEqual(migrations.slice(throughBinding.length));
+    const old = throughBinding.map((entry) => (entry.name === name ? { hash: earlier, name } : entry));
+    const failure = yield* Effect.flip(plan(old));
+    expect(failure.message).toBe('Journal, hash or schema evidence is inconsistent for content');
   }),
 );
 

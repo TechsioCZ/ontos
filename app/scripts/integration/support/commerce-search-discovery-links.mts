@@ -38,6 +38,7 @@ import {
 import { LocalizedArticleResponseSchema } from '../../../packages/commerce-storefront-api-contracts/src/host-bindings.ts';
 import { StorefrontForbiddenProblemSchema } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { seedDiscoveryContent, seedDiscoveryScopedPages } from './commerce-search-discovery-content.mts';
+import { isDiscoveryContentDetail } from './commerce-search-discovery-content-detail.mts';
 import { discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { mintDiscoveryGuestClient } from './commerce-search-discovery-guest.mts';
 import {
@@ -385,7 +386,12 @@ const untilLinksConfirmed = <A, E, R>(read: Effect.Effect<A, E, R>, linksConfirm
     }),
   );
 
-const readFullSearch = (guest: LinkGuest, query: string) =>
+interface ExcludedLinks {
+  readonly urls: readonly string[];
+  readonly withdrawnId?: string;
+}
+
+export const readFullSearch = (guest: LinkGuest, query: string, excluded?: ExcludedLinks) =>
   Effect.gen(function* readFullSearchAnswer() {
     const answer = yield* askStorefront(guest, '/storefront/v1/searches', { locale: LANGUAGE, query });
     if (answer.status !== 200) {
@@ -401,6 +407,19 @@ const readFullSearch = (guest: LinkGuest, query: string) =>
     );
     if (decoded.state !== 'results') {
       return yield* fail(`full search ${query} answered ${decoded.state}`);
+    }
+    // Check each response before a temporary sibling can cause the whole page to be retried.
+    if (excluded !== undefined) {
+      const { categories, content, products } = decoded;
+      const stale = ({ link }: { readonly link: StorefrontSearchLink }) =>
+        link.state === 'available' && excluded.urls.includes(link.url);
+      if (
+        products.items.some(stale) ||
+        (categories.state === 'ready' && categories.items.some(stale)) ||
+        (content.state === 'ready' && content.items.some((hit) => stale(hit) || hit.contentId === excluded.withdrawnId))
+      ) {
+        return yield* fail('stale link or withdrawn article in Search');
+      }
     }
     return decoded;
   }).pipe((read) =>
@@ -660,20 +679,16 @@ const followRegional = Effect.fnUntraced(function* followRegional(
   guest: LinkGuest,
   link: string,
   { page, scope, title }: RegionalPages[number],
+  canonicalUrl = link,
 ) {
   const resolved = yield* readRegional(guest, link);
   if (
     !Predicate.isTagged(resolved, 'FOUND') ||
-    resolved.canonicalUrl !== link ||
+    resolved.canonicalUrl !== canonicalUrl ||
+    resolved.disposition !== (canonicalUrl === link ? 'CANONICAL' : 'PERMANENT') ||
     resolved.target.contentScope !== scope.kind ||
     resolved.language !== LANGUAGE ||
-    resolved.content.kind !== 'ARTICLE' ||
-    resolved.content.contentId !== page.contentId ||
-    resolved.content.useKey !== page.useKey ||
-    resolved.content.variantId !== page.variantId ||
-    resolved.content.revisionId !== page.revisionId ||
-    resolved.content.title !== title ||
-    resolved.content.language !== LANGUAGE
+    !isDiscoveryContentDetail(resolved.content, page, 'ARTICLE', title)
   ) {
     return yield* fail(`wrong Current article for ${scope.kind}`);
   }
@@ -684,8 +699,9 @@ const checkRegional = Effect.fnUntraced(function* checkRegional(
   guest: LinkGuest,
   expected: RegionalPages,
   hostname: string,
+  excluded?: ExcludedLinks,
 ) {
-  const { content } = yield* readFullSearch(guest, 'Keramika region');
+  const { content } = yield* readFullSearch(guest, 'Keramika region', excluded);
   if (content.state !== 'ready' || content.items.length !== expected.length) {
     return yield* fail('unexpected regional Content coverage');
   }
@@ -712,11 +728,28 @@ const checkRegional = Effect.fnUntraced(function* checkRegional(
   return links;
 });
 
+/** The exact Guest slice that served East, so a rebuild cannot explain the disappearance of a hit. */
+const eastContentUnit = Effect.fnUntraced(function* eastContentUnit(host: Host, seeded: LinkTargets) {
+  const [unit, extra] = yield* host.admin<{ readonly id: string; readonly position: number }>`
+    select u.unit_id as id, u.covered_position::integer as position
+    from commerce_search.discovery_slices s
+    join commerce_search.discovery_group_units u on u.tenant_id = s.tenant_id and u.unit_id = s.content_unit_id
+    where s.tenant_id = ${host.tenantId} and s.selling_legal_entity_id = ${host.legalEntityId}
+      and s.storefront_app_id = ${seeded.storefrontAppId} and s.market_id = ${seeded.marketId}
+      and s.language_tag = ${LANGUAGE} and s.channel = 'B2C' and s.subject_class = 'GUEST'
+      and u.storefront_application_id = ${seeded.storefrontRegistrationId} and s.state = 'ACTIVE' and u.state = 'SERVING'
+  `;
+  if (unit === undefined || extra !== undefined || !Number.isSafeInteger(unit.position)) {
+    return yield* fail('expected one serving East Content unit');
+  }
+  return unit;
+});
+
 /**
  * F5 (#1695): the real Search runtime asks the real Storefront Registry for the Current public address of every hit
  * class. A Product, Category and subjectless Tenant Content hit each carry the Registry's address; an exact Variant
- * keeps the single Product canonical with its owner-configured selection parameter; a Product canonical move and a
- * Category address move reach the next page and the old address is not served.
+ * keeps the single Product canonical with its owner-configured selection parameter; a Product canonical move, a
+ * Category address move and article moves stop advertising the old URLs. Live article aliases still resolve.
  */
 const verifyDiscoveryLinks = Effect.fn('Discovery.links')(function* verifyLinks(host: Host) {
   const seeded = yield* seedLinkTargets(host);
@@ -773,17 +806,39 @@ const verifyDiscoveryLinks = Effect.fn('Discovery.links')(function* verifyLinks(
   if (!Predicate.isTagged(westPath, 'UNKNOWN')) {
     return yield* fail('West resolved the East-only article path');
   }
-  const channelArticle = shared.find(({ scope }) => scope.kind === 'CHANNEL');
-  const eastChannelUrl = eastLinks.get('CHANNEL');
-  if (channelArticle === undefined || eastChannelUrl === undefined) {
-    return yield* fail('missing shared East article for withdrawal check');
+  // Move both the shared Tenant article and East's own article on East only. West keeps its own address.
+  const tenantArticle = shared.find(({ scope }) => scope.kind === 'TENANT');
+  const priorTenantUrl = eastLinks.get('TENANT');
+  if (tenantArticle === undefined || priorTenantUrl === undefined) {
+    return yield* fail('missing shared East article for address change check');
   }
-  yield* eastOnly.withdraw;
-  const previous = yield* readRegional(guest, eastArticle);
-  if (!Predicate.isTagged(previous, 'UNKNOWN')) {
-    return yield* fail('withdrawn East article still disclosed by its prior link');
+  const movedTenant = { ...tenantArticle, path: '/clanky/zpravy-centrala-nove' };
+  const movedEast = { ...eastOnly, path: '/clanky/zpravy-vychod-nove' };
+  yield* assignRegional(host, targets, [movedTenant, movedEast], HOST, 5 + seeded.regional.length);
+  const eastShared = shared.map((entry) => (entry === tenantArticle ? movedTenant : entry));
+  const prior = [priorTenantUrl, eastArticle];
+  const moved = yield* checkRegional(guest, [...eastShared, movedEast], HOST, { urls: prior });
+  const currentTenantUrl = moved.get('TENANT');
+  const currentEastUrl = moved.get('STOREFRONT');
+  if (currentTenantUrl === undefined || currentEastUrl === undefined) {
+    return yield* fail('missing moved article links');
   }
-  yield* followRegional(guest, eastChannelUrl, channelArticle);
+  yield* followRegional(guest, priorTenantUrl, movedTenant, currentTenantUrl);
+  yield* followRegional(guest, eastArticle, movedEast, currentEastUrl);
+  yield* checkRegional(west, shared, WEST);
+  // Leave both Registry addresses in place and withdraw the very revision we just opened.
+  const before = yield* eastContentUnit(host, seeded);
+  const receipt = yield* eastOnly.withdraw;
+  yield* checkRegional(guest, eastShared, HOST, { urls: [...prior, currentEastUrl], withdrawnId: receipt.contentId });
+  const after = yield* eastContentUnit(host, seeded);
+  if (before.id !== after.id || before.position !== after.position || after.position >= receipt.changePosition) {
+    return yield* fail('East did not serve the same Content unit from before withdrawal');
+  }
+  for (const url of [eastArticle, currentEastUrl]) {
+    if (!Predicate.isTagged(yield* readRegional(guest, url), 'UNKNOWN')) {
+      return yield* fail('withdrawn East article still disclosed by its alias or canonical URL');
+    }
+  }
   yield* checkRegional(west, shared, WEST);
   return { storefrontAppId: seeded.storefrontAppId, storefrontRegistrationId: seeded.storefrontRegistrationId };
 });

@@ -65,8 +65,13 @@ export const handleReviseStorefrontApplication = Effect.fn('ReviseStorefrontAppl
     recordedAt: yield* storefrontRecordedAt,
     storefrontApplicationRef: payload.storefrontApplicationRef,
   };
+  // A silent revision publishes to nobody; the routine clears the grant.
+  const stated =
+    payload.publicPublicationChannels === undefined
+      ? command
+      : { ...command, publicPublicationChannels: payload.publicPublicationChannels };
   const outcome = yield* context.services
-    .revise(payload.routing === undefined ? command : { ...command, routing: payload.routing })
+    .revise(payload.routing === undefined ? stated : { ...stated, routing: payload.routing })
     .pipe(Effect.catchTag('PersistenceFailure', administrationPersistenceUnavailable));
   const result = yield* Match.value(outcome).pipe(
     Match.tag('revised', ({ generation, previousRevision, revision }) =>

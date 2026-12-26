@@ -77,6 +77,14 @@ const noRecorder = Effect.gen(function* noRecorder() {
   return { recorded, service: { record: () => Ref.update(recorded, (count) => count + 1) } };
 });
 
+const downloadResponse = (storage: ObjectStorageService, recorder: typeof MediaIntegrityRecorder.Service) =>
+  streamConfirmedBytes(asset, authorization).pipe(
+    Effect.provideService(ObjectStorage, storage),
+    Effect.provideService(MediaIntegrityRecorder, recorder),
+    Effect.map(({ body }) => HttpServerResponse.stream(body, { headers: downloadResponseHeaders(authorization) })),
+    Effect.orDie,
+  );
+
 /** Serves one download whose provider is `storage`, and returns the loopback URL. */
 const serveDownload = (storage: ObjectStorageService, recorder: typeof MediaIntegrityRecorder.Service) =>
   Effect.gen(function* serving() {
@@ -84,13 +92,7 @@ const serveDownload = (storage: ObjectStorageService, recorder: typeof MediaInte
       host: '127.0.0.1',
       port: 0,
     });
-    const download = streamConfirmedBytes(asset, authorization).pipe(
-      Effect.provideService(ObjectStorage, storage),
-      Effect.provideService(MediaIntegrityRecorder, recorder),
-      Effect.map(({ body }) => HttpServerResponse.stream(body, { headers: downloadResponseHeaders(authorization) })),
-      Effect.orDie,
-    );
-    yield* server.serve(download);
+    yield* server.serve(downloadResponse(storage, recorder));
     const address = yield* Match.value(server.address).pipe(
       Match.when(NetAddress.isInetAddress, (inet) => Effect.succeed(inet)),
       Match.orElse(() => Effect.die('The download fixture did not bind to TCP')),
@@ -122,6 +124,35 @@ it.layer(FetchHttpClient.layer, { excludeTestServices: true })('the download edg
         }
       }),
     ),
+  );
+
+  suite.effect('a returned 200 stream can abort even before it delivers a byte', () =>
+    Effect.gen(function* corruptBodies() {
+      const storage = yield* makeInMemoryObjectStorage();
+      const recorder = yield* noRecorder;
+      const tampered = encoder.encode('X'.repeat(content.byteLength));
+      yield* storage.service.put({ body: Stream.make(tampered), contentType: 'application/pdf', key });
+      // Inspect the response before the network can coalesce a socket reset with the headers.
+      for (const [provider, prefix] of [
+        [storage.service, 0],
+        [providerOf(tampered, storage.service), 40],
+      ] as const) {
+        const response = HttpServerResponse.toClientResponse(yield* downloadResponse(provider, recorder.service));
+        expect(response.status).toBe(200);
+        let received = 0;
+        const end = yield* response.stream.pipe(
+          Stream.runForEach((chunk) =>
+            Effect.sync(() => {
+              received += chunk.byteLength;
+            }),
+          ),
+          Effect.exit,
+        );
+        expect(Exit.isFailure(end)).toBe(true);
+        expect(received).toBe(prefix);
+      }
+      expect(yield* Ref.get(recorder.recorded)).toBe(2);
+    }),
   );
 
   suite.effect('never lets corrupt or dropped bytes look like a complete body: the client read fails', () =>

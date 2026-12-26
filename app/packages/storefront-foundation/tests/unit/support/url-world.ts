@@ -1,4 +1,5 @@
 import { CallLimits, D24Reader, StorefrontTokenProvider, d24PageLayer } from '@app/storefront-foundation/d24';
+import type { StorefrontPageResponse } from '@app/commerce-storefront-api-contracts/host-bindings';
 import type { StorefrontDeploymentProfile } from '@app/storefront-foundation/host';
 import {
   MarketFacts,
@@ -59,6 +60,7 @@ interface WorldOptions extends Replies {
   readonly gone?: string;
   readonly hidden?: boolean;
   readonly market?: MarketReply;
+  readonly response?: StorefrontPageResponse;
   readonly unavailable?: boolean;
 }
 
@@ -128,7 +130,7 @@ export const world = (options: WorldOptions = {}) => {
       },
     ],
   ]);
-  const base = Layer.merge(network.layer, deploymentLayer(deployment));
+  const base = Layer.merge(network.layer, deploymentLayer(deployment, options.response));
   const tokens = StorefrontTokenProvider.layer.pipe(Layer.provide(base));
   const reader = D24Reader.layer.pipe(Layer.provideMerge(Layer.mergeAll(base, tokens, CallLimits.layer)));
   const markets = Layer.succeed(MarketFacts, {

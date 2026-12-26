@@ -20,9 +20,8 @@ session; nothing is posted on GitHub) for [D24 / #1412](https://github.com/Techs
 approval covers the issuer below, a token endpoint in Shell over managed API keys, with its audience and
 credential lifecycle. It does not settle the [open domain decisions](#open-domain-decisions).
 Refines [ADR-0017](0017-commerce-application-boundaries.md) and supersedes only its Medusa Store
-Compatibility Facade. This branch leaves ADR-0017, `COMMERCE_APPLICATIONS.md`, the Commerce `CONTEXT.md` and
-the ADR index as they are on `main`, as #1415 asks; the rewrite that states the supersession in those files
-belongs to the next owner scope ([follow-up](#follow-up-outside-this-issue)). Mechanics:
+Compatibility Facade. ADR-0017, `COMMERCE_APPLICATIONS.md`, the Commerce `CONTEXT.md` and the ADR index state that
+supersession since 25 December 2026 ([follow-up](#follow-up-outside-this-issue)). Mechanics:
 [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md).
 
 ## Context
@@ -339,3 +338,7 @@ temporary Medusa Store Compatibility Facade, the application guide still describ
 glossary still has its entry. This ADR is the decision record that supersedes that part. The owner scope that
 rewrites those files states the supersession there, sets ADR-0017's status to "Partially superseded by
 ADR-0034" and updates the ADR index entry; D24 does not.
+
+**Done, 25 December 2026 ([#2356](https://github.com/TechsioCZ/ontos/issues/2356)).** The paragraph above describes the
+files as #1415 left them. ADR-0017, its index entry, `COMMERCE_APPLICATIONS.md` and the Commerce `CONTEXT.md` now state
+that the permission for the facade is superseded and link here. Nothing else in ADR-0017 changed.

@@ -95,8 +95,8 @@ const assignment: CatalogDocumentAssignment = {
 };
 
 const ask = (options: {
-  /** Core Media's answer about the asset: readable by default; `silent` is no answer. */
-  readonly asset?: 'readable' | 'silent' | 'unavailable';
+  /** Core Media's answer about the asset: readable by default; `silent` is no answer, `unconfirmed` its 503. */
+  readonly asset?: 'readable' | 'silent' | 'unavailable' | 'unconfirmed';
   readonly assignment?: CatalogDocumentAssignment | undefined;
   readonly base?: string | undefined;
   /** Collects the (document, asset) pairs Core Media was asked about. */
@@ -135,6 +135,9 @@ const ask = (options: {
     }),
     Effect.provideService(CatalogDocumentAssetCheck, ({ documentRef, mediaAssetRef }) => {
       checked.push([documentRef.resourceId, mediaAssetRef.resourceId]);
+      if (options.asset === 'unconfirmed') {
+        return Effect.fail(new CatalogDocumentBytesUnavailable({ reason: 'REFUSED', status: 503 }));
+      }
       return options.asset === 'silent'
         ? Effect.fail(new CatalogDocumentBytesUnavailable({ reason: 'UNREACHABLE' }))
         : Effect.succeed(options.asset !== 'unavailable');
@@ -189,6 +192,8 @@ describe('Catalog decides the disclosure of its own document (#1791)', () => {
     Effect.gen(function* asset() {
       expect((yield* ask({ asset: 'unavailable' })).result).toEqual({ status: 'MEDIA_UNAVAILABLE' });
       expect(yield* Effect.flip(ask({ asset: 'silent' }))).toBeInstanceOf(ReadHandlerUnavailable);
+      // The stored object no longer proves to be the confirmed one (#2360): Core Media answers 503, never a yes.
+      expect(yield* Effect.flip(ask({ asset: 'unconfirmed' }))).toBeInstanceOf(ReadHandlerUnavailable);
     }),
   );
 

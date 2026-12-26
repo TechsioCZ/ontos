@@ -175,6 +175,8 @@ export interface WorldOptions {
   readonly notEstablished?: readonly { readonly productId: string; readonly variantId: string }[];
   /** Pages of the Catalog traversal; one final page when not given. */
   readonly pageSize?: number;
+  /** A scripted traversal for failures or uncertainty on a particular page. */
+  readonly sellableSelections?: (typeof CatalogOffersPort.Service)['sellableSelections'];
   /** A traversal that cannot be finished. */
   readonly traversal?: 'down' | 'incomplete' | 'refused';
 }
@@ -201,7 +203,7 @@ const answerAbout = <T, A, U>(
   return value === ABSENT ? whenAbsent : whenStated(value);
 };
 
-type SellablePage = Effect.Success<ReturnType<(typeof CatalogOffersPort)['Service']['sellableSelections']>>;
+export type SellablePage = Effect.Success<ReturnType<(typeof CatalogOffersPort)['Service']['sellableSelections']>>;
 
 const unfinished = (mode: NonNullable<WorldOptions['traversal']>): SellablePage => {
   if (mode === 'down') {
@@ -269,7 +271,7 @@ export const feedWorld = (offers: readonly WorldOffer[], options: WorldOptions =
             },
           })),
         ),
-      sellableSelections: (_scope, _language, cursor) => Effect.succeed(pageOf(cursor)),
+      sellableSelections: options.sellableSelections ?? ((_scope, _language, cursor) => Effect.succeed(pageOf(cursor))),
     },
     disclosure: {
       discloseSelection: (_context, selection) => {

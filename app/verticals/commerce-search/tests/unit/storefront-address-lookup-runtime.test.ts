@@ -357,12 +357,19 @@ it.effect('sends exact storefront scope through governed LINKS and never reuses 
     const page = { reference, target: Option.getOrThrow(decodeTargetReference(reference)) };
     const market = { marketId: 'cz', sellingLegalEntityId: categoryId };
     const url = 'https://shop.example.test/cs/guide';
+    const moved = 'https://shop.example.test/cs/new-guide';
     const answer = { _tag: 'CONTENT_LINKS', application, language: 'cs-CZ', profileRevision: 2, revision: 1 };
+    const replies = [
+      json(200, { ...answer, links: [{ ...use, url }] }),
+      json(200, { ...answer, links: [] }),
+      json(403, {}),
+      json(200, { ...answer, links: [{ ...use, url: moved }], revision: 2 }),
+    ];
     const wire = registryNetwork([
       [isToken, (_, attempt) => gatewayContext(`assertion-${attempt}`)],
-      [isBatch, (_, attempt) => json(200, { ...answer, links: attempt === 2 ? [{ ...use, url }] : [] })],
+      [isBatch, () => replies.shift() ?? json(500, {})],
     ]);
-    const [live, gone] = yield* withInstalled(wire, listing(key()), [], (installed) => {
+    const [live, gone, refused, restored] = yield* withInstalled(wire, listing(key()), [], (installed) => {
       const read = confirm(
         [page],
         Option.getOrThrow(installed),
@@ -371,12 +378,20 @@ it.effect('sends exact storefront scope through governed LINKS and never reuses 
         shopUuid,
         market,
       );
-      return Effect.all([read, read], { concurrency: 1 });
+      return Effect.all([read, read, read, read], { concurrency: 1 });
     });
     expect(live.get(reference)).toStrictEqual({ state: 'available', url });
-    expect(gone.get(reference)).toMatchObject({ reason: 'NO_ROUTE', state: 'unavailable' });
+    expect(gone.get(reference)).toStrictEqual({ reason: 'NO_ROUTE', state: 'unavailable' });
+    expect(refused.get(reference)).toStrictEqual({ reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' });
+    expect(restored.get(reference)).toStrictEqual({ state: 'available', url: moved });
+    expect(wire.seen.filter(isToken).map(({ headers }) => headers['x-api-key'])).toEqual(
+      Array.from({ length: 4 }, () => key().apiKey),
+    );
+    expect(wire.seen.filter(isBatch).map(({ headers }) => headers['authorization'])).toEqual(
+      [1, 3, 5, 7].map((attempt) => `Bearer assertion-${attempt}`),
+    );
     expect(wire.seen.filter(isBatch).map(({ body }) => JSON.parse(body))).toEqual(
-      Array.from({ length: 2 }, () => ({
+      Array.from({ length: 4 }, () => ({
         application,
         query: { _tag: 'LINKS', language: 'cs-CZ', scopedContentUses: [use], sellingLegalEntityId: categoryId },
       })),

@@ -584,7 +584,7 @@ describe('Who may bind and ask as a registered workload (#1752)', () => {
 
 describe('A repeated obligation write through the Action runtime (#1790)', () => {
   it.live(
-    'answers the repeat of a committed write as committed, refuses its key for another payload, and writes once',
+    'writes once per key and admits an unverified declaration naming the holder on a new revision (#2382)',
     () =>
       Effect.gen(function* replay() {
         const { admin, recordObligation, tenant } = yield* world;
@@ -637,15 +637,40 @@ describe('A repeated obligation write through the Action runtime (#1790)', () =>
         const changed = { ...obligation, requiredResult: 'fictional notification' };
         expect(yield* recordObligation(caller, changed, key)).toMatchObject({ outcome: 'ActionRequestHashConflict' });
 
-        const rows = yield* Effect.gen(function* storedObligations() {
+        const stored = Effect.gen(function* storedObligations() {
           const sql = yield* PgClient.PgClient;
-          return yield* sql<{ readonly invocation: string; readonly revision: number }>`
-            select action_invocation_id::text as invocation, revision from privacy.external_obligations
-             where tenant_id = ${tenant.tenantId}::uuid`;
+          return yield* sql<{ readonly invocation: string; readonly record: unknown; readonly revision: number }>`
+            select action_invocation_id::text as invocation, revision, obligation_record as record from privacy.external_obligations
+             where tenant_id = ${tenant.tenantId}::uuid and legal_entity_id = ${LEGAL_ENTITY_ID}::uuid`;
         }).pipe(Effect.provide(admin));
-        expect(rows.map(({ revision }) => revision)).toEqual([1]);
+        const rows = yield* stored;
+        expect(rows).toMatchObject([{ record: obligation, revision: 1 }]);
         // the repeat names the very invocation that wrote the row
         expect(Option.getOrUndefined(repeated.error)).toMatchObject({ invocationId: rows[0]?.invocation });
+
+        // #2382. A grant to record a result does not authenticate the evidence's declared issuer.
+        const claim = (issuerRef: string): ExternalObligation => ({
+          ...obligation,
+          evidence: [
+            {
+              issuerRef,
+              kind: 'EXECUTION_EFFECT',
+              observedAt: '2026-11-01T10:05:00.000Z',
+              ref: 'fictional-result',
+              targetRef: 'fictional-scope-a',
+            },
+          ],
+          executionStatus: 'ACHIEVED',
+          revision: 2,
+          updatedAt: '2026-11-01T10:05:00.000Z',
+        });
+        expect((yield* recordObligation(caller, claim(tenant.person.principalId), randomUUID())).outcome).toBe(
+          'PrivacyActionRejected',
+        );
+        expect(yield* stored).toEqual(rows);
+        const declared = claim('fictional-processor');
+        expect((yield* recordObligation(caller, declared, randomUUID())).outcome).toBe('COMMITTED');
+        expect(yield* stored).toMatchObject([{ record: declared, revision: 2 }]);
       }).pipe(Effect.scoped, Effect.provide(platform)),
     240_000,
   );

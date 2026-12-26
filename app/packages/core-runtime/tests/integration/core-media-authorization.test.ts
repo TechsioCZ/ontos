@@ -450,7 +450,7 @@ const withMediaWorld = <Value, Failure>(
       );
       const live = yield* buildRuntime({ engine: { kind: 'live' }, executor });
       const dead = yield* buildRuntime({ engine: { kind: 'unreachable', rpcEndpoint: '127.0.0.1:1' }, executor });
-      const storage = yield* makeInMemoryObjectStorage();
+      const storage = yield* makeInMemoryObjectStorage({ versionRefs: 'content' });
       const crypto = yield* SecureRandom.SecureRandom;
       const tenantId = TenantIdSchema.make(yield* crypto.uuidV4());
       const scenario = scenarioOf({

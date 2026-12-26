@@ -158,19 +158,12 @@ const sitemapContentReadWith = (ask: ContentReadsAsk): (typeof SitemapContentRea
     }
     const now = yield* DateTime.now;
     const outcome = yield* ask.published(request.success).pipe(
-      Effect.map((response) => translatePublishedContent({ expectedContent: true, now, response, scope: scope.value })),
+      Effect.map((response) => translatePublishedContent({ now, request: request.success, response })),
       Effect.catch((error) => Effect.succeed(translatePublishedContentFailure({ now, status: statusOf(error) }))),
     );
-    if (!Predicate.isTagged(outcome, 'Usable')) {
-      return outcome;
-    }
-    return String(outcome.value.contentId) === String(route.contentId) && outcome.value.language === language
+    return Predicate.isTagged(outcome, 'Usable')
       ? { _tag: 'Usable' as const, evidence: outcome.evidence, value: 'READABLE' as const }
-      : {
-          _tag: 'Unverifiable' as const,
-          detail: 'Content answered for another page than the one asked',
-          reason: 'OWNER_CONFLICT' as const,
-        };
+      : outcome;
   }),
 });
 
@@ -203,7 +196,7 @@ const offerTextWith = (ask: ContentReadsAsk): (typeof OfferTextPort)['Service'] 
     }
     const now = yield* DateTime.now;
     return yield* ask.published(request.success).pipe(
-      Effect.map((response) => translateOfferText({ language, now, response, variantId: selection.variantId })),
+      Effect.map((response) => translateOfferText({ now, request: request.success, response })),
       Effect.catch((error) => Effect.succeed(translatePublishedContentFailure({ now, status: statusOf(error) }))),
     );
   }),

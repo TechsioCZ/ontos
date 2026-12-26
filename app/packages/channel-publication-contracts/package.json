@@ -5,14 +5,19 @@
   "description": "Channel Publication-owned public contracts that consumers of a published document address import.",
   "type": "module",
   "exports": {
+    "./current-sitemap-targets": "./src/apis/current-sitemap-targets.ts",
+    "./current-sitemap-targets/client": "./src/api/current-sitemap-targets-client.ts",
     "./public-document": "./src/public-document.ts",
     "./storefront-relay": "./src/storefront-relay.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
-    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
+    "@app/core-runtime": "workspace:*",
+    "@app/shared-contracts": "workspace:*",
+    "@app/storefront-url-contracts": "workspace:*",
     "effect": "4.2.1"
   },
   "devDependencies": {
@@ -22,7 +27,7 @@
   },
   "ontosContractOwner": {
     "appId": "channel-publication",
-    "moduleApis": [],
+    "moduleApis": ["current-sitemap-targets"],
     "moduleId": "commerce.channel-publication",
     "packageName": "@app/channel-publication"
   },

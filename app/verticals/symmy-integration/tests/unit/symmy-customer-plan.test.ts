@@ -707,7 +707,19 @@ describe('Symmy customer plan from the public rows', () => {
 
   it.effect('yields no plan when the route does not enroll an operation the rows need', () =>
     Effect.gen(function* refusesWithoutEnrollment() {
-      const personOnly = templateWith(operations.create, operations.update, operations.dic, operations.retail);
+      const common = [operations.create, operations.update, operations.dic];
+      const company = [operations.onboard, operations.counterpartyProfile];
+      const both = [...common, operations.retail, ...company];
+      for (const omitted of both) {
+        const template = templateWith(...both.filter((op) => op !== omitted));
+        expect(Option.isSome(yield* build(rowsOf(person()), { template })), omitted.entrypointKey).toBe(
+          company.some((op) => op === omitted),
+        );
+        expect(Option.isSome(yield* build(rowsOf(organization()), { template })), omitted.entrypointKey).toBe(
+          omitted === operations.retail,
+        );
+      }
+      const personOnly = templateWith(...common, operations.retail);
       expect(Option.isSome(yield* build(rowsOf(person()), { template: personOnly }))).toBe(true);
       expect(Option.isNone(yield* build(rowsOf(organization()), { template: personOnly }))).toBe(true);
       expect(Option.isNone(yield* build(rowsOf(person({ addresses: addressesOf(1) })), { template: personOnly }))).toBe(

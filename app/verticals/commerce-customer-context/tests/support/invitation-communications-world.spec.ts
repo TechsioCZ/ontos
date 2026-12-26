@@ -135,7 +135,8 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
     sealSecret: owner.sealSecret,
     tenantId: realm.tenantId,
   };
-  const { addresses, beforeRelease, facts, reads, transports } = yield* attachInvitationOwnerReads(attachment);
+  const { addresses, beforeRelease, facts, reads, signedHandoff, transports } =
+    yield* attachInvitationOwnerReads(attachment);
 
   const messages = deliveryMessages(owner).pipe(
     Effect.flatMap((rows) => decodeDeliveryReferences(rows.map(({ payload }) => payload))),
@@ -478,6 +479,7 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
     resend,
     restoreInviterAuthority: inviterPermission('counterparty.access.manage'),
     revoke,
+    signedHandoff,
     /** The governed create exactly as asked, whatever it answers: its HTTP status. */
     tryCreate: owner.createPayload(`${randomUUID()}:1`).pipe(
       Effect.flatMap((payload) => owner.runAction('create-counterparty-access-invitation', payload, randomUUID())),

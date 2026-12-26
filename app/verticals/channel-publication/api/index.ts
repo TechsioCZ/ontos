@@ -40,10 +40,10 @@ import {
   GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
   gatewayAssertionRedemptionPgClient,
 } from './auth/gateway-assertion-redemption.ts';
+// </generated-governed-http-handler-support-imports>
 import { PgClient as GovernedPgClient } from '@effect/sql-pg';
 import { Mac as GovernedMac, SecureRandom as GovernedSecureRandom } from 'effect/crypto';
 import { Reactivity as GovernedReactivity } from 'effect/reactivity';
-// </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
 import { activateFeedActionApiLive } from './activate-feed-action-server.ts';
@@ -52,6 +52,7 @@ import { admitScheduledRefreshActionApiLive } from './admit-scheduled-refresh-ac
 import { attestRegistrationReleaseActionApiLive } from './attest-registration-release-action-server.ts';
 import { changeExclusionActionApiLive } from './change-exclusion-action-server.ts';
 import { createTargetActionApiLive } from './create-target-action-server.ts';
+import { currentSitemapTargetsReadApiLive } from './current-sitemap-targets-read-server.ts';
 import { deactivateFeedActionApiLive } from './deactivate-feed-action-server.ts';
 import { issueRevisionActionApiLive } from './issue-revision-action-server.ts';
 import { itemExplanationReadApiLive } from './item-explanation-read-server.ts';
@@ -226,6 +227,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   attestRegistrationReleaseActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   changeExclusionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createTargetActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  currentSitemapTargetsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   deactivateFeedActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   issueRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   itemExplanationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

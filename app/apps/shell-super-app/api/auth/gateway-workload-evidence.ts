@@ -2,7 +2,10 @@ import { CoreDatabase } from '@app/core-runtime/db/client';
 import { OntosModuleIdSchema, recoverSqlTransactionError } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
-import type { RegisteredGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
+import type {
+  RegisteredGatewayInvitationHandoff,
+  RegisteredGatewayWorkload,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { sql } from 'drizzle-orm';
 import { Effect, Match, Option, Schema } from 'effect';
 
@@ -16,7 +19,7 @@ import {
 import type { GatewayModuleBinding, GatewayRegisteredWorkloadRule } from './gateway-delegation-policy.ts';
 import type { GatewayDelegationRequestPayload } from './gateway-delegation-issuer.ts';
 import { GatewayDelegationError, delegationForbidden, delegationUnavailable } from './gateway-delegation-errors.ts';
-import { INVITATION_EVIDENCE, invitationRouteOf } from './gateway-invitation-route-scope.ts';
+import { INVITATION_EVIDENCE, invitationHandoffSigned, invitationRouteOf } from './gateway-invitation-route-scope.ts';
 
 type WorkloadSubject = Extract<
   GatewayDelegationRequestPayload['subject'],
@@ -107,10 +110,24 @@ const admissionAuthContextMatches = (subject: WorkloadSubject, authContextRef: s
     Match.exhaustive,
   );
 
-const referenceRowsSchema = Schema.Array(Schema.Struct({ reference: Schema.NonEmptyString })).check(
-  Schema.isMaxLength(1),
-);
 const isDeliveryId = Schema.is(Schema.String.check(Schema.isUUID()));
+/** The issuing Action of one traced proof. */
+const issuedRowsSchema = Schema.Array(
+  Schema.Struct({
+    issueActionInvocationId: workloadFields.admissionInvocationId,
+    proofReference: Schema.NonEmptyString,
+  }),
+).check(Schema.isMaxLength(1));
+/** The intent of one handoff delivery, and the run of the source delivery that submitted it. */
+const acceptedRowsSchema = Schema.Array(
+  Schema.Struct({
+    intentId: Schema.NonEmptyString.pipe(Schema.brand('GatewayInvitationIntentId'), Schema.decodeTo(Schema.String)),
+    sourceDeliveryId: Schema.NonEmptyString.pipe(
+      Schema.brand('GatewayInvitationSourceDeliveryId'),
+      Schema.decodeTo(Schema.String),
+    ),
+  }),
+).check(Schema.isMaxLength(1));
 
 /**
  * A source worker's delivery of one relayed proof reference (or the owner's outcome observer's delivery of its own,
@@ -119,7 +136,8 @@ const isDeliveryId = Schema.is(Schema.String.check(Schema.isUUID()));
  * Counterparty, Storefront and instants as the relayed reference.
  */
 const invitationIssuedForCompany = (tenantId: string, legalEntityId: string, deliveryId: string) => sql`
-  select issued.action_invocation_id::text as "reference"
+  select issued.action_invocation_id::text as "issueActionInvocationId",
+    im.payload_json ->> 'proofReference' as "proofReference"
   from core.outbox_deliveries d
   join core.outbox_messages m on m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}::uuid
   join core.domain_events e on e.domain_event_id = m.domain_event_id and e.tenant_id = m.tenant_id
@@ -158,7 +176,8 @@ const invitationIssuedForCompany = (tenantId: string, legalEntityId: string, del
  * company: the answer is the source worker's delivery which submitted it, which must itself prove the company.
  */
 const invitationIntentAcceptedForCompany = (tenantId: string, legalEntityId: string, deliveryId: string) => sql`
-  select substr(accepted.auth_context_ref, ${INVITATION_EVIDENCE.sourceRunPrefix.length + 1}) as "reference"
+  select substr(accepted.auth_context_ref, ${INVITATION_EVIDENCE.sourceRunPrefix.length + 1}) as "sourceDeliveryId",
+    pe.subject_resource_id as "intentId"
   from core.outbox_deliveries d
   join core.outbox_messages m on m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}::uuid
   join core.domain_events e on e.domain_event_id = m.domain_event_id and e.tenant_id = m.tenant_id
@@ -184,14 +203,17 @@ const invitationIntentAcceptedForCompany = (tenantId: string, legalEntityId: str
   limit 1
 `;
 
-/** The one reference a proof query answered, or none; an unreadable answer is unavailable, never a proof. */
-const referenceOf = <Failure>(rows: Effect.Effect<unknown, Failure>) =>
+/** The one row a proof query answered, or none; an unreadable answer is unavailable, never a proof. */
+const evidenceRowOf = <Row, Failure>(
+  rowsSchema: Schema.ConstraintDecoder<readonly Row[]>,
+  rows: Effect.Effect<unknown, Failure>,
+) =>
   rows.pipe(
     Effect.mapError(delegationUnavailable),
     Effect.flatMap((answered) =>
-      Schema.decodeUnknownEffect(referenceRowsSchema)(answered).pipe(Effect.mapError(delegationUnavailable)),
+      Schema.decodeUnknownEffect(rowsSchema)(answered).pipe(Effect.mapError(delegationUnavailable)),
     ),
-    Effect.map(([row]) => row?.reference),
+    Effect.map(([row]) => row),
   );
 
 const workerSubjectOf = (subject: WorkloadSubject): Option.Option<WorkerSubject> =>
@@ -201,11 +223,55 @@ const workerSubjectOf = (subject: WorkloadSubject): Option.Option<WorkerSubject>
     Match.exhaustive,
   );
 
+/**
+ * A company the originating Action never had is admitted only for a tenant-wide original on the reviewed invitation
+ * chain, and only for the company Core recorded on the Action that issued the invitation.
+ */
+const invitationCallOf = (
+  subject: WorkloadSubject,
+  original: OriginalRow,
+  rule: GatewayRegisteredWorkloadRule,
+  audience: string,
+  sourceAppId: string,
+) => {
+  const worker = Option.getOrUndefined(workerSubjectOf(subject));
+  const route =
+    worker === undefined || Option.isSome(original.legalEntityId)
+      ? undefined
+      : invitationRouteOf({
+          audience,
+          declarationKey: rule.declarationKey,
+          entrypointKey: rule.entrypointKey,
+          originalActionKey: original.actionKey,
+          schemaVersion: rule.schemaVersion,
+          sourceAppId,
+          workerKey: worker.workerKey,
+          workloadKey: rule.workloadKey,
+        });
+  return route === undefined || worker === undefined ? undefined : { route, worker };
+};
+
+/** What the release is told of the handoff it serves, when this deployment signs it (#2380). */
+const signedHandoffOf = Effect.fnUntraced(function* signedHandoffOf(
+  route: NonNullable<ReturnType<typeof invitationRouteOf>>,
+  accepted: { readonly intentId: string } | undefined,
+  issued: Omit<RegisteredGatewayInvitationHandoff, 'intentId'>,
+) {
+  return accepted !== undefined && route.signsHandoff === true && (yield* invitationHandoffSigned)
+    ? Option.some<RegisteredGatewayInvitationHandoff>({ intentId: accepted.intentId, ...issued })
+    : Option.none<RegisteredGatewayInvitationHandoff>();
+});
+
 const completeWorkload = (
   subject: WorkloadSubject,
   moduleKey: string,
-  workload: RegisteredGatewayWorkload,
+  admitted: RegisteredGatewayWorkload,
+  invitationHandoff: Option.Option<RegisteredGatewayInvitationHandoff>,
 ): RegisteredGatewayWorkload => {
+  const workload = Option.match(invitationHandoff, {
+    onNone: () => admitted,
+    onSome: (handoff) => ({ ...admitted, invitationHandoff: handoff }),
+  });
   const scoped = subject.legalEntityId === undefined ? workload : { ...workload, legalEntityId: subject.legalEntityId };
   return Match.value(subject).pipe(
     Match.tag('RegisteredWorkload', (worker) => ({
@@ -370,34 +436,23 @@ export const admitRegisteredGatewayWorkload = Effect.fn('GatewayDelegation.admit
           if (eligible.length !== 1 || original === undefined) {
             return yield* delegationForbidden();
           }
+          // The proof this handoff was traced to; signed only for the one Read that compares it (#2380).
+          let invitationHandoff = Option.none<RegisteredGatewayInvitationHandoff>();
           if (
             subject.legalEntityId !== undefined &&
             Option.getOrUndefined(original.legalEntityId) !== subject.legalEntityId
           ) {
-            // A company the originating Action never had is admitted only for a tenant-wide original on the reviewed
-            // invitation chain, and only for the company Core recorded on the Action that issued the invitation.
             const { legalEntityId } = subject;
-            const worker = Option.getOrUndefined(workerSubjectOf(subject));
-            const route =
-              worker === undefined || Option.isSome(original.legalEntityId)
-                ? undefined
-                : invitationRouteOf({
-                    audience: input.audience,
-                    declarationKey: rule.declarationKey,
-                    entrypointKey: rule.entrypointKey,
-                    originalActionKey: original.actionKey,
-                    schemaVersion: rule.schemaVersion,
-                    sourceAppId: binding.sourceAppId,
-                    workerKey: worker.workerKey,
-                    workloadKey: rule.workloadKey,
-                  });
-            if (route === undefined || worker === undefined) {
+            const call = invitationCallOf(subject, original, rule, input.audience, binding.sourceAppId);
+            if (call === undefined) {
               return yield* delegationForbidden();
             }
-            const sourceDeliveryId =
+            const { route, worker } = call;
+            const accepted =
               route.hop === 'SOURCE'
-                ? worker.deliveryId
-                : yield* referenceOf(
+                ? undefined
+                : yield* evidenceRowOf(
+                    acceptedRowsSchema,
                     transaction
                       .execute(
                         invitationIntentAcceptedForCompany(worker.tenantId, legalEntityId, worker.deliveryId),
@@ -405,10 +460,12 @@ export const admitRegisteredGatewayWorkload = Effect.fn('GatewayDelegation.admit
                       )
                       .pipe(recoverSqlTransactionError),
                   );
+            const sourceDeliveryId = route.hop === 'SOURCE' ? worker.deliveryId : accepted?.sourceDeliveryId;
             if (!isDeliveryId(sourceDeliveryId)) {
               return yield* delegationForbidden();
             }
-            const issued = yield* referenceOf(
+            const issued = yield* evidenceRowOf(
+              issuedRowsSchema,
               transaction
                 .execute(invitationIssuedForCompany(worker.tenantId, legalEntityId, sourceDeliveryId), 'objects')
                 .pipe(recoverSqlTransactionError),
@@ -416,6 +473,7 @@ export const admitRegisteredGatewayWorkload = Effect.fn('GatewayDelegation.admit
             if (issued === undefined) {
               return yield* delegationForbidden();
             }
+            invitationHandoff = yield* signedHandoffOf(route, accepted, issued);
           }
           const admissionContractAllows = Match.value(subject).pipe(
             Match.tag('RegisteredWorkload', () => true),
@@ -478,7 +536,7 @@ export const admitRegisteredGatewayWorkload = Effect.fn('GatewayDelegation.admit
           return {
             principal,
             sourceKey: runReference,
-            workload: completeWorkload(subject, source.manifest.module.id, workload),
+            workload: completeWorkload(subject, source.manifest.module.id, workload, invitationHandoff),
           };
         }),
       )

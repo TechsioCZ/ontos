@@ -171,11 +171,15 @@ it('launches package and root suites with the assigned lane and propagates failu
     for (const [task, command] of [
       [
         './apps/shell-super-app#2/17',
-        'exec -- pnpm --filter ./apps/shell-super-app run test:integration --pool.maxWorkers 1 --shard 2/17 --exclude tests/integration/core-media-e2e-*.test.ts --exclude tests/integration/storefront-e0-acceptance.test.ts --exclude tests/integration/commerce-storefront-price.test.ts',
+        'exec -- pnpm --filter ./apps/shell-super-app run test:integration --pool.maxWorkers 1 --shard 2/17 --exclude tests/integration/core-media-e2e-*.test.ts --exclude tests/integration/storefront-e0-acceptance.test.ts --exclude tests/integration/commerce-storefront-price.test.ts --exclude tests/integration/channel-publication-sitemap.test.ts',
       ],
       [
         'whole:storefront-acceptance',
         'exec -- pnpm --filter ./apps/shell-super-app run test:integration tests/integration/storefront-e0-acceptance.test.ts --pool.maxWorkers 1',
+      ],
+      [
+        'whole:storefront-sitemap',
+        'exec -- pnpm --filter ./apps/shell-super-app run test:integration tests/integration/channel-publication-sitemap.test.ts --pool.maxWorkers 1',
       ],
       [
         './packages/core-runtime#2/4',

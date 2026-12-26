@@ -8,11 +8,14 @@ import type {
 } from '@app/catalog-selection-contracts/catalog-publication-source';
 import { DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
 import { Digest } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
 import { LanguageTagSchema, PublicHttpsUrlSchema, PublicationTenantIdSchema } from '../../../src/domain/identifiers.ts';
 import { configuredSelectionOfKey, itemIdentityKey, OfferSelectionSchema } from '../../../src/domain/items.ts';
 import { readDescriptiveFacts } from '../../../src/offers/descriptive.ts';
+import { OwnerReadAuthority } from '../../../src/owners/authority.ts';
+import { catalogAskWith } from '../../../src/owners/clients.ts';
 import { catalogCategoriesWith, catalogCategoryConfirmationWith } from '../../../src/owners/catalog/categories.ts';
 import { catalogChangesSinceWith } from '../../../src/owners/catalog/changes.ts';
 import { catalogOffersWith } from '../../../src/owners/catalog/offers.ts';
@@ -24,6 +27,8 @@ import type { OpaqueCursor } from '../../../src/ports/outcomes.ts';
 import { OfferTextPort } from '../../../src/ports/offer-text.ts';
 import { PublicMediaPort } from '../../../src/ports/public-media.ts';
 import { feedContext } from '../domain/fixtures.ts';
+import { outcomeLabel } from '../../support/feed-world.fixture.ts';
+import { delivery } from '../../support/owner-call-counts.fixture.ts';
 import { expectTagged } from '../../support/tagged.ts';
 
 /*
@@ -173,7 +178,10 @@ describe('Catalog translation: description (#1730)', () => {
 
 const cursor = { afterProductId: productId, afterVariantId: variantId, basis: state.basis };
 const page = (
-  unconfirmed: readonly { readonly reason: 'NOT_ESTABLISHED' | 'UNIT_NOT_AVAILABLE' }[] = [],
+  unconfirmed: readonly {
+    readonly reason: 'NOT_ESTABLISHED' | 'UNIT_NOT_AVAILABLE';
+    readonly variantId?: string;
+  }[] = [],
   next?: typeof cursor,
   entries = [offer],
 ) => {
@@ -182,7 +190,7 @@ const page = (
     configurable: [],
     entries,
     kind: 'page' as const,
-    unconfirmed: unconfirmed.map(({ reason }) => ({ ...variant, reason })),
+    unconfirmed: unconfirmed.map((entry) => ({ ...variant, ...entry })),
   };
   return answer(next === undefined ? encoded : { ...encoded, next });
 };
@@ -202,10 +210,44 @@ const completenessOf = (outcome: Effect.Success<ReturnType<typeof listWith>>) =>
     Match.orElse(({ _tag }) => _tag),
   );
 
+const fromCatalog = <Value>(read: Effect.Effect<Value>, response: CatalogPublicationSourceResponse) =>
+  read.pipe(
+    Effect.provideService(OwnerReadAuthority, Option.some({ _tag: 'Delivery', context: { ...delivery, tenantId } })),
+    Effect.provideService(FetchHttpClient.Fetch, () =>
+      Promise.resolve(Response.json(Schema.encodeSync(CatalogPublicationSourceResponseSchema)(response))),
+    ),
+  );
+
 describe('Catalog translation: the sellable set (#1722, #1729)', () => {
+  it.effect('checks the basis Tenant of even the first empty page and a matching Selection before projection', () =>
+    Effect.gen(function* crossedBasis() {
+      const ask = catalogAskWith(() =>
+        Effect.succeed({
+          apiBaseUrl: 'https://catalog.test/api',
+          authorization: 'Bearer test' as const,
+          compositionRevision: 'composition',
+          expiresAt: 0,
+        }),
+      );
+      const empty = page([], undefined, []);
+      const foreign = { ...state.basis, tenantId: id(9) };
+      expect(completenessOf(yield* fromCatalog(listWith(ask), empty))).toBe('SetComplete');
+      expectTagged(yield* fromCatalog(describeWith(ask), described()), 'Usable');
+      const crossed = [
+        yield* fromCatalog(listWith(ask), { ...empty, basis: foreign }),
+        yield* fromCatalog(listWith(ask), { ...page([], { ...cursor, basis: foreign }), basis: foreign }),
+        yield* fromCatalog(describeWith(ask), { ...described(), basis: foreign }),
+        yield* fromCatalog(describeWith(ask), { ...bare('not_found'), basis: foreign }),
+      ];
+      for (const result of crossed) {
+        expectTagged(result, 'Unverifiable', { reason: 'OWNER_CONFLICT' });
+      }
+    }),
+  );
+
   it.effect('passes on the Variants the records do not establish, and not those without a Unit', () =>
     Effect.gen(function* unestablished() {
-      const source = catalog(page([{ reason: 'UNIT_NOT_AVAILABLE' }, { reason: 'NOT_ESTABLISHED' }]));
+      const source = catalog(page([{ reason: 'UNIT_NOT_AVAILABLE', variantId: id(8) }, { reason: 'NOT_ESTABLISHED' }]));
       expect(yield* listWith(source.ask)).toMatchObject({ notEstablished: [variant] });
     }),
   );
@@ -227,14 +269,40 @@ describe('Catalog translation: the sellable set (#1722, #1729)', () => {
       const next = yield* nextOf(yield* listWith(unsettled.ask));
       expect(completenessOf(yield* listWith(unsettled.ask, next))).toBe('SetNotEstablished');
 
+      const emptyEnd = catalog(page([], cursor, [unnamed]), page([], undefined, []));
+      const after = yield* nextOf(yield* listWith(emptyEnd.ask));
+      expect(completenessOf(yield* listWith(emptyEnd.ask, after))).toBe('SetNotEstablished');
+
       // What the Catalog does not sell, whether unfinished or without a Unit, takes nothing from the set.
       const kept = catalog(page([{ reason: 'UNIT_NOT_AVAILABLE' }, { reason: 'NOT_ESTABLISHED' }]));
       expect(completenessOf(yield* listWith(kept.ask))).toBe('SetComplete');
     }),
   );
 
+  it.effect('does not certify a list across different Catalog bases, even without an explicit restart', () =>
+    Effect.gen(function* inconsistentPages() {
+      for (const change of [
+        { tenantId: id(9) },
+        { discoveryIncarnation: id(9) },
+        { discoveryEpoch: '8' },
+        { publicationEpoch: '10' },
+      ]) {
+        const basis = { ...state.basis, ...change };
+        const final = answer({ ...state, basis, configurable: [], entries: [], kind: 'page', unconfirmed: [] });
+        const source = catalog(page([], cursor), final);
+        const after = yield* nextOf(yield* listWith(source.ask));
+        expectTagged(yield* listWith(source.ask, after), 'Unverifiable', { reason: 'OWNER_CONFLICT' });
+        const wrongCursor = catalog(page([], { ...cursor, basis }));
+        expectTagged(yield* listWith(wrongCursor.ask), 'Unverifiable', { reason: 'OWNER_CONFLICT' });
+      }
+    }),
+  );
+
   it.effect('does not continue over another state or from a position it did not issue', () =>
     Effect.gen(function* traversal() {
+      const restless = catalog(bare('restart'));
+      expectTagged(yield* listWith(restless.ask), 'Unverifiable', { reason: 'INDETERMINATE' });
+      expect(restless.asked).toHaveLength(3);
       const changed = catalog(page([], cursor), bare('restart'));
       const next = yield* nextOf(yield* listWith(changed.ask));
       expectTagged(yield* listWith(changed.ask, next), 'IncompleteTraversal', { reason: 'CURSOR_EXPIRED' });
@@ -332,8 +400,10 @@ describe('Catalog translation: change coverage (#1722)', () => {
   );
 });
 
+const czechText = { description: 'Židle.', language: 'cs' };
+
 /** The descriptive facts of one offer over the translation, with a media owner that grants an image. */
-const feedFactsFor = (packagingLevel: 'PACKAGE' | 'VARIANT') =>
+const feedFactsFor = (packagingLevel: 'PACKAGE' | 'VARIANT', text = czechText) =>
   readDescriptiveFacts({ scope, selection }, cs, { descriptionRequired: false, imageRequired: false }).pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -342,6 +412,7 @@ const feedFactsFor = (packagingLevel: 'PACKAGE' | 'VARIANT') =>
           catalogOffersWith(
             catalog(
               described({
+                ...text,
                 gtin: { level: packagingLevel, value: '4006381333931' },
                 media: {
                   representation: 'ILLUSTRATIVE_PRODUCT',
@@ -386,6 +457,14 @@ const feedFactsFor = (packagingLevel: 'PACKAGE' | 'VARIANT') =>
   );
 
 describe('Catalog facts as feed facts (#1730)', () => {
+  it.effect('withholds a German Catalog description returned for a Czech request', () =>
+    Effect.gen(function* mismatch() {
+      expect(
+        outcomeLabel(yield* Effect.result(feedFactsFor('VARIANT', { description: 'Ein Stuhl.', language: 'de' }))),
+      ).toBe('WITHHELD DESCRIPTION_LANGUAGE_MISMATCH');
+    }),
+  );
+
   it.effect("never publishes another packaging level's GTIN and marks an illustrative image", () =>
     Effect.gen(function* levels() {
       const exact = yield* feedFactsFor('VARIANT');

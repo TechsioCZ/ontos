@@ -1,6 +1,6 @@
 import { Effect } from 'effect';
 
-import { registry } from '../../commerce-storefront-world.ts';
+import { registry, uuid } from '../../commerce-storefront-world.ts';
 import { check } from '../scenario.ts';
 import type { Artifact, Check } from '../scenario.ts';
 import { staffRequest } from '../world.ts';
@@ -23,16 +23,62 @@ const MULTI = 'dep-multi';
 const PATHS = 'dep-paths';
 const CONTESTED_HOST = 'qd1-contested.example.test';
 
-/** The claim of a host for one application, by the Tenant's staff member through the Registry's own Action. */
-const claimFor = (context: RunContext, { appId, applicationUuid, urlManager }: WorldClient, host: string) =>
+const claimFor = (
+  context: RunContext,
+  { appId, applicationUuid, urlManager }: WorldClient,
+  host: string,
+  caller = urlManager,
+  idempotencyKey?: string,
+) =>
   staffRequest(
-    { secret: urlManager.secret, world: context.acceptance.world },
+    { secret: caller.secret, world: context.acceptance.world },
     {
       action: 'claim-storefront-host',
       body: { host, reason: 'composed acceptance', storefrontAppId: appId, storefrontApplicationId: applicationUuid },
+      idempotencyKey,
       module: registry,
     },
   ).pipe(Effect.mapError(({ reason }) => reason));
+
+// A race loser gets a business conflict. Exercise a permission denial separately, before the host exists.
+const auditedClaims = Effect.fn('QD.auditedClaims')(function* auditedClaims(context: RunContext, client: WorldClient) {
+  const reader = client.publication;
+  if (reader === undefined) {
+    return yield* Effect.fail('No publication credential for the refused host claim');
+  }
+  const checks: Check[] = [];
+  for (const [caller, status, expected] of [
+    [reader, 403, 'action.rejected denied'],
+    [client.urlManager, 200, 'action.executed succeeded'],
+  ] as const) {
+    const key = yield* uuid;
+    const answer = yield* claimFor(context, client, 'qd1-audit.example.test', caller, key);
+    const events = yield* context.acceptance.world.accessCase.admin
+      .unsafe<{ readonly event: string }>(
+        `select a.event_type || ' ' || a.outcome as event
+         from core.audit_events a join core.action_invocations i
+           on i.action_invocation_id = a.action_invocation_id and i.tenant_id = a.tenant_id
+           and i.principal_id = a.principal_id
+         where i.tenant_id = $1 and i.principal_id = $2 and i.idempotency_key = $3
+           and i.action_key = 'commerce.storefront-registry.claim-storefront-host'
+           and a.event_type in ('action.executed', 'action.rejected')`,
+        [client.tenantId, caller.principalId, key],
+      )
+      .pipe(Effect.orDie);
+    checks.push(
+      check(
+        `host claim ${status} has one terminal audit event for this caller and invocation`,
+        answer.status === status &&
+          (status !== 200 || answer.text.includes('"changed":true')) &&
+          events.length === 1 &&
+          events[0]?.event === expected,
+        `${status} ${expected}`,
+        `${answer.status} ${events.map(({ event }) => event).join(', ')}`,
+      ),
+    );
+  }
+  return checks;
+});
 
 /** What one owner's consumer reads of the Czech scope of its own host. */
 const ownState = Effect.fn('Acceptance.ownState')(function* ownState(context: RunContext, consumer: Consumer) {
@@ -95,6 +141,7 @@ const twoOwners: AcceptanceRunner = {
       ),
     );
     const { client, fixture } = paths.deployment;
+    checks.push(...(yield* auditedClaims(context, client)));
     const [otherHost = ''] = fixture.hosts;
     const crossed = yield* multi.read(otherHost, commandScopeOf(paths.deployment).application);
     checks.push(check('cross-application inventory is denied', crossed.status === 403, '403', String(crossed.status)));

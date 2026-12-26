@@ -2,7 +2,9 @@ import type { StorefrontAddressesResponseSchema } from '@app/storefront-url-cont
 import { OpaqueCursorSchema } from '../../../src/ports/outcomes.ts';
 import type { OpaqueCursor } from '../../../src/ports/outcomes.ts';
 import { PublicationTenantIdSchema, SiteHostSchema, SitePathPrefixSchema } from '../../../src/domain/identifiers.ts';
-import { SiteScopesPort } from '../../../src/ports/site-scopes.ts';
+import { SiteScopesPort, askOfferAddress } from '../../../src/ports/site-scopes.ts';
+import { sellingScopeOf } from '../../../src/domain/context.ts';
+import { OfferSelectionSchema } from '../../../src/domain/items.ts';
 import type { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { GatewayDelegationSourceError } from '@app/shared-contracts/gateway-context-server';
@@ -290,7 +292,32 @@ const askAddresses = <A>(
     Effect.provideService(FetchHttpClient.Fetch, world.fetch),
   );
 
+/** The one reference both confirmations of a build compare: a sitemap's site scope and a feed's language. */
+const referenceAt = (profileRevision: number, revision: number) =>
+  askAddresses(owners(addressProfile({ profileRevision, revision })), (port) =>
+    Effect.all([
+      port.siteScopes(application, channel),
+      port.confirmLanguage(application, feedContext().language, channel),
+    ]),
+  ).pipe(
+    Effect.map((answers) => {
+      const stated = answers.map((answer) =>
+        Predicate.isTagged(answer, 'Usable') ? answer.evidence.reference : answer._tag,
+      );
+      expect(new Set(stated).size).toBe(1);
+      return stated.join(' ');
+    }),
+  );
+
 describe('Registry address adapter', () => {
+  it.effect('states another arrangement of addresses when only the profile changed', () =>
+    Effect.gen(function* registryAdapterCase() {
+      const first = yield* referenceAt(1, 1);
+      expect(yield* referenceAt(1, 1)).toBe(first);
+      expect(yield* referenceAt(2, 1)).not.toBe(first);
+      expect(yield* referenceAt(1, 2)).not.toBe(first);
+    }),
+  );
   it.effect('confirms only configured languages and site scopes', () =>
     Effect.gen(function* registryAdapterCase() {
       const confirmed = yield* askAddresses(owners(addressProfile()), (port) =>
@@ -373,6 +400,29 @@ describe('Registry address adapter', () => {
         port.addressInventory(application, area, first.next),
       );
       expectTagged(changed, 'Unverifiable', { reason: 'OWNER_CONFLICT' });
+    }),
+  );
+  it.effect('refuses exact offer addresses without delegating a product lookup (#2386)', () =>
+    Effect.gen(function* offerAddressFailsClosed() {
+      const world = owners();
+      for (const quantity of [
+        { amount: '1', unit: 'piece' },
+        { amount: '5', unit: 'piece' },
+        { amount: '1', unit: 'pack' },
+      ]) {
+        const selection = yield* Schema.decodeUnknownEffect(OfferSelectionSchema)({
+          productId: id(7),
+          quantity,
+          variantId: id(8),
+        });
+        const answer = yield* askAddresses(world, (port) =>
+          askOfferAddress({ scope: sellingScopeOf(feedContext()), selection }, feedContext().language).pipe(
+            Effect.provideService(SiteScopesPort, port),
+          ),
+        );
+        expectTagged(answer, 'Unverifiable', { reason: 'CAPABILITY_MISSING' });
+      }
+      expect(world.delegated).toEqual([]);
     }),
   );
   it.effect('does not turn a dependency failure into an empty inventory', () =>

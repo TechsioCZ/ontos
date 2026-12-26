@@ -1238,11 +1238,21 @@ context is the `AVAILABILITY_INDETERMINATE` notice.
 }
 ```
 
-| Situation                                                                                                     | Answer                                                   |
-| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| Availability's owner-verified Current decision about exactly the asked subject: supported                     | 200 `AVAILABLE`                                          |
-| The same, with a proven shortage                                                                              | 200 `UNAVAILABLE`, notice `PRODUCT_NOT_AVAILABLE`        |
-| Availability answered `INDETERMINATE`, did not answer in time, refused or failed, or answered another subject | 200 `INDETERMINATE`, notice `AVAILABILITY_INDETERMINATE` |
+| Situation                                                                                                     | Answer                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Availability's owner-verified Current decision about exactly the asked subject: supported                     | 200 `AVAILABLE`                                                                                                 |
+| The same, with a Current shortage that is informational only                                                  | 200 `INDETERMINATE`, notice `AVAILABILITY_INDETERMINATE`, and `informationalOutcome` `UNAVAILABLE` (_Proposed_) |
+| Availability answered `INDETERMINATE`, did not answer in time, refused or failed, or answered another subject | 200 `INDETERMINATE`, notice `AVAILABILITY_INDETERMINATE`                                                        |
+
+This GET accepts only `INFORMATIONAL_ONLY`. An unexpected authority, including `CURRENT_EXACT_USE`, gives
+`INDETERMINATE` without a shortage hint. The general mapping reserves `UNAVAILABLE` and
+`PRODUCT_NOT_AVAILABLE` for a Current negative proven for the exact use. A purchase needs its own such decision.
+
+An informational shortage and an outage both give `INDETERMINATE`. The edge sets `informationalOutcome` only
+when Availability confirms a Current informational shortage for the exact subject. An outage gives neither
+that hint nor an evaluation time. The field is **Proposed**. The Product Owner with D24 and D27 still needs
+to decide whether an anonymous page may show it ([gap register](CHANNEL_PUBLICATION_GAPS.md)).
+If it is refused, the field is removed.
 
 Availability gets three quarters of the route deadline and its failure never fails the Product.
 `evaluatedAt` is present only for an Availability decision. The value reserves nothing, promises no
@@ -1311,6 +1321,10 @@ the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../
   A scope reads its exact target only: a Channel never inherits the Tenant's selection nor a Storefront the
   Channel's, and nothing is answered with another scope's text when the asked one has none. The routes stay `B2C`:
   a `B2B` request of any scope is `403` `STOREFRONT_CHANNEL_FORBIDDEN` before an owner (Q4/B opens no `B2B` browse).
+
+  On a point read the edge verifies the returned use, both subject references, Tenant, language, exact selection
+  target and any requested Content id before checking embedded Products. Content written for a broader scope can be
+  selected explicitly at this target. An inconsistent publication gives `503 CONTENT_UNAVAILABLE`.
 
 - **Positions and cursors of a scope.** A `CHANNEL` or `STOREFRONT` list cursor is sealed with the scope and the
   Channel as well, so a cursor of another scope, Channel or Storefront is `400` `REQUEST_INVALID`; a Tenant cursor sealed
@@ -1388,7 +1402,18 @@ The caller never needs to retrieve that reference from a discovery service.
 The response carries the admitted host revision, indexing policy, market context and resource. It omits application identities and the host and language inventories. For a resolved market, a visible
 product or article includes the localized representation. A homepage carries its canonical identity and up to 14 required scoped texts.
 A product can include up to eight optional scoped notes. The product operation reuses the visible
-product and its variants to verify those notes and omits any it cannot verify.
+product and its variants to verify those notes. A note that is not published, not in the language, or about something
+the storefront does not show is left out and nothing is said about it. A note Content refuses with a configuration
+conflict or a `422`, for example because the text is too large to answer, reaches the edge as `CONTENT_NOT_FOUND` and is
+also left out without a notice, so a missing note alone does not prove that no text exists. When reading or verifying a
+note fails in any other way, for example because Content is down, the note is left out and the product carries the
+`OPTIONAL_CONTENT_UNAVAILABLE` notice once. The API answers `200` with the product. A [refusal by Shell or Content](CONTENT_HANDOFF.md#channel-and-storefront-reads-by-the-storefront-client)
+applies across the page, including alternate and homepage checks. The edge drops all affected notes and any
+homepage link that depends on a refused context. It withholds the page if required text is affected.
+An ordinary `503` affects only its own read. Reads and optional destinations share the first three quarters of the route deadline. Completed notes keep
+their order and text even if the links time out. The reference storefront omits missing notes without displaying the
+API warning.
+
 With an exact `variantId` and `quantity`, a canonical product with a known sales unit also includes
 `purchase`. Pricing and Availability share one purchasing context and run concurrently.
 Either can return its own unverified outcome. A missing unit leaves purchase information absent.
@@ -1596,7 +1621,8 @@ states a finite validity ([Catalog's validity lease](#catalogs-validity-lease)).
 
 ### Catalog's validity lease
 
-_Implemented_ (`verticals/catalog/src/api/pricing-purpose-equivalence.read.ts`, `finiteCurrentInterval`).
+_Implemented_ (`pricingLeaseEnd` in `packages/catalog-selection-contracts/src/domain/catalog-quantity-handoff.ts`, which
+Catalog's `pricing-purpose-equivalence` and quantity handoff reads share).
 This is a rule of Catalog's owner contract, recorded here because Catalog has no document of its own for
 it; the contract schema is `@app/catalog-selection-contracts/pricing-purpose-equivalence`. Pricing asks
 Catalog's pricing-purpose equivalence for every priced line and needs a finite validity window for it.
@@ -1682,11 +1708,11 @@ or time, never zero, an estimate or another subject's price.
 | `PRICING_STALE`                                                                                                                        | `STALE`               | `PRICE_STALE`                   |
 | `PRICING_INDETERMINATE`, no context, no answer, refusal or outage, or Catalog cannot verify the quantity now (`UNVERIFIABLE`, `STALE`) | `INDETERMINATE`       | `PRICE_TEMPORARILY_UNAVAILABLE` |
 
-The price gets three quarters of the route deadline and its failure never fails the answer. The
-signed-in route refuses, instead of answering without an amount: a profile that is not the customer's
-own (403 `PROFILE_ACCESS_DENIED`), a profile under reconciliation (409
-`PROFILE_RECONCILIATION_REQUIRED`) and every session failure. A relay Shell refuses reads as
-`INDETERMINATE`, and the edge log has `The price was not answered`.
+The optional price call gets three quarters of the route deadline. A failed relay there leaves the price
+`INDETERMINATE`, and the edge logs `The price was not answered`. The standalone signed-in route refuses
+another customer's profile (403 `PROFILE_ACCESS_DENIED`), a profile under reconciliation (409
+`PROFILE_RECONCILIATION_REQUIRED`) and session failures. A Pricing outage encountered through Customer Context gives
+503 `AUTHORIZATION_UNAVAILABLE`. A disabled signed-in Pricing relay gives 503 `CUSTOMER_DATA_UNAVAILABLE`.
 
 **Not published.**
 

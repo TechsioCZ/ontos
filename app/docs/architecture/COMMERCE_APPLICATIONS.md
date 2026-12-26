@@ -74,20 +74,11 @@ unsupported semantics remain explicit fail-closed distinctions; a rejected refer
 an absent candidate that silently permits policy fallback. The existing CCC-to-Payment client
 direction introduces no upstream runtime or package dependency.
 
-## Native contracts and Medusa compatibility
+## Native contracts
 
-Native module-owned Commerce contracts are authoritative. A temporary Medusa Store Compatibility Facade may translate only the Store API routes/shapes required by existing `new-engine` hooks.
+Native module-owned Commerce contracts are authoritative. Storefront and Agentic Shopping clients target them; a storefront backend does so through the [Commerce Storefront API](./COMMERCE_STOREFRONT_API.md). No Medusa runtime, database schema, workflow engine, package/source derivative or administration component is introduced.
 
-For every compatibility route, record:
-
-- the native read/Action contracts it invokes;
-- supported request/response fields and deliberate semantic differences;
-- authentication and error mapping;
-- cache and idempotency behavior;
-- telemetry identifying compatibility traffic; and
-- retirement criteria and the native replacement.
-
-The facade cannot introduce a Medusa runtime, database schema, workflow engine, package/source derivative, administration component, or owner-specific business rule. New native Storefront or Agentic Shopping clients must target native contracts unless a reviewed delivery exception says otherwise.
+Historical: ADR-0017 once permitted a temporary Medusa Store Compatibility Facade. [ADR-0034](../../../docs/adr/0034-commerce-storefront-api-edge.md#decision) excludes it, so OntOS offers no Medusa-compatible route and none may be added.
 
 ## Separate BetterAuth realms
 
@@ -154,7 +145,7 @@ Before production activation, prove:
 - Guest, B2C, Counterparty Buyer/Approver/Access Administrator, narrower Counterparty Permissions, and Assisted Support checks fail closed;
 - Purchase Approval Requests require both current Counterparty Approver Permission and current Approval Route eligibility;
 - approved Purchase Proposal Revisions cannot bypass Approval Revalidation or Order Commitment Gate;
-- the Medusa facade matches its declared subset and native clients do not depend on it accidentally;
+- no Medusa-compatible route exists ([ADR-0034](../../../docs/adr/0034-commerce-storefront-api-edge.md#decision));
 - dependency failures produce typed partial degradation without unrelated outage;
 - once explicit alternatives exist, Customer Configuration resolves one permitted, healthy implementation for every selected contract;
 - contract/build skew is rejected and canary/rollback identifies exact artifacts;

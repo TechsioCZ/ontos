@@ -28,8 +28,8 @@ The examples are fictional and are not evidence that a route works in a deployme
 3. Call `/commerce-storefront-api-api/storefront/v1/...` with `Authorization: Bearer <token>` and
    `Ontos-Channel`. Customer routes also need `Ontos-Customer-Session`
    ([session handoff](./COMMERCE_STOREFRONT_API.md#session-handoff)); public routes ignore it.
-4. Every `POST`, `PUT`, `PATCH` and `DELETE` needs `Idempotency-Key` (1 to 200 characters, no control
-   characters); a `GET` takes none. Keep the key for the same intent. Only `POST`, `PUT` and `PATCH` carry a
+4. Every change needs `Idempotency-Key` (1 to 200 characters, no control characters); a read takes none, the four
+   search questions sent as `POST` included. Keep the key for the same intent. Only `POST`, `PUT` and `PATCH` carry a
    JSON body, with `Content-Length`, and a new invitation delivery carries none.
 5. A `PATCH`, `PUT` or `DELETE` of a versioned resource (a saved address, the default addresses), the set and
    clear of the payment term preference, the change of a Consent, and a new delivery or the revoke of an invitation
@@ -40,11 +40,12 @@ The examples are fictional and are not evidence that a route works in a deployme
    [what the OpenAPI document does not tell you](#what-the-openapi-document-does-not-tell-you)).
 6. `x-correlation-id` and `traceparent` are optional. Quote the answered `x-correlation-id` when
    reporting a request.
-7. A server call sends no `Origin`. A request that carries one is a browser's: it is admitted only from an origin
-   the Storefront application's registration lists (`allowedOrigins`), otherwise `403` `ORIGIN_NOT_ALLOWED` without
-   CORS headers ([browser origins](#browser-origins)). `POST /storefront/v1/customer-enrollments` needs the shopper's
-   `Origin`: the storefront backend forwards it from the shopper's request, and the edge relays it to the Commerce
-   Portal realm, which checks it again against its own trusted origins. No other route relays an `Origin`.
+7. A server call sends no `Origin`, which skips only the origin check: the application, Channel, session and
+   permission checks still apply. The one published exception is
+   `POST /storefront/v1/customer-enrollments`: your backend forwards the `Origin` the shopper's browser sent it, and a
+   start without one is `403` `ORIGIN_NOT_ALLOWED`. Any request that carries an `Origin` is admitted only when the
+   Storefront application's registration lists it (`allowedOrigins`), otherwise `403` `ORIGIN_NOT_ALLOWED` without
+   CORS headers ([browser origins](#browser-origins)).
 8. `GET /storefront/v1/markets` lists the storefront's Current Markets with what a storefront offers them by: the
    primary and supported locales, the display currency a visitor is priced in (absent while the Market has no Current
    Purchase Currency), the Market's state and the interval it is the storefront's. Select one with
@@ -210,37 +211,111 @@ The answer compares live and draft results, explains one Product on both sides, 
 
 ### Browser origins
 
-The origins a browser may call from are part of the Storefront application's registration (ADR-0039): an operator
-states them with `register-storefront-application` or `revise-storefront-application` (each revise states the
-whole set), as normalized `https://host[:port]` origins, at most 20; `http://` only for `localhost` and `127.0.0.1`.
-An admitted browser request is answered with `Access-Control-Allow-Origin: <origin>`, `Vary: Origin` and
-`Access-Control-Expose-Headers: ETag, Location, Idempotent-Replayed, x-correlation-id`; there is no credentials mode,
-a browser call authenticates with its Bearer token alone. An `OPTIONS` preflight of a published path answers any
-well-formed origin with the path's methods, the request headers above and `Access-Control-Max-Age: 600`; the real
-request is where the registration is checked. Tokens are still never handed to a browser by OntOS.
+A browser calls the storefront's own backend (BFF), and the backend calls this API with its registered identity. That
+is the only supported path. The client secret and the access token stay on the backend, which also keeps the
+customer's portal session apart from its own credential. Calling this API straight from a browser would need the token
+there, so it is not supported, whatever origins are registered.
+
+The edge accepts an `Origin` only when the Storefront application's registration lists it
+([ADR-0039](../../../docs/adr/0039-storefront-access-is-allowlisted-by-registry-registration.md), still proposed; this
+section states what the edge does). An operator states the list with `register-storefront-application` or
+`revise-storefront-application` (each revise states the whole set), as normalized `https://host[:port]` origins, at
+most 20; `http://` only for `localhost` and `127.0.0.1`. A revised list applies to the next request, except that a
+Guest search (`search.list`, `search.full`, `search.suggestions`) can use the previous one for up to five seconds.
+
+| Operation                                                                                         | Published                      | `Origin`                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /storefront/v1/customer-enrollments`                                                        | yes                            | Required: forward the one the shopper's browser sent. The edge relays it to the Commerce Portal realm, which checks it again against its own trusted origins, so a listed origin the realm does not trust is still `403` `ORIGIN_NOT_ALLOWED`. |
+| Every other operation of this API, `GET /storefront/v1/customer-enrollments/{attemptId}` included | yes                            | Send none. It is not needed, and the edge relays it to no owner.                                                                                                                                                                               |
+| Read, resume and restart of the customer's current enrollment, profile edits, password change     | no, ADR-0039 only expects them | Not decided. Do not build on it.                                                                                                                                                                                                               |
+
+Forward the header of the request you are answering, after your own origin and CSRF checks. Never build it from the
+host name, a configured value or another header a browser can set. An `Origin`, a CORS header and a successful preflight
+are no authentication and grant no permission: the token, the client binding, the customer's session and the owner's
+permissions still decide.
+
+```http
+GET /commerce-storefront-api-api/storefront/v1/markets
+Authorization: Bearer <access token held by the backend>
+Ontos-Channel: B2C
+
+200 OK, without CORS headers
+```
+
+```http
+POST /commerce-storefront-api-api/storefront/v1/customer-enrollments
+Authorization: Bearer <access token held by the backend>
+Ontos-Channel: B2C
+Idempotency-Key: <key of this enrollment>
+Origin: https://obchod.example.cz
+Content-Type: application/json
+Content-Length: <byte length, set by your HTTP client>
+
+{"displayName": "Jana Ukázková", "email": "jana@example.cz", "password": "fictional-password-1"}
+```
+
+The password has 12 to 128 characters. A start for an existing account also needs the customer's portal session.
+
+| `Origin` of that enrollment                         | Answer                                                                             |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| listed in the registration and trusted by the realm | `201` with `Location` and `Access-Control-Allow-Origin: https://obchod.example.cz` |
+| not listed, for example `https://evil.example`      | `403` `ORIGIN_NOT_ALLOWED`, without CORS headers; the realm is not asked           |
+| missing                                             | `403` `ORIGIN_NOT_ALLOWED`; the realm is not asked                                 |
+
+An admitted request that carried an `Origin` is answered with `Access-Control-Allow-Origin: <origin>`, `Vary: Origin`
+and `Access-Control-Expose-Headers: ETag, Location, Idempotent-Replayed, x-correlation-id`; there is no credentials
+mode. An `OPTIONS` preflight of a published path answers any well-formed origin with the path's methods, the request
+headers above and `Access-Control-Max-Age: 600`. It carries no token and checks no registration; only the real request
+does.
 
 ### Repeating a change
 
-A change that got no answer, or `503` `ACTION_COMMIT_UNCONFIRMED`, is sent again unchanged with the same
-`Idempotency-Key` ([mechanics](./COMMERCE_STOREFRONT_API.md#repeating-a-change)). It is never applied twice. On the
-16 saved address and access routes a change the owner recorded answers as the first send did, with
-`Idempotent-Replayed: true`; one it never recorded is applied once; one still running is waited for. The same key with
-another body is `422` `ACTION_IDEMPOTENCY_CONFLICT` where the owner Action answers it.
+Repeat a change only when it got no answer at all, or when the answer's `code` says so. `ACTION_COMMIT_UNCONFIRMED`
+(`503`, `resolution: "RETRY_READ"`, `retryCommand: true`) says it: the change may or may not have happened. Status `503`
+alone does not; read the `code`. The repeat is the same request in every part: the original `Idempotency-Key`, body,
+path and selectors, Channel, customer and selling company, and the same `If-Match` where the first send had one
+([mechanics](./COMMERCE_STOREFRONT_API.md#repeating-a-change)). It is never applied twice.
+
+| Answer                                      | Next step                                                                                                                                                                                                            |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| none, or `503` `ACTION_COMMIT_UNCONFIRMED`  | Repeat the same request with its original key.                                                                                                                                                                       |
+| `409` `ACTION_ALREADY_COMMITTED`            | `resolution: "REFRESH_GOVERNED_READS"`, `retryCommand: false`: read the Current state and do not send the change again.                                                                                              |
+| `503` or `504` `ACTION_SERVICE_UNAVAILABLE` | Do not conclude that nothing changed: an enrollment can have created the account already. Repeat with the original key when `retryable` is `true`. A `504` was not forwarded, so repeat it also without `retryable`. |
+| `422` `ACTION_IDEMPOTENCY_CONFLICT`         | The key already belongs to another content. Nothing ran. A new intent takes a new key.                                                                                                                               |
+| `412` `ACTION_REVISION_CONFLICT`            | The `If-Match` is stale. Read the resource again and let the customer decide; that is a new intent with a new key.                                                                                                   |
+| `409` `ACTION_REVISION_CONFLICT`            | On a repeat, the owner restates the refusal it recorded. Do as for `412`.                                                                                                                                            |
+
+On the 16 saved address and access routes the edge first asks the owner what it recorded under the key: a recorded
+change is answered from that record, with `Idempotent-Replayed: true`; one it never recorded is forwarded, and applied
+at most once; one still running is waited for. On the other eight the owner, or the Commerce Portal realm for an enrollment, decides from its
+own idempotency.
+
+The key's content is not always compared first. A withdrawn permission, an invitation secret that opens nothing
+(`404` `INVITATION_NOT_FOUND`), and the edge's read for the payment term preference (`412`, `422`
+`ACTION_INVALID_INPUT`, or `204` of a clear) can decide before `ACTION_IDEMPOTENCY_CONFLICT` does. A recorded change is
+not answered again to a customer who has since lost the permission: the repeat is `403` `ACTION_PERMISSION_DENIED`, or
+`409` `ACTION_ALREADY_COMMITTED` where Core withholds the saved reply.
+
+No published change answers a proposal waiting for approval. A customer who may only propose the change is refused `403`
+`ACTION_APPROVAL_REQUIRED`, and nothing changes.
 
 **Do not rely on `Idempotent-Replayed` alone.** Eight of the 24 change routes are not on that list, and the header
 means something different on each (the table is under
 [what the OpenAPI document does not tell you](#idempotent-replayed-on-each-change-route)):
 
-- The repeat of an invitation create, a new delivery, a revoke, a preference clear or a Consent change is answered by
-  the owner from its own idempotency and carries no `Idempotent-Replayed`, although the definition declares the
-  header on the Consent change.
+- The repeat of an invitation create, a new delivery, a revoke or a Consent change is answered by the owner from its own
+  idempotency and carries no `Idempotent-Replayed`, although the definition declares the header on the Consent change.
+- The repeat of a preference clear carries none either. While no preference is held, as after a clear that committed,
+  the edge answers `204` itself without asking the owner about the key. If one was set since, a stale `If-Match` is
+  `412`; otherwise the owner decides.
 - The repeat of an invitation acceptance carries it only when the owner says it replayed the claim.
 - The repeat of an enrollment start under its key is `200` `EXISTING` with it: the realm answers the enrollment its
   first send started and starts nothing. An equivalent start under another key is `200` `EXISTING` without it.
-- The repeat of a preference set that committed is the owner's saved reply and carries it; the repeat of a refused one
-  is the same refusal.
-- Where the header is sent it is set before the change is forwarded, so an answer that ends in `429`, `503` or `504`
-  can carry it although nothing was replayed in that answer. A recorded reply that Core no longer keeps answers `409`
+- The repeat of a preference set that changed something is the owner's saved reply and carries it while that term is
+  still the preference; a set that answered `UNCHANGED` never does. The edge's read decides first: a term no longer held
+  is `422`, and one still held but no longer preferred is `412` when the revision is stale.
+- On the 16 looked-up routes the header is set before the change is forwarded, so an answer that ends in `429`, `503`
+  or `504` can carry it although nothing was replayed in that answer. A recorded reply that Core no longer keeps answers `409`
   `ACTION_ALREADY_COMMITTED`, not the original outcome.
 - The key is scoped to one owner Action: the same key on a route of another Action is a new change, not a conflict.
 - A stale `If-Match` is `412` on the first send, and its repeat is `409` `ACTION_REVISION_CONFLICT` when the owner
@@ -280,7 +355,7 @@ counts public requests for a product and a homepage with two required texts. The
 checks one Registry batch at both one and 50 visible products. Acquiring the OAuth token is separate.
 
 The generated inventory below maps every operation to its positive and negative cases.
-The 16 available and 38 owner-gated labels describe release status. The tests exercise the
+The 21 available and 38 owner-gated labels describe release status. The tests exercise the
 mounted routes under both labels. They do not grant approval to release an owner capability.
 
 | ADR-0041 check                           | Executable evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -294,20 +369,20 @@ mounted routes under both labels. They do not grant approval to release an owner
 
 ## What the OpenAPI document does not tell you
 
-The document states the request headers (`Ontos-Channel` and the correlation headers on all 54 operations,
-`Ontos-Customer-Session` on 39 routes, `Idempotency-Key` on the 24 changes, `If-Match` on 17 of them),
-one Bearer scheme, and the `x-ontos-*` facts of each route. Eight changes read an `If-Match` they never use, and a
-malformed one is `400`, without declaring it
+The document states the request headers (`Ontos-Channel` and the correlation headers on all 59 operations,
+`Ontos-Customer-Session` on 44 routes, `Idempotency-Key` on the 24 changes, `If-Match` on 17 of them),
+one Bearer scheme, and the `x-ontos-*` facts of each route. Seven changes read an `If-Match` they do not require or
+compare as a resource revision, and a malformed one is `400`, without declaring it
 ([which](./COMMERCE_STOREFRONT_API.md#definition-seam)). This is what the document still leaves out.
 Product details, articles and homepages each resolve their own public address. This release removes standalone host and address reads and public Guest session
 issuance. These changes break clients using the old routes. Before release, apply the compatibility
 and versioning decision in [ADR-0037](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md).
 
-**Which statuses a route can answer.** All 54 operations declare the same 13 error statuses (`400`, `401`, `403`,
+**Which statuses a route can answer.** All 59 operations declare the same 13 error statuses (`400`, `401`, `403`,
 `404`, `409`, `412`, `413`, `422`, `428`, `429`, `500`, `503`, `504`) as `application/problem+json`, the public reads
 included. Read the operation's `x-ontos-error-codes` instead: it lists the codes the route can answer, and the
 [catalogue](../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts) gives each code its status.
-The 30 reads list none of the `ACTION_*` revision, idempotency or commit codes. The 23 changes of a signed-in customer all list the idempotency, commit and `ACTION_REVISION_CONFLICT` codes, and 17 of them `ACTION_REVISION_REQUIRED` (the saved address
+The 35 reads, the four search questions sent as `POST` included, list none of the `ACTION_*` revision, idempotency or commit codes. The 23 changes of a signed-in customer all list the idempotency, commit and `ACTION_REVISION_CONFLICT` codes, and 17 of them `ACTION_REVISION_REQUIRED` (the saved address
 and default address changes, a new delivery and a revoke of an invitation, the payment term preference set and
 clear, and the Consent change). A path or method the API does not publish is answered by the framework with an empty
 `404`, no body and no `Content-Type`, which is no Problem Details and in no operation.
@@ -553,14 +628,13 @@ the response:
 | `SELECT_CONTEXT`                 | Select another Market.                                                             |
 | `RETRY_READ`                     | Repeat the same request; a change keeps its `Idempotency-Key`.                     |
 | `RETRY_AFTER_DELAY`              | Wait (`Retry-After` where answered); repeat only when the answer says `retryable`. |
-| `FOLLOW_OWNER_RECOVERY`          | Repeat only with `retryable: true`, with the same `Idempotency-Key`.               |
+| `FOLLOW_OWNER_RECOVERY`          | Repeat with `retryable: true`, or after a `504`, with the same `Idempotency-Key`.  |
 | `REFRESH_GOVERNED_READS`         | Read the Current state before any new change.                                      |
 | `OWNER_RECONCILIATION`           | An operator or owner must resolve it; show the message.                            |
 | `NONE`                           | Do not repeat.                                                                     |
 
-A commit the owner could not confirm (`ACTION_COMMIT_UNCONFIRMED`) is `RETRY_READ`: send the same request again
-with the same `Idempotency-Key` ([repeating a change](#repeating-a-change)), or read the Current state. Never send
-it as a new intent with a new key.
+A commit the owner could not confirm (`ACTION_COMMIT_UNCONFIRMED`) is `RETRY_READ`: follow
+[repeating a change](#repeating-a-change). Reading the Current state does not show whether that change committed.
 
 A partial notice accompanies a successful answer
 only; the ones published routes answer are `PRODUCT_TRANSLATION_MISSING`, for a Variant's
@@ -592,8 +666,8 @@ The edge shares no cache and offers none: every answer of a published route is
 | Product list cursor                                                                           | Not kept: the client holds it, sealed to its exact request context, with a position and a Market only | 30 minutes                                                   |
 
 A withdrawn grant, suspended application or revoked credential therefore applies to the next request.
-One exception comes from idempotency, not from a cache: repeating the key of an already recorded
-change answers its original reply and changes nothing; on the routes that mark it, with `Idempotent-Replayed: true`
+Idempotency is no cache: repeating the key of an already recorded
+change changes nothing more; what it answers depends on the route and the customer's permission now
 ([repeating a change](#repeating-a-change)). Owners' own caching is theirs. A storefront that keeps an answer holds an observation, not a
 Permission, a visibility decision or a price.
 

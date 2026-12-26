@@ -60,14 +60,12 @@ refusal must not be answered as `REJECTED`, which Communications reads as proven
 
 ## How evidence arrives
 
-Only qualified observations end the doubt, through the one `ingest-provider-observation` Action. With
-Resend the only acquisition path D22 plans is its webhook: deliveries, the provider's own retries and an
-operator's manual replay. The webhook route exists (#1651 to #1655, approved) but is mounted only when
-`ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED` is `true`, which stays off until the ingress limits the platform sets
-exist ([the deployment entry](../architecture/DEPLOYMENT.md)); nothing is registered at Resend yet, so no real Resend evidence reaches
-Communications until an operator registers the endpoint. Obtaining evidence is never
-a submission: the send endpoint is not used to look anything up, and reconciliation has no Messaging
-Adapter in its requirements.
+After a lost answer, the Resend webhook is the only implemented source of new provider events. It handles
+deliveries, provider retries and manual replay through `ingest-provider-observation`. The route defaults to off.
+[Deployment](../architecture/DEPLOYMENT.md#module-credentials-and-bindings) covers registration, the
+`ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED` flag and required ingress controls. No approved environment
+or live registration was supplied for [#2381](../evidence/2378/2381.md#prerequisites-of-real-reception).
+Never use the send endpoint for a lookup. Reconciliation has no Messaging Adapter in its requirements.
 
 Communications records what is evidenced and lets the same intent continue only after a proven
 non-acceptance, an approved recovery rule and every Current gate. An observation conflict is settled only
@@ -75,9 +73,8 @@ by a reconciliation of the same attempt, recorded after it and not disputed itse
 disputed acceptance or non-acceptance, and only while the attempt's evidence does not contradict itself.
 Any other conflict stays unresolved and keeps blocking: no reconciliation can prove a delivery or a bounce.
 
-Resend cannot prove non-acceptance, so with this provider an unknown outcome ends only with positive
-evidence or stays unknown. Its planned webhook mapping records provider events only, never a
-reconciliation, so **no conflict of Resend evidence is ever settled**.
+Resend can refuse a submission outright. After an unknown answer, no Resend event proves non-acceptance.
+The webhook records provider events only. It cannot settle an evidence conflict by reconciliation.
 
 ## The unresolved outcome
 
@@ -88,25 +85,41 @@ The history Reads show it for as long as it is true, from the stored facts:
   unknown, unanswered, contradicted or disputed effect. A disputed non-acceptance reads as
   `INDETERMINATE`, never as `FAILED`;
 - on the detail, under `communications.core.message-history-provider-correlation.read`: per attempt the
-  original provider, account, environment, safe provider reference and last observation, with the failure
-  class of a bounce or drop. No role holds this permission until its owner adopts it.
+  original provider, account and environment, plus the safe provider reference and last observation when
+  available, including the failure class of a bounce or drop. The Full access template includes this
+  permission. No narrower role has been decided.
 
-What an operator may do: redrive a `dead` delivery and replay the event in Resend through the mounted
-webhook route. Neither sends an unresolved message. There is no resend button and no way to mark an attempt as not accepted by hand.
+An authorised operator can redrive a `dead` delivery or replay a Resend webhook event as described below.
+Neither sends an unresolved message. There is no resend button or manual override for non-acceptance.
 An Explicit Resend of an unresolved original is refused (`RESEND_ORIGINAL_EFFECT_UNKNOWN`). A new source
 occurrence is the source owner's own decision, never a recovery step.
 
-**Operator procedure for `RECORD_QUALIFIED_EVIDENCE`.** The step is open until Resend's webhook is the evidence path,
-and nothing is registered at Resend yet, so today there is none that works end to end (gap, accepted under ruling 4). The
-procedure once the endpoint exists: an operator with the Resend dashboard (1) confirms the tenant's route entry
-(`ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS`) and the flag `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED` are on and the
-ingress limits exist; (2) registers `…/provider-notifications/resend/<routeKey>` at Resend with the signing secret of the
-entry; (3) finds the email of the attempt there (its tags `ontos_tenant`, `ontos_intent` and `ontos_attempt`) and replays
-its webhook events. The ingest records only what the event qualifies (see below); nothing is derived from an address, a
-subject or a time. A person reads the attempt's provider reference through
-`communications.core.message-history-provider-correlation.read`, which no role holds until its owner adopts it.
+**Checking an unresolved attempt before and after replay (#2381).** A 200 acknowledges the callback.
+It does not prove that Communications recorded an observation. Neither does a quiet log.
 
-Provider lookups and logs return personal data. None is built, and nothing archives a provider payload.
+1. Require an approved environment, registered endpoint, ingress limits, active adapter enrolment and an
+   authorised operator with access to the original Resend account. Check that the enabled route in
+   `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS` matches the original sender, Tenant, account and environment.
+2. Open the authorised message detail (`communications.core.message-history.read`). Check the original
+   attempt number, submission, `PROVIDER_OBSERVED` entries, headline and unresolved reasons. Use the additional
+   correlation permission above to check the binding, safe provider reference if present and last observation.
+   The detail omits raw attempt IDs. Require an exact match to the original `ontos_tenant`, `ontos_intent` and
+   `ontos_attempt` tags in the dashboard. An attempt number alone cannot establish that match.
+3. Replay only the matching webhook event. Read the same detail again and compare all those facts. The last
+   observation by recording order can be acceptance even when delivery is already proven. A dispute can remain
+   open beside a positive fact. A submission answer can establish acceptance or refusal without a callback.
+4. If access, correlation or evidence is missing, or facts conflict, keep the case open with Communications.
+   Never guess from address, subject or time. **Do not send again while uncertain**, even with the same key.
+   The product owner, operations and Communications still need to assign lookup, replay and missing-event roles.
+
+The adapter ignores missing tags or tags naming another Tenant. A qualified tuple matching no attempt
+for that Tenant and intent can yield `UNBOUND`. So can a historical attempt with no binding, call permit
+or provider identity in its answer. Current handoff commits the binding when it begins a callable attempt.
+
+A committed `UNBOUND` records no observation and logs `PROVIDER_EVIDENCE_NOT_RECORDED`. Under the same enrolled
+Principal, replay of the same qualified content returns `ALREADY_COMMITTED` internally, even if a binding now exists.
+The route answers 200 without another refusal log. There is no local payload archive. Treat dashboard data and
+provider logs as personal data.
 
 ## Waiting work in the history
 
@@ -150,8 +163,7 @@ sends through Y, and a delivery through Y does not lift it. Rows stored before t
 `NoEmail` bounce the earlier mapping recorded as a drop stays `DROPPED_BY_PROVIDER` and does not block; a redelivery of
 that event answers `DUPLICATE` and keeps the first record (migrations `20261208220400` and `20261208220449`). An
 authentic event whose body cannot be read is logged and answered 200: Resend is not asked to retry a poison event. An
-event whose attempt has no provider authority yet (no binding, no call permit) is answered `UNBOUND` and recorded as
-nothing; a callback that arrives before the attempt is bound is lost if Resend then gives up (gap).
+event refused as `UNBOUND` is covered by [the replay check](#the-unresolved-outcome).
 
 **The backlog list.** The list takes `attention` (one or more of the published attention values) as the
 backlog filter of its exact scope; `decidedAt` and `lastEventAt` give the age. The store narrows the rows
@@ -235,20 +247,70 @@ Contacts and audiences have their own [delete](https://resend.com/docs/api-refer
 endpoint. Communications sends no contact or audience data, and that endpoint says nothing about
 sent-email history.
 
-**The limit.** D22 can neither execute nor prove a provider-side measure at Resend. A `200`, a queue
-receipt or a support reply is at most an acknowledgement, never an execution effect. The 30-day expiry
-is the provider's plan setting, not a Privacy disposition, and no proof of it is documented.
+### The manual process
 
-**What the owner Read says.** Every external copy holder in the Communications privacy-owner coverage
-Read carries `providerMeasureCapability`: `MANUAL_REQUEST_NO_PROOF_DOCUMENTED` for a Resend account,
-`NONE_DOCUMENTED` for a subprocessor behind it and for a copy whose provider no stored fact names. It
-also carries `providerSideObligation`, a descriptor that claims no status: `statusAuthority` names Privacy's External Obligation ledger, which alone says whether the obligation is open or closed.
+**Do not request erasure of a current or former copy until all prerequisites are met.** Never use live data for
+acceptance. Under [AD-11](../../../docs/pr-2211-d22-audit-decisions.md), Communications (the D22 owner) asks the
+provider manually and hands the result to Privacy. Privacy owns the process, assesses evidence and alone records
+the obligation through `privacy.core.record-external-obligation`.
 
-**Next owner (AD-11).** Privacy stays the process owner and records the obligation through its
-External Obligation Action. The Communications module (the D22 Messaging Adapter owner) is the
-responsible owner. It makes the manual request to Resend and records what Resend returns. Only an
-`EXECUTION_EFFECT` issued by the role holder or that owner, about the exact holder, closes the
-obligation in Privacy's ledger.
+1. **Privacy identifies the original disclosure.** Use the authorised Communications
+   [coverage Read](../architecture/MESSAGING_ADAPTER.md#external-copies-and-provider-changes-1670-1671).
+   Match the attempt, original provider, account and environment to the Processing Relationship and legal role
+   holder at the time of handover. The technical `holderRef` cannot establish either. Keep each relationship,
+   holder and affected scope distinct, including subprocessors. A switch changes none of the earlier duties.
+   The `providerSideObligation` descriptor names Privacy's ledger as `statusAuthority`. Coverage establishes
+   neither the existence nor the status of an obligation.
+2. **Privacy establishes the current obligation.** Check the latest authorised Action result in the same Tenant
+   and Legal Entity for the dispatched measure. There is no separate ledger Read. If the prior state cannot be
+   established, stop and escalate to Privacy. Never infer absence from a missing result.
+   - Use revision 1 only for a confirmed new duty. For a pending erasure, record `executionStatus: PENDING`,
+     the Processing Relationship, role holder, affected scopes, original account and environment in the provenance,
+     and `communications.core` as `responsibleOwnerRef`. An unknown holder requires a reason. Stop and escalate
+     if the relationship or holder is unresolved. A revision cannot replace either.
+   - For an existing duty, keep its ID, creation time, measure, subject, source decision and revision, required
+     result, relationship, role holder, responsible owner and scope set. Carry forward original provenance,
+     partial progress and every evidence entry. Each [update](../../verticals/privacy/src/persistence/privacy-operation-postgres-repository.ts)
+     advances the current revision by exactly one. On conflict, reconcile with Privacy before proceeding.
+3. **Before any request, Communications checks authority with Privacy.** Require the approved owner procedure,
+   an authorised operator with access to the original account and correlation data, and an exact match to the
+   open erasure target (Tenant, controller, subject, measure, task, decision revision, holder, scope and provider
+   email IDs). Require current approval and human confirmation of that operation and current Legal Hold and
+   retention clearance for those targets. Dispatch alone cannot show this. Keep evidence of these checks for
+   Privacy to assess against the actual effect. If anything is missing, blocked or uncertain, **stop and refer
+   the open step to Privacy**. Reconcile any unknown prior outcome before considering a repeat.
+4. **Communications checks `providerMeasureCapability`.** For Resend (`MANUAL_REQUEST_NO_PROOF_DOCUMENTED`),
+   contact support only for the cleared email IDs under the **original** account. Never substitute today's sender.
+   For `NONE_DOCUMENTED` (including a subprocessor), stop and escalate to Privacy. Communications must first
+   establish an approved procedure for that holder.
+5. **Communications hands over the actual answer or lack of proof.** Give Privacy safe references, issuer,
+   exact target and observation time where available. Distinguish acknowledgement, refusal, no answer and
+   evidence of an effect. Privacy records the result or unresolved reason on the same obligation. An
+   `ACKNOWLEDGEMENT` shows receipt only. Leave pending or partial execution open. A ticket, `200`, promise,
+   human approval, plan expiry or local result proves no erasure. Qualified delivery can satisfy a separate
+   notification or forwarding step. Escalate missing proof to Privacy for a decision on the open scope.
+   Resend documents no proof for a single email or log.
+6. **Privacy assesses each target and checks the returned revision and status.** An `EXECUTION_EFFECT` is a
+   declaration. Count it only if Privacy can verify the holder's or responsible owner's authority and actual
+   result for this operation, decision revision, time and target, including the checks in step 3. Proof for A
+   alone can support `PARTIAL` when B remains open. `ACHIEVED` requires proof for every affected scope or a
+   new effect reference for the holder as a whole verified to cover all of them on this obligation. Preserve
+   every other duty. Use the returned Privacy state. An evidence entry alone closes nothing.
+
+**Limits and open decisions.** [#1677 §2 and AC-D1–4](https://github.com/TechsioCZ/ontos/issues/1677#issuecomment-7253860134)
+and [#1410](https://github.com/TechsioCZ/ontos/issues/1410#issuecomment-7253935632) require these checks.
+The [Action](../../verticals/privacy/src/actions/record-external-obligation.action.ts) and
+[ledger rules](../../verticals/privacy/shared/domain/external-obligations.ts) check declared evidence fields.
+[AD-6](../../../docs/pr-2211-d22-audit-decisions.md) did not establish issuer authenticity or Privacy sign-off.
+[Ruling 8](../architecture/MESSAGING_ADAPTER.md#production-prerequisites-and-owner-inputs) accepted missing approval
+and Legal Hold checks on the receipt. The write also lacks a retention check. No retention exception follows.
+
+- Privacy still needs to confirm the historical bindings (#1670), acceptable proof and issuer verification, how
+  the current checks are evidenced, notification-only treatment, how to verify prior state and how to handle
+  unprovable cases. No deadline is assumed. See [retention inputs](../evidence/2348/2351.md).
+- The named operator, deputy, escalation path and role adoption for
+  `communications.core.message-history-provider-correlation.read` remain open with the product owner.
+  AD-11 names a module. It grants no person access.
 
 ## Proof and limits
 

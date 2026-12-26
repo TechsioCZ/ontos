@@ -97,13 +97,18 @@ const relay = (environment: Readonly<Record<string, string>>, action: () => Resp
 };
 
 const requested = () => Response.json({ outcome: 'REQUESTED' });
+const unresolved = { apiKey: ['$', '{migrator_RELAY_KEY}'].join(''), tenantId: TENANT };
 const ownKey = [{ apiKey: 'fictional-relay-key', tenantId: TENANT }];
 
 describe('the handoff relay transport (#1618)', () => {
   it.effect("asks under the Tenant's own key, with an idempotency key of this claim", () =>
     Effect.gen(function* ask() {
       const { run, sent } = relay(
-        configured([...ownKey, { apiKey: 'fictional-other-key', tenantId: OTHER_TENANT }]),
+        configured([
+          ...ownKey,
+          { apiKey: 'fictional-other-key', tenantId: OTHER_TENANT },
+          { ...unresolved, tenantId: OTHER_TENANT },
+        ]),
         requested,
       );
       expect(yield* run).toBe('REQUESTED');
@@ -129,6 +134,8 @@ describe('the handoff relay transport (#1618)', () => {
     ['no credential variable', { ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test' }],
     ['an unreadable list', { ...configured([]), ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS: 'not json' }],
     ['no key of the Tenant', configured([{ apiKey: 'fictional-other-key', tenantId: OTHER_TENANT }])],
+    ['an unresolved key', configured([unresolved])],
+    ['two keys including an unresolved one', configured([...ownKey, unresolved])],
     ['two keys of the Tenant', configured([...ownKey, ...ownKey])],
     ['no Shell address', { ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS: json(ownKey) }],
   ] as const)('presents no key and asks nobody with %s', ([, environment]) =>

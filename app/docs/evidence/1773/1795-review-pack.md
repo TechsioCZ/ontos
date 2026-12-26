@@ -5,7 +5,8 @@ no approval. The receipt at the end is blank on purpose and only the named peopl
 
 - Reviewers: the **Auth owner** (is what the text says about security true and sufficient) and the
   **product owner** (wording, language, naming).
-- Prepared at commit `6c5e2eaa7c`.
+- Prepared at commit `6c5e2eaa7c`. The facts around the texts were read again on 2026-12-25 at
+  `99656a3056` (#2350). No text, digest, question or receipt changed.
 - Source of the texts:
   [`portal-auth-copy-draft.ts`](../../../verticals/communications/src/domain/catalog/portal-auth-copy-draft.ts).
 
@@ -13,8 +14,9 @@ no approval. The receipt at the end is blank on purpose and only the named peopl
 
 1. **By default these six texts are not used.** The default Auth e-mail route is the direct one
    (`DIRECT`), which sends its own, different English texts. Approving and activating these texts
-   sends none of them unless the deployment also uses the Communications route. On `main` that route
-   has no sender wired yet, so nothing is sent on it either; the unmerged D22 branch adds one.
+   sends none of them unless the deployment also declares the Communications route. That route has a
+   sender on `main` since D22 was merged (`24eeb00751`, 2026-12-07). Without provider settings for the
+   Tenant it still sends nothing.
 2. **The password reset link does not open a page.** The reset request passes no address to continue
    to. Opening the link returns only `{"outcome":"PASSWORD_RESET_PENDING"}`. No page in this
    repository lets a reader set a new password, although T3 and T4 say they can at that link. A
@@ -64,9 +66,9 @@ What an approval does not do:
   activates it as the Tenant's own revision.
 - It does not choose the e-mail route, and it does not cover the direct route, which is the default and
   sends its own English texts from
-  `commerce-customer-context/api/portal-auth/provider/transactional-email.ts`. On `main` the route is
-  Communications only when the portal is configured and its relay credential is named
-  (`email-routes.ts`, `email-route.ts`).
+  `commerce-customer-context/api/portal-auth/provider/transactional-email.ts`. The deployment declares
+  the route in `COMMERCE_PORTAL_AUTH_EMAIL_ROUTE`; a credential never selects it (`email-route.ts`,
+  [deployment entry](../../architecture/DEPLOYMENT.md#portal-auth-e-mail-route)).
 - It does not cover the invitation e-mail or any other message type.
 
 ## The six texts at a glance
@@ -80,11 +82,14 @@ What an approval does not do:
 | T5   | `otp`            | cs       | `{{otp_code}}`          | `cb1fe22a30445d22b0672dac10a7d8f1bff5eeddb99172613872fce3ca63039f` |
 | T6   | `otp`            | en       | `{{otp_code}}`          | `bf195f673833fc7fd3216862a2836fe47533af8c1b5a56918f76d4ab737ee595` |
 
-All six use channel `email`. Czech is the language while no trusted recipient locale exists.
+All six use channel `email`. Czech is the language while no trusted recipient locale exists. None
+exists today, so approving T2, T4 or T6 makes no English message reachable by itself
+([language sources](../2348/2350.md#1-who-knows-the-recipients-language)).
 
 ## Facts the texts rely on
 
-Read from the code at `6c5e2eaa7c`; not tested again for this pack. The texts state no number. The
+Read from the code at `6c5e2eaa7c` and again at `99656a3056` with the same result; not tested again for
+this pack. The texts state no number. The
 `reset-password` row, Q13 and Q17 were updated afterwards for the
 [Portal Auth hardening](portal-auth-hardening.md), which changed no text or digest.
 
@@ -93,6 +98,17 @@ Read from the code at `6c5e2eaa7c`; not tested again for this pack. The texts st
 | `verify-email`   | 15 minutes (`emailVerification.expiresInSeconds` 900)  | Spent by opening the link                                                                                                                     | Earlier links stop working                                             |
 | `reset-password` | 15 minutes (`password.resetTokenExpiresInSeconds` 900) | Spent when a new password is submitted with it, not by opening it; a reset also ends the account's sessions and cancels its other reset links | Earlier unexpired links stay valid until one of them completes a reset |
 | `otp`            | 10 minutes (`otpPeriodMinutes`)                        | Spent when used or after 5 failed attempts                                                                                                    | The newer code replaces the earlier one                                |
+
+**Does the instruction match what the link does?** This has to be settled before T1 to T4 are approved
+(Q16). Read at `99656a3056`:
+
+| Texts  | The text tells the reader to          | What opening the link does in this repository                                                                                                                                                                  | Match                                                                                              |
+| ------ | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| T1, T2 | confirm the address by using the link | Confirms the address and spends the link. The reader sees `{"outcome":"EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT"}`                                                                                            | The action matches; there is no page                                                               |
+| T3, T4 | set a new password at the link        | Changes nothing. The reader sees `{"outcome":"PASSWORD_RESET_PENDING"}`. The reset request accepts only an e-mail address, so no page to continue to can be named; a new password needs a separate `POST` call | **No match** in this repository. The Auth owner has to name the page outside it, or the text waits |
+| T5, T6 | use the code                          | No link                                                                                                                                                                                                        | Not affected                                                                                       |
+
+The reference storefront in this repository has no reset or confirmation page either.
 
 How the text reaches the reader: each paragraph below is one paragraph of the e-mail. The renderer
 adds no greeting, signature, footer or service name. The link or code that Auth supplies goes where
@@ -335,7 +351,23 @@ Answer (Auth, product):
 
 ## Does an approval given now still apply after D22?
 
-**Yes for the text and digest, as D22 stood when compared.** Compared with
+**Yes for the text and digest.** D22 is merged (`24eeb00751`, 2026-12-07). Compared on 2026-12-25 at
+`99656a3056`:
+
+| Item                                                           | Result on `main`                                                                                                                                                                     |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `portal-auth-copy-draft.ts`                                    | Blob `e4bd9b7c48`, the one this pack was made from, so all subjects, bodies, placeholders and digests are the same                                                                   |
+| Digests                                                        | Computed again from the texts by `tests/unit/portal-auth-copy-draft.test.ts`: passed                                                                                                 |
+| Lifetimes and one-time code settings                           | 900 s, 900 s, 10 minutes and 5 attempts, as in the table above. `mfa/plugin.ts` is unchanged by D22 and since; `config.ts` changed after D22 in the way it is loaded, not in a value |
+| Direct route texts (`transactional-email.ts`)                  | Unchanged by D22 and since (blob `ab1cd5074b`)                                                                                                                                       |
+| What the links open, which newer link or code replaces earlier | As in the tables above                                                                                                                                                               |
+| Route and sender                                               | Changed as the earlier comparison below says                                                                                                                                         |
+
+Give the answers that rest on behaviour (Q5 to Q7 and Q10 to Q17) against `main`, not against `6c5e2eaa7c`.
+
+### Earlier comparison, before the merge (2026-12-01)
+
+Kept as recorded. Compared with
 `feat/d22-messaging-adapter` at `b8168f5c4e` (2026-12-01, unmerged and still moving):
 
 | Item                                                                                                    | Result                                                                                                                                                                                                               |
@@ -358,14 +390,11 @@ finished content in Communications, checks the content digest again before hando
 source states stop a message. It adds two invitation texts to the same review script; they are not
 part of this approval.
 
-Before relying on this after the merge, this must still print `e4bd9b7c48`:
+Before relying on this on a later commit, this must still print `e4bd9b7c48`:
 
 ```sh
 git rev-parse --short=10 HEAD:app/verticals/communications/src/domain/catalog/portal-auth-copy-draft.ts
 ```
-
-Answers that rest on behaviour (Q5 to Q7 and Q10 to Q17) must be checked against the merged D22 code,
-not only against `6c5e2eaa7c`.
 
 ## Reproduce
 
@@ -375,8 +404,10 @@ From `app/verticals/communications`:
 mise exec -- node scripts/review-portal-auth-copy-draft.mts
 ```
 
-It is read-only and prints all six texts with their digests (standard output SHA-256
-`57e42f367d3c87f1d8fa99a8e6f6420dae4dd71fac4d47eeccef1ce02dcca968`). With `--scope` and `--reason`
+It is read-only and prints all six texts with their digests. At `99656a3056` the standard output has
+SHA-256 `5207d0b66ccc389813cf4d5924c21b13f391cc49940fceb20cb04bad367743ff`. At `6c5e2eaa7c` it was
+`57e42f367d3c87f1d8fa99a8e6f6420dae4dd71fac4d47eeccef1ce02dcca968`; the script has since also printed the
+invitation texts, and the six digests are the same. With `--scope` and `--reason`
 it also prints the six `prepare-template-revision` payloads.
 
 The script prints the digests **stored** beside the texts; it does not compute them. The test

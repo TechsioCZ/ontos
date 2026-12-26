@@ -18,11 +18,13 @@ import { assortmentPolicyOf, nameCatalogProducts, seedCatalogProducts } from '..
 import {
   ComposedFixtureFailure,
   content,
+  edge,
   seedMarket,
   seedStorefront,
   send,
   storefrontCorrelationId,
   uuid,
+  withRouteDeadline,
 } from '../commerce-storefront-world.ts';
 import type { World, WorldOptions } from '../commerce-storefront-world.ts';
 import {
@@ -506,6 +508,18 @@ export const acceptanceWorldOptions = (accessCase: AccessAdminCase): WorldOption
   content: true,
   pricing: { purchasingContextKey: PURCHASING_CONTEXT_KEY, relay: true },
   routeDeadlineMillis: 60_000,
+  // Exercise the local Product deadline inside the storefront's ten-second fetch (E1-13.guest).
+  unitEnvironment: (unit, environment) =>
+    unit === edge
+      ? {
+          ...environment,
+          ONTOS_STOREFRONT_ROUTE_LIMITS: withRouteDeadline(
+            environment['ONTOS_STOREFRONT_ROUTE_LIMITS'] ?? '',
+            ['products.detail'],
+            10_000,
+          ),
+        }
+      : environment,
 });
 
 /**

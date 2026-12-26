@@ -13,13 +13,16 @@
  * the owner of a reached operation declares for exactly that operation needs one call the owner registers under the
  * workload the operation is served with, to the required provider, so a requirement without its call is refused by
  * name and a route needs only what its own operations can call, at any depth. A requirement whose owner declares only
- * relayed callers is made for the requester it relays, never as a registered call, and needs none. A call the owner names as an intrinsic
- * requirement, which the gateway admits from any of its operations, is followed when it is registered.
+ * relayed callers is made for the requester it relays, never as a registered call, and needs none. A call the owner
+ * names as an intrinsic requirement, which the gateway admits from any of its operations, is followed when it is
+ * registered.
  *
- * The integration principal needs one published workload of every Symmy carrier and Shell read the route uses, and
- * the workload of every live call (the gateway checks that the original integration principal holds it). Every call,
- * recovery included, runs as the one active system principal enrolled for the Symmy job that holds its workload, and a
- * job route also needs that principal to hold the Symmy job workload.
+ * The integration principal needs one published workload of every Symmy carrier and Shell read the route uses and of
+ * every read the owner of an enrolled Shell read makes while it serves it, at any depth: the owner relays the same
+ * principal, and the receiver admits it by its workload binding. It also needs the workload of every live call, because
+ * the gateway checks that the original integration principal holds it. Every call, recovery included, runs as the one
+ * active system principal enrolled for the Symmy job that holds its workload, and a job route also needs that principal
+ * to hold the Symmy job workload.
  */
 import { registeredWorkloadCallReceiverIssue } from '@app/core-runtime';
 import type { OntosRegisteredWorkloadCallInput, RegisteredWorkloadCallReceiver } from '@app/core-runtime';
@@ -128,6 +131,39 @@ const relayedOnly = ({ callers }: OperationRequirement) =>
   callers.some(({ kind }) => kind === 'person') &&
   !callers.some(({ kind }) => kind === 'registered');
 
+/**
+ * The integration subject can reach only canonical PARTY and COUNTERPARTY_PROFILE proofs. The SOURCE_ASSERTED
+ * continuation to Symmy requires the registered worker witness and is followed separately by followCall.
+ */
+const registeredOrganizationProof = (consumer: Provider, provider: Provider) =>
+  consumer.moduleId === 'privacy.core' &&
+  consumer.entrypointKey === 'privacy.core.api.organization-business-applicability' &&
+  consumer.schemaVersion === '1' &&
+  provider.moduleId === SYMMY_MODULE &&
+  provider.entrypointKey === 'integration.symmy.api.symmy-source-organization-facts' &&
+  provider.schemaVersion === '1';
+
+/** Walk each operation called as the integration principal once, including requirements relayed for that subject. */
+const integrationOperations = (contracts: readonly Contract[], roots: readonly Provider[]) => {
+  const owners = new Map(contracts.map((contract) => [contract.manifest.module.id, contract]));
+  const reached = new Map(roots.map((root) => [providerName(root), root]));
+  for (const consumer of reached.values()) {
+    const owner = owners.get(consumer.moduleId);
+    if (owner === undefined) {
+      continue;
+    }
+    for (const { callers, provider } of operationRequirements(owner, consumer.entrypointKey)) {
+      if (
+        (callers === undefined || callers.some(({ kind }) => kind === 'person')) &&
+        !registeredOrganizationProof(consumer, provider)
+      ) {
+        reached.set(providerName(provider), provider);
+      }
+    }
+  }
+  return reached.values();
+};
+
 /** The installed module of the app a call is addressed to. */
 const receivingModule = (contracts: readonly Contract[], call: Call) =>
   contracts.find((contract) => contract.deployment.appId === call.audience)?.manifest.module.id;
@@ -138,19 +174,16 @@ const publishedAs =
     candidate.entrypoint.entrypointKey === operation.entrypointKey &&
     candidate.schemaVersion === operation.schemaVersion;
 
-/** The workloads a published operation admits: an Action's own carrier or a read's published carrier. */
-const publishedWorkloads = (contract: Contract | undefined, operation: SymmyRouteCallRef): readonly string[] => {
-  if (contract === undefined) {
-    return [];
-  }
-  const { actions, operationContracts } = contract.manifest.publicSurface;
-  const matches = publishedAs(operation);
-  return [
-    ...actions.flatMap((action) => (matches(action) ? (action.accessWorkload?.workloads ?? []) : [])),
-    ...(operationContracts ?? []).flatMap((contractRead) =>
-      matches(contractRead) ? (contractRead.workloadCarrier?.workloads ?? []) : [],
-    ),
-  ];
+/** Admission requires an operation contract even for an Action. The v2 carrier also publishes a direct
+ * Communications workload which cannot stand in for the relayed API-key subject. */
+const publishedWorkloads = (contract: Contract | undefined, operation: Provider): readonly string[] => {
+  const published = contract?.manifest.publicSurface.operationContracts?.find(publishedAs(operation));
+  const workloads = published?.workloadCarrier?.workloads ?? [];
+  return operation.moduleId === 'privacy.core' &&
+    operation.entrypointKey === 'privacy.core.api.source-processing-eligibility' &&
+    operation.schemaVersion === '2'
+    ? workloads.filter((key) => key === 'privacy.core.source-processing-check')
+    : workloads;
 };
 
 /**
@@ -365,12 +398,12 @@ export const deriveSymmyRouteBindings = (input: {
       bindings.push({ identity: 'integration', purpose, workloads: [first, ...rest] });
     }
   }
-  const reads = [
+  const roots = [
     ...enrolled.filter(({ caller }) => caller === 'integration'),
     ...(inventory.admissionOperations ?? []),
     ...enrolled.flatMap(({ integrationReads }) => integrationReads ?? []),
   ];
-  for (const operation of reads) {
+  for (const operation of integrationOperations(contracts, roots)) {
     const [first, ...rest] = publishedWorkloads(byModule(operation.moduleId), operation);
     if (first === undefined) {
       refusals.push(notPublished(`${symmyOperationName(operation)} is not published by ${operation.moduleId}`));

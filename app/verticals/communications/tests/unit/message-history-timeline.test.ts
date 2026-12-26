@@ -3,7 +3,16 @@ import { describe, expect, it } from 'effect-rstest';
 import { historyOfIntent, summarizeIntent, timelineOf } from '../../src/domain/history/timeline.ts';
 import type { IntentTimelineFacts } from '../../src/domain/history/timeline.ts';
 import type { AttemptState, ObservationKind } from '../../src/domain/history/vocabulary.ts';
-import { ATTEMPT_1, ATTEMPT_2, attempt, conflict, factsOf, observation, stop } from './support/history-fixtures.ts';
+import {
+  ATTEMPT_1,
+  ATTEMPT_2,
+  attempt,
+  conflict,
+  factsOf,
+  observation,
+  stop,
+  minute,
+} from './support/history-fixtures.ts';
 
 /**
  * [#1402 H-02 H-03 H-04 H-05 H-06 H-07 AC-02 AC-03 AC-04 AC-05 AC-10] The headline of an intent says no more than the facts
@@ -265,6 +274,33 @@ describe('Late, duplicate and out-of-order observations keep one explicit, deter
     expect(statusOf(factsOf({ attempts: [attempt('INDETERMINATE')], observations: [bounce, lateAcceptance] }))).toBe(
       'FAILED',
     );
+  });
+
+  it('keeps both provider times when preparation masks an inversion in display time (#2381)', () => {
+    const observations = [
+      observation('DELIVERY_PROVEN', { observed: 4, recorded: 7 }),
+      observation('ACCEPTANCE_PROVEN', { observed: 2, recorded: 8 }),
+    ];
+    const entries = (prepared: number) => {
+      const history = historyOfIntent(factsOf({ attempts: [attempt('INDETERMINATE', { prepared })], observations }));
+      expect(history.summary.status).toBe('DELIVERED');
+      return history.entries
+        .filter(({ kind }) => kind === 'PROVIDER_OBSERVED')
+        .map(({ observationKind, occurredAt, orderedAt, outOfOrder }) => [
+          observationKind,
+          occurredAt,
+          orderedAt,
+          outOfOrder,
+        ]);
+    };
+    expect(entries(1)).toEqual([
+      ['ACCEPTANCE_PROVEN', minute(2), minute(2), true],
+      ['DELIVERY_PROVEN', minute(4), minute(4), false],
+    ]);
+    expect(entries(5)).toEqual([
+      ['DELIVERY_PROVEN', minute(4), minute(5), false],
+      ['ACCEPTANCE_PROVEN', minute(2), minute(5), false],
+    ]);
   });
 
   it('never orders a provider observation before the attempt it observes was prepared, and keeps the claim as claimed', () => {

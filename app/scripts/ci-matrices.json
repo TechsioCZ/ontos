@@ -112,6 +112,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "whole:storefront-sitemap",
         "./apps/shell-super-app#7/26"
       ]
     },
@@ -290,11 +291,13 @@
         "root:scripts/integration/symmy-c14-product-owner-conformance.test.mts",
         "whole:customer-roundtrip",
         "root:scripts/integration/invitation-communications-transport.test.mts",
+        "root:scripts/integration/communications-relay-cli.test.mts",
         "root:scripts/integration/organization-profile-ico-owner-conformance.test.mts",
         "root:scripts/integration/organization-name-export-real-grant.test.mts",
         "root:scripts/integration/projects-owner-candidates-field-grant.test.mts",
         "root:scripts/integration/invitation-staff-inviter.test.mts",
         "root:scripts/integration/application-composition-native-upgrade.test.mts",
+        "root:scripts/integration/content-storefront-registration-upgrade.test.mts",
         "root:scripts/integration/symmy-variant-identity.test.mts",
         "root:scripts/integration/commerce-search-metrics.test.mts",
         "./verticals/price-group-catalog#2/4"
@@ -315,6 +318,7 @@
         "root:scripts/integration/access-approvals-owner-runner.test.mts",
         "root:scripts/integration/access-approvals-canonical-owner.test.mts",
         "root:scripts/integration/communications-worker-host.test.mts",
+        "root:scripts/integration/auth-email-through-relays.test.mts",
         "root:scripts/integration/auth-communications-privacy-blocked.test.mts",
         "root:scripts/integration/auth-communications-production-ports.test.mts",
         "root:scripts/integration/trusted-gateway-scope.test.mts"

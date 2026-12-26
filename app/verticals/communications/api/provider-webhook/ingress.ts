@@ -1,4 +1,5 @@
-import { Config, Effect, Layer } from 'effect';
+import { isUnsetReference } from '@app/messaging-adapter/webhook-routes';
+import { Config, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { HttpMiddleware } from 'effect/http';
 
 /**
@@ -70,11 +71,27 @@ export const providerWebhookUntracedLive = Layer.succeed(HttpMiddleware.TracerDi
   isProviderWebhookUrl(request.url),
 );
 
-/** Whether this deployment mounts the route: read once per assembly; on only for exactly `true`, off for `false` or unset. */
-export const providerWebhookEnabled = Config.Literals(['true', 'false'], PROVIDER_WEBHOOK_ENABLED_VARIABLE).pipe(
-  Config.withDefault('false' as const),
-  Effect.map((flag) => flag === 'true'),
-  Effect.catchTag('ConfigError', () =>
+const decodeFlag = Schema.decodeUnknownEffect(Schema.Literals(['true', 'false']));
+
+/**
+ * Whether this deployment mounts the route: read once per assembly; on only for exactly `true`, off for `false`, unset or
+ * a deployment reference nothing resolved. Any other value is off too and is said.
+ */
+export const providerWebhookEnabled = Config.Redacted(PROVIDER_WEBHOOK_ENABLED_VARIABLE).pipe(
+  Config.option,
+  Effect.map(Option.filter((flag) => !isUnsetReference(flag))),
+  Effect.flatMap(
+    Option.match({
+      onNone: () => Effect.succeed(false),
+      onSome: (flag) =>
+        flag.pipe(
+          Redacted.value,
+          decodeFlag,
+          Effect.map((decoded) => decoded === 'true'),
+        ),
+    }),
+  ),
+  Effect.catchTag(['ConfigError', 'SchemaError'], () =>
     Effect.logError('PROVIDER_WEBHOOK_FLAG_UNREADABLE').pipe(
       Effect.annotateLogs({ variable: PROVIDER_WEBHOOK_ENABLED_VARIABLE }),
       Effect.as(false),

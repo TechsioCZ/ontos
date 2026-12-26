@@ -1,5 +1,5 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Effect, Layer, Schema } from 'effect';
+import { DateTime, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -14,7 +14,11 @@ import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
-import { assortmentPolicyOf, seedCatalogProducts } from '../support/commerce-storefront-products.ts';
+import {
+  assortmentPolicyOf,
+  nameCatalogProducts,
+  seedCatalogProducts,
+} from '../support/commerce-storefront-products.ts';
 import {
   ContentSchema,
   answered,
@@ -24,20 +28,26 @@ import {
   publishFor,
   staffWriter,
   tenantScope,
+  variantRef,
   writerCapabilities,
 } from '../support/commerce-storefront-content.ts';
 import {
   ComposedFixtureFailure,
+  ProductDetailSchema,
   content,
   expectProblem,
+  instantAhead,
+  isOwnerCall,
   makeWorld,
+  registry,
   seedStorefront,
   during,
   unavailableOwner,
   uuid,
 } from '../support/commerce-storefront-world.ts';
-import type { Answer } from '../support/commerce-storefront-world.ts';
+import type { Answer, World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
+import { staffRequest } from '../support/storefront-acceptance/world.ts';
 
 /*
  * Published Content through the Storefront API (#1422, D23 CONTENT_HANDOFF): the real Shell, the edge, Content,
@@ -50,6 +60,87 @@ const SECOND_APP = 'shop-eu';
 
 const PageSchema = Schema.fromJsonString(StorefrontContentPageSchema);
 const ChangesSchema = Schema.fromJsonString(StorefrontContentChangesPageSchema);
+
+const text = (title: string) => ({ blocks: [paragraph('p', title)], title });
+
+const PRODUCT_HOST = 'obchod.example.cz';
+const PRODUCT_PATH = '/produkt/police-a';
+/** What a localized Product page states of the Product and its optional notes. */
+const ProductPageSchema = Schema.fromJsonString(
+  Schema.Struct({
+    _tag: Schema.Literal('FOUND'),
+    product: Schema.Struct({
+      name: Schema.String,
+      notices: Schema.Array(Schema.Struct({ code: Schema.String })),
+      productId: Schema.String.pipe(Schema.brand('ProductId')),
+    }),
+    texts: Schema.Array(Schema.Struct({ content: Schema.Struct({ title: Schema.String }) })),
+  }),
+);
+
+const addressCapabilities = [
+  'commerce.storefront-registry.storefront-application.revise',
+  'commerce.storefront-registry.storefront-address.change',
+  'commerce.storefront-registry.storefront-language.change',
+];
+
+/** The public Czech address of one Product, made by staff through Storefront Registry's own Actions. */
+const publishProductPage = Effect.fn(function* publishProductPage(world: World, secret: string, productId: string) {
+  const tenantId = world.tenantA;
+  yield* world.sql(
+    `insert into storefront_registry.storefront_host_reservations
+       (host, host_normalizer_version, tenant_id, storefront_application_id, state, current_revision)
+     values ('${PRODUCT_HOST}', 1, '${tenantId}', '${world.applicationId}', 'CURRENT', 1)`,
+  );
+  const change = Effect.fn(function* change(action: string, body: Schema.JsonObject) {
+    const answer = yield* staffRequest({ secret, world }, { action, body, module: registry });
+    expect(answer.status, `${action}: ${answer.text}`).toBe(200);
+  });
+  const reason = 'A public Product page for the Content outage proof';
+  const storefrontApplicationRef = {
+    moduleId: 'commerce.storefront-registry',
+    resourceId: world.applicationId,
+    resourceType: 'commerce.storefront-registry.storefront-application',
+    tenantId,
+  };
+  const route = {
+    catalogLocale: 'cs-CZ',
+    enabled: true,
+    language,
+    namespaces: { content: 'clanky', product: 'produkt', productCategory: 'kategorie' },
+    preferredHost: PRODUCT_HOST,
+  };
+  for (const [index, operation] of (['CREATE', 'ENABLE'] as const).entries()) {
+    yield* change('change-storefront-language', {
+      expectedRevision: index + 1,
+      language,
+      languages: [{ ...route, enabled: operation === 'ENABLE' }],
+      operation,
+      reason,
+      storefrontApplicationRef,
+    });
+  }
+  yield* change('revise-storefront-application', {
+    allowedChannels: ['B2C'],
+    allowedOrigins: [],
+    effectiveInterval: { effectiveFrom: DateTime.formatIso(yield* instantAhead(world, '0 seconds')) },
+    expectedRevision: 3,
+    lifecycle: 'ACTIVE',
+    reason,
+    routing: { indexable: true, languages: [route], siteScopes: [{ host: PRODUCT_HOST, pathPrefix: '/' }] },
+    storefrontApplicationRef,
+  });
+  yield* change('change-storefront-address', {
+    application: { storefrontAppId: FIRST_APP, storefrontApplicationId: world.applicationId, tenantId },
+    disposition: 'CANONICAL',
+    expectedRevision: 0,
+    host: PRODUCT_HOST,
+    language,
+    path: PRODUCT_PATH,
+    reason,
+    target: { kind: 'PRODUCT', productRef: productRef(world, productId) },
+  });
+});
 
 const readsPublishedContent = withAccessAdminCase((accessCase) =>
   Effect.scoped(
@@ -78,12 +169,14 @@ const readsPublishedContent = withAccessAdminCase((accessCase) =>
         tenantId: world.tenantA,
       });
       yield* bind({ effect: 'ALLOW' }).pipe(Effect.orDie);
-      yield* bind({ effect: 'DENY', selector: { productId: hidden.productId } }).pipe(Effect.orDie);
 
       const staffPrincipalId = accessCase.ids.get('member')?.principalId ?? '';
       const { secret } = yield* world.bindKey(staffPrincipalId, world.tenantA);
       // Content's Actions take no company, so the writer's role is held in the Tenant context.
-      yield* accessCase.assignRole({ capabilityKeys: writerCapabilities, persona: 'member' });
+      yield* accessCase.assignRole({
+        capabilityKeys: [...writerCapabilities, ...addressCapabilities],
+        persona: 'member',
+      });
       const act = staffWriter(world, secret);
       const shownRef = productRef(world, shown.productId);
       const hiddenRef = productRef(world, hidden.productId);
@@ -105,6 +198,51 @@ const readsPublishedContent = withAccessAdminCase((accessCase) =>
 
       const bearer = yield* world.accessToken(world.storefront);
       const get = (path: string) => world.storefrontCall({ bearer, path });
+
+      // Establish both Products and the exact Variant text while both are visible.
+      const variantsOf = Effect.fn(function* variantsOf(productId: string) {
+        const detail = yield* answered(world, yield* get(`products/${productId}?locale=en`), ProductDetailSchema);
+        expect(detail.productId).toBe(productId);
+        return detail.variants.map(({ variantId }) => variantId);
+      });
+      const [variantId, siblingId] = yield* variantsOf(shown.productId);
+      const [hiddenVariantId] = yield* variantsOf(hidden.productId);
+      if (variantId === undefined || siblingId === undefined || hiddenVariantId === undefined) {
+        return yield* new ComposedFixtureFailure({ reason: 'Missing public Variants for the Content proof' });
+      }
+      const hiddenText = yield* publishFor(
+        act,
+        { subject: variantRef(world, hiddenVariantId), useKey: 'care' },
+        text('Péče o variantu B1'),
+      );
+      const variantText = (
+        id: string,
+        useKey: string,
+        query = `language=${language}`,
+        productId: string = shown.productId,
+      ) => get(`products/${productId}/variants/${id}/contents/${useKey}?${query}`);
+      const observeCare = Effect.fn(function* observeCare(productId: string, id: string, expectedCalls: number) {
+        const calls: string[] = [];
+        const answer = yield* during(
+          world,
+          ({ pathname }, forward) => {
+            if (isOwnerCall(pathname, content)) {
+              calls.push(pathname);
+            }
+            return forward;
+          },
+          variantText(id, 'care', `language=${language}`, productId),
+        );
+        expect(calls).toHaveLength(expectedCalls);
+        return answer;
+      });
+      const visible = yield* observeCare(hidden.productId, hiddenVariantId, 1);
+      expect(yield* answered(world, visible, ContentSchema)).toMatchObject({
+        ...hiddenText,
+        subject: { variantId: hiddenVariantId },
+        title: 'Péče o variantu B1',
+      });
+      yield* bind({ effect: 'DENY', selector: { productId: hidden.productId } }).pipe(Effect.orDie);
 
       // A text reads for the Tenant context, with every unit about a Product the storefront does not show left out.
       const read = yield* answered(world, yield* get(`contents/about-us?language=${language}`), ContentSchema);
@@ -148,12 +286,130 @@ const readsPublishedContent = withAccessAdminCase((accessCase) =>
 
       // Content reads take a language and answer only the anonymous storefront.
       yield* expectProblem(world, yield* get('contents/about-us'), 400, 'REQUEST_INVALID');
+
+      // A Variant's text is its own (#2357): the exact Variant, use, language and scope, or nothing.
+      const variantSubject = variantRef(world, variantId);
+      const exact = yield* publishFor(act, { subject: variantSubject, useKey: 'care' }, text('Péče o variantu A1'));
+      const channelText = yield* publishFor(
+        act,
+        { subject: variantSubject, useKey: 'care' },
+        text('Kanálová péče o variantu A1'),
+        {
+          channel: 'B2C',
+          kind: 'CHANNEL',
+        },
+      );
+      const sibling = yield* publishFor(
+        act,
+        { subject: variantRef(world, siblingId), useKey: 'assembly' },
+        text('Montáž varianty A2'),
+      );
+      yield* publishFor(act, { subject: shownRef, useKey: 'warranty' }, text('Záruka police A'));
+
+      for (const [scope, title, publication] of [
+        ['TENANT', 'Péče o variantu A1', exact],
+        ['CHANNEL', 'Kanálová péče o variantu A1', channelText],
+      ] as const) {
+        const own = yield* answered(
+          world,
+          yield* variantText(variantId, 'care', `language=${language}&contentScope=${scope}`),
+          ContentSchema,
+        );
+        expect(own).toMatchObject({ ...publication, language, subject: { variantId }, title, useKey: 'care' });
+        expect(own.blocks).toStrictEqual([{ ...paragraph('p', title), subjects: [] }]);
+      }
+
+      // Neither its Product, a sibling Variant, another scope nor another language ever answers for it.
+      const pinned = yield* variantText(variantId, 'care', `language=${language}&contentId=${exact.contentId}`);
+      expect(yield* answered(world, pinned, ContentSchema)).toMatchObject(exact);
+      for (const [id, useKey, query, code] of [
+        [variantId, 'care', `language=${language}&contentId=${sibling.contentId}`, 'CONTENT_NOT_FOUND'],
+        [variantId, 'warranty', `language=${language}`, 'CONTENT_NOT_FOUND'],
+        [variantId, 'assembly', `language=${language}`, 'CONTENT_NOT_FOUND'],
+        [siblingId, 'care', `language=${language}`, 'CONTENT_NOT_FOUND'],
+        [variantId, 'care', `language=${language}&contentScope=STOREFRONT`, 'CONTENT_NOT_FOUND'],
+        [variantId, 'care', 'language=en', 'CONTENT_NOT_FOUND'],
+        // Naming the Content is what lets the owner say that only the translation is missing.
+        [variantId, 'care', `language=en&contentId=${exact.contentId}`, 'CONTENT_LANGUAGE_MISSING'],
+      ] as const) {
+        const refused = yield* variantText(id, useKey, query);
+        yield* expectProblem(world, refused, 404, code);
+        expect(refused.text).not.toMatch(/Péče|Záruka|Montáž/u);
+      }
+
+      const unknownProduct = yield* uuid;
+      const unknownVariant = yield* uuid;
+      const refusal = Effect.fn(function* refusal(productId: string, id: string) {
+        const refused = yield* observeCare(productId, id, 0);
+        yield* expectProblem(world, refused, 404, 'PRODUCT_NOT_FOUND_OR_VISIBLE');
+        const headers = new Headers(refused.headers);
+        headers.delete('date');
+        const result = { headers: Object.fromEntries(headers), text: refused.text };
+        const raw = JSON.stringify(result);
+        expect(raw).not.toContain('Péče');
+        for (const identifier of [
+          productId,
+          id,
+          hidden.productId,
+          hiddenVariantId,
+          ...Object.values(hiddenText),
+          ...Object.values(exact),
+        ]) {
+          expect(raw).not.toContain(identifier);
+        }
+        return result;
+      });
+      const maskedVariants = Effect.gen(function* maskedVariants() {
+        const unknown = yield* refusal(unknownProduct, unknownVariant);
+        for (const [productId, id] of [
+          [shown.productId, unknownVariant],
+          [shown.productId, hiddenVariantId],
+          [hidden.productId, hiddenVariantId],
+          [hidden.productId, variantId],
+        ] as const) {
+          expect(yield* refusal(productId, id)).toStrictEqual(unknown);
+        }
+        return unknown;
+      });
+      const masked = yield* maskedVariants;
+
+      // The page of the visible Product carries the note it asked for; one Content has no text for is left out.
+      yield* nameCatalogProducts(accessCase, {
+        locales: ['cs-CZ'],
+        productIds: [shown.productId],
+        tenantId: world.tenantA,
+      });
+      yield* publishProductPage(world, secret, shown.productId);
+      const productPage = (uses: string) =>
+        Effect.flatMap(
+          get(
+            `products/${encodeURIComponent(PRODUCT_PATH)}?host=${PRODUCT_HOST}&productUses=${encodeURIComponent(uses)}`,
+          ),
+          (answer) => answered(world, answer, ProductPageSchema),
+        );
+      const whole = yield* productPage('TENANT:care,TENANT:never-published');
+      expect(whole.product).toMatchObject({ notices: [], productId: shown.productId });
+      expect(whole.texts.map(({ content: { title } }) => title)).toStrictEqual(['Péče o polici A']);
+
+      // Content stopped (RD-03): the Product stays, and its page says optional Content could not be read.
+      yield* world.processes.get(content)?.child.kill().pipe(Effect.orDie) ?? Effect.void;
+      expect(yield* maskedVariants).toStrictEqual(masked);
+      const degraded = yield* productPage('TENANT:care,TENANT:never-published');
+      expect(degraded.product).toMatchObject({ name: whole.product.name, productId: shown.productId });
+      expect(degraded.product.notices.map(({ code }) => code)).toStrictEqual(['OPTIONAL_CONTENT_UNAVAILABLE']);
+      expect(degraded.texts).toStrictEqual([]);
+      // The routes that are Content's own have nothing else to answer, and no other text stands in.
+      for (const down of [
+        yield* observeCare(shown.productId, variantId, 1),
+        yield* get(`products/${shown.productId}/contents/care?language=${language}`),
+      ]) {
+        yield* expectProblem(world, down, 503, 'CONTENT_UNAVAILABLE');
+        expect(down.text).not.toContain('Péče');
+      }
       return yield* Effect.void;
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
   ),
 );
-
-const text = (title: string) => ({ blocks: [paragraph('p', title)], title });
 
 /**
  * Scoped Content (#2231): two applications of one Tenant read their own texts of one use, the Channel's and the

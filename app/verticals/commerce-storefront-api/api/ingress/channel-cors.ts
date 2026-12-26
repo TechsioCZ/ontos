@@ -5,9 +5,12 @@ import { Effect, Schema } from 'effect';
 import type { HttpServerRequest } from 'effect/http';
 
 /*
- * Browser access to the Storefront API (ADR-0039). A request that carries `Origin` is admitted only from an origin the
- * Storefront application's registration lists; its answer names that origin and nothing else. There is no credentials
- * mode: a browser call authenticates with the Bearer token alone.
+ * The `Origin` rules of the Storefront API (ADR-0039). The supported path is a browser to its storefront's own backend
+ * and that backend to this API: the client secret and the Bearer token stay on the backend and are never handed to a
+ * browser. A request that carries `Origin` is therefore normally the backend relaying its shopper's. It is admitted only
+ * from an origin the Storefront application's registration lists; its answer names that origin and nothing else. There is
+ * no credentials mode. An `Origin`, a CORS header or an answered preflight grants nothing: the token, the client binding,
+ * the customer's session and the owner's permissions decide.
  */
 
 /** The request headers a browser may send on a published route. */
@@ -30,7 +33,7 @@ export const STOREFRONT_CORS_EXPOSED_HEADERS = ['ETag', 'Location', 'Idempotent-
 export const STOREFRONT_CORS_MAX_AGE_SECONDS = 600;
 
 /**
- * The shopper's `Origin` a relay to the Commerce Portal realm forwards (ADR-0039, decision 6). The realm guards its own
+ * The shopper's `Origin` a relay to the Commerce Portal realm forwards (ADR-0039, decision 5). The realm guards its own
  * changes made from a shopper's browser with its trusted origins, so a relay of one of them forwards the origin the edge
  * has already admitted against the registration and needs one; every other relay sends none. On this edge that is the
  * enrollment start; a stage that publishes the current enrollment's read, resume and restart, the customer's profile

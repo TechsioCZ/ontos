@@ -96,3 +96,16 @@ export const customerItemSource = (
   itemKey: string,
   recordId: string,
 ) => ({ ...authority, occurrenceId: customerOccurrenceId(idempotencyKey, itemKey), recordId });
+
+/** The two synthetic examples from issue #2282. */
+export const reportedPerson = {
+  customerId: 'test-person-1',
+  firstName: 'Jana',
+  kind: 'PERSON',
+  lastName: 'Testova',
+} as const;
+export const reportedOrganization = {
+  businessName: 'Testovaci firma s.r.o.',
+  customerId: 'test-org-1',
+  kind: 'ORGANIZATION',
+} as const;

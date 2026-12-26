@@ -23,6 +23,7 @@ import {
   bindCustomerFixtureProviderKey,
   seedCustomerFixtureProviderPrincipal,
 } from './symmy-c14-customer-native-authority.mts';
+import { bindFixtureWorkloads, symmyRouteIdentityWorkloads } from './symmy-c14-route-identities.mts';
 import {
   buildProductOwner,
   buildProductWorker,
@@ -40,12 +41,6 @@ import {
 } from './symmy-c14-pricing-routes-plan.mts';
 
 const workerKey = 'integration.symmy.execute-symmy-job';
-const groupWrite = 'pricing.price-group-catalog.source-write';
-const groupRead = 'pricing.price-group-catalog.source-read';
-const priceWrite = 'commerce.pricing.source-write';
-const priceRead = 'commerce.pricing.source-read';
-const catalogRead = 'commerce.catalog.symmy-product-read';
-const marketRead = 'commerce.market-catalog.source-read';
 const groupModuleId = 'pricing.price-group-catalog';
 const groupAssociationsRead = 'pricing.price-group-catalog.api.price-group-source-associations';
 const groupCreateAction = 'pricing.price-group-catalog.create-price-group';
@@ -218,22 +213,6 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       snapshot,
       tenantId,
     });
-    const workloads = [
-      'integration.symmy-admit',
-      'integration.symmy-poll',
-      groupWrite,
-      groupRead,
-      priceWrite,
-      priceRead,
-      catalogRead,
-      marketRead,
-    ];
-    for (const principalId of [integration.principalId, systemId]) {
-      for (const workload of principalId === systemId ? [workerKey, ...workloads] : workloads) {
-        yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
-          values(${randomUUID()},${randomUUID()},${tenantId},${principalId},${workload},'active')`;
-      }
-    }
     const key = yield* shell.issueFixtureProviderKey({
       ...integration,
       issuerPrincipalId: integration.issuerPrincipalId,
@@ -351,8 +330,9 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       ],
       sourceRouteId,
     };
+    const configuredReadPlan = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)(readPlan);
     yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision)
-      values(${readRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* encodeRoute(yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)(readPlan))}::jsonb,${internalPricingRouteSource.mappingVersion},'priceLists',${internalPricingRouteSource.routeRevision})`;
+      values(${readRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* encodeRoute(configuredReadPlan)}::jsonb,${internalPricingRouteSource.mappingVersion},'priceLists',${internalPricingRouteSource.routeRevision})`;
     const policies = yield* encodePolicies(
       yield* Schema.decodeUnknownEffect(Schema.Array(SymmyJobRetentionPolicySchema))([
         {
@@ -428,11 +408,6 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       },
       { concurrency: 3 },
     );
-    // The worker dispatches to these HTTP receivers; acquire it last so it also stops first.
-    const worker = yield* startProductWorker(workerArtifact, {
-      ...environment,
-      ONTOS_C14_WORKER_CLAIM_OWNER: 'INTERNAL_C14_PRICING_ROUTES',
-    });
     const at = DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 30 }));
     // The route enrolls operations and grant refs, never a list or a price: the admission builds the plan.
     const configuredPlan = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
@@ -494,7 +469,7 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
     });
     yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
       values(${selectedRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* encodeRoute(pricesPlan)}::jsonb,${internalPricingRouteSource.mappingVersion},'priceListPricesBatch',${internalPricingRouteSource.routeRevision},${yield* encodePolicy(lifecyclePolicy)}::jsonb)`;
-    // Only its Catalog source read is used: a price names its variant by the stock card code bound under it.
+    // Lookup-only stub for the Catalog source of a stock card code. It lacks a complete products write plan.
     const productsPlan = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
       items: [
         {
@@ -521,6 +496,24 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
     });
     yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
       values(${productsRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* encodeRoute(productsPlan)}::jsonb,${internalPricingProductSource.mappingVersion},'productsBatch',${internalPricingProductSource.routeRevision},${yield* encodePolicy(lifecyclePolicy)}::jsonb)`;
+    // Include the Catalog lookup used by the three pricing routes in their per-identity workloads.
+    const identities = yield* symmyRouteIdentityWorkloads(contracts, [
+      { configuration: configuredReadPlan, routeKey: 'priceLists' },
+      { configuration: configuredPlan, routeKey: 'priceListsBatchUpsert' },
+      { configuration: pricesPlan, routeKey: 'priceListPricesBatch' },
+      { configuration: productsPlan, routeKey: 'productsBatch' },
+    ]);
+    yield* bindFixtureWorkloads(admin, {
+      principalId: integration.principalId,
+      tenantId,
+      workloads: identities.integration,
+    });
+    yield* bindFixtureWorkloads(admin, { principalId: systemId, tenantId, workloads: identities.executor });
+    // The worker dispatches to these HTTP receivers; acquire it last so it also stops first.
+    const worker = yield* startProductWorker(workerArtifact, {
+      ...environment,
+      ONTOS_C14_WORKER_CLAIM_OWNER: 'INTERNAL_C14_PRICING_ROUTES',
+    });
     return {
       admin,
       at,

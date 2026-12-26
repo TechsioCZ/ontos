@@ -854,9 +854,11 @@ const addResponseHeader = (name: string, value: string) =>
   );
 
 /**
- * A request that carries `Origin` comes from a browser: it is admitted only from an origin the Current application's
- * registration lists, and its answer then names that origin (ADR-0039). A request without one is a server call, which
- * only the client binding of the token admits. A refused origin gets no CORS headers, so its browser reads nothing.
+ * A request that carries `Origin` is admitted only from an origin the Current application's registration lists, and its
+ * answer then names that origin (ADR-0039). It need not come from a browser: a storefront backend relays its shopper's
+ * `Origin` where an operation needs one. The `Origin` only narrows what the token's client binding already admits. A
+ * request without one skips this check only; every other admission check still applies. A refused origin gets no CORS headers, so a
+ * browser would read nothing.
  */
 const admitOrigin = (origin: string | undefined, allowedOrigins: readonly string[], refuse: Refuse) => {
   if (origin === undefined) {

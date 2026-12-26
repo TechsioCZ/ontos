@@ -25,9 +25,7 @@ import { SiteScopesPortUnavailable } from './site-scopes.ts';
 import { StorefrontContextPortUnavailable } from './storefront-context.ts';
 
 /**
- * The production composition of every owner input. No owner contract is admitted for Channel Publication yet, so each
- * port answers `Unverifiable` with `CAPABILITY_MISSING`. A delivered owner contract replaces exactly one layer here.
- * Test implementations live under `tests/support` and are never imported from `src`.
+ * Fallback owner ports. `src/owners/composition.ts` replaces these bindings with admitted owner adapters.
  */
 const OwnerPortsUnavailableLive = Layer.mergeAll(
   AvailabilityPortUnavailable,
@@ -70,10 +68,8 @@ const OperatorInputsLive = Layer.mergeAll(
 );
 
 /**
- * The production binding of the builders: the sitemap and feed builders, bound by context tag into one `OutputBuilders`,
- * over inputs that all fail closed. The unavailable inputs need nothing, so they are built here once and handed to the
- * builders, and the builders themselves stay dependency-transparent (`OutputBuildersLive`). Every build therefore ends as
- * a `NotBuilt` for the missing owner, and production publishes nothing until an owner delivers.
+ * These builders use the fallbacks alone. Their failures cannot diagnose a build in the worker,
+ * which supplies the owner adapters and database feed state.
  */
 const OutputBuildersOverUnavailableInputs = Layer.mergeAll(OwnerPortsUnavailableLive, BuilderInputsLive).pipe(
   Layer.build,
