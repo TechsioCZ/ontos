@@ -3578,10 +3578,9 @@ const deliverCoreMediaBytes = Effect.fn('ShellCoreMedia.deliverBytes')(function*
   if (Option.isNone(offered)) {
     return yield* failIdentityProblem(shellCapabilityUnavailableProblem());
   }
-  // HEAD falls back to this GET route: it is its own decision too. It stats the stored object and reads no byte,
-  // so it never answers success for an object GET would refuse before its first byte.
+  // Session HEAD checks availability and size. Only the document approval must also prove object identity.
   if (input.statOnly === true || input.request.method === 'HEAD') {
-    yield* checkConfirmedBytes(offered.value).pipe(
+    yield* checkConfirmedBytes(offered.value, input.statOnly === true ? 'document' : 'session').pipe(
       Effect.catchTags({
         MediaContentErased: () => failIdentityProblem(shellContentErasedProblem()),
         MediaNotReady: () => failIdentityProblem(shellPolicyConflictProblem()),
@@ -4211,8 +4210,8 @@ const coreMediaIntegrityWorkload = registerSystemWorkload({ jobKey: 'core.media.
  * Hands proven corruption to the integrity Action as the tenant's enrolled `core.media.integrity` workload principal:
  * the single active `system` principal the operator bound to that key in the asset's tenant (never the reader, who may
  * hold no write capability). The finding travels as the Action's request-scoped proof service, never as a payload
- * field. A tenant with no (or an ambiguous) enrolment, or a failed recording, changes nothing the client saw and is
- * logged as unrecorded; the next verification finds the same corruption and records it again.
+ * field. Both a prior commit and an unresolved attempt leave the download aborted. Check the invocation and audit
+ * before retrying. Only a fresh authorized read that proves corruption again can retry an unresolved finding.
  */
 const coreMediaIntegrityRecorderLive = Layer.effect(
   MediaIntegrityRecorder,
@@ -4222,6 +4221,7 @@ const coreMediaIntegrityRecorderLive = Layer.effect(
     return {
       record: (finding, mediaAssetRef) => {
         const request = integrityRecordRequest(finding, mediaAssetRef);
+        const ref = mediaRecoveryRef(finding.storageKey);
         return resolver
           .resolveEnrolled({
             registration: coreMediaIntegrityWorkload,
@@ -4233,16 +4233,14 @@ const coreMediaIntegrityRecorderLive = Layer.effect(
               actions.runAction({ ...request, principal, registration: recordAssetIntegrityFailureAction }),
             ),
             Effect.provideService(ProvenMediaIntegrityFinding, finding),
-            Effect.asVoid,
+            Effect.catchTag('ActionAlreadyCommitted', () =>
+              logMediaRecovery({ category: 'already_committed', operation: 'integrity', ref }),
+            ),
             Effect.matchEffect({
               onFailure: (error) =>
-                logMediaRecovery({
-                  category: 'unresolved',
-                  operation: 'integrity',
-                  ref: mediaRecoveryRef(finding.storageKey),
-                }).pipe(
+                logMediaRecovery({ category: 'unresolved', operation: 'integrity', ref }).pipe(
                   Effect.andThen(Effect.logWarning('core.media.integrity.unrecorded')),
-                  Effect.annotateLogs({ failure: error._tag }),
+                  Effect.annotateLogs({ failure: error._tag, ref }),
                 ),
               onSuccess: () => Effect.void,
             }),

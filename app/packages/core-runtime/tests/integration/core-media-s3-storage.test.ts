@@ -180,7 +180,10 @@ for (const provider of s3Providers) {
           observeOutcome(ctx, `pin is an ETag, ${on}`, true, /^etag:"[0-9a-f]{32}"$/u.test(stat.versionRef ?? ''));
           const statted = yield* storage.stat(key);
           observeOutcome(ctx, `stat size, ${on}`, bytes.byteLength, statted.byteSize);
-          expect(statted).toStrictEqual({ byteSize: bytes.byteLength, versionRef: stat.versionRef });
+          const expected = { byteSize: bytes.byteLength, versionRef: stat.versionRef };
+          expect(statted).toStrictEqual(
+            base.contentEtags === true ? { ...expected, identifiesContent: true } : expected,
+          );
           const opened = yield* storage.get(key);
           observeOutcome(ctx, `read size, ${on}`, bytes.byteLength, opened.stat.byteSize);
           observeContent(ctx, `object read back, ${on}`, bytes, yield* bytesOf(opened.body));

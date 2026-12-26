@@ -31,6 +31,8 @@ export CORE_MEDIA_S3_BUCKET="$ONTOS_CI_MINIO_BUCKET"
 export CORE_MEDIA_S3_REGION=us-east-1
 export CORE_MEDIA_S3_ADDRESSING_STYLE=path
 export CORE_MEDIA_S3_CONDITIONAL_CREATE=supported
+# The emulator bucket is unversioned, so its MD5 ETags are the only evidence of an object's identity.
+export CORE_MEDIA_S3_ETAG_IDENTITY=content-md5
 unset CORE_MEDIA_DIGEST_STEP_TIMEOUT_MS CORE_MEDIA_RESTORE_HOLD CORE_MEDIA_S3_ALLOW_REMOTE CORE_MEDIA_S3_PART_SIZE_BYTES CORE_MEDIA_S3_REQUEST_TIMEOUT_MS
 
 emulator="http://127.0.0.1:$ONTOS_CI_MINIO_PORT"
@@ -83,7 +85,8 @@ declare_run catalog-chain . "$chain_file"
 # What a run was configured with, without any credential: only these names reach the evidence record.
 # shellcheck disable=SC2016 # $ENV is jq's, not the shell's.
 recorded_settings='["CORE_MEDIA_S3_ENDPOINT","CORE_MEDIA_S3_BUCKET","CORE_MEDIA_S3_REGION",
-  "CORE_MEDIA_S3_ADDRESSING_STYLE","CORE_MEDIA_S3_CONDITIONAL_CREATE","CORE_MEDIA_DIGEST_STEP_TIMEOUT_MS",
+  "CORE_MEDIA_S3_ADDRESSING_STYLE","CORE_MEDIA_S3_CONDITIONAL_CREATE","CORE_MEDIA_S3_ETAG_IDENTITY",
+  "CORE_MEDIA_DIGEST_STEP_TIMEOUT_MS",
   "D20_E2E_REQUIRED","D20_E2E_S3_UPSTREAM","ONTOS_CI_MINIO_IMAGE"]
   | map({ key: ., value: $ENV[.] }) | map(select(.value != null)) | from_entries'
 

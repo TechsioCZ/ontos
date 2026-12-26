@@ -58,9 +58,9 @@ const authorization: AssetDownloadAuthorization = Schema.decodeUnknownSync(Asset
   mimeType: 'application/pdf',
 });
 
-const withStored = (bytes: Uint8Array) =>
+const withStored = (bytes: Uint8Array, options: { readonly versionRefs?: boolean } = {}) =>
   Effect.gen(function* stored() {
-    const storage = yield* makeInMemoryObjectStorage();
+    const storage = yield* makeInMemoryObjectStorage(options);
     yield* storage.service.put({ body: Stream.make(bytes), contentType: 'application/octet-stream', key });
     return storage;
   });
@@ -326,12 +326,44 @@ it.effect(
     }),
 );
 
-const checked = (storage: ObjectStorageService, subject: MediaVerifiableAsset = asset) =>
-  Effect.exit(checkConfirmedBytes(subject).pipe(Effect.provideService(ObjectStorage, storage)));
+/** The asset as confirmed on a provider that pins its objects: the double's first write of the key is `v1`. */
+const pinnedAsset: MediaVerifiableAsset = { ...asset, storageObjectVersionRef: 'v1' };
+
+const checked = (
+  storage: ObjectStorageService,
+  subject: MediaVerifiableAsset = pinnedAsset,
+  purpose: 'session' | 'document' = 'document',
+) => Effect.exit(checkConfirmedBytes(subject, purpose).pipe(Effect.provideService(ObjectStorage, storage)));
+
+it.effect('session HEAD accepts an unpinned file and a byte-identical restore with a new pin, without a GET', () =>
+  Effect.gen(function* sessionHead() {
+    const unpinned = yield* withStored(content);
+    const restored = yield* withStored(content, { versionRefs: true });
+    const copy = yield* restored.service.put({
+      body: Stream.make(content),
+      contentType: 'application/octet-stream',
+      key,
+    });
+    expect(copy.versionRef).toBe('v2');
+    const results = [];
+    for (const [storage, subject] of [
+      [unpinned, asset],
+      [restored, pinnedAsset],
+    ] as const) {
+      const head = yield* checked(storage.service, subject, 'session');
+      results.push(Exit.isSuccess(head));
+      expect((yield* storage.calls).filter(({ operation }) => operation !== 'put')).toEqual([
+        { key, operation: 'stat' },
+      ]);
+      expect(failureOf(yield* checked(storage.service, subject))).toBeInstanceOf(MediaUnavailable);
+    }
+    expect(results).toEqual([true, true]);
+  }),
+);
 
 it.effect('a metadata-only request asks the provider for a stat and opens no body', () =>
   Effect.gen(function* statOnly() {
-    const storage = yield* withStored(content);
+    const storage = yield* withStored(content, { versionRefs: true });
     const exit = yield* checked(storage.service);
     expect(Exit.isSuccess(exit)).toBe(true);
     expect((yield* storage.calls).map(({ operation }) => operation)).toEqual(['put', 'stat']);
@@ -341,13 +373,73 @@ it.effect('a metadata-only request asks the provider for a stat and opens no bod
 it.effect('a metadata-only request is unavailable for a missing object, another size or another provider', () =>
   Effect.gen(function* refusals() {
     const empty = yield* makeInMemoryObjectStorage();
-    expect(Schema.is(MediaUnavailable)(failureOf(yield* checked(empty.service)))).toBe(true);
-    const longer = yield* withStored(encoder.encode('a different and longer confirmed body'));
-    expect(Schema.is(MediaUnavailable)(failureOf(yield* checked(longer.service)))).toBe(true);
-    const stored = yield* withStored(content);
-    const elsewhere = yield* checked(stored.service, { ...asset, storageProvider: 'another-provider' });
-    expect(Schema.is(MediaUnavailable)(failureOf(elsewhere))).toBe(true);
+    const longer = yield* withStored(encoder.encode('a different and longer confirmed body'), { versionRefs: true });
+    const stored = yield* withStored(content, { versionRefs: true });
+    const foreign = { ...pinnedAsset, storageProvider: 'another-provider' };
+    const outage = {
+      ...stored.service,
+      stat: () => Effect.fail(new ObjectStorageServerError({ code: 'object_storage_server_error', reason: 'down' })),
+    };
+    for (const purpose of ['session', 'document'] as const) {
+      for (const service of [empty.service, longer.service, outage]) {
+        expect(failureOf(yield* checked(service, pinnedAsset, purpose))).toBeInstanceOf(MediaUnavailable);
+      }
+      expect(failureOf(yield* checked(stored.service, foreign, purpose))).toBeInstanceOf(MediaUnavailable);
+    }
+    expect((yield* stored.calls).map(({ operation }) => operation)).toEqual(['put']);
   }),
+);
+
+it.effect(
+  'a metadata-only request is unavailable for a same-length object without proof of identity, reads no byte and records nothing, while a full download still judges the bytes',
+  () =>
+    Effect.gen(function* unproven() {
+      const substitute = encoder.encode('THE CONFIRMED BYTES OF ONE ASSET');
+      expect(substitute.byteLength).toBe(content.byteLength);
+      const overwritten = yield* withStored(content, { versionRefs: true });
+      yield* overwritten.service.put({
+        body: Stream.make(substitute),
+        contentType: 'application/octet-stream',
+        key,
+      });
+      const pinned = yield* withStored(content, { versionRefs: true });
+      const pinless = yield* withStored(content);
+      // A store that reuses the same opaque ETag for different content cannot vouch for the substitute.
+      const opaque = 'etag:"reused"';
+      const reused = {
+        ...overwritten.service,
+        stat: () => Effect.succeed({ byteSize: substitute.byteLength, versionRef: opaque }),
+      };
+      const cases = [
+        ['unqualified pin', reused, { ...asset, storageObjectVersionRef: opaque }],
+        ['another pin', overwritten.service, pinnedAsset],
+        ['no recorded pin', pinned.service, asset],
+        ['no pin at the provider any more', pinless.service, pinnedAsset],
+        ['no pin on either side', pinless.service, asset],
+      ] as const;
+      for (const [name, storage, subject] of cases) {
+        const exit = yield* checked(storage, subject);
+        expect(failureOf(exit), name).toBeInstanceOf(MediaUnavailable);
+      }
+      for (const { calls } of [overwritten, pinned, pinless]) {
+        expect((yield* calls).map(({ operation }) => operation)).not.toContain('get');
+      }
+
+      // The download hashes the bytes themselves, so a missing or changed pin refuses nothing there.
+      const recorder = yield* makeRecorder;
+      for (const [storage, subject] of [
+        [pinned.service, { ...asset, storageObjectVersionRef: 'v0' }],
+        [pinless.service, asset],
+      ] as const) {
+        const download = yield* streamConfirmedBytes(subject, authorization).pipe(
+          Effect.provideService(ObjectStorage, storage),
+          Effect.provideService(MediaIntegrityRecorder, recorder.service),
+        );
+        const received = Buffer.concat(yield* Stream.runCollect(download.body));
+        expect(received.equals(Buffer.from(content))).toBe(true);
+      }
+      expect(yield* Ref.get(recorder.recorded)).toEqual([]);
+    }),
 );
 
 it.effect('a metadata-only request for an asset that is not ready says so', () =>

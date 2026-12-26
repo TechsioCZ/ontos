@@ -27,7 +27,9 @@ import {
   refOf,
   requireFaultInjection,
   reserve,
+  rowOf,
   rowsOf,
+  simulateRecordedPin,
   textOf,
 } from '../support/core-media-e2e-steps.ts';
 
@@ -56,6 +58,9 @@ const person = (world: MediaE2eWorld, name: string): E2eActor => {
   }
   return actor;
 };
+
+const currentKindsOf = (world: MediaE2eWorld, asker: E2eActor, ref: ReturnType<typeof refOf>) =>
+  currentOf(world, asker, [ref]).pipe(Effect.map(({ entries }) => entries.map(({ kind }) => kind)));
 
 const readyAsset = Effect.fn('CoreMediaE2e.readyCurrentAsset')(function* readyAsset(
   world: MediaE2eWorld,
@@ -162,7 +167,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
     );
 
     suite.effect(
-      'row 7: a refused, absent, foreign, unconfirmed, size-changed or unreachable asset is never AVAILABLE, and each kind keeps its own meaning (CONTROLLED FAULT INJECTION: provider unreachable, out-of-band size change)',
+      'row 7: a refused, absent, foreign, unconfirmed, size-changed or unreachable asset is never AVAILABLE, nor is a replaced or unpinned one, and each kind keeps its own meaning (CONTROLLED FAULT INJECTION: provider unreachable, out-of-band replacement, recorded pin removed)',
       (ctx) =>
         withMediaE2eWorld(ctx, platform, (world) =>
           Effect.scoped(
@@ -233,6 +238,33 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 'that answer names the sealed SHA-256',
                 false,
                 textOf(new TextEncoder().encode(JSON.stringify(corrupt))).includes(digestOf(bytes)),
+              );
+
+              // Other bytes of the same length: only the pin recorded at confirm can tell, and it no longer matches.
+              const readyKinds = currentKindsOf(world, asker, refOf(world.tenantId, ready));
+              yield* world.replaceStoredObject(
+                ready,
+                bytes.map((byte, index) => (index === 4000 ? (byte + 1) % 256 : byte)),
+              );
+              observeOutcomes(ctx, 'Current of a same length substitute', ['CURRENT_UNVERIFIED'], yield* readyKinds);
+              // The confirmed bytes are back, so the recorded pin matches again: nothing was written in between.
+              yield* world.replaceStoredObject(ready, bytes);
+              observeOutcomes(ctx, 'Current of the confirmed bytes again', ['AVAILABLE'], yield* readyKinds);
+              // A row confirmed before pins were recorded: even the original bytes are not vouched for by size alone.
+              expect(yield* simulateRecordedPin(world, ready, null)).toHaveLength(1);
+              observeOutcomes(
+                ctx,
+                'Current of a row without a recorded pin',
+                ['CURRENT_UNVERIFIED'],
+                yield* readyKinds,
+              );
+              const unpinned = yield* rowOf(world, ready);
+              observeOutcome(ctx, 'row after those answers', 'ready', unpinned?.processing_status ?? 'MISSING');
+              observeOutcome(
+                ctx,
+                'Current recorded a pin of its own',
+                false,
+                unpinned?.storage_object_version_ref !== null,
               );
             }),
           ),

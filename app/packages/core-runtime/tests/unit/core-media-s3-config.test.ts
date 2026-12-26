@@ -91,6 +91,7 @@ it.effect('rejects a malformed endpoint, bucket, region, addressing style, capab
       [{ CORE_MEDIA_S3_REGION: 'Not A Region' }, 'CORE_MEDIA_S3_REGION'],
       [{ CORE_MEDIA_S3_ADDRESSING_STYLE: 'subdomain' }, 'CORE_MEDIA_S3_ADDRESSING_STYLE'],
       [{ CORE_MEDIA_S3_CONDITIONAL_CREATE: 'maybe' }, 'CORE_MEDIA_S3_CONDITIONAL_CREATE'],
+      [{ CORE_MEDIA_S3_ETAG_IDENTITY: 'guess' }, 'CORE_MEDIA_S3_ETAG_IDENTITY'],
       [{ CORE_MEDIA_S3_PART_SIZE_BYTES: '1024' }, 'CORE_MEDIA_S3_PART_SIZE_BYTES'],
       [{ CORE_MEDIA_S3_PART_SIZE_BYTES: 'abc' }, 'CORE_MEDIA_S3_PART_SIZE_BYTES'],
       [{ CORE_MEDIA_S3_REQUEST_TIMEOUT_MS: '0' }, 'CORE_MEDIA_S3_REQUEST_TIMEOUT_MS'],
@@ -172,6 +173,11 @@ it.effect('derives a stable provider identity and a safe fingerprint that no cre
       CORE_MEDIA_S3_SECRET_ACCESS_KEY: 'another-secret',
     });
     const otherBucket = yield* parseS3ObjectStorageConfig({ ...complete, CORE_MEDIA_S3_BUCKET: 'another-bucket' });
+    const qualified = yield* parseS3ObjectStorageConfig({ ...complete, CORE_MEDIA_S3_ETAG_IDENTITY: 'content-md5' });
+    expect(base.contentEtags).toBe(false);
+    expect(qualified.contentEtags).toBe(true);
+    expect(qualified.providerId).toBe(base.providerId);
+    expect(qualified.fingerprint).not.toBe(base.fingerprint);
     expect(rotated.providerId).toBe(base.providerId);
     expect(rotated.fingerprint).toBe(base.fingerprint);
     expect(otherBucket.providerId).not.toBe(base.providerId);

@@ -15,7 +15,7 @@ import {
 import type { ObjectStorageFailure, ObjectStorageService } from '../../src/media/object-storage.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
 import { verifyStoredMediaObject } from '../../src/media/verification.ts';
-import { statReadyMediaAsset } from '../../src/media/verified-read.ts';
+import { statCurrentMediaAsset, statMediaAssetForRestore } from '../../src/media/verified-read.ts';
 import type { MediaVerifiableAsset } from '../../src/media/verified-read.ts';
 import { makeInMemoryObjectStorage, withObjectStorageFaults } from '../../src/testing/media-object-storage.ts';
 
@@ -43,49 +43,90 @@ const readyAsset = (overrides: Partial<MediaVerifiableAsset> = {}): MediaVerifia
   processingStatus: 'ready',
   sealedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
   storageKey: key,
-  storageObjectVersionRef: null,
+  storageObjectVersionRef: 'v1',
   storageProvider: PROVIDER,
   ...overrides,
 });
 
-const withStored = (bytes: Uint8Array, options: { readonly versionRefs?: boolean } = {}) =>
+/** One stored object, pinned `v1` as its first write, unless the provider reports no pin (`versionRefs: false`). */
+const withStored = (bytes: Uint8Array, { versionRefs = true }: { readonly versionRefs?: boolean } = {}) =>
   Effect.gen(function* stored() {
-    const storage = yield* makeInMemoryObjectStorage(options);
+    const storage = yield* makeInMemoryObjectStorage({ versionRefs });
     yield* storage.service.put({ body: Stream.make(bytes), contentType: 'application/octet-stream', key });
     return storage;
   });
 
 const stat = (storage: ObjectStorageService, asset: MediaVerifiableAsset = readyAsset()) =>
-  statReadyMediaAsset(asset).pipe(Effect.provideService(ObjectStorage, storage));
+  statCurrentMediaAsset(asset).pipe(Effect.provideService(ObjectStorage, storage));
 
 const withFault = (storage: ObjectStorageService, failure: ObjectStorageFailure) =>
   withObjectStorageFaults([{ failure, operation: 'stat' }]).pipe(Effect.provideService(ObjectStorage, storage));
 
-it.effect('confirms a ready asset whose stored object has the recorded size, with one stat and no byte read', () =>
-  Effect.gen(function* present() {
-    const storage = yield* withStored(content);
-    expect(yield* stat(storage.service)).toEqual({ byteSize: content.byteLength, outcome: 'present' });
-    expect((yield* storage.calls).map(({ operation }) => operation).filter((operation) => operation !== 'put')).toEqual(
-      ['stat'],
-    );
-  }),
+it.effect(
+  'confirms a ready asset whose stored object has the recorded size and pin, with one stat and no byte read',
+  () =>
+    Effect.gen(function* present() {
+      const storage = yield* withStored(content);
+      expect(yield* stat(storage.service)).toEqual({ byteSize: content.byteLength, outcome: 'present' });
+      expect(
+        (yield* storage.calls).map(({ operation }) => operation).filter((operation) => operation !== 'put'),
+      ).toEqual(['stat']);
+    }),
 );
 
-it.effect('keeps the technical version pin out of the answer unless the recorded identity has one that matches', () =>
-  Effect.gen(function* pinned() {
-    const storage = yield* withStored(content, { versionRefs: true });
-    expect(yield* stat(storage.service, readyAsset({ storageObjectVersionRef: 'v1' }))).toEqual({
-      byteSize: content.byteLength,
-      outcome: 'present',
-    });
-    // An unversioned recorded identity has no pin to contradict.
-    expect((yield* stat(storage.service)).outcome).toBe('present');
+it.effect(
+  'refuses an object of the recorded size when the pin is missing, gone or weak: size alone proves nothing',
+  () =>
+    Effect.gen(function* unproven() {
+      const pinned = yield* withStored(content);
+      const pinless = yield* withStored(content, { versionRefs: false });
+      const weakEtag = 'etag:W/"0815"';
+      const weak: ObjectStorageService = {
+        ...pinned.service,
+        stat: () => Effect.succeed({ byteSize: content.byteLength, versionRef: weakEtag }),
+      };
+      const unprovenAnswer = { outcome: 'inconsistent_metadata', reason: 'identity_unproven' } as const;
+      const replacedAnswer = { outcome: 'inconsistent_metadata', reason: 'object_replaced' } as const;
+      // The row was confirmed without a pin: today's pin of the provider is never taken over as the recorded one.
+      expect(yield* stat(pinned.service, readyAsset({ storageObjectVersionRef: null }))).toEqual(unprovenAnswer);
+      expect(yield* stat(pinless.service, readyAsset({ storageObjectVersionRef: null }))).toEqual(unprovenAnswer);
+      // A pin was recorded and the provider reports none any more.
+      expect(yield* stat(pinless.service)).toEqual(replacedAnswer);
+      // Two weak ETags may be equal for different bytes, so a match is no proof.
+      expect(yield* stat(weak, readyAsset({ storageObjectVersionRef: weakEtag }))).toEqual(unprovenAnswer);
+      for (const { calls } of [pinned, pinless]) {
+        expect((yield* calls).map(({ operation }) => operation)).not.toContain('get');
+      }
+    }),
+);
+
+it.effect('matching blank, sentinel or unqualified provider pins cannot prove identity', () =>
+  Effect.gen(function* unsupportedPin() {
+    const storage = yield* withStored(content);
+    for (const versionRef of [
+      '',
+      ' ',
+      'null',
+      'etag:null',
+      'etag:"opaque"',
+      'etag:"0123456789abcdef0123456789abcdef"',
+    ]) {
+      const raw = { byteSize: content.byteLength, versionRef };
+      const service = {
+        ...storage.service,
+        stat: () => Effect.succeed(versionRef.startsWith('etag:') ? raw : { ...raw, identifiesContent: true as const }),
+      };
+      expect(yield* stat(service, readyAsset({ storageObjectVersionRef: versionRef })), versionRef).toEqual({
+        outcome: 'inconsistent_metadata',
+        reason: 'identity_unproven',
+      });
+    }
   }),
 );
 
 it.effect('answers an object that is no longer the recorded one as inconsistent, never as corruption or absence', () =>
   Effect.gen(function* changed() {
-    const storage = yield* withStored(content, { versionRefs: true });
+    const storage = yield* withStored(content);
     expect(yield* stat(storage.service, readyAsset({ storageObjectVersionRef: 'v7' }))).toEqual({
       outcome: 'inconsistent_metadata',
       reason: 'object_replaced',
@@ -120,6 +161,14 @@ it.effect('answers a timeout, a network failure and a 5xx as unavailable', () =>
         reason: 'provider_failure',
       });
     }
+    const unpinned = yield* withFault(
+      storage.service,
+      new ObjectStorageServerError({ code: 'object_storage_server_error', reason: '503' }),
+    );
+    expect(yield* stat(unpinned, readyAsset({ storageObjectVersionRef: null }))).toMatchObject({
+      outcome: 'unavailable',
+      reason: 'provider_failure',
+    });
     // The provider's missing-object answer is not an outage.
     const gone = yield* withFault(
       storage.service,
@@ -174,7 +223,7 @@ it.effect(
   () =>
     Effect.gen(function* sameLengthSubstitution() {
       expect(substitute.byteLength).toBe(content.byteLength);
-      const storage = yield* withStored(content, { versionRefs: true });
+      const storage = yield* withStored(content);
       // The confirm step's read-back: the digest of the stored bytes and the pin of that very object.
       const evidence = yield* verifyStoredMediaObject({
         expected: { byteSize: content.byteLength, contentSha256: digestOf(content) },
@@ -205,13 +254,26 @@ it.effect(
     }),
 );
 
-it.effect('cannot tell a same-length substitution when the recorded identity has no pin (the documented limit)', () =>
-  Effect.gen(function* noRecordedPin() {
-    // A row confirmed before pins were recorded, or on a provider that reports no ETag: size is all a stat compares.
-    const storage = yield* withStored(content);
-    yield* storage.service.put({ body: Stream.make(substitute), contentType: 'application/octet-stream', key });
-    expect(yield* stat(storage.service)).toEqual({ byteSize: content.byteLength, outcome: 'present' });
-  }),
+it.effect(
+  'never answers a same-length substitution as present for a row without a pin, and keeps the restore stat apart',
+  () =>
+    Effect.gen(function* noRecordedPin() {
+      // A row confirmed before pins were recorded, or on a provider that reports no ETag.
+      const storage = yield* withStored(content, { versionRefs: false });
+      yield* storage.service.put({ body: Stream.make(substitute), contentType: 'application/octet-stream', key });
+      const asset = readyAsset({ storageObjectVersionRef: null });
+      expect(yield* stat(storage.service, asset)).toEqual({
+        outcome: 'inconsistent_metadata',
+        reason: 'identity_unproven',
+      });
+      // The restore verification reads the whole object next, so its stat only says that there is no pin to compare.
+      expect(
+        yield* statMediaAssetForRestore(asset).pipe(Effect.provideService(ObjectStorage, storage.service)),
+      ).toEqual({
+        byteSize: content.byteLength,
+        outcome: 'present',
+      });
+    }),
 );
 
 it.effect('answers a disposed asset as unverified without asking the provider', () =>

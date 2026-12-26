@@ -35,6 +35,7 @@ export type S3ObjectStorageEnvironment = Readonly<
       | 'CORE_MEDIA_S3_BUCKET'
       | 'CORE_MEDIA_S3_CONDITIONAL_CREATE'
       | 'CORE_MEDIA_S3_ENDPOINT'
+      | 'CORE_MEDIA_S3_ETAG_IDENTITY'
       | 'CORE_MEDIA_S3_PART_SIZE_BYTES'
       | 'CORE_MEDIA_S3_REGION'
       | 'CORE_MEDIA_S3_REQUEST_TIMEOUT_MS'
@@ -57,6 +58,8 @@ export interface S3ObjectStorageConfigValue {
   readonly addressingStyle: S3AddressingStyle;
   readonly bucket: string;
   readonly conditionalCreate: S3ConditionalCreateMode;
+  /** The deployment has qualified its single and multipart content ETags for this bucket. */
+  readonly contentEtags?: boolean;
   /** The endpoint origin (scheme, host and optional port), with no path. */
   readonly endpoint: URL;
   /** A safe, non-reversible digest of every non-secret setting, for evidence. It never covers a credential. */
@@ -111,6 +114,7 @@ const fingerprintOf = (settings: {
   readonly addressingStyle: S3AddressingStyle;
   readonly bucket: string;
   readonly conditionalCreate: S3ConditionalCreateMode;
+  readonly contentEtags: boolean;
   readonly endpoint: URL;
   readonly partSizeBytes: Option.Option<number>;
   readonly region: string;
@@ -128,6 +132,7 @@ const fingerprintOf = (settings: {
           settings.conditionalCreate,
           optionText(settings.partSizeBytes),
           optionText(settings.requestTimeoutMillis),
+          ...(settings.contentEtags ? ['content-md5'] : []),
         ].join('\0'),
       ),
     ),
@@ -180,6 +185,7 @@ const parseWith = Effect.fn('Config.parseS3ObjectStorageConfig')(function* parse
       bucket: required(provider, 'CORE_MEDIA_S3_BUCKET'),
       conditionalCreate: required(provider, 'CORE_MEDIA_S3_CONDITIONAL_CREATE'),
       endpoint: required(provider, 'CORE_MEDIA_S3_ENDPOINT'),
+      etagIdentity: optional(provider, 'CORE_MEDIA_S3_ETAG_IDENTITY'),
       partSizeBytes: optional(provider, 'CORE_MEDIA_S3_PART_SIZE_BYTES'),
       region: required(provider, 'CORE_MEDIA_S3_REGION'),
       requestTimeoutMillis: optional(provider, 'CORE_MEDIA_S3_REQUEST_TIMEOUT_MS'),
@@ -218,6 +224,10 @@ const parseWith = Effect.fn('Config.parseS3ObjectStorageConfig')(function* parse
       failureWithCause('CORE_MEDIA_S3_CONDITIONAL_CREATE must be one of: supported, unsupported', cause),
     ),
   );
+  if (Option.exists(raw.etagIdentity, (mode) => mode !== 'content-md5')) {
+    return yield* failure('CORE_MEDIA_S3_ETAG_IDENTITY must be content-md5 or unset');
+  }
+  const contentEtags = Option.isSome(raw.etagIdentity);
   const partSizeBytes = yield* positiveInteger('CORE_MEDIA_S3_PART_SIZE_BYTES', raw.partSizeBytes);
   if (Option.exists(partSizeBytes, (size) => size < S3_MINIMUM_PART_BYTES || size > S3_MAXIMUM_PART_BYTES)) {
     return yield* failure('CORE_MEDIA_S3_PART_SIZE_BYTES must be within the S3 part size range');
@@ -229,11 +239,13 @@ const parseWith = Effect.fn('Config.parseS3ObjectStorageConfig')(function* parse
     addressingStyle,
     bucket: raw.bucket,
     conditionalCreate,
+    contentEtags,
     endpoint: endpoint.value,
     fingerprint: fingerprintOf({
       addressingStyle,
       bucket: raw.bucket,
       conditionalCreate,
+      contentEtags,
       endpoint: endpoint.value,
       partSizeBytes,
       region: raw.region,

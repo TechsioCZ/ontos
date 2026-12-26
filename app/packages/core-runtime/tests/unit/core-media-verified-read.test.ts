@@ -18,7 +18,7 @@ import {
   isMediaIntegrityFinding,
   MediaVerifiedReadInterrupted,
   openVerifiedMediaStream,
-  statReadyMediaAsset,
+  statMediaAssetForRestore,
   verifyReadyMediaAsset,
 } from '../../src/media/verified-read.ts';
 import type { MediaVerifiableAsset } from '../../src/media/verified-read.ts';
@@ -308,9 +308,9 @@ it.effect('withholds a disposed asset before it asks the provider anything, what
     for (const processingStatus of ['ready', 'uploaded', 'failed'] as const) {
       const asset = readyAsset({ contentDisposalRequestedAt, processingStatus });
       expect(yield* verify(storage.service, asset)).toEqual(refused);
-      expect(yield* statReadyMediaAsset(asset).pipe(Effect.provideService(ObjectStorage, storage.service))).toEqual(
-        refused,
-      );
+      expect(
+        yield* statMediaAssetForRestore(asset).pipe(Effect.provideService(ObjectStorage, storage.service)),
+      ).toEqual(refused);
       const opened = yield* openVerifiedMediaStream(asset).pipe(
         Effect.provideService(ObjectStorage, storage.service),
         Effect.flip,

@@ -18,7 +18,7 @@ import { AssetDownloadAuthorizationSchema } from '../../src/media/download-contr
 import { MediaDownloadAborted, streamConfirmedBytes } from '../../src/media/download.ts';
 import { MediaIntegrityFailed, MediaUnavailable } from '../../src/media/errors.ts';
 import { MediaIntegrityRecorder } from '../../src/media/integrity-recorder.ts';
-import { statReadyMediaAsset, verifyReadyMediaAsset } from '../../src/media/verified-read.ts';
+import { statCurrentMediaAsset, verifyReadyMediaAsset } from '../../src/media/verified-read.ts';
 import type { MediaVerifiableAsset } from '../../src/media/verified-read.ts';
 import { startS3FaultProxy } from '../support/s3-fault-proxy.ts';
 import {
@@ -184,16 +184,39 @@ for (const provider of s3Providers) {
                 const on = yield* s3EvidenceName;
                 const storage = yield* makeS3ObjectStorage({
                   ...pointAt(base, proxy.origin),
+                  // This fault proxy serves only the MinIO and mock rows with known content ETags.
+                  contentEtags: true,
                   requestTimeoutMillis: Option.some(400),
                 });
                 const stat = (row: MediaVerifiableAsset) =>
-                  statReadyMediaAsset(row).pipe(Effect.provideService(ObjectStorage, storage));
+                  statCurrentMediaAsset(row).pipe(Effect.provideService(ObjectStorage, storage));
                 const key = yield* freshKey;
                 const content = encoder.encode('the confirmed bytes');
-                const row = readyRow(storage, key, { byteSize: content.byteLength, contentSha256: digestOf(content) });
+                const pinless = readyRow(storage, key, {
+                  byteSize: content.byteLength,
+                  contentSha256: digestOf(content),
+                });
                 // Nothing stored yet: the provider's 404 is a missing object, never absence of the asset.
-                observeOutcome(ctx, `stat with nothing stored, ${on}`, 'missing_object', (yield* stat(row)).outcome);
+                observeOutcome(
+                  ctx,
+                  `stat with nothing stored, ${on}`,
+                  'missing_object',
+                  (yield* stat(pinless)).outcome,
+                );
                 yield* storage.put({ body: Stream.make(content), contentType: 'text/plain', key });
+                // Without the pin the confirm step records, the size alone confirms nothing.
+                observeOutcome(
+                  ctx,
+                  `stat of a row without a pin, ${on}`,
+                  'inconsistent_metadata',
+                  (yield* stat(pinless)).outcome,
+                );
+                const read = yield* verify(storage, pinless);
+                observeVerified(ctx, `read back before the stat, ${on}`, read, digestOf(content));
+                const row = {
+                  ...pinless,
+                  storageObjectVersionRef: read.outcome === 'verified' ? (read.versionRef ?? null) : null,
+                };
                 const requestsBefore = proxy.requests();
                 const present = yield* stat(row);
                 observeOutcome(ctx, `stat of the stored object, ${on}`, 'present', present.outcome);

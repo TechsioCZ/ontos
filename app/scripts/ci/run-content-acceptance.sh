@@ -31,6 +31,8 @@ export CORE_MEDIA_S3_BUCKET="$ONTOS_CI_MINIO_BUCKET"
 export CORE_MEDIA_S3_REGION=us-east-1
 export CORE_MEDIA_S3_ADDRESSING_STYLE=path
 export CORE_MEDIA_S3_CONDITIONAL_CREATE=supported
+# The emulator bucket is unversioned, so its MD5 ETags are the only evidence of an object's identity.
+export CORE_MEDIA_S3_ETAG_IDENTITY=content-md5
 # The record names the emulator image that actually answered, not the one a file pins.
 ONTOS_CI_MINIO_IMAGE="$(docker inspect --format '{{.Config.Image}}' "${ONTOS_CI_MINIO_CONTAINER:-ontos-ci-minio}")"
 export ONTOS_CI_MINIO_IMAGE
