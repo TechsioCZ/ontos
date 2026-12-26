@@ -59,17 +59,40 @@ describe('Accepted commercial terms', () => {
   });
 });
 
+const twoLinePurchase = () => {
+  const raw = Schema.encodeSync(AcceptedPurchaseSchema)(purchaseFor('RETAIL'));
+  return Schema.decodeUnknownSync(AcceptedPurchaseSchema)({
+    ...raw,
+    lines: [raw.lines[0], { ...raw.lines[0], lineId: 'line-2', occurrenceId: 'occurrence-2' }],
+  });
+};
+
 for (const basis of ['NET', 'GROSS'] as const) {
   it(`retains the mixed-rate checkout total with ${basis} shipping`, () => {
-    const raw = Schema.encodeSync(AcceptedPurchaseSchema)(purchaseFor('RETAIL'));
-    const p = Schema.decodeUnknownSync(AcceptedPurchaseSchema)({
-      ...raw,
-      lines: [raw.lines[0], { ...raw.lines[0], lineId: 'line-2', occurrenceId: 'occurrence-2' }],
-    });
+    const p = twoLinePurchase();
     const c = commercialScenario(p, basis);
     expect(accepts(c, p, t)).toBe(true);
     expect(c.purchaseValue.monetaryAmount.amount).toBe('200');
     expect(c.payable.amount).toBe(basis === 'NET' ? '348.51' : '332');
+  });
+}
+
+for (const [key, payable, lineRounded, offset] of [
+  ['centDown', '341.05', '341.04', '17.20'],
+  ['centUp', '341.07', '341.08', '17.18'],
+] as const) {
+  it(`accepts ${payable} CZK with GROSS shipping and rejects per-line merchandise VAT rounding`, () => {
+    const purchase = twoLinePurchase();
+    const commercial = commercialScenario(purchase, key);
+    expect(commercial.payable.amount).toBe(payable);
+    expect(accepts(commercial, purchase)).toBe(true);
+    // Even an offsetting change to included VAT that keeps the total balanced must fail.
+    const altered = {
+      ...commercial,
+      includedShippingTax: { ...commercial.includedShippingTax, amount: offset },
+      payable: { ...commercial.payable, amount: lineRounded },
+    };
+    expect(accepts(altered, purchase)).toBe(false);
   });
 }
 

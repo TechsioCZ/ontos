@@ -80,6 +80,8 @@ const choicesOf = (overrides: Loose<typeof CheckoutChoicesSchema.Encoded> = {}):
   );
 
 const offer = (overrides: Partial<CheckoutDeliveryOffer> = {}): CheckoutDeliveryOffer => ({
+  amountBasis: 'GROSS',
+  amountMinor: 9900,
   currencyCode: 'CZK',
   displayBasis: 'GROSS',
   displayMinor: 9900,
@@ -105,7 +107,14 @@ const evidenceFor = (choices: CheckoutChoices, overrides: Loose<CheckoutChoiceEv
           { id: 'cod', label: 'Cash on delivery', outcome: 'NOT_APPLICABLE' },
         ],
       },
-      purchaseTax: { chargeRef: 'charge-1', currencyCode: 'CZK', displayMode: 'GROSS', evidenceRef: 'tax-1' },
+      purchaseTax: {
+        chargeRef: 'charge-1',
+        checkoutNetTax: [{ exactAmount: '210.00', taxableSupplyUnitId: 'unit-0' }],
+        currencyCode: 'CZK',
+        displayMode: 'GROSS',
+        evidenceRef: 'tax-1',
+        purchaseTaxTotal: '227.18',
+      },
       selection: { _tag: 'VERIFIED', chargeRef: 'charge-1', offer: offer() },
       ...overrides,
     }),
@@ -139,9 +148,50 @@ describe('verifyCheckoutChoices', () => {
         { amount: '99.00', currencyCode: 'CZK', id: 'offer-home', label: 'Home delivery' },
       ]);
       expect(result.paymentMethods).toEqual([{ id: 'card', label: 'Card' }]);
-      expect(result.shipping).toEqual({ amount: '99.00', currencyCode: 'CZK', displayMode: 'GROSS' });
+      expect(result.shipping).toEqual({
+        amount: '99.00',
+        amountBasis: 'GROSS',
+        checkoutNetTax: [{ exactAmount: '210.00', taxableSupplyUnitId: 'unit-0' }],
+        currencyCode: 'CZK',
+        displayMode: 'GROSS',
+        purchaseTaxTotal: '227.18',
+        sourceAmount: '99.00',
+      });
       expect(result.evidence).toContain('delivery-offer:offer-home@r1');
       expect(result.evidence.join('|')).not.toContain('Main 1');
+    }),
+  );
+
+  it.effect('carries the NET source amount separately from the GROSS price shown to the customer', () =>
+    Effect.gen(function* netCharge() {
+      const choices = choicesOf();
+      const net = offer({ amountBasis: 'NET', amountMinor: 10000, displayMinor: 12100 });
+      const result = yield* run(
+        choices,
+        evidenceFor(choices, {
+          delivery: { _tag: 'OFFERS', complete: true, offers: [net] },
+          purchaseTax: {
+            chargeRef: 'charge-1',
+            currencyCode: 'CZK',
+            displayMode: 'GROSS',
+            evidenceRef: 'tax-1',
+            purchaseTaxTotal: '231.00',
+          },
+          selection: { _tag: 'VERIFIED', chargeRef: 'charge-1', offer: net },
+        }),
+      );
+      expect(result.problems).toEqual([]);
+      expect(result.deliveryOffers).toEqual([
+        { amount: '121.00', currencyCode: 'CZK', id: 'offer-home', label: 'Home delivery' },
+      ]);
+      expect(result.shipping).toEqual({
+        amount: '121.00',
+        amountBasis: 'NET',
+        currencyCode: 'CZK',
+        displayMode: 'GROSS',
+        purchaseTaxTotal: '231.00',
+        sourceAmount: '100.00',
+      });
     }),
   );
 
@@ -211,7 +261,13 @@ describe('verifyCheckoutChoices', () => {
         }),
       );
       expect(result.problems).toEqual([]);
-      expect(result.shipping).toEqual({ amount: '0', currencyCode: 'CZK', displayMode: 'GROSS' });
+      expect(result.shipping).toEqual({
+        amount: '0',
+        amountBasis: 'NET',
+        currencyCode: 'CZK',
+        displayMode: 'GROSS',
+        sourceAmount: '0',
+      });
     }),
   );
 
@@ -275,12 +331,14 @@ it.effect('rejects ambiguous prices, divergent selection amounts and incomplete 
     );
     expect(ambiguous.deliveryOffers).toEqual([]);
     expect(ambiguous.shipping).toBeUndefined();
-    const divergent = yield* run(
-      choices,
-      evidenceFor(choices, { selection: { _tag: 'VERIFIED', chargeRef: 'charge-1', offer: changed } }),
-    );
-    expect(divergent.problems).toContainEqual({ field: 'delivery', reason: 'CHANGED' });
-    expect(divergent.shipping).toBeUndefined();
+    for (const selected of [changed, offer({ amountMinor: 9901 }), offer({ amountBasis: 'NET' })]) {
+      const divergent = yield* run(
+        choices,
+        evidenceFor(choices, { selection: { _tag: 'VERIFIED', chargeRef: 'charge-1', offer: selected } }),
+      );
+      expect(divergent.problems).toContainEqual({ field: 'delivery', reason: 'CHANGED' });
+      expect(divergent.shipping).toBeUndefined();
+    }
     const incomplete = choicesOf({ destination: null });
     const missing = yield* run(incomplete, evidenceFor(incomplete));
     expect(missing.problems).toContainEqual({ field: 'destination', reason: 'REQUIRED' });
@@ -291,16 +349,18 @@ it.effect('rejects ambiguous prices, divergent selection amounts and incomplete 
 it.effect('does not present a GROSS payable without TAX proof of the selected charge, even for zero shipping', () =>
   Effect.gen(function* exactTax() {
     const choices = choicesOf();
-    const free = offer({ displayMinor: 0 });
+    const free = offer({ amountMinor: 0, displayMinor: 0 });
     const result = yield* run(
       choices,
       evidenceFor(choices, {
         delivery: { _tag: 'OFFERS', complete: true, offers: [free] },
         purchaseTax: {
           chargeRef: 'foreign',
+          checkoutNetTax: [{ exactAmount: '210.00', taxableSupplyUnitId: 'unit-0' }],
           currencyCode: 'CZK',
           displayMode: 'GROSS',
           evidenceRef: 'other-charge-tax',
+          purchaseTaxTotal: '210.00',
         },
         selection: { _tag: 'VERIFIED', chargeRef: 'free', offer: free },
       }),

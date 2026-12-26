@@ -84,6 +84,30 @@ const scenarios = {
     units: [rounding('227.18', rational('2499', '11'), rational('-1', '550'))],
     vat: '227.18',
   },
+  // Two equal 21% lines each receive 49.50 GROSS shipping. TAX publishes 29.60 per combined unit
+  // in both cases. Rounding just the merchandise VAT per line would miss the payable by one cent.
+  centDown: {
+    basis: 'GROSS',
+    equalRateLine: rational('5001', '50'),
+    included: '17.19',
+    line: '100.02',
+    net: '200.04',
+    payable: '341.05',
+    shipping: '99',
+    units: [0, 1].map(() => rounding('29.60', rational('1627731', '55000'), rational('269', '55000'))),
+    vat: '59.20',
+  },
+  centUp: {
+    basis: 'GROSS',
+    equalRateLine: rational('10003', '100'),
+    included: '17.19',
+    line: '100.03',
+    net: '200.06',
+    payable: '341.07',
+    shipping: '99',
+    units: [0, 1].map(() => rounding('29.60', rational('3255693', '110000'), rational('307', '110000'))),
+    vat: '59.20',
+  },
   cuts: {
     basis: 'NET',
     included: '0',
@@ -155,7 +179,7 @@ const scenarios = {
     vat: '12.60',
   },
 };
-type Scenario = typeof scenarios.card;
+type Scenario = (typeof scenarios)[keyof typeof scenarios];
 const resultId = (scenario: Scenario) =>
   scenario === scenarios.promotion ? 'quotation:order-finalization' : 'pricing-result-1';
 
@@ -165,6 +189,7 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
   const { buyer, tenantId } = p;
   const pricingResultId = resultId(scenario);
   const noDelivery = p.deliveryDestination.result === 'DELIVERY_NOT_REQUIRED';
+  const equalRateLine = 'equalRateLine' in scenario ? scenario.equalRateLine : undefined;
   const purchaseTaxTotal = money(scenario.vat);
   const rows = p.lines.map((line, index) => {
     const { occurrenceId } = line;
@@ -185,7 +210,8 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
     };
     const taxableSupplyUnitId = `unit-${index}`;
     const pricingLineRef = `price-${occurrenceId}`;
-    const ratePercent = noDelivery || index === 0 ? '21' : '12';
+    const ratePercent = noDelivery || equalRateLine !== undefined || index === 0 ? '21' : '12';
+    const mixedRateShare = index === 0 ? '11979' : '11088';
     const basisComponent = {
       _tag: 'SHIPPING_ALLOCATION',
       amountBasis: scenario.basis,
@@ -194,7 +220,7 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
         ? { amount: rational(scenario.shipping) }
         : {
             allocationKey: { key: 'GROSS_LINE_VALUE', revision: 1 },
-            amount: rational(index === 0 ? '11979' : '11088', '233'),
+            amount: equalRateLine === undefined ? rational(mixedRateShare, '233') : rational('99', '2'),
           }),
     };
     return {
@@ -215,7 +241,7 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
           components: [
             {
               _tag: 'LINE_COMMERCIAL_VALUE',
-              amount: rational(lineAmount(scenario, index)),
+              amount: equalRateLine ?? rational(lineAmount(scenario, index)),
               amountBasis: 'NET',
               occurrenceId,
               pricingLineRef,
@@ -376,6 +402,8 @@ export const commercialScenario = (
   return Schema.decodeUnknownSync(AcceptedCommercialSchema)({
     checkoutNetTax: {
       card: ['210'],
+      centDown: ['21.0042', '21.0042'],
+      centUp: ['21.0063', '21.0063'],
       cuts: [],
       free: ['210'],
       GROSS: ['21', '12'],

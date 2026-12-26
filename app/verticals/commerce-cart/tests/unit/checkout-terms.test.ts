@@ -113,9 +113,27 @@ const shipping = (
   displayMode: CheckoutShippingPrice['displayMode'],
   purchaseTaxTotal?: string,
 ): CheckoutShippingPrice => {
-  const price = { amount, currencyCode: 'CZK', displayMode };
+  const price: CheckoutShippingPrice = {
+    amount,
+    amountBasis: displayMode === 'GROSS' ? 'GROSS' : 'NET',
+    currencyCode: 'CZK',
+    displayMode,
+    sourceAmount: amount,
+  };
   return purchaseTaxTotal === undefined ? price : { ...price, purchaseTaxTotal };
 };
+
+const netTax = (index: number, exactAmount: string) => ({ exactAmount, taxableSupplyUnitId: `unit-${index}` });
+
+const grossShipping = (
+  amount: string,
+  purchaseTaxTotal: string,
+  first: string,
+  ...remaining: string[]
+): CheckoutShippingPrice => ({
+  ...shipping(amount, 'GROSS', purchaseTaxTotal),
+  checkoutNetTax: [netTax(0, first), ...remaining.map((part, index) => netTax(index + 1, part))],
+});
 
 const line = (index: number, amount: string, quantity = '1') => ({
   amount,
@@ -127,7 +145,7 @@ const line = (index: number, amount: string, quantity = '1') => ({
 describe('the payable of every launch buyer (#2133 H, #2284, #2397)', () => {
   it('shows a Guest of a VAT-payer seller the goods with VAT and adds the GROSS Delivery price once: 1 210 + 99 = 1 309', () => {
     const cart = openCart({ displayMode: 'GROSS', held: [{ amount: '1000.00' }], tax: TAX('210.00') });
-    expect(composeCheckoutTerms(cart, shipping('99.00', 'GROSS', '227.18'))).toStrictEqual({
+    expect(composeCheckoutTerms(cart, grossShipping('99.00', '227.18', '210.00'))).toStrictEqual({
       currencyCode: 'CZK',
       displayMode: 'GROSS',
       goods: '1210.00',
@@ -140,7 +158,7 @@ describe('the payable of every launch buyer (#2133 H, #2284, #2397)', () => {
 
   it('shows a Guest, a Retail customer or a company that is no VAT payer 1 210 + 121 = 1 331, with the VAT inside the prices', () => {
     const cart = openCart({ displayMode: 'GROSS', held: [{ amount: '1000.00' }], tax: TAX('210.00') });
-    expect(composeCheckoutTerms(cart, shipping('121.00', 'GROSS', '231.00'))).toStrictEqual({
+    expect(composeCheckoutTerms(cart, grossShipping('121.00', '231.00', '210.00'))).toStrictEqual({
       currencyCode: 'CZK',
       displayMode: 'GROSS',
       goods: '1210.00',
@@ -185,7 +203,7 @@ describe('two rates and the basis of the Delivery price (#2133 BDD, ADR-0029)', 
   it('adds the GROSS Delivery price 99 as it is: 200 + 33 + 99 = 332, never the 14.02 inside it again', () => {
     const terms = composeCheckoutTerms(
       openCart({ displayMode: 'GROSS', held, tax: TAX('33.00') }),
-      shipping('99.00', 'GROSS', '47.02'),
+      grossShipping('99.00', '47.02', '21.00', '12.00'),
     );
     expect(terms?.goods).toBe('233.00');
     expect(terms?.payable).toBe('332.00');
@@ -202,6 +220,79 @@ describe('two rates and the basis of the Delivery price (#2133 BDD, ADR-0029)', 
   });
 });
 
+describe('one payable for Checkout and Order (ADR-0029)', () => {
+  // TAX allocates 49.50 GROSS to each supply and publishes 29.60 per supply, i.e. 59.20 for either purchase.
+  for (const { amount, exact, goods, lineTaxSum, payable } of [
+    { amount: '100.03', exact: '21.0063', goods: '242.07', lineTaxSum: '42.02', payable: '341.07' },
+    { amount: '100.02', exact: '21.0042', goods: '242.05', lineTaxSum: '42.00', payable: '341.05' },
+  ]) {
+    it(`rounds NET contributions once for 2 × ${amount} plus 99 GROSS delivery, payable ${payable}`, () => {
+      const cart = openCart({ displayMode: 'GROSS', held: [{ amount }, { amount }], tax: TAX(lineTaxSum) });
+      expect(composeCheckoutTerms(cart, grossShipping('99.00', '59.20', exact, exact))).toMatchObject({
+        goods,
+        payable,
+        shipping: '99.00',
+        tax: '59.20',
+      });
+    });
+  }
+
+  it('requires exactly one exact NET contribution per supply for a GROSS charge', () => {
+    const held = [{ amount: '100.03' }, { amount: '100.03' }];
+    const cart = openCart({ displayMode: 'GROSS', held, tax: TAX('42.02') });
+    const delivery = shipping('99.00', 'GROSS', '59.20');
+    const first = netTax(0, '21.0063');
+    expect(composeCheckoutTerms(cart, delivery)).toBeUndefined();
+    expect(composeCheckoutTerms(cart, { ...delivery, checkoutNetTax: [first] })).toBeUndefined();
+    expect(composeCheckoutTerms(cart, { ...delivery, checkoutNetTax: [first, first] })).toBeUndefined();
+  });
+
+  it('rounds a half heller up and rejects an impossible VAT split instead of using the merchandise preview', () => {
+    const cart = openCart({ displayMode: 'GROSS', held: [{ amount: '100.50' }], tax: TAX('21.11') });
+    const delivery = grossShipping('99.00', '38.29', '21.105');
+    expect(composeCheckoutTerms(cart, delivery)?.payable).toBe('220.61');
+    for (const invalid of ['-1', '21e0', '21.108.0', '']) {
+      expect(composeCheckoutTerms(cart, grossShipping('99.00', '38.29', invalid))).toBeUndefined();
+    }
+    expect(composeCheckoutTerms(cart, { ...delivery, purchaseTaxTotal: '21.10' })).toBeUndefined();
+    expect(composeCheckoutTerms(cart, { ...delivery, purchaseTaxTotal: '120.12' })).toBeUndefined();
+    expect(composeCheckoutTerms(cart, { ...delivery, sourceAmount: '99.01' })).toBeUndefined();
+  });
+
+  it('keeps the published purchase VAT for NET charges, even if the merchandise preview differs', () => {
+    const held = [{ amount: '100.03' }, { amount: '100.03' }];
+    const cart = openCart({ displayMode: 'GROSS', held, tax: TAX('42.02') });
+    // Two combined units of 100.03 + 49.50 NET each have 31.4013 VAT. TAX publishes 62.80.
+    const delivery: CheckoutShippingPrice = {
+      ...shipping('119.79', 'GROSS', '62.80'),
+      amountBasis: 'NET',
+      sourceAmount: '99.00',
+    };
+    expect(composeCheckoutTerms(cart, delivery)).toMatchObject({ goods: '242.07', payable: '361.86' });
+    expect(composeCheckoutTerms(cart, { ...delivery, checkoutNetTax: [netTax(0, '42.0126')] })).toBeUndefined();
+  });
+
+  it('uses the owner’s source basis for VAT while showing Delivery in the goods mode', () => {
+    const goods = { held: [{ amount: '1000.00' }], tax: TAX('210.00') };
+    const netCharge = shipping('100.00', 'NET', '231.00');
+    const grossCharge = grossShipping('121.00', '231.00', '210.00');
+    expect(
+      composeCheckoutTerms(openCart({ ...goods, displayMode: 'GROSS' }), {
+        ...netCharge,
+        amount: '121.00',
+        displayMode: 'GROSS',
+      }),
+    ).toMatchObject({ goods: '1210.00', payable: '1331.00', shipping: '121.00', tax: '231.00' });
+    expect(
+      composeCheckoutTerms(openCart({ ...goods, displayMode: 'NET' }), {
+        ...grossCharge,
+        amount: '100.00',
+        displayMode: 'NET',
+      }),
+    ).toMatchObject({ goods: '1000.00', payable: '1331.00', shipping: '100.00', tax: '231.00' });
+  });
+});
+
 describe('owner amounts exactly as stated (#2130, #2131, #2133 F1, #2134)', () => {
   it('keeps a line amount for three units as the amount of the whole line, never as a unit price', () => {
     const cart = openCart({ displayMode: 'NET', held: [{ amount: '120.00', quantity: '3' }], tax: TAX('25.20') });
@@ -210,7 +301,7 @@ describe('owner amounts exactly as stated (#2130, #2131, #2133 F1, #2134)', () =
 
   it('uses the price Pricing stood behind, a valid Quotation of 900 included, and never another list price', () => {
     const cart = openCart({ displayMode: 'GROSS', held: [{ amount: '900.00' }], tax: TAX('189.00') });
-    expect(composeCheckoutTerms(cart, shipping('99.00', 'GROSS', '206.18'))).toMatchObject({
+    expect(composeCheckoutTerms(cart, grossShipping('99.00', '206.18', '189.00'))).toMatchObject({
       goods: '1089.00',
       payable: '1188.00',
     });
@@ -220,11 +311,11 @@ describe('owner amounts exactly as stated (#2130, #2131, #2133 F1, #2134)', () =
     const free = openCart({ displayMode: 'GROSS', held: [{ amount: '826.45' }], tax: TAX('173.55') });
     const paid = openCart({ displayMode: 'GROSS', held: [{ amount: '818.18' }], tax: TAX('171.82') });
     expect([
-      composeCheckoutTerms(free, shipping('0.00', 'GROSS', '173.55'))?.goods,
-      composeCheckoutTerms(paid, shipping('99.00', 'GROSS', '189.00'))?.goods,
+      composeCheckoutTerms(free, grossShipping('0.00', '173.55', '173.5545'))?.goods,
+      composeCheckoutTerms(paid, grossShipping('99.00', '189.00', '171.8178'))?.goods,
     ]).toStrictEqual(['1000.00', '990.00']);
-    expect(composeCheckoutTerms(free, shipping('0.00', 'GROSS', '173.55'))?.payable).toBe('1000.00');
-    expect(composeCheckoutTerms(paid, shipping('99.00', 'GROSS', '189.00'))?.payable).toBe('1089.00');
+    expect(composeCheckoutTerms(free, grossShipping('0.00', '173.55', '173.5545'))?.payable).toBe('1000.00');
+    expect(composeCheckoutTerms(paid, grossShipping('99.00', '189.00', '171.8178'))?.payable).toBe('1089.00');
   });
 
   it('keeps every component when the payable stays the same: 1 000 + 99 and 950 + 149 are different terms', () => {
@@ -278,28 +369,30 @@ describe('terms the owners do not prove are not composed', () => {
   const gross = { ...goods, displayMode: 'GROSS' as const, tax: TAX('210.00') };
 
   it('withholds GROSS terms without the whole-purchase VAT amount, including for free delivery', () => {
-    expect(composeCheckoutTerms(openCart(gross), shipping('99.00', 'GROSS'))).toBeUndefined();
-    expect(composeCheckoutTerms(openCart(gross), shipping('0.00', 'GROSS'))).toBeUndefined();
+    for (const amount of ['99.00', '0.00']) {
+      const delivery: CheckoutShippingPrice = { ...shipping(amount, 'GROSS'), checkoutNetTax: [netTax(0, '210.00')] };
+      expect(composeCheckoutTerms(openCart(gross), delivery)).toBeUndefined();
+    }
   });
 
   it('composes nothing without verified Pricing amounts', () => {
     const { amounts: _amounts, ...withoutAmounts } = openCart(gross);
-    expect(composeCheckoutTerms(withoutAmounts, shipping('99.00', 'GROSS', '227.18'))).toBeUndefined();
+    expect(composeCheckoutTerms(withoutAmounts, grossShipping('99.00', '227.18', '210.00'))).toBeUndefined();
   });
 
   it('composes nothing when TAX verified no display mode or no merchandise Tax for these terms', () => {
     expect(
-      composeCheckoutTerms(openCart({ ...goods, tax: TAX('210.00') }), shipping('99.00', 'GROSS', '227.18')),
+      composeCheckoutTerms(openCart({ ...goods, tax: TAX('210.00') }), grossShipping('99.00', '227.18', '210.00')),
     ).toBeUndefined();
     expect(
-      composeCheckoutTerms(openCart({ ...goods, displayMode: 'GROSS' }), shipping('99.00', 'GROSS', '227.18')),
+      composeCheckoutTerms(openCart({ ...goods, displayMode: 'GROSS' }), grossShipping('99.00', '227.18', '210.00')),
     ).toBeUndefined();
   });
 
   it('never switches the Delivery price into another mode than the goods (#2397: no second switch)', () => {
     expect(composeCheckoutTerms(openCart(gross), shipping('100.00', 'NET', '231.00'))).toBeUndefined();
     const net = openCart({ ...gross, displayMode: 'NET' });
-    expect(composeCheckoutTerms(net, shipping('121.00', 'GROSS', '231.00'))).toBeUndefined();
+    expect(composeCheckoutTerms(net, grossShipping('121.00', '231.00', '210.00'))).toBeUndefined();
   });
 
   it('composes nothing for a NET Delivery price without the VAT TAX stated for it', () => {
@@ -313,16 +406,19 @@ describe('terms the owners do not prove are not composed', () => {
       composeCheckoutTerms(openCart({ ...gross, displayMode: 'NO_TAX_ADDED' }), shipping('99.00', 'NO_TAX_ADDED')),
     ).toBeUndefined();
     expect(
-      composeCheckoutTerms(openCart({ ...gross, tax: NOT_PAYER }), shipping('99.00', 'GROSS', '227.18')),
+      composeCheckoutTerms(openCart({ ...gross, tax: NOT_PAYER }), grossShipping('99.00', '227.18', '210.00')),
     ).toBeUndefined();
   });
 
   it('composes nothing across currencies', () => {
     expect(
-      composeCheckoutTerms(openCart(gross), { ...shipping('99.00', 'GROSS', '227.18'), currencyCode: 'EUR' }),
+      composeCheckoutTerms(openCart(gross), { ...grossShipping('99.00', '227.18', '210.00'), currencyCode: 'EUR' }),
     ).toBeUndefined();
     expect(
-      composeCheckoutTerms(openCart({ ...gross, tax: TAX('210.00', 'EUR') }), shipping('99.00', 'GROSS', '227.18')),
+      composeCheckoutTerms(
+        openCart({ ...gross, tax: TAX('210.00', 'EUR') }),
+        grossShipping('99.00', '227.18', '210.00'),
+      ),
     ).toBeUndefined();
   });
 
@@ -352,21 +448,21 @@ describe('terms the owners do not prove are not composed', () => {
     });
     const unbalanced = openCart({ ...gross, held, total: '1000.01' });
     for (const cart of [missing, doubled, foreign, unbalanced]) {
-      expect(composeCheckoutTerms(cart, shipping('99.00', 'GROSS', '227.18'))).toBeUndefined();
+      expect(composeCheckoutTerms(cart, grossShipping('99.00', '227.18', '126.00', '84.00'))).toBeUndefined();
     }
   });
 
   it('composes nothing for an occurrence without the Catalog quantity Pricing priced, or for an empty Cart', () => {
     const unprepared = openCart({ ...gross, held: [{ amount: '1000.00', prepared: false }] });
-    expect(composeCheckoutTerms(unprepared, shipping('99.00', 'GROSS', '227.18'))).toBeUndefined();
+    expect(composeCheckoutTerms(unprepared, grossShipping('99.00', '227.18', '210.00'))).toBeUndefined();
     const empty = openCart({ ...gross, held: [], lines: [], total: '0' });
-    expect(composeCheckoutTerms(empty, shipping('0', 'GROSS', '210.00'))).toBeUndefined();
+    expect(composeCheckoutTerms(empty, grossShipping('0', '210.00', '210.00'))).toBeUndefined();
   });
 
   it('takes no Delivery amount or Tax that is not an exact non-negative decimal', () => {
     for (const amount of ['', '-1.00', '1e3', '99,00', ' 99', '01']) {
-      expect(composeCheckoutTerms(openCart(gross), shipping(amount, 'GROSS', '227.18'))).toBeUndefined();
+      expect(composeCheckoutTerms(openCart(gross), grossShipping(amount, '227.18', '210.00'))).toBeUndefined();
     }
-    expect(composeCheckoutTerms(openCart(gross), shipping('99.00', 'GROSS', '-1'))).toBeUndefined();
+    expect(composeCheckoutTerms(openCart(gross), grossShipping('99.00', '-1', '210.00'))).toBeUndefined();
   });
 });
