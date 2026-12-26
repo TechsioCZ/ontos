@@ -581,7 +581,6 @@
       "check": "Ověřit stav objednávky",
       "startOver": "Začít nový nákup",
       "uncertain": "Nepodařilo se potvrdit, zda byla objednávka odeslána. Zopakujte odeslání; objednávka nevznikne dvakrát.",
-      "committed": "Objednávka už byla odeslána, ale její výsledek teď nelze zobrazit. Neodesílejte novou; zkuste stav ověřit později.",
       "retry": "Zopakovat odeslání téže objednávky"
     }
   }

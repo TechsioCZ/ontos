@@ -31,7 +31,6 @@ export const LINE = '0198c000-0000-7000-8000-0000000000e1';
 export const PRODUCT = '0198c000-0000-7000-8000-0000000000f1';
 export const VARIANT = '0198c000-0000-7000-8000-0000000000f2';
 export const UNIT = '0198c000-0000-7000-8000-0000000000f3';
-const SUBMISSION = '0198c000-0000-7000-8000-0000000000c9';
 const CORRELATION = 'owner-correlation-checkout';
 
 interface Prices {
@@ -53,6 +52,7 @@ export interface CheckoutOwner {
   /** Prices to move to at the next submission: the submission then answers the fresh review and submits nothing. */
   changeAtSubmit: Prices | null;
   choices: Record<string, Schema.Json>;
+  committedWithoutReply: boolean;
   consentRequired: boolean;
   displayMode: 'GROSS' | 'NET' | 'NO_TAX_ADDED';
   /** The session the owner takes as ended: a request carrying it is refused as expired. */
@@ -72,6 +72,7 @@ export interface CheckoutOwner {
 export const newCheckoutOwner = (): CheckoutOwner => ({
   changeAtSubmit: null,
   choices: {},
+  committedWithoutReply: false,
   consentRequired: false,
   displayMode: 'GROSS',
   endedSession: null,
@@ -94,7 +95,7 @@ export const changePrice = (owner: CheckoutOwner, prices: Prices) => {
   owner.revision += 1;
 };
 
-const reviewIdOf = (owner: CheckoutOwner) =>
+export const reviewIdOf = (owner: CheckoutOwner) =>
   `0198c000-0000-7000-8000-0000000002${owner.reviewSeq.toString(16).padStart(2, '0')}`;
 
 const termsOf = (owner: CheckoutOwner, prices: Prices): Schema.Json => ({
@@ -144,6 +145,20 @@ export const reviewOf = (owner: CheckoutOwner): Schema.Json => {
 };
 
 const PROBLEMS = {
+  committed: {
+    _tag: 'StorefrontActionAlreadyCommittedProblem',
+    code: 'ACTION_ALREADY_COMMITTED',
+    correlationId: CORRELATION,
+    detail: 'Změna již byla provedena. Obnovte si aktuální údaje.',
+    invocationId: 'checkout-invocation-1',
+    messageKey: 'storefront.action.alreadyCommitted',
+    resolution: 'REFRESH_GOVERNED_READS',
+    retryCommand: false,
+    severity: 'error',
+    status: 409,
+    title: 'action already committed',
+    type: 'https://ontos.dev/problems/commerce-storefront/action-already-committed',
+  },
   revision: {
     _tag: 'StorefrontPreconditionFailedProblem',
     code: 'ACTION_REVISION_CONFLICT',
@@ -170,7 +185,7 @@ const PROBLEMS = {
 
 const problem = (name: keyof typeof PROBLEMS) => json(PROBLEMS[name].status, PROBLEMS[name]);
 
-const pathOf = (seen: SeenRequest) => seen.url.pathname.replace(/^.*\/storefront\/v1/u, '');
+export const pathOf = (seen: SeenRequest) => seen.url.pathname.replace(/^.*\/storefront\/v1/u, '');
 
 const BodySchema = Schema.Record(Schema.String, Schema.Json);
 const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(BodySchema));
@@ -191,6 +206,10 @@ const changeAnswer = (owner: CheckoutOwner, seen: SeenRequest): Response => {
   }
   if (seen.headers['if-match'] !== `"${String(owner.revision)}"`) {
     return problem('revision');
+  }
+  // The recorded call could have been refused. No effect can be inferred from this reply.
+  if (owner.committedWithoutReply) {
+    return json(409, PROBLEMS.committed, { 'idempotent-replayed': 'true' });
   }
   const body = Option.getOrElse(decodeBody(seen.body), (): Record<string, Schema.Json> => ({}));
   const path = pathOf(seen);
@@ -215,7 +234,7 @@ const changeAnswer = (owner: CheckoutOwner, seen: SeenRequest): Response => {
   }
   owner.submissions += 1;
   return remembered(owner, key, {
-    body: { cartId: CART, outcome: 'SUBMITTED', revision: owner.revision, submissionId: SUBMISSION },
+    body: { cartId: CART, outcome: 'SUBMITTED', revision: owner.revision, submissionId: reviewIdOf(owner) },
     status: 200,
   });
 };
@@ -229,7 +248,7 @@ const checkoutAnswer = (owner: CheckoutOwner, seen: SeenRequest): Response => {
     return changeAnswer(owner, seen);
   }
   if (pathOf(seen).includes('/submissions/')) {
-    return json(200, { cartId: CART, revision: owner.revision, submissionId: SUBMISSION, ...owner.outcome });
+    return json(200, { cartId: CART, revision: owner.revision, submissionId: reviewIdOf(owner), ...owner.outcome });
   }
   return stamped(owner, reviewOf(owner));
 };

@@ -118,9 +118,20 @@ const submitting = (decision: ReviewDecision, store: PendingSubmissionStore, rev
               Effect.as(forget, keptOr({ kind: 'REJECTED', reason: rejected.reason }, rejected)),
             CheckoutSelectionRequired: (required) => Effect.as(forget, screenOfOpenFailure(required)),
             CheckoutUnavailable: (unavailable) => Effect.as(forget, keptOr({ kind: 'UNAVAILABLE' }, unavailable)),
-            // Whether it was submitted is not known: the decision is kept, to be repeated exactly or looked up.
             CheckoutUncertain: ({ committed }) =>
-              Effect.succeed<CheckoutScreenState>({ committed, decision, kind: 'SUBMIT_UNCERTAIN', review }),
+              Effect.sync((): CheckoutScreenState => {
+                if (committed !== true) {
+                  return { decision, kind: 'SUBMIT_UNCERTAIN', review };
+                }
+                // The recorded call may have been refused. Recover only by reading its original submission.
+                const ref: SubmissionRef = {
+                  cartId: decision.cartId,
+                  revision: decision.ifRevision,
+                  submissionId: decision.reviewId,
+                };
+                store.set({ decision, ref });
+                return { kind: 'SUBMISSION', outcome: { outcome: 'UNKNOWN' }, ref };
+              }),
           }),
         ),
       onSuccess: (answer) =>

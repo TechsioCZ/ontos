@@ -334,6 +334,72 @@ describe('POST /storefront/v1/checkouts/current/price-consent', () => {
 });
 
 describe('POST /storefront/v1/checkouts/current/submissions', () => {
+  const submit = {
+    body: { cartId, reviewId },
+    channel: 'B2C',
+    headers: change('submit-1'),
+    method: 'POST',
+    path: `/checkouts/current/submissions?${queryOf}`,
+  } as const;
+
+  it.live('leaves a recorded call that may have been refused unresolved until the named outcome is known', () =>
+    Effect.gen(function* recorded() {
+      const invocationId = 'invocation-1';
+      const wire = yield* checkoutWire(
+        owners(({ intent }) =>
+          intent?.kind === 'SUBMIT'
+            ? Response.json(
+                {
+                  _tag: 'CheckoutActionAlreadyCommittedProblem',
+                  code: 'action_already_committed',
+                  detail: 'Original reply unavailable',
+                  invocationId,
+                  resolution: 'REFRESH_GOVERNED_READS',
+                  retryCommand: false,
+                  status: 409,
+                  title: 'Recorded call',
+                  type: 'https://ontos.dev/problems/owner',
+                },
+                { headers: { 'content-type': 'application/problem+json' }, status: 409 },
+              )
+            : json(200, { kind: 'UNKNOWN', reviewId }),
+        ),
+      );
+      const answer = yield* wire.send(submit);
+      expect(answer.status, answer.text).toBe(409);
+      expect(JSON.parse(answer.text)).toMatchObject({
+        code: 'ACTION_ALREADY_COMMITTED',
+        invocationId,
+        resolution: 'REFRESH_GOVERNED_READS',
+        retryCommand: false,
+      });
+      const read = yield* wire.send({ channel: 'B2C', method: 'GET', path: submissionPath });
+      expect(read.status, read.text).toBe(200);
+      expect(JSON.parse(read.text)).toStrictEqual({ cartId, outcome: 'UNKNOWN', revision: 3, submissionId: reviewId });
+      expect(checkoutAsks(wire.calls)).toMatchObject([
+        { cartId, intent: { kind: 'SUBMIT', reviewId }, presentedRevision: 3 },
+        { cartId, intent: { kind: 'RECOVER', reviewId }, presentedRevision: 3 },
+      ]);
+    }).pipe(Effect.scoped),
+  );
+
+  for (const [name, script] of [
+    ['submit', {}],
+    ['repeat', closed],
+  ] as const) {
+    it.live(`withholds another review's order on ${name}`, () =>
+      Effect.gen(function* unrelated() {
+        const wire = yield* checkoutWire(owners(() => json(200, { ...accepted, reviewId: freshReviewId }), script));
+        const answer = yield* wire.send(submit);
+        expect(answer.status, answer.text).toBe(503);
+        expect(answer.text).toContain('ACTION_SERVICE_UNAVAILABLE');
+        expect(answer.text).not.toContain(freshReviewId);
+        expect(answer.text).not.toContain(accepted.orderNumber);
+        expect(checkoutAsks(wire.calls)).toHaveLength(1);
+      }).pipe(Effect.scoped),
+    );
+  }
+
   it.live('submits the named review on the saved choices, with Availability asked for its submission use', () =>
     Effect.gen(function* submits() {
       const wire = yield* checkoutWire(

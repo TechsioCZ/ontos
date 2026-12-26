@@ -171,7 +171,8 @@ export type StorefrontCheckoutSubmitRequest = typeof StorefrontCheckoutSubmitReq
  * being processed. `UNKNOWN`: it cannot be confirmed now, which is neither acceptance nor failure; read it again, never
  * submit again. `NOT_ACCEPTED`: proven and settled that no Order came of it (#2154). `ACCEPTED`: the Order exists, with
  * its number exactly as the Order holds it (leading zeros kept, #2030). `cartId`, `revision` and `submissionId` are what
- * reading the outcome again needs.
+ * reading the outcome again needs. The submitted reviewId is also the submissionId for recovery, including
+ * when the original response is unavailable. Naming it grants no access and implies no success.
  */
 const submissionFields = {
   cartId: StorefrontSelectorSchema,
@@ -270,7 +271,7 @@ export const checkoutGroupDefinition = HttpApiGroup.make('checkout')
       submission: checkoutRead({
         ownerOperations: CHECKOUT_RECOVERY_OPERATIONS,
         purpose:
-          'The outcome of one submission of the caller, read again after a lost answer or a return from payment: submitted, processing, unknown, not accepted or accepted with its Order number. It is the outcome of exactly that submission, never inferred from the Cart open now, and it submits nothing. A submission the caller cannot hold is not found, as one that does not exist.',
+          'The outcome of one submission of the caller, read again after a lost answer or a return from payment: submitted, processing, unknown, not accepted or accepted with its Order number. After a 409 ACTION_ALREADY_COMMITTED on submit, use the original cartId, the submitted reviewId as submissionId and the original If-Match revision here. The recorded action may have been refused. Read its outcome without repeating the command. The current Cart cannot establish what happened. A submission the caller cannot hold is not found, as one that does not exist.',
       }),
     }),
   );

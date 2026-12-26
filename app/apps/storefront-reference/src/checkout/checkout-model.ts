@@ -203,7 +203,6 @@ export type CheckoutScreenState =
       readonly unverified?: true;
     }
   | {
-      readonly committed?: true | undefined;
       readonly decision: ReviewDecision;
       readonly kind: 'SUBMIT_UNCERTAIN';
       readonly review?: CheckoutReview | undefined;
@@ -250,7 +249,8 @@ export const noticeOfChangeFailure = (failure: CheckoutFailure, pending: Pending
       CheckoutRejected: ({ reason }): ChangeFailure => ({ kind: 'NOTICE', notice: { kind: 'REJECTED', reason } }),
       CheckoutSelectionRequired: (): ChangeFailure => ({ kind: 'SCREEN', state: { kind: 'SELECTION_REQUIRED' } }),
       CheckoutUnavailable: (): ChangeFailure => ({ kind: 'NOTICE', notice: { kind: 'UNAVAILABLE' } }),
-      CheckoutUncertain: (): ChangeFailure => ({ kind: 'NOTICE', notice: { kind: 'UNCERTAIN_CHANGE', pending } }),
+      CheckoutUncertain: ({ committed }): ChangeFailure =>
+        committed === true ? { kind: 'REREAD' } : { kind: 'NOTICE', notice: { kind: 'UNCERTAIN_CHANGE', pending } },
     }),
   );
 
