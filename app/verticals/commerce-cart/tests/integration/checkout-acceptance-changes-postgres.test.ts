@@ -298,9 +298,23 @@ it.live(
           scope,
         }),
       ).toEqual({ kind: 'SUBMITTED', reviewId: confirmed.reviewId });
-      expect((yield* w.stored(cart.cartId)).submissions).toMatchObject([
-        { closing_revision: 3, payable: '2519.00', source_revision: 2 },
-      ]);
+      // Without a saved reply, only the original revision and review identify the frozen submission (#2153).
+      const recovery = {
+        actor: guestActor,
+        cart: changed,
+        intent: { kind: 'RECOVER', reviewId: confirmed.reviewId },
+        proof: 'NO_OPEN_CART',
+        scope,
+      } as const;
+      const frozen = yield* w.stored(cart.cartId);
+      expect(yield* w.checkout({ ...recovery, cart })).toEqual({ kind: 'UNKNOWN', reviewId: confirmed.reviewId });
+      expect(yield* w.checkout({ ...recovery, intent: { kind: 'RECOVER', reviewId: tabA.reviewId } })).toEqual({
+        kind: 'REFUSED',
+        reason: 'CLOSED',
+      });
+      expect(yield* w.checkout(recovery)).toEqual({ kind: 'SUBMITTED', reviewId: confirmed.reviewId });
+      expect(yield* w.stored(cart.cartId)).toEqual(frozen);
+      expect(frozen.submissions).toMatchObject([{ closing_revision: 3, payable: '2519.00', source_revision: 2 }]);
     }).pipe(Effect.provide(checkoutAcceptanceLive), Effect.scoped),
 );
 
@@ -479,6 +493,9 @@ it.live(
           })
           .pipe(Effect.flip),
       ).toMatchObject({ code: 'cart_authority_denied' });
+      // A valid review alone proves no submission, even before the first authorized attempt (#2170).
+      const recover = { ...base, intent: { kind: 'RECOVER', reviewId: review.reviewId } } as const;
+      expect(yield* w.checkout(recover)).toEqual({ kind: 'UNKNOWN', reviewId: review.reviewId });
       // Availability did not assess this purchase for an actual submission (#2148): refused, the Cart stays open.
       expect(yield* w.checkout({ ...base, intent: submit })).toEqual({ kind: 'REFUSED', reason: 'UNAVAILABLE' });
       // A review the Cart never showed.
@@ -489,11 +506,8 @@ it.live(
           intent: { kind: 'SUBMIT', reviewId: '0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0e' },
         }),
       ).toEqual({ kind: 'REFUSED', reason: 'STALE_REVIEW' });
-      // Recovery before any submission says it knows none, and creates none.
-      expect(yield* w.checkout({ ...base, intent: { kind: 'RECOVER', reviewId: review.reviewId } })).toEqual({
-        kind: 'UNKNOWN',
-        reviewId: review.reviewId,
-      });
+      // A recorded refusal cannot establish submission when the reply is unavailable (#2153).
+      expect(yield* w.checkout(recover)).toEqual({ kind: 'UNKNOWN', reviewId: review.reviewId });
       expect(yield* w.stored(cart.cartId)).toEqual({
         cart: [{ revision: 1, status: 'OPEN' }],
         reviews: [{ review_id: review.reviewId }],

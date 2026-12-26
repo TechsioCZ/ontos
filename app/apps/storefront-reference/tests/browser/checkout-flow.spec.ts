@@ -10,7 +10,15 @@ import { build } from 'esbuild';
 import { answerCartBff } from '../../src/bff/cart-bff.ts';
 import { answerCheckoutBff } from '../../src/bff/checkout-bff.ts';
 import { HOST, MARKET, ORIGIN, SELLER } from './cart-flow-world.ts';
-import { CART, changePrice, checkoutWorld, newCheckoutOwner, VARIANT } from './checkout-flow-world.ts';
+import {
+  CART,
+  changePrice,
+  checkoutWorld,
+  newCheckoutOwner,
+  pathOf,
+  reviewIdOf,
+  VARIANT,
+} from './checkout-flow-world.ts';
 import type { CheckoutOwner } from './checkout-flow-world.ts';
 
 /*
@@ -242,6 +250,69 @@ test('#2173 a lost submission answer returns after a refresh to the same submiss
   await page.getByRole('button', { name: 'Ověřit stav objednávky' }).click();
   await expect(page.getByText('000123')).toBeVisible();
   expect(submissions(world)).toHaveLength(2);
+});
+
+test('#2170 a recorded submission without a reply stays unknown until its original outcome is read', async ({
+  page,
+}) => {
+  const owner = complete(newCheckoutOwner());
+  owner.committedWithoutReply = true;
+  owner.outcome = { outcome: 'UNKNOWN' };
+  const world = await serve(page, owner);
+  await page.goto(`${ORIGIN}/checkout`);
+  const reviewId = reviewIdOf(owner);
+  const revision = String(owner.revision);
+  const unknown = page.getByText(/Výsledek objednávky teď nelze potvrdit/u);
+  const check = page.getByRole('button', { name: 'Ověřit stav objednávky' });
+  const expectUnknown = async () => {
+    await expect(unknown).toBeVisible();
+    await expect(check).toBeEnabled();
+    await expect(submitButton(page)).toHaveCount(0);
+    await expect(page.getByText(/Objednávka byla (?:odeslána|přijata)/u)).toHaveCount(0);
+  };
+  await submitButton(page).click();
+  await expectUnknown();
+  const [post] = submissions(world);
+  expect(JSON.parse(post?.body ?? '{}')).toEqual({ cartId: CART, reviewId });
+  expect(post?.headers['if-match']).toBe(`"${revision}"`);
+  const recovery = () =>
+    world
+      .checkoutCalls()
+      .slice(2)
+      .map((call) => ({
+        method: call.method,
+        path: pathOf(call),
+        revision: call.url.searchParams.get('revision'),
+      }));
+  const read = {
+    method: 'GET',
+    path: `/checkouts/${CART}/submissions/${reviewId}`,
+    revision,
+  };
+  expect(recovery()).toEqual([]);
+
+  await page.reload();
+  await expectUnknown();
+  expect(recovery()).toEqual([read]);
+
+  owner.outcome = { orderNumber: '000123', outcome: 'ACCEPTED' };
+  await check.click();
+  await expect(page.getByText('000123')).toBeVisible();
+  expect(recovery()).toEqual([read, read]);
+  expect(submissions(world)).toHaveLength(1);
+});
+
+test('#2170 a recorded review change without a reply reads the review without repeating the change', async ({
+  page,
+}) => {
+  const owner = complete(newCheckoutOwner());
+  owner.committedWithoutReply = true;
+  const world = await serve(page, owner);
+  await page.goto(`${ORIGIN}/checkout`);
+  await page.getByLabel('Telefon').fill('+420 600 000 000');
+  await reviewButton(page).click();
+  await expect(page.getByText(/Košík se mezitím změnil jinde/u)).toBeVisible();
+  expect(world.checkoutCalls().map(({ method }) => method)).toEqual(['GET', 'PUT', 'GET']);
 });
 
 test('#2173 a missing email keeps every other choice and sends no submission', async ({ page }) => {

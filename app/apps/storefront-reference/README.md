@@ -54,7 +54,7 @@ The browser asks the backend at `/_bff/session` (`POST` signs in, `DELETE` signs
 
 Checkout is the `/checkout` page. Add `/checkout` to `reservedPaths` of the deployment so that the address authority does not decide it. The page is a client island. It calls only the backend routes `GET /_bff/checkouts/current`, `PUT /_bff/checkouts/current/choices`, `POST /_bff/checkouts/current/price-consent`, `POST /_bff/checkouts/current/submissions` and `GET /_bff/checkouts/{cartId}/submissions/{submissionId}?revision=`. The backend relays each one as a single request to the Storefront API (ADR-0041) and adds the visitor's own session or Guest cookie and market. Every change carries the `x-csrf-token` from `/_bff/token`, an `Idempotency-Key` and `If-Match`. Only Problem Details declared for the operation reach the browser.
 
-The tab keeps a submission the customer decided in session storage. After a refresh or a lost answer, the page repeats it with the same key, or reads its outcome. It never submits anew. The storage holds no secret and grants nothing.
+The tab keeps a submission the customer decided in session storage. A lost response allows an exact retry with the same key. After `409 ACTION_ALREADY_COMMITTED`, the recorded call may have been refused. The tab keeps the original Cart ID, revision and review ID and shows an unknown outcome. Both refresh and the status button read that submission by its review ID without repeating the command. The storage holds no secret and grants nothing.
 
 ## Publishing
 

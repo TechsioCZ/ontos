@@ -848,11 +848,9 @@ const CheckoutBody = ({
           />
         </>
       ),
-      SUBMIT_UNCERTAIN: ({ committed }) => (
+      SUBMIT_UNCERTAIN: () => (
         <>
-          <Notice status="warning">
-            {committed === true ? words.submission.committed : words.submission.uncertain}
-          </Notice>
+          <Notice status="warning">{words.submission.uncertain}</Notice>
           <Button disabled={pending} onClick={actions.handleRetrySubmit} type="button">
             {words.submission.retry}
           </Button>

@@ -132,6 +132,9 @@ const answerSubmit = Effect.fn('CheckoutIngress.submit')(function* submit(
       return yield* refuseCheckoutChange(channel, repeated.reason);
     }
     const outcome = submissionOf(repeated, submission);
+    if (outcome !== undefined && outcome.submissionId !== payload.reviewId) {
+      return yield* channel.refuse({ code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 503 });
+    }
     return outcome === undefined
       ? yield* channel.refuse({ code: 'ACTION_INVALID_INPUT', refusal: 'CART_CLOSED', status: 422 })
       : answerChanged(outcome);
@@ -148,8 +151,8 @@ const answerSubmit = Effect.fn('CheckoutIngress.submit')(function* submit(
     return answerChanged(reviewOf(result, open.view), open.view.revision);
   }
   const outcome = submissionOf(result, submission);
-  return outcome === undefined
-    ? yield* channel.refuse({ code: 'ACTION_SERVICE_UNAVAILABLE', retryable: true, status: 503 })
+  return outcome === undefined || outcome.submissionId !== payload.reviewId
+    ? yield* channel.refuse({ code: 'ACTION_SERVICE_UNAVAILABLE', retryable: outcome === undefined, status: 503 })
     : answerChanged(outcome);
 });
 

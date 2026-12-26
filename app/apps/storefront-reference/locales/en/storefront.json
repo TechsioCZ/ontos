@@ -581,7 +581,6 @@
       "check": "Check order status",
       "startOver": "Start a new purchase",
       "uncertain": "We could not confirm whether your order was placed. Repeat it; the order will not be created twice.",
-      "committed": "Your order was already placed, but its result cannot be shown right now. Do not place a new one; check its status later.",
       "retry": "Repeat placing the same order"
     }
   }
