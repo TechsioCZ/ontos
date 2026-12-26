@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 import { Array as EffectArray, Effect, Order, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { parse } from 'yaml';
 
 import {
   CiTemplatesSchema,
@@ -105,6 +106,8 @@ const packages = [
     .map((directory) => ({ dependencies: [], directory, name: `@app/${path.basename(directory)}` })),
 ];
 
+const NATIVE_GIT = '/usr/bin/git';
+const WORKSPACE_FILE = 'pnpm-workspace.yaml';
 const PACKAGE_MANIFEST = 'package.json';
 const appRoot = path.resolve(import.meta.dirname, '../..');
 const ManifestNameFromJson = Schema.fromJsonString(Schema.Struct({ name: Schema.String }));
@@ -124,16 +127,15 @@ const declaredDirectories = (root: string, workspace: string) => {
   return EffectArray.sort(declared.directories, Order.String);
 };
 /** Every pnpm workspace member the planner can see, read from this trunk's workspace file rather than restated here. */
-const workspacePackages = declaredDirectories(
-  appRoot,
-  readFileSync(path.join(appRoot, 'pnpm-workspace.yaml'), 'utf-8'),
-).map((directory) => ({
-  dependencies: [],
-  directory,
-  name: Schema.decodeUnknownSync(ManifestNameFromJson)(
-    readFileSync(path.join(appRoot, directory, PACKAGE_MANIFEST), 'utf-8'),
-  ).name,
-}));
+const workspacePackages = declaredDirectories(appRoot, readFileSync(path.join(appRoot, WORKSPACE_FILE), 'utf-8')).map(
+  (directory) => ({
+    dependencies: [],
+    directory,
+    name: Schema.decodeUnknownSync(ManifestNameFromJson)(
+      readFileSync(path.join(appRoot, directory, PACKAGE_MANIFEST), 'utf-8'),
+    ).name,
+  }),
+);
 const knownSelectors = new Set(['.', ...workspacePackages.map(({ directory }) => directory)]);
 const selectedDirectories = (filters: string) =>
   matchingPackages(filters, workspacePackages).map(({ directory }) => directory);
@@ -779,7 +781,7 @@ it.live('uses the exact Git comparison for documentation and refuses mixed, unav
     const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-ci-diff-'));
     const script = fileURLToPath(new URL('../plan-ci-changes.sh', import.meta.url));
     const git = (...args: string[]) =>
-      execFileSync('/usr/bin/git', ['-c', 'user.name=CI test', '-c', 'user.email=ci@example.invalid', ...args], {
+      execFileSync(NATIVE_GIT, ['-c', 'user.name=CI test', '-c', 'user.email=ci@example.invalid', ...args], {
         cwd: directory,
         encoding: 'utf-8',
       }).trim();
@@ -936,7 +938,7 @@ it.live('compares a push without a merge queue with its newest green push, and r
     const script = fileURLToPath(new URL('../plan-ci-changes.sh', import.meta.url));
     mkdirSync(repository);
     const git = (...args: string[]) =>
-      execFileSync('/usr/bin/git', ['-c', 'user.name=CI test', '-c', 'user.email=ci@example.invalid', ...args], {
+      execFileSync(NATIVE_GIT, ['-c', 'user.name=CI test', '-c', 'user.email=ci@example.invalid', ...args], {
         cwd: repository,
         encoding: 'utf-8',
       }).trim();
@@ -1097,6 +1099,19 @@ it.live('compares a push without a merge queue with its newest green push, and r
 );
 
 const NO_INSTALL_PLANNER = 'scripts/plan-ci-without-install.sh';
+const plannerCheckout = () => {
+  const step = Schema.Struct({
+    name: Schema.String,
+    with: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  });
+  const workflow = Schema.Struct({
+    jobs: Schema.Struct({ 'ci-plan': Schema.Struct({ steps: Schema.Array(step) }) }),
+  });
+  const file = new URL('../../../.github/workflows/ultramodern-workspace-gates.yml', import.meta.url);
+  const { jobs } = Schema.decodeUnknownSync(workflow)(parse(readFileSync(file, 'utf-8')));
+  const checkout = jobs['ci-plan'].steps.find(({ name }) => name === 'Checkout the exact comparison history');
+  return Schema.decodeUnknownSync(Schema.String)(checkout?.with?.['sparse-checkout']).trim().split('\n');
+};
 const decode = (value: string) =>
   Object.fromEntries(
     value
@@ -1112,8 +1127,9 @@ const decode = (value: string) =>
         ];
       }),
   );
-it('plans with no installed dependencies using the same tested impact algorithm', () => {
-  const fixture = mkdtempSync(path.join(os.tmpdir(), 'ontos-ci-without-deps-'));
+it('plans in the sparse checkout with no installed dependencies using the same tested impact algorithm', () => {
+  const repository = mkdtempSync(path.join(os.tmpdir(), 'ontos-ci-without-deps-'));
+  const fixture = path.join(repository, 'app');
   const app = fileURLToPath(new URL('../..', import.meta.url));
   const copy = (file: string) => {
     const target = path.join(fixture, file);
@@ -1121,9 +1137,15 @@ it('plans with no installed dependencies using the same tested impact algorithm'
     writeFileSync(target, readFileSync(path.join(app, file)));
   };
   try {
+    const manifests = execFileSync(NATIVE_GIT, ['ls-files', '-z', '--', ':(glob)**/package.json'], {
+      cwd: app,
+      encoding: 'utf-8',
+    })
+      .split('\0')
+      .filter(Boolean);
     for (const file of [
-      PACKAGE_MANIFEST,
-      'pnpm-workspace.yaml',
+      ...manifests,
+      WORKSPACE_FILE,
       'topology/ownership.json',
       'topology/reference-topology.json',
       'scripts/ci-matrices.json',
@@ -1133,14 +1155,15 @@ it('plans with no installed dependencies using the same tested impact algorithm'
     ]) {
       copy(file);
     }
-    for (const area of ['apps', 'packages', 'verticals']) {
-      for (const entry of readdirSync(path.join(app, area))) {
-        const file = `${area}/${entry}/package.json`;
-        if (existsSync(path.join(app, file))) {
-          copy(file);
-        }
-      }
-    }
+    // Apply the workflow's patterns with Git itself, even in a depth-one tooling checkout.
+    const git = (...args: string[]) => execFileSync(NATIVE_GIT, args, { cwd: repository });
+    git('init', '--quiet');
+    git('add', 'app');
+    const patterns = plannerCheckout();
+    git('sparse-checkout', 'set', '--no-cone', ...patterns);
+    expect(declaredDirectories(fixture, readFileSync(path.join(fixture, WORKSPACE_FILE), 'utf-8'))).toEqual(
+      workspacePackages.map(({ directory }) => directory),
+    );
     expect(existsSync(path.join(fixture, 'node_modules'))).toBe(false);
     const paths = path.join(fixture, 'paths');
     const output = path.join(fixture, 'output');
@@ -1194,8 +1217,14 @@ it('plans with no installed dependencies using the same tested impact algorithm'
         /BOOTSTRAP_MODE must be affected or full/u,
       );
     }
+    git('sparse-checkout', 'set', '--no-cone', ...patterns, '!/app/verticals/pricing/package.json');
+    writeFileSync(paths, `${CATALOG_SOURCE}\0`);
+    expect(() => plan('/bin/bash', [NO_INSTALL_PLANNER, paths], fixture, { BOOTSTRAP_MODE: 'affected' })).toThrow(
+      'Missing tracked manifest: verticals/pricing/package.json',
+    );
+    expect(readFileSync(output, 'utf-8')).toBe('');
   } finally {
-    rmSync(fixture, { force: true, recursive: true });
+    rmSync(repository, { force: true, recursive: true });
   }
 });
 

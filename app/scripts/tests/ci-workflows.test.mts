@@ -738,6 +738,11 @@ it('tells the planner whether a push has a merge queue from the queue-proof job,
     ),
   );
   expect(checkout?.with?.['filter']).toBe('blob:none');
+  expect(checkout?.with?.['persist-credentials']).toBe(false);
+  expect(checkout?.with?.['sparse-checkout-cone-mode']).toBe(false);
+  expect(checkout?.with?.['sparse-checkout']).toBe(
+    ['/app/scripts/', '/app/topology/', '/app/pnpm-workspace.yaml', '/app/**/package.json', ''].join('\n'),
+  );
 });
 
 it('plans without app dependencies and publishes only the exact changed paths', () => {
