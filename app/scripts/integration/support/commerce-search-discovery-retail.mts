@@ -548,6 +548,16 @@ export const metricReader = (
       if (status !== 200 || headers['content-type']?.split(';')[0] !== 'application/json' || !result) {
         return yield* listingFailure(client, label, duration, answer);
       }
+      // A 200 can still lose optional stock or prices. Join only governed, redacted owner timings, never the body.
+      if (
+        client.failureSummary !== undefined &&
+        (Duration.toMillis(duration) >= 8000 || result.stock || result.pricing)
+      ) {
+        const summary = yield* client.failureSummary(answer.correlationId);
+        yield* Effect.logInfo(
+          `D24 ${label} stockOutage=${result.stock !== undefined} pricingOutage=${result.pricing !== undefined}; ${summary}`,
+        );
+      }
       return result;
     }),
     refused: (query: MetricQuestion, code: 'PRODUCT_DATA_UNAVAILABLE' | 'CUSTOMER_DATA_UNAVAILABLE') =>
