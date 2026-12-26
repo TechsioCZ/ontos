@@ -22,6 +22,9 @@ const instant = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /** One offer as Delivery stated it: its opaque identity, the customer price in its own basis, and its service needs. */
 const CheckoutDeliveryOfferSchema = Schema.Struct({
+  /** The source charge before any TAX-backed display conversion. */
+  amountBasis: Schema.Literals(['NET', 'GROSS']),
+  amountMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   currencyCode: Schema.Literal('CZK'),
   /** The customer price basis Delivery stated; `FINAL` is the price of a seller who adds no Tax. */
   displayBasis: Schema.Literals(['NET', 'GROSS', 'FINAL']),
@@ -93,14 +96,17 @@ export interface CheckoutChoiceRequest {
  * The owner answers of one Checkout choice set, as a Read gathers and the receipt seals them. `choicesDigest` binds
  * them to the choices the owners judged, without keeping the customer's address in the binding.
  */
+const taxAmount = Schema.String.check(Schema.isPattern(/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/u), Schema.isMaxLength(80));
 const PurchaseTaxSchema = Schema.Struct({
   chargeRef: ref,
+  /** For GROSS charges, TAX's unrounded NET contributions for this same selection, one per supply unit. */
+  checkoutNetTax: Schema.optionalKey(
+    Schema.NonEmptyArray(Schema.Struct({ exactAmount: taxAmount, taxableSupplyUnitId: ref })),
+  ),
   currencyCode: Schema.Literal('CZK'),
   displayMode: Schema.Literals(['GROSS', 'NET', 'NO_TAX_ADDED']),
   evidenceRef: ref,
-  purchaseTaxTotal: Schema.optionalKey(
-    Schema.String.check(Schema.isPattern(/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/u), Schema.isMaxLength(80)),
-  ),
+  purchaseTaxTotal: Schema.optionalKey(taxAmount),
 });
 export type CheckoutPurchaseTax = typeof PurchaseTaxSchema.Type;
 

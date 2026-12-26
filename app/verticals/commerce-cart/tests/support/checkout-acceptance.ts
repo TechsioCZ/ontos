@@ -29,7 +29,11 @@ import type { CartCandidateAnswers } from '../../src/services/cart-candidate-rec
 import { cartCustomerChangeService } from '../../src/services/cart-customer-change.service.ts';
 import { cartPopulationService } from '../../src/services/cart-population.service.ts';
 import { checkoutChoicesDigest } from '../../src/services/checkout-choices-owners.ts';
-import type { CheckoutChoiceEvidence, CheckoutDeliveryOffer } from '../../src/services/checkout-choices-owners.ts';
+import type {
+  CheckoutChoiceEvidence,
+  CheckoutDeliveryOffer,
+  CheckoutPurchaseTax,
+} from '../../src/services/checkout-choices-owners.ts';
 import { checkoutService } from '../../src/services/checkout.service.ts';
 
 /*
@@ -220,14 +224,22 @@ const pricedAnswer = (plan: PricePlan, ids: readonly string[]) => {
 };
 
 /**
- * TAX's statement about the whole purchase including this Delivery charge (#2132/#2133, ADR-0029): the display mode and,
- * for a VAT-payer seller, the jointly rounded Purchase Tax Total. Scripted here; no TAX evaluation runs.
+ * TAX's statement about the whole purchase including this Delivery charge (#2132/#2133, ADR-0029).
+ * Scripted here; no TAX evaluation runs.
  */
-export interface PurchaseTaxPlan {
-  readonly displayMode: 'GROSS' | 'NET' | 'NO_TAX_ADDED';
-  readonly evidenceRef: string;
-  readonly purchaseTaxTotal?: string;
-}
+export type PurchaseTaxPlan = Omit<CheckoutPurchaseTax, 'chargeRef' | 'currencyCode'>;
+
+/** TAX states the exact VAT on the single NET merchandise line and the jointly rounded total including delivery. */
+export const grossPurchaseTax = (
+  evidenceRef: string,
+  exactAmount: string,
+  purchaseTaxTotal: string,
+): PurchaseTaxPlan => ({
+  checkoutNetTax: [{ exactAmount, taxableSupplyUnitId: 'tax-unit:1' }],
+  displayMode: 'GROSS',
+  evidenceRef,
+  purchaseTaxTotal,
+});
 
 export interface DeliveryPlan {
   readonly basis?: CheckoutDeliveryOffer['displayBasis'];
@@ -252,6 +264,8 @@ export const CASH_ON_DELIVERY = 'payment-method:cash-on-delivery';
 const CHARGE_REF = 'delivery-charge:1';
 
 const offerOf = (plan: DeliveryPlan): CheckoutDeliveryOffer => ({
+  amountBasis: plan.basis === 'NET' ? 'NET' : 'GROSS',
+  amountMinor: plan.minor,
   currencyCode: 'CZK',
   displayBasis: plan.basis ?? 'GROSS',
   displayMinor: plan.minor,
@@ -290,15 +304,11 @@ const discoveryOf = (delivery: NonNullable<ChoiceOwnersPlan['delivery']>): Check
   return { _tag: 'OFFERS', complete: true, offers: [offerOf(delivery)] };
 };
 
-const purchaseTaxOf = (plan: PurchaseTaxPlan) => {
-  const stated = {
-    chargeRef: CHARGE_REF,
-    currencyCode: 'CZK',
-    displayMode: plan.displayMode,
-    evidenceRef: plan.evidenceRef,
-  } as const;
-  return plan.purchaseTaxTotal === undefined ? stated : { ...stated, purchaseTaxTotal: plan.purchaseTaxTotal };
-};
+const purchaseTaxOf = (plan: PurchaseTaxPlan): CheckoutPurchaseTax => ({
+  ...plan,
+  chargeRef: CHARGE_REF,
+  currencyCode: 'CZK',
+});
 
 /** Scripted owner evidence bound to exactly this Cart revision and choice set, as a Read would gather and seal it. */
 export const choiceEvidence = (
@@ -336,7 +346,7 @@ export const choiceEvidence = (
  */
 export const homeDelivery: DeliveryPlan = {
   minor: 9900,
-  purchaseTax: { displayMode: 'GROSS', evidenceRef: 'tax:fixture:total', purchaseTaxTotal: '227.18' },
+  purchaseTax: grossPurchaseTax('tax:fixture:total', '210', '227.18'),
 };
 
 /** Every owner of the choices answered and the customer chose the fixed home delivery and the card (#2173). */

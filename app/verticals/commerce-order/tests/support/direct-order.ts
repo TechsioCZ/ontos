@@ -93,7 +93,7 @@ const mixedLines = (base: ReturnType<typeof acceptedPurchase>) => {
   ];
 };
 
-type Scenario = Exclude<Parameters<typeof commercialScenario>[1], 'nonpayer'> | 'invoice';
+type Scenario = Exclude<Parameters<typeof commercialScenario>[1], 'centDown' | 'centUp' | 'nonpayer'> | 'invoice';
 const commercialFor = Effect.fn('DirectOrderTest.commercial')(function* commercialFor(
   purchase: ReturnType<typeof acceptedPurchase>,
   scenario: Scenario,

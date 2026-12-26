@@ -28,17 +28,10 @@ import type {
   CheckoutDeliveryOffer,
   CheckoutDeliverySelection,
 } from './checkout-choices-owners.ts';
+import type { CheckoutShippingPrice as CheckoutShipping } from './checkout-terms.ts';
 
 type OpenCartRead = Extract<CartCurrentRead, { readonly state: 'OPEN_CART' }>;
 type Problem = CheckoutReview['problems'][number];
-
-/** The Delivery price the terms compose, in the goods display mode; VAT only from the whole-purchase TAX statement. */
-interface CheckoutShipping {
-  readonly amount: string;
-  readonly currencyCode: string;
-  readonly displayMode: CheckoutTerms['displayMode'];
-  readonly purchaseTaxTotal?: string;
-}
 
 interface CheckoutChoicesVerification {
   readonly deliveryOffers: CheckoutReview['deliveryOffers'];
@@ -111,7 +104,13 @@ const zeroShipping = (cart: OpenCartRead): CheckoutShipping | null => {
   if (amounts?.displayMode === undefined) {
     return null;
   }
-  const price = { amount: '0', currencyCode: amounts.currencyCode, displayMode: amounts.displayMode };
+  const price: CheckoutShipping = {
+    amount: '0',
+    amountBasis: 'NET',
+    currencyCode: amounts.currencyCode,
+    displayMode: amounts.displayMode,
+    sourceAmount: '0',
+  };
   return amounts.tax?.kind === 'TAX_AMOUNT' ? { ...price, purchaseTaxTotal: amounts.tax.amount } : price;
 };
 
@@ -122,7 +121,13 @@ const verifiedShipping = (cart: OpenCartRead, offer: CheckoutDeliveryOffer): Che
   if (amounts?.displayMode !== displayMode || amounts.currencyCode !== offer.currencyCode) {
     return null;
   }
-  return { amount: minorToMajor(offer.displayMinor), currencyCode: offer.currencyCode, displayMode };
+  return {
+    amount: minorToMajor(offer.displayMinor),
+    amountBasis: offer.amountBasis,
+    currencyCode: offer.currencyCode,
+    displayMode,
+    sourceAmount: minorToMajor(offer.amountMinor),
+  };
 };
 
 const notRequired = (
@@ -167,6 +172,8 @@ const selectionOutcome = (
       if (
         offer.offerRef !== chosen.offerRef ||
         offer.offerRevision !== chosen.offerRevision ||
+        offer.amountBasis !== chosen.amountBasis ||
+        offer.amountMinor !== chosen.amountMinor ||
         offer.displayMinor !== chosen.displayMinor ||
         offer.displayBasis !== chosen.displayBasis ||
         offer.currencyCode !== chosen.currencyCode ||
@@ -183,8 +190,13 @@ const selectionOutcome = (
         tax.chargeRef === chargeRef &&
         tax.currencyCode === price.currencyCode &&
         tax.displayMode === price.displayMode;
-      const shipping =
-        verified && tax.purchaseTaxTotal !== undefined ? { ...price, purchaseTaxTotal: tax.purchaseTaxTotal } : price;
+      const shipping = verified
+        ? {
+            ...price,
+            ...(tax.checkoutNetTax === undefined ? {} : { checkoutNetTax: tax.checkoutNetTax }),
+            ...(tax.purchaseTaxTotal === undefined ? {} : { purchaseTaxTotal: tax.purchaseTaxTotal }),
+          }
+        : null;
       return {
         evidence: [
           ...base.evidence,
@@ -196,7 +208,7 @@ const selectionOutcome = (
         offers: base.offers,
         phoneRequired: offer.requiresPhone,
         problems: verified ? [] : [{ field: 'terms', reason: 'UNAVAILABLE' }],
-        shipping: verified ? shipping : null,
+        shipping,
       };
     },
   });

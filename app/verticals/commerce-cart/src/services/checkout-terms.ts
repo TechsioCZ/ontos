@@ -5,8 +5,8 @@
  * Checkout prices nothing and decides no Tax. It composes the amounts the owners stated, each exactly once and in its
  * own source basis (#921): the Pricing Result before Tax (#898, #901, with every Promotion effect Pricing already
  * applied, #2131), the merchandise Tax and the customer display mode TAX verified for exactly those terms (#1958, #2284),
- * and the Delivery price with its own basis and TAX’s whole-purchase total. Only the VAT of NET amounts is added; VAT already inside a GROSS
- * amount is never added again. Nothing is rounded, converted, estimated from a rate or derived from a status.
+ * and the Delivery price with its own source basis and TAX’s whole-purchase total. The shared payable rule uses
+ * exact NET contributions, never the rounded merchandise preview or a rate inferred from the display mode.
  *
  * Terms that the owners' statements do not prove are not composed: no amount, a display mode or Tax TAX did not verify,
  * a Delivery price in another mode (#2397 forbids a second switch), another currency, or a line set that is not the
@@ -15,7 +15,10 @@
 import type { CartCurrentRead } from '@app/commerce-cart-contracts/domain/cart-evaluation';
 import { CheckoutTermsSchema } from '@app/commerce-cart-contracts/domain/checkout';
 import type { CheckoutTerms } from '@app/commerce-cart-contracts/domain/checkout';
+import { purchasePayable } from '@app/commerce-cart-finalization-contracts/domain/purchase-payable';
+import { decimalSumEquals } from '@app/pricing-contracts/domain/exact-decimal';
 import { Option, Schema } from 'effect';
+import type { CheckoutPurchaseTax } from './checkout-choices-owners.ts';
 
 type OpenCartRead = Extract<CartCurrentRead, { readonly state: 'OPEN_CART' }>;
 type DisplayMode = CheckoutTerms['displayMode'];
@@ -23,55 +26,27 @@ type DisplayMode = CheckoutTerms['displayMode'];
 /** The customer-charged Delivery price the owner issued, in its own basis, with the Tax for the whole purchase. */
 export interface CheckoutShippingPrice {
   readonly amount: string;
+  readonly amountBasis: 'NET' | 'GROSS';
+  readonly checkoutNetTax?: CheckoutPurchaseTax['checkoutNetTax'];
   readonly currencyCode: string;
   /** The basis of `amount`; it must be the very mode TAX verified for the goods (#2284, #2397). */
   readonly displayMode: DisplayMode;
-  /** TAX rounds all supplies together. Never add two independently rounded taxes. */
+  /** TAX publishes the VAT for the complete purchase, including Delivery. */
   readonly purchaseTaxTotal?: string | undefined;
+  /** Delivery's original charge, before display conversion. */
+  readonly sourceAmount: string;
 }
 
 const NON_NEGATIVE_DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d+)?$/u;
 
-interface Decimal {
-  readonly coefficient: bigint;
-  readonly scale: number;
-}
-
-const parseDecimal = (value: string): Option.Option<Decimal> => {
-  if (!NON_NEGATIVE_DECIMAL.test(value)) {
+/** Only published whole hellers are money. Higher precision is reserved for exact TAX contributions. */
+const minorOf = (amount: string): Option.Option<bigint> => {
+  if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/u.test(amount)) {
     return Option.none();
   }
-  const [integer = '0', fraction = ''] = value.split('.');
-  return Option.some({ coefficient: BigInt(`${integer}${fraction}`), scale: fraction.length });
+  const [whole, fraction = ''] = amount.split('.');
+  return Option.some(BigInt(`${whole}${fraction.padEnd(2, '0')}`));
 };
-
-const aligned = ({ coefficient, scale }: Decimal, target: number): bigint =>
-  coefficient * 10n ** BigInt(target - scale);
-
-const formatDecimal = ({ coefficient, scale }: Decimal): string => {
-  if (scale === 0) {
-    return coefficient.toString();
-  }
-  const digits = coefficient.toString().padStart(scale + 1, '0');
-  return `${digits.slice(0, -scale)}.${digits.slice(-scale)}`;
-};
-
-/** The exact sum of non-negative decimal amounts at the widest stated scale; none when any is not one. */
-const exactSum = (values: readonly string[]): Option.Option<string> =>
-  Option.all(values.map(parseDecimal)).pipe(
-    Option.map((decimals) => {
-      const scale = Math.max(0, ...decimals.map((value) => value.scale));
-      return formatDecimal({ coefficient: decimals.reduce((sum, value) => sum + aligned(value, scale), 0n), scale });
-    }),
-  );
-
-const sameAmount = (left: string, right: string): boolean =>
-  Option.all([parseDecimal(left), parseDecimal(right)]).pipe(
-    Option.exists(([first, second]) => {
-      const scale = Math.max(first.scale, second.scale);
-      return aligned(first, scale) === aligned(second, scale);
-    }),
-  );
 
 type AmountsRead = NonNullable<OpenCartRead['amounts']>;
 
@@ -102,81 +77,100 @@ const linesOf = (cart: OpenCartRead, lines: AmountsRead['lines']): Option.Option
   );
 };
 
-/** What TAX verified for the goods of these terms: the display mode and, for a VAT-payer seller, the merchandise Tax. */
-type MerchandiseTax =
-  | { readonly displayMode: 'NO_TAX_ADDED' }
-  | { readonly displayMode: 'GROSS' | 'NET'; readonly tax: string };
-
-/** The merchandise Tax TAX verified, when it agrees with the display mode TAX stated with it. */
-const merchandiseTaxOf = ({ currencyCode, displayMode, tax }: AmountsRead): Option.Option<MerchandiseTax> => {
-  if (displayMode === undefined || tax === undefined) {
-    return Option.none();
+const verifiedMode = ({ currencyCode, displayMode, tax }: AmountsRead): DisplayMode | undefined => {
+  if (tax === undefined || displayMode === undefined) {
+    return undefined;
   }
   if (tax.kind === 'SELLER_NOT_VAT_PAYER') {
-    // A seller who is no VAT payer adds no Tax and claims no 0 % rate (ADR-0029 Q02).
-    return displayMode === 'NO_TAX_ADDED' ? Option.some({ displayMode }) : Option.none();
+    return displayMode === 'NO_TAX_ADDED' ? displayMode : undefined;
   }
-  return displayMode !== 'NO_TAX_ADDED' && tax.currencyCode === currencyCode
-    ? Option.some({ displayMode, tax: tax.amount })
-    : Option.none();
+  return displayMode !== 'NO_TAX_ADDED' && tax.currencyCode === currencyCode && NON_NEGATIVE_DECIMAL.test(tax.amount)
+    ? displayMode
+    : undefined;
 };
 
 type Totals = Pick<CheckoutTerms, 'goods' | 'payable' | 'tax'>;
 
-/** Goods, Tax and payable for one display mode, each owner amount added exactly once (#921, ADR-0029). */
-const totalsOf = (
-  merchandise: MerchandiseTax,
-  preTaxGoods: string,
-  shipping: CheckoutShippingPrice,
-): Option.Option<Totals> => {
-  if (merchandise.displayMode === 'NO_TAX_ADDED') {
-    // No Tax exists: a Delivery Tax stated for a seller who is no VAT payer contradicts TAX and proves nothing.
-    return shipping.purchaseTaxTotal === undefined
-      ? exactSum([preTaxGoods, shipping.amount]).pipe(Option.map((payable) => ({ goods: preTaxGoods, payable })))
-      : Option.none();
+const displayAmount = (minor: bigint, preserveFraction: boolean) => {
+  if (!preserveFraction && minor % 100n === 0n) {
+    return (minor / 100n).toString();
   }
-  // VAT must be stated for the whole purchase even when the displayed prices already include it.
-  const tax = shipping.purchaseTaxTotal;
-  if (tax === undefined) {
+  const digits = minor.toString().padStart(3, '0');
+  return `${digits.slice(0, -2)}.${digits.slice(-2)}`;
+};
+
+/** Display is a projection of the payable. It must reconcile with the source charge in the mode TAX verified. */
+const totalsOf = (goodsNet: string, lineCount: number, shipping: CheckoutShippingPrice): Option.Option<Totals> => {
+  const { amount, amountBasis, displayMode, purchaseTaxTotal: tax, sourceAmount } = shipping;
+  if ((displayMode === 'NO_TAX_ADDED') !== (tax === undefined)) {
     return Option.none();
   }
-  if (merchandise.displayMode === 'NET') {
-    return exactSum([preTaxGoods, shipping.amount, tax]).pipe(
-      Option.map((payable) => ({ goods: preTaxGoods, payable, tax })),
-    );
+  const amounts = Option.all({
+    goodsNetMinor: minorOf(goodsNet),
+    shippingMinor: minorOf(sourceAmount),
+    shown: minorOf(amount),
+    vat: minorOf(tax ?? '0'),
+  });
+  if (Option.isNone(amounts)) {
+    return Option.none();
   }
-  // GROSS shipping already includes VAT. The whole-purchase VAT is disclosed once, never added again.
-  return exactSum([preTaxGoods, merchandise.tax]).pipe(
-    Option.flatMap((goods) =>
-      exactSum([goods, shipping.amount]).pipe(Option.map((payable) => ({ goods, payable, tax }))),
-    ),
-  );
+  const { goodsNetMinor, shippingMinor, shown, vat } = amounts.value;
+  const total = purchasePayable({
+    amountBasis,
+    checkoutNetTax: shipping.checkoutNetTax ?? [],
+    goodsNetMinor,
+    lineCount,
+    purchaseTaxMinor: tax === undefined ? undefined : vat,
+    shippingMinor,
+  });
+  if (Option.isNone(total)) {
+    return Option.none();
+  }
+  const { includedShippingTaxMinor, payableMinor } = total.value;
+  const payable = displayAmount(payableMinor, goodsNet.includes('.') || amount.includes('.'));
+  if (displayMode !== 'GROSS') {
+    if (shown !== shippingMinor - includedShippingTaxMinor) {
+      return Option.none();
+    }
+    return Option.some(tax === undefined ? { goods: goodsNet, payable } : { goods: goodsNet, payable, tax });
+  }
+  const goodsMinor = payableMinor - shown;
+  if (
+    (amountBasis === 'GROSS' || shippingMinor === 0n ? shown !== shippingMinor : shown < shippingMinor) ||
+    goodsMinor < goodsNetMinor ||
+    tax === undefined
+  ) {
+    return Option.none();
+  }
+  return Option.some({ goods: displayAmount(goodsMinor, goodsNet.includes('.')), payable, tax });
 };
 
 const isCheckoutTerms = Schema.is(CheckoutTermsSchema);
 
-const shippingIsDecimal = ({ amount, purchaseTaxTotal }: CheckoutShippingPrice): boolean =>
-  Option.isSome(parseDecimal(amount)) &&
-  (purchaseTaxTotal === undefined || Option.isSome(parseDecimal(purchaseTaxTotal)));
-
 const termsOf = (cart: OpenCartRead, shipping: CheckoutShippingPrice): Option.Option<CheckoutTerms> => {
   const { amounts } = cart;
-  if (amounts === undefined || shipping.currencyCode !== amounts.currencyCode || !shippingIsDecimal(shipping)) {
+  if (amounts === undefined || shipping.currencyCode !== amounts.currencyCode) {
     return Option.none();
   }
-  return Option.all({ lines: linesOf(cart, amounts.lines), merchandise: merchandiseTaxOf(amounts) }).pipe(
-    Option.flatMap(({ lines, merchandise }) => {
+  const displayMode = verifiedMode(amounts);
+  if (displayMode === undefined || displayMode !== shipping.displayMode) {
+    return Option.none();
+  }
+  return linesOf(cart, amounts.lines).pipe(
+    Option.flatMap((lines) => {
       // Pricing's own algebra: the published lines sum exactly to its pre-Tax total; anything else is not its statement.
-      const balanced = exactSum(lines.map(({ amount }) => amount)).pipe(
-        Option.exists((sum) => sameAmount(sum, amounts.total)),
-      );
-      if (!balanced || shipping.displayMode !== merchandise.displayMode) {
+      const lineAmounts = lines.map(({ amount }) => amount);
+      const balanced =
+        NON_NEGATIVE_DECIMAL.test(amounts.total) &&
+        lineAmounts.every((amount) => NON_NEGATIVE_DECIMAL.test(amount)) &&
+        decimalSumEquals(amounts.total, lineAmounts);
+      if (!balanced) {
         return Option.none();
       }
-      return totalsOf(merchandise, amounts.total, shipping).pipe(
+      return totalsOf(amounts.total, lines.length, shipping).pipe(
         Option.map((totals): CheckoutTerms => ({
           currencyCode: amounts.currencyCode,
-          displayMode: merchandise.displayMode,
+          displayMode,
           lines,
           shipping: shipping.amount,
           ...totals,

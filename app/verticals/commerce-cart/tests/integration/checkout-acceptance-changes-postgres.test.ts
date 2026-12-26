@@ -6,6 +6,7 @@ import {
   checkoutWorld,
   completeChoices,
   everyOwnerAnswers,
+  grossPurchaseTax,
   guestActor,
   guestPrice,
   homeDelivery,
@@ -27,7 +28,7 @@ import type { AuthorityPlan, ChoiceOwnersPlan, PricePlan } from '../support/chec
 const sendableReview = (choices = completeChoices) => ({ choices, kind: 'REVIEW' }) as const;
 
 it.live(
-  '1 210 + 99 becoming 1 200 + 109 CZK (same 1 309 total) needs one confirmation showing both changes; consent does not submit and is not asked twice (#2176, #2134)',
+  '1 210 + 99 becoming 1 199.99 + 109.01 CZK (same 1 309 total) needs one confirmation showing both changes; consent does not submit and is not asked twice (#2176, #2134)',
   () =>
     Effect.gen(function* sameTotalOtherComponents() {
       const w = yield* checkoutWorld();
@@ -41,16 +42,16 @@ it.live(
         terms: { goods: '1210', payable: '1309.00', shipping: '99.00' },
       });
 
-      // Pricing now proposes 1 200 CZK GROSS (a material change it classified) and Delivery 109 CZK in a new revision.
+      // 991.73 NET plus 208.2633 VAT rounds to 1 199.99 GROSS. The new Delivery revision offsets the change.
       const changed: PricePlan = {
         changedFrom: guestPrice.id,
-        id: 'gross-1200',
-        lineNetMinor: 99_174,
+        id: 'gross-1199-99',
+        lineNetMinor: 99_173,
         tax: { displayMode: 'GROSS', taxMinor: 20_826 },
       };
       const owners = everyOwnerAnswers({
-        minor: 10_900,
-        purchaseTax: { displayMode: 'GROSS', evidenceRef: 'tax:fixture:changed', purchaseTaxTotal: '227.18' },
+        minor: 10_901,
+        purchaseTax: grossPurchaseTax('tax:fixture:changed', '208.2633', '227.18'),
         revision: 'offer-revision-2',
       });
       const attempt = yield* w.checkout({
@@ -67,7 +68,7 @@ it.live(
         canSubmit: false,
         previousTerms: { goods: '1210', payable: '1309.00', shipping: '99.00' },
         priceConsentRequired: true,
-        terms: { goods: '1200.00', payable: '1309.00', shipping: '109.00' },
+        terms: { goods: '1199.99', payable: '1309.00', shipping: '109.01' },
       });
       expect(dialog.reviewId).not.toBe(before.reviewId);
       expect(yield* w.stored(cart.cartId)).toMatchObject({ cart: [{ revision: 1, status: 'OPEN' }], submissions: [] });
@@ -132,7 +133,7 @@ it.live('a drop of the goods price and a Delivery-only increase each need their 
         // Goods 1 210 -> 1 100 CZK GROSS, delivery unchanged: VAT 190.91 + 17.18.
         owners: everyOwnerAnswers({
           minor: 9900,
-          purchaseTax: { displayMode: 'GROSS', evidenceRef: 'tax:fixture:drop', purchaseTaxTotal: '208.09' },
+          purchaseTax: grossPurchaseTax('tax:fixture:drop', '190.9089', '208.09'),
         }),
         price: {
           changedFrom: guestPrice.id,
@@ -146,7 +147,7 @@ it.live('a drop of the goods price and a Delivery-only increase each need their 
         // Goods unchanged, delivery 99 -> 119 CZK GROSS: VAT 210.00 + 20.65.
         owners: everyOwnerAnswers({
           minor: 11_900,
-          purchaseTax: { displayMode: 'GROSS', evidenceRef: 'tax:fixture:delivery', purchaseTaxTotal: '230.65' },
+          purchaseTax: grossPurchaseTax('tax:fixture:delivery', '210', '230.65'),
           revision: 'offer-revision-2',
         }),
         price: guestPrice,
@@ -208,7 +209,7 @@ it.live(
       expect(changed.revision).toBe(2);
       const owners = everyOwnerAnswers({
         minor: 9900,
-        purchaseTax: { displayMode: 'GROSS', evidenceRef: 'tax:fixture:two', purchaseTaxTotal: '437.18' },
+        purchaseTax: grossPurchaseTax('tax:fixture:two', '420', '437.18'),
       });
 
       // Tab A still holds revision 1 and its review: the Cart moved, so nothing is submitted.
