@@ -31,6 +31,9 @@ let pendingQuote: {
   result: PromiseWithResolvers<number>;
 } | null = null;
 
+const recommendationRequests = () =>
+  network.requests.filter((request) => new URL(request.url).pathname === recommendationsPath);
+
 const holdQuote = () => {
   const result = Promise.withResolvers<number>();
   pendingQuote = { result };
@@ -250,6 +253,23 @@ const addressActions = () => [
 ];
 
 describe("checkout cart composition", () => {
+  it("prices the signed-in cart before starting optional customer price reads", async () => {
+    seedCart();
+    accountEmail = "customer@example.test";
+    const release = holdQuote();
+    recommendations = Promise.withResolvers<Response>();
+    try {
+      await renderCart(true);
+      await waitFor(() => expect(pendingQuote?.cart?.lines).toHaveLength(1));
+      expect(recommendationRequests()).toHaveLength(0);
+      release();
+      await waitFor(() => required(deliveryLink));
+      await waitFor(() => expect(recommendationRequests()).toHaveLength(1));
+    } finally {
+      recommendations.resolve(new Response(null, { status: 503 }));
+      recommendations = null;
+    }
+  });
   it("shows the verified cart and enables checkout while recommendations are stalled", async () => {
     seedCart();
     sessionStorage.setItem("sf-checkout-guest", "true");
@@ -258,11 +278,8 @@ describe("checkout cart composition", () => {
       await renderCart(true);
       await waitFor(() => required(deliveryLink));
       expect(screen.getAllByRole("spinbutton")).toHaveLength(1);
-      const requests = network.requests.filter(
-        (request) => new URL(request.url).pathname === recommendationsPath,
-      );
-      expect(requests).toHaveLength(1);
-      expect(requests[0].headers.get("x-akros-market-locale")).toBe("cs");
+      await waitFor(() => expect(recommendationRequests()).toHaveLength(1));
+      expect(recommendationRequests()[0].headers.get("x-akros-market-locale")).toBe("cs");
     } finally {
       recommendations.resolve(new Response(null, { status: 503 }));
       recommendations = null;
@@ -391,9 +408,7 @@ describe("checkout cart composition", () => {
   it("hides the summary and checkout action when the cart is empty", async () => {
     await renderCart();
     expect(screen.queryByRole("table")).toBeNull();
-    expect(
-      network.requests.some((request) => new URL(request.url).pathname === recommendationsPath),
-    ).toBe(false);
+    expect(recommendationRequests()).toHaveLength(0);
     expect(document.querySelector("[data-sf-checkout-summary]")).toBeNull();
     expect(document.querySelector('a[href="/cs/kosik/doprava-platba"]')).toBeNull();
     await waitFor(() =>

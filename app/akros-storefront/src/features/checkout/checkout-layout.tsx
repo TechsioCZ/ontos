@@ -116,9 +116,10 @@ const CheckoutStepContent = ({
   );
 };
 
-const hasVerifiedPrices = (quote: ReturnType<typeof useCartQuote>) =>
-  quote?.enabled !== true ||
-  (quote.status === "ready" && quote.quote?.canCheckout === true && !quote.quote.priceChanged);
+const canAdvanceWithQuote = (quote: ReturnType<typeof useCartQuote>) =>
+  quote?.canContinue !== false &&
+  (quote?.enabled !== true ||
+    (quote.status === "ready" && quote.quote?.canCheckout === true && !quote.quote.priceChanged));
 
 const CheckoutNavigation = ({ step }: { step: number }) => {
   const cs = useDictionary();
@@ -134,7 +135,7 @@ const CheckoutNavigation = ({ step }: { step: number }) => {
     hasUnconfirmedOrder,
     ready,
   } = useCheckout();
-  const cartBlocked = !hasVerifiedPrices(quote) || quote?.canContinue === false;
+  const cartBlocked = !canAdvanceWithQuote(quote);
   if (!ready || cart.lines.length === 0 || hasUnconfirmedOrder || step !== 0) {
     return null;
   }
@@ -200,7 +201,8 @@ const CheckoutNavigation = ({ step }: { step: number }) => {
 
 const isCards = Schema.is(Schema.mutable(Schema.Array(CatalogProductSummarySchema)));
 
-// Only a visible, nonempty checkout asks for cross-sells. The quote and the cart never wait for them.
+// A recommendation can price hundreds of variants through the same portal as the cart.
+// Give the first quote priority, then keep the cards mounted across quantity changes.
 const CheckoutRecommendations = ({ step }: { step: number }) => {
   const cs = useDictionary();
   const [recommendations, setRecommendations] = useState<CatalogProductSummary[]>([]);
@@ -290,7 +292,7 @@ export const CheckoutLayout = ({ children }: { children: ReactNode }) => {
     storageError,
     submitted,
   } = useCheckout();
-  const canAdvance = !pendingCut && hasVerifiedPrices(quote) && quote?.canContinue !== false;
+  const canAdvance = !pendingCut && canAdvanceWithQuote(quote);
   const canCheckout = !pendingCut && (accountEmail !== null || guestCheckout);
   const step = Math.max(
     0,
@@ -381,7 +383,7 @@ export const CheckoutLayout = ({ children }: { children: ReactNode }) => {
               {children}
             </CheckoutStepContent>
             <CheckoutNavigation step={step} />
-            {showCartDetails && <CheckoutRecommendations step={step} />}
+            {showCartDetails && quote?.lastQuote && <CheckoutRecommendations step={step} />}
           </div>
           {ready && (
             <div className="order-2 grid min-w-0 gap-(--dimension-16) 2xl:order-none">
