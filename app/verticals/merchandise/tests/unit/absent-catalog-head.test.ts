@@ -16,6 +16,7 @@ import { MerchandiseRevisionConflict } from '../../shared/errors/merchandise-rev
 import { PLAYGROUND_COMPANY, PLAYGROUND_TENANT } from '../../shared/domain/playground-catalog-bootstrap.ts';
 import { merchandiseRelations } from '../../src/database/schema.ts';
 import { assertMerchandiseSearchPublished } from '../../src/services/catalog-publication.ts';
+import { storefrontProducts } from '../../src/services/merchandise-queries.ts';
 import { EMPTY_CATALOG_HEAD, lockHeadForWrite } from '../../src/services/merchandise-store.ts';
 import { persistenceService } from '../../src/services/persistence.service.ts';
 import { TEST_FETCHED_TAX } from '../support/tax-fixtures.ts';
@@ -42,6 +43,9 @@ const probesRole = (targets: readonly Node[]) => {
   const [first] = targets;
   return targets.length === 1 && first !== undefined && 'ResTarget' in first && first.ResTarget.name === 'role';
 };
+
+const readsJoinedPage = (statement: Node) =>
+  'SelectStmt' in statement && (statement.SelectStmt.fromClause ?? []).some((source) => 'JoinExpr' in source);
 
 interface StoredHead {
   readonly checkpoint: { readonly status: string } | null;
@@ -87,6 +91,17 @@ const harness = (options: { readonly concurrentWinner?: boolean; readonly initia
               }
               head ??= { checkpoint: null, revision: 0 };
               return Effect.succeed([]);
+            }
+            if (readsJoinedPage(statement)) {
+              // Empty storefront page with count and head in its own snapshot.
+              return Effect.succeed([
+                {
+                  head: { homepageFeaturedProductIds: [], revision: 0 },
+                  ...Object.fromEntries(targets.slice(1, -2).map((_, i) => [`column${i}`, null])),
+                  taxRates: null,
+                  total: 0,
+                },
+              ]);
             }
             if (readsTable(statement, 'catalog_heads')) {
               // Values mode follows SELECT order: aiChanges, bootstrapCheckpoint, homepageFeaturedProductIds, revision,
@@ -134,6 +149,21 @@ const lockedReads = (statements: readonly Node[]) =>
         (clause) => 'LockingClause' in clause && clause.LockingClause.strength === 'LCS_FORUPDATE',
       ),
   );
+
+it.effect('a search reads the head, page and its leaf evidence in one nonlocking statement', () =>
+  Effect.gen(function* searchSnapshot() {
+    for (const q of ['needle', '   ']) {
+      const { db, statements } = yield* harness();
+      const page = yield* db.transaction((tx) => storefrontProducts(tx, store, { query: { fields: 'card', q } }));
+      expect(page.total).toBe(0);
+      const reads = statements.filter((stmt) => 'SelectStmt' in stmt);
+      expect(reads).toHaveLength(1);
+      expect(reads[0]?.SelectStmt.lockingClause).toBeUndefined();
+      expect(JSON.stringify(reads[0]).includes('originalPriceMinor')).toBe(q === 'needle');
+      expect(headInserts(statements)).toHaveLength(0);
+    }
+  }),
+);
 
 it.effect('creates a missing head at revision 0 inside the write, then holds its lock', () =>
   Effect.gen(function* firstWrite() {

@@ -7,7 +7,7 @@ import type {
 } from '@app/core-runtime';
 import { CoreSearchWorkerSnapshot } from '@app/core-runtime';
 import type { SQL } from 'drizzle-orm';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Context, Effect, Layer, Option } from 'effect';
 
 import { makePartyRef } from '../../shared/domain/identity-contracts.ts';
@@ -62,35 +62,60 @@ const period = ({ validFrom, validTo }: { readonly validFrom: Date; readonly val
         validTo: validTo.toISOString(),
       };
 
-const readIdentities = Effect.fn('PartySearchProjectionSourceService.readIdentities')(
-  (executor: CoreSearchSnapshotReadExecutor, tenantId: string) =>
-    executor
-      .select({
-        archivedAt: parties.archivedAt,
-        displayName: parties.currentDisplayName,
-        partyId: parties.partyId,
-        tenantId: parties.tenantId,
-      })
-      .from(parties)
-      .where(eq(parties.tenantId, tenantId))
-      .pipe(
-        Effect.mapError(unavailable),
-        Effect.flatMap((records) =>
-          executor
-            .select({
-              aliasPartyId: partyAliases.aliasPartyId,
-              canonicalPartyId: partyAliases.canonicalPartyId,
-              tenantId: partyAliases.tenantId,
-            })
-            .from(partyAliases)
-            .where(eq(partyAliases.tenantId, tenantId))
-            .pipe(
-              Effect.mapError(unavailable),
-              Effect.map((aliases) => ({ aliases, records })),
-            ),
-        ),
+// Follow the changed Party to its root, then include every branch merged into that root. UNION stops
+// cycles; the owner resolver below still rejects a cycle or a missing canonical record in the snapshot.
+const familyAliasIds = (tenantId: string, seeds: readonly string[]) => sql`(
+  with recursive ancestors(id) as (
+    select unnest(array[${sql.join(
+      seeds.map((id) => sql`${id}::uuid`),
+      sql`, `,
+    )}]::uuid[])
+    union
+    select edge.canonical_party_id from ${partyAliases} edge
+      join ancestors on edge.alias_party_id = ancestors.id where edge.tenant_id = ${tenantId}::uuid
+  ), family(id) as (
+    select id from ancestors
+    union
+    select edge.alias_party_id from ${partyAliases} edge
+      join family on edge.canonical_party_id = family.id where edge.tenant_id = ${tenantId}::uuid
+  ) select id from family
+)`;
+
+const readIdentities = Effect.fn('PartySearchProjectionSourceService.readIdentities')(function* readIdentities(
+  executor: CoreSearchSnapshotReadExecutor,
+  tenantId: string,
+  seeds: readonly string[] | undefined,
+) {
+  const aliases = yield* executor
+    .select({
+      aliasPartyId: partyAliases.aliasPartyId,
+      canonicalPartyId: partyAliases.canonicalPartyId,
+      tenantId: partyAliases.tenantId,
+    })
+    .from(partyAliases)
+    .where(
+      and(
+        eq(partyAliases.tenantId, tenantId),
+        seeds === undefined ? undefined : inArray(partyAliases.aliasPartyId, familyAliasIds(tenantId, seeds)),
       ),
-);
+    )
+    .pipe(Effect.mapError(unavailable));
+  const ids =
+    seeds === undefined
+      ? undefined
+      : new Set([...seeds, ...aliases.flatMap((edge) => [edge.aliasPartyId, edge.canonicalPartyId])]);
+  const records = yield* executor
+    .select({
+      archivedAt: parties.archivedAt,
+      displayName: parties.currentDisplayName,
+      partyId: parties.partyId,
+      tenantId: parties.tenantId,
+    })
+    .from(parties)
+    .where(and(eq(parties.tenantId, tenantId), ids === undefined ? undefined : inArray(parties.partyId, [...ids])))
+    .pipe(Effect.mapError(unavailable));
+  return { aliases, records };
+});
 
 const readFacts = Effect.fn('PartySearchProjectionSourceService.readFacts')((
   executor: CoreSearchSnapshotReadExecutor,
@@ -229,9 +254,10 @@ const readScopedCounterparties = Effect.fn('PartySearchProjectionSourceService.r
           eq(counterpartyRolePeriods.state, 'ACTIVE'),
         ),
       );
+    const rolesById = Map.groupBy(roles, (role) => role.counterpartyId);
     return selected.map((row): PartySearchSourceCounterpartyRecord => ({
       ...row,
-      roles: roles.flatMap((role): PartySearchSourceCounterparty['rolePeriods'] =>
+      roles: (rolesById.get(row.counterpartyId) ?? []).flatMap((role): PartySearchSourceCounterparty['rolePeriods'] =>
         role.counterpartyId === row.counterpartyId &&
         role.tenantId === snapshot.tenantId &&
         role.legalEntityId === legalEntityId &&
@@ -290,17 +316,22 @@ const readCanonicalProjection = Effect.fn('PartySearchProjectionSourceService.re
     if (snapshot.tenantId !== context.tenantId) {
       return yield* unavailable();
     }
-    const { records, aliases } = yield* snapshot.tenant((executor) => readIdentities(executor, snapshot.tenantId));
+    const selected = 'counterpartyId' in target ? yield* readCounterparties(snapshot, target, []) : undefined;
+    const seeds = 'partyId' in target ? [target.partyId] : selected?.map(({ partyId }) => partyId);
+    const { records, aliases } = yield* snapshot.tenant((executor) =>
+      readIdentities(executor, snapshot.tenantId, seeds),
+    );
     if (
       records.some((row) => row.tenantId !== snapshot.tenantId) ||
       aliases.some((row) => row.tenantId !== snapshot.tenantId)
     ) {
       return yield* unavailable();
     }
+    const aliasesById = new Map(aliases.map((alias) => [alias.aliasPartyId, alias]));
+    const partyIds = new Set(records.map((row) => row.partyId));
     const resolver = makePartyAliasResolutionService({
-      findAlias: (_tenantId, id) =>
-        Effect.succeed(Option.fromNullishOr(aliases.find((alias) => alias.aliasPartyId === id))),
-      partyExists: (_tenantId, id) => Effect.succeed(records.some((row) => row.partyId === id)),
+      findAlias: (_tenantId, id) => Effect.succeed(Option.fromNullishOr(aliasesById.get(id))),
+      partyExists: (_tenantId, id) => Effect.succeed(partyIds.has(id)),
     });
     const canonicalIdEntries = yield* Effect.forEach(
       records,
@@ -316,7 +347,7 @@ const readCanonicalProjection = Effect.fn('PartySearchProjectionSourceService.re
     const initialFamily = records.flatMap((row) =>
       wanted.has(canonicalIds.get(row.partyId) ?? '') ? [row.partyId] : [],
     );
-    const contexts = yield* readCounterparties(snapshot, target, initialFamily);
+    const contexts = selected ?? (yield* readCounterparties(snapshot, target, initialFamily));
     if (contexts.some((row) => !canonicalIds.has(row.partyId))) {
       return yield* unavailable();
     }
@@ -335,8 +366,11 @@ const readCanonicalProjection = Effect.fn('PartySearchProjectionSourceService.re
         family.map((row) => row.partyId),
       ),
     );
+    const contacts = Map.groupBy(facts.contacts, (fact) => fact.partyId);
+    const identifiers = Map.groupBy(facts.identifiers, (fact) => fact.partyId);
+    const members = Map.groupBy(family, (row) => canonicalIds.get(row.partyId));
     const identity = (row: (typeof records)[number]): PartySearchSourceIdentity => ({
-      contacts: facts.contacts.flatMap((fact) =>
+      contacts: (contacts.get(row.partyId) ?? []).flatMap((fact) =>
         fact.tenantId === snapshot.tenantId &&
         fact.partyId === row.partyId &&
         fact.state === 'ACTIVE' &&
@@ -356,7 +390,7 @@ const readCanonicalProjection = Effect.fn('PartySearchProjectionSourceService.re
           : [],
       ),
       displayName: row.displayName,
-      identifiers: facts.identifiers.flatMap((fact) =>
+      identifiers: (identifiers.get(row.partyId) ?? []).flatMap((fact) =>
         fact.tenantId === snapshot.tenantId && fact.partyId === row.partyId && fact.state === 'ACTIVE' && fact.isCurrent
           ? [{ state: fact.state, value: fact.value, ...period(fact) }]
           : [],
@@ -385,10 +419,8 @@ const readCanonicalProjection = Effect.fn('PartySearchProjectionSourceService.re
           ? [
               {
                 ...identity(row),
-                aliases: family.flatMap((alias) =>
-                  alias.partyId !== row.partyId && canonicalIds.get(alias.partyId) === row.partyId
-                    ? [identity(alias)]
-                    : [],
+                aliases: (members.get(row.partyId) ?? []).flatMap((alias) =>
+                  alias.partyId === row.partyId ? [] : [identity(alias)],
                 ),
                 archived: row.archivedAt !== null,
               },

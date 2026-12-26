@@ -44,6 +44,8 @@ type GovernVariantAxesServices = VariantAxisPersistence & {
   ) => Effect.Effect<void, CatalogOpenSelectionImpactUnavailable, SecureRandom.SecureRandom>;
 };
 
+const initializesAxes = (payload: GovernVariantAxesPayload) => payload.classification?.kind === 'AXIS_INITIALIZATION';
+
 export const handleGovernVariantAxes = Effect.fn('GovernVariantAxesAction.handle')(function* handleGovernVariantAxes(
   payload: GovernVariantAxesPayload,
   context: ActionHandlerContext<typeof domainEvents, GovernVariantAxesServices>,
@@ -85,7 +87,7 @@ export const handleGovernVariantAxes = Effect.fn('GovernVariantAxesAction.handle
   );
   // Initialization replaces no governed combination; persistence proves the fresh DRAFT/empty basis under lock.
   // Changing an existing basis still requires the complete Cart-owned population, never an inferred empty one.
-  if (!Schema.is(Schema.Struct({ kind: Schema.Literal('AXIS_INITIALIZATION') }))(payload.classification)) {
+  if (!initializesAxes(payload)) {
     yield* context.services.assessOpenSelectionImpact(payload.productRef).pipe(
       Effect.mapError(
         (failure) =>
@@ -157,21 +159,19 @@ export const handleGovernVariantAxes = Effect.fn('GovernVariantAxesAction.handle
 });
 
 const governVariantAxesActionServices = Effect.fn('GovernVariantAxesAction.services')(
-  function* makeGovernVariantAxesServices(
+  (
     transaction: Parameters<ActionServiceFactory<never>>[0],
     {
-      population: preparedPopulation,
+      population,
       scope,
     }: {
-      readonly population?: CartOpenSelectionPopulationPort | undefined;
+      readonly population: CartOpenSelectionPopulationPort | undefined;
       readonly scope: Parameters<ActionServiceFactory<never>>[1];
     },
-  ) {
-    const openSelections =
-      preparedPopulation ?? Option.getOrUndefined(yield* cartOpenSelectionPopulationForScope(scope));
-    return {
+  ) =>
+    Effect.succeed({
       ...variantAxisPersistenceForScope(transaction, scope),
-      assessOpenSelectionImpact: catalogOpenSelectionImpactForScope(transaction, scope, openSelections).assess,
+      assessOpenSelectionImpact: catalogOpenSelectionImpactForScope(transaction, scope, population).assess,
       captureResult: (actionInvocationId: string, result: typeof GovernVariantAxesResultSchema.Type) =>
         captureCatalogActionResult(
           transaction,
@@ -192,18 +192,14 @@ const governVariantAxesActionServices = Effect.fn('GovernVariantAxesAction.servi
             return failure;
           }),
         ),
-    };
-  },
+    }),
 );
 
 const ActionDomainErrorSchema = Schema.Union([VariantAxisWriteConflict, CatalogPersistenceUnavailable]);
 
 const prepareGovernVariantAxesActionServices = Effect.fn('prepareGovernVariantAxesActionServices')(
-  function* prepareServices(
-    _payload: typeof GovernVariantAxesPayloadSchema.Type,
-    context: ActionServicePreparationContext,
-  ) {
-    const population = yield* prepareCatalogOpenSelectionPopulation(context);
+  function* prepareServices(payload: GovernVariantAxesPayload, context: ActionServicePreparationContext) {
+    const population = initializesAxes(payload) ? undefined : yield* prepareCatalogOpenSelectionPopulation(context);
     return (
       transaction: Parameters<ActionServiceFactory<never>>[0],
       scope: Parameters<ActionServiceFactory<never>>[1],
@@ -256,7 +252,12 @@ export const governVariantAxesAction = defineAction(
     schemaVersion: '1',
   },
   handleGovernVariantAxes,
-  (transaction, scope) => governVariantAxesActionServices(transaction, { scope }),
+  (transaction, scope) =>
+    cartOpenSelectionPopulationForScope(scope).pipe(
+      Effect.flatMap((source) =>
+        governVariantAxesActionServices(transaction, { population: Option.getOrUndefined(source), scope }),
+      ),
+    ),
   {
     onDecodedSuccess: ({ actionInvocationId, result, services }) => services.captureResult(actionInvocationId, result),
     prepareServices: prepareGovernVariantAxesActionServices,

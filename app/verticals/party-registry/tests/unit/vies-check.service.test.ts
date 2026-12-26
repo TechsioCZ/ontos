@@ -74,3 +74,27 @@ it.layer(mock(() => Effect.never))('VIES timeout', (suite) => {
     }),
   );
 });
+
+{
+  let calls = 0;
+  const layer = mock((request) => {
+    calls += 1;
+    return calls === 1
+      ? Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ ...identity, valid: true })))
+      : Effect.never;
+  });
+  it.layer(layer)('VIES bulk observations', (suite) => {
+    suite.effect('one stalled lookup spends only one checkout budget and preserves prior evidence', () =>
+      Effect.gen(function* bulk() {
+        const values = [dic, dic, 'CZ11111111', 'CZ22222222'];
+        const fiber = yield* prepareVies(values.map((value) => ({ identifierType: 'CZ_DIC', value }))).pipe(
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust('6 seconds');
+        const observations = yield* Fiber.join(fiber);
+        expect([...observations.values()].map(({ status }) => status)).toEqual(['VALID', 'UNAVAILABLE', 'UNAVAILABLE']);
+        expect(calls).toBe(2);
+      }),
+    );
+  });
+}

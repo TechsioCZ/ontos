@@ -62,7 +62,6 @@ import {
   decodeOrderDocument,
   EMPTY_CATALOG_HEAD,
   hydrateProducts,
-  loadHead,
   MerchandiseStoreFailure,
   storedDocumentUndecodable,
   query,
@@ -198,6 +197,7 @@ interface ProductPage {
   readonly products: readonly ProductRecord[];
   /** The rates the company sells at now, from its last sync with Tax read in the same statement as the page. */
   readonly rates: SellableVatRates;
+  readonly searchRows: readonly unknown[];
   readonly total: number;
 }
 
@@ -263,6 +263,61 @@ const decodePageTaxRates = (scope: StoreScope, stored: (typeof catalogHeads.$inf
         Effect.mapError(storedRowsFailure),
       );
 
+// ProductMetadataSchema's canonical maximum; overflow fails closed, never truncates evidence.
+const MAX_PRODUCT_VARIANTS = 1000;
+const VARIANT_SET_OVERFLOW_REASON = 'Stored variant set exceeds the catalog bound';
+
+/**
+ * The page, its active leaf evidence and the leaf prices must share a statement snapshot. An import can replace
+ * every position as soon as the statement ends. Keep the existing Czech attribution in the owner, but project only
+ * its searchable fields and compact offer inputs (never histories or whole variant documents) for this page.
+ * A product with *any* normalized rows no longer uses the old inline leaves, even when none is active.
+ */
+const searchRowsSql = (scope: StoreScope) => sql<unknown>`case when exists (
+  select 1 from ${productVariants} existing where existing.tenant_id = ${scope.tenantId}::uuid
+    and existing.legal_entity_id = ${scope.legalEntityId}::uuid and existing.product_id = ${outerProductId}
+) then (
+  select coalesce(json_agg(json_build_object(
+    'id', v.variant_id, 'name', v.name, 'sku', v.sku, 'stockOnHand', v.stock_on_hand,
+    'parameters', coalesce(v.document->'parameters', '[]'::jsonb),
+    'offer', jsonb_strip_nulls(jsonb_build_object(
+      'priceMinor', v.price_minor, 'unit', v.document->'unit', 'sourceUnit', v.document->'sourceUnit',
+      'imageSrc', v.document->'imageSrc', 'minimumQuantity', v.document->'minimumQuantity',
+      'orderQuantityMode', v.document->'orderQuantityMode', 'originalPriceMinor', v.document->'originalPriceMinor',
+      'packageQuantity', v.document->'packageQuantity',
+      'priceTiers', (select json_agg(json_build_object(
+        'minimumQuantity', t.minimum_quantity, 'priceExcludingVatMinor', t.price_excluding_vat_minor,
+        'priceMinor', t.price_minor) order by t.position) from ${priceTiers} t
+        where t.tenant_id = v.tenant_id and t.legal_entity_id = v.legal_entity_id
+          and t.product_id = v.product_id and t.variant_position = v.position)
+    ))) order by v.position), '[]'::json)
+  from (select position, tenant_id, legal_entity_id, product_id, variant_id, name, sku,
+      stock_on_hand, price_minor, document from ${productVariants}
+    where tenant_id = ${scope.tenantId}::uuid and legal_entity_id = ${scope.legalEntityId}::uuid
+      and product_id = ${outerProductId} and active and variant_id is not null and price_minor is not null
+    order by position limit ${MAX_PRODUCT_VARIANTS + 1}) v
+) else (
+  select coalesce(json_agg(json_build_object(
+    'id', legacy.value->'id', 'name', legacy.value->'name', 'sku', legacy.value->'sku', 'stockOnHand', null,
+    'parameters', case when jsonb_typeof(legacy.value->'parameters') = 'array'
+      then legacy.value->'parameters' else '[]'::jsonb end,
+    'offer', jsonb_strip_nulls(jsonb_build_object(
+      'grossPriceMinor', legacy.value->'grossPriceMinor', 'imageSrc', legacy.value->'imageSrc',
+      'minimumQuantity', legacy.value->'minimumQuantity', 'orderQuantityMode', legacy.value->'orderQuantityMode',
+      'originalPriceMinor', legacy.value->'originalPriceMinor', 'packageQuantity', legacy.value->'packageQuantity',
+      'priceMinor', legacy.value->'priceMinor', 'sourceUnit', legacy.value->'sourceUnit', 'unit', legacy.value->'unit',
+      'priceTiers', case when jsonb_typeof(legacy.value->'priceTiers') = 'array' then (
+        select coalesce(jsonb_agg(jsonb_build_object('minimumQuantity', tier.value->'minimumQuantity',
+          'priceExcludingVatMinor', tier.value->'priceExcludingVatMinor',
+          'priceMinor', tier.value->'priceMinor') order by tier.position), '[]'::jsonb)
+        from jsonb_array_elements(legacy.value->'priceTiers') with ordinality tier(value, position)
+      ) end
+    ))) order by legacy.position), '[]'::json)
+  from jsonb_array_elements(coalesce(${products.document}->'variants', '[]'::jsonb)) with ordinality legacy(value, position)
+  where legacy.position <= ${MAX_PRODUCT_VARIANTS + 1} and jsonb_typeof(legacy.value->'id') = 'string'
+    and jsonb_typeof(legacy.value->'priceMinor') = 'number' and coalesce((legacy.value->>'active')::boolean, true)
+) end`;
+
 const productPage = Effect.fn('MerchandiseQueries.productPage')(function* productPage(
   db: MerchandiseDb,
   scope: StoreScope,
@@ -272,6 +327,7 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
     readonly limit: number;
     readonly offset: number;
     readonly orderBy: readonly SQL[];
+    readonly search?: boolean;
     readonly variantCount?: boolean;
     readonly variantPreview?: boolean;
     readonly variants: boolean;
@@ -311,6 +367,8 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
       hasPhoto: products.hasPhoto,
       nameKey: products.nameKey,
       ordinal: products.ordinal,
+      searchRows:
+        input.search === true ? searchRowsSql(scope).as('search_rows') : sql<null>`null::json`.as('search_rows'),
       skuKey: products.skuKey,
       tierRows: sql<Parameters<typeof hydrateProducts>[2]>`(select coalesce(json_agg(json_build_object(
           'minimumQuantity', t.minimum_quantity, 'position', t.position,
@@ -369,6 +427,7 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
           grossPriceMinor: selected.grossPriceMinor,
           id: selected.id,
           lowStock: selected.lowStock,
+          searchRows: selected.searchRows,
           stockOnHand: selected.stockOnHand,
           stockValueMinor: selected.stockValueMinor,
           tierRows: selected.tierRows,
@@ -462,7 +521,14 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
           Effect.tapError(storedDocumentUndecodable(scope, 'catalog_heads (storefront head)')),
           Effect.mapError(storedRowsFailure),
         );
-  return { head, held, products: records, rates: pricedRates, total } satisfies ProductPage;
+  return {
+    head,
+    held,
+    products: records,
+    rates: pricedRates,
+    searchRows: rows.map((row) => row.searchRows),
+    total,
+  } satisfies ProductPage;
 });
 
 /** Archived products: only in a staff list that asks for them, and in the staff detail of one product. */
@@ -777,13 +843,12 @@ const catalogInCzk = (catalog: StorefrontCatalogQuery, pricing: Option.Option<St
 
 const SearchVariantRowSchema = Schema.Struct({
   id: VariantIdSchema,
-  /** Historical inline leaf row; its presentation scalars live in the product document, not in variant rows. */
-  inline: Schema.Boolean,
   name: Schema.String,
+  offer: Schema.Record(Schema.String, Schema.Unknown),
   parameters: Schema.Array(CatalogParameterSchema),
-  position: Schema.Int,
-  productId: ProductIdReferenceSchema,
   sku: Schema.OptionFromNullOr(Schema.String),
+  /** Historical inline leaves have no normalized stock row. */
+  stockOnHand: Schema.OptionFromNullOr(Schema.Number),
 });
 type SearchVariantRow = typeof SearchVariantRowSchema.Type;
 
@@ -833,240 +898,6 @@ const searchPlanOf = (product: ProductRecord, rows: readonly SearchVariantRow[],
 };
 type SearchPlan = ReturnType<typeof searchPlanOf>;
 
-// ProductMetadataSchema's canonical maximum; overflow fails closed, never truncates evidence.
-const MAX_PRODUCT_VARIANTS = 1000;
-const VARIANT_SET_OVERFLOW_REASON = 'Stored variant set exceeds the catalog bound';
-
-/** Only searchable scalars, not variant documents, stock, prices, histories or tiers of whole groups. */
-const searchVariantRows = Effect.fn('MerchandiseQueries.searchVariantRows')(function* searchVariantRows(
-  db: MerchandiseDb,
-  scope: StoreScope,
-  page: readonly ProductRecord[],
-) {
-  const rows = yield* query(
-    db
-      .select({
-        id: productVariants.variantId,
-        inline: sql<boolean>`false`.as('inline'),
-        name: productVariants.name,
-        parameters: sql<unknown>`coalesce(${productVariants.document}->'parameters', '[]'::jsonb)`,
-        position: productVariants.position,
-        productId: productVariants.productId,
-        sku: productVariants.sku,
-      })
-      .from(productVariants)
-      .where(
-        and(
-          whereScope(productVariants, scope),
-          idsFilter(
-            productVariants.productId,
-            page.map((product) => product.id),
-          ),
-          eq(productVariants.active, true),
-          sql`${productVariants.variantId} is not null`,
-          sql`${productVariants.priceMinor} is not null`,
-        ),
-      )
-      .orderBy(asc(productVariants.position))
-      .limit(page.length * MAX_PRODUCT_VARIANTS + 1),
-  );
-  const decoded = yield* Schema.decodeUnknownEffect(Schema.Array(SearchVariantRowSchema))(rows).pipe(
-    Effect.tapError(storedDocumentUndecodable(scope, SEARCH_ROWS)),
-    Effect.mapError(storedRowsFailure),
-  );
-  const grouped = new Map<string, SearchVariantRow[]>();
-  for (const row of decoded) {
-    const group = grouped.get(row.productId) ?? [];
-    group.push(row);
-    grouped.set(row.productId, group);
-  }
-  if ([...grouped.values()].some((group) => group.length > MAX_PRODUCT_VARIANTS)) {
-    return yield* new MerchandiseStoreFailure({ reason: VARIANT_SET_OVERFLOW_REASON });
-  }
-  // A product without any normalized variant rows still exposes its historical inline leaf set; the owner hydrator
-  // keeps those inline variants only under the same zero-row condition. Project searchable/leaf scalars only.
-  const legacyRows = yield* query(
-    db
-      .select({
-        productId: products.id,
-        variants: sql<unknown>`case when exists(select 1 from ${productVariants} existing
-      where existing.tenant_id = ${scope.tenantId}::uuid and existing.legal_entity_id = ${scope.legalEntityId}::uuid
-        and existing.product_id = ${outerProductId}) then '[]'::jsonb else (
-      select coalesce(jsonb_agg(jsonb_build_object(
-        'id', legacy.value->'id', 'inline', true, 'name', legacy.value->'name',
-        'parameters', case when jsonb_typeof(legacy.value->'parameters') = 'array'
-          then legacy.value->'parameters' else '[]'::jsonb end,
-        'position', (legacy.position - 1)::int, 'productId', ${outerProductId}, 'sku', legacy.value->'sku')
-        order by legacy.position), '[]'::jsonb)
-      from jsonb_array_elements(coalesce(${products.document}->'variants', '[]'::jsonb))
-        with ordinality legacy(value, position)
-      where legacy.position <= ${MAX_PRODUCT_VARIANTS + 1}
-        and jsonb_typeof(legacy.value->'id') = 'string'
-        and jsonb_typeof(legacy.value->'priceMinor') = 'number'
-        and coalesce((legacy.value->>'active')::boolean, true)) end`,
-      })
-      .from(products)
-      .where(
-        and(
-          whereScope(products, scope),
-          idsFilter(
-            products.id,
-            page.map((product) => product.id),
-          ),
-        ),
-      ),
-  );
-  const legacy = yield* Schema.decodeUnknownEffect(
-    Schema.Array(
-      Schema.Struct({
-        productId: ProductIdReferenceSchema,
-        variants: Schema.Array(SearchVariantRowSchema),
-      }),
-    ),
-  )(legacyRows).pipe(
-    Effect.tapError(storedDocumentUndecodable(scope, SEARCH_ROWS)),
-    Effect.mapError(storedRowsFailure),
-  );
-  for (const candidate of legacy) {
-    if (candidate.variants.length > MAX_PRODUCT_VARIANTS) {
-      return yield* new MerchandiseStoreFailure({ reason: VARIANT_SET_OVERFLOW_REASON });
-    }
-    if (candidate.variants.length > 0 && !grouped.has(candidate.productId)) {
-      grouped.set(candidate.productId, [...candidate.variants]);
-    }
-  }
-  return grouped;
-});
-
-const selectedSearchRows = Effect.fn('MerchandiseQueries.selectedSearchRows')(function* selectedSearchRows(
-  db: MerchandiseDb,
-  scope: StoreScope,
-  plans: readonly SearchPlan[],
-) {
-  const pairs = plans.flatMap((plan) => (plan.selected === undefined ? [] : [plan.selected]));
-  if (pairs.length === 0) {
-    return { inlineVariants: [], tiers: [], variants: [] };
-  }
-  const normalizedPairs = pairs.filter((pair) => !pair.inline);
-  const inlinePairs = pairs.filter((pair) => pair.inline);
-  // A variant id is NOT globally unique. Every predicate is a product+position pair, not two independent IN lists.
-  const variants: { readonly document: unknown; readonly productId: string; readonly stockOnHand: number }[] =
-    normalizedPairs.length === 0
-      ? []
-      : yield* query(
-          db
-            .select({
-              document: sql<unknown>`jsonb_strip_nulls(jsonb_build_object(
-      'active', ${productVariants.active}, 'attributes', '', 'id', ${productVariants.variantId},
-      'name', ${productVariants.name}, 'priceMinor', ${productVariants.priceMinor}, 'sku', ${productVariants.sku},
-      'unit', ${productVariants.document}->'unit', 'sourceUnit', ${productVariants.document}->'sourceUnit',
-      'imageSrc', ${productVariants.document}->'imageSrc',
-      'minimumQuantity', ${productVariants.document}->'minimumQuantity',
-      'orderQuantityMode', ${productVariants.document}->'orderQuantityMode',
-      'originalPriceMinor', ${productVariants.document}->'originalPriceMinor',
-      'packageQuantity', ${productVariants.document}->'packageQuantity'))`,
-              productId: productVariants.productId,
-              stockOnHand: productVariants.stockOnHand,
-            })
-            .from(productVariants)
-            .where(
-              and(
-                whereScope(productVariants, scope),
-                eq(productVariants.active, true),
-                sql`${productVariants.variantId} is not null`,
-                sql`${productVariants.priceMinor} is not null`,
-                or(
-                  ...normalizedPairs.map((pair) =>
-                    and(eq(productVariants.productId, pair.productId), eq(productVariants.position, pair.position)),
-                  ),
-                ),
-              ),
-            )
-            .limit(normalizedPairs.length + 1),
-        );
-  if (variants.length !== normalizedPairs.length) {
-    return yield* new MerchandiseStoreFailure({ reason: 'The selected search variants changed during the read' });
-  }
-  const tiers =
-    normalizedPairs.length === 0
-      ? []
-      : yield* query(
-          db
-            .select({
-              minimumQuantity: priceTiers.minimumQuantity,
-              position: priceTiers.position,
-              priceExcludingVatMinor: priceTiers.priceExcludingVatMinor,
-              priceMinor: priceTiers.priceMinor,
-              productId: priceTiers.productId,
-            })
-            .from(priceTiers)
-            .where(
-              and(
-                whereScope(priceTiers, scope),
-                or(
-                  ...normalizedPairs.map((pair) =>
-                    and(eq(priceTiers.productId, pair.productId), eq(priceTiers.variantPosition, pair.position)),
-                  ),
-                ),
-              ),
-            )
-            .orderBy(asc(priceTiers.position)),
-        );
-  // Historical inline leaves are selected by the same product+document-position pair. Only the selected variant's
-  // approved owner scalars and its own tiers are projected; histories, informational siblings and other groups stay out.
-  const encodedPairs =
-    inlinePairs.length === 0
-      ? undefined
-      : yield* Schema.encodeEffect(
-          Schema.fromJsonString(
-            Schema.Array(Schema.Struct({ position: Schema.Int, product_id: ProductIdReferenceSchema })),
-          ),
-        )(inlinePairs.map((pair) => ({ position: pair.position, product_id: pair.productId }))).pipe(
-          Effect.mapError(storedRowsFailure),
-        );
-  const inlineVariants =
-    encodedPairs === undefined
-      ? []
-      : yield* query(
-          db
-            .select({
-              document: sql<unknown>`jsonb_strip_nulls(jsonb_build_object(
-      'active', true, 'attributes', '',
-      'grossPriceMinor', legacy.value->'grossPriceMinor', 'id', legacy.value->'id',
-      'imageSrc', legacy.value->'imageSrc',
-      'minimumQuantity', legacy.value->'minimumQuantity',
-      'orderQuantityMode', legacy.value->'orderQuantityMode',
-      'name', legacy.value->'name',
-      'originalPriceMinor', legacy.value->'originalPriceMinor',
-      'packageQuantity', legacy.value->'packageQuantity',
-      'priceMinor', legacy.value->'priceMinor',
-      'priceTiers', case when jsonb_typeof(legacy.value->'priceTiers') = 'array' then (
-        select coalesce(jsonb_agg(jsonb_build_object(
-          'minimumQuantity', tier.value->'minimumQuantity',
-          'priceExcludingVatMinor', tier.value->'priceExcludingVatMinor',
-          'priceMinor', tier.value->'priceMinor') order by tier.position), '[]'::jsonb)
-        from jsonb_array_elements(legacy.value->'priceTiers') with ordinality tier(value, position)
-      ) end,
-      'sku', legacy.value->'sku',
-      'sourceUnit', legacy.value->'sourceUnit',
-      'unit', legacy.value->'unit'))`,
-              productId: products.id,
-            })
-            .from(sql`jsonb_to_recordset(${encodedPairs}::jsonb) as pair(product_id text, position int)`)
-            .innerJoin(products, sql`${products.id} = pair.product_id`)
-            .crossJoin(
-              sql`jsonb_array_elements(coalesce(${products.document}->'variants', '[]'::jsonb))
-                with ordinality as legacy(value, position)`,
-            )
-            .where(and(whereScope(products, scope), sql`(legacy.position - 1)::int = pair.position`))
-            .limit(inlinePairs.length + 1),
-        );
-  if (inlineVariants.length !== inlinePairs.length) {
-    return yield* new MerchandiseStoreFailure({ reason: 'The selected search variants changed during the read' });
-  }
-  return { inlineVariants, tiers, variants };
-});
-
 /** The selected leaf of a single-variant search record when it is still active and priced, else nothing. */
 const sellableLeafOf = (record: ProductRecord, id: string): SellableVariantRecord | undefined => {
   const leaf = record.variantRecords?.[0];
@@ -1078,7 +909,6 @@ const sellableLeafOf = (record: ProductRecord, id: string): SellableVariantRecor
 const searchMatchOf = Effect.fn('MerchandiseQueries.searchMatchOf')(function* searchMatchOf(
   scope: StoreScope,
   plan: SearchPlan,
-  selected: Effect.Success<ReturnType<typeof selectedSearchRows>>,
   pricing: Option.Option<StoredMarket>,
   rates: SellableVatRates,
   held: HeldProductRates,
@@ -1089,34 +919,17 @@ const searchMatchOf = Effect.fn('MerchandiseQueries.searchMatchOf')(function* se
   if (plan.selected === undefined) {
     return { kind: plan.kind === 'product' ? 'product' : 'unattributed' };
   }
-  const normalized = plan.selected.inline
-    ? undefined
-    : selected.variants.find((variant) => variant.productId === plan.product.id);
-  const inline = plan.selected.inline
-    ? selected.inlineVariants.find((variant) => variant.productId === plan.product.id)
-    : undefined;
-  const document = normalized?.document ?? inline?.document;
-  if (document === undefined) {
-    return yield* new MerchandiseStoreFailure({ reason: 'A selected search variant is missing' });
-  }
-  const decoded = yield* Schema.decodeUnknownEffect(ProductVariantSchema)(document).pipe(
-    Effect.tapError(storedDocumentUndecodable(scope, 'product_variants.document')),
-    Effect.mapError(storedRowsFailure),
-  );
-  const tiers = plan.selected.inline
-    ? []
-    : selected.tiers.flatMap((tier) =>
-        tier.productId === plan.product.id
-          ? [
-              {
-                minimumQuantity: tier.minimumQuantity,
-                priceExcludingVatMinor: tier.priceExcludingVatMinor,
-                priceMinor: tier.priceMinor,
-              },
-            ]
-          : [],
-      );
-  const variant = tiers.length === 0 ? decoded : { ...decoded, priceTiers: tiers };
+  const { id, name, sku, stockOnHand } = plan.selected;
+  const leafInput = {
+    ...plan.selected.offer,
+    active: true,
+    attributes: '',
+    id,
+    name,
+  };
+  const variant = yield* Schema.decodeUnknownEffect(ProductVariantSchema)(
+    Option.isSome(sku) ? { ...leafInput, sku: sku.value } : leafInput,
+  ).pipe(Effect.tapError(storedDocumentUndecodable(scope, SEARCH_ROWS)), Effect.mapError(storedRowsFailure));
   const { taxClassificationCode } = plan.product;
   if (taxClassificationCode === undefined) {
     return yield* new MerchandiseStoreFailure({ reason: 'A selected search product has no VAT classification' });
@@ -1127,8 +940,7 @@ const searchMatchOf = Effect.fn('MerchandiseQueries.searchMatchOf')(function* se
       total: plan.product.stockOnHand,
       // No normalized variant row exists for a historical inline leaf, so the owner hydrator has no stock entry for
       // it either; let `toProductRecord` derive the same value instead of fabricating a number here.
-      variants:
-        normalized === undefined ? new Map<string, number>() : new Map([[plan.selected.id, normalized.stockOnHand]]),
+      variants: Option.isSome(stockOnHand) ? new Map([[id, stockOnHand.value]]) : new Map<string, number>(),
     },
     rates,
     held,
@@ -1145,47 +957,31 @@ const searchMatchOf = Effect.fn('MerchandiseQueries.searchMatchOf')(function* se
 });
 
 const currentSearchMatches = Effect.fn('MerchandiseQueries.currentSearchMatches')(function* currentSearchMatches(
-  db: MerchandiseDb,
   scope: StoreScope,
-  page: readonly ProductRecord[],
+  page: ProductPage,
   needle: string,
   pricing: Option.Option<StoredMarket>,
-  rates: SellableVatRates,
-  held: HeldProductRates,
 ) {
-  if (needle === '' || page.length === 0) {
+  if (needle === '') {
     return new Map<string, SearchMatch>();
   }
-  const grouped = yield* searchVariantRows(db, scope, page);
-  const plans = page.map((product) => searchPlanOf(product, grouped.get(product.id) ?? [], needle));
-  const selected = yield* selectedSearchRows(db, scope, plans);
   const matches = yield* Effect.forEach(
-    plans,
-    (plan) =>
-      searchMatchOf(scope, plan, selected, pricing, rates, held).pipe(
-        Effect.map((match) => [plan.product.id, match] as const),
-      ),
+    page.products,
+    Effect.fn('MerchandiseQueries.matchProduct')(function* matchProduct(product: ProductRecord, index: number) {
+      const rows = yield* Schema.decodeUnknownEffect(Schema.Array(SearchVariantRowSchema))(page.searchRows[index]).pipe(
+        Effect.tapError(storedDocumentUndecodable(scope, SEARCH_ROWS)),
+        Effect.mapError(storedRowsFailure),
+      );
+      if (rows.length > MAX_PRODUCT_VARIANTS) {
+        return yield* new MerchandiseStoreFailure({ reason: VARIANT_SET_OVERFLOW_REASON });
+      }
+      const plan = searchPlanOf(product, rows, needle);
+      const match = yield* searchMatchOf(scope, plan, pricing, page.rates, page.held);
+      return [product.id, match] as const;
+    }),
     { concurrency: 1 },
   );
   return new Map(matches);
-});
-
-const verifySearchRevision = Effect.fn('MerchandiseQueries.verifySearchRevision')(function* verifySearchRevision(
-  db: MerchandiseDb,
-  scope: StoreScope,
-  head: StorefrontHead,
-  needle: string,
-  productCount: number,
-) {
-  if (needle === '' || productCount === 0) {
-    return yield* Effect.void;
-  }
-  // Additional bounded reads must not release evidence mixed across canonical writer revisions.
-  const currentHead = (yield* loadHead(db, scope)) ?? EMPTY_CATALOG_HEAD;
-  if (currentHead.revision !== head.revision) {
-    return yield* new MerchandiseStoreFailure({ reason: 'The catalog changed during the search read' });
-  }
-  return yield* Effect.void;
 });
 
 /**
@@ -1214,6 +1010,7 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     readonly offset: number;
     readonly orderBy: readonly SQL[];
     readonly pageSize: number;
+    readonly search: boolean;
   },
 ) {
   const listed = yield* productPage(db, scope, {
@@ -1222,6 +1019,7 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     limit: input.pageSize,
     offset: input.offset,
     orderBy: input.orderBy,
+    search: input.search && !input.detail,
     variantCount: input.detail,
     variantPreview: input.fields === 'card',
     variants: input.fields === 'full' && !input.detail,
@@ -1237,6 +1035,7 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     limit: count,
     offset: input.offset,
     orderBy: input.orderBy,
+    search: input.search,
     variants: true,
     variantSummary: true,
   });
@@ -1287,7 +1086,15 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   // does: the rows are chosen by their variant counts first, and only the chosen products are read with their variants.
   const detail = fields === 'full' && catalog.variantIds === undefined;
   const readPage = (address?: SQL) =>
-    storefrontPage(db, scope, { detail, fields, filters: [...filters, address], offset, orderBy, pageSize });
+    storefrontPage(db, scope, {
+      detail,
+      fields,
+      filters: [...filters, address],
+      offset,
+      orderBy,
+      pageSize,
+      search: needle !== '',
+    });
   const { slug } = catalog;
   // The Czech slug has an index; the other languages and former slugs live in the documents, so `productSlugIs` reads
   // every product. It runs only when no product the filters allow holds the slug as its Czech one.
@@ -1296,8 +1103,7 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   if (result.head === null) {
     return yield* new MerchandiseStoreFailure({ reason: 'The storefront catalog is not initialized' });
   }
-  const matches = yield* currentSearchMatches(db, scope, result.products, needle, pricing, result.rates, result.held);
-  yield* verifySearchRevision(db, scope, result.head, needle, result.products.length);
+  const matches = yield* currentSearchMatches(scope, result, needle, pricing);
   return {
     head: result.head,
     nextOffset: nextCatalogOffset(offset, result.products.length, result.total),

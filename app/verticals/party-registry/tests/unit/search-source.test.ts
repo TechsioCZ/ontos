@@ -43,6 +43,7 @@ const harness = (
 ) => {
   const columns: Record<string, readonly string[]> = {};
   const filters: Record<string, Query> = {};
+  const returned: [string, number][] = [];
   const scopes: (string | undefined)[] = [];
   // SAFETY: this database-boundary fake implements the select/from/where chain used by the owner source and returns fixture rows matching its selected columns.
   // eslint-disable-next-line anti-slop/no-chained-type-assertions -- Drizzle's full database executor is intentionally narrowed to this exercised read-only database-boundary fake.
@@ -54,6 +55,7 @@ const harness = (
         return {
           where: (condition: SQL) => {
             filters[name] = new PgDialect().sqlToQuery(condition);
+            returned.push([name, rows[name]?.length ?? 0]);
             return Effect.succeed(rows[name] ?? []);
           },
         };
@@ -85,10 +87,38 @@ const harness = (
   return {
     columns,
     filters,
+    returned,
     scopes,
     source: makePartySearchProjectionSource(snapshot),
   };
 };
+
+it.effect('bounds both identity queries to the changed family even for a Counterparty event', () =>
+  Effect.gen(function* boundedIdentities() {
+    for (const target of [{ partyId: aliasId }, { counterpartyId }]) {
+      const { source, filters, returned } = harness({
+        counterparties: [{ counterpartyId, legalEntityId, partyId: aliasId, tenantId }],
+        parties: [
+          { archivedAt: null, displayName: 'Canonical', partyId, tenantId },
+          { archivedAt: from, displayName: 'Merged', partyId: aliasId, tenantId },
+        ],
+        party_aliases: [{ aliasPartyId: aliasId, canonicalPartyId: partyId, tenantId }],
+      });
+      const projected = yield* source.load(context, target);
+      expect(projected.parties.map((row) => row.ref.resourceId)).toEqual([partyId]);
+      expect(filters['party_aliases']?.params).toContain(aliasId);
+      expect(filters['parties']?.params).toEqual([tenantId, aliasId, partyId]);
+      expect(returned.toSorted()).toEqual([
+        ['counterparties', 1],
+        ['counterparty_role_periods', 0],
+        ['parties', 2],
+        ['party_aliases', 1],
+        ['party_contact_points', 0],
+        ['party_official_identifiers', 0],
+      ]);
+    }
+  }),
+);
 
 it.effect('canonical snapshot preserves alias identity and legal-entity Counterparty context', () =>
   Effect.gen(function* canonicalAliasSnapshot() {

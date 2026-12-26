@@ -1322,6 +1322,7 @@ export const partyAliases = enableGovernedRls(
     (table) => [
       unique('party_aliases_tenant_id_uk').on(table.tenantId, table.partyAliasId),
       unique('party_aliases_alias_uk').on(table.tenantId, table.aliasPartyId),
+      index('party_aliases_canonical_idx').on(table.tenantId, table.canonicalPartyId),
       foreignKey({
         columns: [table.tenantId, table.aliasPartyId],
         foreignColumns: [parties.tenantId, parties.partyId],

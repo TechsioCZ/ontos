@@ -156,12 +156,11 @@ export const buildPartySearchDocuments = Effect.fn('PartySearchProjectionService
       },
       { concurrency: 1 },
     );
+    const partiesById = new Map(snapshot.parties.map((party) => [party.ref.resourceId, party]));
     const counterpartyDocuments = yield* Effect.forEach(
       snapshot.counterparties,
       (counterparty): Effect.Effect<CoreSearchProjectionDocument, PartySearchProjectionUnavailable> => {
-        const party = snapshot.parties.find(
-          (candidate) => candidate.ref.resourceId === counterparty.partyRef.resourceId,
-        );
+        const party = partiesById.get(counterparty.partyRef.resourceId);
         if (
           party === undefined ||
           counterparty.ref.tenantId !== snapshot.tenantId ||

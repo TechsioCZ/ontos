@@ -1,6 +1,6 @@
 import { DateTime, Effect, Option } from 'effect';
 import type { ViesObservation } from '../../shared/domain/vies.ts';
-import { ViesCheckService } from '../integrations/vies/vies-check.service.ts';
+import { VIES_CHECK_BUDGET, ViesCheckService } from '../integrations/vies/vies-check.service.ts';
 
 export type ViesObservations = ReadonlyMap<string, ViesObservation>;
 export const prepareVies = Effect.fn('PartyRegistry.prepareVies')(function* prepareVies(
@@ -11,15 +11,35 @@ export const prepareVies = Effect.fn('PartyRegistry.prepareVies')(function* prep
     identifiers.filter((item) => item.identifierType === 'CZ_DIC').map((item) => item.value.trim().toUpperCase()),
   );
   const service = yield* Effect.serviceOption(ViesCheckService);
-  yield* Effect.forEach(
-    values,
-    Effect.fn('PartyRegistry.checkIdentifier')(function* checkIdentifier(dic) {
-      const { checkedAt, status } = Option.isSome(service)
-        ? yield* service.value.check(dic)
-        : { checkedAt: DateTime.formatIso(yield* DateTime.now), status: 'UNAVAILABLE' as const };
-      observations.set(dic, { checkedAt, status });
-    }),
-    { concurrency: 1, discard: true },
-  );
+  if (Option.isSome(service)) {
+    const checks = Effect.forEach(
+      values,
+      Effect.fn('PartyRegistry.checkIdentifier')(function* checkIdentifier(dic) {
+        const { checkedAt, status } = yield* service.value.check(dic);
+        observations.set(dic, { checkedAt, status });
+      }),
+      { concurrency: 1, discard: true },
+    );
+    // One advisory lookup budget per Action, not one timeout per VAT number. Keep completed evidence;
+    // neither a stalled provider nor waiting for its single-flight gate is a negative VAT decision.
+    if (values.size > 1) {
+      const completed = yield* checks.pipe(Effect.timeoutOption(VIES_CHECK_BUDGET));
+      if (Option.isNone(completed)) {
+        yield* Effect.logWarning('VIES batch budget exhausted').pipe(
+          Effect.annotateLogs({ unavailable: values.size - observations.size }),
+        );
+      }
+    } else {
+      yield* checks;
+    }
+  }
+  if (observations.size < values.size) {
+    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    for (const dic of values) {
+      if (!observations.has(dic)) {
+        observations.set(dic, { checkedAt, status: 'UNAVAILABLE' });
+      }
+    }
+  }
   return observations;
 });

@@ -10,10 +10,10 @@ import { RecordsViewSchema } from '../../shared/apis/records.ts';
 import { DemoOrderExportRequestSchema } from '../../shared/apis/demo-order-export.ts';
 import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { merchandiseRelations, orders } from '../../src/database/schema.ts';
-import { orderExportPage, orderPage } from '../../src/services/merchandise-queries.ts';
-import { whereScope } from '../../src/services/merchandise-store.ts';
+import { orderExportPage, orderPage, storefrontProducts } from '../../src/services/merchandise-queries.ts';
+import { lockHeadForWrite, replaceSnapshot, whereScope } from '../../src/services/merchandise-store.ts';
 import type { MerchandiseFixture } from './support/merchandise-database.ts';
-import { at, decodeState, withMerchandise } from './support/merchandise-database.ts';
+import { at, catalogInput, catalogState, decodeState, withMerchandise } from './support/merchandise-database.ts';
 
 const document = (id: string, number: string, status: OrderStatus = 'NEW') => ({
   channel: 'STOREFRONT',
@@ -73,6 +73,83 @@ const observedDatabase = (
     Effect.provideService(EffectLogger, { logQuery }),
     Effect.provide(DefaultServices),
   );
+
+it.live('a committed import cannot split a search page from its matched leaf and prices', () =>
+  withMerchandise(catalogState, (fixture) =>
+    Effect.gen(function* concurrentSearch() {
+      const imported = decodeState({
+        ...catalogInput,
+        products: catalogInput.products.map((product) =>
+          product.id === 'p1'
+            ? {
+                ...product,
+                variants: [
+                  {
+                    attributes: '',
+                    id: 'v1',
+                    name: 'New leaf',
+                    priceMinor: 200,
+                    priceTiers: [{ minimumQuantity: 1, priceExcludingVatMinor: 200, priceMinor: 242 }],
+                    sku: 'P1-M8',
+                  },
+                ],
+              }
+            : product,
+        ),
+      });
+      const ready = yield* Deferred.make<boolean>();
+      const commit = yield* Deferred.make<boolean>();
+      const writer = yield* fixture.db
+        .transaction((tx) =>
+          Effect.gen(function* importSnapshot() {
+            yield* lockHeadForWrite(tx, fixture.scope);
+            const revision = yield* replaceSnapshot(tx, fixture.scope, imported);
+            yield* Deferred.succeed(ready, true);
+            yield* Deferred.await(commit);
+            return revision;
+          }),
+        )
+        .pipe(Effect.ensuring(Deferred.succeed(ready, true)), Effect.forkChild);
+      yield* Deferred.await(ready);
+      const statements: string[] = [];
+      const db = yield* observedDatabase(fixture, (statement) =>
+        Effect.gen(function* observeSearch() {
+          statements.push(statement);
+          // Force the commit at the former page/leaf split if a second statement ever comes back.
+          if (statements.length === 2) {
+            yield* Deferred.succeed(commit, true);
+            yield* Fiber.await(writer);
+          }
+        }),
+      );
+      const query = { fields: 'card', q: 'P1-M8' } as const;
+      const page = yield* db
+        .transaction((tx) =>
+          Effect.gen(function* search() {
+            // The import holds the head and has replaced the leaf. The search must not wait for it,
+            // and the import must in turn commit before this reader releases its connection.
+            const before = yield* storefrontProducts(tx, fixture.scope, { query });
+            yield* Deferred.succeed(commit, true);
+            expect(yield* Fiber.join(writer)).toBe(fixture.revision + 1);
+            return before;
+          }),
+        )
+        .pipe(Effect.ensuring(Deferred.succeed(commit, true)));
+      expect(statements).toHaveLength(1);
+      expect(page.head.revision).toBe(fixture.revision);
+      expect(page.products[0]?.searchMatch).toMatchObject({
+        kind: 'single',
+        variant: { name: 'M8 × 20', priceMinor: 100 },
+      });
+      const after = yield* storefrontProducts(fixture.db, fixture.scope, { query });
+      expect(after.head.revision).toBe(fixture.revision + 1);
+      expect(after.products[0]?.searchMatch).toMatchObject({
+        kind: 'single',
+        variant: { grossPriceMinor: 242, name: 'New leaf', priceMinor: 200 },
+      });
+    }),
+  ),
+);
 
 it.live('one statement retains the filtered count for zero-sized, empty and out-of-range order pages', () =>
   withMerchandise(baseline, (fixture) =>

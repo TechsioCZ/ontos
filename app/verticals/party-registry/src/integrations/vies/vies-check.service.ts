@@ -4,6 +4,7 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { ViesUnavailable } from './vies-unavailable.ts';
 import type { ViesEvidence } from '../../../shared/domain/vies.ts';
 
+export const VIES_CHECK_BUDGET = '6 seconds';
 const endpoint = 'https://ec.europa.eu/taxation_customs/vies/rest-api/check-vat-number';
 const responseSchema = Schema.Struct({
   countryCode: Schema.String,
@@ -37,7 +38,7 @@ const makeViesCheck = Effect.gen(function* makeViesCheck() {
     }).pipe(Effect.mapError((cause) => new ViesUnavailable({ cause, reason: 'response' })));
     const response = yield* client.execute(post).pipe(
       Effect.mapError((cause) => new ViesUnavailable({ cause, reason: 'transport' })),
-      Effect.timeout('6 seconds'),
+      Effect.timeout(VIES_CHECK_BUDGET),
     );
     if (response.status !== 200) {
       return yield* new ViesUnavailable({ reason: response.status === 429 ? 'throttled' : 'provider' });
@@ -63,7 +64,7 @@ const makeViesCheck = Effect.gen(function* makeViesCheck() {
   const cache = yield* Cache.makeWith(
     (dic: string) =>
       gate.withPermit(request(dic)).pipe(
-        Effect.timeout('6 seconds'),
+        Effect.timeout(VIES_CHECK_BUDGET),
         Effect.catchTag('TimeoutError', () => Effect.fail(new ViesUnavailable({ reason: 'timeout' }))),
       ),
     { capacity: 256, timeToLive: (exit) => (Exit.isSuccess(exit) ? '5 minutes' : 0) },

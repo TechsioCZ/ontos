@@ -1,3 +1,4 @@
+import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -15,6 +16,8 @@ import {
 } from '../../shared/apis/organization-record-facts.ts';
 import { PartyCandidateSchema } from '../../shared/domain/identity-contracts.ts';
 import { parties, partyAliases, partyMerges, partyRelations } from '../../src/db/schema.ts';
+import { makePartySearchProjectionSource } from '../../src/services/party-search-projection-source.service.ts';
+import { buildPartySearchDocuments } from '../../src/services/party-search-projection.service.ts';
 import { readOrganizationRecordFacts } from '../../src/services/organization-record-facts.service.ts';
 import { PartyClientSourcePrivacy } from '../../src/services/party-client-source-evidence.service.ts';
 import { updatePartyIdentityRecord } from '../../src/services/party-identity-persistence.service.ts';
@@ -85,6 +88,8 @@ it.layer(services, { excludeTestServices: true })((suite) => {
   suite.effect('one source customer waits for no HTTP answer under the tenant lock and repeats no statement', () =>
     Effect.gen(function* customerCost() {
       const events: string[] = [];
+      const projectionReads: { readonly statement: string; readonly params: unknown[] }[] = [];
+      let captureProjection = false;
       const clients = yield* openPartyBoundaryClients();
       const crypto = yield* SecureRandom.SecureRandom;
       const { runtime } = yield* openBoundaryDatabases(
@@ -92,8 +97,11 @@ it.layer(services, { excludeTestServices: true })((suite) => {
           make({ relations: partyRelations }).pipe(
             Effect.provideService(PgClient.PgClient, client),
             Effect.provideService(EffectLogger, {
-              logQuery: (query) =>
+              logQuery: (query, params) =>
                 Effect.sync(() => {
+                  if (captureProjection) {
+                    projectionReads.push({ statement: query, params });
+                  }
                   events.push(query.includes('pg_advisory_xact_lock') ? LOCK : query);
                 }),
             }),
@@ -333,6 +341,72 @@ it.layer(services, { excludeTestServices: true })((suite) => {
               code: 'party_evidence_insufficient',
               reason: 'client_source_current_target_required',
             });
+            // A second merge branch and a chain below the event's Party must both be projected, but
+            // never the unrelated Party. Both paths use the same PostgreSQL transaction and generation.
+            const [leaf, sibling] = yield* transaction
+              .insert(parties)
+              .values(
+                ['Leaf', 'Sibling', 'Unrelated'].map((currentDisplayName) => ({
+                  currentDisplayName,
+                  currentType: 'ORGANIZATION',
+                  tenantId,
+                })),
+              )
+              .returning();
+            assert.isOk(leaf !== undefined && sibling !== undefined);
+            yield* transaction.insert(partyAliases).values([
+              { aliasPartyId: leaf.partyId, canonicalPartyId: partyRef.resourceId, mergeId: merge.mergeId, tenantId },
+              { aliasPartyId: sibling.partyId, canonicalPartyId: survivor.partyId, mergeId: merge.mergeId, tenantId },
+            ]);
+            const projector = makePartySearchProjectionSource({
+              read: (_context, read) =>
+                read({
+                  eventWatermark: '1',
+                  forLegalEntity: (_company, run) => run(transaction),
+                  legalEntityIds: [legalEntityId],
+                  projectionVersion: '1',
+                  tenant: (run) => run(transaction),
+                  tenantId,
+                }),
+            });
+            const context: OutboxWorkerHandlerContext = {
+              attemptNumber: 1,
+              claimId: 'claim',
+              compositionRevision: 'a'.repeat(64),
+              deliveryId: 'delivery',
+              domainEventId: 'event',
+              messageId: 'message',
+              producerModuleKey: 'party.registry',
+              tenantId,
+              tenantSequenceNo: 1n,
+              topic: 'party.registry.party-updated.v1',
+              workerKey: 'party.registry.project-party-updated-to-search',
+            };
+            const full = yield* measure(projector.load(context, { rebuild: true }));
+            captureProjection = true;
+            const targeted = yield* measure(projector.load(context, { partyId: leaf.partyId }));
+            captureProjection = false;
+            // Count the rows of the exact parameterized Drizzle selects on this still-open fixture transaction.
+            // Aliases, Parties, Counterparty, role period, official identifiers, public contacts (both are private).
+            const rowCounts = yield* Effect.forEach(
+              projectionReads,
+              ({ statement, params }) =>
+                clients.runtime.unsafe(statement, params).values.pipe(Effect.map((rows) => rows.length)),
+              { concurrency: 1 },
+            );
+            expect(rowCounts).toEqual([3, 4, 1, 1, 2, 0]);
+            expect(full.cost.statements).toBe(6);
+            expect(targeted.cost.statements).toBe(6);
+            expect(full.value.parties).toHaveLength(2);
+            expect(targeted.value.parties).toHaveLength(1);
+            expect(targeted.value.parties[0]?.aliases).toHaveLength(3);
+            expect(targeted.value.removedRefs).toEqual(expect.arrayContaining([...full.value.removedRefs]));
+            expect(yield* buildPartySearchDocuments(targeted.value)).toEqual(
+              yield* buildPartySearchDocuments({
+                ...full.value,
+                parties: full.value.parties.filter(({ ref }) => ref.resourceId === survivor.partyId),
+              }),
+            );
             return yield* Effect.fail('internal_customer_cost_rollback' as const);
           }).pipe(
             Effect.provideService(
