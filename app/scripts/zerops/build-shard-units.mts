@@ -85,27 +85,27 @@ export const moduleSeconds = (module: string): number => MODULE_BUILD_SECONDS.ge
 /**
  * Every shard's units; shard 0 holds only the Shell. Dealt longest first to the lightest build lane, so the longest
  * build of a shard also comes first in its list and build-app.sh's `xargs -P 2` starts the shard with the long ones.
- * Deterministic: ties go to the module named first and the lowest lane, so the same release intent always deals the
- * same shards and their cache entries keep hitting. Lanes fill in index order, so every dealt shard holds units while
- * the intent has two modules per dealt shard (32 over eight dealt shards today); a shard left without a unit list
+ * Ties go to the module named first and the first lane on each shard before any second lane. The same release
+ * intent always deals the same shards. Spreading the longest builds across shards avoids pairing the
+ * two heaviest units on a runner and balances the work when new modules land. A shard left without a unit list
  * fails its build job rather than deploying a partial app.
  */
 export const buildShardUnits = (modules: readonly string[], shards: number): readonly (readonly string[])[] => {
   const dealt = Array.from({ length: shards }, (_, shard): string[] => (shard === SHELL_SHARD ? [SHELL_ID] : []));
-  const lanes = Array.from({ length: shards * BUILD_LANES }, () => 0);
+  const moduleShards = shards - 1;
+  const lanes = Array.from({ length: moduleShards * BUILD_LANES }, () => 0);
   const measured = modules
     .filter((module) => MODULE_BUILD_SECONDS.has(module))
     .toSorted((left, right) => moduleSeconds(right) - moduleSeconds(left) || left.localeCompare(right));
   const unmeasured = modules.filter((module) => !MODULE_BUILD_SECONDS.has(module));
   for (const module of [...measured, ...unmeasured]) {
-    let lightest = -1;
-    for (let lane = 0; lane < lanes.length; lane += 1) {
-      const shard = Math.trunc(lane / BUILD_LANES);
-      if (shard !== SHELL_SHARD && (lightest < 0 || (lanes[lane] ?? 0) < (lanes[lightest] ?? 0))) {
+    let lightest = 0;
+    for (let lane = 1; lane < lanes.length; lane += 1) {
+      if ((lanes[lane] ?? 0) < (lanes[lightest] ?? 0)) {
         lightest = lane;
       }
     }
-    dealt[Math.trunc(lightest / BUILD_LANES)]?.push(module);
+    dealt[1 + (lightest % moduleShards)]?.push(module);
     lanes[lightest] = (lanes[lightest] ?? 0) + moduleSeconds(module);
   }
   return dealt;

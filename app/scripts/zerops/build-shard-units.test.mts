@@ -61,6 +61,15 @@ it.effect('builds the Shell alone and every released module in exactly one other
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect('starts one long build on each module runner before filling second lanes', () =>
+  Effect.sync(() => {
+    const modules = ['catalog', 'commerce-customer-context', 'party-registry', 'privacy'];
+    const runners = buildShardUnits(modules, 3).slice(1);
+    expect(runners.map((units) => units[0])).toEqual(['commerce-customer-context', 'party-registry']);
+    expect(runners.map((units) => units.length)).toEqual([2, 2]);
+  }),
+);
+
 const NEW_MODULE = 'new-module';
 const isMeasured = (unit: string) => MODULE_BUILD_SECONDS.has(unit);
 const shardSeconds = (units: readonly string[]) => units.reduce((total, unit) => total + moduleSeconds(unit), 0);
