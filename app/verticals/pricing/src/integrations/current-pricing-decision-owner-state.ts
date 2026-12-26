@@ -5,7 +5,7 @@ import {
   ReadHandlerUnavailable,
 } from '@app/core-runtime';
 import type { OperationalScope, ReadOwnerTransaction, ReadServiceFactory } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { openSharedOwnerRead } from './shared-owner-read.ts';
 
 import type { CurrencySupportPersistence } from '../persistence/currency-support-persistence.ts';
@@ -23,10 +23,9 @@ import {
 import type {
   ExactPriceCandidateSetPersistence,
   ExactPriceLookupPersistence,
-  PricePersistence,
 } from '../services/price-persistence.service.ts';
 import { PricePersistenceUnavailable, pricePersistenceForScope } from '../services/price-persistence.service.ts';
-import type { QuantityTierPersistence } from '../services/quantity-tier-persistence.service.ts';
+import type { ReadCurrentQuantityTierSetPersistenceQuery } from '../services/quantity-tier-persistence.service.ts';
 import {
   QuantityTierPersistenceUnavailable,
   quantityTierPersistenceForScope,
@@ -37,6 +36,31 @@ import {
   zeroFloorAuthorizationPersistenceForScope,
 } from '../services/zero-floor-authorization-persistence.service.ts';
 
+/** Both routines describe the same Price at the same instant. Finish both before consulting Catalog. */
+export const tierAuthorityForScope = (transaction: Pick<ScopedTransaction, 'invoke'>, scope: OperationalScope) =>
+  Effect.all(
+    {
+      price: pricePersistenceForScope(transaction, scope),
+      tier: quantityTierPersistenceForScope(transaction, scope),
+    },
+    { concurrency: 2 },
+  ).pipe(
+    Effect.map(
+      ({ price, tier }) =>
+        (query: ReadCurrentQuantityTierSetPersistenceQuery) =>
+          Effect.all(
+            {
+              priceSchedule: price.readSchedule(
+                query.priceRef,
+                DateTime.toDate(DateTime.makeUnsafe(query.effectiveAt)),
+              ),
+              tierSet: tier.readCurrentSet(query),
+            },
+            { concurrency: 1 },
+          ),
+    ),
+  );
+
 /** The Pricing owner state a Current Pricing Decision evaluation reads: database only, never a remote owner. */
 export interface CurrentPricingDecisionOwnerState {
   readonly currency: Pick<CurrencySupportPersistence, 'loadCurrent'>;
@@ -44,9 +68,8 @@ export interface CurrentPricingDecisionOwnerState {
   readonly fee: Pick<CommercialFeePersistence, 'readCurrentSet'>;
   readonly floor: Pick<ZeroFloorAuthorizationPersistence, 'readCurrentSet'>;
   readonly price: Pick<ExactPriceCandidateSetPersistence, 'readExactCandidateSet'> &
-    Pick<ExactPriceLookupPersistence, 'exactLookup'> &
-    Pick<PricePersistence, 'readSchedule'>;
-  readonly tier: Pick<QuantityTierPersistence, 'readCurrentSet'>;
+    Pick<ExactPriceLookupPersistence, 'exactLookup'>;
+  readonly readTierAuthority: Effect.Success<ReturnType<typeof tierAuthorityForScope>>;
 }
 
 /**
@@ -88,7 +111,7 @@ export const currentPricingDecisionOwnerStateInTransaction = (
       fee: commercialFeePersistenceForScope(transaction, scope),
       floor: zeroFloorAuthorizationPersistenceForScope(transaction, scope),
       price: pricePersistenceForScope(transaction, scope),
-      tier: quantityTierPersistenceForScope(transaction, scope),
+      readTierAuthority: tierAuthorityForScope(transaction, scope),
     },
     { concurrency: 6 },
   );
@@ -183,20 +206,13 @@ export const currentPricingDecisionOwnerStatePerRead = (
           (transaction) => pricePersistenceForScope(transaction, scope),
           (price) => price.readExactCandidateSet(query),
         ).pipe(priceUnavailable),
-      readSchedule: (priceRef, trustedOperationAt) =>
-        read(
-          (transaction) => pricePersistenceForScope(transaction, scope),
-          (price) => price.readSchedule(priceRef, trustedOperationAt),
-        ).pipe(priceUnavailable),
     },
-    tier: {
-      readCurrentSet: (query) =>
-        read(
-          (transaction) => quantityTierPersistenceForScope(transaction, scope),
-          (tier) => tier.readCurrentSet(query),
-        ).pipe(
-          asPortUnavailability((reason, cause) => withCause(new QuantityTierPersistenceUnavailable({ reason }), cause)),
-        ),
-    },
+    readTierAuthority: (query) =>
+      read(
+        (transaction) => tierAuthorityForScope(transaction, scope),
+        (load) => load(query),
+      ).pipe(
+        asPortUnavailability((reason, cause) => withCause(new QuantityTierPersistenceUnavailable({ reason }), cause)),
+      ),
   };
 };

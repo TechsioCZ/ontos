@@ -682,8 +682,7 @@ const exactPredicate = (key: PriceIdentityKey): string => {
 };
 
 const tierReaderFor = (
-  persistence: CurrentPricingDecisionOwnerState['tier'],
-  prices: Pick<CurrentPricingDecisionOwnerState['price'], 'readSchedule'>,
+  readTierAuthority: CurrentPricingDecisionOwnerState['readTierAuthority'],
   catalogEquivalence: CatalogPricingPurposeEquivalencePort,
 ): CurrentPricingDecisionTierSetReaderPort => ({
   loadCurrent: (request, attemptSnapshot, line, exactPrice, aggregationGroup) => {
@@ -700,19 +699,10 @@ const tierReaderFor = (
       return Effect.fail(failure('UNVERIFIABLE', EXACT_PRICE_OWNER_REF, 'Found Price omitted its exact owner Price'));
     }
     const { usedPrice } = exactPrice.path;
-    const authorityReads = Effect.all(
-      {
-        priceSchedule: prices.readSchedule(
-          usedPrice.priceRef,
-          DateTime.toDate(DateTime.makeUnsafe(usedPrice.request.effectiveAt)),
-        ),
-        tierSet: persistence.readCurrentSet({
-          effectiveAt: usedPrice.request.effectiveAt,
-          priceRef: usedPrice.priceRef,
-        }),
-      },
-      { concurrency: 2 },
-    );
+    const authorityReads = readTierAuthority({
+      effectiveAt: usedPrice.request.effectiveAt,
+      priceRef: usedPrice.priceRef,
+    });
     const aggregateAndReadTierSet = Effect.fn('CurrentPricingDecisionTierSetReader.aggregateAndReadTierSet')(
       function* aggregateAndReadTierSetProgram({ priceSchedule, tierSet }: Effect.Success<typeof authorityReads>) {
         if (priceSchedule.outcome !== 'PRICE_SCHEDULE_CURRENT' || priceSchedule.schedule.current === undefined) {
@@ -2757,7 +2747,7 @@ const adaptersFor = (
           externalOwnerEvidence,
           feeReader: makeFeeReader(ownerState.fee),
           floorReader: makeCurrentPricingDecisionZeroFloorSetReader(ownerState.floor),
-          tierReader: tierReaderFor(ownerState.tier, ownerState.price, scopedEquivalence),
+          tierReader: tierReaderFor(ownerState.readTierAuthority, scopedEquivalence),
         };
       },
     ),
