@@ -96,6 +96,9 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
     ['cart-changes.repeat-order', { orderId: id, profileId: id }],
     ['cart-changes.set-choice', { kind: 'CLEAR_CART_VOUCHER' }],
     ['cart-changes.transfer', {}],
+    ['checkout-changes.consent-price', { reviewId: id }],
+    ['checkout-changes.review', {}],
+    ['checkout-changes.submit', { cartId: id, reviewId: id }],
   ];
   // The Guest preview question carries a receipt no staff member was issued; Search refuses it.
   const preview = {
@@ -124,7 +127,8 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
 
 const isSigned = (route: Route) => route.signed;
 /** The Cart of a Guest or a customer: it needs no session, but never downgrades a presented one to a Guest. */
-const isCart = (route: Route) => route.path.startsWith('/storefront/v1/carts');
+const isCartOrCheckout = (route: Route) =>
+  route.path.startsWith('/storefront/v1/carts') || route.path.startsWith('/storefront/v1/checkouts');
 /** A public read is never a change: a Search question is a `POST` that changes nothing and takes no key. */
 const isChange = (route: Route) => route.errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED');
 /** A question's correlation id is always the edge's own, never the one the request sends. */
@@ -160,6 +164,8 @@ const pathOf = (route: Route, targets: Targets) => {
     )
     .replace(':addressId', targets.addressId)
     .replace(':attemptId', targets.id)
+    .replace(':cartId', targets.id)
+    .replace(':submissionId', targets.id)
     .replace(':consentId', targets.id)
     .replace(':counterpartyId', targets.counterpartyId)
     .replace(':grantId', targets.grantId)
@@ -171,8 +177,10 @@ const pathOf = (route: Route, targets: Targets) => {
   const queries: readonly (readonly [matches: boolean, query: string])[] = [
     // The exact purchase, stated together, of a price or availability no customer holds anything on.
     [/\/(?:price|availability)$/u.test(route.path), `locale=en&quantity=2&unitId=${targets.id}`],
-    // Every Cart route states the Market its Cart is held in.
-    [isCart(route), `marketId=${targets.id}`],
+    // Recovery also names the revision that was submitted.
+    [route.routeKey === 'checkout.submission', `marketId=${targets.id}&revision=1`],
+    // Every Cart and Checkout route states the Market its Cart is held in.
+    [isCartOrCheckout(route), `marketId=${targets.id}`],
     [route.path.endsWith('/content-changes'), 'after=0'],
     [route.path.endsWith('/contents'), ''],
     [route.path.includes('/contents/'), 'language=cs'],
@@ -280,7 +288,7 @@ const refusesAtTheBoundary = Effect.fn(function* refusesAtTheBoundary(caller: Ca
     const missing = isChange(route) ? 'ACTION_AUTHENTICATION_REQUIRED' : 'CUSTOMER_SESSION_REQUIRED';
     yield* refused(caller, route, { code: missing, status: 401 }, { cookie: null });
   }
-  yield* isSigned(route) || isCart(route)
+  yield* isSigned(route) || isCartOrCheckout(route)
     ? refused(caller, route, { code: 'CUSTOMER_SESSION_INVALID', status: 401 }, { cookie: 'session=forged' })
     : ignoresThePresentedSession(caller, route);
   if (isChange(route)) {
@@ -458,6 +466,11 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
       'cart-changes.repeat-order',
       'cart-changes.set-choice',
       'cart-changes.transfer',
+      'checkout.read',
+      'checkout.submission',
+      'checkout-changes.review',
+      'checkout-changes.consent-price',
+      'checkout-changes.submit',
       'search.list',
       'search.full',
       'search.preview',
