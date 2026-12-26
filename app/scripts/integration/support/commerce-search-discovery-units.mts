@@ -35,8 +35,8 @@ import { discoveryOfferedSorts, discoveryUnavailableLink } from './commerce-sear
 import { mintDiscoveryGuestClient } from './commerce-search-discovery-guest.mts';
 import { discoveryUnavailable } from './commerce-search-discovery-host-assertions.mts';
 import {
+  enrollSlicePair,
   initializePopulation,
-  publishSlice,
   registerStorefront,
   startDiscoveryHost,
 } from './commerce-search-discovery-host.spec.mts';
@@ -314,8 +314,8 @@ const seedCatalog = Effect.fnUntraced(function* seedCatalog(host: Host, spec: Sh
   };
 });
 
-/** Register the Tenant's own storefront, seed its Catalog and policy, publish its Czech lane and mint a Guest. */
-const openShop = Effect.fnUntraced(function* openShop(host: Host, spec: ShopSpec) {
+/** Register the Tenant's own storefront and seed its Catalog and policy before either lane is published. */
+const seedShop = Effect.fnUntraced(function* seedShop(host: Host, spec: ShopSpec) {
   const { compositionRevision, legalEntityId, ownerBaseUrl, signBuyer, tenantId } = host;
   const storefrontAppId = randomUUID();
   const { storefrontRegistrationId } = yield* registerStorefront(host, storefrontAppId);
@@ -331,15 +331,14 @@ const openShop = Effect.fnUntraced(function* openShop(host: Host, spec: ShopSpec
     storefrontRegistrationId,
     tenantId,
   });
-  yield* publishSlice(host, 'ENROLL', { languageTag: czech, marketId, storefrontAppId });
-  const guest = yield* mintDiscoveryGuestClient({
+  const open = mintDiscoveryGuestClient({
     d24BaseUrl: ownerBaseUrl('commerce-storefront-api'),
     shellBaseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
     storefront: host.storefront,
-  });
-  return { ...catalog, guest, tenantId };
+  }).pipe(Effect.map((guest) => ({ ...catalog, guest, tenantId })));
+  return { open, slice: { languageTag: czech, marketId, storefrontAppId } as const };
 });
-type Shop = Effect.Success<ReturnType<typeof openShop>>;
+type Shop = Effect.Success<Effect.Success<ReturnType<typeof seedShop>>['open']>;
 
 interface Range {
   readonly max: string;
@@ -446,8 +445,11 @@ const runJourney = Effect.fnUntraced(function* runJourney(host: Host) {
   if (second.tenantId === host.tenantId || second.storefront.principalId === host.storefront.principalId) {
     return yield* Effect.fail(failure('the second Tenant needs its own authority and storefront'));
   }
-  const a = yield* openShop(host, tenantA);
-  const b = yield* openShop(second, tenantB);
+  const firstShop = yield* seedShop(host, tenantA);
+  const secondShop = yield* seedShop(second, tenantB);
+  yield* enrollSlicePair(host, firstShop.slice, secondShop.slice, second);
+  const a = yield* firstShop.open;
+  const b = yield* secondShop.open;
   const unknown = randomUUID();
   // Catalog's cm/mm fact: 800 mm is 80 cm and 1200 mm is 120 cm.
   // Each Tenant is first asked in its stored Unit: a refusal there means its lane does not serve the axis at all,

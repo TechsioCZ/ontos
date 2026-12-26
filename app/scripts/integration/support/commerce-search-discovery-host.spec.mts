@@ -141,6 +141,7 @@ import { startDiscoveryUnaffected, observeDiscoveryRecovered } from './commerce-
 import {
   discoveryContentUnitsCurrent,
   runDiscoveryCycleUntil,
+  runDiscoveryEnrollmentPair,
   runDiscoveryNoticeCycle,
   runDiscoveryRunnerCycle,
   runDiscoveryUnservedCycle,
@@ -464,6 +465,35 @@ export const publishSlice = Effect.fn('Discovery.publishSlice')(function* publis
   return yield* runSlice(host, slice, expectedCatalogBasis, requestId);
 });
 
+const requestEnrollment = Effect.fnUntraced(function* requestEnrollment(host: Host, slice: Slice) {
+  const { admin, legalEntityId, tenantId } = host;
+  const request = yield* requestSlice(host, 'ENROLL', slice);
+  return { ...slice, ...request, admin, legalEntityId, tenantId };
+});
+
+// A sealed Product lane can wait for the next idle wake while its group indexes build. Admit both
+// slices in order before starting the worker so the two publications can share that wait.
+export const enrollSlicePair = Effect.fn('Discovery.enrollSlicePair')(function* enrollSlicePair(
+  host: Host,
+  first: Slice,
+  second: Slice,
+  secondHost: Host = host,
+) {
+  if (host.worker !== secondHost.worker) {
+    return yield* Effect.fail(new Error('Discovery fixture: paired enrollments require the same worker deployment'));
+  }
+  const firstRequest = yield* requestEnrollment(host, first);
+  const secondRequest = yield* requestEnrollment(secondHost, second);
+  const [a, b] = yield* runDiscoveryEnrollmentPair({ ...host.worker, ...firstRequest }, secondRequest);
+  return [
+    { ...first, catalogBasis: firstRequest.expectedCatalogBasis, projectionRevision: a.projectionRevision },
+    { ...second, catalogBasis: secondRequest.expectedCatalogBasis, projectionRevision: b.projectionRevision },
+  ] as const;
+});
+
+const enrollBilingual = (host: Host, slice: Pick<Slice, 'marketId' | 'storefrontAppId'>) =>
+  enrollSlicePair(host, { ...slice, languageTag }, { ...slice, languageTag: discoveryEnglish.languageTag });
+
 export const initializePopulation = Effect.fn('Discovery.initializePopulation')(function* initializePopulation(
   host: Host,
 ) {
@@ -517,26 +547,17 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
     storefrontRegistrationId,
   });
   const slice = { marketId, storefrontAppId };
-  const publish = Effect.fnUntraced(function* publish(
-    locale: typeof languageTag | typeof discoveryEnglish.languageTag,
-  ) {
-    const lane = { ...slice, languageTag: locale };
-    const { expectedCatalogBasis, projectionRevision } = yield* publishSlice(host, 'ENROLL', lane);
-    const verify = verifyDiscoveryCodeAttribution({
+  const [cs, en] = yield* enrollBilingual(host, slice);
+  const verify = (lane: typeof cs) =>
+    verifyDiscoveryCodeAttribution({
       ...lane,
       admin,
-      catalogBasis: expectedCatalogBasis,
       kind: 'currentSku',
       legalEntityId,
       productId: productIds[0],
-      projectionRevision,
       tenantId,
       variantId: variantIds[0],
     });
-    return { projectionRevision, verify };
-  });
-  const cs = yield* publish(languageTag);
-  const en = yield* publish(discoveryEnglish.languageTag);
   return {
     activate: activateDiscoveryContentField({ ...access, storefrontAppId }),
     commercialScope,
@@ -573,7 +594,7 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
     }),
     signOperator: signBuyer(search, true),
     storefront,
-    verify: cs.verify.pipe(Effect.andThen(en.verify)),
+    verify: verify(cs).pipe(Effect.andThen(verify(en))),
   };
 });
 
@@ -592,8 +613,7 @@ const runLayeringJourney = Effect.fn('Discovery.layering')(function* runLayering
   const { marketId: firstMarketId, probe, withdrawProbe } = yield* seedDiscoveryMetricPolicy({ ...access, ...policy });
   const current = { languageTag, storefrontAppId };
   const slice = { ...current, marketId: firstMarketId };
-  yield* publishSlice(host, 'ENROLL', slice);
-  yield* publishSlice(host, 'ENROLL', { ...slice, languageTag: discoveryEnglish.languageTag });
+  yield* enrollBilingual(host, slice);
   const governance = { compositionRevision, current, ownerBaseUrl, signBuyer };
   // Recreate A's own lexicon and products-only relevance override before changing the Tenant default.
   yield* saveDiscoveryLexiconDraft({ ...governance, storefrontAppId }, discoveryLexiconAddChanges);
@@ -615,12 +635,7 @@ const runLayeringJourney = Effect.fn('Discovery.layering')(function* runLayering
     storefrontRegistrationId,
     tenantId,
   });
-  yield* publishSlice(host, 'ENROLL', { languageTag: slice.languageTag, marketId, storefrontAppId: secondAppId });
-  yield* publishSlice(host, 'ENROLL', {
-    languageTag: discoveryEnglish.languageTag,
-    marketId,
-    storefrontAppId: secondAppId,
-  });
+  yield* enrollBilingual(host, { marketId, storefrontAppId: secondAppId });
   const firstGuest = yield* mintDiscoveryGuestClient(guest);
   const secondGuest = yield* mintDiscoveryGuestClient({ ...guest, storefront: extra });
   const second = { kind: 'STOREFRONT', storefrontAppId: secondAppId } as const;
