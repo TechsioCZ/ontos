@@ -243,7 +243,15 @@ const launchProof = (environment: Record<string, string>) => {
   );
   writeFileSync(
     path.join(directory, 'docker'),
-    '#!/bin/sh\nif [ "$1" = inspect ]; then echo pinned-emulator-image; else echo "reset $3" >>"$LAUNCHES"; fi\n',
+    [
+      '#!/bin/sh',
+      'case "$*" in',
+      '  inspect*) echo pinned-emulator-image ;;',
+      '  exec*psql*) echo "reset $3" >>"$LAUNCHES" ;;',
+      '  restart*) echo "reset $4" >>"$LAUNCHES" ;;',
+      'esac',
+      '',
+    ].join('\n'),
   );
   for (const executable of ['mise', 'docker']) {
     chmodSync(path.join(directory, executable), 0o755);
@@ -309,8 +317,9 @@ it('partitions every case across isolated workers, runs the guard separately and
   const guard = launchFor('shell-digest-step-guard');
   const providers = launchFor('core-runtime-s3-providers');
   const chain = launchFor('catalog-chain');
-  expect(launches.filter((line) => line.startsWith('reset '))).toEqual(['reset ontos-ci-db-2']);
-  expect(launches.indexOf('reset ontos-ci-db-2')).toBeLessThan(launches.indexOf(second ?? ''));
+  const resets = launches.filter((line) => line.startsWith('reset '));
+  expect(resets).toEqual(['reset ontos-ci-db-2', 'reset ontos-ci-spicedb-2']);
+  expect(launches.indexOf(resets.at(-1) ?? '')).toBeLessThan(launches.indexOf(second ?? ''));
   expect(first).toContain(
     '|1|bucket|19011|http://127.0.0.1:19012/composition|1|unset|http://127.0.0.1:19010|localhost:19011|exec -- pnpm --filter ./apps/shell-super-app',
   );
@@ -327,7 +336,8 @@ it('partitions every case across isolated workers, runs the guard separately and
   expect(chain).toContain(
     '|2|bucket|||1|unset|http://127.0.0.1:19000|localhost:50051|exec -- pnpm exec rstest --project integration scripts/integration/core-media-catalog-handoff.test.mts --pool.maxWorkers 1',
   );
-  expect(launches).toHaveLength(7);
+  // Lane 2's two resets, the five runs and the evidence command.
+  expect(launches).toHaveLength(8);
   expect(launches.at(-1)).toContain('exec -- node scripts/ci/core-media-evidence.mts --runs ');
   for (const launch of [first, second, guard, providers, chain]) {
     expect(launch).toContain('--pool.maxWorkers 1 --testTimeout 120000');
@@ -408,8 +418,8 @@ it('stops both lanes and their test processes when the proof is interrupted', ()
     // What each lane had printed stays in the step log.
     expect(output).toContain('[lane 1] started shell-e2e-1.report.json');
     expect(output).toContain('[lane 2] started shell-e2e-2.report.json');
-    // One reset and one run per lane: no later suite started.
-    expect(launches).toHaveLength(3);
+    // Lane 2's two resets and one run per lane: no later suite started.
+    expect(launches).toHaveLength(4);
     expect(pids).toHaveLength(2);
     const gone = spawnSync('/bin/sh', [
       '-c',
