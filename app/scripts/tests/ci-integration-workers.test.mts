@@ -336,6 +336,40 @@ it('refuses a missing database archive before writing into any worker cluster', 
   }
 });
 
+it('gives every task an empty engine as well as an empty database, and waits until the engine answers', () => {
+  // Run 51969939924: the sixth task of a lane met the relations of the five before it, and a case that takes 13 s on
+  // an empty in-memory engine passed its 30 s limit.
+  const directory = mkdtempSync(path.join(tmpdir(), 'ontos-task-reset-'));
+  const calls = path.join(directory, 'calls');
+  const docker = path.join(directory, 'docker');
+  // The engine refuses its first probe, as a container that has just started does.
+  writeFileSync(
+    docker,
+    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_CALLS"\ncase "$*" in *grpc_health_probe*) [ "$(grep -c grpc_health_probe "$DOCKER_CALLS")" -gt 1 ] ;; esac\n',
+  );
+  chmodSync(docker, 0o755);
+  try {
+    execFileSync('/bin/bash', [fileURLToPath(new URL('../ci/reset-integration-database.sh', import.meta.url)), '2'], {
+      env: {
+        DOCKER_CALLS: calls,
+        PATH: `${directory}:${testPath}`,
+        POSTGRES_DB: 'ontos_ci',
+        POSTGRES_USER: 'ci_admin',
+      },
+      input: '',
+      stdio: 'pipe',
+    });
+    const engineCalls = readFileSync(calls, 'utf-8')
+      .split('\n')
+      .filter((call) => call.includes('ontos-ci-spicedb-'));
+    expect(engineCalls[0]).toBe('restart -t 0 ontos-ci-spicedb-2');
+    expect(engineCalls.slice(1)).toHaveLength(2);
+    expect(engineCalls.slice(1).every((call) => call.startsWith('exec ontos-ci-spicedb-2 '))).toBe(true);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
 it('runs the explicit measured schedule without adding implicit package or root tasks', () => {
   const rows = Schema.decodeUnknownSync(
     Schema.Struct({
