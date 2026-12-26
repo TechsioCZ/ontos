@@ -494,6 +494,13 @@ export const rule = defineRule({
       return {};
     }
 
+    // Even an alias starts with a static run* import or property. Escaped identifiers
+    // and cooked string/template keys still need the full binding analysis.
+    const { text } = context.sourceCode;
+    if (!text.includes('run') && !text.includes('\\')) {
+      return {};
+    }
+
     let bindings: RunBindings | null = null;
     let shared: EffectBindings | null = null;
     const currentBindings = (): RunBindings => {

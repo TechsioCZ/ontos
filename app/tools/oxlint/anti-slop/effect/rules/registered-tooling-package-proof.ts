@@ -4,7 +4,7 @@ import type { Dirent } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { parseSync } from 'oxc-parser';
+import { parseSync, Visitor, type Program } from 'oxc-parser';
 
 type Syntax = { readonly type: string; readonly [key: string]: unknown };
 
@@ -602,7 +602,7 @@ function children(value: Syntax): Syntax[] {
     }));
 }
 
-function importSource(value: Syntax, lexical: LexicalSource): Syntax | null {
+function declarationSource(value: Syntax): Syntax | null {
   if (value.type === 'TSImportEqualsDeclaration' && value.importKind !== 'type') {
     const reference = node(value.moduleReference);
     const source = node(reference?.expression);
@@ -614,8 +614,12 @@ function importSource(value: Syntax, lexical: LexicalSource): Syntax | null {
     if (specifiers.length > 0 && specifiers.every((specifier) => specifier?.importKind === 'type' || specifier?.exportKind === 'type')) return null;
     return node(value.source);
   }
+  return null;
+}
+
+function importSource(value: Syntax, lexical: LexicalSource): Syntax | null {
   if (value.type === 'ImportExpression') return node(value.source);
-  if (value.type !== 'CallExpression') return null;
+  if (value.type !== 'CallExpression') return declarationSource(value);
   const callee = node(value.callee);
   if (callee === null || nativeLoader(callee, lexical) !== 'loader') return null;
   return Array.isArray(value.arguments) && value.arguments.length > 0 ? node(value.arguments[0]) : null;
@@ -688,6 +692,41 @@ function selectsEntry(importer: string, source: Syntax, entry: string, lexical: 
   return within(path.resolve(path.dirname(importer), directory), entry);
 }
 
+/**
+ * Static imports and re-exports have literal sources. Only dynamic imports and native loaders
+ * need lexical analysis. Every loader chain starts at require, module.require or an import
+ * of the Node module API. Inspect parsed names so escaped spellings take the same path.
+ */
+function staticDependencies(program: Program): string[] | null {
+  const sources: string[] = [];
+  let needsScope = false;
+  const collect = (declaration: unknown): void => {
+    const source = string(declarationSource(declaration as Syntax));
+    if (source !== null) sources.push(source);
+  };
+  const visitor = new Visitor({
+    ImportDeclaration(declaration) {
+      if (['module', 'node:module'].includes(declaration.source.value)) needsScope = true;
+      collect(declaration);
+    },
+    ExportNamedDeclaration: collect,
+    ExportAllDeclaration: collect,
+    TSImportEqualsDeclaration() { needsScope = true; },
+    ImportExpression() { needsScope = true; },
+    Identifier(identifier) {
+      if (identifier.name === 'require' || identifier.name === 'module') needsScope = true;
+    },
+  });
+  try {
+    visitor.visit(program);
+  } catch (error) {
+    // Deeply nested code can exhaust the stack here first. The lexical proof decides then.
+    if (error instanceof RangeError) return null;
+    throw error;
+  }
+  return needsScope ? null : sources;
+}
+
 function hasProductionConsumer(owner: string, entry: string, packageName: string | null): boolean {
   const sources = sourceFiles(owner);
   if (sources === null) return true;
@@ -695,6 +734,11 @@ function hasProductionConsumer(owner: string, entry: string, packageName: string
     if (filename === entry || TEST_SOURCE.test(filename) || TEST_DIRECTORY.test(filename)) continue;
     const parsed = parseSync(filename, readFileSync(filename, 'utf8'), { sourceType: 'module' });
     if (parsed.errors.length !== 0) return true;
+    const dependencies = staticDependencies(parsed.program);
+    if (dependencies !== null) {
+      if (dependencies.some((source) => staticSelectsEntry(filename, source, entry))) return true;
+      continue;
+    }
     const lexical = lexicalSource(parsed.program as unknown as Syntax);
     for (const current of lexical.nodes) {
       const source = importSource(current, lexical);
