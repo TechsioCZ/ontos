@@ -18,14 +18,13 @@ import {
   workerRun,
   requestRefresh,
 } from '../../support/acceptance-world.fixture.ts';
-import { productionPortsLive } from '../../support/production-ports.fixture.ts';
+import { unavailablePortsLive } from '../../support/unavailable-ports.fixture.ts';
 import type { FeedSpec, OwnerFacts } from '../../support/acceptance-world.fixture.ts';
 import { ABSENT, offer, OUTAGE, selectionOf, uuid as selectionId } from '../../support/feed-world.fixture.ts';
 import type { WorldOffer } from '../../support/feed-world.fixture.ts';
 import { databaseOf } from '../../support/refresh-world.fixture.ts';
 import { uuid } from '../../support/schema-world.fixture.ts';
 import { feedItemsOf, textOf } from '../../support/xml-wellformed.ts';
-import type { ParsedElement } from '../../support/xml-wellformed.ts';
 import { xmllintOf, hasXmllint } from '../../support/xmllint.ts';
 
 /*
@@ -80,12 +79,15 @@ interface Listed {
 /** The offers of a served feed by their link. */
 const offersOf = (output: Output, document: string): ReadonlyMap<string, Listed> => {
   const fields = FIELDS[output];
-  return new Map(
-    feedItemsOf(document).map((item: ParsedElement) => [
-      textOf(item, fields.link) ?? '',
-      { id: textOf(item, fields.id) ?? '', image: textOf(item, fields.image), price: textOf(item, fields.price) },
-    ]),
-  );
+  const listed = new Map<string, Listed>();
+  for (const item of feedItemsOf(document)) {
+    const link = textOf(item, fields.link) ?? '';
+    const id = textOf(item, fields.id) ?? '';
+    expect(id).toMatch(/\S/u);
+    expect(listed.has(link)).toBe(false);
+    listed.set(link, { id, image: textOf(item, fields.image), price: textOf(item, fields.price) });
+  }
+  return listed;
 };
 
 /** One application with one feed of each recipient, each under its own selling company and account. */
@@ -325,7 +327,11 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
                 download(documentPath(target)).pipe(Effect.map((answer) => ({ answer, output, target }))),
               { concurrency: 1 },
             );
-            const before = yield* downloadAll;
+            const before = (yield* downloadAll).map(({ answer, output, target }) => {
+              const id = offersOf(output, answer.text).get(address('red'))?.id;
+              expect(id).toBeDefined();
+              return { answer, id, output, target };
+            });
 
             const [, ...rest] = OFFERS;
             const changed = [
@@ -333,11 +339,11 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
               ...rest,
             ];
             expect(yield* rebuild(setup, { offers: changed })).toEqual(issuedAll);
-            for (const { answer, output, target } of before) {
+            for (const { answer, id, output, target } of before) {
               const now = yield* download(documentPath(target), { 'if-none-match': answer.headers['etag'] ?? '' });
               expect({ output, status: now.status }).toEqual({ output, status: 200 });
-              const [old, fresh] = [offersOf(output, answer.text), offersOf(output, now.text)];
-              expect(fresh.get(address('red'))?.id).toBe(old.get(address('red'))?.id);
+              const fresh = offersOf(output, now.text);
+              expect(fresh.get(address('red'))?.id).toBe(id);
               expect(fresh.get(address('red'))?.price).toContain('130.00');
               expect(fresh.get(address('red'))?.image).toBe(image('red-v2'));
               expect(now.headers['etag']).not.toBe(answer.headers['etag']);
@@ -350,10 +356,10 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
               ...rest,
             ];
             expect(yield* rebuild(setup, { offers: moved })).toEqual(issuedAll);
-            for (const { answer, output, target } of before) {
+            for (const { id, output, target } of before) {
               const now = yield* download(documentPath(target));
               const items = offersOf(output, now.text);
-              expect(items.get(movedTo)?.id).toBe(offersOf(output, answer.text).get(address('red'))?.id);
+              expect(items.get(movedTo)?.id).toBe(id);
               expect(items.has(address('red'))).toBe(false);
             }
 
@@ -404,25 +410,25 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
     );
 
     suite.effect(
-      'with the production owner composition a feed is not created, and the worker builds and serves nothing',
+      'with every owner port unavailable a feed is not created, and the worker builds and serves nothing',
       () =>
         Effect.scoped(
-          Effect.gen(function* productionComposition() {
+          Effect.gen(function* everyOwnerUnavailable() {
             const setup = yield* threeFeeds();
             const [{ target }] = setup.feeds;
-            // The builders of the worker host (`workerBuildersLive`), with every owner port as production binds it.
+            // The builders of the worker host (`workerBuildersLive`), with every owner port unavailable. Production binds `src/owners/composition.ts`.
             const builders = OutputBuildersLive.pipe(
               Layer.provideMerge(FeedStatePortDatabaseLive.pipe(Layer.provide(databaseOf(setup.world)))),
-              Layer.provide(productionPortsLive),
+              Layer.provide(unavailablePortsLive),
             );
             yield* requestRefresh(setup.world, target);
-            const result = yield* workerRun(setup.world, target, builders, { owners: productionPortsLive });
+            const result = yield* workerRun(setup.world, target, builders, { owners: unavailablePortsLive });
             expect(result.outcome).not.toBe('ISSUED');
             const { download } = yield* serve(setup.world);
             const answer = yield* download(documentPath(target));
             expect(answer.status).toBe(503);
 
-            // The same Action service under production ports refuses to create a target.
+            // The same Action service under unavailable ports refuses to create a target.
             const payload = yield* feedPayloadOf({
               account: yield* uuid,
               application: setup.application,
@@ -432,7 +438,7 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
             });
             const refused = yield* act(setup.world, setup.tenantId, (operations, collector) =>
               operations.createTarget({ collector, payload, principalId: OPERATOR }),
-            ).pipe(Effect.provide(productionPortsLive), Effect.flip, Effect.orDie);
+            ).pipe(Effect.provide(unavailablePortsLive), Effect.flip, Effect.orDie);
             expect(String(refused)).toContain('Unavailable');
           }),
         ),

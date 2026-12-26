@@ -2,7 +2,9 @@ import type { StorefrontAddressesResponseSchema } from '@app/storefront-url-cont
 import { OpaqueCursorSchema } from '../../../src/ports/outcomes.ts';
 import type { OpaqueCursor } from '../../../src/ports/outcomes.ts';
 import { PublicationTenantIdSchema, SiteHostSchema, SitePathPrefixSchema } from '../../../src/domain/identifiers.ts';
-import { SiteScopesPort } from '../../../src/ports/site-scopes.ts';
+import { SiteScopesPort, askOfferAddress } from '../../../src/ports/site-scopes.ts';
+import { sellingScopeOf } from '../../../src/domain/context.ts';
+import { OfferSelectionSchema } from '../../../src/domain/items.ts';
 import type { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { GatewayDelegationSourceError } from '@app/shared-contracts/gateway-context-server';
@@ -373,6 +375,29 @@ describe('Registry address adapter', () => {
         port.addressInventory(application, area, first.next),
       );
       expectTagged(changed, 'Unverifiable', { reason: 'OWNER_CONFLICT' });
+    }),
+  );
+  it.effect('refuses exact offer addresses without delegating a product lookup (#2386)', () =>
+    Effect.gen(function* offerAddressFailsClosed() {
+      const world = owners();
+      for (const quantity of [
+        { amount: '1', unit: 'piece' },
+        { amount: '5', unit: 'piece' },
+        { amount: '1', unit: 'pack' },
+      ]) {
+        const selection = yield* Schema.decodeUnknownEffect(OfferSelectionSchema)({
+          productId: id(7),
+          quantity,
+          variantId: id(8),
+        });
+        const answer = yield* askAddresses(world, (port) =>
+          askOfferAddress({ scope: sellingScopeOf(feedContext()), selection }, feedContext().language).pipe(
+            Effect.provideService(SiteScopesPort, port),
+          ),
+        );
+        expectTagged(answer, 'Unverifiable', { reason: 'CAPABILITY_MISSING' });
+      }
+      expect(world.delegated).toEqual([]);
     }),
   );
   it.effect('does not turn a dependency failure into an empty inventory', () =>

@@ -1434,6 +1434,7 @@ export const servePeers = Effect.fn('E2E.peers')(function* servePeers(
   w: World,
   asked: Ref.Ref<readonly Asked[]>,
   routes?: PeerRoutes,
+  onDelegationForbidden?: (payload: typeof GatewayDelegatedContextRequestSchema.Type) => Effect.Effect<void>,
 ) {
   // built at the first request, after the environment names the composition source this peer serves
   let publicationApi: ReturnType<ReturnType<typeof makeChannelPublicationApiRuntime>['createHandler']> | undefined;
@@ -1544,6 +1545,11 @@ export const servePeers = Effect.fn('E2E.peers')(function* servePeers(
             Effect.provide(w.issuance),
             Effect.provideService(ConfigProvider.ConfigProvider, w.shellConfiguration),
             Effect.provide(NodeCrypto.layer),
+            Effect.tapErrorTag('GatewayDelegationError', ({ code }) =>
+              code === 'forbidden' && onDelegationForbidden !== undefined
+                ? onDelegationForbidden(payload)
+                : Effect.void,
+            ),
           );
           return yield* gatewayContextAnswer(w, issued, payload.audience);
         }

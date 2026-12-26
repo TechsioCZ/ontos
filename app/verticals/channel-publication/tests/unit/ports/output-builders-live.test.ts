@@ -7,7 +7,7 @@ import { OutputBuilders, outputBuildersByContext } from '../../../src/ports/outp
 import type { BuildOutcome } from '../../../src/ports/output-builder.ts';
 import { OutputBuildersLive } from '../../../src/ports/output-builders-live.ts';
 import { composedBuilderInputs } from '../../support/composed-world.fixture.ts';
-import { productionPortsLive } from '../../support/production-ports.fixture.ts';
+import { unavailablePortsLive } from '../../support/unavailable-ports.fixture.ts';
 import {
   buildRequestFor,
   contextOf,
@@ -25,9 +25,8 @@ import type { FeedConfiguration } from '../../../src/feeds/configuration.ts';
 
 /*
  * #1728, #1729, #1733: the lifecycle's one `OutputBuilders` serves a sitemap and every feed by context tag. With test
- * owners it builds each of them (a D27-layer proof, never an integrated PASS); with the production composition every
- * owner is unavailable, so each build ends as a `NotBuilt` and nothing is published; a context without a builder is
- * `CONTEXT_NOT_SERVED`.
+ * owners it builds each of them (a D27-layer proof, never an integrated PASS); with every owner port unavailable each
+ * build ends as a `NotBuilt` and nothing is published; a context without a builder is `CONTEXT_NOT_SERVED`.
  */
 
 const OUTPUTS = ['GOOGLE_MERCHANT', 'HEUREKA', 'ZBOZI'] as const;
@@ -96,8 +95,8 @@ describe('The composed OutputBuilders (#1728, #1729)', () => {
     }),
   );
 
-  it.effect('builds nothing with the production composition: every owner is unavailable and nothing is published', () =>
-    Effect.gen(function* production() {
+  it.effect('builds nothing with every owner port unavailable, and nothing is published', () =>
+    Effect.gen(function* everyOwnerUnavailable() {
       const builders = yield* OutputBuilders;
       const requests = [buildRequestFor(sitemapContext()), ...OUTPUTS.map((output) => feedRequest(contextOf(output)))];
       const outcomes = yield* Effect.all(requests.map((request) => builders.build(request)));
@@ -112,6 +111,6 @@ describe('The composed OutputBuilders (#1728, #1729)', () => {
         expect(Predicate.isTagged(outcome, 'NotBuilt') ? outcome.reason : '').not.toBe('NO_ELIGIBLE_ITEMS');
         expect(Predicate.isTagged(outcome, 'NotBuilt') ? outcome.evidence : undefined).toEqual([]);
       }
-    }).pipe(Effect.provide(productionPortsLive)),
+    }).pipe(Effect.provide(unavailablePortsLive)),
   );
 });
