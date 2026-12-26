@@ -16,7 +16,17 @@ the restricted runtime role and disposable databases. No production service or v
 A PASS applies only to the behavior and boundary in its row. In the Cart acceptance tests
 [the harness](../../../verticals/commerce-cart/tests/support/checkout-acceptance.ts) scripts the upstream
 statements and seals them with Cart's receipt implementation. It invokes the Checkout service and the actual
-Cart transaction. The HTTP tests run separately with scripted owner responses.
+Cart transaction. The Storefront API unit tests run separately with scripted owner responses.
+
+The [installed Guest journey](../../../apps/shell-super-app/tests/integration/checkout-guest.test.ts) passed on
+26 December 2026 with the production build at `87153cb300ef723b647c5e2b9b57eecc69816a8d` and the test in
+`2c510932071abbf48219fd29fbc6e50a2d74e651`. It uses local Shell, D24, Cart and the installed owner processes,
+PostgreSQL and SpiceDB 1.57 with the repository's seeded shop and product. The visitor had no session
+or Cart at first. Adding an item issued the Guest session. PUT retained the contact and one-time invoice
+and destination addresses. Invoice, destination, delivery and payment each returned UNAVAILABLE. POST
+and a retry with the same key returned the same review. Reopening kept the choices and revision, with
+zero rows in the submission table. This proves the stop before submission. It cannot prove a positive
+owner decision. Attribution, issuance of one-time address evidence and a live card payment remain blocked.
 
 The [Chromium journeys](../../../apps/storefront-reference/tests/browser/checkout-flow.spec.ts) passed nine
 cases using the actual storefront page, BFF and relay with a scripted Storefront API. These include the
@@ -44,7 +54,7 @@ payment redirect or downstream order. The Czech and English checkout copy is pro
 | #2129–#2134 and #2392–#2397   | PASS for [terms arithmetic](../../../verticals/commerce-cart/tests/unit/checkout-terms.test.ts), [TAX binding and evidence origins](../../../verticals/tax/tests/unit/purchase-purpose-tax.test.ts) and [Order identity](../../../verticals/commerce-order/tests/unit/accepted-commercial.test.ts). BLOCKED on a Delivery-verified shipping source for #1966/#2132, including zero charges, and Promotion eligibility for #1965/#2295. See [buyer VAT](symmy.md).             |
 | #2147 and #2148               | PASS for the [Availability database cases](../../../verticals/availability/tests/integration/availability-cart-evidence-postgres.test.ts) and [Cart verifier](../../../verticals/commerce-cart/tests/unit/cart-owner-evidence-checkout.test.ts). Only current purchase eligibility and submission availability covering every occurrence can freeze. No stock is reserved here.                                                                                               |
 | #2151–#2155                   | PASS for [atomic storage](../../../verticals/commerce-cart/tests/integration/cart-checkout-store-postgres.test.ts) and [the governed handoff read](../../../verticals/commerce-cart/tests/integration/cart-handoff-direct-submission-postgres.test.ts). A caller with the original holder and scope can retrieve the frozen result. BLOCKED for E34 service consumption until #1935/#2120/#2196 supply the authorized context and recipient.                                  |
-| #2168–#2172                   | PASS for [the public API wire tests](../../../verticals/commerce-storefront-api/tests/unit/checkout.test.ts), including expired Guest access, named recovery and replay with another Cart open. Each intent uses one public request. A simulated accepted response proves only the mapping.                                                                                                                                                                                   |
+| #2168–#2172                   | PASS for [the public API wire tests](../../../verticals/commerce-storefront-api/tests/unit/checkout.test.ts), including expired Guest access, named recovery and replay with another Cart open. Each intent uses one public request. A simulated accepted response proves only the mapping. BLOCKED on #2195 and #2196 for payment and operation references bound to this submission. No customer redirect or acceptance is inferred from a payment return.                   |
 | E31 Order                     | PASS for [Order storage and recovery](../../../verticals/commerce-order/tests/integration/direct-order-postgres.test.ts) with a prepared bundle. BLOCKED for #2081/#2084/#2085 with this Checkout as the live source.                                                                                                                                                                                                                                                         |
 | E34 acceptance                | BLOCKED on #2196/#2202/#2208/#2210. No production acceptance, protected reservation, price commitment, final TAX at T, capture or downstream recovery was demonstrated.                                                                                                                                                                                                                                                                                                       |
 
@@ -52,9 +62,11 @@ payment redirect or downstream order. The Czech and English checkout copy is pro
 
 From `app/`, use the repository toolchain and a freshly migrated test database. Set `ONTOS_TEST_DB_CONTAINER`
 to its local PostgreSQL container for the tests that clone schemas. Keep Cart sweep tests isolated from Payment's
-pending outbox events.
+pending outbox events. The Shell integration requires a clean build, the CI authentication and gateway
+fixture settings, PostgreSQL client and the isolated SpiceDB service with its TLS certificate.
 
 ```sh
+mise exec -- pnpm --filter @app/shell-super-app test:integration checkout-guest.test.ts --pool.maxWorkers 1
 mise exec -- pnpm --filter @app/storefront-reference test:browser checkout-flow.spec.ts
 mise exec -- pnpm --filter @app/commerce-cart test:unit
 mise exec -- pnpm --filter @app/commerce-cart test:integration --pool.maxWorkers 1
