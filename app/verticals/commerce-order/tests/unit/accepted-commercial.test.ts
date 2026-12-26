@@ -77,11 +77,11 @@ for (const basis of ['NET', 'GROSS'] as const) {
   });
 }
 
-for (const [key, payable, lineRounded, offset] of [
-  ['centDown', '341.05', '341.04', '17.20'],
-  ['centUp', '341.07', '341.08', '17.18'],
+for (const [key, payable, previousPayable, offset] of [
+  ['centDown', '341.04', '341.05', '17.17'],
+  ['centUp', '341.08', '341.07', '17.19'],
 ] as const) {
-  it(`accepts ${payable} CZK with GROSS shipping and rejects per-line merchandise VAT rounding`, () => {
+  it(`accepts ${payable} CZK with separately rounded shipping VAT and rejects the former combined calculation`, () => {
     const purchase = twoLinePurchase();
     const commercial = commercialScenario(purchase, key);
     expect(commercial.payable.amount).toBe(payable);
@@ -90,7 +90,7 @@ for (const [key, payable, lineRounded, offset] of [
     const altered = {
       ...commercial,
       includedShippingTax: { ...commercial.includedShippingTax, amount: offset },
-      payable: { ...commercial.payable, amount: lineRounded },
+      payable: { ...commercial.payable, amount: previousPayable },
     };
     expect(accepts(altered, purchase)).toBe(false);
   });
@@ -291,4 +291,34 @@ it('binds a new Retail purchase to its verified profile and preserves a historic
   expect(isAcceptedCommercialValid(legacy, purchase, t, fixtureTrust(purchase, 'RETAINED'))).toBe(true);
   const other = withTaxPurchaser(current, { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: 'other-profile' });
   expect(isAcceptedCommercialValid(other, purchase, t, fixtureTrust(purchase, 'RETAINED'))).toBe(false);
+});
+
+it('replays the revision 1 payable only for a retained order', () => {
+  const purchase = twoLinePurchase();
+  const c = commercialScenario(purchase, 'centUp');
+  const { result } = c.tax;
+  if (result._tag !== 'FINALIZED' || result.handoff.outcome._tag !== 'TAX_DETERMINED') {
+    throw new Error('Expected a finalized purchase');
+  }
+  const { outcome } = result.handoff;
+  const policy = { ...outcome.result.taxRoundingPolicy, revision: 1 };
+  const historical = {
+    ...outcome.result,
+    taxRoundingPolicy: policy,
+    units: outcome.result.units.map(({ shippingTax: _shippingTax, ...unit }) => ({
+      ...unit,
+      taxRoundingPolicy: policy,
+    })),
+  };
+  const legacy = Schema.decodeUnknownSync(Schema.toType(AcceptedCommercialSchema))({
+    ...c,
+    includedShippingTax: { ...c.includedShippingTax, amount: '17.19' },
+    payable: { ...c.payable, amount: '341.07' },
+    tax: {
+      ...c.tax,
+      result: { ...result, handoff: { ...result.handoff, outcome: { ...outcome, result: historical } } },
+    },
+  });
+  expect(accepts(legacy, purchase)).toBe(false);
+  expect(isAcceptedCommercialValid(legacy, purchase, t, fixtureTrust(purchase, 'RETAINED'))).toBe(true);
 });

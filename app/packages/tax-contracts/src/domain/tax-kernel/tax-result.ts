@@ -25,6 +25,11 @@ export const TaxResultSchema = Schema.Struct({
   ),
 }).check(
   Schema.makeFilter(
+    ({ taxRoundingPolicy, units }) =>
+      units.every((unit) => unit.taxRoundingPolicy.revision === taxRoundingPolicy.revision) ||
+      'The purchase and all units must use the same rounding revision',
+  ),
+  Schema.makeFilter(
     ({ purchaseTaxTotal, units }) =>
       sumTaxMonetaryAmounts(
         pipe(

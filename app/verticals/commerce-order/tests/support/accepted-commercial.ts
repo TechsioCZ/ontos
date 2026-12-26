@@ -64,7 +64,7 @@ const priced = (amount: string) => ({ amount, currencyCode: 'CZK' });
 const rational = (numerator: string, denominator = '1') => ({ denominator, numerator });
 const shippingSourceRef = { revision: 1, shippingAmountId: 'shipping-1' };
 
-const taxRoundingPolicy = { currency: 'CZK', mode: 'ROUND_HALF_UP', precision: '0.01', revision: 1 };
+const taxRoundingPolicy = { currency: 'CZK', mode: 'ROUND_HALF_UP', precision: '0.01', revision: 2 };
 const declarationRevisionRef = { revision: 1 };
 const foreignEvidenceOrigin = 'CALLER_SUPPLIED_UNVERIFIED';
 
@@ -84,26 +84,25 @@ const scenarios = {
     units: [rounding('227.18', rational('2499', '11'), rational('-1', '550'))],
     vat: '227.18',
   },
-  // Two equal 21% lines each receive 49.50 GROSS shipping. TAX publishes 29.60 per combined unit
-  // in both cases. Rounding just the merchandise VAT per line would miss the payable by one cent.
+  // Two equal lines share the independently rounded 17.18 shipping VAT. Goods retain their per-unit VAT.
   centDown: {
     basis: 'GROSS',
     equalRateLine: rational('5001', '50'),
-    included: '17.19',
+    included: '17.18',
     line: '100.02',
     net: '200.04',
-    payable: '341.05',
+    payable: '341.04',
     shipping: '99',
-    units: [0, 1].map(() => rounding('29.60', rational('1627731', '55000'), rational('269', '55000'))),
-    vat: '59.20',
+    units: [0, 1].map(() => rounding('29.59', rational('1627731', '55000'), rational('-281', '55000'))),
+    vat: '59.18',
   },
   centUp: {
     basis: 'GROSS',
     equalRateLine: rational('10003', '100'),
-    included: '17.19',
+    included: '17.18',
     line: '100.03',
     net: '200.06',
-    payable: '341.07',
+    payable: '341.08',
     shipping: '99',
     units: [0, 1].map(() => rounding('29.60', rational('3255693', '110000'), rational('307', '110000'))),
     vat: '59.20',
@@ -185,6 +184,26 @@ const resultId = (scenario: Scenario) =>
 
 const lineAmount = (scenario: Scenario, index: number) =>
   scenario === scenarios.cuts && index === 1 ? '0' : scenario.line;
+const shippingProof = (scenario: Scenario, index: number) => {
+  if (scenario === scenarios.card) {
+    return { exact: rational('189', '11'), published: money('17.18') };
+  }
+  if ('equalRateLine' in scenario) {
+    return { exact: rational('189', '22'), published: money('8.59') };
+  }
+  if (scenario === scenarios.GROSS) {
+    return index === 0
+      ? { exact: rational('2079', '233'), published: money('8.92') }
+      : { exact: rational('1188', '233'), published: money('5.10') };
+  }
+  if (scenario === scenarios.NET) {
+    return index === 0
+      ? { exact: rational('251559', '23300'), published: money('10.80') }
+      : { exact: rational('33264', '5825'), published: money('5.71') };
+  }
+  return { exact: rational('0'), published: money('0.00') };
+};
+
 const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
   const { buyer, tenantId } = p;
   const pricingResultId = resultId(scenario);
@@ -226,7 +245,11 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
     return {
       allocation: { basisComponent, taxableSupplyUnitId },
       occurrence: { catalogSelection, occurrenceId, quantity: { amount: line.quantity, unitRef: line.unit } },
-      result: { ...scenario.units[index], taxableSupplyUnitId },
+      result: {
+        ...scenario.units[index],
+        ...(!noDelivery && scenario !== scenarios.nonpayer && { shippingTax: shippingProof(scenario, index) }),
+        taxableSupplyUnitId,
+      },
       unit: {
         applicability: 'APPLICABLE',
         governingTaxRuleRevisionRef: { revision: 1, taxRuleId: `cz-${ratePercent}` },

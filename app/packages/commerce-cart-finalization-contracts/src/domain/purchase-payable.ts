@@ -7,15 +7,18 @@ interface PurchaseAmounts {
   readonly lineCount: number;
   /** Absent only for a seller who adds no VAT. */
   readonly purchaseTaxMinor: bigint | undefined;
+  /** Only retained orders can supply revision 1. Its historical VAT split must remain reproducible. */
+  readonly roundingRevision: number;
   readonly shippingMinor: bigint;
+  readonly shippingTaxMinor: bigint | undefined;
 }
 
 const exact = /^(?:0|[1-9]\d*)(?:\.\d+)?$/u;
 
 /**
  * ADR-0029. Both the Checkout quote and the Order check use the same frozen owner amounts, independent of display.
- * TAX publishes the sum of the rounded combined units. With GROSS shipping only the exact NET contributions are
- * added, rounded once after summing. The remainder of published VAT is already inside the shipping charge.
+ * TAX supplies the rounded shipping VAT. It enters the payable once, already included for a GROSS charge.
+ * Exact merchandise contributions are evidence for reconciliation. They never redefine the shipping VAT.
  */
 export const purchasePayable = ({
   amountBasis,
@@ -23,10 +26,27 @@ export const purchasePayable = ({
   goodsNetMinor,
   lineCount,
   purchaseTaxMinor,
+  roundingRevision,
   shippingMinor,
+  shippingTaxMinor,
 }: PurchaseAmounts): Option.Option<{ readonly includedShippingTaxMinor: bigint; readonly payableMinor: bigint }> => {
   const vat = purchaseTaxMinor ?? 0n;
   if (goodsNetMinor < 0n || shippingMinor < 0n || vat < 0n || lineCount < 1) {
+    return Option.none();
+  }
+  if (roundingRevision !== 1 && roundingRevision !== 2) {
+    return Option.none();
+  }
+  if (roundingRevision === 2 && purchaseTaxMinor !== undefined) {
+    if (
+      shippingTaxMinor === undefined ||
+      shippingTaxMinor < 0n ||
+      shippingTaxMinor > vat ||
+      (shippingMinor === 0n && shippingTaxMinor !== 0n)
+    ) {
+      return Option.none();
+    }
+  } else if (shippingTaxMinor !== undefined) {
     return Option.none();
   }
   const base = goodsNetMinor + shippingMinor;
@@ -42,10 +62,19 @@ export const purchasePayable = ({
   ) {
     return Option.none();
   }
-  const sum = BigDecimal.sumAll(checkoutNetTax.map((item) => BigDecimal.fromStringUnsafe(item.exactAmount)));
-  const added = BigDecimal.scale(BigDecimal.round(sum, { mode: 'half-from-zero', scale: 2 }), 2).value;
-  const includedShippingTaxMinor = vat - added;
-  return includedShippingTaxMinor < 0n || includedShippingTaxMinor > shippingMinor
-    ? Option.none()
-    : Option.some({ includedShippingTaxMinor, payableMinor: base + added });
+  const exactAmounts = checkoutNetTax.map((item) => BigDecimal.fromStringUnsafe(item.exactAmount));
+  const roundMinor = (value: BigDecimal.BigDecimal) =>
+    BigDecimal.scale(BigDecimal.round(value, { mode: 'half-from-zero', scale: 2 }), 2).value;
+  if (roundingRevision === 1) {
+    const added = roundMinor(BigDecimal.sumAll(exactAmounts));
+    const included = vat - added;
+    return included < 0n || included > shippingMinor
+      ? Option.none()
+      : Option.some({ includedShippingTaxMinor: included, payableMinor: base + added });
+  }
+  const goodsVat = exactAmounts.reduce((sum, item) => sum + roundMinor(item), 0n);
+  if (shippingTaxMinor === undefined || shippingTaxMinor > shippingMinor || goodsVat + shippingTaxMinor !== vat) {
+    return Option.none();
+  }
+  return Option.some({ includedShippingTaxMinor: shippingTaxMinor, payableMinor: base + vat - shippingTaxMinor });
 };

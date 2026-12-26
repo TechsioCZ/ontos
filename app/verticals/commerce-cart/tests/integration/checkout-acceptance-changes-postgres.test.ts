@@ -51,7 +51,7 @@ it.live(
       };
       const owners = everyOwnerAnswers({
         minor: 10_901,
-        purchaseTax: grossPurchaseTax('tax:fixture:changed', '208.2633', '227.18'),
+        purchaseTax: grossPurchaseTax('tax:fixture:changed', '208.2633', '227.18', '18.92'),
         revision: 'offer-revision-2',
       });
       const attempt = yield* w.checkout({
@@ -133,7 +133,7 @@ it.live('a drop of the goods price and a Delivery-only increase each need their 
         // Goods 1 210 -> 1 100 CZK GROSS, delivery unchanged: VAT 190.91 + 17.18.
         owners: everyOwnerAnswers({
           minor: 9900,
-          purchaseTax: grossPurchaseTax('tax:fixture:drop', '190.9089', '208.09'),
+          purchaseTax: grossPurchaseTax('tax:fixture:drop', '190.9089', '208.09', '17.18'),
         }),
         price: {
           changedFrom: guestPrice.id,
@@ -147,7 +147,7 @@ it.live('a drop of the goods price and a Delivery-only increase each need their 
         // Goods unchanged, delivery 99 -> 119 CZK GROSS: VAT 210.00 + 20.65.
         owners: everyOwnerAnswers({
           minor: 11_900,
-          purchaseTax: grossPurchaseTax('tax:fixture:delivery', '210', '230.65'),
+          purchaseTax: grossPurchaseTax('tax:fixture:delivery', '210', '230.65', '20.65'),
           revision: 'offer-revision-2',
         }),
         price: guestPrice,
@@ -209,7 +209,7 @@ it.live(
       expect(changed.revision).toBe(2);
       const owners = everyOwnerAnswers({
         minor: 9900,
-        purchaseTax: grossPurchaseTax('tax:fixture:two', '420', '437.18'),
+        purchaseTax: grossPurchaseTax('tax:fixture:two', '420', '437.18', '17.18'),
       });
 
       // Tab A still holds revision 1 and its review: the Cart moved, so nothing is submitted.

@@ -35,7 +35,10 @@ const isSameUnitEvidence = (left: TaxUnitRoundingEvidence, right: TaxUnitRoundin
   left.publishedTaxAmount.amount === right.publishedTaxAmount.amount &&
   taxExactRationalsEqual(left.exactTaxContribution, right.exactTaxContribution) &&
   taxExactRationalsEqual(left.taxRoundingAdjustment, right.taxRoundingAdjustment) &&
-  left.taxRoundingPolicy.revision === right.taxRoundingPolicy.revision;
+  left.taxRoundingPolicy.revision === right.taxRoundingPolicy.revision &&
+  left.shippingTax?.published.amount === right.shippingTax?.published.amount &&
+  (left.shippingTax === undefined ||
+    (right.shippingTax !== undefined && taxExactRationalsEqual(left.shippingTax.exact, right.shippingTax.exact)));
 
 /**
  * The Result is bound to and follows from its Decision: same Decision identity, currency and exact unit set, and

@@ -382,11 +382,12 @@ const grossTaxMatches = (c: AcceptedCommercial, { decision, result }: FinalTax['
   }
   const evidenceById = new Map(c.checkoutNetTax.map((item) => [item.taxableSupplyUnitId, item]));
   const units = new Map(decision.units.map((unit) => [unit.taxableSupplyUnit.unitId, unit]));
-  const totals = new Map(result.units.map((item) => [item.taxableSupplyUnitId, item.exactTaxContribution]));
+  const totals = new Map(result.units.map((item) => [item.taxableSupplyUnitId, item]));
   for (const { basisComponent, taxableSupplyUnitId: id } of allocations) {
     const evidence = evidenceById.get(id);
     const unit = units.get(id);
-    const total = totals.get(id);
+    const proof = totals.get(id);
+    const total = proof?.exactTaxContribution;
     if (
       evidence === undefined ||
       unit === undefined ||
@@ -400,6 +401,14 @@ const grossTaxMatches = (c: AcceptedCommercial, { decision, result }: FinalTax['
     const shipping = basisComponent.amount;
     // (combined VAT - NET VAT) / allocated GROSS = rate / (100 + rate), without division.
     const residual = BigInt(total.numerator) * 10n ** BigInt(net.scale) - net.value * BigInt(total.denominator);
+    const freight = proof?.shippingTax?.exact;
+    if (
+      freight !== undefined &&
+      residual * BigInt(freight.denominator) !==
+        BigInt(freight.numerator) * BigInt(total.denominator) * 10n ** BigInt(net.scale)
+    ) {
+      return false;
+    }
     if (
       residual * BigInt(shipping.denominator) * (100n * 10n ** BigInt(rate.scale) + rate.value) !==
       BigInt(shipping.numerator) * rate.value * BigInt(total.denominator) * 10n ** BigInt(net.scale)
@@ -411,10 +420,25 @@ const grossTaxMatches = (c: AcceptedCommercial, { decision, result }: FinalTax['
   return evidenceById.size === 0;
 };
 
-const payableMatches = (c: AcceptedCommercial, tax: FinalTax) => {
+const payableMatches = (c: AcceptedCommercial, tax: FinalTax, admission: CommercialAdmission) => {
   const { decision, result } = tax.handoff.outcome;
   const amountBasis = c.delivery?.amountBasis ?? 'NET';
   const payer = decision.sellerVatRegime === 'VAT_PAYER';
+  const roundingRevision = result.taxRoundingPolicy.revision;
+  if (roundingRevision === 1 && admission === 'NEW' && payer && c.delivery !== null) {
+    return false;
+  }
+  const shippingTaxMinor =
+    roundingRevision === 2 && payer
+      ? result.units.reduce((sum, item) => sum + minor(item.shippingTax?.published.amount ?? '0'), 0n)
+      : undefined;
+  if (shippingTaxMinor !== undefined && c.delivery !== null && c.delivery.displayBasis !== amountBasis) {
+    const source = minor(c.delivery.price.amount);
+    const shown = amountBasis === 'GROSS' ? source - shippingTaxMinor : source + shippingTaxMinor;
+    if (shown !== BigInt(c.delivery.displayMinor)) {
+      return false;
+    }
+  }
   if (payer && amountBasis === 'GROSS' && !grossTaxMatches(c, tax.handoff.outcome)) {
     return false;
   }
@@ -425,7 +449,9 @@ const payableMatches = (c: AcceptedCommercial, tax: FinalTax) => {
       goodsNetMinor: minor(c.pricing.pricingNetCommercialTotal.amount),
       lineCount: c.pricing.lines.length,
       purchaseTaxMinor: payer ? minor(result.purchaseTaxTotal.amount) : undefined,
+      roundingRevision,
       shippingMinor: minor(c.delivery?.price.amount ?? '0'),
+      shippingTaxMinor,
     }),
     ({ includedShippingTaxMinor, payableMinor }) =>
       includedShippingTaxMinor === minor(c.includedShippingTax.amount) && payableMinor === minor(c.payable.amount),
@@ -459,6 +485,6 @@ export const isAcceptedCommercialValid = (
     pricingMatches(commercial, purchase, decision) &&
     deliveryMatches(commercial, purchase, decision) &&
     paymentMatches(commercial, purchase, orderCommitmentTime) &&
-    payableMatches(commercial, tax)
+    payableMatches(commercial, tax, trust.admission)
   );
 };

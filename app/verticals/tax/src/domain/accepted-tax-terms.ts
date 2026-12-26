@@ -37,6 +37,7 @@ const isShippingAllocation = Schema.is(ShippingAllocationBasisSchema);
 export interface OriginalUnitBaseline {
   readonly lineAmountBasis: TaxAmountBasis;
   readonly originalLineBasis: NonNegativeTaxExactRational;
+  readonly originalShippingTax: TaxMonetaryAmount | undefined;
   readonly originalPublishedTax: TaxMonetaryAmount;
   readonly originalQuantity: TaxExactRational;
   readonly originalShippingBasis: NonNegativeTaxExactRational;
@@ -75,6 +76,7 @@ export const originalUnitBaseline = (
     originalLineBasis: line.amount,
     originalPublishedTax: published.publishedTaxAmount,
     originalQuantity,
+    originalShippingTax: published.shippingTax?.published,
     originalShippingBasis: shipping?.amount ?? NonNegativeTaxExactRationalSchema.make(ZERO_TAX_EXACT_RATIONAL),
     shippingAmountBasis: shipping?.amountBasis,
     taxRoundingPolicy: result.taxRoundingPolicy,

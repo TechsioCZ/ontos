@@ -230,16 +230,18 @@ const pricedAnswer = (plan: PricePlan, ids: readonly string[]) => {
  */
 export type PurchaseTaxPlan = Omit<CheckoutPurchaseTax, 'chargeRef' | 'currencyCode'>;
 
-/** TAX states the exact VAT on the single NET merchandise line and the jointly rounded total including delivery. */
+/** TAX states the exact VAT on the single NET merchandise line and the sum with separately rounded delivery VAT. */
 export const grossPurchaseTax = (
   evidenceRef: string,
   exactAmount: string,
   purchaseTaxTotal: string,
+  shippingTax: string,
 ): PurchaseTaxPlan => ({
   checkoutNetTax: [{ exactAmount, taxableSupplyUnitId: TaxableSupplyUnitIdSchema.make('tax-unit:1') }],
   displayMode: 'GROSS',
   evidenceRef,
   purchaseTaxTotal,
+  shippingTax,
 });
 
 export interface DeliveryPlan {
@@ -343,11 +345,11 @@ export const choiceEvidence = (
 
 /**
  * The shared example's fixed home delivery (#2007): 99 CZK GROSS, and TAX's whole-purchase total for 1 210 + 99 GROSS:
- * 210.00 VAT of the goods and 17.18 VAT inside the delivery, rounded jointly to 227.18 CZK.
+ * 210.00 VAT of the goods and 17.18 VAT inside the delivery, adding up to 227.18 CZK.
  */
 export const homeDelivery: DeliveryPlan = {
   minor: 9900,
-  purchaseTax: grossPurchaseTax('tax:fixture:total', '210', '227.18'),
+  purchaseTax: grossPurchaseTax('tax:fixture:total', '210', '227.18', '17.18'),
 };
 
 /** Every owner of the choices answered and the customer chose the fixed home delivery and the card (#2173). */

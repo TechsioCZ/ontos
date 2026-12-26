@@ -36,20 +36,27 @@ the per-issue detail.
   weighs `amount × (1 + rate)`), with exact shares that conserve the owner-issued charge in its own
   source basis — its control total. One Pricing Result never mixes NET and GROSS *line* bases
   (`TAX_STATE_INDETERMINATE`); that rule does not forbid NET lines with a separate GROSS Shipping
-  charge, or NET Shipping under Q07. The exact shares feed one HALF_UP rounding per Taxable Supply
-  Unit, with totals computed as sums of those rounded amounts; a correction converts a shipping
-  value change in the component's recorded Shipping amount basis, never double-taxing the payable;
-  the reference for that basis is the customer-charged Shipping price, not carrier cost.
-  *Tax exactly once* (#921): TAX does not own the payable — Checkout composes it (roadmap #253
-  step 33) as every owner-issued amount once, in its own basis (Line Commercial Values and the
-  Shipping charge), + the VAT of the NET-basis amounts only; Launch NET lines are the canonical
-  instance. When no owner-issued amount is GROSS, the VAT added is the published Purchase Tax Total
-  (100 @ 21 % + 100 @ 12 % + Shipping 99 NET → 200 + 99 + 49.51 = 348.51, not the exact 49.507…).
-  When a GROSS amount is present, Checkout adds the exact VAT of the NET-basis amounts and rounds it
-  (GROSS Shipping 99 → 200 + 99 + 33.00 = 332.00, not the naive 346.02 that counts 14.02 twice).
-  A `NON_PAYER` adds the charge once at `0.00` Tax (1 000 + 99 = 1 099). Line and Shipping VAT of
-  one unit are rounded together, so TAX publishes no separate rounded line VAT; it publishes the
-  exact components, and the cent rounding of a payable with a GROSS amount belongs to Checkout.
+  charge, or NET Shipping under Q07.
+  **Shipping VAT rounding, revision 2 (2026-12-27).** TAX calculates VAT on the exact Shipping
+  shares in their source basis, sums those contributions by VAT rate and rounds each rate once
+  to 0.01 CZK with `ROUND_HALF_UP`. Only the rounded Shipping VAT enters monetary calculations.
+  For example, 99.00 GROSS at 21 % carries 17.18 VAT (99 × 21 / 121), leaving 81.82 NET.
+  Shipping of 0.50 NET at 21 % adds 0.11 VAT. Free Shipping carries 0.00 VAT.
+  The input is the customer charge, independent of carrier cost.
+  TAX distributes each rounded amount to the affected units in whole hellers by largest
+  remainder, breaking ties by ascending unit identity. Goods VAT is rounded independently per
+  Taxable Supply Unit. The Purchase Tax Total sums the published amounts without further rounding.
+  Exact fractions remain available for allocation and audit. A goods return preserves Shipping VAT.
+  An explicit Shipping correction uses the remaining proportion of the original allocated VAT,
+  rounded HALF_UP. Full reversal removes exactly those allocated hellers. Orders accepted under
+  revision 1 retain their original combined rounding and payable.
+
+  **Tax exactly once** (#921). Checkout composes the payable and Order checks the same amounts.
+  With NET Shipping add the published Purchase Tax Total to the NET lines and Shipping.
+  With GROSS Shipping subtract the published Shipping VAT from that total before adding it.
+  For two NET lines of 100 at 21 % and 100 at 12 %, Shipping of 99 NET gives
+  `200 + 99 + 49.51 = 348.51`. Shipping of 99 GROSS gives `200 + 99 + 47.02 − 14.02 = 332.00`.
+  A `NON_PAYER` adds the charge once at zero Tax (1 000 + 99 = 1 099).
 - **Q08–Q09 — import.** OntOS imports an existing seller-declared VAT regime from the source system
   through a new governed Action; no merchant re-confirmation and no external verification. Known
   effective dates, history and scheduled changes are preserved; a current-only source state with no

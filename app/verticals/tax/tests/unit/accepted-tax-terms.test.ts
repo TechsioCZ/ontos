@@ -80,7 +80,8 @@ describe('Accepted Tax Terms', () => {
     expect(Option.getOrThrow(originalUnitBaseline(terms, unitIdOf('o-1')))).toEqual({
       lineAmountBasis: 'NET',
       originalLineBasis: exactDecimal('999.9'),
-      originalPublishedTax: { amount: '211.71', currency: 'CZK' },
+      originalPublishedTax: { amount: '211.72', currency: 'CZK' },
+      originalShippingTax: { amount: '1.74', currency: 'CZK' },
       originalQuantity: exactDecimal('10'),
       originalShippingBasis: exactDecimal('10'),
       shippingAmountBasis: 'GROSS',
