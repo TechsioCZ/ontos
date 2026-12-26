@@ -57,9 +57,12 @@ and diagnostics. Check its audience, permission, scope, owner calls, schemas and
 
 ## Blocked scope
 
+**26 December 2026 · recheck at `bb4ed29119`.** [RD-03](acceptance.md#product-components) passes at the API.
+[Exact Variant text and #2372 selection](acceptance.md#stock-and-content) have separate checks.
+
 | Work                | Evidence required before use                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Product and pricing | D24 and owners must complete [RD-03](acceptance.md#product-components), [RD-04](acceptance.md#pricing-outcomes) and [RD-05 and RD-07](acceptance.md#stock-and-content). #2354 and #2357 are pending. D25 served navigation and selection tests #2371 and #2372 are also pending.                                                                                                                                                                                     |
+| Product and pricing | Verify [Pricing](acceptance.md#pricing-outcomes), [exact use and target media](acceptance.md#stock-and-content). D25 routing and minimal profile (#2371) remain BLOCKED. [Category discovery](../1562/2373-category-discovery.md) remains PARTIAL (#2373).                                                                                                                                                                                                           |
 | Customer access     | [#325 and #332](acceptance.md#owner-gates) need original per-right and provisioning evidence, including actual Privacy authority. PO and #332 decide Retail eligibility. #328 must sign off scoped B2B delegation and its exclusions. #327 needs the real Party producer and a retiring-correlation decision.                                                                                                                                                        |
 | Invitations         | [#326 and D21–D24](acceptance.md#invitation-evidence) need the same authorised intent, real handoff and returned outcome. Reading `PROVIDER_ACCEPTED` never proves receipt. D25 needs a served claim page.                                                                                                                                                                                                                                                           |
 | Guest purchase      | [#1997](https://github.com/TechsioCZ/ontos/issues/1997) must prove anonymous Cart creation and recovery, [#2171](https://github.com/TechsioCZ/ontos/issues/2171) the Checkout handoff and submission, and [#341](https://github.com/TechsioCZ/ontos/issues/341) the attributed Accepted Order without registration or Portal login. v1 exposes none of these purchase operations. An existing Guest reference for display or a buyer invoice read cannot prove them. |
@@ -84,10 +87,11 @@ Never publish secret values, customer data or raw diagnostics.
 
 ### Invitation delivery
 
-**BLOCKED at [OD-6](../../architecture/DEPLOYMENT.md#L1224-L1258) and [#2379](https://github.com/TechsioCZ/ontos/issues/2379).**
-There is no supported production writer for the six relay workload bindings on the tenant's integration
-Principal. **Leave `COMMERCE_INVITATION_PROOF_SEAL_KEY` unset until OD-6 is resolved and the relay is bound.**
-Then require the following evidence before enabling delivery.
+**Production invitation email remains BLOCKED on OD-6.** [#2379](../2378/2379.md#ac1-operator-and-workload-boundaries)
+checks seven invitation bindings locally. Core must decide whether the [operator procedure](../../architecture/DEPLOYMENT.md#module-credentials-and-bindings)
+satisfies OD-6. **Leave `COMMERCE_INVITATION_PROOF_SEAL_KEY` unset until OD-6 is resolved and the relay is bound.**
+Verify the [seal and worker prerequisites](../../architecture/DEPLOYMENT.md#counterparty-invitation-proof-seal-key)
+before enabling delivery.
 
 - Customer Context must deploy the `commerce.customer-context.request-counterparty-invitation-communication`
   worker before issuance. Core does not backfill `commerce.customer-context.counterparty-invitation-delivery-requested.v1`
@@ -95,7 +99,7 @@ Then require the following evidence before enabling delivery.
   Context URLs, the issuing company's scope, current grantor and verified original Party contact at its revision.
 - Privacy must approve a current pre-verification policy for that tenant, company, purpose and resource.
   Communications needs its handoff enrollment after Party activation, the sender and approved company display
-  name, and tenant preparation and activation of approved CS/EN v1. The [claim template](../../architecture/DEPLOYMENT.md#L1266-L1277)
+  name, and tenant preparation and activation of approved CS/EN v1. The claim template
   needs a working page and exactly one each of `{invitationId}`, `{proofReference}` and `{proof}`, with proof
   in the fragment. Leave it unset without the page.
 - D21 and D22 must join the original intent and attempt through the adapter to a real provider response and

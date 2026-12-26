@@ -38,6 +38,8 @@ A Catalog `NOT_ESTABLISHED` can leave a build `Built`. The bounded `missing` lis
 
 Unit `feeds/item-records` checks the report and comparison for a feed. PostgreSQL `operations/item-records` checks the staging stop for a **sitemap**. D27 still needs an issued feed and HTTP observations for #2387, including explicit exclusion and simultaneous confirmed loss and uncertainty.
 
+**2026-12-26 recheck.** [#2387](../evidence/1710/2387.md#observed-attempts) now covers local issued feed bytes, conditional HTTP and exclusion with test owners. The [shared run](../evidence/1710/2387.md#still-open) remains open.
+
 ## Document address of a Site Scope (#2374)
 
 **Existing contracts.** Registry `PROFILE` names claimed hosts and Site Scopes. D24 exposes host and indexing information. D27 holds the target, public key digest and public base configuration. Its authorized `target-detail` Read can omit the key if derivation fails or the digest differs. The reference Storefront uses a configured host and prefix, plus current host admission. Page and host checks can themselves refuse a request. See the [relay mechanics](CHANNEL_PUBLICATION.md#storefront-sitemap-relay-1728-1737-2244).

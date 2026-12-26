@@ -7,11 +7,10 @@ import type { OfferTextOutcome } from '../../ports/offer-text.ts';
 import { translatePublishedContent } from './published-content.ts';
 
 /*
- * The approved feed description of one Variant (#1730, D23): Content's published Read of the use kept for product feeds,
- * with the Variant as its subject, in the Storefront context of the application. Publishing under that use is the
- * application's approval of the wording. Only a text that is wholly headings, paragraphs and bullet lists is taken, and
- * whole: a text with anything else cannot be written into a feed without changing what it says, so none of it is used.
- * No link address is ever carried, only the words of a link.
+ * D27 uses the published description selected for this standalone Variant, Storefront, use and language.
+ * The product owner, Catalog and D27 still need to decide whether publication approves this wording (#2368).
+ * Only headings, paragraphs and bullet lists are supported. Any other block rules out the whole text.
+ * Links contribute their words only.
  */
 
 /** The use a Tenant publishes a Variant's feed description under. */

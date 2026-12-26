@@ -7,17 +7,19 @@
 merge queue result. The subsequent documentation and comment changes through `7e5f43420b` leave the
 tested behaviour unchanged.
 
+**26 December 2026 · recheck at `bb4ed29119`.** The [assessment](acceptance.md#acceptance-of-d24)
+now includes local evidence alongside the original CI results. Only RD-03 changed grade.
+
 | Decision             | Result                                                        | What would change it                                                                                                                                                                                                                                                                                                                               |
 | -------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D24 acceptance       | **BLOCKED** · 19 PASS within the cited tests, 11 BLOCKED      | Complete the missing cases below. Record the [original owners' decisions](acceptance.md#owner-gates) and [exception decisions](acceptance.md#release-decisions) for this release.                                                                                                                                                                  |
+| D24 acceptance       | **BLOCKED** · 20 PASS within the cited tests, 10 BLOCKED      | Complete the missing cases below. Record the [original owners' decisions](acceptance.md#owner-gates) and [exception decisions](acceptance.md#release-decisions) for this release.                                                                                                                                                                  |
 | Production readiness | **BLOCKED** · target measurements and correlation NOT_RUN     | Operations and Platform must identify the deployed Composition, verify [tenant prerequisites](handoff.md#deployment-prerequisites), attach [load and request records](deployment-and-core-contracts.md) and obtain Security, Privacy and PO approvals.                                                                                             |
 | Guest purchase       | **BLOCKED** · no published Cart, Checkout or order submission | [#1997](https://github.com/TechsioCZ/ontos/issues/1997), [#2171](https://github.com/TechsioCZ/ontos/issues/2171) and [#341](https://github.com/TechsioCZ/ontos/issues/341) must trace anonymous recovery and submission to one Accepted Order attributed to the correct Party and Retail Profile. D24 acceptance alone cannot establish that path. |
 
 ## Evidence still required
 
-- **ID-06, RD-03, RD-04, RD-05, RD-07.** Demonstrate protected Guest authority, the optional note warning,
-  [individual Pricing outcomes](acceptance.md#pricing-outcomes), [binding availability and exact Variant Content](acceptance.md#stock-and-content).
-  Pending tests in #2354, #2357, #2371 and #2372 supply no evidence for this build.
+- **ID-06, RD-04, RD-05, RD-07.** Demonstrate protected Guest authority, [Pricing decisions from the owner](acceptance.md#pricing-outcomes)
+  and [binding availability](acceptance.md#stock-and-content). Confirm the registration binding and verify media on the target.
 - **ACT-03 and ACT-06.** Decide whether Launch needs Retail payment terms. Prove real eligibility if required.
   Join [the four invitation results](acceptance.md#invitation-evidence) through the authorised relay
   and live provider. Receipt in a real inbox remains unknown.
@@ -35,7 +37,8 @@ For the owner to post after integration. Pin the evidence links to the integrate
 any affected cases first. No GitHub post is part of this package.
 
 > The [D24 assessment](https://github.com/TechsioCZ/ontos/blob/main/app/docs/evidence/1412/acceptance.md#matrix)
-> on `99656a3056` records 19 scoped passes and 11 blocked scenarios. The
+> records 20 scoped passes and 10 blocked scenarios after the local RD-03 recheck.
+> The CI baseline is `99656a3056`. The
 > [suite map](https://github.com/TechsioCZ/ontos/blob/main/app/docs/evidence/1412/run-output/2026-12-26-suite-map.md)
 > identifies the jobs behind [queue run 51858629857](https://github.com/TechsioCZ/ontos/actions/runs/51858629857).
 > D24 acceptance and production readiness remain blocked. The
