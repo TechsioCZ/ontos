@@ -58,7 +58,6 @@ const originalRowSchema = Schema.Struct({
   workloadKey: workloadFields.workloadKey,
 });
 type OriginalRow = typeof originalRowSchema.Type;
-type EvidenceTransaction = Parameters<Parameters<CoreDatabase['Service']['executor']['transaction']>[0]>[0];
 type SourceContract = ShellInstalledCatalog['contracts'][number];
 const subjectMatchesRule = (subject: WorkloadSubject, rule: GatewayRegisteredWorkloadRule): boolean =>
   Match.value(subject).pipe(
@@ -225,37 +224,39 @@ const workerSubjectOf = (subject: WorkloadSubject): Option.Option<WorkerSubject>
   );
 
 /**
- * Proves that one call of the reviewed invitation chain is about a proof its company issued. For the release it answers
- * what the handoff was traced to, when this deployment signs it (#2380).
+ * A company the originating Action never had is admitted only for a tenant-wide original on the reviewed invitation
+ * chain, and only for the company Core recorded on the Action that issued the invitation.
  */
-const proveInvitationRoute = Effect.fn('GatewayDelegation.invitationRoute')(function* proveRoute(
-  transaction: EvidenceTransaction,
-  route: NonNullable<ReturnType<typeof invitationRouteOf>>,
-  worker: WorkerSubject,
-  legalEntityId: string,
-) {
-  const accepted =
-    route.hop === 'SOURCE'
+const invitationCallOf = (
+  subject: WorkloadSubject,
+  original: OriginalRow,
+  rule: GatewayRegisteredWorkloadRule,
+  audience: string,
+  sourceAppId: string,
+) => {
+  const worker = Option.getOrUndefined(workerSubjectOf(subject));
+  const route =
+    worker === undefined || Option.isSome(original.legalEntityId)
       ? undefined
-      : yield* evidenceRowOf(
-          acceptedRowsSchema,
-          transaction
-            .execute(invitationIntentAcceptedForCompany(worker.tenantId, legalEntityId, worker.deliveryId), 'objects')
-            .pipe(recoverSqlTransactionError),
-        );
-  const sourceDeliveryId = route.hop === 'SOURCE' ? worker.deliveryId : accepted?.sourceDeliveryId;
-  if (!isDeliveryId(sourceDeliveryId)) {
-    return yield* delegationForbidden();
-  }
-  const issued = yield* evidenceRowOf(
-    issuedRowsSchema,
-    transaction
-      .execute(invitationIssuedForCompany(worker.tenantId, legalEntityId, sourceDeliveryId), 'objects')
-      .pipe(recoverSqlTransactionError),
-  );
-  if (issued === undefined) {
-    return yield* delegationForbidden();
-  }
+      : invitationRouteOf({
+          audience,
+          declarationKey: rule.declarationKey,
+          entrypointKey: rule.entrypointKey,
+          originalActionKey: original.actionKey,
+          schemaVersion: rule.schemaVersion,
+          sourceAppId,
+          workerKey: worker.workerKey,
+          workloadKey: rule.workloadKey,
+        });
+  return route === undefined || worker === undefined ? undefined : { route, worker };
+};
+
+/** What the release is told of the handoff it serves, when this deployment signs it (#2380). */
+const signedHandoffOf = Effect.fnUntraced(function* signedHandoffOf(
+  route: NonNullable<ReturnType<typeof invitationRouteOf>>,
+  accepted: { readonly intentId: string } | undefined,
+  issued: Omit<RegisteredGatewayInvitationHandoff, 'intentId'>,
+) {
   return accepted !== undefined && route.signsHandoff === true && (yield* invitationHandoffSigned)
     ? Option.some<RegisteredGatewayInvitationHandoff>({ intentId: accepted.intentId, ...issued })
     : Option.none<RegisteredGatewayInvitationHandoff>();
@@ -441,27 +442,38 @@ export const admitRegisteredGatewayWorkload = Effect.fn('GatewayDelegation.admit
             subject.legalEntityId !== undefined &&
             Option.getOrUndefined(original.legalEntityId) !== subject.legalEntityId
           ) {
-            // A company the originating Action never had is admitted only for a tenant-wide original on the reviewed
-            // invitation chain, and only for the company Core recorded on the Action that issued the invitation.
             const { legalEntityId } = subject;
-            const worker = Option.getOrUndefined(workerSubjectOf(subject));
-            const route =
-              worker === undefined || Option.isSome(original.legalEntityId)
-                ? undefined
-                : invitationRouteOf({
-                    audience: input.audience,
-                    declarationKey: rule.declarationKey,
-                    entrypointKey: rule.entrypointKey,
-                    originalActionKey: original.actionKey,
-                    schemaVersion: rule.schemaVersion,
-                    sourceAppId: binding.sourceAppId,
-                    workerKey: worker.workerKey,
-                    workloadKey: rule.workloadKey,
-                  });
-            if (route === undefined || worker === undefined) {
+            const call = invitationCallOf(subject, original, rule, input.audience, binding.sourceAppId);
+            if (call === undefined) {
               return yield* delegationForbidden();
             }
-            invitationHandoff = yield* proveInvitationRoute(transaction, route, worker, legalEntityId);
+            const { route, worker } = call;
+            const accepted =
+              route.hop === 'SOURCE'
+                ? undefined
+                : yield* evidenceRowOf(
+                    acceptedRowsSchema,
+                    transaction
+                      .execute(
+                        invitationIntentAcceptedForCompany(worker.tenantId, legalEntityId, worker.deliveryId),
+                        'objects',
+                      )
+                      .pipe(recoverSqlTransactionError),
+                  );
+            const sourceDeliveryId = route.hop === 'SOURCE' ? worker.deliveryId : accepted?.sourceDeliveryId;
+            if (!isDeliveryId(sourceDeliveryId)) {
+              return yield* delegationForbidden();
+            }
+            const issued = yield* evidenceRowOf(
+              issuedRowsSchema,
+              transaction
+                .execute(invitationIssuedForCompany(worker.tenantId, legalEntityId, sourceDeliveryId), 'objects')
+                .pipe(recoverSqlTransactionError),
+            );
+            if (issued === undefined) {
+              return yield* delegationForbidden();
+            }
+            invitationHandoff = yield* signedHandoffOf(route, accepted, issued);
           }
           const admissionContractAllows = Match.value(subject).pipe(
             Match.tag('RegisteredWorkload', () => true),
