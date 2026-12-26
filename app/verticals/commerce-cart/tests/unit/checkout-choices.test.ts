@@ -2,6 +2,7 @@ import { CartCurrentReadSchema } from '@app/commerce-cart-contracts/domain/cart-
 import type { CartCurrentRead } from '@app/commerce-cart-contracts/domain/cart-evaluation';
 import { CheckoutChoicesSchema, CheckoutPayloadSchema } from '@app/commerce-cart-contracts/domain/checkout';
 import type { CheckoutChoices } from '@app/commerce-cart-contracts/domain/checkout';
+import { TaxableSupplyUnitIdSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-supply-unit';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { collectCheckoutEvidence } from '../../src/services/checkout-choice-verification.ts';
@@ -109,7 +110,7 @@ const evidenceFor = (choices: CheckoutChoices, overrides: Loose<CheckoutChoiceEv
       },
       purchaseTax: {
         chargeRef: 'charge-1',
-        checkoutNetTax: [{ exactAmount: '210.00', taxableSupplyUnitId: 'unit-0' }],
+        checkoutNetTax: [{ exactAmount: '210.00', taxableSupplyUnitId: TaxableSupplyUnitIdSchema.make('unit-0') }],
         currencyCode: 'CZK',
         displayMode: 'GROSS',
         evidenceRef: 'tax-1',
@@ -151,7 +152,7 @@ describe('verifyCheckoutChoices', () => {
       expect(result.shipping).toEqual({
         amount: '99.00',
         amountBasis: 'GROSS',
-        checkoutNetTax: [{ exactAmount: '210.00', taxableSupplyUnitId: 'unit-0' }],
+        checkoutNetTax: [{ exactAmount: '210.00', taxableSupplyUnitId: TaxableSupplyUnitIdSchema.make('unit-0') }],
         currencyCode: 'CZK',
         displayMode: 'GROSS',
         purchaseTaxTotal: '227.18',
@@ -165,7 +166,7 @@ describe('verifyCheckoutChoices', () => {
   it.effect('carries the NET source amount separately from the GROSS price shown to the customer', () =>
     Effect.gen(function* netCharge() {
       const choices = choicesOf();
-      const net = offer({ amountBasis: 'NET', amountMinor: 10000, displayMinor: 12100 });
+      const net = offer({ amountBasis: 'NET', amountMinor: 10_000, displayMinor: 12_100 });
       const result = yield* run(
         choices,
         evidenceFor(choices, {
@@ -356,7 +357,7 @@ it.effect('does not present a GROSS payable without TAX proof of the selected ch
         delivery: { _tag: 'OFFERS', complete: true, offers: [free] },
         purchaseTax: {
           chargeRef: 'foreign',
-          checkoutNetTax: [{ exactAmount: '210.00', taxableSupplyUnitId: 'unit-0' }],
+          checkoutNetTax: [{ exactAmount: '210.00', taxableSupplyUnitId: TaxableSupplyUnitIdSchema.make('unit-0') }],
           currencyCode: 'CZK',
           displayMode: 'GROSS',
           evidenceRef: 'other-charge-tax',

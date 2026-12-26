@@ -17,7 +17,7 @@ import type {
   CheckoutTerms,
 } from '@app/commerce-cart-contracts/domain/checkout';
 import type { OperationalScope } from '@app/core-runtime';
-import { Clock, Effect, Match, Option, Predicate } from 'effect';
+import { Clock, Effect, Match, Option, Predicate, Struct } from 'effect';
 import { checkoutChoiceOwnersFromEvidence } from './checkout-choices-owners.ts';
 import type {
   CheckoutChoiceEvidence,
@@ -193,8 +193,7 @@ const selectionOutcome = (
       const shipping = verified
         ? {
             ...price,
-            ...(tax.checkoutNetTax === undefined ? {} : { checkoutNetTax: tax.checkoutNetTax }),
-            ...(tax.purchaseTaxTotal === undefined ? {} : { purchaseTaxTotal: tax.purchaseTaxTotal }),
+            ...Struct.pick(tax, ['checkoutNetTax', 'purchaseTaxTotal']),
           }
         : null;
       return {
