@@ -1120,6 +1120,38 @@ An existing base-schema authority first receives the additive opt-in Core comple
 
 Core acquires its exclusive authority fence before requesting owner leases, matching the authority-before-owner order of public Actions. The owner lock remains held through the actual Core commit. A later owner connection/finalizer failure does not undo an already committed Core transition: retain the exact failure and independently inspect native authority before recovery, as for provider settlement failures.
 
+## Storefront publication grant upgrade
+
+Storefront Registry migration `20261226021741_carry_public_publication_grant` replaces the routine that
+revises a Storefront application, so that a revision records its public publication channels again.
+It changes the result of requests from hosts that still run the previous build, and it repairs no
+existing row. Two mixtures are unsafe:
+
+- **Old Channel Publication builder, new routine.** A disabled language now keeps the public grant.
+  The old builder compares only the address inventory between its checks, so it can publish a sitemap
+  or feed that still contains the disabled language.
+- **Old Registry host, new routine, or new Registry host, old routine.** A general revision loses the
+  public channels it states, although the Action succeeds and its audit names them.
+
+Upgrade in this order:
+
+1. Record the current revision, approved public channels, languages and publication targets of every
+   Storefront application.
+2. Stop general and language changes in the Storefront Registry. Stop Channel Publication refreshes
+   and let leased builds end. A drained Outbox alone does not show that no build is running.
+3. Apply the migration.
+4. Replace every host that writes the Registry and every host that builds publications: the APIs,
+   the workers and the outbox worker host.
+5. Compare the Current public channels with step 1. A grant that an earlier revision dropped does not
+   return by itself. Where it is still approved, submit a new general revision with the complete
+   settings and the exact public channels. Do not restore a deliberate withdrawal, infer the grant from
+   the allowed channels, or write it with SQL.
+6. Rebuild the affected targets. Check the index, the parts and the feeds, with and without the
+   validators of the previous issue, and only then allow changes again.
+
+A rollback to an earlier build needs the same stop before the first host is replaced, for as long as
+the earlier build runs. Leave the migration in place.
+
 ## Shell staff sign-in upgrade
 
 Apply Shell Auth migration `20261216223627_staff-sign-in-limits` before starting the new Shell.
