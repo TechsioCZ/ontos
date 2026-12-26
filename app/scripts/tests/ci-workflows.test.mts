@@ -2717,10 +2717,9 @@ it('formats and lints the run’s changed files through the pre-commit hook, and
       const slices = fullPlanMatrices('all').lint.map(({ row, rows }) =>
         selectFiles([], { LINT_ROW: String(row), LINT_ROWS: String(rows), LINT_SWEEP: 'all' }),
       );
-      expect(slices.map((slice) => slice.length)).toEqual([
-        Math.floor(expected.length / 2),
-        Math.ceil(expected.length / 2),
-      ]);
+      // Only the first row shares its runner with the compiler, generators and rule checks.
+      const boundary = Math.floor(expected.length / 3);
+      expect(slices).toEqual([expected.slice(0, boundary), expected.slice(boundary)]);
       expect(slices.flat()).toEqual(expected);
       expect(new Set(slices.flat()).size).toBe(expected.length);
     }
