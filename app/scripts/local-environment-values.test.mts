@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { Config, ConfigProvider, Effect, Option, Schema } from 'effect';
+import { Config, ConfigProvider, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -189,6 +189,12 @@ it('defaults the Shell module bindings to an empty list and keeps a configured v
   expect(localModuleValues(['ONTOS_GATEWAY_MODULE_BINDINGS=[{"sourceAppId":"commerce-order"}]'])).toEqual({});
 });
 
+const checkPricedReadDeadlines = (limits: typeof ChannelRouteLimitsSchema.Type) => {
+  for (const key of ['search.list', 'retail-product-price.read'] as const) {
+    expect(limits[key].deadlineMillis, key).toBeLessThanOrEqual(10_000);
+  }
+};
+
 it.effect('writes storefront defaults the Shell reads back from dotenv, and keeps configured values', () =>
   Effect.gen(function* storefrontDefaults() {
     const values = localStorefrontValues([]);
@@ -208,6 +214,7 @@ it.effect('writes storefront defaults the Shell reads back from dotenv, and keep
       Schema.fromJsonString(ChannelRouteLimitsSchema),
       'ONTOS_STOREFRONT_ROUTE_LIMITS',
     ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider));
+    checkPricedReadDeadlines(routeLimits);
     expect(routeLimits['context.read'].maxOwnerAttempts).toBe(2);
     for (const key of ['products.detail', 'contents.read', 'contents.list'] as const) {
       expect(routeLimits[key].maxOwnerAttempts).toBe(51);
@@ -238,5 +245,5 @@ it('keeps the route limits of the environment template complete, because a missi
     .find((candidate) => candidate.startsWith('ONTOS_STOREFRONT_ROUTE_LIMITS='));
   expect(line).toBeDefined();
   const value = line?.slice('ONTOS_STOREFRONT_ROUTE_LIMITS='.length) ?? '';
-  expect(Option.isSome(Schema.decodeUnknownOption(Schema.fromJsonString(ChannelRouteLimitsSchema))(value))).toBe(true);
+  checkPricedReadDeadlines(Schema.decodeUnknownSync(Schema.fromJsonString(ChannelRouteLimitsSchema))(value));
 });
