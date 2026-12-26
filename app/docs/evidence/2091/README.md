@@ -1,0 +1,67 @@
+# Checkout verification for #2091 and #2177
+
+**A complete purchase is BLOCKED.** The Cart can recheck, confirm and freeze one purchase in PostgreSQL
+when given verified owner statements. No deployed owner set supplies every statement. The public Checkout
+routes therefore report their dependencies, and a purchase missing proof stays open. No payment, stock
+reservation or order number follows from a Cart submission alone.
+
+## Scope of the run
+
+The base is `main` at `74e1201b172dcc0e02aa07edd94141a929cf8869` plus the open
+[Cart prerequisite #2442](https://github.com/TechsioCZ/ontos/pull/2442) at
+`77b32f0592c1980f398800eb6fe823ab47a606d1`. The Checkout implementation was rebased onto this revision at
+`7c61ea3f2ee79ca9e3f9ba0c030ccf74e7bb1443`. Run locally on Linux with Node 26.13.1 and PostgreSQL 18.6, using the repository migrations,
+the restricted runtime role and disposable databases. No production service or vendor connection was used.
+
+A PASS applies only to the behavior and boundary in its row. In the Cart acceptance tests
+[the harness](../../../verticals/commerce-cart/tests/support/checkout-acceptance.ts) scripts the upstream
+statements and seals them with Cart's receipt implementation. It invokes the Checkout service and the actual
+Cart transaction. The HTTP tests run separately with scripted owner responses.
+
+The [Chromium journeys](../../../apps/storefront-reference/tests/browser/checkout-flow.spec.ts) passed nine
+cases using the actual storefront page, BFF and relay with a scripted Storefront API. These include the
+1,309 CZK Guest example, one submission on double click, recovery after a lost reply, an ended signed-in
+session (including a session cleared elsewhere), NET labels, equal-total price changes, a change during
+submission and a stale tab. The no-JavaScript project skipped these cases. There was no live B2B channel,
+payment redirect or downstream order. The Czech and English checkout copy is proposed for review.
+
+## Customer cases
+
+| Case                     | Local evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Complete purchase                                                                                                                           |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| #2173 Guest              | PASS in [Cart](../../../verticals/commerce-cart/tests/integration/checkout-acceptance-guest-postgres.test.ts). Goods 1,210 CZK plus 99 CZK home delivery give 1,309 CZK. A double click closes once. A different Guest cannot recover it. The no-owner control blocks at invoice, destination, delivery and payment.                                                                                                                                                                     | BLOCKED at #341, #342 and #343 before card payment or Order.                                                                                |
+| #2174 Retail             | PASS in [Cart](../../../verticals/commerce-cart/tests/integration/checkout-acceptance-retail-firm-postgres.test.ts). The selected profile is isolated. Losing preparation or submission rights prevents the corresponding operation.                                                                                                                                                                                                                                                     | BLOCKED on live market eligibility, address, Delivery, TAX and Payment verification.                                                        |
+| #2175 Counterparty       | PASS in [Cart](../../../verticals/commerce-cart/tests/integration/checkout-acceptance-retail-firm-postgres.test.ts). Two buyers remain separate. GROSS 1,210 + 121 and NET 1,000 + 100 + 231 both give 1,331 CZK. Missing whole-purchase VAT prevents submission.                                                                                                                                                                                                                        | BLOCKED on the same live owners. [ERP-sourced VAT](symmy.md) additionally depends on #1125 and #1128.                                       |
+| #2176 Changes and replay | PASS for [price changes and stale tabs](../../../verticals/commerce-cart/tests/integration/checkout-acceptance-changes-postgres.test.ts), [a cent in either direction and equal totals](../../../verticals/commerce-cart/tests/unit/checkout-review.test.ts), [concurrent submission](../../../verticals/commerce-cart/tests/integration/cart-checkout-store-postgres.test.ts) and [authority on replay](../../../verticals/commerce-cart/tests/unit/checkout-replay-authority.test.ts). | NOT_RUN for a live Quotation, final TAX change, payment redirect, interruption during capture or reservation and a subsequent new purchase. |
+
+## Owner boundaries
+
+| Area                          | Result and limit                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #2106–#2110 Cart and Checkout | PASS for the existing Cart owner, exact source revision and separate review and submission. A review is replaceable. A submission freezes the confirmed terms, closes the Cart and fixes one server time T in the same transaction. The existing approval candidate stays separate. #2149 and #2150 remain deferred.                                                                                                                                                          |
+| #2111–#2115 and #2391         | PASS for [Guest continuity and scoped authority](../../../verticals/commerce-customer-context/tests/unit/purchase-checkout-authority.test.ts) and the [Retail grant migration](../../../verticals/commerce-customer-context/tests/integration/retail-purchase-submit-permission-catalog-v3-postgres.test.ts). Existing grants are preserved. Previously enrolled customers need an explicit submit grant. The full #1930/#1931 context journey needs live Market eligibility. |
+| #2125–#2128                   | PASS for [choice validation](../../../verticals/commerce-cart/tests/unit/checkout-choices.test.ts) and [Payment term origin](../../../verticals/payment/tests/integration/applicability-enablement-postgres.test.ts) in isolation. BLOCKED on #342/#343 one-time address proof, #1988–#1990 exact Delivery basis and #1147/#1476 purchase evidence. No method is selected on behalf of the customer.                                                                          |
+| #2129–#2134 and #2392–#2397   | PASS for [terms arithmetic](../../../verticals/commerce-cart/tests/unit/checkout-terms.test.ts), [TAX binding and evidence origins](../../../verticals/tax/tests/unit/purchase-purpose-tax.test.ts) and [Order identity](../../../verticals/commerce-order/tests/unit/accepted-commercial.test.ts). BLOCKED on a Delivery-verified shipping source for #1966/#2132, including zero charges, and Promotion eligibility for #1965/#2295. See [buyer VAT](symmy.md).             |
+| #2147 and #2148               | PASS for the [Availability database cases](../../../verticals/availability/tests/integration/availability-cart-evidence-postgres.test.ts) and [Cart verifier](../../../verticals/commerce-cart/tests/unit/cart-owner-evidence-checkout.test.ts). Only current purchase eligibility and submission availability covering every occurrence can freeze. No stock is reserved here.                                                                                               |
+| #2151–#2155                   | PASS for [atomic storage](../../../verticals/commerce-cart/tests/integration/cart-checkout-store-postgres.test.ts) and [the governed handoff read](../../../verticals/commerce-cart/tests/integration/cart-handoff-direct-submission-postgres.test.ts). A caller with the original holder and scope can retrieve the frozen result. BLOCKED for E34 service consumption until #1935/#2120/#2196 supply the authorized context and recipient.                                  |
+| #2168–#2172                   | PASS for [the public API wire tests](../../../verticals/commerce-storefront-api/tests/unit/checkout.test.ts), including expired Guest access, named recovery and replay with another Cart open. Each intent uses one public request. A simulated accepted response proves only the mapping.                                                                                                                                                                                   |
+| E31 Order                     | PASS for [Order storage and recovery](../../../verticals/commerce-order/tests/integration/direct-order-postgres.test.ts) with a prepared bundle. BLOCKED for #2081/#2084/#2085 with this Checkout as the live source.                                                                                                                                                                                                                                                         |
+| E34 acceptance                | BLOCKED on #2196/#2202/#2208/#2210. No production acceptance, protected reservation, price commitment, final TAX at T, capture or downstream recovery was demonstrated.                                                                                                                                                                                                                                                                                                       |
+
+## Reproduction
+
+From `app/`, use the repository toolchain and a freshly migrated test database. Set `ONTOS_TEST_DB_CONTAINER`
+to its local PostgreSQL container for the tests that clone schemas. Keep Cart sweep tests isolated from Payment's
+pending outbox events.
+
+```sh
+mise exec -- pnpm --filter @app/storefront-reference test:browser checkout-flow.spec.ts
+mise exec -- pnpm --filter @app/commerce-cart test:unit
+mise exec -- pnpm --filter @app/commerce-cart test:integration --pool.maxWorkers 1
+mise exec -- pnpm --filter @app/commerce-storefront-api test:unit --pool.maxWorkers 3
+mise exec -- pnpm --filter @app/commerce-storefront-api-contracts test:unit
+mise exec -- pnpm --filter @app/availability test:integration availability-cart-evidence-postgres.test.ts
+mise exec -- pnpm --filter @app/commerce-order test:integration
+mise exec -- pnpm --filter @app/tax test:integration buyer-vat-status-declaration-postgres.test.ts
+mise exec -- pnpm --filter @app/payment test:integration applicability-enablement-postgres.test.ts lifecycle-postgres.test.ts
+```
