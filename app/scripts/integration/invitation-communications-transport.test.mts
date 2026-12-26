@@ -335,6 +335,13 @@ const proofInside = (text: string) => {
   return text.slice(start + INVITATION_OWNER_FICTIONS.claimLinkBase.length).split(/\s/u)[0] ?? '';
 };
 
+/** LABELLED: the trace a Shell signs for one handoff (#2380); communications-owner-admission proves it on the real Shell. */
+const tracedTo = (intentId: string, delivery: InvitationDeliveryReference) => ({
+  intentId,
+  issueActionInvocationId: delivery.issueActionInvocationId,
+  proofReference: delivery.proofReference,
+});
+
 const stopOf = (result: { readonly kind: string; readonly reasons?: readonly object[] }) =>
   result.kind === 'STOPPED' ? result.reasons?.[0] : result.kind;
 
@@ -1075,6 +1082,63 @@ describe('The real invitation owner and Communications, composed to the provider
               return held;
             }),
           );
+        }),
+    );
+
+    it.effect(
+      '[#2380] a handoff traced to one invitation gets no other Current proof of the company, and reaches no provider',
+      () =>
+        Effect.gen(function* tracedHandoff() {
+          const world = yield* Composed;
+          const { adapterOver, attemptsOf, intake, owner, queued, releasesAsked } = world;
+          yield* world
+            .saysNothingProtected(
+              [...SPAN.assess, ...SPAN.release, ...SPAN.step],
+              Effect.gen(function* traced() {
+                const invitation = yield* owner.create();
+                const other = yield* owner.create();
+                const held = yield* Effect.forEach([invitation, other], world.protectedOf, { concurrency: 1 });
+                const provider = adapterOver();
+                const asked = releasesAsked().length;
+                const swapped = [
+                  { proofReference: other.delivery.proofReference },
+                  { issueActionInvocationId: other.delivery.issueActionInvocationId },
+                  { intentId: randomUUID() },
+                ];
+                for (const swap of swapped) {
+                  const waiting = yield* owner.create();
+                  const { intentId } = yield* queued(waiting.delivery);
+                  owner.signedHandoff.current = Option.some({ ...tracedTo(intentId, waiting.delivery), ...swap });
+                  expect(stopOf(yield* intake.step(provider.deploy(), intentId))).toEqual({
+                    category: 'SOURCE_STALE',
+                    cause: 'SOURCE_STATE_INELIGIBLE',
+                    proven: true,
+                  });
+                  expect(yield* attemptsOf(intentId)).toEqual([]);
+                }
+                expect(releasesAsked().slice(asked)).toEqual(['REFUSED', 'REFUSED', 'REFUSED']);
+                expect(provider.requests).toHaveLength(0);
+
+                // each of two Current invitations of the company, under its own trace, sends its own proof once
+                for (const own of [invitation, other]) {
+                  const { intentId } = yield* queued(own.delivery);
+                  owner.signedHandoff.current = Option.some(tracedTo(intentId, own.delivery));
+                  expect((yield* intake.step(provider.deploy(), intentId)).kind).toBe('HANDED_OFF');
+                  const sent = provider.sent().at(-1);
+                  expect(sent?.to).toEqual([own.address]);
+                  expect(yield* owner.isProofOf(own.delivery, proofInside(sent?.text ?? ''))).toBe(true);
+                }
+                expect(provider.requests).toHaveLength(2);
+                return held;
+              }),
+            )
+            .pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  owner.signedHandoff.current = Option.none();
+                }),
+              ),
+            );
         }),
     );
 

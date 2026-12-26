@@ -10,6 +10,7 @@ import type {
 } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
 import { OperationContextUnavailable, ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { Cause, DateTime, Effect, Exit, Option, Redacted, Schema } from 'effect';
 
 import { CounterpartyInvitationProofSealer } from '../../shared/domain/invitation-proof-sealer.ts';
@@ -258,13 +259,29 @@ export const counterpartyInvitationAssessmentAnswer = Effect.fn('CounterpartyInv
   },
 );
 
+/**
+ * Whether the release asks for another intent, proof or issuing operation than the one the Shell traced the asking
+ * handoff delivery to (#2380). A Shell that signs no trace states nothing: the release is then judged as before, so
+ * neither deployment waits for the other. The attempt is Communications' own number of that intent; no owner record
+ * holds it before the release, so it is only echoed.
+ */
+const asksForAnotherHandoff = (input: CounterpartyInvitationReleaseRequest, operation: OperationalScope) => {
+  const handoff = readVerifiedGatewayWorkload(operation)?.invitationHandoff;
+  return (
+    handoff !== undefined &&
+    (handoff.intentId !== input.binding.intentId ||
+      handoff.issueActionInvocationId !== input.issueActionInvocationId ||
+      handoff.proofReference !== input.proofReference)
+  );
+};
+
 /** The protected release of one attempt. Anything missing for a complete message releases nothing. */
 export const counterpartyInvitationReleaseAnswer = Effect.fn('CounterpartyInvitationOwnerAnswers.release')(
   function* release(
     input: CounterpartyInvitationReleaseRequest,
     services: CounterpartyInvitationReadServices,
   ): Effect.fn.Return<CounterpartyInvitationReleaseResponse, ReadHandlerUnavailable> {
-    if (input.contactProofReference !== input.proofReference) {
+    if (input.contactProofReference !== input.proofReference || asksForAnotherHandoff(input, services.operation)) {
       return refused('BINDING_MISMATCH');
     }
     const released = yield* contained(() => services.release(subjectOf(input)));

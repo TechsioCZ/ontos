@@ -92,7 +92,12 @@ const sourceModeAllowsTarget = (
 };
 
 /** A finite receiver contract may project a verified company-scoped source into a tenant-only operation. */
-const targetWorkloadScope = (workload: RegisteredGatewayWorkload): RegisteredGatewayWorkload => {
+const targetWorkloadScope = ({
+  // Only the invitation owner compares it: a follow-up call of that owner is about no handoff, so no receiver of one
+  // has to know the field (#2380).
+  invitationHandoff: _sourceInvitationHandoff,
+  ...workload
+}: RegisteredGatewayWorkload): RegisteredGatewayWorkload => {
   if (workload.legalEntityScope !== 'forbidden') {
     return workload;
   }
