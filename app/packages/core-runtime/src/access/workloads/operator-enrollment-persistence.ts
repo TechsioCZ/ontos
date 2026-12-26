@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
-import { DateTime, Effect } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { accessWorkloadBindings, auditEvents, principalAuthBindings, principals, tenants } from '../../db/schema.ts';
@@ -17,7 +17,7 @@ export interface OperatorEnrollmentTarget {
   readonly tenantId: string;
 }
 
-/** Locks the Principal's row, so two runs and a Principal status change never interleave, then reads the facts. */
+/** Lock before reading bindings. FOR UPDATE also excludes inserts taking a foreign-key lock on this Principal. */
 export const readOperatorEnrollmentFacts = Effect.fn('OperatorEnrollment.readFacts')(function* readFacts(
   transaction: CoreTransaction,
   { principalId, tenantId }: OperatorEnrollmentTarget,
@@ -26,7 +26,7 @@ export const readOperatorEnrollmentFacts = Effect.fn('OperatorEnrollment.readFac
     .select({ kind: principals.kind, sessionUser: sql<string>`session_user`, status: principals.status })
     .from(principals)
     .where(and(eq(principals.tenantId, tenantId), eq(principals.principalId, principalId)))
-    .for('no key update');
+    .for('update');
   // One connection and one transaction, so these run one after another, after the Principal row lock.
   const [[tenant], bindings, apiKeys] = yield* Effect.all(
     [
@@ -94,26 +94,37 @@ export const bindOperatorWorkloads = Effect.fn('OperatorEnrollment.bind')(functi
   return values.map(({ bindingId, workloadKey }) => ({ bindingId, workloadKey }));
 });
 
+class EnrollmentBindingsChanged extends Schema.TaggedError<EnrollmentBindingsChanged>()(
+  'EnrollmentBindingsChanged',
+  {},
+) {}
+
 export const revokeOperatorWorkloads = Effect.fn('OperatorEnrollment.revoke')(function* revoke(
   transaction: CoreTransaction,
-  { tenantId }: OperatorEnrollmentTarget,
+  { principalId, tenantId }: OperatorEnrollmentTarget,
   bindings: readonly Pick<OperatorEnrollmentBinding, 'bindingId' | 'workloadKey'>[],
 ) {
   if (bindings.length === 0) {
     return bindings;
   }
-  yield* transaction
+  const revoked = yield* transaction
     .update(accessWorkloadBindings)
     .set({ revokedAt: DateTime.toDateUtc(yield* DateTime.now), status: 'revoked' })
     .where(
       and(
         eq(accessWorkloadBindings.tenantId, tenantId),
+        eq(accessWorkloadBindings.principalId, principalId),
+        eq(accessWorkloadBindings.status, 'active'),
         inArray(
           accessWorkloadBindings.bindingId,
           bindings.map(({ bindingId }) => bindingId),
         ),
       ),
-    );
+    )
+    .returning({ bindingId: accessWorkloadBindings.bindingId });
+  if (revoked.length !== bindings.length) {
+    return yield* new EnrollmentBindingsChanged();
+  }
   return bindings;
 });
 
@@ -122,7 +133,13 @@ export interface OperatorEnrollmentAudit extends OperatorEnrollmentTarget {
   readonly reason: string;
   readonly sessionUser: string | undefined;
   /** Which Principal was enrolled, as the audit names it. */
-  readonly subject: 'channel-publication-integration' | 'core-media-integration' | 'storefront-client';
+  readonly subject:
+    | 'channel-publication-integration'
+    | 'communications-handoff-relay'
+    | 'core-media-integration'
+    | 'invitation-communication-relay'
+    | 'portal-auth-communication-relay'
+    | 'storefront-client';
   readonly verb: 'registered' | 'revoked';
   readonly written: readonly Pick<OperatorEnrollmentBinding, 'bindingId' | 'workloadKey'>[];
 }

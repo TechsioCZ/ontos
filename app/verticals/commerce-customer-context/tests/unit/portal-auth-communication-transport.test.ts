@@ -846,6 +846,10 @@ describe('The relay configuration and its one key per Tenant (#1406)', () => {
           expect(read).toStrictEqual(Result.fail(new PortalAuthCommunicationRelayConfigurationError({ keys: [key] })));
         }
       }
+      const key = PORTAL_AUTH_COMMUNICATION_RELAY_VARIABLES.apiKey;
+      expect(yield* readUnder({ ...complete, [key]: [' $', '{migrator_RELAY_KEY} '].join('') })).toStrictEqual(
+        Result.fail(new PortalAuthCommunicationRelayConfigurationError({ keys: [key] })),
+      );
       // a gateway URL carrying credentials or a query is malformed; nothing of the configured values is echoed
       const malformed = yield* readUnder({
         ...complete,

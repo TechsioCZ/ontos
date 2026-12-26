@@ -197,6 +197,8 @@ describe('The trusted Tenant of the Portal Auth realm comes from reviewed deploy
           [Option.none(), 'NOT_CONFIGURED'],
           [Option.some(''), 'NOT_CONFIGURED'],
           [Option.some('   '), 'NOT_CONFIGURED'],
+          // a deployment that references a value nobody created names no Tenant (#2379)
+          [Option.some(['$', '{migrator_COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID}'].join('')), 'NOT_CONFIGURED'],
           [Option.some('tenant.example'), 'INVALID'],
           [Option.some(`${TENANT},${TENANT}`), 'INVALID'],
         ] as const) {
@@ -211,6 +213,9 @@ describe('The trusted Tenant of the Portal Auth realm comes from reviewed deploy
       expect(yield* currentUnder({ COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID: TENANT })).toStrictEqual(
         Exit.succeed({ tenantId: TENANT }),
       );
+      expect(
+        yield* currentUnder({ COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID: [' $', '{migrator_TENANT} '].join('') }),
+      ).toStrictEqual(Exit.fail(new PortalAuthTrustedScopeUnavailable({ reason: 'NOT_CONFIGURED' })));
       // a host, origin or forwarded header is never a Tenant source
       expect(
         yield* currentUnder({ COMMERCE_PORTAL_AUTH_URL: 'https://portal.example', HOST: 'portal.example' }),

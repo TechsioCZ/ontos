@@ -510,26 +510,52 @@ const INVITATION_ROUTE_IDENTIFIERS = [
   'communications.core.submit-communication-request',
   PRE_VERIFICATION_CHECK_WORKLOAD,
 ];
+const SOURCE_PROCESSING_CHECK_WORKLOAD = 'privacy.core.communications-source-processing-check';
+const DOCUMENT_DISCLOSURE_WORKLOAD = 'commerce.catalog.communications-document-disclosure';
+const RELAY_WORKLOADS = [
+  DOCUMENT_DISCLOSURE_WORKLOAD,
+  INVITATION_ASSESSMENT_WORKLOAD,
+  INVITATION_RELEASE_WORKLOAD,
+  'commerce.customer-context.communications-protected-release',
+  'commerce.customer-context.communications-source-assessment',
+  'commerce.customer-context.counterparty-invitation-communication-relay',
+  'commerce.customer-context.portal-auth-communication-relay',
+  'communications.core.handoff-relay',
+  REQUEST_SOURCE_WORKLOAD,
+  PRE_VERIFICATION_CHECK_WORKLOAD,
+  SOURCE_PROCESSING_CHECK_WORKLOAD,
+];
+/** What the audit of the operator's relay enrollment calls each relay (#2379). */
+const RELAY_AUDIT_SUBJECTS = [
+  'communications-handoff-relay',
+  'invitation-communication-relay',
+  'portal-auth-communication-relay',
+];
 const REVIEWED_COMMUNICATIONS_CONSTANTS = {
   // the invitation route scope (#1405): the finite, reviewed calls for which a worker may name the invitation's company
   'apps/shell-super-app/api/auth/gateway-invitation-route-scope.ts': INVITATION_ROUTE_IDENTIFIERS,
   'apps/shell-super-app/api/auth/gateway-privacy-dispatch-evidence.ts': [RECEIPT_TAG],
+  // the operator's enrollment of the relays (#2379): Core alone writes workload bindings, so it names their fixed sets as
+  // it names those of the publication integration. Data only: Core calls nothing of Communications
+  'packages/core-runtime/src/access/workloads/operator-enrollment-persistence.ts': RELAY_AUDIT_SUBJECTS,
+  'packages/core-runtime/src/access/workloads/storefront-client-enrollment-store.ts': [
+    ...RELAY_AUDIT_SUBJECTS,
+    'changeCommunicationsHandoffRelayEnrollment',
+    'communicationsHandoffRelayDecisions',
+  ],
+  'packages/core-runtime/src/access/workloads/storefront-client-enrollment.ts': [
+    ...RELAY_WORKLOADS,
+    'Communications',
+    'communicationsHandoffRelayDecisions',
+    'communicationsRelayDecisions',
+    'not_a_communications_relay',
+  ],
   'packages/core-runtime/src/auth/system-principal-context-provenance.ts': [RECEIPT_TAG],
   'packages/core-runtime/src/install/stage-accounts-file.ts': [
-    // #1791: the handoff worker's question to Catalog about one of its documents
-    'commerce.catalog.communications-document-disclosure',
-    INVITATION_ASSESSMENT_WORKLOAD,
-    INVITATION_RELEASE_WORKLOAD,
-    'commerce.customer-context.communications-protected-release',
-    'commerce.customer-context.communications-source-assessment',
-    'commerce.customer-context.counterparty-invitation-communication-relay',
-    'commerce.customer-context.portal-auth-communication-relay',
-    'communications.core.handoff-relay',
+    // includes #1791, the handoff worker's question to Catalog about one of its documents, and AD-1, the registered
+    // Communications workload that asks Privacy's source-processing Read
+    ...RELAY_WORKLOADS,
     'communications.core.messaging-adapter',
-    REQUEST_SOURCE_WORKLOAD,
-    PRE_VERIFICATION_CHECK_WORKLOAD,
-    // AD-1: the registered Communications workload that asks Privacy's source-processing Read
-    'privacy.core.communications-source-processing-check',
   ],
   'packages/shared-contracts/src/gateway-context.ts': [
     RECEIPT_TAG,

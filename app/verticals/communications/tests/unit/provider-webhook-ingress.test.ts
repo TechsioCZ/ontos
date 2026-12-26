@@ -35,6 +35,8 @@ import type { CallbackCase } from '../support/resend-callback-world.ts';
 
 const TENANT = '0b0f0f5e-8f0a-4d7b-9a55-1f6f1b6b0a01';
 const ORIGIN = 'http://webhook.test';
+/** What a deployment passes on for a variable it references and nobody created (#2379). */
+const UNRESOLVED_FLAG = ['$', '{migrator_', PROVIDER_WEBHOOK_ENABLED_VARIABLE, '}'].join('');
 const CHUNK_BYTES = 16 * 1024;
 const OVERSIZE_BYTES = 1024 * 1024;
 
@@ -270,6 +272,7 @@ describe('the route is mounted only when the deployment turns it on (AD-10)', ()
     ['yes', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: 'yes' }],
     ['1', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: '1' }],
     ['on', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: 'on' }],
+    ['an unresolved reference', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: UNRESOLVED_FLAG }],
   ] as const)('with the flag %s the route is absent (404) and nothing is read', ([, flag]) =>
     Effect.gen(function* absent() {
       const served = serve({ configuration: ConfigProvider.fromEnvRecord({ ...webhookVariables(route), ...flag }) });
@@ -277,6 +280,24 @@ describe('the route is mounted only when the deployment turns it on (AD-10)', ()
       const body = countedBody(chunked(signed.rawBody, 64));
       const { status } = yield* answer(served, post(pathOf(route.routeKey), body.stream, signedHeaders(signed)));
       expect([status, body.counter.pulled, served.ingest.handovers.length]).toStrictEqual([404, 0, 0]);
+    }),
+  );
+
+  it.live.each([
+    ['unset', {}, false],
+    ['an unresolved reference', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: UNRESOLVED_FLAG }, false],
+    ['a padded reference', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: ` ${UNRESOLVED_FLAG} ` }, false],
+    ['padded true', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: ' true ' }, true],
+    ['uppercase', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: 'TRUE' }, true],
+    ['unreadable', { [PROVIDER_WEBHOOK_ENABLED_VARIABLE]: 'maybe' }, true],
+  ] as const)('a flag that is %s is reported as an error only when someone set it wrongly', ([, flag, reported]) =>
+    Effect.gen(function* said() {
+      const served = serve({ configuration: ConfigProvider.fromEnvRecord({ ...webhookVariables(route), ...flag }) });
+      const signed = yield* deliveryTo(route, delivered());
+      const body = countedBody(chunked(signed.rawBody, 64));
+      const { status } = yield* answer(served, post(pathOf(route.routeKey), body.stream, signedHeaders(signed)));
+      expect([status, body.counter.pulled, served.ingest.handovers.length]).toStrictEqual([404, 0, 0]);
+      expect(served.logs.some((line) => line.includes('PROVIDER_WEBHOOK_FLAG_UNREADABLE'))).toBe(reported);
     }),
   );
 

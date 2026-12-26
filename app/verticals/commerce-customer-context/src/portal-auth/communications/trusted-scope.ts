@@ -1,5 +1,6 @@
 import { Config, Context, Effect, Layer, Option, Schema } from 'effect';
 
+import { UNRESOLVED_REFERENCE } from '../../integrations/invitation-proof-sealer.ts';
 import { PortalAuthTrustedScopeUnavailable } from './trusted-scope-unavailable.ts';
 
 /** The trusted Tenant (and optional Legal Entity) the Portal Auth realm of this deployment operates in. Never taken from a request. */
@@ -28,14 +29,17 @@ const decodeTrustedTenantId = Schema.decodeUnknownOption(TrustedTenantIdSchema);
 const unavailable = (reason: PortalAuthTrustedScopeUnavailable['reason']) =>
   Effect.fail(new PortalAuthTrustedScopeUnavailable({ reason }));
 
-/** The trusted scope a configured value names: unset or blank is NOT_CONFIGURED, a value that names no Tenant is INVALID. */
+/**
+ * The trusted scope a configured value names: unset, blank or a deployment reference nothing resolved is NOT_CONFIGURED, a
+ * value that names no Tenant is INVALID.
+ */
 export const trustedScopeOfConfiguredTenant = (
   configured: Option.Option<string>,
 ): PortalAuthTrustedScopeService['current'] =>
   Option.match(
     configured.pipe(
       Option.map((value) => value.trim()),
-      Option.filter((value) => value.length > 0),
+      Option.filter((value) => value.length > 0 && !UNRESOLVED_REFERENCE.test(value)),
     ),
     {
       onNone: () => unavailable('NOT_CONFIGURED'),

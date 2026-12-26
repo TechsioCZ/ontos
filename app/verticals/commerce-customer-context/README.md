@@ -373,7 +373,8 @@ Only an owner that cannot answer leaves a delivery to end `dead`. **Resend keeps
 any change of the Contact Point only Revoke and a new invitation recovers, and **the new invitation does not
 inherit an earlier objection**. A missing name or template is recovered by configuring it and a Resend.
 
-For this chain alone the Shell issues company calls; production stays blocked on OD-6. See
+For this chain alone the Shell issues company calls. Production stays blocked until the Core owner closes OD-6;
+verify the target tenant’s relay enrollments separately. See
 [the deployment playbook](../../docs/architecture/DEPLOYMENT.md#what-stops-an-invitation-message-and-what-recovers-it).
 
 ## Retail Portal Permission grants: rollout

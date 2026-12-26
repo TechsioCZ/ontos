@@ -1,7 +1,7 @@
 import { NativeReadTestOwnerRegistration, makeNativeReadTestContext } from '@app/core-runtime/testing/native-reads';
 import { privacyRegistration } from '../../vertical.registration.ts';
 import { NodeCrypto } from '@effect/platform-node';
-import { ConfigProvider, DateTime, Effect, Option, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -146,7 +146,7 @@ it.live('checks exact current source processing through governed Read and native
         }),
       )
       .pipe(Effect.provide(native.layer));
-    const read = (contexts = [fixture.context], input: SourceProcessingEligibilityRequest = fixture.request) =>
+    const readUnder = (configured: string | undefined, input: SourceProcessingEligibilityRequest) =>
       native.runtime
         .runRead({
           input,
@@ -158,9 +158,14 @@ it.live('checks exact current source processing through governed Read and native
           Effect.provide(native.layer),
           Effect.provideService(
             ConfigProvider.ConfigProvider,
-            ConfigProvider.fromUnknown({ ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS: JSON.stringify(contexts) }),
+            ConfigProvider.fromUnknown(
+              configured === undefined ? {} : { ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS: configured },
+              { preserveEmptyStrings: true },
+            ),
           ),
         );
+    const read = (contexts = [fixture.context], input: SourceProcessingEligibilityRequest = fixture.request) =>
+      readUnder(JSON.stringify(contexts), input);
     expect((yield* read()).outcome).toBe('ALLOWED');
     const foreignRequest = { ...fixture.request, source: { ...fixture.request.source, issuer: 'foreign:issuer' } };
     expect((yield* read([{ ...fixture.context, request: foreignRequest }], foreignRequest)).outcome).toBe('DENIED');
@@ -210,6 +215,29 @@ it.live('checks exact current source processing through governed Read and native
     });
 
     expect((yield* read([], fixture.request)).outcome).toBe('DENIED');
+    // a deployment that references a value nobody created names no context: the Read still answers every caller (#2379)
+    const unresolved = ['$', '{migrator_ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS}'].join('');
+    for (const unset of [undefined, unresolved, ` ${unresolved} `]) {
+      expect((yield* readUnder(unset, fixture.request)).outcome).toBe('DENIED');
+    }
+    // any other value that does not decode is never read as "no context"
+    for (const unusable of [
+      '  ',
+      '',
+      'not json',
+      '{}',
+      ['$', '{}'].join(''),
+      ['$', '{broken reference}'].join(''),
+      `[${unresolved}]`,
+      `${unresolved}junk`,
+      JSON.stringify([fixture.context, {}]),
+      JSON.stringify(Array.from({ length: 4097 }, () => fixture.context)),
+    ]) {
+      const result = yield* Effect.result(readUnder(unusable, fixture.request));
+      expect(Result.isFailure(result) ? result.failure : result.success.outcome).toMatchObject({
+        code: 'operation_context_unavailable',
+      });
+    }
     expect(
       (yield* read([fixture.context], {
         ...fixture.request,

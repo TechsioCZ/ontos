@@ -53,8 +53,8 @@ export interface OwnerRuntimeConfiguration {
   readonly moduleCredentialVariable: string;
   readonly operatorValues: readonly OperatorValue[];
   /**
-   * Secrets only the unit's request service reads, so no worker of the unit is given them. Named like
-   * `credentialVariables`.
+   * What only the unit's request service reads, so no worker of the unit is given it: its secrets, and settings no
+   * worker acts on. Named like `credentialVariables`.
    */
   readonly requestServiceCredentialVariables?: readonly string[];
   readonly unitId: string;
@@ -213,6 +213,9 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(COMMUNICATIONS_UNIT),
     operatorValues: [],
+    // ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED is not a secret: the public provider webhook is mounted only for
+    // exactly `true` (AD-10). Unset, or a `${...}` nothing resolved, it stays off, which is the reviewed default.
+    requestServiceCredentialVariables: ['ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED'],
     unitId: COMMUNICATIONS_UNIT,
   },
   {
@@ -275,6 +278,9 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // changes; once it is set, the relay requires the Shell, own-API, Communications and Privacy bases too.
     // COMMERCE_PORTAL_AUTH_EMAIL_ROUTE is not a secret: the operator declares DIRECT or COMMUNICATIONS for the API and the
     // worker alike (#1681). A deployment that names the relay key must declare it, or its Portal Auth e-mail is blocked.
+    // COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID is not a secret: it names the one Tenant of the Portal Auth realm, for the
+    // API and the worker's relay alike. Unset, or a `${...}` nothing resolved, both Portal Auth Reads answer unavailable
+    // and the relay relays nothing.
     // COMMERCE_INVITATION_PROOF_SEAL_KEY is the seal key of invitation proofs (#1661). Only the API uses it. Set it only
     // after the consumer of the invitation delivery message (#1405) is deployed; see docs/architecture/DEPLOYMENT.md.
     // ONTOS_PURCHASING_CONTEXT_KEY (32 random bytes in base64) authenticates display purchasing context references
@@ -292,6 +298,7 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
       'COMMERCE_INVITATION_PROOF_SEAL_KEY',
       'COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY',
       'COMMERCE_PORTAL_AUTH_EMAIL_ROUTE',
+      'COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID',
       'ONTOS_PURCHASING_CONTEXT_KEY',
       'ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES',
       'ONTOS_COMMERCE_INVITATION_COMPANY_NAMES',
@@ -374,6 +381,10 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(PRIVACY_UNIT),
     operatorValues: [],
+    // ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS is the Privacy owner's JSON array of exact source-processing contexts,
+    // read by the source-processing Read alone. Only an absent variable or an unresolved reference names no
+    // context. A malformed document, including a blank value or one invalid entry, makes that Read unavailable.
+    requestServiceCredentialVariables: ['ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS'],
     unitId: PRIVACY_UNIT,
   },
   {
