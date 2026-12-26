@@ -103,7 +103,7 @@ const shippingShare = ({ exact, id, ratePercent }: ShippingContribution) => {
     exact,
     floor: scaled / denominator,
     id,
-    rateKey: rate.numerator + '/' + rate.denominator,
+    rateKey: `${rate.numerator}/${rate.denominator}`,
     remainder: scaled % denominator,
   };
 };
@@ -114,7 +114,10 @@ type Share = ReturnType<typeof shippingShare>;
 const byRemainder = (a: Share, b: Share) => {
   const difference = b.remainder * a.denominator - a.remainder * b.denominator;
   if (difference === 0n) {
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    if (a.id === b.id) {
+      return 0;
+    }
+    return a.id < b.id ? -1 : 1;
   }
   return difference < 0n ? -1 : 1;
 };
@@ -130,12 +133,17 @@ export const allocateShippingVat = (contributions: readonly ShippingContribution
   }
   const taxes = new Map<string, NonNullable<TaxUnitRoundingEvidence['shippingTax']>>();
   for (const group of groups.values()) {
-    const sum = group.reduce((total, share) => addTaxExactRationals(total, share.exact), ZERO_TAX_EXACT_RATIONAL);
+    let sum = ZERO_TAX_EXACT_RATIONAL;
+    let floorTotal = 0n;
+    for (const share of group) {
+      sum = addTaxExactRationals(sum, share.exact);
+      floorTotal += share.floor;
+    }
     const rounded = roundHalfUpToMinorUnits(
       NonNegativeTaxExactRationalSchema.make(sum),
       CZK_MINOR_UNITS_PER_MAJOR_UNIT,
     );
-    const extras = rounded - group.reduce((total, share) => total + share.floor, 0n);
+    const extras = rounded - floorTotal;
     for (const [index, share] of group.toSorted(byRemainder).entries()) {
       const minor = share.floor + (BigInt(index) < extras ? 1n : 0n);
       taxes.set(share.id, { exact: share.exact, published: taxMonetaryAmountFromNonNegativeMinorUnits(minor) });

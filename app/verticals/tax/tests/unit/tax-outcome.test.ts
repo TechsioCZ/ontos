@@ -137,7 +137,7 @@ describe('Tax Outcome', () => {
 
 it('rejects a balanced purchase that overstates shipping VAT by one heller', () => {
   const decision = decodeTaxDecision(
-    originalDecisionInput([{ occurrenceId: 'o-1', quantity: '1', lineValue: '100', shipping: '121' }]),
+    originalDecisionInput([{ lineValue: '100', occurrenceId: 'o-1', quantity: '1', shipping: '121' }]),
   );
   const result = encodeResult(composeResult(decision));
   const [unit] = result.units;
@@ -149,8 +149,8 @@ it('rejects a balanced purchase that overstates shipping VAT by one heller', () 
       {
         ...unit,
         publishedTaxAmount: amount,
-        taxRoundingAdjustment: exactDecimal('0.01'),
         shippingTax: { exact: exactDecimal('21'), published: { amount: '21.01', currency: 'CZK' } },
+        taxRoundingAdjustment: exactDecimal('0.01'),
       },
     ],
   };

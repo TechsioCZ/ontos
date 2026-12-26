@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { AcceptedPurchaseSchema } from '../../shared/domain/accepted-purchase.ts';
 import {
@@ -297,7 +297,7 @@ it('replays the revision 1 payable only for a retained order', () => {
   const purchase = twoLinePurchase();
   const c = commercialScenario(purchase, 'centUp');
   const { result } = c.tax;
-  if (result._tag !== 'FINALIZED' || result.handoff.outcome._tag !== 'TAX_DETERMINED') {
+  if (!Predicate.isTagged(result, 'FINALIZED') || !Predicate.isTagged(result.handoff.outcome, 'TAX_DETERMINED')) {
     throw new Error('Expected a finalized purchase');
   }
   const { outcome } = result.handoff;

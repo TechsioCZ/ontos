@@ -122,9 +122,10 @@ const shipping = (
     displayMode,
     sourceAmount: amount,
   };
-  return purchaseTaxTotal === undefined
-    ? price
-    : { ...price, purchaseTaxTotal, ...(shippingTax === undefined ? {} : { shippingTax }) };
+  if (purchaseTaxTotal === undefined) {
+    return price;
+  }
+  return shippingTax === undefined ? { ...price, purchaseTaxTotal } : { ...price, purchaseTaxTotal, shippingTax };
 };
 
 const netTax = (index: number, exactAmount: string) => ({

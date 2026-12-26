@@ -1,4 +1,4 @@
-import { Array as Arr, Match, Option, pipe } from 'effect';
+import { Array as Arr, Match, Option, Predicate, pipe } from 'effect';
 import type { NonEmptyReadonlyArray } from 'effect/Array';
 
 import type {
@@ -134,8 +134,8 @@ type ShippingTax = NonNullable<TaxUnitRoundingEvidence['shippingTax']>;
 const shippingTaxes = (units: readonly TaxDecisionUnit[]) =>
   allocateShippingVat(
     units.flatMap(({ taxableBasisInterpretation, taxableSupplyUnit, treatment }) => {
-      const component = taxableBasisInterpretation.components.find((part) => part._tag === 'SHIPPING_ALLOCATION');
-      if (component === undefined || treatment._tag !== 'TAXABLE') {
+      const component = taxableBasisInterpretation.components.find(Predicate.isTagged('SHIPPING_ALLOCATION'));
+      if (component === undefined || !Predicate.isTagged(treatment, 'TAXABLE')) {
         return [];
       }
       return [
@@ -164,14 +164,14 @@ const publishUnit = (
           ),
           shippingTax.published,
         ]);
-  return {
+  const evidence = {
     exactTaxContribution: exact,
     publishedTaxAmount,
-    ...(shippingTax === undefined ? {} : { shippingTax }),
     taxableSupplyUnitId: unit.taxableSupplyUnit.unitId,
     taxRoundingAdjustment: subtractTaxExactRationals(exactValueOf(publishedTaxAmount), exact),
     taxRoundingPolicy: policy,
   };
+  return shippingTax === undefined ? evidence : { ...evidence, shippingTax };
 };
 
 export const finalizeTaxDecisionUnits = (
