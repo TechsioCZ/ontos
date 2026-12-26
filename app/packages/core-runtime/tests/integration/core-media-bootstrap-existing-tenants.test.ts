@@ -109,7 +109,13 @@ import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
 import { followReleaseFullAccess } from '../../src/install/release-full-access.ts';
 import { reconcileStageContextBootstraps } from '../../src/install/stage-context-bootstrap.ts';
 import type { StageTenantBootstrap } from '../../src/install/stage-context-bootstrap.ts';
-import { createTemplateDatabase, replacedDatabase } from '../support/access-scenarios/database.ts';
+import {
+  cloneDatabase,
+  createTemplateDatabase,
+  dropDatabase,
+  replacedDatabase,
+  ScenarioTemplate,
+} from '../support/access-scenarios/database.ts';
 import { insertMembership, insertRoleWithCells, tenantScopeIdOf } from '../support/access-scenarios/scenario.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient, makeTestPgSession } from '../support/database.ts';
 import { startPostgresFaultProxy } from '../support/postgres-fault-proxy.ts';
@@ -326,6 +332,25 @@ interface Stage {
 /** What a case may ask of the platform beside the installation: files and processes of its own. */
 type PlatformServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner;
 
+// Only the empty, fully migrated schema is shared. Each installation still starts without tenants.
+const buildStageTemplate = Effect.gen(function* buildStageTemplate() {
+  const { admin } = yield* loadDatabaseConnectionPair();
+  const crypto = yield* SecureRandom.SecureRandom;
+  const database = `stage_template_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
+  const server = yield* makeTestPgClient(admin.connectionString, { maxConnections: 1 });
+  yield* server.unsafe(`create database "${database}"`);
+  yield* Effect.addFinalizer(() => dropDatabase(server, database));
+  yield* Effect.scoped(
+    makeTestPgClient(replacedDatabase(admin.connectionString, database), { maxConnections: 1 }).pipe(
+      Effect.flatMap(createTemplateDatabase),
+    ),
+  );
+  return { database };
+}).pipe(Effect.orDie);
+
+const nodeServices = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+const stageTemplate = Layer.effect(ScenarioTemplate, buildStageTemplate);
+
 const withStage = <Value, Failure>(
   run: (stage: Stage) => Effect.Effect<Value, Failure, PlatformServices>,
   /** Puts something between the installation's runtime role and PostgreSQL, as a fault case does. */
@@ -338,16 +363,12 @@ const withStage = <Value, Failure>(
     }).pipe(Effect.orDie);
     const bootstrapConnection = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
     const database = `stage_bootstrap_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-    yield* bootstrapConnection.unsafe(`create database "${database}"`).pipe(Effect.orDie);
-    yield* Effect.addFinalizer(() =>
-      bootstrapConnection.unsafe(`drop database if exists "${database}" with (force)`).pipe(Effect.orDie),
-    );
+    const { database: template } = yield* ScenarioTemplate;
+    yield* cloneDatabase(bootstrapConnection, template, database);
+    yield* Effect.addFinalizer(() => dropDatabase(bootstrapConnection, database));
     const admin = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, database), {
       maxConnections: 2,
     });
-    // The whole committed schema; the stage bootstrap creates the tenant's identity rows itself, so the suite
-    // seeds nothing.
-    yield* createTemplateDatabase(admin);
     const runtime = yield* makeTestPgClient(
       yield* route(replacedDatabase(connections.runtime.connectionString, database)),
       { maxConnections: 2 },
@@ -497,7 +518,7 @@ const mediaStates = (stage: Stage, tenantId: string) =>
     )
     .pipe(Effect.orDie);
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
+it.layer(stageTemplate.pipe(Layer.provideMerge(nodeServices)))(
   'core media on tenants bootstrapped before it',
   (suite) => {
     suite.effect(
@@ -1231,7 +1252,7 @@ const verifyBootstrapOrder = (firstModule: string, secondModule: string) =>
     }),
   );
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release on existing tenants', (suite) => {
+it.layer(stageTemplate.pipe(Layer.provideMerge(nodeServices)))('a later release on existing tenants', (suite) => {
   suite.effect(
     'pins the full release when the Party tenant bootstraps first',
     () => verifyBootstrapOrder(MODULE, ASSORTMENT),
