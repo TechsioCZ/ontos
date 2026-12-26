@@ -157,12 +157,28 @@ run_partition() {
 
 status=0
 if [[ "${ONTOS_CI_ISOLATED_WORKERS:-}" == 2 || "${ONTOS_CI_ISOLATED_WORKERS:-}" == 4 ]]; then
-  run_partition 1 1 >"$runs/lane-1.log" 2>&1 &
+  # Each partition leads its own process group, so an interrupted proof can stop its test processes too.
+  stop_partitions() {
+    trap '' INT TERM HUP
+    local group
+    for group in $(jobs -p); do
+      kill -TERM -- "-$group" 2>/dev/null || true
+    done
+    wait
+    exit "$1"
+  }
+  trap 'stop_partitions 130' INT
+  trap 'stop_partitions 143' TERM
+  trap 'stop_partitions 129' HUP
+  set -m
+  run_partition 1 1 </dev/null >"$runs/lane-1.log" 2>&1 &
   first=$!
-  run_partition 2 2 >"$runs/lane-2.log" 2>&1 &
+  run_partition 2 2 </dev/null >"$runs/lane-2.log" 2>&1 &
   second=$!
+  set +m
   wait "$first" || status=1
   wait "$second" || status=1
+  trap - INT TERM HUP
   cat "$runs/lane-1.log" "$runs/lane-2.log" || status=1
 else
   run_partition 1 1 || status=1

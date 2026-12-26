@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -208,6 +208,8 @@ const launchProof = (environment: Record<string, string>) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-core-media-proof-'));
   const launches = path.join(directory, 'launches');
   const evidence = path.join(directory, 'evidence');
+  const pids = path.join(directory, 'pids');
+  const recordFile = path.join(evidence, 'core-media-evidence.json');
   // Stand in for Rstest with one observed case per file. Run the real evidence command over those reports.
   writeFileSync(
     path.join(directory, 'mise'),
@@ -223,6 +225,13 @@ const launchProof = (environment: Record<string, string>) => {
       '  test -s "$CORE_MEDIA_EVIDENCE_DIR/runs/$run.files" || exit 1',
       'done',
       '[ "$report" = "$OMIT_REPORT" ] && exit 0',
+      // Once both lanes run, one of them signals the proof itself: the parent of its lane's shell.
+      'if [ -n "$INTERRUPT" ]; then',
+      '  echo "$$" >>"$PIDS"',
+      '  while [ "$(wc -l <"$PIDS")" -lt 2 ]; do sleep 0.02; done',
+      '  [ "$report" = shell-e2e-1.report.json ] && kill "-$INTERRUPT" "$(ps -o ppid= -p "$PPID" | tr -d " ")"',
+      '  exec sleep 60',
+      'fi',
       String.raw`printf '%s\n' "$@" | jq -Rn --argjson observations "$OBSERVATIONS" '`,
       '  {status: "pass", files: [inputs | select(endswith(".test.ts") or endswith(".test.mts")) |',
       '    {testPath: ., status: "pass", results: [{fullName: "case", status: "pass", meta: {coreMediaEvidence: $observations}}]}]}',
@@ -258,6 +267,7 @@ const launchProof = (environment: Record<string, string>) => {
         ONTOS_GATEWAY_PRIVATE_JWK: 'never-recorded-key',
         ONTOS_GATEWAY_PUBLIC_JWKS: 'public',
         PATH: `${directory}:/usr/bin:/bin`,
+        PIDS: pids,
         POSTGRES_DB: 'ontos_ci',
         POSTGRES_USER: 'admin',
         SPICEDB_ENDPOINT: 'localhost:50051',
@@ -274,10 +284,11 @@ const launchProof = (environment: Record<string, string>) => {
     const recorded = readdirSync(runs)
       .map((file) => readFileSync(path.join(runs, file), 'utf-8'))
       .join('');
-    const record: unknown = JSON.parse(readFileSync(path.join(evidence, 'core-media-evidence.json'), 'utf-8'));
+    const record: unknown = existsSync(recordFile) ? JSON.parse(readFileSync(recordFile, 'utf-8')) : undefined;
     return {
       declared,
       launches: readFileSync(launches, 'utf-8').trim().split('\n'),
+      pids: existsSync(pids) ? readFileSync(pids, 'utf-8').trim().split('\n') : [],
       record,
       recorded,
       status: result.status,
@@ -379,4 +390,25 @@ it('fails the whole proof when a successful lane leaves no report', () => {
   const { record, status } = launchProof({ OMIT_REPORT: 'shell-e2e-2.report.json', ONTOS_CI_ISOLATED_WORKERS: '2' });
   expect(status).toBe(1);
   expect(record).toMatchObject({ status: UNVERIFIED });
+});
+
+it('stops both lanes and their test processes when the proof is interrupted', () => {
+  for (const [signal, exitCode] of [
+    ['INT', 130],
+    ['TERM', 143],
+  ] as const) {
+    const { launches, pids, record, status } = launchProof({ INTERRUPT: signal, ONTOS_CI_ISOLATED_WORKERS: '2' });
+    expect(status).toBe(exitCode);
+    expect(record).toBeUndefined();
+    // One reset and one run per lane: no later suite started.
+    expect(launches).toHaveLength(3);
+    expect(pids).toHaveLength(2);
+    const gone = spawnSync('/bin/sh', [
+      '-c',
+      'for pid; do i=0; while kill -0 "$pid" 2>/dev/null; do i=$((i+1)); [ "$i" -gt 100 ] && exit 1; sleep 0.05; done; done',
+      'sh',
+      ...pids,
+    ]);
+    expect(gone.status).toBe(0);
+  }
 });
