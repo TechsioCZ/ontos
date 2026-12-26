@@ -299,11 +299,10 @@ const scenario = Effect.fn('ApprovalExpiry.nativeScenario')(function* nativeScen
           from pg_stat_activity where datname = current_database() and ${blocker}::integer = any(pg_blocking_pids(pid))`,
           'objects',
         );
-        if (row !== undefined) {
+        // PostgreSQL reads the query text before the blockers, so a session that has just reached the tenant lock
+        // can still show its previous query. Only the next sample tells them apart.
+        if (row !== undefined && (!tenantLock || row.tenantLock)) {
           expect(row.startedBeforeExpiry).toBe(true);
-          if (tenantLock) {
-            expect(row.tenantLock).toBe(true);
-          }
           return row.pid;
         }
         yield* Effect.yieldNow;
