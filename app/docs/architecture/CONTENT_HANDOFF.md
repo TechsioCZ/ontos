@@ -126,6 +126,8 @@ Built by #2230 (D25 Q4/B) and #2231 (D24 edge); the registration UUID amendment'
 
 A `subject` assertion is refused the Tenant context and a `tenant` assertion every other one, so an edge picks the scope per request. Which channel a request may name, and whether an anonymous visitor may read a `B2B` one, is the edge's decision: Content asks only whether the owner confirms the trusted Storefront for the channel, and Q4/B widens no public `B2C` route to `B2B` browsing.
 
+On a D24 page, a Shell `403` during exchange for Content covers every use of that delegation. A refused `subject` exchange covers both Channel and Storefront, and a refused `tenant` exchange covers Tenant alone. A `403` from Content covers only the requested context. The same applies when a Channel or Storefront point read without a Content id returns `NOT_FOUND`. A missing selection (`NO_SELECTION`) or a `503` does not invalidate other uses.
+
 | What happens                                                                  | Point read            | Set and change feed             |
 | ----------------------------------------------------------------------------- | --------------------- | ------------------------------- |
 | the assertion does not allow the context, or names another Storefront         | `403`                 | `403`                           |
