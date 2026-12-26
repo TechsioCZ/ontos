@@ -1133,24 +1133,29 @@ existing row. Two mixtures are unsafe:
 
 - **Old Channel Publication builder, new routine.** A disabled language now keeps the public grant.
   The old builder compares only the address inventory between its checks, so it can publish a sitemap
-  or feed that still contains the disabled language.
+  that still contains the disabled language beside another one it serves. It issues no new feed of a
+  disabled language, but it can leave the previous one public.
 - **Old Registry host, new routine, or new Registry host, old routine.** A general revision loses the
   public channels it states, although the Action succeeds and its audit names them.
 
 Upgrade in this order:
 
-1. Record the current revision, approved public channels, languages and publication targets of every
-   Storefront application.
-2. Stop general and language changes in the Storefront Registry. Stop Channel Publication refreshes
+1. Stop general and language changes in the Storefront Registry. Stop Channel Publication refreshes
    and let leased builds end. A drained Outbox alone does not show that no build is running.
+2. Only then record the current revision, approved public channels, languages and publication targets
+   of every Storefront application. An earlier record can miss a change that was still being written.
 3. Apply the migration.
 4. Replace every host that writes the Registry and every host that builds publications: the APIs,
    the workers and the outbox worker host.
-5. Compare the Current public channels with step 1. A grant that an earlier revision dropped does not
+5. Compare the Current public channels with step 2. A grant that an earlier revision dropped does not
    return by itself. Where it is still approved, submit a new general revision with the complete
-   settings and the exact public channels. Do not restore a deliberate withdrawal, infer the grant from
-   the allowed channels, or write it with SQL.
-6. Rebuild the affected targets. Check the index, the parts and the feeds, with and without the
+   settings and the exact public channels, as a new Action with its own idempotency key and the latest
+   expected revision. Do not restore a deliberate withdrawal, infer the grant from the allowed
+   channels, or write it with SQL. A refused or unavailable read is no reason for a repair.
+6. After a repair read both the Current application and its address `PROFILE` again, and confirm the
+   public channels, enabled languages, claimed hosts and revisions. A successful audit alone does not
+   show them.
+7. Rebuild the affected targets. Check the index, the parts and the feeds, with and without the
    validators of the previous issue, and only then allow changes again.
 
 A rollback to an earlier build needs the same stop before the first host is replaced, for as long as
