@@ -10,6 +10,7 @@ import {
   symmyDemoPolicyScope,
   symmyDemoStockSourceRetention,
   symmyDemoStockSourceRouteId,
+  upgradeSymmyDemoProductLocale,
 } from '../demo/symmy-demo-source-policies.mts';
 import { priceKey } from '../../verticals/pricing/tests/support/standing-price-source-policy.fixture.ts';
 
@@ -196,6 +197,29 @@ it.live('applies owner policies and re-enrolls source routes once, with no write
     expect(replay.pricePolicies).toEqual(first.pricePolicies.map((policy) => ({ ...policy, outcome: 'REUSED' })));
     expect(replay.routes).toEqual(first.routes.map((route) => ({ ...route, outcome: 'UNCHANGED' })));
     expect(yield* readWrites(admin)).toEqual(beforeReplay);
+  }).pipe(Effect.scoped, Effect.provide(services)),
+);
+
+it.live('preserves the enrolled product language across boots until an explicit, fenced upgrade', () =>
+  Effect.gen(function* separateLocaleUpgrade() {
+    const { admin, apply } = yield* isolatedFixture;
+    yield* apply;
+    yield* admin`update symmy_integration.job_routes
+      set fixture_plan=jsonb_set(fixture_plan, '{catalogReadiness,locale}', '"en"'::jsonb)
+      where tenant_id=${tenantId} and route_id=${productRouteId}`;
+    const before = yield* readWrites(admin);
+    expect((yield* apply).routes).toContainEqual({ outcome: 'UNCHANGED', routeId: productRouteId });
+    expect(yield* readWrites(admin)).toEqual(before);
+    const upgraded = yield* upgradeSymmyDemoProductLocale.pipe(
+      Effect.provideService(PgClient.PgClient, admin),
+      Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' }))),
+    );
+    expect(upgraded.routes).toContainEqual({ outcome: 'REPLACED', routeId: productRouteId });
+    const [product] = yield* readRoute(admin, productRouteId);
+    expect(product?.['fixture_plan']).toMatchObject({ catalogReadiness: { locale: 'cs' } });
+    const after = yield* readWrites(admin);
+    yield* apply;
+    expect(yield* readWrites(admin)).toEqual(after);
   }).pipe(Effect.scoped, Effect.provide(services)),
 );
 

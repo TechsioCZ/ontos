@@ -910,6 +910,43 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
     }),
   );
 
+  suite.effect('does not reserve a delivery underneath an admitted worker before acquiring the claim fence', () =>
+    Effect.gen(function* reserveOnlyAfterClaimFence() {
+      const f = yield* fixture('due');
+      const next = yield* symmyRelease(`${FIXTURE_NAME}-lock-order`, symmyWorker(Effect.void), 7200);
+      const admitted = yield* Deferred.make<true>();
+      const worker = f.runtime.transaction((tx) =>
+        Effect.gen(function* admittedWorker() {
+          yield* lockApplicationCompositionAuthority(tx, f.retiring.snapshot.composition.revision, 'worker');
+          yield* Deferred.succeed(admitted, true);
+          yield* tx
+            .execute<{ readonly blocked: boolean }>(
+              sql`select exists (select 1 from pg_locks where locktype = 'advisory'
+              and not granted and mode = 'ExclusiveLock' and pg_backend_pid() = any(pg_blocking_pids(pid))) as blocked`,
+              'objects',
+            )
+            .pipe(Effect.repeat({ schedule: Schedule.spaced('10 millis'), until: publicationQueued }));
+          // The publisher is queued behind this worker. None of its long-lived KEY SHARE reservations may
+          // precede the fence: the worker still has the right to claim any of these rows until it commits.
+          const free = yield* tx
+            .select({ id: outboxDeliveries.outboxDeliveryId })
+            .from(outboxDeliveries)
+            .where(eq(outboxDeliveries.status, 'pending'))
+            .for('update', { skipLocked: true });
+          expect(free).toHaveLength(f.messageIds.length);
+        }),
+      );
+      const publish = Deferred.await(admitted).pipe(
+        Effect.andThen(publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void)),
+        Effect.provide(f.layer),
+      );
+      yield* Effect.all([worker, publish], { concurrency: 2 }).pipe(Effect.timeout('10 seconds'));
+      expect(
+        (yield* f.deliveries).every(({ debtRevision }) => debtRevision === next.snapshot.composition.revision),
+      ).toBe(true);
+    }),
+  );
+
   suite.effect('finishes in-flight work but excludes transferable jobs from the old host at both fences', () =>
     Effect.gen(function* claimDuringHandover() {
       const f = yield* fixture('due');

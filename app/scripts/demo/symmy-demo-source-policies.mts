@@ -3,6 +3,8 @@
  * Noninteractive stage release bootstrap; run after migrations and Symmy's original enrollment,
  * before publication: `node scripts/demo/symmy-demo-source-policies.mts`.
  *
+ * Existing product routes keep their enrolled language on boot. Run with --upgrade-product-locale only
+ * after outstanding imports and retained admissions are settled, before comparing the new shop sources.
  * Environment: ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage and DATABASE_ADMIN_URL only.
  * The admin login must read the enrolled routes and SET ROLE ontos_runtime. The latter is the
  * existing session-scoped owner writer, not a new principal, API key or workload. No HTTP services,
@@ -23,6 +25,7 @@ import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Cause, Config, Console, Context, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
+import { Command, Flag } from 'effect/cli';
 import { Reactivity } from 'effect/reactivity';
 
 import { defineDatabaseIdentityEnrollment } from '../../packages/core-runtime/src/db/database-identity-manifest.ts';
@@ -271,10 +274,15 @@ export const symmyDemoInventoryConfiguration = (
     });
   });
 
+const UPGRADE_LANGUAGE = 'upgrade-product-locale';
+const ProductLocaleModeSchema = Schema.Literals(['boot', UPGRADE_LANGUAGE]);
+type ProductLocaleMode = typeof ProductLocaleModeSchema.Type;
+
 /** Standing demo approval covers one axis-free, untyped ACTIVE Product, never unsupported structured variants. */
 export const symmyDemoCatalogReadinessConfiguration = (
   original: typeof RouteConfigurationSchema.Type,
   inventorySource: typeof SymmyInventorySourceSchema.Type,
+  mode: ProductLocaleMode = UPGRADE_LANGUAGE,
 ) =>
   Effect.gen(function* catalogReadinessConfiguration() {
     const configuration = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)(original);
@@ -311,7 +319,11 @@ export const symmyDemoCatalogReadinessConfiguration = (
     );
     return yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
       ...configuration,
-      catalogReadiness,
+      // Language is part of the persisted execution contract. Do not migrate a running import by booting a host.
+      catalogReadiness:
+        mode === 'boot' && configuration.catalogReadiness !== undefined
+          ? configuration.catalogReadiness
+          : catalogReadiness,
       items: configuration.items.map((item) =>
         item === product
           ? {
@@ -623,6 +635,7 @@ const prepareDemoSourceRoute = (
   route: typeof RouteSchema.Type,
   inventorySource: typeof SymmyInventorySourceSchema.Type,
   enrollmentOwner: EnrollmentOwner,
+  mode: ProductLocaleMode,
 ) =>
   Effect.gen(function* prepareSourceRoute() {
     const { principalId, tenantId } = symmyDemoPolicyScope;
@@ -648,7 +661,12 @@ const prepareDemoSourceRoute = (
       route.route_key === 'productsBatch',
     );
     if (route.route_key === 'productsBatch') {
-      configuration = yield* symmyDemoCatalogReadinessConfiguration(configuration, inventorySource);
+      configuration = yield* symmyDemoCatalogReadinessConfiguration(configuration, inventorySource, mode);
+      if (configuration.catalogReadiness?.locale === 'en') {
+        yield* Console.log(
+          '[symmy-demo-source-policies] product locale still en; separate cs enrollment required before storefront cutover',
+        );
+      }
     }
     const legacyStock =
       route.route_key === 'inventoryStockBatch' &&
@@ -873,60 +891,74 @@ const replaceDemoSourceRoute = (transaction: CoreTransaction, prepared: Prepared
   });
 
 /** Stage-only, atomic and convergent; requires the existing administrative PgClient layer. */
-export const bootstrapSymmyDemoSourcePolicies = Effect.gen(function* bootstrapSourcePolicies() {
-  const environment = yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT');
-  yield* requireSymmyDemoStage(environment);
-  const enrollmentOwner = yield* Effect.tryPromise({
-    catch: () => fail('The native Symmy route enrollment module could not be loaded'),
-    try: async () => await import('../../verticals/symmy-integration/src/ops/symmy-route-enrollment.ts'),
-  });
-  const database = yield* openDatabase;
-  return yield* database.transaction((transaction) =>
-    Effect.gen(function* bootstrapTransaction() {
-      const { enrolled, input, policies } = yield* readDemoSourcePolicyInputs(transaction, enrollmentOwner);
-      const { inventory, inventorySource, prices } = yield* establishDemoOwnerPolicies(transaction, input, policies);
-      const routeOutcomes = [];
-      for (const route of enrolled.filter(
-        (row) => row.route_key === 'productsBatch' || row.route_key === 'inventoryStockBatch',
-      )) {
-        const prepared = yield* prepareDemoSourceRoute(transaction, route, inventorySource, enrollmentOwner);
-        routeOutcomes.push(
-          yield* prepared.rollover
-            ? rolloverDemoStockRoute(transaction, prepared)
-            : replaceDemoSourceRoute(transaction, prepared),
-        );
-      }
-      return {
-        inventoryOutcome: inventory.outcome,
-        inventorySource,
-        pricePolicies: prices,
-        routes: routeOutcomes,
-        stockSourceRetention: symmyDemoStockSourceRetention,
-      };
-    }),
-  );
-}).pipe(
-  Effect.tapCause((cause) =>
-    Console.error(
-      `[symmy-demo-source-policies] ${Cause.pretty(cause).replaceAll(/postgres(?:ql)?:\/\/[^\s'"]+/giu, '<redacted-url>')}`,
+const applySourcePolicies = (mode: ProductLocaleMode) =>
+  Effect.gen(function* bootstrapSourcePolicies() {
+    const environment = yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT');
+    yield* requireSymmyDemoStage(environment);
+    const enrollmentOwner = yield* Effect.tryPromise({
+      catch: () => fail('The native Symmy route enrollment module could not be loaded'),
+      try: async () => await import('../../verticals/symmy-integration/src/ops/symmy-route-enrollment.ts'),
+    });
+    const database = yield* openDatabase;
+    return yield* database.transaction((transaction) =>
+      Effect.gen(function* bootstrapTransaction() {
+        const { enrolled, input, policies } = yield* readDemoSourcePolicyInputs(transaction, enrollmentOwner);
+        const { inventory, inventorySource, prices } = yield* establishDemoOwnerPolicies(transaction, input, policies);
+        const routeOutcomes = [];
+        for (const route of enrolled) {
+          if (route.route_key !== 'productsBatch' && route.route_key !== 'inventoryStockBatch') {
+            continue;
+          }
+          const prepared = yield* prepareDemoSourceRoute(transaction, route, inventorySource, enrollmentOwner, mode);
+          routeOutcomes.push(
+            yield* prepared.rollover
+              ? rolloverDemoStockRoute(transaction, prepared)
+              : replaceDemoSourceRoute(transaction, prepared),
+          );
+        }
+        return {
+          inventoryOutcome: inventory.outcome,
+          inventorySource,
+          pricePolicies: prices,
+          routes: routeOutcomes,
+          stockSourceRetention: symmyDemoStockSourceRetention,
+        };
+      }),
+    );
+  }).pipe(
+    Effect.tapCause((cause) =>
+      Console.error(
+        `[symmy-demo-source-policies] ${Cause.pretty(cause).replaceAll(/postgres(?:ql)?:\/\/[^\s'"]+/giu, '<redacted-url>')}`,
+      ),
     ),
-  ),
-  Effect.mapError((failure) =>
-    Schema.is(SymmyDemoSourcePolicyFailure)(failure)
-      ? failure
-      : fail('Symmy demo source policy bootstrap failed; transaction rolled back (credentials withheld)'),
-  ),
-);
+    Effect.mapError((failure) =>
+      Schema.is(SymmyDemoSourcePolicyFailure)(failure)
+        ? failure
+        : fail('Symmy demo source policy bootstrap failed; transaction rolled back (credentials withheld)'),
+    ),
+  );
+
+export const bootstrapSymmyDemoSourcePolicies = applySourcePolicies('boot');
+export const upgradeSymmyDemoProductLocale = applySourcePolicies(UPGRADE_LANGUAGE);
 
 if (import.meta.main) {
   const admin = Layer.unwrap(
     Config.Redacted('DATABASE_ADMIN_URL').pipe(Effect.map((url) => PgClient.layer({ maxConnections: 1, url }))),
   ).pipe(Layer.provide(Reactivity.layer));
+  const command = Command.make(
+    'symmy-demo-source-policies',
+    {
+      upgrade: Flag.Boolean(UPGRADE_LANGUAGE).pipe(Flag.withDefault(false)),
+    },
+    ({ upgrade }) =>
+      (upgrade ? upgradeSymmyDemoProductLocale : bootstrapSymmyDemoSourcePolicies).pipe(
+        Effect.flatMap((result) => Console.log(result)),
+        Effect.tapError((failure) => Console.error(`[symmy-demo-source-policies] failed: ${failure.reason}`)),
+      ),
+  ).pipe(Command.provide(admin));
   const exit = await Effect.runPromiseExit(
-    bootstrapSymmyDemoSourcePolicies.pipe(
-      Effect.tap((result) => Console.log(result)),
-      Effect.tapError((failure) => Console.error(`[symmy-demo-source-policies] failed: ${failure.reason}`)),
-      Effect.provide(Layer.mergeAll(admin, NodeServices.layer, NodeCrypto.layer)),
+    Command.run(command, { version: '1.0.0' }).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     ),
   );
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;

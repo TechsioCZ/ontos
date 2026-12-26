@@ -182,6 +182,17 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
       const withLocale = (locale: string) =>
         decodeFixturePlan({ ...ready, catalogReadiness: { ...ready.catalogReadiness, locale } });
       deepStrictEqual(yield* symmyDemoCatalogReadinessConfiguration(withLocale('en'), inventorySource), ready);
+      deepStrictEqual(yield* symmyDemoCatalogReadinessConfiguration(template, inventorySource, 'boot'), ready);
+      deepStrictEqual(yield* symmyDemoCatalogReadinessConfiguration(ready, inventorySource, 'boot'), ready);
+      deepStrictEqual(
+        yield* symmyDemoCatalogReadinessConfiguration(withLocale('en'), inventorySource, 'boot'),
+        withLocale('en'),
+      );
+      ok(
+        Exit.isFailure(
+          yield* Effect.exit(symmyDemoCatalogReadinessConfiguration(withLocale('sk'), inventorySource, 'boot')),
+        ),
+      );
       ok(Exit.isFailure(yield* Effect.exit(symmyDemoCatalogReadinessConfiguration(withLocale('sk'), inventorySource))));
       const request = Schema.decodeUnknownSync(SymmyRouteEnrollmentRequestSchema)({
         configuration: ready,

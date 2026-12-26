@@ -458,11 +458,11 @@ const liveFenceTransaction = <Value, Failure, Requirements>(
   operation: (transaction: CoreTransaction) => Effect.Effect<Value, Failure, Requirements>,
 ) =>
   withBoundedFenceLock(
-    reservePending.pipe(
-      Effect.andThen(
-        executor.transaction((transaction) =>
-          boundFenceLockWait(transaction).pipe(Effect.andThen(operation(transaction))),
-        ),
+    executor.transaction((transaction) =>
+      boundFenceLockWait(transaction).pipe(
+        Effect.andThen(lockApplicationCompositionPublication(transaction)),
+        Effect.andThen(reservePending),
+        Effect.andThen(operation(transaction)),
       ),
     ),
   );
@@ -1142,6 +1142,10 @@ const NO_WORK_HANDOVER: WorkHandover = {
  * While durable workflows still finish, only work with completion debt is reserved: such a workflow may wait for an
  * ordinary delivery that only the retiring host can run before the promote. Once the phase is `draining` none is left.
  *
+ * Take each reservation snapshot AFTER acquiring the exclusive authority fence on the other connection. Otherwise
+ * a claim can commit between the scan and LockRows. At READ COMMITTED PostgreSQL then locks the new processing
+ * tuple before rechecking the pending predicate. Even though the row is filtered out, KEY SHARE survives until
+ * handover ends and blocks the worker’s FOR UPDATE settlement that the drain itself awaits.
  * KEY SHARE leaves non-key updates (including wakes) alone. Neither messages nor in-flight work are locked. Never
  * reserve a redrive nobody has tried yet: the operator chose the retiring release to run it, and it does not cross.
  *
@@ -1308,11 +1312,11 @@ const waitForOutboxPublicationWork = Effect.fn('ApplicationCompositionAuthority.
       );
     return yield* waitUntilOutboxDrained(
       Effect.gen(function* pollOutboxDrain() {
-        yield* handover.reserveWork;
         if (
           yield* database.executor.transaction((transaction) =>
             // The retiring host may have claimed an import between the last durable poll and the fence.
             lockApplicationCompositionPublication(transaction).pipe(
+              Effect.andThen(handover.reserveWork),
               Effect.andThen(handover.interruptImports(transaction)),
               Effect.andThen(isApplicationCompositionWorkDrained(transaction, revision, successor)),
             ),
@@ -1422,14 +1426,13 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
             // Owner locks remain held until the nested Core transaction actually COMMITs.
             Effect.andThen(
               withBoundedFenceLock(
-                handover.reserveCompletionWork.pipe(
-                  Effect.andThen(
-                    withVerifiedLegacyTransition(
-                      current.revision,
-                      (transaction) => enterDrainingIfDrainable(transaction, current.revision, window, successor),
-                      true,
+                withVerifiedLegacyTransition(
+                  current.revision,
+                  (transaction) =>
+                    handover.reserveCompletionWork.pipe(
+                      Effect.andThen(enterDrainingIfDrainable(transaction, current.revision, window, successor)),
                     ),
-                  ),
+                  true,
                 ),
               ),
             ),
