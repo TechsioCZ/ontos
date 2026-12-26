@@ -1,6 +1,8 @@
 import { StorefrontProductListingRequestSchema } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { executeStorefrontProductListingWithAuthorization } from '@app/assortment-storefront-contracts/storefront-product-listing/client';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import { StorefrontProblemSchema } from '@app/commerce-storefront-api-contracts/problems';
+import type { StorefrontProblem } from '@app/commerce-storefront-api-contracts/problems';
 import { STOREFRONT_CONTENT_PAGE_MAXIMUM } from '@app/commerce-storefront-api-contracts/contents';
 import type {
   StorefrontContentChangesQuery,
@@ -20,12 +22,15 @@ import type { ContentChangeEntry } from '@app/content-contracts/content-changes'
 import { executeContentChangesWithAuthorization } from '@app/content-contracts/content-changes/client';
 import { PublishedContentRequestSchema } from '@app/content-contracts/published-content';
 import { namedCatalog } from '@app/content-contracts/published-projection';
+import type { PublishedContent } from '@app/content-contracts/published-projection';
+import { ContentScopeSchema, targetOfContext } from '@app/content-contracts/scope';
+import { ProductSubjectSchema } from '@app/content-contracts/subject';
 import type { PublishedContentRequest } from '@app/content-contracts/published-content';
 import { executePublishedContentWithAuthorization } from '@app/content-contracts/published-content/client';
 import { PublishedContentSetRequestSchema } from '@app/content-contracts/published-content-set';
 import type { PublishedContentSetEntry } from '@app/content-contracts/published-content-set';
 import { executePublishedContentSetWithAuthorization } from '@app/content-contracts/published-content-set/client';
-import { Array as EffectArray, Effect, Option, Schema } from 'effect';
+import { Array as EffectArray, Effect, Option, Predicate, Schema } from 'effect';
 
 import { callStorefrontOwner } from '../ingress/channel-gateway.ts';
 import { CONTENT_VISIBILITY_BATCH_BUDGET, CONTENT_VISIBILITY_BATCH_SIZE } from '../ingress/channel-routes.ts';
@@ -45,6 +50,7 @@ import {
 import type { ShownCatalog } from '../ingress/content-withholding.ts';
 import { mapAssortmentReadFailure, productVisibilityRefusals } from '../ingress/owner-outcome-mapping.ts';
 import { productDestinations } from '../ingress/product-destinations.ts';
+import { remainingUntil } from '../ingress/product-price.ts';
 import { productCursorKey } from '../ingress/product-cursor.ts';
 import { assortmentCredential, ownerCall, ownerRequest, readVisibleProduct } from '../ingress/visible-product.ts';
 
@@ -173,6 +179,39 @@ const scopeBinding = (
   tenantId: channel.tenantId,
 });
 
+const sameUse = Schema.toEquivalence(PublishedContentRequestSchema.fields.use);
+const sameSubject = Schema.toEquivalence(ProductSubjectSchema);
+const sameScope = Schema.toEquivalence(ContentScopeSchema);
+
+/** Selection is exact. A Tenant or Channel publication can be selected explicitly at a narrower target. */
+const answersUse = (request: PublishedContentRequest, answer: PublishedContent, tenantId: string) => {
+  const target = targetOfContext(request.context);
+  const { scope } = answer;
+  return (
+    sameUse(request.use, answer.use) &&
+    (request.use.subject === undefined
+      ? answer.subject === undefined
+      : answer.subject !== undefined && sameSubject(request.use.subject, answer.subject)) &&
+    answer.language === request.language &&
+    sameScope(target, answer.matchedTarget) &&
+    (scope.kind === 'TENANT' ||
+      (scope.kind === 'CHANNEL' && scope.channel === request.context.channel) ||
+      sameScope(scope, target)) &&
+    answer.contentRef.tenantId === tenantId &&
+    answer.variantRef.tenantId === tenantId &&
+    answer.revisionRef.tenantId === tenantId &&
+    (request.expectedContentRef === undefined || answer.contentRef.resourceId === request.expectedContentRef.resourceId)
+  );
+};
+
+/** A page must drop sibling notes in this context. A point read keeps its existing public refusal. */
+class ContentContextRefused extends Schema.TaggedError<ContentContextRefused>()('ContentContextRefused', {
+  problem: StorefrontProblemSchema,
+}) {}
+
+const pointFailure = (failure: StorefrontProblem | ContentContextRefused) =>
+  Predicate.isTagged(failure, 'ContentContextRefused') ? failure.problem : failure;
+
 /**
  * One published text of one use, with every unit about a Product or Variant the storefront does not show withheld.
  * Content is asked for the public ids of its media, as those of the application the Registry confirmed for this
@@ -215,9 +254,22 @@ const readText = Effect.fnUntraced(function* readText(
     channel,
     executePublishedContentWithAuthorization(payload, credential, channel.correlationId, options),
     mapContentReadFailure('published', target.scope),
+  ).pipe(
+    Effect.mapError((problem) =>
+      problem.code === 'STOREFRONT_NOT_PERMITTED' ? new ContentContextRefused({ problem }) : problem,
+    ),
   );
+  // Without a pin, NOT_FOUND on a registered context means the owner no longer confirms it.
+  if (answer.outcome === 'NOT_FOUND' && target.scope !== 'TENANT' && contentId === undefined) {
+    return yield* channel
+      .refuse(contentOutcomeRefusals.NOT_FOUND)
+      .pipe(Effect.mapError((problem) => new ContentContextRefused({ problem })));
+  }
   if (answer.outcome !== 'PUBLISHED') {
     return yield* channel.refuse(contentOutcomeRefusals[answer.outcome]);
+  }
+  if (!answersUse(payload, answer, channel.tenantId)) {
+    return yield* channel.refuse({ code: 'CONTENT_UNAVAILABLE' });
   }
   const { productIds } = namedCatalog(answer);
   const decided = yield* decideProducts(
@@ -260,7 +312,7 @@ export const answerRead = Effect.fn('ContentsIngress.read')(function* read(
   { params, query }: { readonly params: { readonly useKey: string }; readonly query: StorefrontContentReadQuery },
   channel: StorefrontChannelRequestContext,
 ) {
-  return yield* readText(channel, query, { useKey: params.useKey });
+  return yield* readText(channel, query, { useKey: params.useKey }).pipe(Effect.mapError(pointFailure));
 });
 
 export const readVisibleProductText = Effect.fn('Storefront.visibleProductText')(function* productText(
@@ -284,7 +336,7 @@ export const answerProductRead = Effect.fn('ContentsIngress.productRead')(functi
   channel: StorefrontChannelRequestContext,
 ) {
   const product = yield* routeProduct(channel, query, params.productId);
-  return yield* readVisibleProductText(channel, query, product, params.useKey);
+  return yield* readVisibleProductText(channel, query, product, params.useKey).pipe(Effect.mapError(pointFailure));
 });
 
 export const answerVariantRead = Effect.fn('ContentsIngress.variantRead')(function* variantRead(
@@ -303,7 +355,9 @@ export const answerVariantRead = Effect.fn('ContentsIngress.variantRead')(functi
     return yield* channel.refuse(productVisibilityRefusals.NOT_DISCLOSABLE);
   }
   const subject = catalogRef(channel, 'commerce.catalog.variant', params.variantId);
-  return yield* readText(channel, query, { subject, useKey: params.useKey }, product);
+  return yield* readText(channel, query, { subject, useKey: params.useKey }, product).pipe(
+    Effect.mapError(pointFailure),
+  );
 });
 
 const projectEntry = (entry: PublishedContentSetEntry, shown: ShownCatalog): readonly StorefrontContentEntry[] => {
@@ -477,6 +531,7 @@ export const withContentLinks = Effect.fn('Storefront.contentLinks')(function* c
   texts: readonly StorefrontContent[],
   channel: StorefrontChannelRequestContext,
   expectedRevision?: number,
+  finishBy?: number,
 ) {
   const [first] = texts;
   const references = texts.map((content) => namedCatalog(content.blocks).productIds);
@@ -484,7 +539,15 @@ export const withContentLinks = Effect.fn('Storefront.contentLinks')(function* c
   if (first === undefined || ids.length === 0) {
     return texts;
   }
-  const destinations = yield* productDestinations(channel, { language: first.language }, ids, expectedRevision);
+  const remaining = finishBy === undefined ? undefined : yield* remainingUntil(finishBy);
+  if (remaining === 0) {
+    return texts;
+  }
+  const links = productDestinations(channel, { language: first.language }, ids, expectedRevision);
+  const destinations =
+    remaining === undefined
+      ? yield* links
+      : yield* links.pipe(Effect.timeoutOrElse({ duration: remaining, orElse: () => Effect.succeed([]) }));
   return texts.map((content, index) => ({
     ...content,
     destinations: destinations.filter(({ productId }) => references[index]?.has(productId) === true),

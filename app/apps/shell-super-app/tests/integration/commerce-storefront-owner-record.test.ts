@@ -24,6 +24,7 @@ import {
   catalog,
   during,
   edge,
+  expectProblem,
   isOwnerCall,
   makeWorld,
   registry,
@@ -177,13 +178,18 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 recorded.push({ correlationId, routeKey });
               }
               for (const outage of detailOutages) {
-                const { answer } = yield* ask(
+                const { answer, correlationId } = yield* ask(
                   `detail-${outage.unit}`,
                   `products/${productId}?locale=en`,
                   unavailableRead(outage),
                   outage,
                 );
                 expect(answer.status, `${outage.unit}: ${answer.text}`).toBe(503);
+                if (outage.unit === catalog) {
+                  yield* expectProblem(world, answer, 503, 'PRODUCT_DATA_UNAVAILABLE', correlationId);
+                  expect(answer.text).not.toContain(productId);
+                  expect(answer.text).not.toContain('"variants"');
+                }
               }
               for (const outage of listOutages) {
                 const { answer } = yield* ask(

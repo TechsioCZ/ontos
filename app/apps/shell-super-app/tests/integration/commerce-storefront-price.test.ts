@@ -9,6 +9,7 @@ import {
   StorefrontProductsDetailResponseSchema,
 } from '../../../../packages/commerce-storefront-api-contracts/src/products.ts';
 import { StorefrontMarketsResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/markets.ts';
+import { CurrentPricingDecisionResponseSchema } from '../../../../packages/pricing-contracts/src/apis/current-pricing-decision.ts';
 import { StorefrontRetailProductPriceReadResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/retail-product-price.ts';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
@@ -186,6 +187,13 @@ const withoutAmount = ({ unitId, variantId }: Purchase, { outcome }: Expected) =
   variantId,
 });
 
+const priceProvenance = ({ outcome }: Expected) => {
+  const visibility = 'commerce.assortment.api.storefront-product-visibility';
+  return outcome === 'INDETERMINATE'
+    ? { visibility }
+    : { price: 'commerce.pricing.api.current-pricing-decision', visibility };
+};
+
 /** Pricing's Current decision for the seeded unit price of 100 and the two units asked. */
 const withAmount = ({ unitId, variantId }: Purchase) => ({
   amount: '200',
@@ -207,7 +215,8 @@ const anonymousPrice = Effect.fn(function* anonymousPrice(
   const body = Schema.decodeUnknownSync(PriceSchema)(text);
   const log = body.price.outcome === expected.outcome ? '' : yield* diagnostics(world);
   expect(body.price, log).toStrictEqual(withoutAmount(purchase, expected));
-  expect(body.notices.map(({ code }) => code)).toContain(expected.notice);
+  expect(body.notices.map(({ code }) => code)).toStrictEqual([expected.notice]);
+  expect(body.provenance).toStrictEqual(priceProvenance(expected));
 });
 
 const anonymousAmount = Effect.fn(function* anonymousAmount({ requests, world }: PriceWorld, purchase: Purchase) {
@@ -237,12 +246,13 @@ const retailCalls = Effect.fn(function* retailCalls({ world }: PriceWorld) {
     const log = body.price.outcome === expected.outcome ? '' : yield* diagnostics(world);
     expect(body, log).toMatchObject({
       channel: 'B2C',
-      notices: [{ code: expected.notice }],
       price: withoutAmount(purchase, expected),
       productId: purchase.productId,
       profileId: world.customer.profileId,
       visibilityContext: 'PUBLIC',
     });
+    expect(body.notices.map(({ code }) => code)).toStrictEqual([expected.notice]);
+    expect(body.provenance).toStrictEqual(priceProvenance(expected));
   });
   const expectAmount = Effect.fn(function* expectAmount(purchase: Purchase) {
     const body = Schema.decodeUnknownSync(RetailPriceSchema)(yield* answered(world, yield* ask(purchase)));
@@ -524,9 +534,7 @@ const doesNotPriceAnUnpreparedQuantity = withAccessAdminCase((accessCase) =>
       const text = yield* answered(world, yield* priceOf(requests, priced, query(priced, '1.5')));
       const body = Schema.decodeUnknownSync(PriceSchema)(text);
       expect(body.price).toMatchObject({ outcome: 'NO_PRICE', quantity: '1.5' });
-      expect(body.notices.map(({ code }) => code)).toContain('PRICE_NOT_APPLICABLE');
-      expect(body.notices.map(({ code }) => code)).not.toContain('PRICE_TEMPORARILY_UNAVAILABLE');
-      expect(body.notices.map(({ code }) => code)).not.toContain('PRICE_CONTEXT_CONFLICT');
+      expect(body.notices.map(({ code }) => code)).toStrictEqual(['PRICE_NOT_APPLICABLE']);
       // Catalog, not Pricing, found the quantity unpriceable, so Catalog's operation is the one named.
       expect(body.provenance.price).toBe('commerce.catalog.api.quantity-preparation');
       return yield* Effect.void;
@@ -615,39 +623,50 @@ const pricesForAGuestSession = withAccessAdminCase((accessCase) =>
   ),
 );
 
-const pricingWire = (outcome: 'PRICING_CONFIGURATION_ERROR' | 'PRICING_CONFLICT' | 'PRICING_STALE') =>
-  Response.json({
+const pricingWire = (
+  outcome: 'PRICING_CONFIGURATION_ERROR' | 'PRICING_CONFLICT' | 'PRICING_INDETERMINATE' | 'PRICING_STALE',
+) =>
+  Schema.decodeUnknownSync(CurrentPricingDecisionResponseSchema)({
     candidate: { occurrenceIds: ['storefront-display'] },
     outcome,
     projectionVersion: 'CURRENT_PRICING_DECISION_CUSTOMER_V1',
-    retryable: outcome === 'PRICING_STALE',
+    retryable: outcome === 'PRICING_STALE' || outcome === 'PRICING_INDETERMINATE',
   });
 
 /**
- * RD-04: Pricing's `STALE` and `CONFLICT` reach the public answer as they are. The owner's call passes through the
- * Shell, which answers exactly the wire union of `current-pricing-decision` in place of Pricing.
+ * RD-04: Pricing's `STALE`, `CONFLICT` and `CONFIGURATION_ERROR` reach the public answer as they are, and its
+ * `INDETERMINATE` is a price nobody verified. These are substituted answers: the owner's call passes through the Shell,
+ * which answers exactly the wire union of `current-pricing-decision` in place of Pricing. They prove the translation at
+ * the edge, not that Pricing reaches the outcome.
  */
 const keepsStaleAndConflict = withAccessAdminCase((accessCase) =>
   Effect.scoped(
     Effect.gen(function* staleAndConflict() {
       const setup = yield* priceWorld(accessCase, true);
       const { priced, world } = setup;
-      // SAFETY: 'PRICING_STALE' is one of the literal outcomes pricingWire accepts.
-      const answers = { outcome: 'PRICING_STALE' as Parameters<typeof pricingWire>[0] };
-      yield* world.intercept((request, forward) =>
-        request.pathname.endsWith('/pricing-api/reads/current-pricing-decision')
-          ? Effect.succeed(pricingWire(answers.outcome))
-          : forward,
-      );
       const retail = yield* retailCalls(setup);
       for (const [owner, expected] of [
         ['PRICING_STALE', stale],
         ['PRICING_CONFLICT', conflict],
         ['PRICING_CONFIGURATION_ERROR', configurationError],
+        ['PRICING_INDETERMINATE', unverified],
       ] as const) {
-        answers.outcome = owner;
-        yield* anonymousPrice(setup, priced, expected);
-        yield* retail.expectPrice(priced, expected);
+        for (const read of [anonymousPrice(setup, priced, expected), retail.expectPrice(priced, expected)]) {
+          const supplied: string[] = [];
+          yield* during(
+            world,
+            (request, forward) => {
+              if (!request.pathname.endsWith('/pricing-api/reads/current-pricing-decision')) {
+                return forward;
+              }
+              const answer = pricingWire(owner);
+              supplied.push(answer.outcome);
+              return Effect.succeed(Response.json(answer));
+            },
+            read,
+          );
+          expect(supplied).toStrictEqual([owner]);
+        }
       }
       return yield* Effect.void;
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
