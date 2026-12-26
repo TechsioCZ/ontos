@@ -42,7 +42,7 @@
     "check": "node ./scripts/check.mts",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "lint": "effect-tsgo --tsrs-lint=7.1.0-rc.3 oxlint apps verticals packages scripts tools/oxlint/effect-native/tests/*.test.mts && pnpm lint:effect-diagnostics && pnpm lint:semantic",
+    "lint": "bash scripts/lint-oxlint.sh effect-tsgo --tsrs-lint=7.1.0-rc.3 oxlint && pnpm lint:effect-diagnostics && pnpm lint:semantic",
     "lint:semantic": "ultramodern-create ultramodern semantic-lint apps verticals packages scripts \"tools/oxlint/effect-native/tests/*.test.mts\"",
     "lint:effect-diagnostics": "node scripts/check-effect-diagnostics.mts apps/shell-super-app/tests/tsconfig.json apps/shell-super-app/tests/integration/tsconfig.json packages/shared-contracts/tests/tsconfig.json packages/shared-contracts/tests/client-runtime-types.tsconfig.json scripts/scaffolding/tsconfig.json",
     "lint:fix": "effect-tsgo --tsrs-lint=7.1.0-rc.3 oxlint apps verticals packages scripts tools/oxlint/effect-native/tests/*.test.mts --fix && pnpm lint:semantic",
