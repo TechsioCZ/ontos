@@ -23,12 +23,12 @@ import { stagingOver } from '../lifecycle/staging.ts';
 import type { StageResult } from '../lifecycle/staging.ts';
 import type { LifecycleTransaction } from '../lifecycle/transaction.ts';
 import { verifyDeclaredContext } from '../operations/context-verification.ts';
-import { contextOfTarget, lockTarget } from '../operations/target-store.ts';
+import { contextOfTarget, lockTarget, publishedRevisionOf } from '../operations/target-store.ts';
 import { OutputBuilders } from '../ports/output-builder.ts';
 import type { BuildOutcome } from '../ports/output-builder.ts';
 import { StorefrontContextPort } from '../ports/storefront-context.ts';
 import { settled } from './contained.ts';
-import { applyContinuity } from './continuity.ts';
+import { applyContinuity, stopIssuing } from './continuity.ts';
 import { FeedStateTenant } from './feed-state.ts';
 import { incrementally } from './incremental.ts';
 import { bringRefreshForward } from './owner-admission.ts';
@@ -374,6 +374,38 @@ const stagedCandidate = Effect.fn('Refresh.stagedCandidate')(function* stagedCan
   return { expectedPrevious: pointer?.revisionId, outcome: 'STAGED', revisionId } satisfies StagedCandidate;
 });
 
+/** A confirmation outside the transaction can return after another worker has already issued a replacement. */
+const rejectSwitch = Effect.fn('Refresh.rejectSwitch')(function* rejectSwitch(
+  transaction: LifecycleTransaction,
+  { attempt }: Claim,
+  { expectedPrevious }: StagedCandidate,
+  reason: 'ADDRESSES_CHANGED' | 'OWNER_REFUSED_CONTEXT' | 'CONTEXT_NOT_VERIFIED',
+) {
+  const target = yield* lockTarget(transaction, attempt.targetId);
+  if (
+    target.intentState !== 'ACTIVE' ||
+    target.activationEpoch !== attempt.activationEpoch ||
+    target.invalidationSequence !== attempt.invalidationSequenceSeen
+  ) {
+    return false;
+  }
+  const previous = yield* publishedRevisionOf(transaction, target.id);
+  if (previous?.id !== expectedPrevious) {
+    return false;
+  }
+  // An outage says nothing new about the issue. A confirmed change supersedes even evidence with a future bound.
+  if (reason !== 'CONTEXT_NOT_VERIFIED' && previous?.invalidationSequenceSeen === target.invalidationSequence) {
+    yield* stopIssuing(transaction, {
+      invalidationSequence: target.invalidationSequence,
+      occasion: attempt.id,
+      subjectKey: reason,
+      targetId: target.id,
+    });
+  }
+  yield* bringRefreshForward(transaction, target.id);
+  return true;
+});
+
 /** Brings the target forward for a short retry; the scheduler admits it when the wait has passed. */
 const scheduleRetry = Effect.fn('Refresh.scheduleRetry')(function* scheduleRetry(
   transaction: LifecycleTransaction,
@@ -574,7 +606,11 @@ export const runBuild = Effect.fn('Refresh.runBuild')(function* runBuild<Failure
   // #1735: host, path and preferred host are confirmed again at the switch, not only when the build ended.
   const atSwitch = yield* confirmContext(claim.context);
   if (!atSwitch.verified || addressStatementOf(atSwitch.evidence) !== built.addresses) {
-    yield* phase((transaction) => bringRefreshForward(transaction, claim.attempt.targetId));
+    const reason = atSwitch.verified ? 'ADDRESSES_CHANGED' : atSwitch.reason;
+    const current = yield* phase((transaction) => rejectSwitch(transaction, claim, finished, reason));
+    if (current && reason === 'OWNER_REFUSED_CONTEXT') {
+      yield* withdrawRetiredSitemap(run.tenantId, claim);
+    }
     return {
       outcome: 'CANDIDATE_KEPT',
       reasons: ['CONTEXT_NOT_VERIFIED'],
