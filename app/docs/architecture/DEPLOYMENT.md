@@ -385,12 +385,16 @@ Image addresses in a feed are built under `ONTOS_CORE_MEDIA_PUBLIC_BASE_URL` (th
 public origin that serves the [anonymous media route](CORE_MEDIA.md#public-use-and-the-anonymous-route). Without it no
 feed is built.
 
-A feed that asks owners also needs `ONTOS_CHANNEL_PUBLICATION_INTEGRATION_CREDENTIALS` on `channel-publication-worker` and
-`outbox-worker-host` (sensitive): a JSON array `[{ "tenantId": <uuid>, "apiKey": <managed API key> }]`, one entry per Tenant,
-of the integration Principal that admits its refreshes, and the unit's module credential. Without them nothing is built from
-owners. Provisioning that Principal is described in [Channel Publication](CHANNEL_PUBLICATION.md#owner-reads-in-production-1722).
+Both feed and sitemap refreshes need `ONTOS_CHANNEL_PUBLICATION_INTEGRATION_CREDENTIALS` on
+`channel-publication-worker` and `outbox-worker-host`. This sensitive JSON array
+`[{ "tenantId": <uuid>, "apiKey": <managed API key> }]` names the
+[publication integration](CHANNEL_PUBLICATION.md#the-publication-integration-of-a-tenant-1722) that admits each Tenant's refreshes.
+Verify the unit's module credential and the applicable owner workloads on both the integration and revision builder.
 
-Public addresses are the OntOS Registry's ([#2244](https://github.com/TechsioCZ/ontos/issues/2244)); no address credential is configured for Channel Publication until D25 delivers the Registry address Reads, and without them nothing that needs an address is verified or built.
+For Registry addresses, verify `commerce.storefront-registry.address-reader` on both Principals and use
+`manage-storefront-reader` to grant `PUBLICATION` to the exact builder Principal for each Tenant and application.
+Follow the [permissions checklist](CHANNEL_PUBLICATION_MIGRATION_HANDOFF.md#permissions). These grants do not admit
+the Storefront client for the [internal sitemap lookup](CHANNEL_PUBLICATION_GAPS.md#document-address-of-a-site-scope-2374).
 
 Each scheduled or built Tenant also needs its system Principals enrolled
 ([Channel Publication](CHANNEL_PUBLICATION.md#refresh-workers-and-recovery-1738-to-1741)). The worker logs what it misses.
