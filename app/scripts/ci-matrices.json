@@ -90,7 +90,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (1/26)",
+      "name": "Owner Integration (1/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -99,7 +99,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (2/26)",
+      "name": "Owner Integration (2/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -108,136 +108,152 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (3/26)",
+      "name": "Owner Integration (3/28)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
         "root:scripts/integration/commerce-search-discovery-layering.test.mts",
-        "whole:storefront-sitemap",
-        "./apps/shell-super-app#1/42",
-        "./apps/shell-super-app#11/42",
-        "./apps/shell-super-app#21/42",
-        "./apps/shell-super-app#31/42",
-        "./apps/shell-super-app#41/42"
-      ]
-    },
-    {
-      "suite": "integration",
-      "name": "Owner Integration (4/26)",
-      "native-composition": true,
-      "lanes": 2,
-      "tasks": [
+        "./apps/shell-super-app#19/42",
+        "./apps/shell-super-app#17/42",
+        "./apps/shell-super-app#18/42",
         "./apps/shell-super-app#2/42",
-        "./apps/shell-super-app#12/42",
-        "./apps/shell-super-app#22/42",
-        "./apps/shell-super-app#32/42",
-        "./apps/shell-super-app#42/42"
+        "./apps/shell-super-app#9/42"
       ]
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (5/26)",
+      "name": "Owner Integration (4/28)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
-        "./apps/shell-super-app#3/42",
-        "./apps/shell-super-app#13/42",
-        "./apps/shell-super-app#23/42",
-        "./apps/shell-super-app#33/42"
-      ]
-    },
-    {
-      "suite": "integration",
-      "name": "Owner Integration (6/26)",
-      "native-composition": true,
-      "lanes": 2,
-      "tasks": [
-        "whole:storefront-price-availability",
-        "./apps/shell-super-app#4/42",
-        "./apps/shell-super-app#14/42",
-        "./apps/shell-super-app#24/42",
-        "./apps/shell-super-app#34/42"
-      ]
-    },
-    {
-      "suite": "integration",
-      "name": "Owner Integration (7/26)",
-      "native-composition": true,
-      "lanes": 2,
-      "tasks": [
-        "whole:storefront-price-markets",
-        "./apps/shell-super-app#5/42",
-        "./apps/shell-super-app#15/42",
+        "root:scripts/integration/commerce-search-discovery-links-units.test.mts",
+        "whole:storefront-sitemap",
         "./apps/shell-super-app#25/42",
-        "./apps/shell-super-app#35/42"
+        "whole:storefront-price-markets",
+        "./apps/shell-super-app#10/42",
+        "./apps/shell-super-app#27/42"
       ]
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (8/26)",
+      "name": "Owner Integration (5/28)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
+        "root:scripts/integration/commerce-search-discovery-notices.test.mts",
+        "./apps/shell-super-app#15/42",
+        "./apps/shell-super-app#1/42",
         "whole:storefront-price-outcomes",
-        "./apps/shell-super-app#6/42",
-        "./apps/shell-super-app#16/42",
-        "./apps/shell-super-app#26/42",
+        "./apps/shell-super-app#3/42",
+        "./apps/shell-super-app#26/42"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (6/28)",
+      "native-composition": true,
+      "lanes": 1,
+      "tasks": [
+        "./apps/shell-super-app#21/42"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (7/28)",
+      "native-composition": true,
+      "lanes": 1,
+      "tasks": [
+        "./apps/shell-super-app#22/42",
         "./apps/shell-super-app#36/42"
       ]
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (9/26)",
+      "name": "Owner Integration (8/28)",
       "native-composition": true,
-      "lanes": 2,
+      "lanes": 1,
       "tasks": [
+        "./apps/shell-super-app#31/42",
+        "./apps/shell-super-app#12/42",
+        "./apps/shell-super-app#38/42",
+        "./apps/shell-super-app#6/42"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (9/28)",
+      "native-composition": true,
+      "lanes": 1,
+      "tasks": [
+        "./apps/shell-super-app#39/42",
+        "./apps/shell-super-app#29/42",
+        "./apps/shell-super-app#41/42"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (10/28)",
+      "native-composition": true,
+      "lanes": 1,
+      "tasks": [
+        "./apps/shell-super-app#30/42",
         "./apps/shell-super-app#7/42",
-        "./apps/shell-super-app#17/42",
-        "./apps/shell-super-app#27/42",
+        "./apps/shell-super-app#11/42"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (11/28)",
+      "native-composition": true,
+      "lanes": 1,
+      "tasks": [
+        "./apps/shell-super-app#14/42",
+        "./apps/shell-super-app#13/42",
+        "./apps/shell-super-app#35/42",
+        "./apps/shell-super-app#16/42",
+        "./apps/shell-super-app#24/42"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (12/28)",
+      "native-composition": true,
+      "lanes": 1,
+      "tasks": [
+        "./apps/shell-super-app#8/42",
+        "./apps/shell-super-app#28/42",
+        "./apps/shell-super-app#5/42",
+        "./apps/shell-super-app#20/42",
+        "./apps/shell-super-app#4/42"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (13/28)",
+      "native-composition": true,
+      "lanes": 1,
+      "tasks": [
+        "./apps/shell-super-app#23/42",
+        "./apps/shell-super-app#34/42",
+        "./apps/shell-super-app#40/42",
+        "./apps/shell-super-app#42/42"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (14/28)",
+      "native-composition": true,
+      "lanes": 1,
+      "tasks": [
+        "./apps/shell-super-app#32/42",
+        "./apps/shell-super-app#33/42",
+        "whole:storefront-price-availability",
         "./apps/shell-super-app#37/42"
       ]
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (10/26)",
-      "native-composition": true,
-      "lanes": 2,
-      "tasks": [
-        "root:scripts/integration/commerce-search-discovery-links-units.test.mts",
-        "./apps/shell-super-app#8/42",
-        "./apps/shell-super-app#18/42",
-        "./apps/shell-super-app#28/42",
-        "./apps/shell-super-app#38/42"
-      ]
-    },
-    {
-      "suite": "integration",
-      "name": "Owner Integration (11/26)",
-      "native-composition": true,
-      "lanes": 2,
-      "tasks": [
-        "./apps/shell-super-app#9/42",
-        "./apps/shell-super-app#19/42",
-        "./apps/shell-super-app#29/42",
-        "./apps/shell-super-app#39/42"
-      ]
-    },
-    {
-      "suite": "integration",
-      "name": "Owner Integration (12/26)",
-      "native-composition": true,
-      "lanes": 2,
-      "tasks": [
-        "root:scripts/integration/commerce-search-discovery-notices.test.mts",
-        "./apps/shell-super-app#10/42",
-        "./apps/shell-super-app#20/42",
-        "./apps/shell-super-app#30/42",
-        "./apps/shell-super-app#40/42"
-      ]
-    },
-    {
-      "suite": "integration",
-      "name": "Owner Integration (13/26)",
+      "name": "Owner Integration (15/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -258,7 +274,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (14/26)",
+      "name": "Owner Integration (16/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -280,7 +296,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (15/26)",
+      "name": "Owner Integration (17/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -301,7 +317,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (16/26)",
+      "name": "Owner Integration (18/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -324,7 +340,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (17/26)",
+      "name": "Owner Integration (19/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -344,7 +360,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (18/26)",
+      "name": "Owner Integration (20/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -368,7 +384,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (19/26)",
+      "name": "Owner Integration (21/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -406,7 +422,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (20/26)",
+      "name": "Owner Integration (22/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -443,7 +459,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (21/26)",
+      "name": "Owner Integration (23/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -469,7 +485,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (22/26)",
+      "name": "Owner Integration (24/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -495,7 +511,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (23/26)",
+      "name": "Owner Integration (25/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -512,7 +528,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (24/26)",
+      "name": "Owner Integration (26/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -533,7 +549,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (25/26)",
+      "name": "Owner Integration (27/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
@@ -549,7 +565,7 @@
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (26/26)",
+      "name": "Owner Integration (28/28)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [

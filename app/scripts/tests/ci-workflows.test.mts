@@ -1922,7 +1922,7 @@ const IntegrationRunnerSchema = Schema.Struct({
     matrix: Schema.Struct({
       include: Schema.Array(
         Schema.Struct({
-          lanes: Schema.optional(Schema.Literals([2, 4])),
+          lanes: Schema.optional(Schema.Literals([1, 2, 4])),
           name: Schema.String,
           'native-composition': Schema.optional(Schema.Boolean),
           'proof-packages': Schema.optional(Schema.Array(Schema.String)),
@@ -2529,6 +2529,17 @@ it('isolates the two long acceptance proofs and distributes the storefront price
   expect(taskGroups.filter((tasks) => tasks.some((task) => task.startsWith('whole:storefront-price-')))).toHaveLength(
     3,
   );
+});
+
+it('gives a Shell shard the runner for itself, since two Cart worlds do not fit its memory', () => {
+  // Run 51963926776: two composed Cart worlds side by side left 1.0 to 1.8 GB of 16 GB, and one runner died of it.
+  const shellRows = integrationRows().filter(({ tasks = [] }) =>
+    tasks.some((task) => task.startsWith('./apps/shell-super-app#')),
+  );
+  expect(shellRows.length).toBeGreaterThan(0);
+  for (const { lanes, name } of shellRows) {
+    expect(lanes, name).toBe(1);
+  }
 });
 
 const isRetailDiscovery = (task: string) => task.startsWith('root:scripts/integration/commerce-search-discovery');
