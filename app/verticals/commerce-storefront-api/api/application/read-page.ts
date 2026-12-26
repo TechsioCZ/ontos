@@ -5,6 +5,7 @@ import {
 } from '@app/storefront-url-contracts/consumer';
 import type { StorefrontApplicationHostsResponse } from '@app/storefront-registry-contracts/storefront-application-hosts';
 import { executeStorefrontApplicationHostsWithAuthorization } from '@app/storefront-registry-contracts/storefront-application-hosts/client';
+import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontProblem, StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import {
@@ -46,7 +47,7 @@ import { Hex } from 'effect/encoding';
 import { isLanguageTag } from '@app/storefront-registry-contracts/storefront-host';
 import { purchaseContextFor, issuedPriceContext } from '../ingress/purchasing-context.ts';
 import { readProductAvailability } from '../ingress/product-availability.ts';
-import { readOptionalPrice } from '../ingress/product-price.ts';
+import { readOptionalPrice, remainingUntil } from '../ingress/product-price.ts';
 import {
   projectProductPrice,
   projectProductAvailabilityAnswer,
@@ -569,39 +570,68 @@ const routeForPath = (languages: readonly AddressRoute[], path: string) => {
   return { language: fallback.language, path };
 };
 
-// The primary already proved product visibility. Optional notes cannot make a missing translation public.
+/**
+ * The page with the optional notes its owners could prove. The primary already proved product visibility, and a note
+ * cannot make a missing translation public. A note answered as not found or not translated is left out; that includes
+ * a configuration conflict and Content's 422, which reach the edge as `CONTENT_NOT_FOUND`. Any other failure does not say
+ * the note is absent, so the Product states that optional Content is unavailable (#1422).
+ */
 const readProductTexts = Effect.fn('Storefront.productTexts')(function* productTexts(
   page: Found,
   uses: StorefrontAddressQuery['uses'],
   marketId: string,
   channel: StorefrontChannelRequestContext,
+  finishBy: number | undefined,
 ) {
-  if (page.target.kind !== 'PRODUCT' || page.product === undefined || uses.length === 0) {
-    return page.texts;
+  if (page.target.kind !== 'PRODUCT' || page.product === undefined || finishBy === undefined) {
+    return page;
   }
   const product = {
     marketId,
     productId: page.target.productId,
     variantIds: new Set(page.product.variants.map(({ variantId }) => variantId)),
   };
+  const refused = new Set<(typeof uses)[number]['contentScope']>();
   const notes = yield* Effect.forEach(
     uses,
-    ({ contentScope, useKey }) =>
-      readVisibleProductText(channel, { contentScope, language: page.language, marketId }, product, useKey).pipe(
-        Effect.map((content) =>
-          content.language === page.language &&
-          content.useKey === useKey &&
-          content.subject !== undefined &&
-          'productId' in content.subject &&
-          content.subject.productId === product.productId
-            ? [{ content, contentScope }]
-            : [],
-        ),
-        Effect.orElseSucceed(() => []),
-      ),
+    Effect.fnUntraced(function* note({ contentScope, useKey }) {
+      const remaining = yield* remainingUntil(finishBy);
+      if (remaining === 0 || refused.has(contentScope)) {
+        return Option.none();
+      }
+      return yield* readVisibleProductText(
+        channel,
+        { contentScope, language: page.language, marketId },
+        product,
+        useKey,
+      ).pipe(
+        Effect.map((content) => Option.some([{ content, contentScope }])),
+        Effect.catch((error) => {
+          if (Predicate.isTagged(error, 'ContentContextRefused')) {
+            refused.add(contentScope);
+            return Effect.succeedNone;
+          }
+          return Effect.succeed(hidden(error) ? Option.some([]) : Option.none());
+        }),
+        Effect.timeoutOrElse({ duration: remaining, orElse: () => Effect.succeedNone }),
+      );
+    }),
     { concurrency: 2 },
   );
-  return notes.flat();
+  // A refusal also invalidates texts that completed before it or were still in flight.
+  const texts = notes.flatMap((note) =>
+    Option.getOrElse(note, () => []).filter(({ contentScope }) => !refused.has(contentScope)),
+  );
+  return notes.every(Option.isSome)
+    ? { ...page, texts }
+    : {
+        ...page,
+        product: {
+          ...page.product,
+          notices: [...page.product.notices, storefrontNotice('OPTIONAL_CONTENT_UNAVAILABLE')],
+        },
+        texts,
+      };
 });
 const resourceServices = {
   currentBinding,
@@ -902,17 +932,23 @@ const readResource = Effect.fn('Storefront.readResource')(function* readResource
       page: { ...page, content: yield* services.withProductLinks(page.content, channel, page.revision) },
     };
   }
-  const entries = yield* services.readProductTexts(page, uses.product, context.market.marketId, channel);
+  const finishBy =
+    page.product !== undefined && uses.product.length > 0
+      ? yield* finishByOf(operations[kind], channel.startedAtMillis).pipe(Effect.orElseSucceed(() => 0))
+      : undefined;
+  const noted: Found = yield* services.readProductTexts(page, uses.product, context.market.marketId, channel, finishBy);
+  const { texts: entries } = noted;
   if (entries === undefined) {
-    return { ...scope, page };
+    return { ...scope, page: noted };
   }
   const linked = yield* services.withContentLinks(
     entries.map(({ content }) => content),
     channel,
     page.revision,
+    finishBy,
   );
   const texts = entries.map((entry, index) => ({ ...entry, content: linked[index] ?? entry.content }));
-  return { ...scope, page: { ...page, texts } };
+  return { ...scope, page: { ...noted, texts } };
 });
 
 type Operation = ReturnType<typeof readResource>;
