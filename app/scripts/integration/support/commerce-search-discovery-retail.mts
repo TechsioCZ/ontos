@@ -535,12 +535,17 @@ export const metricReader = (
     client.bearer.pipe(Effect.flatMap((bearer) => ask({ ...client, bearer }, 'subject', selection, page, metric)));
   return {
     listing: Effect.fnUntraced(function* metricListing(query: MetricQuestion, phase: Phase) {
-      const [duration, answer] = yield* Effect.timed(request(query));
+      // Time the listing itself, not a possible machine-token renewal. Only test dimensions leave the fixture.
+      const bearer = yield* client.bearer;
+      const [duration, answer] = yield* Effect.timed(
+        ask({ ...client, bearer }, 'subject', selection, undefined, query),
+      );
       const { body, headers, status } = answer;
       const result = Option.getOrUndefined(decodeSubject(body));
+      const sort = query.sort === 'PRICE_ASC' || query.sort === 'PRICE_DESC' ? query.sort : 'TITLE_ASC';
+      const label = `metrics ${phase} ${sort} capped=${query.filters?.price?.max !== undefined} stock=${query.stock !== undefined}`;
+      yield* Effect.logInfo(`D24 ${label} HTTP ${status} client=${Math.round(Duration.toMillis(duration))}ms`);
       if (status !== 200 || headers['content-type']?.split(';')[0] !== 'application/json' || !result) {
-        const sort = query.sort === 'PRICE_ASC' || query.sort === 'PRICE_DESC' ? query.sort : 'TITLE_ASC';
-        const label = `metrics ${phase} ${sort} capped=${query.filters?.price?.max !== undefined} stock=${query.stock !== undefined}`;
         return yield* listingFailure(client, label, duration, answer);
       }
       return result;
