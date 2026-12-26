@@ -614,6 +614,20 @@ describe('POST /storefront/v1/carts/current/lines', () => {
         '/reads/verify-purchase-candidate',
         '/commerce-cart/actions/add-cart-item',
       ]);
+      const tax = wire.calls.find(({ pathname }) => pathname.endsWith('/reads/purchase-purpose-tax'));
+      expect(tax?.body).toMatchObject({
+        tax: {
+          purchase: {
+            purchasingSubject: {
+              _tag: 'GUEST',
+              guestPurchaseRef: expect.stringMatching(/^tax:guest-purchase:[0-9a-f]{64}$/u),
+            },
+          },
+        },
+      });
+      expect(JSON.stringify(Schema.decodeUnknownSync(AskedTaxFactsSchema)(tax?.body).tax)).not.toContain(
+        guestSessionRef,
+      );
       const contexts = wire.calls.filter(({ pathname }) => pathname.endsWith(path.issueContext));
       const [read, prepare] = contexts.map(({ body }) => decodeBody(body));
       expect([read?.operation, prepare?.operation]).toStrictEqual(['READ', 'PREPARE']);

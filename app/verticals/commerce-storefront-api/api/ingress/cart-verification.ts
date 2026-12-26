@@ -1,3 +1,4 @@
+import type { CheckoutChoices } from '@app/commerce-cart-contracts/domain/checkout';
 import { executeVerifyPurchaseCandidateWithAuthorization } from '@app/commerce-cart-contracts/verify-purchase-candidate/client';
 import {
   VerifyChangeCandidateRequestSchema,
@@ -52,6 +53,9 @@ export type CandidateReceipt =
 export interface CandidateInput {
   readonly base: unknown;
   readonly change: unknown;
+  /** The Checkout submission of the held candidate (E33 #2151): Availability decides that use, not a Cart preparation. */
+  readonly checkoutChoices?: CheckoutChoices | 'SAVED' | undefined;
+  readonly checkoutSubmission?: boolean | undefined;
   readonly choices: CartChoices | undefined;
   readonly contextRef: string;
   /** The holder's display context: absent only for a change that asks no owner (a removal), which does not wait for it. */
@@ -101,6 +105,7 @@ export const receiptForCandidate = Effect.fn('CartVerification.receipt')(functio
   const { display } = input;
   const collected = (shown: IssuedPriceContext) =>
     collectCandidateEvidence(channel, {
+      checkoutSubmission: input.checkoutSubmission,
       choices: candidateChoices(input.choices, complete.change, projected),
       claim,
       contextRef: input.contextRef,
@@ -129,8 +134,9 @@ export const receiptForCandidate = Effect.fn('CartVerification.receipt')(functio
     ownerEvidence: evidence.ownerEvidence,
     scope: complete.scope,
   };
+  const candidate = input.checkoutChoices === undefined ? asked : { ...asked, checkoutChoices: input.checkoutChoices };
   const request = yield* Schema.decodeUnknownEffect(VerifyChangeCandidateRequestSchema)(
-    replaying ? { ...asked, replay: true } : asked,
+    replaying ? { ...candidate, replay: true } : candidate,
   ).pipe(Effect.catchTag('SchemaError', () => channel.refuse({ code: 'INTERNAL_ERROR' })));
   // The storefront workload of the request, also for a signed-in customer: the Cart's own Action then runs as the customer.
   const delegation = yield* channel.delegate(CART_AUDIENCE);
@@ -217,7 +223,13 @@ export const readCurrentCart = Effect.fn('CartVerification.readCurrent')(functio
     contextRef: context.contextRef,
     scope,
   });
-  return { contextRef: context.contextRef, kind: 'READ', view } satisfies CartReadOutcome;
+  // The scope-only receipt also opens Checkout's reading of a submission after its Cart closed (E33 #2170).
+  return {
+    contextRef: context.contextRef,
+    kind: 'READ',
+    scopeReceipt: answer.candidateReceipt,
+    view,
+  } satisfies CartReadOutcome & { readonly scopeReceipt: string };
 });
 
 /** One side of a transfer as the edge holds it before the Cart verifies it: what it read and the context issued for it. */

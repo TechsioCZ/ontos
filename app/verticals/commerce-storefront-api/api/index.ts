@@ -56,6 +56,8 @@ import { counterpartyInvitationChannelIngressLive } from './ingress/counterparty
 import { invitationAcceptanceChannelIngressLive } from './ingress/invitation-acceptance-ingress.ts';
 import { cartChangesChannelIngressLive } from './ingress/cart-changes-ingress.ts';
 import { cartsChannelIngressLive } from './ingress/carts-ingress.ts';
+import { checkoutChangesChannelIngressLive } from './ingress/checkout-changes-ingress.ts';
+import { checkoutChannelIngressLive } from './ingress/checkout-ingress.ts';
 import { invoicesChannelIngressLive } from './ingress/invoices-ingress.ts';
 import { retailConsentChangeChannelIngressLive } from './ingress/retail-consent-change-ingress.ts';
 import { retailConsentsChannelIngressLive } from './ingress/retail-consents-ingress.ts';
@@ -161,6 +163,8 @@ const apiHandlersLive = Layer.mergeAll(
   invoicesChannelIngressLive,
   cartsChannelIngressLive,
   cartChangesChannelIngressLive,
+  checkoutChannelIngressLive,
+  checkoutChangesChannelIngressLive,
   // </generated-governed-http-handler-layers>
 );
 const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(

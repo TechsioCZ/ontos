@@ -3,6 +3,7 @@ import { FetchHttpClient } from 'effect/http';
 
 import { cartBffPortLayer, CartPortEnvironment } from './cart/cart-bff-port.ts';
 import { sessionLabelStore } from './cart/cart-line-labels.ts';
+import { checkoutBffPortLayer } from './checkout/checkout-bff-port.ts';
 
 /**
  * What the Cart port needs of the page it runs in: the origin of its own backend, the names the Product pages remembered
@@ -21,7 +22,7 @@ const cartPortEnvironment = Layer.effect(
   }),
 );
 
-/** The Cart port of the storefront's browser code, over the browser's `fetch` and the page it runs in. */
-export const storefrontBrowserCartLayer = cartBffPortLayer.pipe(
+/** The Cart and Checkout ports of the storefront's browser code, over the browser's `fetch` and the page it runs in. */
+export const storefrontBrowserCartLayer = Layer.merge(cartBffPortLayer, checkoutBffPortLayer).pipe(
   Layer.provideMerge(Layer.merge(FetchHttpClient.layer, cartPortEnvironment)),
 );

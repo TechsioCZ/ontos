@@ -86,7 +86,16 @@ export type CatalogPreparationAnswer =
   | { readonly status: 'INVALID' | 'STALE' | 'UNAVAILABLE' | 'UNVERIFIABLE' };
 
 export type OccurrenceVerdictsAnswer =
-  | { readonly status: 'ANSWERED'; readonly verdicts: readonly CartOwnerVerdict[] }
+  | {
+      /**
+       * Availability only (E33 #2148): present when every occurrence is positive on evidence the owner verified now for
+       * exactly `CHECKOUT_SUBMISSION`, for the exact scope, candidate and summed demand. Absent on any other answer: a
+       * Cart preparation's evidence never stands for a submission, and no default or replay states it.
+       */
+      readonly checkoutSubmission?: true;
+      readonly status: 'ANSWERED';
+      readonly verdicts: readonly CartOwnerVerdict[];
+    }
   | { readonly status: 'UNAVAILABLE' };
 
 /**

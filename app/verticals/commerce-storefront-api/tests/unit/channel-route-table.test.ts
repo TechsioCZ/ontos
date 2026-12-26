@@ -54,7 +54,7 @@ describe('the route table the edge reads from the definition', () => {
   });
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(68);
+    expect(endpoints).toHaveLength(73);
     expect([...channelRouteKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
@@ -101,7 +101,12 @@ describe('the route table the edge reads from the definition', () => {
     expect(keysOfForm('customerAction')).toHaveLength(23);
     expect(keysOfForm('customerRead')).toHaveLength(16);
     // The Cart: a signed-in customer or a visitor, one request each (ADR-0037, amendment of 19 December 2026).
-    expect(keysOfForm('guestOrCustomerRead')).toStrictEqual(['carts.checkout-entry', 'carts.read']);
+    expect(keysOfForm('guestOrCustomerRead')).toStrictEqual([
+      'carts.checkout-entry',
+      'carts.read',
+      'checkout.read',
+      'checkout.submission',
+    ]);
     expect(keysOfForm('guestOrCustomerAction')).toStrictEqual([
       'cart-changes.add',
       'cart-changes.change',
@@ -110,6 +115,9 @@ describe('the route table the edge reads from the definition', () => {
       'cart-changes.repeat-order',
       'cart-changes.set-choice',
       'cart-changes.transfer',
+      'checkout-changes.consent-price',
+      'checkout-changes.review',
+      'checkout-changes.submit',
     ]);
   });
 
@@ -139,6 +147,12 @@ describe('the route table the edge reads from the definition', () => {
       ['cart-changes.transfer', 26 + 3 * 19 + 5],
       ['carts.checkout-entry', 24 + 3 * 19 + 2],
       ['carts.read', 24 + 3 * 19 + 2],
+      // Checkout rests on the verified Cart read and then asks the Cart's one `checkout` Action; a submission first reads
+      // the Cart on its scope alone, to tell the named open Cart from a closed one (E33 #2168–#2171).
+      ['checkout-changes.consent-price', 25 + 3 * 19 + 2],
+      ['checkout-changes.review', 25 + 3 * 19 + 2],
+      ['checkout-changes.submit', 25 + 3 * 19 + 5],
+      ['checkout.read', 25 + 3 * 19 + 2],
       ['contents.changes', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['contents.list', 11],
       ['contents.product-read', 11],

@@ -16,6 +16,7 @@ import { Digest, Kdf, Mac, SecureRandom } from 'effect/crypto';
 import { StorefrontSecurity } from '../../src/bff/storefront-security.ts';
 import { b2bApiAnswer } from './b2b-api.ts';
 import type { B2bApiOptions } from './b2b-api.ts';
+import { CheckoutRelay } from '../../src/bff/checkout-relay.ts';
 
 export const B2B_WORLD_HOST = 'shop.example.test';
 
@@ -47,6 +48,7 @@ export const b2bWorld = (channel: 'B2B' | 'B2C', options: B2bApiOptions = {}, re
     reads: () => network.seen.filter((seen) => !isToken(seen)),
     server: D24Reader.connectionLayer.pipe(
       Layer.provideMerge(CartRelay.connectionLayer),
+      Layer.provideMerge(CheckoutRelay.connectionLayer),
       Layer.provideMerge(PortalSessionRelay.layer),
       Layer.provideMerge(Layer.succeed(PortalAuthEndpoint, { baseUrl: Option.none() })),
       Layer.provideMerge(CsrfTokens.connectionLayer),

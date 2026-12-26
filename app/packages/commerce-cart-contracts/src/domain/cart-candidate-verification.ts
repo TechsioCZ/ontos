@@ -7,6 +7,7 @@
  * its candidate from its own payload, opens the receipt and decides on the sealed answers, never on a verdict the
  * edge states. A receipt proves nothing by itself outside the candidate, scope and moment it was sealed for.
  */
+import { CheckoutChoicesSchema } from './checkout.ts';
 import { AssortmentPurchaseEvidenceRefSchema } from '@app/assortment-contracts/purchase-evidence-wire';
 import { AvailabilityCartEvidenceRefSchema } from '@app/availability-contracts/current-availability-values';
 import {
@@ -182,8 +183,10 @@ export const CartOwnerEvidenceSchema = Schema.Struct({
 export type CartOwnerEvidence = typeof CartOwnerEvidenceSchema.Type;
 
 export const VerifyChangeCandidateRequestSchema = Schema.Struct({
+  /** Customer choices to recheck. The edge never supplies an owner's verdict. */
   base: CartChangeCandidateMaterialSchema.fields.base,
   change: CartChangeCandidateMaterialSchema.fields.change,
+  checkoutChoices: Schema.optionalKey(Schema.Union([CheckoutChoicesSchema, Schema.Literal('SAVED')])),
   contextRef: Schema.String.check(Schema.isPattern(/^ccc:purchase:[A-Za-z0-9._-]{20,1500}$/u)),
   /** Names the change variant of the operation's request; absent is the same, so the edge states none. */
   kind: Schema.optionalKey(Schema.Literal('CHANGE')),

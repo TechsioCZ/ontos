@@ -17,6 +17,7 @@ export const CART_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
     'commerce.cart.cart-item.withdraw',
     'commerce.cart.cart-price.confirm',
     'commerce.cart.checkout-entry.read',
+    'commerce.cart.checkout.run',
     'commerce.cart.current-cart.read',
     'commerce.cart.guest-cart.adopt',
     'commerce.cart.order-into-cart.repeat',

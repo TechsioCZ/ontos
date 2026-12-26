@@ -35,6 +35,7 @@ import { PurchasePurposePricingRequestSchema } from '@app/pricing-contracts/purc
 import { executePurchasePurposePricingWithAuthorization } from '@app/pricing-contracts/purchase-purpose-pricing/client';
 import { executeAdmitPurchaseCandidateWithAuthorization as executeTaxAdmission } from '@app/tax-contracts/admit-purchase-candidate/client';
 import { executePurchasePurposeGrossBasisWithAuthorization } from '@app/tax-contracts/purchase-purpose-gross-basis/client';
+import { guestPurchaseRefOf } from '@app/tax-contracts/domain/guest-purchase-binding';
 import { PurchasePurposeTaxInputSchema } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
 import type { PurchasePurposeTaxVerificationRequest } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
 import { executePurchasePurposeTaxWithAuthorization } from '@app/tax-contracts/purchase-purpose-tax/client';
@@ -117,6 +118,11 @@ export interface CollectedEvidence {
 }
 
 export interface CandidateEvidenceInput {
+  /**
+   * Whether the candidate is asked for a Checkout submission (E33 #2148, #2151): Availability then decides its own
+   * `CHECKOUT_SUBMISSION` use of exactly this candidate, which a Cart preparation's decision never stands for.
+   */
+  readonly checkoutSubmission?: boolean | undefined;
   readonly choices?: CartChoices | undefined;
   readonly claim: PurchasePurposeContextRequest;
   readonly contextRef: string;
@@ -589,7 +595,7 @@ const availabilityEvidenceOf = Effect.fn('CartEvidence.availability')(function* 
     purchaseContext: { claim: input.claim, contextRef: input.contextRef },
     quantity: { amount: sumAmounts(demand.map(({ handoff }) => handoff.quantity.resulting)), unitRef: unit },
     representedInBundle: false,
-    requestedUse: 'CART_PREPARATION',
+    requestedUse: input.checkoutSubmission === true ? 'CHECKOUT_SUBMISSION' : 'CART_PREPARATION',
     selection: {
       productRef: catalogRefOf('commerce.catalog.product', occurrence.selection.productRef.resourceId, tenantId),
       variantRef: catalogRefOf('commerce.catalog.variant', occurrence.selection.variantRef.resourceId, tenantId),
@@ -734,24 +740,36 @@ const taxSelectionOf = (selection: CatalogLine['handoff']['selection']) => {
 };
 
 /** The purchasing subject as the verified context states it: a Counterparty, or a Retail customer or Guest. */
-const taxPurchasingSubjectOf = (subject: IssuedPriceContext['purchasingContext']['subject']) => {
+const taxPurchasingSubjectOf = Effect.fn('CartEvidence.taxPurchaser')(function* purchaser(
+  channel: Channel,
+  subject: IssuedPriceContext['purchasingContext']['subject'],
+) {
   if (subject.kind === 'GUEST') {
-    return { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: subject.guestSessionRef } as const;
+    const guestPurchaseRef = yield* guestPurchaseRefOf({
+      guestSessionRef: subject.guestSessionRef,
+      sellingLegalEntityRef: channel.sellingLegalEntityId,
+      tenantId: channel.tenantId,
+    });
+    return { _tag: 'GUEST', guestPurchaseRef } as const;
   }
   return subject.authorizationSubject.kind === 'COUNTERPARTY'
     ? ({ _tag: 'COUNTERPARTY', counterpartyRef: subject.authorizationSubject.counterpartyRef.resourceId } as const)
     : ({ _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: subject.profileRef.resourceId } as const);
-};
+});
 
 /** What TAX is told besides the Pricing terms: the exact purchase, as the same request of its Tax and of its GROSS basis. */
-const taxInputOf = (
+const taxInputOf = Effect.fn('CartEvidence.taxInput')(function* taxInput(
   channel: Channel,
   input: CandidateEvidenceInput,
   lines: readonly CatalogLine[],
   pricing: PurchasePurposePricingVerificationRequest,
-) => {
+) {
   const { display, scope } = input;
-  return Schema.decodeUnknownEffect(PurchasePurposeTaxInputSchema)({
+  const purchaser = yield* taxPurchasingSubjectOf(channel, display.purchasingContext.subject).pipe(Effect.option);
+  if (Option.isNone(purchaser)) {
+    return Option.none<typeof PurchasePurposeTaxInputSchema.Type>();
+  }
+  return yield* Schema.decodeUnknownEffect(PurchasePurposeTaxInputSchema)({
     decompositionNeed: 'PER_TAXABLE_SUPPLY_UNIT',
     purchase: {
       currency: display.currencyCode,
@@ -762,13 +780,13 @@ const taxInputOf = (
         occurrenceId: occurrence.occurrenceId,
         quantity: { amount: handoff.quantity.resulting, unitRef: handoff.unitRef.resourceId },
       })),
-      purchasingSubject: taxPurchasingSubjectOf(display.purchasingContext.subject),
+      purchasingSubject: purchaser.value,
       sellingLegalEntityRef: channel.sellingLegalEntityId,
       tenantId: channel.tenantId,
       traceabilityContext: { storefrontRef: scope.storefrontId },
     },
   }).pipe(Effect.option);
-};
+});
 
 /**
  * TAX's merchandise Tax of the candidate, as the verification request the Cart presents to TAX's own verification. A TAX

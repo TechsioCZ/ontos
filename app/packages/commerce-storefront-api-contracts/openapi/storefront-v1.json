@@ -43996,6 +43996,4495 @@
         ],
         "x-ontos-permission": "commerce.cart: the Cart change permission of the customer's profile or Counterparty, or the Guest continuity Customer Context issues in the first change; Cart verifies the purchase-purpose context again at the change"
       }
+    },
+    "/storefront/v1/checkouts/current": {
+      "get": {
+        "tags": [
+          "checkout"
+        ],
+        "operationId": "checkout.read",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads and changes: an absent session is a `401`, and so is one the owner does not accept. On the enrollment start it is needed only for an existing account, and its portal cookies are handed to the realm unverified. A secret, never logged. A Guest-or-customer route (the Cart) takes it optionally: without it the caller is a Guest, and a presented session that is not usable is refused, never served as a Guest."
+          },
+          {
+            "name": "ontos-guest-session",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^ccc:guest-session:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "required": false,
+            "description": "The Guest session of this anonymous visitor, a `guestSessionRef` issued by Customer Context. Optional: without it the purchase is answered as an anonymous display. With it, Customer Context verifies the session for the price and the availability; an unknown, expired or revoked one is a `400`. A Guest-or-customer route (the Cart) also reads it and states, in its answer, the Guest continuity it issued or verified; the first change needs no earlier call."
+          },
+          {
+            "name": "marketId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "name": "subject",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "NO_OPEN_CART"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "CART_EXPIRED"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "canSubmit": {
+                          "type": "boolean"
+                        },
+                        "cartId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "choices": {
+                          "type": "object",
+                          "properties": {
+                            "contact": {
+                              "type": "object",
+                              "properties": {
+                                "email": {
+                                  "type": "string",
+                                  "maxLength": 254,
+                                  "pattern": "^[^\\s@]+@[^\\s@]+$"
+                                },
+                                "name": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "phone": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 40
+                                }
+                              },
+                              "required": [
+                                "email",
+                                "name"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "deliveryOfferId": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 300
+                            },
+                            "destination": {
+                              "type": "object",
+                              "properties": {
+                                "addressLine1": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "city": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 100
+                                },
+                                "countryCode": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z]{2}$"
+                                },
+                                "postalCode": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 20
+                                },
+                                "recipientName": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                }
+                              },
+                              "required": [
+                                "addressLine1",
+                                "city",
+                                "countryCode",
+                                "postalCode",
+                                "recipientName"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "invoice": {
+                              "type": "object",
+                              "properties": {
+                                "addressLine1": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "city": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 100
+                                },
+                                "countryCode": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z]{2}$"
+                                },
+                                "postalCode": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 20
+                                },
+                                "recipientName": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                }
+                              },
+                              "required": [
+                                "addressLine1",
+                                "city",
+                                "countryCode",
+                                "postalCode",
+                                "recipientName"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "paymentMethodId": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 300
+                            },
+                            "paymentTermId": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 300
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "deliveryOffers": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "maxLength": 80,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              },
+                              "currencyCode": {
+                                "type": "string",
+                                "pattern": "^[A-Z]{3}$"
+                              },
+                              "deliveryOfferId": {
+                                "type": "string",
+                                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "label": {
+                                "type": "string",
+                                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                "minLength": 1,
+                                "maxLength": 300
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "currencyCode",
+                              "deliveryOfferId",
+                              "label"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "lines": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "lineId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              },
+                              "preparation": {
+                                "type": "object",
+                                "properties": {
+                                  "changed": {
+                                    "type": "boolean"
+                                  },
+                                  "notice": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "ROUNDED"
+                                        ]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "requestedAmount": {
+                                    "type": "string",
+                                    "maxLength": 100,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  },
+                                  "resultingAmount": {
+                                    "type": "string",
+                                    "maxLength": 100,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  }
+                                },
+                                "required": [
+                                  "changed",
+                                  "notice",
+                                  "requestedAmount",
+                                  "resultingAmount"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "productId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              },
+                              "quantity": {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "maxLength": 100,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  },
+                                  "unitId": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid"
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "unitId"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "variantId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              }
+                            },
+                            "required": [
+                              "lineId",
+                              "productId",
+                              "quantity",
+                              "variantId"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "paymentMethods": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "label": {
+                                "type": "string",
+                                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "paymentMethodId": {
+                                "type": "string",
+                                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                "minLength": 1,
+                                "maxLength": 300
+                              }
+                            },
+                            "required": [
+                              "label",
+                              "paymentMethodId"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "previousTerms": {
+                          "type": "object",
+                          "properties": {
+                            "currencyCode": {
+                              "type": "string",
+                              "pattern": "^[A-Z]{3}$"
+                            },
+                            "displayMode": {
+                              "type": "string",
+                              "enum": [
+                                "GROSS",
+                                "NET",
+                                "NO_TAX_ADDED"
+                              ]
+                            },
+                            "goods": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "lines": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "maxLength": 80,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  },
+                                  "lineId": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid"
+                                  },
+                                  "quantity": {
+                                    "type": "object",
+                                    "properties": {
+                                      "amount": {
+                                        "type": "string",
+                                        "maxLength": 80,
+                                        "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                      },
+                                      "unitId": {
+                                        "type": "string",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                        "format": "uuid"
+                                      }
+                                    },
+                                    "required": [
+                                      "amount",
+                                      "unitId"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "lineId",
+                                  "quantity"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "payable": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "shipping": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "tax": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            }
+                          },
+                          "required": [
+                            "currencyCode",
+                            "displayMode",
+                            "goods",
+                            "lines",
+                            "payable",
+                            "shipping"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "priceConsentRequired": {
+                          "type": "boolean"
+                        },
+                        "problems": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "enum": [
+                                  "authority",
+                                  "cart",
+                                  "contact",
+                                  "delivery",
+                                  "destination",
+                                  "invoice",
+                                  "payment",
+                                  "terms"
+                                ]
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "CHANGED",
+                                  "DENIED",
+                                  "INVALID",
+                                  "REQUIRED",
+                                  "UNAVAILABLE"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "field",
+                              "reason"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "reviewId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "REVIEW"
+                          ]
+                        },
+                        "terms": {
+                          "type": "object",
+                          "properties": {
+                            "currencyCode": {
+                              "type": "string",
+                              "pattern": "^[A-Z]{3}$"
+                            },
+                            "displayMode": {
+                              "type": "string",
+                              "enum": [
+                                "GROSS",
+                                "NET",
+                                "NO_TAX_ADDED"
+                              ]
+                            },
+                            "goods": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "lines": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "maxLength": 80,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  },
+                                  "lineId": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid"
+                                  },
+                                  "quantity": {
+                                    "type": "object",
+                                    "properties": {
+                                      "amount": {
+                                        "type": "string",
+                                        "maxLength": 80,
+                                        "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                      },
+                                      "unitId": {
+                                        "type": "string",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                        "format": "uuid"
+                                      }
+                                    },
+                                    "required": [
+                                      "amount",
+                                      "unitId"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "lineId",
+                                  "quantity"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "payable": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "shipping": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "tax": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            }
+                          },
+                          "required": [
+                            "currencyCode",
+                            "displayMode",
+                            "goods",
+                            "lines",
+                            "payable",
+                            "shipping"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "canSubmit",
+                        "cartId",
+                        "choices",
+                        "deliveryOffers",
+                        "lines",
+                        "paymentMethods",
+                        "priceConsentRequired",
+                        "problems",
+                        "reviewId",
+                        "revision",
+                        "state"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "etag": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^\"(?:0|[1-9]\\d{0,15})\"$"
+                },
+                "required": false
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Opens or returns to Checkout of the caller’s own open Cart of the Market, in one request: its lines, the customer’s choices, the delivery and payment options and the terms the owners verified now, and what still stops the submission. Reading creates no Cart, no revision and no consent, and extends no inactivity; a price the owners cannot verify is absent and blocks the submission, never stated as zero or as the price confirmed before. No Cart, a Cart the caller cannot hold and a Cart already submitted are all `NO_OPEN_CART`.",
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "rows": [
+                "ID-03",
+                "ID-04",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/checkout.test.ts",
+              "rows": [
+                "RD-08",
+                "ACT-01",
+                "ACT-04",
+                "ACT-05"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest",
+            "retail",
+            "b2b"
+          ],
+          "channels": [
+            "B2C",
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [
+            341,
+            342,
+            343,
+            1147,
+            1476,
+            1966,
+            1989,
+            2177
+          ],
+          "state": "blocked-on-owner",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_NOT_FOUND",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "INTERNAL_ERROR",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PROFILE_ACCESS_DENIED",
+          "PROFILE_RECONCILIATION_REQUIRED",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "SELECTION_REQUIRED",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 84,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "commerce.customer-context.api.portal-access-subjects",
+          "commerce.customer-context.api.portal-counterparty-subjects",
+          "commerce.customer-context.api.customer-purchasing-context",
+          "commerce.customer-context.api.issue-purchase-purpose-context",
+          "commerce.assortment.api.admit-purchase-candidate",
+          "commerce.availability.api.admit-purchase-candidate",
+          "commerce.pricing.api.admit-purchase-candidate",
+          "commerce.tax.api.admit-purchase-candidate",
+          "commerce.promotion.api.admit-purchase-candidate",
+          "commerce.promotion.api.confirm-voucher-choices",
+          "commerce.catalog.api.quantity-preparation",
+          "commerce.customer-context.api.commerce-quantity-resolution",
+          "commerce.assortment.api.issue-purchase-eligibility",
+          "commerce.availability.api.current-availability",
+          "commerce.customer-context.api.purchase-currency-resolution",
+          "commerce.customer-context.api.payment-terms-resolution",
+          "commerce.customer-context.api.guest-payment-terms-resolution",
+          "commerce.pricing.api.purchase-purpose-pricing",
+          "commerce.tax.api.purchase-purpose-gross-basis",
+          "commerce.cart.api.verify-purchase-candidate",
+          "commerce.cart.api.current-cart",
+          "commerce.cart.api.checkout-entry",
+          "commerce.cart.checkout"
+        ],
+        "x-ontos-permission": "commerce.cart.checkout: the Cart or submission of the caller's own purchasing context; a signed-in customer needs Cart read and purchase preparation rights, plus submission rights for recovery. A Guest needs verified continuity for this purchase"
+      }
+    },
+    "/storefront/v1/checkouts/{cartId}/submissions/{submissionId}": {
+      "get": {
+        "tags": [
+          "checkout"
+        ],
+        "operationId": "checkout.submission",
+        "parameters": [
+          {
+            "name": "cartId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "name": "submissionId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads and changes: an absent session is a `401`, and so is one the owner does not accept. On the enrollment start it is needed only for an existing account, and its portal cookies are handed to the realm unverified. A secret, never logged. A Guest-or-customer route (the Cart) takes it optionally: without it the caller is a Guest, and a presented session that is not usable is refused, never served as a Guest."
+          },
+          {
+            "name": "ontos-guest-session",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^ccc:guest-session:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "required": false,
+            "description": "The Guest session of this anonymous visitor, a `guestSessionRef` issued by Customer Context. Optional: without it the purchase is answered as an anonymous display. With it, Customer Context verifies the session for the price and the availability; an unknown, expired or revoked one is a `400`. A Guest-or-customer route (the Cart) also reads it and states, in its answer, the Guest continuity it issued or verified; the first change needs no earlier call."
+          },
+          {
+            "name": "marketId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "name": "subject",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": false
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "cartId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "submissionId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "orderNumber": {
+                          "type": "string",
+                          "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                          "minLength": 1,
+                          "maxLength": 100
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "enum": [
+                            "ACCEPTED"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "cartId",
+                        "revision",
+                        "submissionId",
+                        "orderNumber",
+                        "outcome"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "cartId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "submissionId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "enum": [
+                            "NOT_ACCEPTED",
+                            "PROCESSING",
+                            "SUBMITTED",
+                            "UNKNOWN"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "cartId",
+                        "revision",
+                        "submissionId",
+                        "outcome"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "The outcome of one submission of the caller, read again after a lost answer or a return from payment: submitted, processing, unknown, not accepted or accepted with its Order number. It is the outcome of exactly that submission, never inferred from the Cart open now, and it submits nothing. A submission the caller cannot hold is not found, as one that does not exist.",
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "rows": [
+                "ID-03",
+                "ID-04",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/checkout.test.ts",
+              "rows": [
+                "RD-08",
+                "ACT-01",
+                "ACT-04",
+                "ACT-05"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest",
+            "retail",
+            "b2b"
+          ],
+          "channels": [
+            "B2C",
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [
+            341,
+            342,
+            343,
+            1147,
+            1476,
+            1966,
+            1989,
+            2177
+          ],
+          "state": "blocked-on-owner",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_NOT_FOUND",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "INTERNAL_ERROR",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PROFILE_ACCESS_DENIED",
+          "PROFILE_RECONCILIATION_REQUIRED",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "SELECTION_REQUIRED",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 9,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "commerce.customer-context.api.portal-access-subjects",
+          "commerce.customer-context.api.portal-counterparty-subjects",
+          "commerce.customer-context.api.customer-purchasing-context",
+          "commerce.customer-context.api.issue-purchase-purpose-context",
+          "commerce.cart.api.verify-purchase-candidate",
+          "commerce.cart.api.current-cart",
+          "commerce.cart.checkout"
+        ],
+        "x-ontos-permission": "commerce.cart.checkout: the Cart or submission of the caller's own purchasing context; a signed-in customer needs Cart read and purchase preparation rights, plus submission rights for recovery. A Guest needs verified continuity for this purchase"
+      }
+    },
+    "/storefront/v1/checkouts/current/choices": {
+      "put": {
+        "tags": [
+          "checkout-changes"
+        ],
+        "operationId": "checkout-changes.review",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\P{Cc}{1,200}$"
+            },
+            "required": true,
+            "description": "Names one intended change, 1 to 200 characters without control characters. Required on every change (absent is a `428`, malformed a `400`); a repeat of the change states the same key."
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"(?:0|[1-9]\\d{0,15})\"$"
+            },
+            "required": true,
+            "description": "The revision the change applies to: exactly one strong entity tag, as an `ETag` of the resource read states it, for example `\"3\"`. Required on a change of a versioned resource: absent is a `428`, a weak tag, a list or `*` is a `400`, and a revision another change replaced is a `412`."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads and changes: an absent session is a `401`, and so is one the owner does not accept. On the enrollment start it is needed only for an existing account, and its portal cookies are handed to the realm unverified. A secret, never logged. A Guest-or-customer route (the Cart) takes it optionally: without it the caller is a Guest, and a presented session that is not usable is refused, never served as a Guest."
+          },
+          {
+            "name": "ontos-guest-session",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^ccc:guest-session:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "required": false,
+            "description": "The Guest session of this anonymous visitor, a `guestSessionRef` issued by Customer Context. Optional: without it the purchase is answered as an anonymous display. With it, Customer Context verifies the session for the price and the availability; an unknown, expired or revoked one is a `400`. A Guest-or-customer route (the Cart) also reads it and states, in its answer, the Guest continuity it issued or verified; the first change needs no earlier call."
+          },
+          {
+            "name": "marketId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "name": "subject",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "canSubmit": {
+                      "type": "boolean"
+                    },
+                    "cartId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid"
+                    },
+                    "choices": {
+                      "type": "object",
+                      "properties": {
+                        "contact": {
+                          "type": "object",
+                          "properties": {
+                            "email": {
+                              "type": "string",
+                              "maxLength": 254,
+                              "pattern": "^[^\\s@]+@[^\\s@]+$"
+                            },
+                            "name": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "phone": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 40
+                            }
+                          },
+                          "required": [
+                            "email",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "deliveryOfferId": {
+                          "type": "string",
+                          "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                          "minLength": 1,
+                          "maxLength": 300
+                        },
+                        "destination": {
+                          "type": "object",
+                          "properties": {
+                            "addressLine1": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "city": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 100
+                            },
+                            "countryCode": {
+                              "type": "string",
+                              "pattern": "^[A-Z]{2}$"
+                            },
+                            "postalCode": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 20
+                            },
+                            "recipientName": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 200
+                            }
+                          },
+                          "required": [
+                            "addressLine1",
+                            "city",
+                            "countryCode",
+                            "postalCode",
+                            "recipientName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "invoice": {
+                          "type": "object",
+                          "properties": {
+                            "addressLine1": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "city": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 100
+                            },
+                            "countryCode": {
+                              "type": "string",
+                              "pattern": "^[A-Z]{2}$"
+                            },
+                            "postalCode": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 20
+                            },
+                            "recipientName": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 200
+                            }
+                          },
+                          "required": [
+                            "addressLine1",
+                            "city",
+                            "countryCode",
+                            "postalCode",
+                            "recipientName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "paymentMethodId": {
+                          "type": "string",
+                          "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                          "minLength": 1,
+                          "maxLength": 300
+                        },
+                        "paymentTermId": {
+                          "type": "string",
+                          "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                          "minLength": 1,
+                          "maxLength": 300
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "deliveryOffers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "amount": {
+                            "type": "string",
+                            "maxLength": 80,
+                            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                          },
+                          "currencyCode": {
+                            "type": "string",
+                            "pattern": "^[A-Z]{3}$"
+                          },
+                          "deliveryOfferId": {
+                            "type": "string",
+                            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                            "minLength": 1,
+                            "maxLength": 300
+                          },
+                          "label": {
+                            "type": "string",
+                            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "amount",
+                          "currencyCode",
+                          "deliveryOfferId",
+                          "label"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "lineId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid"
+                          },
+                          "preparation": {
+                            "type": "object",
+                            "properties": {
+                              "changed": {
+                                "type": "boolean"
+                              },
+                              "notice": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "ROUNDED"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "requestedAmount": {
+                                "type": "string",
+                                "maxLength": 100,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              },
+                              "resultingAmount": {
+                                "type": "string",
+                                "maxLength": 100,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              }
+                            },
+                            "required": [
+                              "changed",
+                              "notice",
+                              "requestedAmount",
+                              "resultingAmount"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "productId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid"
+                          },
+                          "quantity": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "maxLength": 100,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              },
+                              "unitId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "unitId"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "variantId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid"
+                          }
+                        },
+                        "required": [
+                          "lineId",
+                          "productId",
+                          "quantity",
+                          "variantId"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "paymentMethods": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string",
+                            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                            "minLength": 1,
+                            "maxLength": 300
+                          },
+                          "paymentMethodId": {
+                            "type": "string",
+                            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "paymentMethodId"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "previousTerms": {
+                      "type": "object",
+                      "properties": {
+                        "currencyCode": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "displayMode": {
+                          "type": "string",
+                          "enum": [
+                            "GROSS",
+                            "NET",
+                            "NO_TAX_ADDED"
+                          ]
+                        },
+                        "goods": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        },
+                        "lines": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "maxLength": 80,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              },
+                              "lineId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              },
+                              "quantity": {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "maxLength": 80,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  },
+                                  "unitId": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid"
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "unitId"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "lineId",
+                              "quantity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "payable": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        },
+                        "shipping": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        },
+                        "tax": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        }
+                      },
+                      "required": [
+                        "currencyCode",
+                        "displayMode",
+                        "goods",
+                        "lines",
+                        "payable",
+                        "shipping"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "priceConsentRequired": {
+                      "type": "boolean"
+                    },
+                    "problems": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "enum": [
+                              "authority",
+                              "cart",
+                              "contact",
+                              "delivery",
+                              "destination",
+                              "invoice",
+                              "payment",
+                              "terms"
+                            ]
+                          },
+                          "reason": {
+                            "type": "string",
+                            "enum": [
+                              "CHANGED",
+                              "DENIED",
+                              "INVALID",
+                              "REQUIRED",
+                              "UNAVAILABLE"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "reviewId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid"
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "REVIEW"
+                      ]
+                    },
+                    "terms": {
+                      "type": "object",
+                      "properties": {
+                        "currencyCode": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "displayMode": {
+                          "type": "string",
+                          "enum": [
+                            "GROSS",
+                            "NET",
+                            "NO_TAX_ADDED"
+                          ]
+                        },
+                        "goods": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        },
+                        "lines": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "maxLength": 80,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              },
+                              "lineId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              },
+                              "quantity": {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "maxLength": 80,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  },
+                                  "unitId": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid"
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "unitId"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "lineId",
+                              "quantity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "payable": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        },
+                        "shipping": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        },
+                        "tax": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        }
+                      },
+                      "required": [
+                        "currencyCode",
+                        "displayMode",
+                        "goods",
+                        "lines",
+                        "payable",
+                        "shipping"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "canSubmit",
+                    "cartId",
+                    "choices",
+                    "deliveryOffers",
+                    "lines",
+                    "paymentMethods",
+                    "priceConsentRequired",
+                    "problems",
+                    "reviewId",
+                    "revision",
+                    "state"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "headers": {
+              "etag": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^\"(?:0|[1-9]\\d{0,15})\"$"
+                },
+                "required": false
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Sets the customer’s choices of the purchase, stated whole (contact, invoice and delivery addresses, delivery, Payment Method and Payment Term), at the Cart revision named in If-Match, and answers the review they lead to in the same request: the delivery charge and payment options the owners verify for them, the new terms and what still stops the submission. A choice that stopped being offered is reported, never replaced by another; addresses stated here never change the customer’s saved addresses or profile.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "contact": {
+                    "type": "object",
+                    "properties": {
+                      "email": {
+                        "type": "string",
+                        "maxLength": 254,
+                        "pattern": "^[^\\s@]+@[^\\s@]+$"
+                      },
+                      "name": {
+                        "type": "string",
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "phone": {
+                        "type": "string",
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                        "minLength": 1,
+                        "maxLength": 40
+                      }
+                    },
+                    "required": [
+                      "email",
+                      "name"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "deliveryOfferId": {
+                    "type": "string",
+                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "destination": {
+                    "type": "object",
+                    "properties": {
+                      "addressLine1": {
+                        "type": "string",
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "city": {
+                        "type": "string",
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                        "minLength": 1,
+                        "maxLength": 100
+                      },
+                      "countryCode": {
+                        "type": "string",
+                        "pattern": "^[A-Z]{2}$"
+                      },
+                      "postalCode": {
+                        "type": "string",
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                        "minLength": 1,
+                        "maxLength": 20
+                      },
+                      "recipientName": {
+                        "type": "string",
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                        "minLength": 1,
+                        "maxLength": 200
+                      }
+                    },
+                    "required": [
+                      "addressLine1",
+                      "city",
+                      "countryCode",
+                      "postalCode",
+                      "recipientName"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "invoice": {
+                    "type": "object",
+                    "properties": {
+                      "addressLine1": {
+                        "type": "string",
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "city": {
+                        "type": "string",
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                        "minLength": 1,
+                        "maxLength": 100
+                      },
+                      "countryCode": {
+                        "type": "string",
+                        "pattern": "^[A-Z]{2}$"
+                      },
+                      "postalCode": {
+                        "type": "string",
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                        "minLength": 1,
+                        "maxLength": 20
+                      },
+                      "recipientName": {
+                        "type": "string",
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                        "minLength": 1,
+                        "maxLength": 200
+                      }
+                    },
+                    "required": [
+                      "addressLine1",
+                      "city",
+                      "countryCode",
+                      "postalCode",
+                      "recipientName"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "paymentMethodId": {
+                    "type": "string",
+                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "paymentTermId": {
+                    "type": "string",
+                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                    "minLength": 1,
+                    "maxLength": 300
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "rows": [
+                "ID-03",
+                "ID-04",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/checkout.test.ts",
+              "rows": [
+                "RD-08",
+                "ACT-01",
+                "ACT-04",
+                "ACT-05"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest",
+            "retail",
+            "b2b"
+          ],
+          "channels": [
+            "B2C",
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [
+            341,
+            342,
+            343,
+            1147,
+            1476,
+            1966,
+            1989,
+            2177
+          ],
+          "state": "blocked-on-owner",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ACTION_ALREADY_COMMITTED",
+          "ACTION_AUTHENTICATION_REQUIRED",
+          "ACTION_COMMIT_UNCONFIRMED",
+          "ACTION_IDEMPOTENCY_CONFLICT",
+          "ACTION_IDEMPOTENCY_KEY_REQUIRED",
+          "ACTION_INVALID_INPUT",
+          "ACTION_PERMISSION_DENIED",
+          "ACTION_RATE_LIMITED",
+          "ACTION_REVISION_CONFLICT",
+          "ACTION_REVISION_REQUIRED",
+          "ACTION_SERVICE_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_NOT_FOUND",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "INTERNAL_ERROR",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PROFILE_ACCESS_DENIED",
+          "PROFILE_RECONCILIATION_REQUIRED",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "SELECTION_REQUIRED",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 84,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "commerce.customer-context.api.portal-access-subjects",
+          "commerce.customer-context.api.portal-counterparty-subjects",
+          "commerce.customer-context.api.customer-purchasing-context",
+          "commerce.customer-context.api.issue-purchase-purpose-context",
+          "commerce.assortment.api.admit-purchase-candidate",
+          "commerce.availability.api.admit-purchase-candidate",
+          "commerce.pricing.api.admit-purchase-candidate",
+          "commerce.tax.api.admit-purchase-candidate",
+          "commerce.promotion.api.admit-purchase-candidate",
+          "commerce.promotion.api.confirm-voucher-choices",
+          "commerce.catalog.api.quantity-preparation",
+          "commerce.customer-context.api.commerce-quantity-resolution",
+          "commerce.assortment.api.issue-purchase-eligibility",
+          "commerce.availability.api.current-availability",
+          "commerce.customer-context.api.purchase-currency-resolution",
+          "commerce.customer-context.api.payment-terms-resolution",
+          "commerce.customer-context.api.guest-payment-terms-resolution",
+          "commerce.pricing.api.purchase-purpose-pricing",
+          "commerce.tax.api.purchase-purpose-gross-basis",
+          "commerce.cart.api.verify-purchase-candidate",
+          "commerce.cart.api.current-cart",
+          "commerce.cart.api.checkout-entry",
+          "commerce.cart.checkout"
+        ],
+        "x-ontos-permission": "commerce.cart.checkout: the Cart prepare permission of the customer's profile or Counterparty (the submit permission for a submission, counterparty.purchase.submit for a Buyer), or the Current Guest continuity of the Cart; the Cart verifies the purchase-purpose context and the Cart read proof again at the change"
+      }
+    },
+    "/storefront/v1/checkouts/current/price-consent": {
+      "post": {
+        "tags": [
+          "checkout-changes"
+        ],
+        "operationId": "checkout-changes.consent-price",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\P{Cc}{1,200}$"
+            },
+            "required": true,
+            "description": "Names one intended change, 1 to 200 characters without control characters. Required on every change (absent is a `428`, malformed a `400`); a repeat of the change states the same key."
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"(?:0|[1-9]\\d{0,15})\"$"
+            },
+            "required": true,
+            "description": "The revision the change applies to: exactly one strong entity tag, as an `ETag` of the resource read states it, for example `\"3\"`. Required on a change of a versioned resource: absent is a `428`, a weak tag, a list or `*` is a `400`, and a revision another change replaced is a `412`."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads and changes: an absent session is a `401`, and so is one the owner does not accept. On the enrollment start it is needed only for an existing account, and its portal cookies are handed to the realm unverified. A secret, never logged. A Guest-or-customer route (the Cart) takes it optionally: without it the caller is a Guest, and a presented session that is not usable is refused, never served as a Guest."
+          },
+          {
+            "name": "ontos-guest-session",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^ccc:guest-session:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "required": false,
+            "description": "The Guest session of this anonymous visitor, a `guestSessionRef` issued by Customer Context. Optional: without it the purchase is answered as an anonymous display. With it, Customer Context verifies the session for the price and the availability; an unknown, expired or revoked one is a `400`. A Guest-or-customer route (the Cart) also reads it and states, in its answer, the Guest continuity it issued or verified; the first change needs no earlier call."
+          },
+          {
+            "name": "marketId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "name": "subject",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "canSubmit": {
+                      "type": "boolean"
+                    },
+                    "cartId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid"
+                    },
+                    "choices": {
+                      "type": "object",
+                      "properties": {
+                        "contact": {
+                          "type": "object",
+                          "properties": {
+                            "email": {
+                              "type": "string",
+                              "maxLength": 254,
+                              "pattern": "^[^\\s@]+@[^\\s@]+$"
+                            },
+                            "name": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "phone": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 40
+                            }
+                          },
+                          "required": [
+                            "email",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "deliveryOfferId": {
+                          "type": "string",
+                          "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                          "minLength": 1,
+                          "maxLength": 300
+                        },
+                        "destination": {
+                          "type": "object",
+                          "properties": {
+                            "addressLine1": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "city": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 100
+                            },
+                            "countryCode": {
+                              "type": "string",
+                              "pattern": "^[A-Z]{2}$"
+                            },
+                            "postalCode": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 20
+                            },
+                            "recipientName": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 200
+                            }
+                          },
+                          "required": [
+                            "addressLine1",
+                            "city",
+                            "countryCode",
+                            "postalCode",
+                            "recipientName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "invoice": {
+                          "type": "object",
+                          "properties": {
+                            "addressLine1": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 200
+                            },
+                            "city": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 100
+                            },
+                            "countryCode": {
+                              "type": "string",
+                              "pattern": "^[A-Z]{2}$"
+                            },
+                            "postalCode": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 20
+                            },
+                            "recipientName": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 200
+                            }
+                          },
+                          "required": [
+                            "addressLine1",
+                            "city",
+                            "countryCode",
+                            "postalCode",
+                            "recipientName"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "paymentMethodId": {
+                          "type": "string",
+                          "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                          "minLength": 1,
+                          "maxLength": 300
+                        },
+                        "paymentTermId": {
+                          "type": "string",
+                          "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                          "minLength": 1,
+                          "maxLength": 300
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "deliveryOffers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "amount": {
+                            "type": "string",
+                            "maxLength": 80,
+                            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                          },
+                          "currencyCode": {
+                            "type": "string",
+                            "pattern": "^[A-Z]{3}$"
+                          },
+                          "deliveryOfferId": {
+                            "type": "string",
+                            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                            "minLength": 1,
+                            "maxLength": 300
+                          },
+                          "label": {
+                            "type": "string",
+                            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "amount",
+                          "currencyCode",
+                          "deliveryOfferId",
+                          "label"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "lineId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid"
+                          },
+                          "preparation": {
+                            "type": "object",
+                            "properties": {
+                              "changed": {
+                                "type": "boolean"
+                              },
+                              "notice": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "ROUNDED"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "requestedAmount": {
+                                "type": "string",
+                                "maxLength": 100,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              },
+                              "resultingAmount": {
+                                "type": "string",
+                                "maxLength": 100,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              }
+                            },
+                            "required": [
+                              "changed",
+                              "notice",
+                              "requestedAmount",
+                              "resultingAmount"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "productId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid"
+                          },
+                          "quantity": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "maxLength": 100,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              },
+                              "unitId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "unitId"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "variantId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid"
+                          }
+                        },
+                        "required": [
+                          "lineId",
+                          "productId",
+                          "quantity",
+                          "variantId"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "paymentMethods": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string",
+                            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                            "minLength": 1,
+                            "maxLength": 300
+                          },
+                          "paymentMethodId": {
+                            "type": "string",
+                            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "label",
+                          "paymentMethodId"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "previousTerms": {
+                      "type": "object",
+                      "properties": {
+                        "currencyCode": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "displayMode": {
+                          "type": "string",
+                          "enum": [
+                            "GROSS",
+                            "NET",
+                            "NO_TAX_ADDED"
+                          ]
+                        },
+                        "goods": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        },
+                        "lines": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "maxLength": 80,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              },
+                              "lineId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              },
+                              "quantity": {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "maxLength": 80,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  },
+                                  "unitId": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid"
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "unitId"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "lineId",
+                              "quantity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "payable": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        },
+                        "shipping": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        },
+                        "tax": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        }
+                      },
+                      "required": [
+                        "currencyCode",
+                        "displayMode",
+                        "goods",
+                        "lines",
+                        "payable",
+                        "shipping"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "priceConsentRequired": {
+                      "type": "boolean"
+                    },
+                    "problems": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "enum": [
+                              "authority",
+                              "cart",
+                              "contact",
+                              "delivery",
+                              "destination",
+                              "invoice",
+                              "payment",
+                              "terms"
+                            ]
+                          },
+                          "reason": {
+                            "type": "string",
+                            "enum": [
+                              "CHANGED",
+                              "DENIED",
+                              "INVALID",
+                              "REQUIRED",
+                              "UNAVAILABLE"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "reviewId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid"
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "REVIEW"
+                      ]
+                    },
+                    "terms": {
+                      "type": "object",
+                      "properties": {
+                        "currencyCode": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "displayMode": {
+                          "type": "string",
+                          "enum": [
+                            "GROSS",
+                            "NET",
+                            "NO_TAX_ADDED"
+                          ]
+                        },
+                        "goods": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        },
+                        "lines": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "maxLength": 80,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              },
+                              "lineId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              },
+                              "quantity": {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "maxLength": 80,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  },
+                                  "unitId": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid"
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "unitId"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "lineId",
+                              "quantity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "payable": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        },
+                        "shipping": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        },
+                        "tax": {
+                          "type": "string",
+                          "maxLength": 80,
+                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                        }
+                      },
+                      "required": [
+                        "currencyCode",
+                        "displayMode",
+                        "goods",
+                        "lines",
+                        "payable",
+                        "shipping"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "canSubmit",
+                    "cartId",
+                    "choices",
+                    "deliveryOffers",
+                    "lines",
+                    "paymentMethods",
+                    "priceConsentRequired",
+                    "problems",
+                    "reviewId",
+                    "revision",
+                    "state"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "headers": {
+              "etag": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^\"(?:0|[1-9]\\d{0,15})\"$"
+                },
+                "required": false
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Consents, explicitly and once, to the changed price of the review the caller was shown, named by its `reviewId`, at the Cart revision named in If-Match (issue 2134). It covers exactly those terms in this purchasing context: terms that changed again are not covered. It answers the review to return to and submits nothing.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reviewId": {
+                    "type": "string",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "reviewId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "rows": [
+                "ID-03",
+                "ID-04",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/checkout.test.ts",
+              "rows": [
+                "RD-08",
+                "ACT-01",
+                "ACT-04",
+                "ACT-05"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest",
+            "retail",
+            "b2b"
+          ],
+          "channels": [
+            "B2C",
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [
+            341,
+            342,
+            343,
+            1147,
+            1476,
+            1966,
+            1989,
+            2177
+          ],
+          "state": "blocked-on-owner",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ACTION_ALREADY_COMMITTED",
+          "ACTION_AUTHENTICATION_REQUIRED",
+          "ACTION_COMMIT_UNCONFIRMED",
+          "ACTION_IDEMPOTENCY_CONFLICT",
+          "ACTION_IDEMPOTENCY_KEY_REQUIRED",
+          "ACTION_INVALID_INPUT",
+          "ACTION_PERMISSION_DENIED",
+          "ACTION_RATE_LIMITED",
+          "ACTION_REVISION_CONFLICT",
+          "ACTION_REVISION_REQUIRED",
+          "ACTION_SERVICE_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_NOT_FOUND",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "INTERNAL_ERROR",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PROFILE_ACCESS_DENIED",
+          "PROFILE_RECONCILIATION_REQUIRED",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "SELECTION_REQUIRED",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 84,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "commerce.customer-context.api.portal-access-subjects",
+          "commerce.customer-context.api.portal-counterparty-subjects",
+          "commerce.customer-context.api.customer-purchasing-context",
+          "commerce.customer-context.api.issue-purchase-purpose-context",
+          "commerce.assortment.api.admit-purchase-candidate",
+          "commerce.availability.api.admit-purchase-candidate",
+          "commerce.pricing.api.admit-purchase-candidate",
+          "commerce.tax.api.admit-purchase-candidate",
+          "commerce.promotion.api.admit-purchase-candidate",
+          "commerce.promotion.api.confirm-voucher-choices",
+          "commerce.catalog.api.quantity-preparation",
+          "commerce.customer-context.api.commerce-quantity-resolution",
+          "commerce.assortment.api.issue-purchase-eligibility",
+          "commerce.availability.api.current-availability",
+          "commerce.customer-context.api.purchase-currency-resolution",
+          "commerce.customer-context.api.payment-terms-resolution",
+          "commerce.customer-context.api.guest-payment-terms-resolution",
+          "commerce.pricing.api.purchase-purpose-pricing",
+          "commerce.tax.api.purchase-purpose-gross-basis",
+          "commerce.cart.api.verify-purchase-candidate",
+          "commerce.cart.api.current-cart",
+          "commerce.cart.api.checkout-entry",
+          "commerce.cart.checkout"
+        ],
+        "x-ontos-permission": "commerce.cart.checkout: the Cart prepare permission of the customer's profile or Counterparty (the submit permission for a submission, counterparty.purchase.submit for a Buyer), or the Current Guest continuity of the Cart; the Cart verifies the purchase-purpose context and the Cart read proof again at the change"
+      }
+    },
+    "/storefront/v1/checkouts/current/submissions": {
+      "post": {
+        "tags": [
+          "checkout-changes"
+        ],
+        "operationId": "checkout-changes.submit",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\P{Cc}{1,200}$"
+            },
+            "required": true,
+            "description": "Names one intended change, 1 to 200 characters without control characters. Required on every change (absent is a `428`, malformed a `400`); a repeat of the change states the same key."
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"(?:0|[1-9]\\d{0,15})\"$"
+            },
+            "required": true,
+            "description": "The revision the change applies to: exactly one strong entity tag, as an `ETag` of the resource read states it, for example `\"3\"`. Required on a change of a versioned resource: absent is a `428`, a weak tag, a list or `*` is a `400`, and a revision another change replaced is a `412`."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads and changes: an absent session is a `401`, and so is one the owner does not accept. On the enrollment start it is needed only for an existing account, and its portal cookies are handed to the realm unverified. A secret, never logged. A Guest-or-customer route (the Cart) takes it optionally: without it the caller is a Guest, and a presented session that is not usable is refused, never served as a Guest."
+          },
+          {
+            "name": "ontos-guest-session",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^ccc:guest-session:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "required": false,
+            "description": "The Guest session of this anonymous visitor, a `guestSessionRef` issued by Customer Context. Optional: without it the purchase is answered as an anonymous display. With it, Customer Context verifies the session for the price and the availability; an unknown, expired or revoked one is a `400`. A Guest-or-customer route (the Cart) also reads it and states, in its answer, the Guest continuity it issued or verified; the first change needs no earlier call."
+          },
+          {
+            "name": "marketId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": true
+          },
+          {
+            "name": "subject",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "cartId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "submissionId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "orderNumber": {
+                          "type": "string",
+                          "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                          "minLength": 1,
+                          "maxLength": 100
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "enum": [
+                            "ACCEPTED"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "cartId",
+                        "revision",
+                        "submissionId",
+                        "orderNumber",
+                        "outcome"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "cartId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "submissionId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "enum": [
+                            "NOT_ACCEPTED",
+                            "PROCESSING",
+                            "SUBMITTED",
+                            "UNKNOWN"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "cartId",
+                        "revision",
+                        "submissionId",
+                        "outcome"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "canSubmit": {
+                          "type": "boolean"
+                        },
+                        "cartId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "choices": {
+                          "type": "object",
+                          "properties": {
+                            "contact": {
+                              "type": "object",
+                              "properties": {
+                                "email": {
+                                  "type": "string",
+                                  "maxLength": 254,
+                                  "pattern": "^[^\\s@]+@[^\\s@]+$"
+                                },
+                                "name": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "phone": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 40
+                                }
+                              },
+                              "required": [
+                                "email",
+                                "name"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "deliveryOfferId": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 300
+                            },
+                            "destination": {
+                              "type": "object",
+                              "properties": {
+                                "addressLine1": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "city": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 100
+                                },
+                                "countryCode": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z]{2}$"
+                                },
+                                "postalCode": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 20
+                                },
+                                "recipientName": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                }
+                              },
+                              "required": [
+                                "addressLine1",
+                                "city",
+                                "countryCode",
+                                "postalCode",
+                                "recipientName"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "invoice": {
+                              "type": "object",
+                              "properties": {
+                                "addressLine1": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                },
+                                "city": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 100
+                                },
+                                "countryCode": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z]{2}$"
+                                },
+                                "postalCode": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 20
+                                },
+                                "recipientName": {
+                                  "type": "string",
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "minLength": 1,
+                                  "maxLength": 200
+                                }
+                              },
+                              "required": [
+                                "addressLine1",
+                                "city",
+                                "countryCode",
+                                "postalCode",
+                                "recipientName"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "paymentMethodId": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 300
+                            },
+                            "paymentTermId": {
+                              "type": "string",
+                              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                              "minLength": 1,
+                              "maxLength": 300
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "deliveryOffers": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "maxLength": 80,
+                                "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                              },
+                              "currencyCode": {
+                                "type": "string",
+                                "pattern": "^[A-Z]{3}$"
+                              },
+                              "deliveryOfferId": {
+                                "type": "string",
+                                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "label": {
+                                "type": "string",
+                                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                "minLength": 1,
+                                "maxLength": 300
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "currencyCode",
+                              "deliveryOfferId",
+                              "label"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "lines": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "lineId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              },
+                              "preparation": {
+                                "type": "object",
+                                "properties": {
+                                  "changed": {
+                                    "type": "boolean"
+                                  },
+                                  "notice": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "ROUNDED"
+                                        ]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "requestedAmount": {
+                                    "type": "string",
+                                    "maxLength": 100,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  },
+                                  "resultingAmount": {
+                                    "type": "string",
+                                    "maxLength": 100,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  }
+                                },
+                                "required": [
+                                  "changed",
+                                  "notice",
+                                  "requestedAmount",
+                                  "resultingAmount"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "productId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              },
+                              "quantity": {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "maxLength": 100,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  },
+                                  "unitId": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid"
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "unitId"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "variantId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              }
+                            },
+                            "required": [
+                              "lineId",
+                              "productId",
+                              "quantity",
+                              "variantId"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "paymentMethods": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "label": {
+                                "type": "string",
+                                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "paymentMethodId": {
+                                "type": "string",
+                                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                "minLength": 1,
+                                "maxLength": 300
+                              }
+                            },
+                            "required": [
+                              "label",
+                              "paymentMethodId"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "previousTerms": {
+                          "type": "object",
+                          "properties": {
+                            "currencyCode": {
+                              "type": "string",
+                              "pattern": "^[A-Z]{3}$"
+                            },
+                            "displayMode": {
+                              "type": "string",
+                              "enum": [
+                                "GROSS",
+                                "NET",
+                                "NO_TAX_ADDED"
+                              ]
+                            },
+                            "goods": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "lines": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "maxLength": 80,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  },
+                                  "lineId": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid"
+                                  },
+                                  "quantity": {
+                                    "type": "object",
+                                    "properties": {
+                                      "amount": {
+                                        "type": "string",
+                                        "maxLength": 80,
+                                        "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                      },
+                                      "unitId": {
+                                        "type": "string",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                        "format": "uuid"
+                                      }
+                                    },
+                                    "required": [
+                                      "amount",
+                                      "unitId"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "lineId",
+                                  "quantity"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "payable": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "shipping": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "tax": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            }
+                          },
+                          "required": [
+                            "currencyCode",
+                            "displayMode",
+                            "goods",
+                            "lines",
+                            "payable",
+                            "shipping"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "priceConsentRequired": {
+                          "type": "boolean"
+                        },
+                        "problems": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "enum": [
+                                  "authority",
+                                  "cart",
+                                  "contact",
+                                  "delivery",
+                                  "destination",
+                                  "invoice",
+                                  "payment",
+                                  "terms"
+                                ]
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "CHANGED",
+                                  "DENIED",
+                                  "INVALID",
+                                  "REQUIRED",
+                                  "UNAVAILABLE"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "field",
+                              "reason"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "reviewId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "REVIEW"
+                          ]
+                        },
+                        "terms": {
+                          "type": "object",
+                          "properties": {
+                            "currencyCode": {
+                              "type": "string",
+                              "pattern": "^[A-Z]{3}$"
+                            },
+                            "displayMode": {
+                              "type": "string",
+                              "enum": [
+                                "GROSS",
+                                "NET",
+                                "NO_TAX_ADDED"
+                              ]
+                            },
+                            "goods": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "lines": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "maxLength": 80,
+                                    "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                  },
+                                  "lineId": {
+                                    "type": "string",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                    "format": "uuid"
+                                  },
+                                  "quantity": {
+                                    "type": "object",
+                                    "properties": {
+                                      "amount": {
+                                        "type": "string",
+                                        "maxLength": 80,
+                                        "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                      },
+                                      "unitId": {
+                                        "type": "string",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                        "format": "uuid"
+                                      }
+                                    },
+                                    "required": [
+                                      "amount",
+                                      "unitId"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "lineId",
+                                  "quantity"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "payable": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "shipping": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "tax": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            }
+                          },
+                          "required": [
+                            "currencyCode",
+                            "displayMode",
+                            "goods",
+                            "lines",
+                            "payable",
+                            "shipping"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "canSubmit",
+                        "cartId",
+                        "choices",
+                        "deliveryOffers",
+                        "lines",
+                        "paymentMethods",
+                        "priceConsentRequired",
+                        "problems",
+                        "reviewId",
+                        "revision",
+                        "state"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "etag": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^\"(?:0|[1-9]\\d{0,15})\"$"
+                },
+                "required": false
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Submits exactly the review named by its `reviewId`, at the Cart revision named in If-Match, once the owners verify the caller’s right, the Cart and its current terms again. A changed price needs its explicit consent first and is refused without it; a review whose terms changed is refused. The answer is the outcome of this submission as the owners state it now (normally `SUBMITTED`), or, when revalidating finds a material or price change, an owner that cannot answer or another problem, nothing is submitted and the answer is the fresh review with its new `reviewId` and complete price consent payload; an unknown outcome is read again at the submission, never submitted again. An Order number is stated only for an Order the owners prove exists.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "cartId": {
+                    "type": "string",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                    "format": "uuid"
+                  },
+                  "reviewId": {
+                    "type": "string",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "cartId",
+                  "reviewId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "rows": [
+                "ID-03",
+                "ID-04",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/checkout.test.ts",
+              "rows": [
+                "RD-08",
+                "ACT-01",
+                "ACT-04",
+                "ACT-05"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest",
+            "retail",
+            "b2b"
+          ],
+          "channels": [
+            "B2C",
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [
+            341,
+            342,
+            343,
+            1147,
+            1476,
+            1966,
+            1989,
+            2177
+          ],
+          "state": "blocked-on-owner",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ACTION_ALREADY_COMMITTED",
+          "ACTION_AUTHENTICATION_REQUIRED",
+          "ACTION_COMMIT_UNCONFIRMED",
+          "ACTION_IDEMPOTENCY_CONFLICT",
+          "ACTION_IDEMPOTENCY_KEY_REQUIRED",
+          "ACTION_INVALID_INPUT",
+          "ACTION_PERMISSION_DENIED",
+          "ACTION_RATE_LIMITED",
+          "ACTION_REVISION_CONFLICT",
+          "ACTION_REVISION_REQUIRED",
+          "ACTION_SERVICE_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_DATA_NOT_FOUND",
+          "CUSTOMER_DATA_UNAVAILABLE",
+          "CUSTOMER_SESSION_EXPIRED",
+          "CUSTOMER_SESSION_INVALID",
+          "INTERNAL_ERROR",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PROFILE_ACCESS_DENIED",
+          "PROFILE_RECONCILIATION_REQUIRED",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "SELECTION_REQUIRED",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 87,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "commerce.customer-context.api.portal-access-subjects",
+          "commerce.customer-context.api.portal-counterparty-subjects",
+          "commerce.customer-context.api.customer-purchasing-context",
+          "commerce.customer-context.api.issue-purchase-purpose-context",
+          "commerce.assortment.api.admit-purchase-candidate",
+          "commerce.availability.api.admit-purchase-candidate",
+          "commerce.pricing.api.admit-purchase-candidate",
+          "commerce.tax.api.admit-purchase-candidate",
+          "commerce.promotion.api.admit-purchase-candidate",
+          "commerce.promotion.api.confirm-voucher-choices",
+          "commerce.catalog.api.quantity-preparation",
+          "commerce.customer-context.api.commerce-quantity-resolution",
+          "commerce.assortment.api.issue-purchase-eligibility",
+          "commerce.availability.api.current-availability",
+          "commerce.customer-context.api.purchase-currency-resolution",
+          "commerce.customer-context.api.payment-terms-resolution",
+          "commerce.customer-context.api.guest-payment-terms-resolution",
+          "commerce.pricing.api.purchase-purpose-pricing",
+          "commerce.tax.api.purchase-purpose-gross-basis",
+          "commerce.cart.api.verify-purchase-candidate",
+          "commerce.cart.api.current-cart",
+          "commerce.cart.api.checkout-entry",
+          "commerce.cart.checkout"
+        ],
+        "x-ontos-permission": "commerce.cart.checkout: the Cart prepare permission of the customer's profile or Counterparty (the submit permission for a submission, counterparty.purchase.submit for a Buyer), or the Current Guest continuity of the Cart; the Cart verifies the purchase-purpose context and the Cart read proof again at the change"
+      }
     }
   },
   "components": {
@@ -44675,7 +49164,11 @@
               "QUANTITY_NORMALIZATION_REQUIRED",
               "QUANTITY_NOT_PERMITTED",
               "VOUCHER_BASIS_MISSING",
-              "PRICE_TERMS_CHANGED"
+              "PRICE_TERMS_CHANGED",
+              "CART_CLOSED",
+              "CHECKOUT_NOT_READY",
+              "CHECKOUT_REVIEW_STALE",
+              "PRICE_CONSENT_REQUIRED"
             ]
           }
         },
@@ -82459,6 +86952,12 @@
     },
     {
       "name": "cart-changes"
+    },
+    {
+      "name": "checkout"
+    },
+    {
+      "name": "checkout-changes"
     }
   ],
   "servers": [

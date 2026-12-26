@@ -84,6 +84,10 @@ const maximumOwnerCalls = (routeKey: string): number => {
   if (routeKey.startsWith('carts.') || routeKey.startsWith('cart-changes.')) {
     return 26;
   }
+  // Checkout rests on the Cart read's owners and then asks the Cart's one `checkout` Action (E33 #2168–#2171).
+  if (routeKey.startsWith('checkout.') || routeKey.startsWith('checkout-changes.')) {
+    return 25;
+  }
   // A revocation states the grant from the owner's list before the record lookup and the Action.
   if (routeKey === 'counterparty-access-change.revoke') {
     return 5;

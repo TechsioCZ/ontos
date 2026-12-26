@@ -16,6 +16,8 @@ export const commerceStorefrontApiRegistration = defineVerticalRuntimeRegistrati
       // <generated-module-registration-apis>
       'cart-changes': () => import('./api/ingress/cart-changes-ingress.ts'),
       carts: () => import('./api/ingress/carts-ingress.ts'),
+      checkout: () => import('./api/ingress/checkout-ingress.ts'),
+      'checkout-changes': () => import('./api/ingress/checkout-changes-ingress.ts'),
       contents: () => import('./api/ingress/contents-ingress.ts'),
       context: () => import('./api/ingress/context-ingress.ts'),
       'counterparty-access': () => import('./api/ingress/counterparty-access-ingress.ts'),
