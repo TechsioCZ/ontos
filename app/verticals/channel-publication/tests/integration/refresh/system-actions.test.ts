@@ -106,9 +106,10 @@ it.layer(services, { excludeTestServices: true })('Channel Publication system Ac
           );
 
           // Nobody is enrolled: the workload is refused and nothing is written.
+          const requested = yield* countOf('refresh_intent');
           const unenrolled = yield* admit.pipe(Effect.flip);
           expect(unenrolled).toMatchObject({ failure: 'SystemPrincipalContextDeniedError', refused: true });
-          const requested = yield* countOf('refresh_intent');
+          expect(yield* countOf('refresh_intent')).toBe(requested);
           // The status Read says why nothing is being done: no workload is enrolled.
           const holdsNow = mounted.read(manager, 'status-summary', { targetId }).pipe(
             Effect.flatMap(({ body }) => Schema.decodeUnknownEffect(Holds)(body)),

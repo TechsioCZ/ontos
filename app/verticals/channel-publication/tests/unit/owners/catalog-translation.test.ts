@@ -362,8 +362,10 @@ describe('Catalog translation: change coverage (#1722)', () => {
   );
 });
 
+const czechText = { description: 'Židle.', language: 'cs' };
+
 /** The descriptive facts of one offer over the translation, with a media owner that grants an image. */
-const feedFactsFor = (packagingLevel: 'PACKAGE' | 'VARIANT', language = 'cs') =>
+const feedFactsFor = (packagingLevel: 'PACKAGE' | 'VARIANT', text = czechText) =>
   readDescriptiveFacts({ scope, selection }, cs, { descriptionRequired: false, imageRequired: false }).pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -372,9 +374,8 @@ const feedFactsFor = (packagingLevel: 'PACKAGE' | 'VARIANT', language = 'cs') =>
           catalogOffersWith(
             catalog(
               described({
-                description: language === 'de' ? 'Ein Stuhl.' : 'Židle.',
+                ...text,
                 gtin: { level: packagingLevel, value: '4006381333931' },
-                language,
                 media: {
                   representation: 'ILLUSTRATIVE_PRODUCT',
                   resources: [{ moduleId: 'commerce.media', resourceId: id(7), resourceType: 'asset', tenantId }],
@@ -420,9 +421,9 @@ const feedFactsFor = (packagingLevel: 'PACKAGE' | 'VARIANT', language = 'cs') =>
 describe('Catalog facts as feed facts (#1730)', () => {
   it.effect('withholds a German Catalog description returned for a Czech request', () =>
     Effect.gen(function* mismatch() {
-      expect(outcomeLabel(yield* Effect.result(feedFactsFor('VARIANT', 'de')))).toBe(
-        'WITHHELD DESCRIPTION_LANGUAGE_MISMATCH',
-      );
+      expect(
+        outcomeLabel(yield* Effect.result(feedFactsFor('VARIANT', { description: 'Ein Stuhl.', language: 'de' }))),
+      ).toBe('WITHHELD DESCRIPTION_LANGUAGE_MISMATCH');
     }),
   );
 
