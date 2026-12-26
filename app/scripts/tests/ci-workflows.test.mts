@@ -25,6 +25,7 @@ import { CiTemplatesSchema, ciPlanOutputs, planCiChecks, taskDirectory } from '.
 const START_INTEGRATION_WORKERS = 'bash scripts/ci/start-integration-workers.sh';
 const RESTORE_INTEGRATION_WORKERS = 'bash scripts/ci/restore-integration-workers.sh';
 const INTEGRATION_IMAGES_STEP_ID = 'integration-images';
+const PULL_INTEGRATION_IMAGES = 'docker compose pull';
 const INTEGRATION_WORKERS_STEP_ID = 'integration-workers';
 const INTEGRATION_DATABASE_ARTIFACT = 'integration-database';
 const BROWSER_TEST_COMMAND = 'mise exec -- pnpm --filter @app/shell-super-app test:e2e';
@@ -1962,9 +1963,16 @@ it('isolates public Docker pulls for the entire integration job before backgroun
     expect(steps[setup]?.if, job).toBeUndefined();
     expect(steps[setup]?.['continue-on-error'], job).toBeUndefined();
     const pull = steps.find(({ id }) => id === INTEGRATION_IMAGES_STEP_ID);
-    expect(pull?.run, job).toBe('docker compose pull');
-    expect(pull?.if, job).toBeUndefined();
+    expect(pull?.run, job).toBe(PULL_INTEGRATION_IMAGES);
+    // Each row pulls once: an owner row in its worker step, every other row here.
+    expect(pull?.if, job).toBe("matrix.suite != 'integration'");
     expect(pull?.['continue-on-error'], job).toBeUndefined();
+    const pulls = steps.filter(({ run }) => run?.includes(PULL_INTEGRATION_IMAGES) === true);
+    expect(
+      pulls.map(({ id }) => id),
+      job,
+    ).toEqual([INTEGRATION_IMAGES_STEP_ID, INTEGRATION_WORKERS_STEP_ID]);
+    expect(pulls[1]?.if, job).toBe(BACKEND_INTEGRATION_CONDITION);
     expect(steps[setup]?.run?.trim(), job).toBe(
       'config="$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")"\necho "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"',
     );
@@ -2181,7 +2189,7 @@ it('publishes the verified database from its own producer and restores it only i
   expect(consumer.steps[restore]?.run).toBe(
     [
       'set -euo pipefail',
-      'docker compose pull',
+      PULL_INTEGRATION_IMAGES,
       START_INTEGRATION_WORKERS,
       `gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name ${INTEGRATION_DATABASE_ARTIFACT} --dir "$INTEGRATION_DATABASE_ARCHIVE"`,
       RESTORE_INTEGRATION_WORKERS,

@@ -983,6 +983,7 @@ jobs:
 
       - name: Pull integration service images
         id: integration-images
+        if: matrix.suite != 'integration'
         background: true
         working-directory: app
         run: docker compose pull
@@ -994,8 +995,8 @@ jobs:
         working-directory: app
         run: bash scripts/ci/create-spicedb-tls.sh
 
-      # Owner rows need both producers, so the verified archive is already available. Pull here too
-      # so workers can start independently of the shared image wait while install and unpack run.
+      # Owner rows need both producers, so the verified archive is already available. They pull here
+      # instead of above, so one request to the registry starts the workers while install and unpack run.
       - name: Start integration workers and restore this run's migrated database
         id: integration-workers
         if: matrix.suite == 'integration'
@@ -1076,7 +1077,7 @@ jobs:
             echo 'SPICEDB_CA_CERT_EOF'
           } >> "$GITHUB_ENV"
 
-      # All suites check the pull before the bootstrap, browser and database rows start services.
+      # The bootstrap, browser and database rows check their pull before they start services.
       # Native wait steps fail with the background step's exit code and retain its log.
       - name: Wait for integration service images
         wait: integration-images
