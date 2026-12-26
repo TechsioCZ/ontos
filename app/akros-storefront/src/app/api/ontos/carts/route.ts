@@ -7,7 +7,7 @@ import {
 import { createOperation } from "@ontos/storefront-runtime";
 import { Option, Schema } from "effect";
 import { portalCookie } from "@/ontos/account";
-import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
+import { getActiveMarketId, marketReadsFor } from "@/ontos/active-market";
 import { OntosError, storefrontAction, storefrontRead } from "@/ontos/gateway";
 import {
   guard,
@@ -32,10 +32,7 @@ const carts = async (request: Request) => {
     if (cookie === "") {
       return Response.json({ message: t.server.orders.signIn }, { headers, status: 401 });
     }
-    const { marketId } = await getActiveMarket(marketReadsFor(operation));
-    if (marketId === undefined) {
-      throw new RequestError(409, t.server.market.unavailable);
-    }
+    const marketId = await getActiveMarketId(marketReadsFor(operation));
     const options = {
       operation,
       shopper: {

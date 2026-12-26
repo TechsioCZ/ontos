@@ -10,8 +10,14 @@ import {
   createMarketReadOperation,
   resolveActiveStorefrontMarket,
   resolveStorefrontMarket,
+  selectMarketEntry,
 } from "./market";
-import type { ActiveMarket, MarketReadOperation, MarketResolution } from "./market";
+import type {
+  ActiveMarket,
+  MarketReadOperation,
+  MarketResolution,
+  MarketSelection,
+} from "./market";
 import type { ClientMarket } from "./market-context";
 import { localizeHref, MARKET_LOCALE_HEADER, STORE_PATH_HEADER } from "./market-locale";
 
@@ -39,13 +45,7 @@ export const getMarketResolution = cache(async (): Promise<MarketResolution> => 
   );
 });
 
-/** The live market of this request; an unknown, missing or inactive market is refused (4xx). */
-export const getActiveMarket = async (
-  operation: MarketReadOperation = marketReadsFor(renderOperation()),
-): Promise<ActiveMarket> => {
-  const requestHeaders = await headers();
-  const locale = requestHeaders.get(MARKET_LOCALE_HEADER);
-  const resolution = await resolveActiveStorefrontMarket(locale ?? "", operation);
+const requireActiveMarket = <M>(resolution: MarketSelection<M>, locale: string | null): M => {
   if (resolution.kind === "live") {
     return resolution.market;
   }
@@ -54,6 +54,24 @@ export const getActiveMarket = async (
     throw new RequestError(404, t.server.market.unknown);
   }
   throw new RequestError(409, t.server.market.unavailable);
+};
+
+/** The live market of this request; an unknown, missing or inactive market is refused (4xx). */
+export const getActiveMarket = async (
+  operation: MarketReadOperation = marketReadsFor(renderOperation()),
+): Promise<ActiveMarket> => {
+  const requestHeaders = await headers();
+  const locale = requestHeaders.get(MARKET_LOCALE_HEADER);
+  const resolution = await resolveActiveStorefrontMarket(locale ?? "", operation);
+  return requireActiveMarket(resolution, locale);
+};
+
+/** Drafts are scoped by the live Market Catalog association, not by an offer or its prices. */
+export const getActiveMarketId = async (operation: MarketReadOperation): Promise<string> => {
+  const requestHeaders = await headers();
+  const locale = requestHeaders.get(MARKET_LOCALE_HEADER);
+  const selection = selectMarketEntry(locale ?? "", await operation.directory());
+  return requireActiveMarket(selection, locale).marketId;
 };
 
 /** Currency and locale of the request market's prices (server components). */

@@ -10,6 +10,7 @@ import { GET as namedCarts } from "@/app/api/ontos/carts/route";
 import { GET, POST } from "@/app/api/ontos/account/route";
 import { POST as acceptInvitation } from "@/app/api/ontos/account/invitation/route";
 import { POST as postAddress } from "@/app/api/ontos/account/addresses/route";
+import { clearSharedReads } from "@/ontos/shared-read";
 import { readCheckoutAddressBook } from "@/ontos/address-book";
 import { GET as verifyEmail } from "@/app/commerce-customer-context-api/api/portal-auth/verify-email/route";
 import { portalCookie, registrationInput } from "@/ontos/account";
@@ -946,6 +947,46 @@ describe("checkout address book transport", () => {
       }
       return portal(request);
     };
+
+  it("reads drafts for the active market without fetching its offer", async () => {
+    clearSharedReads();
+    const snapshot = { customerAccountId: requestId, marketId: slovakMarketId, revision: 0 };
+    ownerAnswer = inSlovakMarket(() => Response.json(snapshot));
+    const response = await callRoute(
+      namedCarts,
+      new Request(`${origin}/api/ontos/carts`, {
+        headers: {
+          cookie: "commerce-portal.session_token=customer",
+          "x-akros-market-locale": "sk",
+        },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(snapshot);
+    expect(ownerRequests.map((req) => new URL(req.url).pathname)).toEqual([
+      `${ownerBase}/catalog-reads/market-catalog`,
+      `${ownerBase}/merchandise/customer-carts`,
+    ]);
+    expect(new URL(requestAt(issuerRequests, 1).url).searchParams.get("marketId")).toBe(
+      slovakMarketId,
+    );
+  });
+
+  it("refuses drafts outside the storefront's market associations", async () => {
+    clearSharedReads();
+    ownerAnswer = inSlovakMarket(() => Response.json({}));
+    const response = await callRoute(
+      namedCarts,
+      new Request(`${origin}/api/ontos/carts`, {
+        headers: {
+          cookie: "commerce-portal.session_token=customer",
+          "x-akros-market-locale": "cs",
+        },
+      }),
+    );
+    expect(response.status).toBe(404);
+    expect(ownerRequests).toHaveLength(1);
+  });
 
   it("uses the customer's session and projects only usable addresses in the market's countries", async () => {
     ownerAnswer = inSlovakMarket(() =>

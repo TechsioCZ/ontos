@@ -317,10 +317,12 @@ export const createMarketReadOperation = (options: OperationOptions = {}) => {
   };
 };
 export type MarketReadOperation = ReturnType<typeof createMarketReadOperation>;
-export type ActiveMarketResolution =
-  | { kind: "live"; market: ActiveMarket }
+export type MarketSelection<M> =
+  | { kind: "live"; market: M }
   | { kind: typeof NOT_ACTIVE; locale: string; marketCode: string }
   | { kind: "unknown"; locale: string };
+
+export type ActiveMarketResolution = MarketSelection<ActiveMarket>;
 
 /** Markets a customer can open now, with currency when merchandise reports it. */
 const liveMarkets = async (
@@ -358,6 +360,22 @@ const liveMarkets = async (
   return live;
 };
 
+export const selectMarketEntry = (
+  locale: string,
+  { entries }: MarketDirectory,
+): MarketSelection<StorefrontMarketEntry> => {
+  const entry = isLocaleSegment(locale)
+    ? entries.find((candidate) => candidate.locale === locale)
+    : undefined;
+  if (entry === undefined) {
+    return { kind: "unknown", locale };
+  }
+  if (outcomeOf(entry) === NOT_ACTIVE) {
+    return { kind: NOT_ACTIVE, locale, marketCode: entry.marketCode };
+  }
+  return { kind: "live", market: entry };
+};
+
 /** Proxy routing only. This is a separate operation from the subsequent Next render. */
 export const storefrontMarketKind = async (
   locale: string,
@@ -369,8 +387,7 @@ export const storefrontMarketKind = async (
   const operation = createMarketReadOperation(options);
   try {
     const directory = await operation.directory();
-    const entry = directory.entries.find((candidate) => candidate.locale === locale);
-    return entry === undefined ? "unknown" : outcomeOf(entry);
+    return selectMarketEntry(locale, directory).kind;
   } finally {
     operation.dispose();
   }
@@ -378,18 +395,14 @@ export const storefrontMarketKind = async (
 
 const resolveMarketEntry = async (
   locale: string,
-  { entries }: MarketDirectory,
+  directory: MarketDirectory,
   operation: MarketReadOperation,
 ): Promise<ActiveMarketResolution> => {
-  const entry = isLocaleSegment(locale)
-    ? entries.find((candidate) => candidate.locale === locale)
-    : undefined;
-  if (entry === undefined) {
-    return { kind: "unknown", locale };
+  const selected = selectMarketEntry(locale, directory);
+  if (selected.kind !== "live") {
+    return selected;
   }
-  if (outcomeOf(entry) === NOT_ACTIVE) {
-    return { kind: NOT_ACTIVE, locale, marketCode: entry.marketCode };
-  }
+  const entry = selected.market;
   const offer = await operation.offer(entry.marketId);
   return {
     kind: "live",
