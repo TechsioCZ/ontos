@@ -26,6 +26,8 @@ import { ProtectedReleaseUnavailable } from '../../src/domain/handoff/protected-
 import { DocumentOwnerUnavailable } from '../../src/domain/documents/document-owner-errors.ts';
 import { DocumentLinkOwner } from '../../src/domain/documents/document-owner.ts';
 import { attemptIdOf } from '../../src/domain/intake/identity.ts';
+import { ProcessingEligibilityGate } from '../../src/domain/privacy/eligibility-gate.ts';
+import { RecipientCurrentGate } from '../../src/domain/recipient/current-gate.ts';
 import { SourceOccurrenceAuthority } from '../../src/domain/intake/source-authority.ts';
 import { SourceOccurrenceUnavailable } from '../../src/domain/intake/source-authority-errors.ts';
 import {
@@ -260,7 +262,7 @@ interface Case {
   readonly logged?: string;
   readonly name: string;
   /** An owner that replaces the world's own for the delivery. */
-  readonly owner?: Layer.Layer<never>;
+  readonly owner?: Layer.Layer<never, never, RecipientCurrentGate | ProcessingEligibilityGate>;
   /** The provider side of the REAL adapter, which then replaces the double; `held` is what it received. */
   readonly realAdapter?: (held: string) => ProviderSide;
   readonly stops?: readonly string[];
@@ -331,8 +333,10 @@ const documentOwner = (resolve: () => Effect.Effect<never, DocumentOwnerUnavaila
  */
 const timedOut = <Failure extends object>(failure: Failure) =>
   Effect.fail(Object.assign(failure, { cause: new Cause.TimeoutError(ownerText), request: ownerText }));
-/** A call that never answers and whose clean-up dies with what was asked: Communications' own deadline ends it. */
-const hanging = () => Effect.never.pipe(Effect.ensuring(Effect.die(broken(ownerText))));
+
+// Only the two deliberately unresponsive delivery doubles need this deadline. Keep the real check
+// and its failing finalizer on every attempt, without spending five seconds on each one.
+const hangingDeadline = <Gate extends object>(gate: Gate) => ({ ...gate, checkTimeout: '100 millis' as const });
 
 const heldUnavailable = { attempts: [], calls: 0, delivery: 'dead' } as const;
 const releaseUnavailable = { ...heldUnavailable, stops: ['PROTECTED_RELEASE_UNAVAILABLE'] } as const;
@@ -344,7 +348,7 @@ const unreadable = {
 } as const;
 const lostCall = { attempts: [['INDETERMINATE', 'transport']], calls: 1, delivery: 'done' } as const;
 
-const cases = (): readonly Case[] => [
+const cases = (hanging: () => Effect.Effect<never>): readonly Case[] => [
   { adapter: adapter(answering(accepted)), attempts: [['ACCEPTED']], calls: 1, delivery: 'done', name: 'success' },
   { adapter: adapter(noisy(accepted)), name: 'an acceptance with the raw payload', ...unreadable },
   {
@@ -471,6 +475,7 @@ const cases = (): readonly Case[] => [
       world.recipientAuthority.answers.set('contact-customer-1', hanging);
     },
     name: 'a recipient owner that times out',
+    owner: Layer.effect(RecipientCurrentGate, RecipientCurrentGate.pipe(Effect.map(hangingDeadline))),
     ...heldUnavailable,
   },
   {
@@ -478,6 +483,7 @@ const cases = (): readonly Case[] => [
       world.privacy.answers.set('customer-1', hanging);
     },
     name: 'a Privacy owner that times out',
+    owner: Layer.effect(ProcessingEligibilityGate, ProcessingEligibilityGate.pipe(Effect.map(hangingDeadline))),
     ...heldUnavailable,
   },
   {
@@ -728,7 +734,17 @@ describe('no address, token or personalized content reaches ordinary evidence (#
       Effect.gen(function* canary() {
         const core = yield* makeCoreDeliveryWorld(yield* DateTime.now);
         const seen = diagnostics();
-        const all = cases();
+        // Both scripted gates must really time out and run their failing cleanup on every delivery.
+        let interrupted = 0;
+        const all = cases(() =>
+          Effect.never.pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                interrupted += 1;
+              }).pipe(Effect.andThen(Effect.die(broken(ownerText)))),
+            ),
+          ),
+        );
         yield* seen.capture(
           Effect.gen(function* run() {
             for (const one of all) {
@@ -774,6 +790,7 @@ describe('no address, token or personalized content reaches ordinary evidence (#
           }),
         );
 
+        expect(interrupted).toBe(2 * MAX_DELIVERIES);
         const rows = yield* everyRow(core);
         // the premise of the scan: it reads the tables the run wrote
         const written = new Set(rows.map(({ table }) => table));

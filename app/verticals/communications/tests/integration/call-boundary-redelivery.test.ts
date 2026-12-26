@@ -14,7 +14,7 @@ import { attemptsOf, recoverableType } from '../support/recovery-world.ts';
  * worker whose begin acknowledgement is lost, and a stalled worker, before or after its permit, whose claim expires and is
  * reclaimed, never end the delivery as done while the attempt is PREPARED, and no case reaches the adapter twice. An attempt
  * that never got its permit is closed as not attempted once its window has passed (T3-2), and the intent continues by a new
- * attempt. It waits the real worker lease (30 s) once per case.
+ * attempt. Each case owns a separate database, so their real 30 s claim leases can elapse together.
  *
  * LABELLED doubles: the Messaging Adapter (`handoffDouble`, which counts every call that reaches it) and the owners.
  */
@@ -48,7 +48,7 @@ const PAST_FIRST_BACKOFF = '1500 millis';
 
 const statesOf = (attempts: readonly { readonly state: string }[]) => attempts.map(({ state }) => state);
 
-describe('Core redelivery of an attempt that stays PREPARED (#1656)', () => {
+describe.concurrent('Core redelivery of an attempt that stays PREPARED (#1656)', () => {
   it.live(
     'a lost begin acknowledgement: deferred inside the window without spending the budget, closed as not attempted after it, then one call',
     () =>
