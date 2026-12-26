@@ -73,7 +73,14 @@ const SymmyCustomerSchema = Schema.Union([
     kind: Schema.Literal('PERSON'),
     lastName,
   }),
-  Schema.Struct({ ...shared, businessName, kind: Schema.Literal('ORGANIZATION') }),
+  Schema.Struct({
+    ...shared,
+    businessName,
+    kind: Schema.Literal('ORGANIZATION'),
+    vatPayer: Schema.optionalKey(
+      Schema.Boolean.annotate({ description: 'ABRA vatpayor for this organization. Omit to keep the current value.' }),
+    ),
+  }),
 ]);
 
 /** The public body of `POST /customers/batch`: any number of customers. OntOS cuts a large request into jobs itself. */

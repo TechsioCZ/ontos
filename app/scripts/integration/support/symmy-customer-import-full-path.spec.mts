@@ -71,6 +71,7 @@ import {
 } from './symmy-c14-product-runtime.mts';
 
 const tenantId = SYMMY_DEMO_CUSTOMER_TENANT;
+const nameOnlyOrganizationId = 'AKROS-E2E-ORG-NAME';
 const legalEntityId = SYMMY_DEMO_CUSTOMER_COMPANY;
 const symmyAppId = 'symmy-integration';
 const ownerAppIds = ['party-registry', 'commerce-customer-context', 'privacy'] as const;
@@ -107,7 +108,7 @@ export const documentedCustomerRequests = [
       { type: 'CZ_DIC', value: 'CZ12345679' },
     ],
   },
-  { businessName: 'AKROS-E2E TEST Organizace jen název', customerId: 'AKROS-E2E-ORG-NAME', kind: 'ORGANIZATION' },
+  { businessName: 'AKROS-E2E TEST Organizace jen název', customerId: nameOnlyOrganizationId, kind: 'ORGANIZATION' },
   {
     addresses: [address('3')],
     businessName: 'AKROS-E2E TEST Organizace s kontaktem',
@@ -160,6 +161,7 @@ export const batchedCustomerRequest = [
     customerId: 'AKROS-E2E-BATCH-ORG',
     kind: 'ORGANIZATION',
     officialIdentifiers: [{ type: 'ICO', value: '27082440' }],
+    vatPayer: true,
   },
   {
     addresses: [address('8')],
@@ -174,6 +176,7 @@ export const batchedCustomerRequest = [
     contacts: [phone],
     customerId: 'AKROS-E2E-BATCH-ORG-PHONE',
     kind: 'ORGANIZATION',
+    vatPayer: false,
   },
   { customerId: 'AKROS-E2E-BATCH-PERSON-NAME', firstName: personName, kind: 'PERSON', lastName: 'Dávka jen jméno' },
 ] as const;
@@ -742,6 +745,19 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
     batchedCustomerRequest.some(({ customerId }) => customerId === sourceRecordId) ? [partyRef.resourceId] : [],
   );
   expect(new Set(batchParties).size).toBe(batchedCustomerRequest.length);
+  const vatStatuses = yield* admin`select b.record_id, p.vat_payer,
+      p.vat_payer_observed_at is not distinct from
+        case when b.source_intent ? 'vatPayer' then (b.source_intent->>'effectiveAt')::timestamptz end as correct_time
+    from commerce_customer_context.customer_profile_source_bindings b
+    join commerce_customer_context.counterparty_purchasing_profiles p
+      on p.tenant_id=b.tenant_id and p.counterparty_purchasing_profile_id=b.customer_profile_id
+    where b.tenant_id=${tenantId} and b.record_id in ('AKROS-E2E-BATCH-ORG','AKROS-E2E-BATCH-ORG-PHONE',${nameOnlyOrganizationId})
+    order by b.record_id`;
+  expect(vatStatuses).toEqual([
+    { correct_time: true, record_id: 'AKROS-E2E-BATCH-ORG', vat_payer: true },
+    { correct_time: true, record_id: 'AKROS-E2E-BATCH-ORG-PHONE', vat_payer: false },
+    { correct_time: true, record_id: nameOnlyOrganizationId, vat_payer: null },
+  ]);
   // Every imported customer, persons included, is a current CUSTOMER Counterparty of the company, so the staff
   // customer list reads and paginates it.
   const staffListed = yield* admin`select c.party_id as party_id from party.counterparties c
@@ -781,7 +797,7 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
       { normalizedValue: '12345679', type: 'ICO' },
     ],
   });
-  expect(readOf('AKROS-E2E-ORG-NAME')).toMatchObject({ contacts: [], identifiers: [] });
+  expect(readOf(nameOnlyOrganizationId)).toMatchObject({ contacts: [], identifiers: [] });
   expect(readOf('AKROS-E2E-ORG-CONTACTS')).toMatchObject({
     contacts: ['EMAIL:akros-e2e+symmy-3@example.com', 'PHONE:+420555000103'],
     identifiers: [],

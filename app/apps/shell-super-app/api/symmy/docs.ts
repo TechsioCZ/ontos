@@ -508,6 +508,8 @@ Send any number of groups. The answer is \`200\` with one result per group, in t
   customersBatch: {
     description: `Import any number of customers in one request. Use stable ERP \`customerId\` values.
 \`kind: "ORGANIZATION"\` requires \`businessName\`; \`kind: "PERSON"\` requires \`firstName\` and \`lastName\`.
+For each \`ORGANIZATION\`, copy ABRA \`vatpayor\` to \`customers[].vatPayer\` as JSON \`true\` or \`false\`.
+Omit it to keep the current value. The API rejects null, strings and this field on a \`PERSON\`.
 v1.1: Optional \`customers[].dealerDiscountBps\` is the effective firm discount in hundredths of a percent
 (integer 0–9999; 1250 = 12.50%). Send the ABRA dealer discount applicable to a new e-shop order, not a price list,
 quantity break or an inactive default. Zero clears the rate; omission removes this profile’s assertion. B2C uses the signed-in personal profile; B2B uses the single authorized company profile used to price the page.
@@ -529,6 +531,7 @@ The answer is \`202\`; read \`GET /jobs/{id}\` for item outcomes.`,
               customerId: exampleCustomerId,
               dealerDiscountBps: 1250,
               kind: 'ORGANIZATION',
+              vatPayer: true,
             },
           ],
         },

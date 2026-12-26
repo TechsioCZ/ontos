@@ -56,6 +56,25 @@ const template = {
   },
 } as const;
 const native = { ...template.payload, subject: { ...template.payload.subject, counterpartyRef } };
+it.effect('distinguishes omitted, false and true VAT assertions in both replay fingerprints', () =>
+  Effect.gen(function* vatFingerprint() {
+    const decoded = yield* Schema.decodeUnknownEffect(OrganizationProfileSourceCreateTemplateSchema)(template);
+    const payload = yield* Schema.decodeUnknownEffect(CreateCounterpartyPurchasingProfilePayloadSchema)(native);
+    const templates = new Set([yield* fingerprintOrganizationProfileSourceCreateTemplate(decoded)]);
+    const actions = new Set([yield* fingerprintOrganizationProfileSourceCreate(payload)]);
+    for (const vatPayer of [false, true]) {
+      templates.add(
+        yield* fingerprintOrganizationProfileSourceCreateTemplate({
+          ...decoded,
+          payload: { ...decoded.payload, vatPayer },
+        }),
+      );
+      actions.add(yield* fingerprintOrganizationProfileSourceCreate({ ...payload, vatPayer }));
+    }
+    expect(templates.size).toBe(3);
+    expect(actions.size).toBe(3);
+  }),
+);
 it.effect('binds the named semantic parent and actual SLE without a future Counterparty identifier', () =>
   Effect.gen(function* semanticProjection() {
     const decoded = yield* Schema.decodeUnknownEffect(OrganizationProfileSourceCreateTemplateSchema)(template);

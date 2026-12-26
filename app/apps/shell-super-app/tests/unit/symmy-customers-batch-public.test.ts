@@ -19,6 +19,18 @@ const companyAt = (address: Readonly<Record<string, string>>) => ({
 });
 
 describe('Symmy customers batch public mapping', () => {
+  it('preserves true, false and omission independently for each organization', () => {
+    const organization = { businessName: 'Firma', kind: 'ORGANIZATION' };
+    const customers = [
+      { ...organization, customerId: 'c-1', vatPayer: true },
+      { ...organization, customerId: 'c-2', vatPayer: false },
+      { ...organization, customerId: 'c-3' },
+    ];
+    const rows = mapSymmyCustomersBatchRequest(decode({ customers }));
+    expect(rows).toMatchObject(customers);
+    expect(rows[2]).not.toHaveProperty('vatPayer');
+  });
+
   it('names every optional list and the owner name of an identifier', () => {
     const rows = mapSymmyCustomersBatchRequest(
       decode({

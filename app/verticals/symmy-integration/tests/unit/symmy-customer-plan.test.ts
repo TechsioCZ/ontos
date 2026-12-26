@@ -128,6 +128,32 @@ const occurrenceOf = (item: PlanItem) => item.sourceOccurrenceId;
 const withAddresses = (count: number) => person({ addresses: addressesOf(count) });
 
 describe('Symmy customer plan from the public rows', () => {
+  it.effect('pins explicit VAT status and receipt time only on the organization profile', () =>
+    Effect.gen(function* vatPlan() {
+      for (const vatPayer of [true, false]) {
+        const plan = Option.getOrThrow(yield* build(rowsOf({ ...organization(), vatPayer })));
+        const durable = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema, {
+          onExcessProperty: 'error',
+        })(plan);
+        expect(
+          durable.items
+            .flatMap((item) => item.effects)
+            .filter((effect) => JSON.stringify(effect.intent).includes('vatPayer')),
+        ).toMatchObject([
+          {
+            effectKey: 'counterparty-profile',
+            intent: { payload: { effectiveAt: DateTime.formatIso(receivedAt), vatPayer } },
+          },
+        ]);
+      }
+      const omitted = Option.getOrThrow(yield* build(rowsOf(organization())));
+      expect(JSON.stringify(omitted)).not.toContain('vatPayer');
+      const decode = Schema.decodeUnknownOption(SymmyCustomerRowsSchema, { onExcessProperty: 'error' });
+      expect(Option.isNone(decode([{ ...person(), vatPayer: false }]))).toBe(true);
+      expect(Option.isNone(decode([{ ...organization(), vatPayer: 'false' }]))).toBe(true);
+    }),
+  );
+
   it.effect('delivers the effective discount only to the correct profile owner including an explicit reset', () =>
     Effect.gen(function* discountPlan() {
       const plan = Option.getOrThrow(

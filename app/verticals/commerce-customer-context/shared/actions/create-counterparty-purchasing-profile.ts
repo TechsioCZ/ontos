@@ -30,7 +30,13 @@ export const CreateCounterpartyPurchasingProfilePayloadSchema = Schema.Struct({
   sourceOrganizationWitness: Schema.optionalKey(SymmySourceOrganizationWitnessSchema),
   subject: CounterpartyPurchasingProfileSubjectSchema,
   trigger: ProfileCreateTriggerSchema,
+  vatPayer: Schema.optionalKey(Schema.Boolean),
 }).check(
+  Schema.makeFilter((input) =>
+    input.vatPayer !== undefined && input.source === undefined
+      ? 'VAT payer status requires a source profile'
+      : undefined,
+  ),
   Schema.makeFilter((input) =>
     input.dealerDiscountBps !== undefined && input.source === undefined
       ? 'Dealer discounts require a source profile'

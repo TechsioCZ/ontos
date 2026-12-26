@@ -269,6 +269,7 @@ const profileEffects = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string
           partySourceReference: sourceReference(facts),
           source: profileSource(facts),
           subject: profileSubject(facts, 'COUNTERPARTY'),
+          ...present('vatPayer', row.vatPayer),
           trigger: 'AUTHORIZED_ONBOARDING',
         },
       },

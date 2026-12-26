@@ -614,6 +614,8 @@ export const counterpartyPurchasingProfiles = commerceCustomerContextSchema.tabl
     createdAt: createdAt(),
     customerRoleResourceId: text('customer_role_resource_id'),
     customerRoleResourceRevision: text('customer_role_resource_revision'),
+    vatPayer: boolean('vat_payer'),
+    vatPayerObservedAt: timestamp('vat_payer_observed_at', { withTimezone: true }),
   },
   (table) => [
     scopeIdentity('ccc_counterparty_profiles_scope_id_uk', table, table.counterpartyPurchasingProfileId),

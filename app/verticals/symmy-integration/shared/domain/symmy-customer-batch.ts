@@ -124,7 +124,12 @@ export const SymmyCustomerRowSchema = Schema.Union([
     kind: Schema.Literal('PERSON'),
     lastName: candidate.lastName.schema,
   }),
-  Schema.Struct({ ...shared, businessName: candidate.businessName.schema, kind: Schema.Literal('ORGANIZATION') }),
+  Schema.Struct({
+    ...shared,
+    businessName: candidate.businessName.schema,
+    kind: Schema.Literal('ORGANIZATION'),
+    vatPayer: Schema.optionalKey(Schema.Boolean),
+  }),
 ]);
 export type SymmyCustomerRow = typeof SymmyCustomerRowSchema.Type;
 

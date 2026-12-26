@@ -24,6 +24,7 @@ export const ORGANIZATION_PROFILE_SOURCE_CREATE_FIELDS = [
   'subject.counterpartyRef',
   'subject.sellingLegalEntityRef',
   'dealerDiscountBps',
+  'vatPayer',
   'effectiveAt',
   'trigger',
   'source.issuer',
@@ -76,6 +77,7 @@ export const ORGANIZATION_PROFILE_SOURCE_RECEIPT_FIELDS = [
   'receipt.intent.subject.kind',
   'receipt.intent.subject.counterpartyRef',
   'receipt.intent.dealerDiscountBps',
+  'receipt.intent.vatPayer',
   'receipt.intent.effectiveAt',
   'receipt.intent.trigger',
   'receipt.intent.source.issuer',
@@ -114,6 +116,7 @@ export const OrganizationProfileSourceCreateSchema = Schema.Struct({
     sellingLegalEntityRef: CreateCounterpartyPurchasingProfilePayloadSchema.fields.subject.fields.sellingLegalEntityRef,
   }),
   trigger: CreateCounterpartyPurchasingProfilePayloadSchema.fields.trigger,
+  vatPayer: CreateCounterpartyPurchasingProfilePayloadSchema.fields.vatPayer,
 });
 
 /** A finite projection of the existing immutable effect receipt; it is not a new owner ledger. */
@@ -168,6 +171,7 @@ export const OrganizationProfileSourceCreateTemplateSchema = Schema.TaggedStruct
         ),
       }),
       trigger: CreateCounterpartyPurchasingProfilePayloadSchema.fields.trigger,
+      vatPayer: CreateCounterpartyPurchasingProfilePayloadSchema.fields.vatPayer,
     }),
   },
 );
@@ -178,6 +182,7 @@ export const ORGANIZATION_PROFILE_SOURCE_CREATE_TEMPLATE_FIELDS = [
   'payload.subject.kind',
   'payload.subject.sellingLegalEntityRef',
   'payload.dealerDiscountBps',
+  'payload.vatPayer',
   'payload.effectiveAt',
   'payload.trigger',
   'payload.source.issuer',

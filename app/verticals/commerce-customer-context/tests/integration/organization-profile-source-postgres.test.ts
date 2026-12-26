@@ -35,6 +35,7 @@ import {
   customerProfileSourceReceipts,
   customerProfileSourceBindings,
   customerProfiles,
+  counterpartyPurchasingProfiles,
 } from '../../src/database/schema.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
@@ -304,7 +305,16 @@ it.live(
               transport: { correlationId: randomUUID(), targetModuleKey: 'commerce.customer-context' },
             })
             .pipe(Effect.provideContext(context));
-        const created = yield* create();
+        const created = yield* create({ ...payload, vatPayer: true });
+        const profile = admin.select().from(counterpartyPurchasingProfiles);
+        expect(yield* profile).toMatchObject([
+          {
+            counterpartyPurchasingProfileId: created.profileRef.resourceId,
+            counterpartyResourceId: counterpartyRef.resourceId,
+            vatPayer: true,
+            vatPayerObservedAt: new Date(payload.effectiveAt),
+          },
+        ]);
         expect(created.outcome).toBe('PROFILE_CREATED');
         expect(personalCalls).toBe(0);
         expect(operations).toEqual(['COUNTERPARTY_PROFILE_CREATE']);
@@ -319,6 +329,7 @@ it.live(
         expect(
           Match.value(original).pipe(
             Match.tag('ORG_RECEIPT', (value) => {
+              expect(value.receipt.intent.vatPayer).toBe(true);
               expect(value.receipt.result.profileRef).toEqual(created.profileRef);
               expect(JSON.stringify(value)).not.toContain('actorPrincipalId');
               expect(JSON.stringify(value)).not.toContain('sellingLegalEntityRef');
@@ -342,6 +353,7 @@ it.live(
         expect(personalCalls).toBe(0);
         const update = yield* Schema.decodeUnknownEffect(CreateCounterpartyPurchasingProfilePayloadSchema)({
           ...payload,
+          effectiveAt: '2025-01-02T00:00:00.000Z',
           source: {
             ...source,
             effectId: 'organization-update-2',
@@ -351,6 +363,7 @@ it.live(
           },
         });
         expect((yield* create(update)).outcome).toBe('PROFILE_ALREADY_EXISTS_ACTIVE');
+        expect(yield* profile).toMatchObject([{ vatPayer: true, vatPayerObservedAt: new Date(payload.effectiveAt) }]);
         expect(operations).toContain('customer-profile-source.write');
         expect(personalCalls).toBe(0);
         expect(yield* read({ ...authority, effectId: source.effectId, mode: 'ORG_RECEIPT' })).toEqual(original);
@@ -400,6 +413,20 @@ it.live(
         expect(
           yield* Effect.flip(read({ ...authority, effectId: 'unknown-organization-effect', mode: 'ORG_RECEIPT' })),
         ).toMatchObject({ code: 'read_handler_not_found' });
+        const reset = yield* Schema.decodeUnknownEffect(CreateCounterpartyPurchasingProfilePayloadSchema)({
+          ...update,
+          source: {
+            ...source,
+            effectId: 'organization-reset',
+            occurrenceId: 'company-17-reset',
+            order: 3,
+            revision: '3',
+          },
+          vatPayer: false,
+        });
+        expect((yield* create(reset)).profileRef).toEqual(created.profileRef);
+        expect((yield* create({ ...payload, vatPayer: true })).sourceEffect?.replayed).toBe(true);
+        expect(yield* profile).toMatchObject([{ vatPayer: false, vatPayerObservedAt: new Date(reset.effectiveAt) }]);
         deny = true;
         expect(
           yield* Effect.flip(read({ ...authority, effectId: source.effectId, mode: 'ORG_RECEIPT' })),

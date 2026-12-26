@@ -207,7 +207,9 @@ describe('Symmy API documentation', () => {
         officialIdentifiers: { maxItems: 20 },
       },
     };
-    expect(customers).toMatchObject({ items: { anyOf: [customer, customer] } });
+    expect(customers).toMatchObject({
+      items: { anyOf: [customer, { properties: { ...customer.properties, vatPayer: { type: 'boolean' } } }] },
+    });
   });
 
   it('publishes the three ERP quantity thresholds on one active variant', () => {
