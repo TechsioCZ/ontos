@@ -133,7 +133,9 @@ fi
 # Idle core-seconds distinguishes blocked lanes from CPU saturation in the next CI run.
 read -ra cpu_before < /proc/stat
 lanes="${INTEGRATION_LANES:-4}"
-[[ "$lanes" == 2 || "$lanes" == 4 ]] || exit 2
+# One lane is for the rows of the Shell's shards: a composed Cart world holds about 6 GB, and two of them side by
+# side left a 16 GB runner 1 GB, where SpiceDB calls timed out, pages never hydrated and one runner died.
+[[ "$lanes" == 1 || "$lanes" == 2 || "$lanes" == 4 ]] || exit 2
 started=$SECONDS
 status=0
 # These tasks hold tests that start several native owners inside their unchanged 30 s Rstest deadline and
