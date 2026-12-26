@@ -14285,7 +14285,7 @@
           "packageName": "@app/delivery",
           "ui": {
             "manifestEnv": "VERTICAL_DELIVERY_MF_MANIFEST",
-            "manifestUrl": "http://localhost:4125/mf-manifest.json",
+            "manifestUrl": "http://localhost:4138/mf-manifest.json",
             "buildMarker": "verticals/delivery/src/routes/ultramodern-route-metadata.ts"
           },
           "api": {
@@ -14328,8 +14328,8 @@
             "adapterVersion": "backend-mf-effect-v2",
             "remoteName": "verticalDeliveryBackend",
             "manifestEnv": "VERTICAL_DELIVERY_BACKEND_MF_MANIFEST",
-            "manifestUrl": "http://localhost:4125/backend-mf-manifest.json",
-            "containerEntry": "http://localhost:4125/backendRemoteEntry.cjs",
+            "manifestUrl": "http://localhost:4138/backend-mf-manifest.json",
+            "containerEntry": "http://localhost:4138/backendRemoteEntry.cjs",
             "remoteType": "commonjs-module",
             "expose": "./effect-api",
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
@@ -14596,7 +14596,7 @@
       "moduleFederation": {
         "role": "remote",
         "name": "verticalDelivery",
-        "manifestUrl": "http://localhost:4125/mf-manifest.json",
+        "manifestUrl": "http://localhost:4138/mf-manifest.json",
         "exposes": [
           "./Route",
           "./PageDiagnostics",
