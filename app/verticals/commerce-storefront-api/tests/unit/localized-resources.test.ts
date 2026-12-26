@@ -1279,6 +1279,24 @@ const withHomepage =
     return noteOwners(request);
   };
 
+for (const stalled of ['Registry', 'Content'] as const) {
+  it.live(`drops the optional homepage when ${stalled} stalls and starts no more work after the deadline`, () =>
+    Effect.gen(function* stalledHomepage() {
+      const home = withHomepage(stalledBody);
+      const owners: Owners = (request) =>
+        stalled === 'Registry' && JSON.stringify(request.body).includes('"homepage"') ? stalledBody() : home(request);
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners, { deadlineMillis: 1600 });
+      const answer = yield* wire.send(homepageAndNotes());
+      expect(answer.status, answer.text).toBe(200);
+      const resource = resourceOf(answer.text);
+      expect(resource).not.toHaveProperty('homepage');
+      expect(resource).toMatchObject({ product: { notices: [contentNotice], productId }, texts: [] });
+      const reads = wire.calls.filter(({ pathname }) => pathname.endsWith('/reads/published-content'));
+      expect(reads.map(({ body }) => decodeNote(body).use.useKey)).toEqual(stalled === 'Content' ? ['home'] : []);
+    }),
+  );
+}
+
 for (const primary of ['article', 'homepage'] as const) {
   it.live(`withholds mandatory ${primary} text when an optional read is refused for its context`, () =>
     Effect.gen(function* mandatoryText() {
