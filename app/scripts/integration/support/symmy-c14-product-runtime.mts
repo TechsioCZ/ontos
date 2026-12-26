@@ -224,8 +224,9 @@ export const productComposition = Effect.fn('SymmyC14ProductFixture.composition'
   return yield* publishedComposition(contracts, backends);
 });
 
-const command = Effect.fn('SymmyC14ProductFixture.command')(function* command(args: readonly string[], cwd: string) {
-  const child = yield* ChildProcess.make('mise', ['exec', '--', 'pnpm', 'exec', ...args], {
+const bundle = Effect.fn('SymmyC14ProductFixture.bundle')(function* bundle(args: readonly string[], cwd: string) {
+  const esbuild = createRequire(`${c14AppRoot}/package.json`).resolve('esbuild/bin/esbuild');
+  const child = yield* ChildProcess.make(esbuild, args, {
     cwd,
     stderr: 'pipe',
     stdout: 'pipe',
@@ -240,6 +241,8 @@ const command = Effect.fn('SymmyC14ProductFixture.command')(function* command(ar
   return yield* Effect.void;
 });
 
+// Node runs the same TypeScript receiver for every owner. Only the API bundle needs the
+// owner's package scope and build marker, and the receiver loads that bundle by absolute path.
 const receiverChild = `${c14AppRoot}/scripts/integration/support/symmy-c14-product-owner-child.mts`;
 const SourceListSchema = Schema.fromJsonString(Schema.Array(Schema.String));
 const MetafileSchema = Schema.fromJsonString(Schema.Struct({ inputs: Schema.Record(Schema.String, Schema.Unknown) }));
@@ -263,7 +266,7 @@ const sourceDigest = Effect.fn('SymmyC14ProductFixture.sourceDigest')(function* 
 });
 
 /**
- * The owner and receiver bundles use `--packages=external`, so each is a function of its key and of the
+ * The owner bundles use `--packages=external`, so each is a function of its key and of the
  * local sources esbuild read for it, which its metafile lists. An artifact is named after the key and
  * the bytes of those sources, so an edited source names a new artifact even while the published build
  * marker stays the same. The source list is kept per key, and a source edit that adds an import changes
@@ -276,7 +279,7 @@ const cachedBundle = Effect.fn('SymmyC14ProductFixture.cachedBundle')(function* 
   readonly cache: string;
   readonly directory: string;
   readonly key: string;
-  readonly name: 'owner' | 'receiver' | 'substituted-owner';
+  readonly name: 'owner' | 'substituted-owner';
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -298,14 +301,8 @@ const cachedBundle = Effect.fn('SymmyC14ProductFixture.cachedBundle')(function* 
   const staging = yield* fs.makeTempDirectoryScoped({ directory: input.cache, prefix: `${input.name}-pending-` });
   const pending = path.join(staging, `${input.name}.mjs`);
   const metafile = path.join(staging, 'metafile.json');
-  yield* command(
-    [
-      'esbuild',
-      ...(yield* input.arguments(staging)),
-      ...bundleArguments,
-      `--metafile=${metafile}`,
-      `--outfile=${pending}`,
-    ],
+  yield* bundle(
+    [...(yield* input.arguments(staging)), ...bundleArguments, `--metafile=${metafile}`, `--outfile=${pending}`],
     input.directory,
   );
   const { inputs } = yield* Schema.decodeUnknownEffect(MetafileSchema)(yield* fs.readFileString(metafile));
@@ -336,16 +333,7 @@ export const buildProductOwner = Effect.fn('SymmyC14ProductFixture.buildOwner')(
   // Keep the native artifacts in their owning package scope for generated package self-imports.
   const cache = `${directory}/dist/.cache/INTERNAL_C14_PRODUCT`;
   yield* fs.makeDirectory(cache, { recursive: true });
-  // The owner's build marker joins both keys: the cwd of each bundle is the owning package, so its
-  // resolved esbuild belongs to that package's installed build, and the owner bundle embeds the marker.
   const { buildMarker } = contract.deployment;
-  const receiverArtifact = yield* cachedBundle({
-    arguments: () => Effect.succeed([receiverChild]),
-    cache,
-    directory,
-    key: buildMarker,
-    name: 'receiver',
-  });
   const ownerArtifact = yield* cachedBundle({
     arguments: Effect.fnUntraced(function* ownerEntry(staging: string) {
       const entry = path.join(staging, 'owner-entry.ts');
@@ -363,7 +351,7 @@ export const buildProductOwner = Effect.fn('SymmyC14ProductFixture.buildOwner')(
     key: buildMarker,
     name: apiModule === undefined ? 'owner' : 'substituted-owner',
   });
-  return { ownerArtifact, receiverArtifact };
+  return { ownerArtifact };
 });
 
 const readySchema = Schema.Struct({
@@ -420,11 +408,7 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
           'COMMERCE_PORTAL_AUTH_SECRET',
           'COMMERCE_PORTAL_AUTH_URL',
         ];
-  const args = [
-    ...portalEnvironmentKeys.flatMap((key) => ['-u', key]),
-    process.execPath,
-    input.artifacts.receiverArtifact,
-  ];
+  const args = [...portalEnvironmentKeys.flatMap((key) => ['-u', key]), process.execPath, receiverChild];
   const ownerEnvironment = { ...input.environment };
   // The child inherits this process's environment. Every owner identity the environment names but the fixture did
   // not set itself must reach the fixture's own database clone, never the database the environment was made for.
@@ -557,9 +541,8 @@ export const buildProductWorker = Effect.fn('SymmyC14ProductFixture.buildWorker'
   }
   const temporary = yield* fs.makeTempDirectoryScoped({ directory: cache, prefix: 'worker-' });
   const artifact = path.join(temporary, 'worker.mjs');
-  yield* command(
+  yield* bundle(
     [
-      'esbuild',
       workerChild,
       ...bundleArguments,
       `--alias:@app/symmy-integration/outbox-worker-host=${workerHost}`,
