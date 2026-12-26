@@ -268,6 +268,20 @@ test('#2173 a missing email keeps every other choice and sends no submission', a
   expect(submissions(world)).toHaveLength(0);
 });
 
+test('#2174 Checkout reports a session another component cleared before trying the Guest Cart', async ({ page }) => {
+  const owner = complete(newCheckoutOwner());
+  const world = await serve(page, owner);
+  await page
+    .context()
+    .addCookies([
+      { domain: HOST, httpOnly: true, name: '__Host-ontos-session-ended', path: '/', secure: true, value: '1' },
+    ]);
+  await page.goto(`${ORIGIN}/checkout`);
+  await expect(page.getByText('Tento nákup pro vás není dostupný.')).toBeVisible();
+  expect(world.checkoutCalls()).toHaveLength(0);
+  expect(owner.submissions).toBe(0);
+});
+
 test('#2174 a signed-in customer checks out as themselves; an ended session is never downgraded to Guest', async ({
   page,
 }) => {

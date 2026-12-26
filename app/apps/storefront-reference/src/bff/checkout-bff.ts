@@ -1,11 +1,13 @@
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts/problems';
 import {
   CUSTOMER_SESSION_COOKIE,
+  endedSessionUntold,
   guardStateChange,
   guestSessionOfCookie,
   hostOfRequest,
   sessionOfCookie,
   withoutCustomerSession,
+  withoutEndedSessionMark,
 } from '@app/storefront-foundation/bff';
 import { StorefrontConnection } from '@app/storefront-foundation/host/deployment';
 import type { ConnectionValue } from '@app/storefront-foundation/host/deployment';
@@ -159,6 +161,9 @@ const admit = Effect.fn('CheckoutBff.admit')(function* admitRequest(
   if (Option.isNone(customer) && holdsCookieNamed(cookies, CUSTOMER_SESSION_COOKIE)) {
     return { kind: 'REFUSED', refusal: { code: 'CUSTOMER_SESSION_INVALID' } } satisfies Admission;
   }
+  if (Option.isNone(customer) && endedSessionUntold(cookies)) {
+    return { kind: 'REFUSED', refusal: { code: 'CUSTOMER_SESSION_EXPIRED' } } satisfies Admission;
+  }
   return {
     input: {
       customerSession: Option.getOrUndefined(customer),
@@ -196,7 +201,9 @@ export const answerCheckoutBff = Effect.fn('CheckoutBff.answer')(function* answe
   if (admission.kind === 'REFUSED') {
     const refused = yield* causeResponse(admission.refusal, correlation, base);
     return Option.some(
-      admission.refusal.code === 'CUSTOMER_SESSION_INVALID' ? yield* withoutCustomerSession(refused) : refused,
+      SESSION_ENDED.has(admission.refusal.code)
+        ? yield* withoutEndedSessionMark(yield* withoutCustomerSession(refused), request.headers.get('cookie'))
+        : refused,
     );
   }
   const { route, submission } = matched.value;
