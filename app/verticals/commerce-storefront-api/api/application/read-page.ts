@@ -291,9 +291,6 @@ const verifyContent = Effect.fn('Storefront.verifyContent')(function* verifyCont
   return ['PAGE', 'ARTICLE', 'SERVICE_PAGE', 'LEGAL_PAGE'].includes(content.kind) ? content : undefined;
 });
 
-const marketMatches = (requested: string | undefined, verified: string) =>
-  requested === undefined || requested === verified;
-
 const discloseAddress = Effect.fn('Storefront.disclose')(function* disclose(
   channel: StorefrontChannelRequestContext,
   address: Omit<Extract<StorefrontAddressResponse, { _tag: 'FOUND' }>, 'language'>,
@@ -308,21 +305,14 @@ const discloseAddress = Effect.fn('Storefront.disclose')(function* disclose(
   }
   if (resource.kind === 'PRODUCT') {
     const verified = query.verifiedProduct;
-    const { marketId: verifiedMarket, product } =
+    const { product } =
       verified?.product.locale === route.catalogLocale
         ? verified
-        : yield* readVisibleProduct(channel, {
-            ...market,
-            locale: route.catalogLocale,
-            productId: resource.productId,
-          });
-    if (
-      !marketMatches(marketId, verifiedMarket) ||
-      product.productId !== resource.productId ||
-      product.locale !== route.catalogLocale
-    ) {
-      return yield* channel.refuse(unavailable);
-    }
+        : yield* readVisibleProduct(
+            channel,
+            { ...market, locale: route.catalogLocale, productId: resource.productId },
+            'AUTHORIZATION_UNAVAILABLE',
+          );
     if (product.translationStatus !== 'PRESENT' || product.name === undefined) {
       return yield* maskPath(channel, query, route, 'PRODUCT');
     }
@@ -705,13 +695,6 @@ export const readIdentifierProduct = Effect.fn('Storefront.readIdentifierProduct
   channel: StorefrontChannelRequestContext,
 ) {
   const verifiedProduct = yield* readVisibleProduct(channel, { ...query, productId: params.productId });
-  if (
-    verifiedProduct.product.productId !== params.productId ||
-    verifiedProduct.product.locale !== query.locale ||
-    !marketMatches(query.marketId, verifiedProduct.marketId)
-  ) {
-    return yield* channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' });
-  }
   const product = yield* publicDetail(channel, verifiedProduct.product);
   // A product with no requested translation is still the existing noticed answer, never a public destination.
   if (verifiedProduct.product.translationStatus !== 'PRESENT' || verifiedProduct.product.name === undefined) {

@@ -1,3 +1,4 @@
+import { CustomerProductDetailRequestSchema } from '@app/catalog-customer-product-contracts/customer-product-detail';
 import { CustomerProductPageRequestSchema } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { PublishedContentRequestSchema } from '@app/content-contracts/published-content';
 import { targetOfContext } from '@app/content-contracts/scope';
@@ -260,8 +261,8 @@ const scopedPageOwner: Owners = (request) => {
     return json(200, { channel: 'B2C', marketId: client.tenantId, outcome: 'DISCLOSABLE' });
   }
   if (request.pathname.endsWith('/reads/customer-product-detail')) {
-    const { locale } = Schema.decodeUnknownSync(Schema.Struct({ locale: Schema.String }))(request.body);
-    return json(200, { locale, name: 'Test', productId, translationStatus: 'PRESENT', variants: [] });
+    const { locale, productId: asked } = Schema.decodeUnknownSync(CustomerProductDetailRequestSchema)(request.body);
+    return json(200, { locale, name: 'Test', productId: asked, translationStatus: 'PRESENT', variants: [] });
   }
   if (request.pathname.endsWith('/reads/storefront-product-listing')) {
     return json(200, { channel: 'B2C', disclosableProductIds: [], marketId: client.tenantId, outcome: 'EVALUATED' });
@@ -1466,6 +1467,56 @@ it.live('keeps the existing point refusal when a context is no longer admitted',
     }
   }),
 );
+
+for (const crossed of ['Product', 'locale', 'Market', 'none'] as const) {
+  it.live(`checks the same owner evidence for Variant text and a prepared Product page (crossed ${crossed})`, () =>
+    Effect.gen(function* variantParent() {
+      const marketId = client.tenantId;
+      const owners: Owners = (request) => {
+        if (request.pathname.endsWith('/reads/storefront-product-visibility')) {
+          return json(200, {
+            channel: 'B2C',
+            marketId: crossed === 'Market' ? absentId : marketId,
+            outcome: 'DISCLOSABLE',
+          });
+        }
+        if (request.pathname.endsWith('/reads/customer-product-detail')) {
+          return json(200, {
+            locale: crossed === 'locale' ? 'sk-SK' : route.catalogLocale,
+            name: 'Test',
+            productId: crossed === 'Product' ? absentId : productId,
+            translationStatus: 'PRESENT',
+            variants: [{ variantId }],
+          });
+        }
+        return request.pathname.endsWith('/reads/published-content')
+          ? publishedUse(decodeNote(request.body))
+          : noteOwners(request);
+      };
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const page = yield* wire.send({
+        ...readHome,
+        path: `${productAt(address.path)}&variantId=${variantId}&marketId=${marketId}&sellingLegalEntityId=${client.sellingLegalEntityId}`,
+      });
+      const point = yield* wire.send({
+        ...readHome,
+        path: `/products/${productId}/variants/${variantId}/contents/care?language=${route.catalogLocale}&marketId=${marketId}`,
+      });
+      if (crossed === 'none') {
+        expect(page.status, page.text).toBe(200);
+        expect(resourceOf(page.text)).toMatchObject({ product: { productId }, variantId });
+        expect(point.status, point.text).toBe(200);
+        expect(decodeJson(point.text)).toMatchObject({ subject: { variantId }, title: 'Page', useKey: 'care' });
+        return;
+      }
+      expect(page.status, page.text).toBe(503);
+      expect(codeOf(page.text)).toBe('AUTHORIZATION_UNAVAILABLE');
+      expect(point.status, point.text).toBe(503);
+      expect(codeOf(point.text)).toBe('PRODUCT_DATA_UNAVAILABLE');
+      expect(wire.calls.some(({ pathname }) => pathname.endsWith('/reads/published-content'))).toBe(false);
+    }),
+  );
+}
 
 it.live('never asks for optional notes without a visible Product and a successful Catalog read', () =>
   Effect.gen(function* noDisclosure() {
