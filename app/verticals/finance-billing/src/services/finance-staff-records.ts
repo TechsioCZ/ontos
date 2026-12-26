@@ -5,8 +5,7 @@ import type { FinanceDocument, FinanceState, Invoice } from '../../shared/apis/r
 /*
  * The staff view of Finance's invoices and uploaded documents: what a staff member who may open one of them in its
  * company reads (the detail reads `finance.billing.invoice.read` and `finance.billing.document.read`) and what OntOS
- * Search indexes of it. A company keeps its whole ledger in one revisioned state, so every view of one ledger
- * revision carries that revision.
+ * Search indexes of it. The affected entries share the revision of the transaction that changed them.
  */
 
 const DIRECTION_TEXT = { INCOMING: 'Přijatá', OUTGOING: 'Vydaná' } as const satisfies Readonly<

@@ -158,7 +158,7 @@ const schemaList = newSchemas.map(literal).join(', ');
 const historyColumn = /(?:idempotency|correlation|query_hash|request_hash|fingerprint|dedupe)/u;
 const historyTable = (schema: string, table: string) =>
   (schema === 'core' && table.startsWith('application_composition')) ||
-  (schema === 'finance_billing' && table === 'finance_states');
+  (schema === 'finance_billing' && (table === 'finance_states' || table === 'accounting_exports'));
 
 const migrateDomainRegroup = Effect.fn('migrateDomainRegroup')(function* runMigration(options: MigrationOptions) {
   const { allowSessions, backup, dryRun, skip } = options;
@@ -327,9 +327,15 @@ const migrateDomainRegroup = Effect.fn('migrateDomainRegroup')(function* runMigr
     );
   });
 
+  // This historical rename precedes db:migrate. After the row migration a repeat must never
+  // recreate dropped routines or rewrite immutable export files through the generic column scan.
+  const hasLegacyFinance = () =>
+    count(
+      "select count(*) as n from pg_class where oid = to_regclass('finance_billing.finance_states') and to_regclass('finance_billing.ledger_revisions') is null",
+    );
   const recreateFinanceRoutines = Effect.gen(function* recreateFinanceRoutines() {
     // 4. Finance worker routines: RENAME does not rewrite SQL bodies, so recreate them from the rewritten migration.
-    if (existing.has('siampark_billing_finance') || existing.has('finance_billing')) {
+    if ((yield* hasLegacyFinance()) > 0) {
       const routines = (yield* fs.readFileString(
         yield* path.fromFileUrl(
           new URL('verticals/finance-billing/drizzle/20261012235456_finance-worker-routines/migration.sql', appRoot),
@@ -351,8 +357,9 @@ const migrateDomainRegroup = Effect.fn('migrateDomainRegroup')(function* runMigr
     yield* query(
       `create function pg_temp.regroup_map(t text) returns text language sql immutable as $$ select ${regroupMapBody} $$`,
     );
-    const financeState = yield* query<{ readonly n: string }>(
-      `with changed as (
+    if ((yield* hasLegacyFinance()) > 0) {
+      const financeState = yield* query<{ readonly n: string }>(
+        `with changed as (
          update finance_billing.finance_states
             set state = case when state ? 'accountingExports'
                              then pg_temp.regroup_map((state - 'accountingExports')::text)::jsonb
@@ -362,10 +369,11 @@ const migrateDomainRegroup = Effect.fn('migrateDomainRegroup')(function* runMigr
             and (state - 'accountingExports')::text <> pg_temp.regroup_map((state - 'accountingExports')::text)
           returning 1)
        select count(*)::text as n from changed`,
-    ).pipe(Effect.catch(() => Effect.succeed([{ n: '0' }])));
-    yield* Console.log(
-      `finance_billing.finance_states.state: ${financeState[0]?.n ?? 0} row(s) (accounting export files kept)`,
-    );
+      );
+      yield* Console.log(
+        `finance_billing.finance_states.state: ${financeState[0]?.n ?? 0} row(s) (accounting export files kept)`,
+      );
+    }
 
     const columns = yield* query<RewriteColumn>(
       `select c.table_schema as schema, c.table_name as "table", c.column_name as "column", c.data_type as type
@@ -485,9 +493,12 @@ const migrateDomainRegroup = Effect.fn('migrateDomainRegroup')(function* runMigr
         leftoverColumns.push(`${qualified}.${column.column}: ${leftovers}`);
       }
     }
-    const financeLeftovers = yield* count(
-      `select count(*) as n from finance_billing.finance_states where (state - 'accountingExports')::text ~ ${literal(leftoverPattern)}`,
-    ).pipe(Effect.catch(() => Effect.succeed(0)));
+    const financeLeftovers =
+      (yield* hasLegacyFinance()) > 0
+        ? yield* count(
+            `select count(*) as n from finance_billing.finance_states where (state - 'accountingExports')::text ~ ${literal(leftoverPattern)}`,
+          )
+        : 0;
     const failures = [
       remainingSchemas > 0 ? `${remainingSchemas} siampark schema(s) remain` : undefined,
       remainingJournals > 0 ? `${remainingJournals} siampark drizzle journal(s) remain` : undefined,

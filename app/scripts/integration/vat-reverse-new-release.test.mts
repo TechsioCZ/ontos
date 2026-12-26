@@ -36,7 +36,7 @@ import { makeTestDatabaseFromClient, makeTestPgClient } from '../../packages/cor
 import { ApplyCommandPayloadSchema } from '../../verticals/finance-billing/shared/actions/apply-command.ts';
 import { computeInvoiceTotals } from '../../verticals/finance-billing/shared/domain/invoice-totals.ts';
 import { prepareApplyCommandServices } from '../../verticals/finance-billing/src/actions/apply-command.action.ts';
-import { financeStates } from '../../verticals/finance-billing/src/database/schema.ts';
+import { ledgerRevisions } from '../../verticals/finance-billing/src/database/schema.ts';
 import { FinanceTaxRates } from '../../verticals/finance-billing/src/integrations/tax-rates.ts';
 import { FinanceReferenceValidators } from '../../verticals/finance-billing/src/services/reference-validation.ts';
 import { MerchandiseCommandPayloadSchema } from '../../verticals/merchandise/shared/actions/apply-command.ts';
@@ -351,7 +351,7 @@ it.live('this release writes products, orders and invoices in its own shape for 
     const financeClient = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
       Effect.provideService(Reactivity.Reactivity, reactivity),
     );
-    const financeDb = yield* makeWithDefaults({ relations: defineRelations({ financeStates }) }).pipe(
+    const financeDb = yield* makeWithDefaults({ relations: defineRelations({ ledgerRevisions }) }).pipe(
       Effect.provideService(PgClient.PgClient, financeClient),
     );
     const financeScope: OperationalScope = { ...native.principal, correlationId: 'vat-reverse-finance' };
@@ -386,7 +386,7 @@ it.live('this release writes products, orders and invoices in its own shape for 
       return yield* financeDb.transaction((tx) =>
         installOperationalScope(tx, financeScope, defineDatabaseIdentityEnrollment([])).pipe(
           Effect.flatMap((scoped) => factory(scoped, financeScope, context.compositionRevision)),
-          Effect.flatMap((services) => services.save(services.prepared.transition.state, expectedRevision)),
+          Effect.flatMap((services) => services.save(services.prepared.transition.state, services.prepared.current)),
         ),
       );
     });

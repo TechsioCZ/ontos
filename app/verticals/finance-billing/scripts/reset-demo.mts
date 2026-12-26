@@ -1,7 +1,6 @@
 /// <reference lib="es2023" />
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import {
   Config,
   ConfigProvider,
@@ -24,7 +23,6 @@ import { computeInvoiceTotals, INVOICE_NUMBER_PREFIX } from '../shared/domain/in
 import { withImportedPaymentRecords } from '../shared/domain/finance-planning.ts';
 import { classificationOfStoredRate } from '../shared/domain/line-vat.ts';
 import { derivePaymentState } from '../src/services/persistence.service.ts';
-import { financeStates, financeRelations } from '../src/database/schema.ts';
 import { demoId, demoLegalEntityId, demoTenantId } from '../../../scripts/demo/fixture-ids.mts';
 import { invoices as plannedInvoices, productByKey, snapshotPriceMinor } from '../../../scripts/demo/sales-plan.mts';
 import type { PlannedInvoice } from '../../../scripts/demo/sales-plan.mts';
@@ -50,22 +48,20 @@ const AdminDatabaseLive = Layer.effect(
 const writeState = Effect.fn('Finance.writeDemoState')(function* writeDemoState(input: typeof FixtureSchema.Type) {
   // A seeded paid amount becomes a dated payment record here, before any later edit of the invoice can move its date.
   const recorded = yield* withImportedPaymentRecords(input.state);
-  const state = yield* Schema.encodeEffect(FinanceStateSchema)(recorded);
-  const db = yield* makeWithDefaults({ relations: financeRelations });
-  const now = yield* DateTime.now;
-  yield* db
-    .insert(financeStates)
-    .values({
-      legalEntityId: input.legalEntityId,
-      revision: 0,
-      state,
-      tenantId: input.tenantId,
-      updatedAt: DateTime.toDateUtc(now),
-    })
-    .onConflictDoUpdate({
-      set: { revision: 0, state, updatedAt: DateTime.toDateUtc(now) },
-      target: [financeStates.tenantId, financeStates.legalEntityId],
-    });
+  const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(FinanceStateSchema))(recorded);
+  const sql = yield* PgClient.PgClient;
+  const { legalEntityId, tenantId } = input;
+  yield* sql.withTransaction(
+    Effect.gen(function* resetRows() {
+      yield* sql`delete from finance_billing.ledger_revisions where tenant_id=${tenantId} and legal_entity_id=${legalEntityId}`;
+      yield* sql`insert into finance_billing.ledger_revisions (tenant_id,legal_entity_id,revision,collections)
+      values (${tenantId},${legalEntityId},0,array(select jsonb_object_keys(${encoded}::jsonb)))`;
+      yield* sql`select finance_billing.put_records(${tenantId},${legalEntityId},${encoded}::jsonb)`;
+      yield* sql`insert into finance_billing.invoice_counters (tenant_id,legal_entity_id,series,last_number)
+      select ${tenantId},${legalEntityId},${INVOICE_NUMBER_PREFIX},coalesce(max(substr(number,9)::bigint),0)
+        from finance_billing.invoices where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and number like 'FV-2026-%'`;
+    }),
+  );
   return yield* Console.log('Nájempark finance demo state reset to revision 0');
 });
 

@@ -138,13 +138,6 @@ const baselineProbes: readonly BaselineProbe[] = [
   },
   {
     column: 'state',
-    fixture: { invoices: [{ ref: { resourceId: demoId('invoice', 'i01') } }] },
-    owner: 'finance-billing',
-    schema: 'finance_billing',
-    table: 'finance_states',
-  },
-  {
-    column: 'state',
     fixture: { clients: { items: [{ name: CLIENT_SEEDS[0]?.name ?? '' }] } },
     legalEntityId: crmDemoLegalEntityId,
     owner: 'crm',
@@ -186,6 +179,12 @@ export const readOriginalBaseline = Effect.fn('Demo.readOriginalBaseline')(funct
   }
   const counterpartyId = demoId('party.counterparty', `ico-${customer.ico}`);
   const scoped = sql`tenant_id = ${demoTenantId} and legal_entity_id = ${demoLegalEntityId}`;
+  const finance = yield* captureProbe(
+    'finance-billing',
+    sql<{
+      readonly present: boolean;
+    }>`select exists(select 1 from finance_billing.invoices where ${scoped} and id = ${demoId('invoice', 'i01')}) as present`,
+  );
   const merchandise = yield* captureProbe(
     'merchandise',
     sql<{ readonly present: boolean }>`
@@ -213,7 +212,7 @@ export const readOriginalBaseline = Effect.fn('Demo.readOriginalBaseline')(funct
         and profile.profile_kind = 'COUNTERPARTY' and profile.lifecycle = 'ACTIVE') as present
   `,
   );
-  return [...snapshots, merchandise, party, customerContext];
+  return [...snapshots, finance, merchandise, party, customerContext];
 });
 
 const main = Effect.gen(function* verifyLocalModuleCoverage() {

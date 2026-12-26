@@ -1,4 +1,5 @@
 // Scoped idempotent fixture repair, not a reseed. Run from app with node --env-file=.env.
+import { recordChanges } from '../src/services/record-changes.ts';
 import { PgClient } from '@effect/sql-pg';
 import { NodeRuntime } from '@effect/platform-node';
 import { Config, Console, DateTime, Effect, Layer, Schema } from 'effect';
@@ -23,8 +24,7 @@ const program = Effect.gen(function* repair() {
   yield* sql.withTransaction(
     Effect.gen(function* transaction() {
       const [row] = yield* sql<{ revision: number; state: unknown }>`
-      select revision,state from finance_billing.finance_states
-      where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} for update`;
+      select revision,state from finance_billing.read_records(${tenantId},${legalEntityId})`;
       if (row === undefined) {
         return yield* new RentalRepairRejected({ reason: 'Missing scoped finance state' });
       }
@@ -62,14 +62,15 @@ const program = Effect.gen(function* repair() {
         }
       }
       const state = yield* repairRentalInvoices(original, yield* DateTime.now);
-      const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(FinanceStateSchema))(state);
+      const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+        yield* recordChanges(original, state),
+      );
       if (Schema.toEquivalence(FinanceStateSchema)(state, original)) {
         yield* Console.log(`Rental corrections already applied at revision ${row.revision}; no write.`);
         return yield* Effect.void;
       }
-      const updated = yield* sql`update finance_billing.finance_states
-      set state=${encoded}::jsonb,revision=revision+1,updated_at=now()
-      where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and revision=${row.revision} returning revision`;
+      const updated =
+        yield* sql`select revision from finance_billing.commit_records(${tenantId},${legalEntityId},${row.revision},${encoded}::jsonb)`;
       if (updated.length !== 1) {
         return yield* new RentalRepairRejected({ reason: 'Concurrent finance change; retry scoped repair' });
       }

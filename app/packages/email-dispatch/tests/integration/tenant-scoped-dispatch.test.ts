@@ -20,7 +20,6 @@ import { Digest, SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import type { EmailTransportRuntime } from '../../src/transport-runtime.ts';
 import { EmailDeliveryService } from '@app/email-delivery/server';
-import { RentReminderInputSchema } from '../../src/dispatcher/contract.ts';
 import type { AkrosOrderInput } from '../../src/dispatcher/contract.ts';
 import { dispatchEmailBatchWith } from '../../src/dispatcher/dispatch.ts';
 import { listDeliveries } from '../../src/dispatcher/ledger.ts';
@@ -43,20 +42,6 @@ const migration = Effect.fn('EmailDeliveryTest.migration')(function* readMigrati
   return content.split('--> statement-breakpoint').filter((statement) => statement.trim() !== '');
 });
 
-const SeedFinanceStateJsonSchema = Schema.fromJsonString(
-  Schema.Struct({
-    invoices: Schema.Array(
-      Schema.Struct({
-        direction: Schema.Literals(['INCOMING', 'OUTGOING']),
-        ref: Schema.Struct({
-          resourceId: Schema.toEncoded(RentReminderInputSchema.fields.reminder.fields.invoiceResourceId),
-        }),
-      }),
-    ),
-    reminders: Schema.Array(Schema.toEncoded(RentReminderInputSchema.fields.reminder)),
-  }),
-);
-
 const byCompany = (left: string, right: string) => left.localeCompare(right);
 
 const reminder = (id: string, recipient: string, text: string) => ({
@@ -68,17 +53,19 @@ const reminder = (id: string, recipient: string, text: string) => ({
   text,
 });
 
-/** Finance state whose reminders each have an invoice, except `a1-missing`; `a1-incoming` is a supplier invoice. */
-const financeStateJson = (reminders: readonly ReturnType<typeof reminder>[]) =>
-  Schema.encodeEffect(SeedFinanceStateJsonSchema)({
-    invoices: reminders
-      .filter((entry) => entry.id !== 'a1-missing')
-      .map((entry) => ({
-        direction: entry.id === 'a1-incoming' ? 'INCOMING' : 'OUTGOING',
-        ref: { resourceId: entry.invoiceResourceId },
-      })),
-    reminders,
-  });
+const issueReminder = Effect.fn('EmailDeliveryTest.issueReminder')(function* issueReminder(
+  admin: PgClient.PgClient,
+  tenant: string,
+  entity: string,
+  entry: ReturnType<typeof reminder>,
+) {
+  if (entry.id !== 'a1-missing') {
+    yield* admin`insert into finance_billing.invoices (tenant_id,legal_entity_id,id,direction)
+    values (${tenant},${entity},${entry.invoiceResourceId},${entry.id === 'a1-incoming' ? 'INCOMING' : 'OUTGOING'})`;
+  }
+  yield* admin`insert into finance_billing.reminders (tenant_id,legal_entity_id,id,invoice_resource_id,created_at,delivery_mode,recipient,text)
+   values (${tenant},${entity},${entry.id},${entry.invoiceResourceId},${entry.createdAt},${entry.deliveryMode},${entry.recipient},${entry.text})`;
+});
 /** The same reminder id to the same person in two companies is two e-mails. */
 const sharedReminder = (text: string) => reminder('shared', 'spolecna@firma.cz', text);
 
@@ -133,6 +120,7 @@ const DeliveryTestLive = Layer.effectContext(
     const companyKeyMigration = yield* migration('20261116002959_email-delivery-company-key');
     const activationMigration = yield* migration('20261217090000_email-storefront-order-activation');
     const documentMigration = yield* migration('20261218040000_email-erp-document-pdf');
+    const reminderMigration = yield* migration('20261226010520_email-reminder-rows');
     // Minimal owner tables with the same RLS shape as finance-billing's migration.
     yield* Effect.forEach(
       [
@@ -140,20 +128,6 @@ const DeliveryTestLive = Layer.effectContext(
         'create table core.legal_entities (tenant_id uuid not null, legal_entity_id uuid not null, legal_name text, primary key (tenant_id, legal_entity_id))',
         'create schema demo_merchandise',
         'create table demo_merchandise.orders (tenant_id uuid not null, legal_entity_id uuid not null, id text not null, channel text not null, created_at timestamptz not null, document jsonb not null)',
-        'create schema finance_billing',
-        'create table finance_billing.finance_states (tenant_id uuid not null, legal_entity_id uuid not null, state jsonb not null, primary key (tenant_id, legal_entity_id))',
-        'alter table finance_billing.finance_states enable row level security',
-        'alter table finance_billing.finance_states force row level security',
-        `create policy finance_billing_scope_select on finance_billing.finance_states for select to ontos_runtime
-       using (tenant_id = nullif(current_setting('ontos.tenant_id', true), '')::uuid
-         and legal_entity_id = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid)`,
-        'alter table demo_merchandise.orders enable row level security',
-        'alter table demo_merchandise.orders force row level security',
-        `create policy demo_merchandise_scope_select on demo_merchandise.orders for select to ontos_runtime
-       using (tenant_id = nullif(current_setting('ontos.tenant_id', true), '')::uuid
-         and legal_entity_id = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid)`,
-        'grant usage on schema core, demo_merchandise, finance_billing to ontos_runtime',
-        'grant select on all tables in schema core, demo_merchandise, finance_billing to ontos_runtime',
         ...initialMigration,
         ...tenantMigration,
         ...companyKeyMigration,
@@ -164,6 +138,47 @@ const DeliveryTestLive = Layer.effectContext(
       (statement) => admin.unsafe(statement),
       { discard: true },
     );
+    const pending = admin.unsafe(`select delivery_id from demo_email.pending_deliveries(10, null, null)`);
+    // On an empty install the function exists before Finance does. On an upgrade the retiring
+    // dispatcher may already have sent one reminder while the next is still queued.
+    yield* Effect.forEach(reminderMigration, (statement) => admin.unsafe(statement), { discard: true });
+    expect(yield* pending).toEqual([]);
+    yield* Effect.forEach(documentMigration, (statement) => admin.unsafe(statement), { discard: true });
+    yield* admin.unsafe('create schema finance_billing');
+    yield* admin.unsafe('create table finance_billing.finance_states(tenant_id uuid,legal_entity_id uuid,state jsonb)');
+    const sentBefore = reminder('sent-before', 'before@firma-a.cz', 'Sent before cutover');
+    const queued = reminder('a1', 'jana@firma-a.cz', 'A1-only text');
+    yield* admin`insert into finance_billing.finance_states values (${tenantA},${entityA1},${admin.json({ reminders: [sentBefore, queued] })})`;
+    yield* admin`insert into demo_email.deliveries(tenant_id,legal_entity_id,dedupe_key,source,event,subject_id,recipient,email_subject,status,event_at)
+      values (${tenantA},${entityA1},'rent-reminder:sent-before','rent-reminder','REMINDER','sent-before',${sentBefore.recipient},'Before','SENT',${sentBefore.createdAt})`;
+    expect(yield* pending).toEqual([{ delivery_id: 'rent-reminder:a1' }]);
+    yield* Effect.forEach(reminderMigration, (statement) => admin.unsafe(statement), { discard: true });
+    expect(yield* pending).toEqual([]);
+    yield* Effect.forEach(
+      [
+        'create table finance_billing.invoices (tenant_id uuid not null, legal_entity_id uuid not null, id text not null, direction text not null, number text, primary key (tenant_id, legal_entity_id,id))',
+        'create table finance_billing.reminders (tenant_id uuid not null, legal_entity_id uuid not null, id text not null, invoice_resource_id text not null, created_at text not null, delivery_mode text not null, recipient text not null, text text not null, primary key (tenant_id,legal_entity_id,id))',
+        ...['finance_states', 'invoices', 'reminders'].flatMap((table) => [
+          `alter table finance_billing.${table} enable row level security`,
+          `alter table finance_billing.${table} force row level security`,
+          `create policy finance_billing_scope_select on finance_billing.${table} for select to ontos_runtime
+       using (tenant_id = nullif(current_setting('ontos.tenant_id', true), '')::uuid
+         and legal_entity_id = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid)`,
+        ]),
+        'alter table demo_merchandise.orders enable row level security',
+        'alter table demo_merchandise.orders force row level security',
+        `create policy demo_merchandise_scope_select on demo_merchandise.orders for select to ontos_runtime
+       using (tenant_id = nullif(current_setting('ontos.tenant_id', true), '')::uuid
+         and legal_entity_id = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid)`,
+        'grant usage on schema core, demo_merchandise, finance_billing to ontos_runtime',
+        'grant select on all tables in schema core, demo_merchandise, finance_billing to ontos_runtime',
+      ],
+      (statement) => admin.unsafe(statement),
+      { discard: true },
+    );
+    yield* issueReminder(admin, tenantA, entityA1, sentBefore);
+    yield* issueReminder(admin, tenantA, entityA1, queued);
+    expect(yield* pending).toEqual([{ delivery_id: 'rent-reminder:a1' }]);
     yield* Effect.forEach(
       [
         [
@@ -171,7 +186,6 @@ const DeliveryTestLive = Layer.effectContext(
           entityA1,
           'Firma A1 s.r.o.',
           [
-            reminder('a1', 'jana@firma-a.cz', 'A1-only text'),
             reminder('a1-incoming', 'supplier@firma-a.cz', 'Never send a supplier payment demand'),
             reminder('a1-missing', 'missing@firma-a.cz', 'Never send without current invoice evidence'),
             reminder('a1-seeded', 'ucetni@demo.ontos', 'A1 seeded'),
@@ -189,11 +203,9 @@ const DeliveryTestLive = Layer.effectContext(
       ([tenant, entity, name, reminders]) =>
         Effect.gen(function* seedCompany() {
           yield* admin.unsafe('insert into core.legal_entities values ($1, $2, $3)', [tenant, entity, name]);
-          yield* admin.unsafe('insert into finance_billing.finance_states values ($1, $2, $3::jsonb)', [
-            tenant,
-            entity,
-            yield* financeStateJson(reminders),
-          ]);
+          for (const entry of reminders) {
+            yield* issueReminder(admin, tenant, entity, entry);
+          }
         }),
       { discard: true },
     );
@@ -216,10 +228,10 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })('per-tenant dispatch u
   test.effect('the runtime role sees no tenant rows without a scope', () =>
     Effect.gen(function* verifyTenantDispatch() {
       const sql = yield* PgClient.PgClient;
-      const counts = yield* sql<{ readonly deliveries: number; readonly states: number }>`
-        select (select count(*)::int from finance_billing.finance_states) as states,
+      const counts = yield* sql<{ readonly deliveries: number; readonly reminders: number }>`
+        select (select count(*)::int from finance_billing.reminders) as reminders,
           (select count(*)::int from demo_email.deliveries) as deliveries`;
-      expect(counts).toEqual([{ deliveries: 0, states: 0 }]);
+      expect(counts).toEqual([{ deliveries: 0, reminders: 0 }]);
     }),
   );
 
@@ -246,6 +258,24 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })('per-tenant dispatch u
         'rent-reminder:b',
         'rent-reminder:shared',
       ]);
+    }),
+  );
+
+  test.effect('the retiring dispatcher finds only pre-cutover content and leaves newer ids for the next process', () =>
+    Effect.gen(function* oldReader() {
+      const { scopeA1 } = yield* DeliveryTestFixture;
+      const sql = yield* PgClient.PgClient;
+      const ids = yield* inDeliveryScope(
+        scopeA1,
+        sql`select r->>'id' as id
+        from finance_billing.finance_states s, jsonb_array_elements(s.state->'reminders') r
+        where r->>'id' in ('a1','a1-incoming')`,
+      );
+      expect(ids).toEqual([{ id: 'a1' }]);
+      expect(
+        yield* sql`select delivery_id from demo_email.pending_deliveries(10,null,null)
+        where delivery_id in ('rent-reminder:a1','rent-reminder:a1-incoming') order by delivery_id`,
+      ).toEqual([{ delivery_id: 'rent-reminder:a1' }, { delivery_id: 'rent-reminder:a1-incoming' }]);
     }),
   );
 
@@ -344,6 +374,12 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })('per-tenant dispatch u
           status: 'SENT',
           tenant_id: scopeB.tenantId,
         },
+        {
+          dedupe_key: 'rent-reminder:sent-before',
+          legal_entity_id: scopeA1.legalEntityId,
+          status: 'SENT',
+          tenant_id: scopeA1.tenantId,
+        },
       ]);
       const skipped = yield* admin.unsafe<{ readonly dedupe_key: string; readonly error_tag: string }>(
         "select dedupe_key, error_tag from demo_email.deliveries where error_tag like 'reminder_invoice_%' order by dedupe_key",
@@ -371,14 +407,7 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })('per-tenant dispatch u
       );
       expect(settled).toEqual([{ legal_entity_id: scopeA2.legalEntityId, status: 'SENT' }]);
       // Only now does company B issue a reminder under the key A2 has already settled.
-      yield* admin.unsafe(
-        'update finance_billing.finance_states set state = $3::jsonb where tenant_id = $1 and legal_entity_id = $2',
-        [
-          scopeB.tenantId,
-          scopeB.legalEntityId,
-          yield* financeStateJson([reminder('b', 'petr@firma-b.cz', 'B-only text'), sharedReminder('B shared text')]),
-        ],
-      );
+      yield* issueReminder(admin, scopeB.tenantId, scopeB.legalEntityId, sharedReminder('B shared text'));
       const due = yield* sql<{
         readonly delivery_id: string;
         readonly legal_entity_id: string;

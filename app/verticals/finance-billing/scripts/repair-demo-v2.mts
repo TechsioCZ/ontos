@@ -1,4 +1,5 @@
 // Scoped, optimistic demo-fixture repair. Never reseeds, deletes, rewrites payments or changes historical exports.
+import { recordChanges } from '../src/services/record-changes.ts';
 import { PgClient } from '@effect/sql-pg';
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Config, Console, DateTime, Effect, FileSystem, Layer, Path, Schema } from 'effect';
@@ -30,7 +31,7 @@ const program = Effect.gen(function* repair() {
   const [row] = yield* sql<{
     revision: number;
     state: unknown;
-  }>`select revision,state from finance_billing.finance_states where tenant_id=${tenant} and legal_entity_id=${entity}`;
+  }>`select revision,state from finance_billing.read_records(${tenant},${entity})`;
   if (row === undefined) {
     return yield* new DemoRepairRejected({ reason: 'Missing Nájempark finance state' });
   }
@@ -87,11 +88,13 @@ const program = Effect.gen(function* repair() {
     );
     ({ state } = result);
   }
-  const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(FinanceStateSchema))(state);
+  const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+    yield* recordChanges(original, state),
+  );
   yield* sql.withTransaction(
     Effect.gen(function* transaction() {
       const updated =
-        yield* sql`update finance_billing.finance_states set state=${encoded}::jsonb,revision=revision+1,updated_at=now() where tenant_id=${tenant} and legal_entity_id=${entity} and revision=${row.revision} returning revision`;
+        yield* sql`select revision from finance_billing.commit_records(${tenant},${entity},${row.revision},${encoded}::jsonb)`;
       if (updated.length !== 1) {
         return yield* new DemoRepairRejected({ reason: 'Finance changed concurrently; retry the scoped repair' });
       }

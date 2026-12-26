@@ -9,7 +9,7 @@ import { Command, Flag } from 'effect/cli';
 import { Reactivity } from 'effect/reactivity';
 
 import { FinanceStateSchema } from '../shared/apis/records.ts';
-import { financeDocumentContents, financeRelations, financeStates } from '../src/database/schema.ts';
+import { financeDocumentContents, financeRelations, ledgerRevisions, scopedKeys } from '../src/database/schema.ts';
 
 const OWNER_SCHEMA = 'finance_billing';
 const DEMO_TENANT = '70000000-0000-4000-8000-000000000020';
@@ -27,6 +27,7 @@ export const CatalogSchema = Schema.Struct({
   runtimeDelete: Schema.Boolean,
   runtimeInsert: Schema.Boolean,
   runtimeSelect: Schema.Boolean,
+  runtimeTruncate: Schema.Boolean,
   runtimeUpdate: Schema.Boolean,
   tableName: Schema.String,
 });
@@ -48,39 +49,48 @@ const failure = (reason: string) => new FinanceDatabaseVerificationError({ reaso
 const hasRuntimeGrants = (table: typeof CatalogSchema.Type, adminOwner: string) =>
   table.owner === adminOwner &&
   table.runtimeSelect &&
-  table.runtimeInsert &&
-  table.runtimeDelete &&
-  table.runtimeUpdate === (table.tableName !== 'gateway_assertion_redemptions');
+  (table.tableName === 'finance_states'
+    ? !table.runtimeInsert && !table.runtimeDelete && !table.runtimeUpdate && !table.runtimeTruncate
+    : table.runtimeInsert &&
+      table.runtimeDelete &&
+      table.runtimeUpdate === (table.tableName !== 'gateway_assertion_redemptions'));
 const hasScopedRls = (table: typeof CatalogSchema.Type) =>
   table.rowSecurity && table.forceRls && table.policies.join(',') === 'a,d,r,w';
 export const verifyTables = Effect.fn('Finance.verifyTableCatalog')(function* verifyTableCatalog(
   tables: readonly (typeof CatalogSchema.Type)[],
   adminOwner: string,
 ) {
-  const [documentTable, stateTable, redemptionTable] = tables;
+  const byName = new Map(tables.map((table) => [table.tableName, table]));
+  const redemption = byName.get('gateway_assertion_redemptions');
+  const retired = byName.get('finance_states');
   if (
-    tables.length !== 3 ||
-    documentTable?.tableName !== 'finance_document_contents' ||
-    stateTable?.tableName !== 'finance_states' ||
-    redemptionTable?.tableName !== 'gateway_assertion_redemptions' ||
-    tables.some((table) => !hasRuntimeGrants(table, adminOwner))
+    retired?.rowSecurity !== true ||
+    !retired.forceRls ||
+    retired.policies.join(',') !== 'r' ||
+    retired.primaryKey.join(',') !== 'tenant_id,legal_entity_id'
   ) {
-    return yield* failure(
-      'Finance owner tables, ownership, state CRUD or immutable replay receipt grants do not match',
-    );
+    return yield* failure('Retired finance recovery copy must remain scoped and read-only');
   }
   if (
-    !hasScopedRls(documentTable) ||
-    documentTable.primaryKey.join(',') !== 'tenant_id,legal_entity_id,document_id' ||
-    !hasScopedRls(stateTable) ||
-    stateTable.primaryKey.join(',') !== 'tenant_id,legal_entity_id' ||
-    !stateTable.checks.some((check) => check.includes('revision >= 0')) ||
-    !stateTable.checks.some((check) => check.includes('jsonb_typeof(state)')) ||
-    redemptionTable.primaryKey.join(',') !== 'issuer,audience,jti' ||
-    redemptionTable.rowSecurity ||
-    redemptionTable.forceRls
+    tables.length !== Object.keys(scopedKeys).length + 2 ||
+    tables.some((table) => !hasRuntimeGrants(table, adminOwner)) ||
+    redemption === undefined ||
+    redemption.rowSecurity ||
+    redemption.forceRls ||
+    redemption.primaryKey.join(',') !== 'issuer,audience,jti'
   ) {
-    return yield* failure('Finance forced scope RLS, optimistic revision or replay nonce constraints do not match');
+    return yield* failure('Finance owner tables, ownership, CRUD or immutable replay receipt grants do not match');
+  }
+  for (const [name, tail] of Object.entries(scopedKeys)) {
+    const table = byName.get(name);
+    if (
+      table === undefined ||
+      !hasScopedRls(table) ||
+      table.primaryKey.join(',') !== ['tenant_id', 'legal_entity_id', tail].filter(Boolean).join(',') ||
+      (name === 'ledger_revisions' && !table.checks.some((check) => check.includes('revision >= 0')))
+    ) {
+      return yield* failure(`Finance forced scope RLS, primary key or revision constraint missing: ${name}`);
+    }
   }
   return yield* Effect.void;
 });
@@ -88,7 +98,7 @@ interface SnapshotRow {
   readonly revision: number;
   readonly state: unknown;
 }
-// Readiness checks every present aggregate; --require-seed also requires the demo row.
+// Readiness checks every present record set; --require-seed also requires the demo row.
 export const verifySnapshot = Effect.fn('Finance.verifySnapshot')(function* verifySnapshot(
   rows: readonly SnapshotRow[],
   requireSeed: boolean,
@@ -102,7 +112,7 @@ export const verifySnapshot = Effect.fn('Finance.verifySnapshot')(function* veri
     ),
   )(rows);
   if (snapshot.length > 1 || (requireSeed && snapshot.length !== 1)) {
-    return yield* failure('Finance exact scope must contain at most one aggregate; --require-seed requires one');
+    return yield* failure('Finance exact scope must contain at most one record set; --require-seed requires one');
   }
   for (const { state } of snapshot) {
     const references = [
@@ -147,6 +157,7 @@ const main = (requireSeed: boolean) =>
         where k.conrelid=c.oid and k.contype='p' order by key.position) as "primaryKey",
       array(select pg_get_constraintdef(k.oid) from pg_catalog.pg_constraint k
         where k.conrelid=c.oid and k.contype='c' order by k.conname) as checks,
+      has_table_privilege(current_user,c.oid,'TRUNCATE') as "runtimeTruncate",
       has_table_privilege(current_user,c.oid,'SELECT') as "runtimeSelect",
       has_table_privilege(current_user,c.oid,'INSERT') as "runtimeInsert",
       has_table_privilege(current_user,c.oid,'UPDATE') as "runtimeUpdate",
@@ -184,7 +195,7 @@ const main = (requireSeed: boolean) =>
     ) {
       return yield* failure('Finance runtime role, owner schema privileges or migration catalog do not match');
     }
-    const unscoped = yield* db.select().from(financeStates).limit(1);
+    const unscoped = yield* db.select().from(ledgerRevisions).limit(1);
     const unscopedDocuments = yield* db
       .select({ documentId: financeDocumentContents.documentId })
       .from(financeDocumentContents)
@@ -200,11 +211,10 @@ const main = (requireSeed: boolean) =>
         Effect.gen(function* readInTransaction() {
           // Only transaction-local context changes; no business rows or privileges are mutated.
           yield* client`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', ${legalEntityId}, true)`;
-          return yield* db
-            .select()
-            .from(financeStates)
-            .where(and(eq(financeStates.tenantId, DEMO_TENANT), eq(financeStates.legalEntityId, DEMO_LEGAL_ENTITY)))
-            .limit(2);
+          return yield* client<{
+            readonly revision: number;
+            readonly state: unknown;
+          }>`select revision,state from finance_billing.read_records(${DEMO_TENANT},${DEMO_LEGAL_ENTITY})`;
         }),
       );
     });

@@ -9,12 +9,10 @@ import {
   withStaffWriterOf,
 } from '@app/core-runtime/search/foundation/staff-first-build';
 import { coreSearchHitTitle } from '@app/core-runtime/search/structured/contracts';
-import { and, eq } from 'drizzle-orm';
 import { Effect, Layer } from 'effect';
 
 import { FinancePersistenceUnavailable } from '../../shared/actions/apply-command.ts';
 import type { FinanceState, Invoice } from '../../shared/apis/records.ts';
-import { financeStates } from '../database/schema.ts';
 import {
   backfillDocumentStaffIndexEntry,
   documentStaffIndexUnit,
@@ -29,7 +27,7 @@ import {
   upsertInvoiceStaffIndexEntry,
 } from '../search/invoice.staff-index.ts';
 import type { InvoiceStaffIndexContradictoryGrants, InvoiceStaffIndexEntry } from '../search/invoice.staff-index.ts';
-import { decodeFinanceState } from './finance-state-repository.ts';
+import { decodeFinanceState, readRecords } from './finance-records.ts';
 import { financeStaffViews } from './finance-staff-records.ts';
 import type { DocumentStaffView, InvoiceStaffView } from './finance-staff-records.ts';
 
@@ -44,7 +42,7 @@ import type { DocumentStaffView, InvoiceStaffView } from './finance-staff-record
  * related to its Counterparty, which Party Registry names as an alias of its Party: staff who may see that Party find
  * the invoice by its current name. A Document shows its file name (title) and the number of its invoice (secondary).
  *
- * A company keeps its ledger as one revisioned state. Every save of it writes, in its own transaction, the entries of the
+ * Each company has a revision token. Every save writes, in its own transaction, the entries of the
  * invoices and documents it changed and withdraws the ones it removed, versioned by the saved revision: an Action in
  * the Action's transaction, the won-opportunity worker through its scoped routines in the worker transaction that
  * drafted the invoice. A first build fills each unit.
@@ -302,24 +300,16 @@ export const writeFinanceStaffEntriesForWorker = Effect.fn('FinanceStaffIndex.wr
 const companyLedger = Effect.fn('FinanceStaffIndex.companyLedger')(function* companyLedger(
   transaction: ScopedTransactionExecutor,
 ) {
-  const { legalEntityId, tenantId } = transaction.scope;
+  const { legalEntityId } = transaction.scope;
   if (legalEntityId === undefined) {
     return [];
   }
-  const rows = yield* transaction
-    .select({ revision: financeStates.revision, state: financeStates.state })
-    .from(financeStates)
-    .where(and(eq(financeStates.tenantId, tenantId), eq(financeStates.legalEntityId, legalEntityId)))
-    .limit(1)
-    .pipe(Effect.mapError(unavailable));
-  return yield* Effect.forEach(
-    rows,
-    (row) =>
-      decodeFinanceState(row, transaction.scope).pipe(
-        Effect.map((ledger) => ({ ...ledger, entries: ledgerEntries(ledger.state, legalEntityId, ledger.revision) })),
-      ),
-    { concurrency: 1 },
-  );
+  const row = yield* readRecords(transaction, { sections: ['invoices', 'documents'] });
+  if (row === undefined) {
+    return [];
+  }
+  const ledger = yield* decodeFinanceState(row, transaction.scope);
+  return [{ ...ledger, entries: ledgerEntries(ledger.state, legalEntityId, ledger.revision) }];
 });
 
 /** One page of a company's ledger records after `after`, in id order. */

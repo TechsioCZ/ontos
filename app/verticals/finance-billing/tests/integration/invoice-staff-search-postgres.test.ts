@@ -19,7 +19,7 @@ import { makePostgresCoreSearchStaffCorpus } from '@app/core-runtime/search/stru
 import { makeCoreSearchStaffWriters } from '@app/core-runtime/search/structured/persistence-write';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { and, eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { OutboxPayloadSchema } from '@app/sales-pipeline/outbox/opportunity-stage-changed';
 import { DateTime, Effect, Exit, Layer, Option, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -29,10 +29,10 @@ import { expect, it } from 'effect-rstest';
 import { scopedRoutineInvokerFromTransaction } from '../../../../packages/core-runtime/src/db/scoped-routine.ts';
 import type { CoreTransaction } from '../../../../packages/core-runtime/src/db/types.ts';
 import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
-import { FinanceStateSchema, InvoiceSchema } from '../../shared/apis/records.ts';
+import { InvoiceSchema } from '../../shared/apis/records.ts';
 import type { FinanceState, Invoice } from '../../shared/apis/records.ts';
 import { opportunityWonInvoiceCommand } from '../../shared/outbox-consumers/opportunity-won-invoice.ts';
-import { financeStates } from '../../src/database/schema.ts';
+import { persistenceService, commitRecords } from '../../src/services/finance-records.ts';
 import { FinanceTaxRates } from '../../src/integrations/tax-rates.ts';
 import { invoiceStaffIndexUnit } from '../../src/search/invoice.staff-index.ts';
 import { writeFinanceStaffEntries } from '../../src/services/finance-staff-index.service.ts';
@@ -117,25 +117,11 @@ const saveInvoiceIn = Effect.fn('FinanceInvoiceStaffSearchTest.saveInvoice')(fun
   number: string,
   fail: boolean,
 ) {
-  const { tenantId } = company;
-  const legalEntityId = company.legalEntityId ?? '';
-  const where = and(eq(financeStates.tenantId, tenantId), eq(financeStates.legalEntityId, legalEntityId));
-  const [row] = yield* transaction.select({ revision: financeStates.revision }).from(financeStates).where(where);
-  const before = row?.revision ?? 0;
-  const state: FinanceState = { ...empty, invoices: [invoiceOf(tenantId, id, number)] };
-  const encoded = yield* Schema.encodeEffect(FinanceStateSchema)(state);
-  yield* row === undefined
-    ? transaction.insert(financeStates).values({ legalEntityId, revision: 1, state: encoded, tenantId })
-    : transaction
-        .update(financeStates)
-        .set({ revision: before + 1, state: encoded })
-        .where(where);
-  yield* writeFinanceStaffEntries(
-    transaction,
-    company,
-    { revision: before, state: empty },
-    { revision: before + 1, state },
-  );
+  const persistence = yield* persistenceService(transaction, company);
+  const before = yield* persistence.load();
+  const state = { ...before.state, invoices: [...before.state.invoices, invoiceOf(company.tenantId, id, number)] };
+  const revision = yield* persistence.save(state, before);
+  yield* writeFinanceStaffEntries(transaction, company, before, { revision, state });
   return yield* fail ? Effect.fail(new RolledBack()) : Effect.void;
 });
 
@@ -336,8 +322,7 @@ it.layer(services, { excludeTestServices: true })('Finance invoice staff search 
           inScope(company, (transaction) => saveInvoiceIn(transaction, company, id, number, fail));
 
         const invoiceId = yield* nextId;
-        const digits = `${invoiceId.replaceAll(/\D/gu, '')}000000`.slice(0, 6);
-        const number = `FV-2026-${digits}`;
+        const number = 'FV-2026-0001';
         yield* saveInvoice(invoiceId, number);
         const found = { hits: [invoiceId], total: 1 };
         // Found in the very next page after the commit: by the whole number, its prefix and the counterparty's name.
@@ -351,8 +336,8 @@ it.layer(services, { excludeTestServices: true })('Finance invoice staff search 
 
         // A save that rolls back leaves no entry.
         const lostId = yield* nextId;
-        yield* Effect.flip(saveInvoice(lostId, 'FV-2026-999999', true));
-        expect(yield* search('FV-2026-999999')).toEqual(nothing);
+        yield* Effect.flip(saveInvoice(lostId, 'FV-2026-0002', true));
+        expect(yield* search('FV-2026-0002')).toEqual(nothing);
       }).pipe(Effect.scoped),
   );
 
@@ -363,10 +348,7 @@ it.layer(services, { excludeTestServices: true })('Finance invoice staff search 
         const { company, inScope, legalEntityId, runtime, search, tenantId, ungranted, writers } =
           yield* financeTenant();
         // The company keeps a ledger: an Action saved it once.
-        const encodedEmpty = yield* Schema.encodeEffect(FinanceStateSchema)(empty);
-        yield* inScope(company, (transaction) =>
-          transaction.insert(financeStates).values({ legalEntityId, revision: 1, state: encodedEmpty, tenantId }),
-        );
+        yield* inScope(company, (transaction) => commitRecords(transaction, { revision: 0, state: empty }, empty));
         const today = DateTime.formatIsoDateUtc(yield* DateTime.now);
         const tax = FinanceTaxRates.of({
           choices: () => Effect.die('Tax is asked for the originator only'),

@@ -24,7 +24,8 @@ import {
   FinanceRejected,
 } from '../../shared/actions/apply-command.ts';
 import type { ApplyCommandPayload, FinanceError } from '../../shared/actions/apply-command.ts';
-import { persistenceService } from '../services/finance-state-repository.ts';
+import { commandSelection } from '../services/record-changes.ts';
+import { persistenceService } from '../services/finance-records.ts';
 import { writeFinanceStaffEntries } from '../services/finance-staff-index.service.ts';
 import type { StaffLedger } from '../services/finance-staff-index.service.ts';
 import { requireFinanceRevision, transitionFinance } from '../services/persistence.service.ts';
@@ -37,6 +38,7 @@ const financeModuleKey = 'finance.billing';
 export { ApplyCommandPayloadSchema, ApplyCommandResultSchema } from '../../shared/actions/apply-command.ts';
 type Services = Effect.Success<ReturnType<typeof persistenceService>> & {
   readonly prepared: {
+    readonly current: StaffLedger;
     readonly payload: ApplyCommandPayload;
     readonly transition: Effect.Success<ReturnType<typeof transitionFinance>>;
   };
@@ -49,7 +51,7 @@ const handleApplyCommand = Effect.fn('Finance.applyCommand')(function* handleApp
   payload: ApplyCommandPayload,
   context: ActionHandlerContext<typeof domainEvents, Services>,
 ): Effect.fn.Return<typeof ApplyCommandResultSchema.Type, ActionCollectorError | FinanceError, CoreSearchStaffWriters> {
-  const current = yield* context.services.load();
+  const { current } = context.services.prepared;
   yield* requireFinanceRevision(current.revision, payload.expectedRevision);
   if (context.scope.legalEntityId === undefined) {
     return yield* new FinanceRejected({ code: 'finance_rejected', reason: 'legal_entity_required' });
@@ -64,7 +66,12 @@ const handleApplyCommand = Effect.fn('Finance.applyCommand')(function* handleApp
     return yield* new FinanceRejected({ code: 'finance_rejected', reason: 'prepared_command_mismatch' });
   }
   const result = context.services.prepared.transition;
-  const revision = result.changed ? yield* context.services.save(result.state, current.revision) : current.revision;
+  const revision = result.changed
+    ? yield* context.services.save(result.state, current)
+    : yield* context.services.currentRevision();
+  if (!result.changed) {
+    yield* requireFinanceRevision(revision, payload.expectedRevision);
+  }
   if (result.changed) {
     // Writes share one transaction and retain their original order and first-failure behavior.
 
@@ -111,7 +118,7 @@ export const prepareApplyCommandServices = Effect.fn('Finance.prepareApplyComman
       current: context.transaction(
         Effect.fn('Finance.loadCommandSnapshot')(function* loadSnapshot(transaction) {
           const services = yield* persistenceService(transaction, context.scope);
-          return yield* services.load();
+          return yield* services.load(commandSelection(payload.command));
         }),
       ),
       resourceId: crypto.uuidV4(),
@@ -151,7 +158,7 @@ export const prepareApplyCommandServices = Effect.fn('Finance.prepareApplyComman
     const persistence = yield* persistenceService(transaction, scope);
     return {
       ...persistence,
-      prepared: { payload, transition },
+      prepared: { current, payload, transition },
       writeStaffEntries: (before: StaffLedger, after: StaffLedger) =>
         writeFinanceStaffEntries(transaction, scope, before, after),
     };

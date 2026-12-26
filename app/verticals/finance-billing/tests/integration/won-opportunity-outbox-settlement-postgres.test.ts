@@ -1,3 +1,6 @@
+import type { FinanceStateSchema, OpportunityAwaitingVatSchema } from '../../shared/apis/records.ts';
+import { commitRecordsRoutine } from '../../src/services/finance-records.ts';
+import { applyOpportunityChanges, decodeOpportunitySave } from '../support/opportunity-records.ts';
 // A won opportunity the worker cannot or need not draft is an ordinary outcome of selling, not a system failure: its
 // Outbox delivery completes. Run through Core's real Outbox runtime and repository on PostgreSQL, each business outcome
 // leaves its delivery `done`, and the app host's startup gate (`scripts/zerops/outbox-dead-startup-gate.mts`, over
@@ -35,14 +38,12 @@ import { makeOutboxRepository } from '../../../../packages/core-runtime/src/outb
 import { makeOutboxRuntime } from '../../../../packages/core-runtime/src/outbox/runtime.ts';
 import { makeNativeOutboxWorkerFixture } from '../../../../packages/core-runtime/tests/support/outbox-worker-native-fixture.ts';
 import { FinanceReferenceUnavailable } from '../../shared/actions/apply-command.ts';
-import type { OpportunityAwaitingVatSchema } from '../../shared/apis/records.ts';
 import type { VatChoices } from '../../shared/apis/vat-choices.ts';
 import { FinanceTaxRates } from '../../src/integrations/tax-rates.ts';
 import { draftInvoiceFromWonOpportunityWorker } from '../../src/workers/draft-invoice-from-won-opportunity.worker.ts';
 import {
   OpportunityInvoiceLedger,
   opportunityInvoiceLedgerLive,
-  saveFinanceStateForWorkerRoutine,
 } from '../../src/workers/opportunity-invoice-ledger.ts';
 import { baselineVatChoices } from '../support/finance-tax-rates.ts';
 
@@ -63,12 +64,11 @@ interface Stage {
 }
 const WON: Stage = { from: 'NEGOTIATION', revision: 1, to: 'WON' };
 const LOST_AFTER_WON: Stage = { from: 'WON', revision: 2, to: 'LOST' };
-const SaveParametersSchema = Schema.Tuple([Schema.Int, Schema.Unknown]);
 
 /** The stored ledger row: its revision and its encoded finance state. */
 interface StoredLedger {
   revision: number;
-  state: unknown;
+  state: typeof FinanceStateSchema.Encoded;
 }
 
 /** One company's finance ledger in memory, saved with a revision check exactly like the worker routines. */
@@ -90,8 +90,8 @@ const memoryLedger = (
         if (!keepsLedger) {
           return Effect.succeed([]);
         }
-        if (routine.routineKey === saveFinanceStateForWorkerRoutine.routineKey) {
-          const [expected, state] = Schema.decodeUnknownSync(SaveParametersSchema)(parameters);
+        if (routine.routineKey === commitRecordsRoutine.routineKey) {
+          const [expected, state] = applyOpportunityChanges(ledger.state, decodeOpportunitySave(parameters));
           if (expected !== ledger.revision) {
             return Effect.succeed([]);
           }

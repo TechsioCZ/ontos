@@ -9,7 +9,7 @@ import type { ReadServiceFactory } from '@app/core-runtime';
 import { Effect, Option } from 'effect';
 import { InvoiceDetailRequestSchema, InvoiceDetailResponseSchema } from '../../shared/apis/invoice-detail.ts';
 import type { InvoiceDetailRequest } from '../../shared/apis/invoice-detail.ts';
-import { decodeFinanceState, persistenceService } from '../services/finance-state-repository.ts';
+import { decodeFinanceState, persistenceService } from '../services/finance-records.ts';
 import { financeStaffViews, staffViewOf } from '../services/finance-staff-records.ts';
 import type { InvoiceStaffView } from '../services/finance-staff-records.ts';
 
@@ -35,7 +35,7 @@ const services: ReadServiceFactory<InvoiceDetailServices> = (transaction, scope)
   Effect.flatMap(persistenceService(transaction, scope), (persistence) =>
     Effect.succeed({
       byId: (id: string) =>
-        persistence.loadStateRow().pipe(
+        persistence.snapshot({ invoiceId: id, sections: ['invoices'] }).pipe(
           Effect.flatMap((row) => decodeFinanceState(row, scope)),
           Effect.map(({ state }) => staffViewOf(financeStaffViews(state).invoices, id)),
           Effect.mapError(unavailable),

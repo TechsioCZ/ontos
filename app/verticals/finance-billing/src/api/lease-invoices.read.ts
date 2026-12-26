@@ -18,7 +18,7 @@ import {
 } from '../../shared/apis/lease-invoices.ts';
 import type { LeaseInvoicesRequest, LeaseInvoicesResponse } from '../../shared/apis/lease-invoices.ts';
 import type { FinanceState, Invoice } from '../../shared/apis/records.ts';
-import { decodeFinanceState, persistenceService } from '../services/finance-state-repository.ts';
+import { decodeFinanceState, persistenceService } from '../services/finance-records.ts';
 
 const moduleKey = 'finance.billing';
 const readKey = 'finance.billing.api.lease-invoices';
@@ -183,7 +183,9 @@ const handleLeaseInvoices = Effect.fn('LeaseInvoicesRead.handle')(function* hand
   input: LeaseInvoicesRequest,
   context: ReadLoadContext<Services>,
 ) {
-  const row = yield* context.services.loadStateRow().pipe(Effect.mapError((failure) => unavailable(failure.reason)));
+  const row = yield* context.services
+    .snapshot({ sections: ['invoices'] })
+    .pipe(Effect.mapError((failure) => unavailable(failure.reason)));
   const { revision, state } = yield* decodeFinanceState(row, context.scope).pipe(
     Effect.mapError((failure) => unavailable(failure.reason)),
   );

@@ -1,0 +1,5982 @@
+{
+  "version": "8",
+  "dialect": "postgres",
+  "id": "88d23665-69ad-4333-804a-0ee9624cd67e",
+  "prevIds": [
+    "3d89b453-927d-48f5-b7d6-d2c89038825f"
+  ],
+  "ddl": [
+    {
+      "name": "finance_billing",
+      "entityType": "schemas"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "accounting_exports",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "accounting_setup",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "budget_lines",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "cash_flow_opening",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "document_metadata",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "export_invoices",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "finance_document_contents",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "financial_plan_entries",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "gateway_assertion_redemptions",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "invoice_counters",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "invoice_lines",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "invoices",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "ledger_revisions",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "manual_payments",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "opportunities_awaiting_vat",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "opportunities_left_won",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "plan_items",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "price_list_items",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "recurring_templates",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "reminders",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "template_lines",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "batch_number",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "confirmation_evidence",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "confirmed_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "confirmed_by_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "content",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "file_name",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "format",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuer_ico",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuer_name",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "schema_version",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sha256",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "failed_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "failed_by_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "failure_reason",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "handed_over_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "handed_over_by_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "status",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "version",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuer_city",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuer_ico",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuer_street",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuer_vat_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuer_zip",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "accountant",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "date",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "approval_date",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "product",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "product_version",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "transfer_format",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "updated_by_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actual_manual_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "category",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "cost_center",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "explanation",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "period",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "planned_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "property_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "unit_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "confirmed_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "opening_balance_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "type": "date",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "opening_date",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "file_name",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "invoice_resource_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "mime_type",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sha256",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "size_bytes",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "uploaded_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "export_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "invoice_resource_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "content_base64",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "finance_document_contents"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "finance_document_contents"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "document_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "finance_document_contents"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "finance_document_contents"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "mime_type",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "finance_document_contents"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "finance_document_contents"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "category",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "currency",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "type": "date",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "period_end_exclusive",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "type": "date",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "period_start",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "planned_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "property_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "audience",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "expires_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuer",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "jti",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_counters"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_counters"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "series",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_counters"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "last_number",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_counters"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "invoice_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "description",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "discount",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "price_list_item_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "product_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "quantity",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "unit_price_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "vat_rate",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "vat_classification",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "vat_treatment",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tax_rule_revision_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "contract_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "counterparty_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "currency",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "direction",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "document_number",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "date",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "due_date",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "date",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issue_date",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "note",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "occupancy_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "party_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "property_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "task_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "total_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "unit_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "approved_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "approved_by_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "cost_center",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "payment_terms",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "prepared_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "prepared_by_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "prior_settlement",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "review_state",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "budget_category",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "corrects_invoice_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "counterparty_company_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_order",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "counterparty_name",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "document_kind",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "recurring_period",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "recurring_template_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "accounting_correlation",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "accounting_sync_state",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "business_state",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "external_accounting_reference",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "number",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "opportunity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "paid_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "payment_state",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "subtotal_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "vat_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "vat_recap",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "ledger_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "ledger_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "ledger_revisions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "ledger_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": "'{}'",
+      "generated": null,
+      "identity": null,
+      "name": "collections",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "ledger_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "amount_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "invoice_resource_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "note",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "type": "date",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "paid_on",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "opportunity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "first_not_ready_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "opportunity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "left_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "amount_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "contract_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "currency",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "date",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "expected_date",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "note",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "probability_percent",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "project_name",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "property_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "title",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "unit_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "active",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "code",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "name",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "unit",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "unit_price_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "vat_rate",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "vat_classification",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "vat_treatment",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "active",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "contract_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "counterparty_name",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "counterparty_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "due_days",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issue_day",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "name",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "occupancy_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "party_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "property_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "unit_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_label",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "delivery_mode",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "invoice_resource_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "recipient",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "status",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "text",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "template_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "description",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "discount",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "price_list_item_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "product_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "quantity",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "unit_price_minor",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "vat_rate",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "vat_classification",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "vat_treatment",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tax_rule_revision_ref",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "invoice_resource_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "document_metadata_invoice_idx",
+      "entityType": "indexes",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "invoice_resource_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "export_invoices_invoice_idx",
+      "entityType": "indexes",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "expires_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "finance_billing_redemption_expiry",
+      "entityType": "indexes",
+      "schema": "finance_billing",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "opportunity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "invoices_opportunity_idx",
+      "entityType": "indexes",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "invoice_resource_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "manual_payments_invoice_idx",
+      "entityType": "indexes",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "invoice_resource_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "reminders_invoice_idx",
+      "entityType": "indexes",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "accounting_exports_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "accounting_setup_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "budget_lines_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "cash_flow_opening_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "document_metadata_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "invoice_resource_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "invoices",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "name": "document_metadata_invoice_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "export_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "accounting_exports",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "export_invoices_parent_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "invoice_resource_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "invoices",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "name": "export_invoices_invoice_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "financial_plan_entries_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "invoice_counter_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "invoice_counters"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "invoice_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "invoices",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "invoice_lines_parent_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "invoices_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "manual_payments_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "invoice_resource_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "invoices",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "name": "manual_payments_invoice_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "opportunities_awaiting_vat_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "opportunities_left_won_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "plan_items_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "price_list_items_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "recurring_templates_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "ledger_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "reminders_ledger_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "invoice_resource_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "invoices",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "name": "reminders_invoice_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "template_id"
+      ],
+      "schemaTo": "finance_billing",
+      "tableTo": "recurring_templates",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "template_lines_parent_fk",
+      "entityType": "fks",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "accounting_exports_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "nameExplicit": false,
+      "name": "accounting_setup_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "budget_lines_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "nameExplicit": false,
+      "name": "cash_flow_opening_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "document_metadata_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "export_id",
+        "position"
+      ],
+      "nameExplicit": false,
+      "name": "export_invoices_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "document_id"
+      ],
+      "nameExplicit": false,
+      "name": "finance_document_contents_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "finance_document_contents"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "financial_plan_entries_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "columns": [
+        "issuer",
+        "audience",
+        "jti"
+      ],
+      "nameExplicit": false,
+      "name": "gateway_assertion_redemptions_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "series"
+      ],
+      "nameExplicit": false,
+      "name": "invoice_counters_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "invoice_counters"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "invoice_id",
+        "position"
+      ],
+      "nameExplicit": false,
+      "name": "invoice_lines_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "invoices_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "nameExplicit": false,
+      "name": "ledger_revisions_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "ledger_revisions"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "manual_payments_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "opportunity_id"
+      ],
+      "nameExplicit": false,
+      "name": "opportunities_awaiting_vat_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "opportunity_id"
+      ],
+      "nameExplicit": false,
+      "name": "opportunities_left_won_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "plan_items_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "price_list_items_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "recurring_templates_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "reminders_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "template_id",
+        "position"
+      ],
+      "nameExplicit": false,
+      "name": "template_lines_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "accounting_exports_order_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "budget_lines_order_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "document_metadata_order_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "financial_plan_entries_order_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "invoices_order_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "number"
+      ],
+      "nullsNotDistinct": false,
+      "name": "invoices_number_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "manual_payments_order_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "opportunities_awaiting_vat_order_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "opportunities_left_won_order_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "plan_items_order_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "price_list_items_order_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "recurring_templates_order_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "reminders_order_uk",
+      "entityType": "uniques",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "value": "length(\"actor_label\") between 1 and 500 and\n      length(\"actor_principal_id\") between 1 and 500 and\n      length(\"batch_number\") between 1 and 500 and\n      length(\"confirmation_evidence\") between 1 and 500 and\n      \"confirmed_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"confirmed_at\"::timestamptz) and\n      length(\"confirmed_by_label\") between 1 and 500 and\n      length(\"content\") between 0 and 2000000 and\n      \"created_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"created_at\"::timestamptz) and\n      length(\"file_name\") between 1 and 500 and\n      \"format\" in ('CSV','JSON','POHODA_XML') and\n      length(\"id\") between 1 and 500 and\n      \"issuer_ico\" ~ '^[0-9]{8}$' and\n      length(\"issuer_name\") between 1 and 500 and\n      \"schema_version\" = 'ontos-finance-export/1' and\n      length(\"sha256\") between 1 and 500 and\n      \"failed_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"failed_at\"::timestamptz) and\n      length(\"failed_by_label\") between 1 and 500 and\n      length(\"failure_reason\") between 1 and 500 and\n      \"handed_over_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"handed_over_at\"::timestamptz) and\n      length(\"handed_over_by_label\") between 1 and 500 and\n      \"status\" in ('PREPARED','HANDED_OVER','CONFIRMED_BY_ACCOUNTANT','FAILED') and\n      \"version\" between 1 and 9007199254740991",
+      "name": "accounting_exports_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "value": "length(\"issuer_city\") between 1 and 500 and\n      \"issuer_ico\" ~ '^[0-9]{8}$' and\n      length(\"issuer_street\") between 1 and 500 and\n      \"issuer_vat_id\" ~ '^CZ[0-9]{8,10}$' and\n      length(\"issuer_zip\") between 1 and 500 and\n      length(\"accountant\") between 1 and 500 and\n      length(\"product\") between 1 and 500 and\n      length(\"product_version\") between 1 and 500 and\n      length(\"transfer_format\") between 1 and 500 and\n      \"updated_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"updated_at\"::timestamptz) and\n      length(\"updated_by_label\") between 1 and 500",
+      "name": "accounting_setup_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "value": "length(\"actor_label\") between 1 and 500 and\n      length(\"actor_principal_id\") between 1 and 500 and\n      \"actual_manual_minor\" between 0 and 1000000000000 and\n      length(\"category\") between 1 and 500 and\n      length(\"cost_center\") between 1 and 500 and\n      length(\"explanation\") between 1 and 500 and\n      length(\"id\") between 1 and 500 and\n      \"kind\" in ('COST','REVENUE') and\n      \"period\" ~ '^[0-9]{4}-(0[1-9]|1[0-2])$' and\n      \"planned_minor\" between 0 and 1000000000000 and\n      jsonb_typeof(\"property_ref\") = 'object' and\n      (\"property_ref\" is null or (\"property_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"property_ref\"->>'resourceId'),0) > 0)) and\n      jsonb_typeof(\"unit_ref\") = 'object' and\n      (\"unit_ref\" is null or (\"unit_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"unit_ref\"->>'resourceId'),0) > 0)) and\n      \"updated_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"updated_at\"::timestamptz)",
+      "name": "budget_lines_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "value": "length(\"actor_label\") between 1 and 500 and\n      length(\"actor_principal_id\") between 1 and 500 and\n      \"confirmed_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"confirmed_at\"::timestamptz) and\n      \"opening_balance_minor\" between -1000000000000 and 1000000000000",
+      "name": "cash_flow_opening_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "value": "length(\"actor_label\") between 1 and 500 and\n      length(\"actor_principal_id\") between 1 and 500 and\n      length(\"file_name\") between 1 and 500 and\n      length(\"id\") between 1 and 500 and\n      length(\"invoice_resource_id\") between 1 and 500 and\n      length(\"mime_type\") between 1 and 500 and\n      length(\"sha256\") between 1 and 500 and\n      \"size_bytes\" between 1 and 9007199254740991 and\n      \"uploaded_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"uploaded_at\"::timestamptz)",
+      "name": "document_metadata_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "value": "\"position\" between 1 and 1000 and\n      length(\"invoice_resource_id\") between 1 and 500",
+      "name": "export_invoices_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "value": "length(\"id\") between 1 and 500 and\n      length(\"category\") between 1 and 500 and\n      \"currency\" = 'CZK' and\n      \"kind\" in ('COST','REVENUE') and\n      \"planned_minor\" between 0 and 1000000000000 and\n      jsonb_typeof(\"property_ref\") = 'object' and\n      (\"property_ref\" is null or (\"property_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"property_ref\"->>'resourceId'),0) > 0)) and\n      \"state\" in ('PLANNED','CANCELLED','CONFIRMED')",
+      "name": "financial_plan_entries_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "value": "\"last_number\" between 0 and 9007199254740991",
+      "name": "invoice_number_range",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "invoice_counters"
+    },
+    {
+      "value": "\"position\" between 1 and 200 and\n      length(\"description\") between 1 and 500 and\n      jsonb_typeof(\"discount\") = 'object' and\n      length(\"price_list_item_id\") between 1 and 500 and\n      length(\"product_id\") between 1 and 500 and\n      \"quantity\" between 1 and 1000000 and\n      \"unit_price_minor\" between 0 and 1000000000000 and\n      \"vat_rate\" between 0 and 100 and\n      length(\"vat_classification\") between 1 and 500 and\n      \"vat_treatment\" in ('EXEMPT','REVERSE_CHARGE','NON_PAYER') and\n      jsonb_typeof(\"tax_rule_revision_ref\") = 'object' and\n      (\"tax_rule_revision_ref\" is null or (\"tax_rule_revision_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"tax_rule_revision_ref\"->>'resourceId'),0) > 0)) and\n      (\"vat_treatment\" is null or (\"vat_rate\" = 0 and \"vat_classification\" is null)) and\n      (\"tax_rule_revision_ref\" is null or \"vat_classification\" is not null)",
+      "name": "invoice_lines_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "value": "length(\"id\") between 1 and 500 and\n      jsonb_typeof(\"contract_ref\") = 'object' and\n      (\"contract_ref\" is null or (\"contract_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"contract_ref\"->>'resourceId'),0) > 0)) and\n      jsonb_typeof(\"counterparty_ref\") = 'object' and\n      (\"counterparty_ref\" is null or (\"counterparty_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"counterparty_ref\"->>'resourceId'),0) > 0)) and\n      \"currency\" = 'CZK' and\n      \"direction\" in ('INCOMING','OUTGOING') and\n      length(\"document_number\") between 1 and 500 and\n      length(\"note\") between 1 and 500 and\n      jsonb_typeof(\"occupancy_ref\") = 'object' and\n      (\"occupancy_ref\" is null or (\"occupancy_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"occupancy_ref\"->>'resourceId'),0) > 0)) and\n      length(\"party_id\") between 1 and 500 and\n      jsonb_typeof(\"property_ref\") = 'object' and\n      (\"property_ref\" is null or (\"property_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"property_ref\"->>'resourceId'),0) > 0)) and\n      jsonb_typeof(\"task_ref\") = 'object' and\n      (\"task_ref\" is null or (\"task_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"task_ref\"->>'resourceId'),0) > 0)) and\n      \"total_minor\" between 1 and 1000000000000 and\n      jsonb_typeof(\"unit_ref\") = 'object' and\n      (\"unit_ref\" is null or (\"unit_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"unit_ref\"->>'resourceId'),0) > 0)) and\n      \"approved_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"approved_at\"::timestamptz) and\n      length(\"approved_by_label\") between 1 and 500 and\n      length(\"cost_center\") between 1 and 500 and\n      jsonb_typeof(\"payment_terms\") = 'object' and\n      \"prepared_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"prepared_at\"::timestamptz) and\n      length(\"prepared_by_label\") between 1 and 500 and\n      jsonb_typeof(\"prior_settlement\") = 'object' and\n      \"review_state\" = 'PREPARED' and\n      length(\"budget_category\") between 1 and 500 and\n      jsonb_typeof(\"corrects_invoice_ref\") = 'object' and\n      (\"corrects_invoice_ref\" is null or (\"corrects_invoice_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"corrects_invoice_ref\"->>'resourceId'),0) > 0)) and\n      length(\"counterparty_company_id\") between 1 and 500 and\n      jsonb_typeof(\"source_order\") = 'object' and\n      length(\"counterparty_name\") between 1 and 500 and\n      \"document_kind\" in ('STANDARD','ADVANCE','PARTIAL','FINAL','RECURRING') and\n      \"recurring_period\" ~ '^[0-9]{4}-(0[1-9]|1[0-2])$' and\n      length(\"recurring_template_id\") between 1 and 500 and\n      length(\"accounting_correlation\") between 1 and 500 and\n      \"accounting_sync_state\" in ('NOT_SYNCED','PENDING','SYNCED','FAILED') and\n      \"business_state\" in ('DRAFT','CONFIRMED','VOIDED') and\n      \"created_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"created_at\"::timestamptz) and\n      length(\"external_accounting_reference\") between 1 and 500 and\n      \"number\" ~ '^FV-[0-9]{4}-[0-9]{4,}$' and\n      length(\"opportunity_id\") between 1 and 500 and\n      \"paid_minor\" between 0 and 1000000000000 and\n      \"payment_state\" in ('UNPAID','PAID','PARTIALLY_PAID') and\n      \"subtotal_minor\" between 0 and 1000000000000 and\n      \"updated_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"updated_at\"::timestamptz) and\n      \"vat_minor\" between 0 and 1000000000000 and\n      jsonb_typeof(\"vat_recap\") = 'array' and jsonb_array_length(\"vat_recap\") <= 8",
+      "name": "invoices_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "value": "\"revision\" >= 0",
+      "name": "finance_revision_nonnegative",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "ledger_revisions"
+    },
+    {
+      "value": "length(\"actor_label\") between 1 and 500 and\n      length(\"actor_principal_id\") between 1 and 500 and\n      \"amount_minor\" between 1 and 1000000000000 and\n      length(\"id\") between 1 and 500 and\n      length(\"invoice_resource_id\") between 1 and 500 and\n      length(\"note\") between 1 and 500 and\n      \"recorded_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"recorded_at\"::timestamptz) and\n      \"source\" = 'IMPORT'",
+      "name": "manual_payments_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "value": "length(\"opportunity_id\") between 1 and 500 and\n      \"first_not_ready_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"first_not_ready_at\"::timestamptz)",
+      "name": "opportunities_awaiting_vat_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "value": "length(\"opportunity_id\") between 1 and 500 and\n      \"left_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"left_at\"::timestamptz) and\n      \"revision\" between 0 and 9007199254740991",
+      "name": "opportunities_left_won_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "value": "length(\"actor_label\") between 1 and 500 and\n      length(\"actor_principal_id\") between 1 and 500 and\n      \"amount_minor\" between 1 and 1000000000000 and\n      jsonb_typeof(\"contract_ref\") = 'object' and\n      (\"contract_ref\" is null or (\"contract_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"contract_ref\"->>'resourceId'),0) > 0)) and\n      \"created_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"created_at\"::timestamptz) and\n      \"currency\" = 'CZK' and\n      length(\"id\") between 1 and 500 and\n      \"kind\" in ('COST','REVENUE') and\n      length(\"note\") between 1 and 500 and\n      \"probability_percent\" between 1 and 100 and\n      length(\"project_name\") between 1 and 500 and\n      jsonb_typeof(\"property_ref\") = 'object' and\n      (\"property_ref\" is null or (\"property_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"property_ref\"->>'resourceId'),0) > 0)) and\n      length(\"title\") between 1 and 500 and\n      jsonb_typeof(\"unit_ref\") = 'object' and\n      (\"unit_ref\" is null or (\"unit_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"unit_ref\"->>'resourceId'),0) > 0)) and\n      \"updated_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"updated_at\"::timestamptz)",
+      "name": "plan_items_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "value": "length(\"actor_label\") between 1 and 500 and\n      length(\"actor_principal_id\") between 1 and 500 and\n      length(\"code\") between 1 and 500 and\n      length(\"id\") between 1 and 500 and\n      length(\"name\") between 1 and 500 and\n      length(\"unit\") between 1 and 500 and\n      \"unit_price_minor\" between 0 and 1000000000000 and\n      \"updated_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"updated_at\"::timestamptz) and\n      \"vat_rate\" between 0 and 100 and\n      length(\"vat_classification\") between 1 and 500 and\n      \"vat_treatment\" in ('EXEMPT','REVERSE_CHARGE','NON_PAYER') and\n      (\"vat_treatment\" is null or (\"vat_rate\" = 0 and \"vat_classification\" is null))",
+      "name": "price_list_items_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "value": "jsonb_typeof(\"contract_ref\") = 'object' and\n      (\"contract_ref\" is null or (\"contract_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"contract_ref\"->>'resourceId'),0) > 0)) and\n      length(\"counterparty_name\") between 1 and 500 and\n      jsonb_typeof(\"counterparty_ref\") = 'object' and\n      (\"counterparty_ref\" is null or (\"counterparty_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"counterparty_ref\"->>'resourceId'),0) > 0)) and\n      \"created_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"created_at\"::timestamptz) and\n      \"due_days\" between 1 and 90 and\n      length(\"id\") between 1 and 500 and\n      \"issue_day\" between 1 and 28 and\n      length(\"name\") between 1 and 500 and\n      jsonb_typeof(\"occupancy_ref\") = 'object' and\n      (\"occupancy_ref\" is null or (\"occupancy_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"occupancy_ref\"->>'resourceId'),0) > 0)) and\n      length(\"party_id\") between 1 and 500 and\n      jsonb_typeof(\"property_ref\") = 'object' and\n      (\"property_ref\" is null or (\"property_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"property_ref\"->>'resourceId'),0) > 0)) and\n      jsonb_typeof(\"unit_ref\") = 'object' and\n      (\"unit_ref\" is null or (\"unit_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"unit_ref\"->>'resourceId'),0) > 0))",
+      "name": "recurring_templates_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "value": "length(\"actor_label\") between 1 and 500 and\n      length(\"actor_principal_id\") between 1 and 500 and\n      \"created_at\" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' and isfinite(\"created_at\"::timestamptz) and\n      \"delivery_mode\" = 'EMAIL' and\n      length(\"id\") between 1 and 500 and\n      length(\"invoice_resource_id\") between 1 and 500 and\n      length(\"recipient\") between 1 and 500 and\n      \"status\" = 'QUEUED' and\n      length(\"text\") between 1 and 4000",
+      "name": "reminders_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "value": "\"position\" between 1 and 200 and\n      length(\"description\") between 1 and 500 and\n      jsonb_typeof(\"discount\") = 'object' and\n      length(\"price_list_item_id\") between 1 and 500 and\n      length(\"product_id\") between 1 and 500 and\n      \"quantity\" between 1 and 1000000 and\n      \"unit_price_minor\" between 0 and 1000000000000 and\n      \"vat_rate\" between 0 and 100 and\n      length(\"vat_classification\") between 1 and 500 and\n      \"vat_treatment\" in ('EXEMPT','REVERSE_CHARGE','NON_PAYER') and\n      jsonb_typeof(\"tax_rule_revision_ref\") = 'object' and\n      (\"tax_rule_revision_ref\" is null or (\"tax_rule_revision_ref\"->>'tenantId' is not distinct from \"tenant_id\"::text and coalesce(length(\"tax_rule_revision_ref\"->>'resourceId'),0) > 0)) and\n      (\"vat_treatment\" is null or (\"vat_rate\" = 0 and \"vat_classification\" is null)) and\n      (\"tax_rule_revision_ref\" is null or \"vat_classification\" is not null)",
+      "name": "template_lines_values_ck",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"accounting_exports\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"accounting_exports\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "accounting_exports_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"accounting_exports\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"accounting_exports\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "accounting_exports_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"accounting_exports\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"accounting_exports\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"accounting_exports\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"accounting_exports\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "accounting_exports_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"accounting_exports\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"accounting_exports\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "accounting_exports_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "accounting_exports"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"accounting_setup\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"accounting_setup\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "accounting_setup_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"accounting_setup\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"accounting_setup\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "accounting_setup_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"accounting_setup\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"accounting_setup\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"accounting_setup\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"accounting_setup\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "accounting_setup_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"accounting_setup\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"accounting_setup\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "accounting_setup_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "accounting_setup"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"budget_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"budget_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "budget_lines_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"budget_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"budget_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "budget_lines_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"budget_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"budget_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"budget_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"budget_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "budget_lines_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"budget_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"budget_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "budget_lines_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "budget_lines"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"cash_flow_opening\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"cash_flow_opening\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "cash_flow_opening_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"cash_flow_opening\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"cash_flow_opening\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "cash_flow_opening_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"cash_flow_opening\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"cash_flow_opening\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"cash_flow_opening\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"cash_flow_opening\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "cash_flow_opening_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"cash_flow_opening\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"cash_flow_opening\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "cash_flow_opening_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "cash_flow_opening"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"document_metadata\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"document_metadata\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "document_metadata_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"document_metadata\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"document_metadata\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "document_metadata_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"document_metadata\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"document_metadata\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"document_metadata\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"document_metadata\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "document_metadata_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"document_metadata\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"document_metadata\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "document_metadata_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "document_metadata"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"export_invoices\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"export_invoices\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "export_invoices_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"export_invoices\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"export_invoices\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "export_invoices_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"export_invoices\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"export_invoices\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"export_invoices\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"export_invoices\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "export_invoices_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"export_invoices\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"export_invoices\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "export_invoices_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "export_invoices"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"finance_document_contents\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"finance_document_contents\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "finance_billing_document_scope_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "finance_document_contents"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"finance_document_contents\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"finance_document_contents\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "finance_billing_document_scope_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "finance_document_contents"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"finance_document_contents\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"finance_document_contents\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"finance_document_contents\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"finance_document_contents\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "finance_billing_document_scope_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "finance_document_contents"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"finance_document_contents\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"finance_document_contents\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "finance_billing_document_scope_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "finance_document_contents"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"financial_plan_entries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"financial_plan_entries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "financial_plan_entries_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"financial_plan_entries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"financial_plan_entries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "financial_plan_entries_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"financial_plan_entries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"financial_plan_entries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"financial_plan_entries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"financial_plan_entries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "financial_plan_entries_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"financial_plan_entries\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"financial_plan_entries\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "financial_plan_entries_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "financial_plan_entries"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"invoice_counters\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoice_counters\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "invoice_counters_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "invoice_counters"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"invoice_counters\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoice_counters\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "invoice_counters_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "invoice_counters"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"invoice_counters\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoice_counters\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"invoice_counters\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoice_counters\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "invoice_counters_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "invoice_counters"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"invoice_counters\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoice_counters\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "invoice_counters_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "invoice_counters"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"invoice_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoice_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "invoice_lines_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"invoice_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoice_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "invoice_lines_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"invoice_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoice_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"invoice_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoice_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "invoice_lines_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"invoice_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoice_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "invoice_lines_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "invoice_lines"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"invoices\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoices\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "invoices_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"invoices\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoices\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "invoices_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"invoices\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoices\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"invoices\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoices\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "invoices_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"invoices\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"invoices\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "invoices_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "invoices"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"ledger_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"ledger_revisions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "ledger_revisions_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "ledger_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"ledger_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"ledger_revisions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "ledger_revisions_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "ledger_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"ledger_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"ledger_revisions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"ledger_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"ledger_revisions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "ledger_revisions_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "ledger_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"ledger_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"ledger_revisions\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "ledger_revisions_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "ledger_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"manual_payments\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"manual_payments\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "manual_payments_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"manual_payments\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"manual_payments\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "manual_payments_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"manual_payments\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"manual_payments\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"manual_payments\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"manual_payments\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "manual_payments_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"manual_payments\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"manual_payments\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "manual_payments_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "manual_payments"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"opportunities_awaiting_vat\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"opportunities_awaiting_vat\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "opportunities_awaiting_vat_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"opportunities_awaiting_vat\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"opportunities_awaiting_vat\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "opportunities_awaiting_vat_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"opportunities_awaiting_vat\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"opportunities_awaiting_vat\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"opportunities_awaiting_vat\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"opportunities_awaiting_vat\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "opportunities_awaiting_vat_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"opportunities_awaiting_vat\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"opportunities_awaiting_vat\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "opportunities_awaiting_vat_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "opportunities_awaiting_vat"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"opportunities_left_won\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"opportunities_left_won\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "opportunities_left_won_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"opportunities_left_won\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"opportunities_left_won\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "opportunities_left_won_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"opportunities_left_won\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"opportunities_left_won\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"opportunities_left_won\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"opportunities_left_won\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "opportunities_left_won_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"opportunities_left_won\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"opportunities_left_won\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "opportunities_left_won_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "opportunities_left_won"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"plan_items\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"plan_items\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "plan_items_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"plan_items\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"plan_items\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "plan_items_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"plan_items\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"plan_items\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"plan_items\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"plan_items\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "plan_items_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"plan_items\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"plan_items\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "plan_items_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "plan_items"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"price_list_items\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"price_list_items\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "price_list_items_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"price_list_items\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"price_list_items\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "price_list_items_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"price_list_items\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"price_list_items\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"price_list_items\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"price_list_items\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "price_list_items_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"price_list_items\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"price_list_items\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "price_list_items_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "price_list_items"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"recurring_templates\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"recurring_templates\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "recurring_templates_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"recurring_templates\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"recurring_templates\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "recurring_templates_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"recurring_templates\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"recurring_templates\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"recurring_templates\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"recurring_templates\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "recurring_templates_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"recurring_templates\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"recurring_templates\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "recurring_templates_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "recurring_templates"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"reminders\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"reminders\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "reminders_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"reminders\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"reminders\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "reminders_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"reminders\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"reminders\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"reminders\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"reminders\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "reminders_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"reminders\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"reminders\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "reminders_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "reminders"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"template_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"template_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "template_lines_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"finance_billing\".\"template_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"template_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "template_lines_insert",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"template_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"template_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": "\"finance_billing\".\"template_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"template_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "template_lines_update",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"template_lines\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"template_lines\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "template_lines_delete",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "template_lines"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "finance_states",
+      "entityType": "tables",
+      "schema": "finance_billing"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "finance_states"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "finance_states"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "finance_states"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "finance_states"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "finance_billing",
+      "table": "finance_states"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "legal_entity_id"
+      ],
+      "nameExplicit": false,
+      "name": "finance_states_pkey",
+      "entityType": "pks",
+      "schema": "finance_billing",
+      "table": "finance_states"
+    },
+    {
+      "value": "\"revision\" >= 0",
+      "name": "finance_billing_revision_nonnegative",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "finance_states"
+    },
+    {
+      "value": "jsonb_typeof(\"state\") = 'object'",
+      "name": "finance_billing_state_object",
+      "entityType": "checks",
+      "schema": "finance_billing",
+      "table": "finance_states"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"finance_billing\".\"finance_states\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"finance_billing\".\"finance_states\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "finance_billing_scope_select",
+      "entityType": "policies",
+      "schema": "finance_billing",
+      "table": "finance_states"
+    }
+  ],
+  "renames": []
+}

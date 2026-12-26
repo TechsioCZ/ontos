@@ -181,17 +181,17 @@ export const readRentReminders = Effect.fn('EmailSources.readRentReminders')(fun
     readonly reminder: unknown;
     readonly tenantId: string;
   }>`
-      select s.tenant_id::text as "tenantId", s.legal_entity_id::text as "legalEntityId", r as "reminder",
-        (select le.legal_name from core.legal_entities le
-          where le.legal_entity_id = s.legal_entity_id and le.tenant_id = s.tenant_id) as "legalName",
-        (select i->>'direction' from jsonb_array_elements(coalesce(s.state->'invoices', '[]'::jsonb)) i
-          where i->'ref'->>'resourceId' = r->>'invoiceResourceId' limit 1) as "invoiceDirection",
-        (select i->>'number' from jsonb_array_elements(coalesce(s.state->'invoices', '[]'::jsonb)) i
-          where i->'ref'->>'resourceId' = r->>'invoiceResourceId' limit 1) as "invoiceNumber"
-      from finance_billing.finance_states s, jsonb_array_elements(coalesce(s.state->'reminders', '[]'::jsonb)) r
+      select s.tenant_id::text as "tenantId", s.legal_entity_id::text as "legalEntityId",
+        jsonb_build_object('id',s.id,'invoiceResourceId',s.invoice_resource_id,'createdAt',s.created_at,
+          'deliveryMode',s.delivery_mode,'recipient',s.recipient,'text',s.text) as "reminder",
+        le.legal_name as "legalName", i.direction as "invoiceDirection", i.number as "invoiceNumber"
+      from finance_billing.reminders s
+      left join finance_billing.invoices i on i.tenant_id = s.tenant_id
+        and i.legal_entity_id = s.legal_entity_id and i.id = s.invoice_resource_id
+      left join core.legal_entities le on le.legal_entity_id = s.legal_entity_id and le.tenant_id = s.tenant_id
       where s.tenant_id = ${scope.tenantId}::uuid and s.legal_entity_id = ${scope.legalEntityId}::uuid
-        and r->>'id' in ${sql.in(reminderIds)}
-      order by r->>'createdAt', r->>'id'`;
+        and s.id in ${sql.in(reminderIds)}
+      order by s.created_at, s.id`;
   return yield* Effect.forEach(
     rows,
     Effect.fn('EmailSources.readRentReminder')(function* readReminder(row) {

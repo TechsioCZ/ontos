@@ -1,30 +1,44 @@
-import { OperationContextUnavailable } from '@app/core-runtime';
-import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { defineScopedRoutine, OperationContextUnavailable } from '@app/core-runtime';
+import type { OperationalScope, ReadServiceFactory, ScopedRoutineInvoker } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
-import { Clock, DateTime, Effect, Predicate, Ref, Schema, SchemaIssue } from 'effect';
+import { Clock, Effect, Predicate, Ref, Schema, SchemaIssue } from 'effect';
 import { FinanceConflict, FinancePersistenceUnavailable } from '../../shared/actions/apply-command.ts';
 import { FinanceStateSchema } from '../../shared/apis/records.ts';
 import type { FinanceState } from '../../shared/apis/records.ts';
-import { financeDocumentContents, financeStates } from '../database/schema.ts';
+import { financeDocumentContents, ledgerRevisions } from '../database/schema.ts';
 
-/* The scoped adapter stays apart from pure transitions so the worker bundle never imports request-time Core. */
+import { recordChanges } from './record-changes.ts';
+import type { RecordSelection } from './record-changes.ts';
+
 type Transaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
-type EncodedState = typeof FinanceStateSchema.Encoded;
-export interface StateRow {
-  readonly revision: number;
-  readonly state: EncodedState;
-}
-interface RevisionRow {
-  readonly revision: number;
-}
-interface StatePersistence {
-  readonly insert: (state: EncodedState) => Effect.Effect<readonly RevisionRow[], FinancePersistenceUnavailable>;
-  readonly load: Effect.Effect<StateRow | undefined, FinancePersistenceUnavailable>;
-  readonly update: (
-    state: EncodedState,
-    revision: number,
-  ) => Effect.Effect<readonly RevisionRow[], FinancePersistenceUnavailable>;
-}
+const revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const financeModuleKey = 'finance.billing';
+const scopeParameters = [
+  { source: 'tenantId', type: 'uuid' },
+  { source: 'legalEntityId', type: 'uuid' },
+] as const;
+export const readRecordsRoutine = defineScopedRoutine({
+  name: 'read_records',
+  ownerModuleKey: financeModuleKey,
+  parameters: [
+    ...scopeParameters,
+    { nullable: true, source: 'input', type: 'text[]' },
+    { nullable: true, source: 'input', type: 'text' },
+    { nullable: true, source: 'input', type: 'text' },
+  ],
+  resultSchema: Schema.Struct({ revision, state: Schema.Unknown }),
+  routineKey: 'finance-billing.read-records',
+  schema: 'finance_billing',
+});
+export const commitRecordsRoutine = defineScopedRoutine({
+  name: 'commit_records',
+  ownerModuleKey: financeModuleKey,
+  parameters: [...scopeParameters, { source: 'input', type: 'integer' }, { source: 'input', type: 'jsonb' }],
+  resultSchema: Schema.Struct({ revision }),
+  routineKey: 'finance-billing.commit-records',
+  schema: 'finance_billing',
+});
+export type RecordsSnapshot = typeof readRecordsRoutine.resultSchema.Type;
 const conflict = (reason: string) => new FinanceConflict({ code: 'finance_conflict', reason });
 const unavailable = (cause?: Error) =>
   Object.defineProperty(
@@ -80,13 +94,13 @@ const warnUndecodableState = Effect.fn('Finance.warnUndecodableState')(function*
   yield* Effect.logWarning("A company's stored finance ledger does not decode; the read answers unavailable").pipe(
     Effect.annotateLogs({
       company: scope.legalEntityId ?? null,
-      document: 'finance_billing.finance_states.state',
+      document: 'finance_billing.read_records',
       failures,
       issues: formatStoredIssues(error.issue).issues.map((issue) => ({
         path: (issue.path ?? []).map(pathSegment).join('.'),
         reason: storedReason(issue.message),
       })),
-      module: 'finance.billing',
+      module: financeModuleKey,
       tenant: scope.tenantId,
     }),
   );
@@ -97,7 +111,7 @@ const warnUndecodableState = Effect.fn('Finance.warnUndecodableState')(function*
  * company in the WARN a read writes when the stored ledger does not decode.
  */
 export const decodeFinanceState = Effect.fn('Finance.decodeState')(function* decodeFinanceState(
-  row: StateRow | undefined,
+  row: RecordsSnapshot | undefined,
   scope?: Pick<OperationalScope, 'legalEntityId' | 'tenantId'>,
 ) {
   if (row === undefined) {
@@ -109,30 +123,34 @@ export const decodeFinanceState = Effect.fn('Finance.decodeState')(function* dec
       } satisfies FinanceState,
     };
   }
-  const state = yield* Schema.decodeEffect(FinanceStateSchema)(row.state).pipe(
+  const state = yield* Schema.decodeUnknownEffect(FinanceStateSchema)(row.state).pipe(
     Effect.tapError((error) => (scope === undefined ? Effect.void : warnUndecodableState(scope, error))),
     Effect.mapError(unavailable),
   );
   return { revision: row.revision, state };
 });
 
-export const financeStateRepository = (persistence: StatePersistence) => ({
-  load: () => persistence.load.pipe(Effect.flatMap(decodeFinanceState)),
-  save: Effect.fn('Finance.save')(function* save(state: FinanceState, expectedRevision: number) {
-    const encoded = yield* Schema.encodeEffect(FinanceStateSchema)(state).pipe(Effect.mapError(unavailable));
-    const updated = yield* persistence.update(encoded, expectedRevision);
-    const [row] = updated;
-    if (row !== undefined) {
-      return row.revision;
-    }
-    if (expectedRevision === 0) {
-      const [created] = yield* persistence.insert(encoded);
-      if (created !== undefined) {
-        return created.revision;
-      }
-    }
+export const readRecords = (transaction: ScopedRoutineInvoker, selection: RecordSelection = {}) =>
+  transaction
+    .invoke(readRecordsRoutine, [selection.sections ?? null, selection.invoiceId ?? null, selection.documentId ?? null])
+    .pipe(
+      Effect.mapError(unavailable),
+      Effect.map(([row]) => row),
+    );
+
+export const commitRecords = Effect.fn('Finance.commitRecords')(function* commitRecords(
+  transaction: ScopedRoutineInvoker,
+  before: { readonly revision: number; readonly state: FinanceState },
+  after: FinanceState,
+) {
+  const changes = yield* recordChanges(before.state, after).pipe(Effect.mapError(unavailable));
+  const [saved] = yield* transaction
+    .invoke(commitRecordsRoutine, [before.revision, changes])
+    .pipe(Effect.mapError(unavailable));
+  if (saved === undefined) {
     return yield* conflict('stale_revision');
-  }),
+  }
+  return saved.revision;
 });
 
 export interface StoredDocument {
@@ -155,20 +173,6 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
       }),
     );
   }
-  const scopeWhere = and(eq(financeStates.tenantId, scope.tenantId), eq(financeStates.legalEntityId, legalEntityId));
-  /** The stored row, still encoded: a read decodes it after its transaction commits. */
-  const loadStateRow = transaction
-    .select({
-      revision: financeStates.revision,
-      state: financeStates.state,
-    })
-    .from(financeStates)
-    .where(scopeWhere)
-    .limit(1)
-    .pipe(
-      Effect.mapError(unavailable),
-      Effect.map(([row]): StateRow | undefined => row),
-    );
   const documents = {
     loadDocument: (documentId: string) =>
       transaction
@@ -195,41 +199,19 @@ export const persistenceService = (transaction: Transaction, scope: OperationalS
   };
   return Effect.succeed({
     ...documents,
-    loadStateRow: () => loadStateRow,
-    ...financeStateRepository({
-      insert: (state) =>
-        DateTime.now.pipe(
-          Effect.flatMap((now) =>
-            transaction
-              .insert(financeStates)
-              .values({
-                legalEntityId,
-                revision: 1,
-                state,
-                tenantId: scope.tenantId,
-                updatedAt: DateTime.toDateUtc(now),
-              })
-              .onConflictDoNothing()
-              .returning({ revision: financeStates.revision })
-              .pipe(Effect.mapError(unavailable)),
-          ),
+    currentRevision: () =>
+      transaction
+        .select({ revision: ledgerRevisions.revision })
+        .from(ledgerRevisions)
+        .where(and(eq(ledgerRevisions.tenantId, scope.tenantId), eq(ledgerRevisions.legalEntityId, legalEntityId)))
+        .pipe(
+          Effect.mapError(unavailable),
+          Effect.map(([row]) => row?.revision ?? 0),
         ),
-      load: loadStateRow,
-      update: (state, revision) =>
-        DateTime.now.pipe(
-          Effect.flatMap((now) =>
-            transaction
-              .update(financeStates)
-              .set({
-                revision: revision + 1,
-                state,
-                updatedAt: DateTime.toDateUtc(now),
-              })
-              .where(and(scopeWhere, eq(financeStates.revision, revision)))
-              .returning({ revision: financeStates.revision })
-              .pipe(Effect.mapError(unavailable)),
-          ),
-        ),
-    }),
+    load: (selection?: RecordSelection) =>
+      readRecords(transaction, selection).pipe(Effect.flatMap((row) => decodeFinanceState(row, scope))),
+    save: (state: FinanceState, before: { readonly revision: number; readonly state: FinanceState }) =>
+      commitRecords(transaction, before, state),
+    snapshot: (selection?: RecordSelection) => readRecords(transaction, selection),
   });
 };

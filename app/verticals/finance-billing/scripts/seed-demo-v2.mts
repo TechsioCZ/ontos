@@ -8,6 +8,7 @@
 // Idempotent: a state already carrying the seed marker is left alone unless --force.
 import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
 import { alignRentalTemplates } from './align-rental-templates.ts';
+import { recordChanges } from '../src/services/record-changes.ts';
 import { PgClient } from '@effect/sql-pg';
 import { Config, Console, DateTime, Effect, FileSystem, Layer, Path, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -59,13 +60,13 @@ const seed = Effect.fn('Finance.seedDemoV2')(function* seedDemoV2(LEGAL_ENTITY: 
   const path = yield* Path.Path;
   const crypto = yield* SecureRandom.SecureRandom;
   const rows = yield* sql<{ readonly revision: number; readonly state: unknown }>`
-    select revision, state from finance_billing.finance_states
-    where tenant_id = ${TENANT} and legal_entity_id = ${LEGAL_ENTITY}`;
+    select revision,state from finance_billing.read_records(${TENANT},${LEGAL_ENTITY})`;
   const [existing] = rows;
   let state: FinanceState =
     existing === undefined
       ? { financialPlanEntries: [], invoices: [] }
       : yield* Schema.decodeUnknownEffect(FinanceStateSchema)(existing.state);
+  const before = state;
   if (!FORCE && state.invoices.some((invoice) => invoice.note?.includes(MARKER) === true)) {
     return yield* Console.log(`Finance demo-v2 seed already present in ${LEGAL_ENTITY}; use --force to add it again.`);
   }
@@ -434,20 +435,15 @@ const seed = Effect.fn('Finance.seedDemoV2')(function* seedDemoV2(LEGAL_ENTITY: 
     ),
   });
 
-  const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(FinanceStateSchema))(state);
+  const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+    yield* recordChanges(before, state),
+  );
   yield* sql.withTransaction(
     Effect.gen(function* save() {
-      if (existing === undefined) {
-        yield* sql`insert into finance_billing.finance_states (tenant_id, legal_entity_id, revision, state)
-          values (${TENANT}, ${LEGAL_ENTITY}, 1, ${encoded}::jsonb)`;
-      } else {
-        const updated = yield* sql`update finance_billing.finance_states
-          set state = ${encoded}::jsonb, revision = revision + 1, updated_at = now()
-          where tenant_id = ${TENANT} and legal_entity_id = ${LEGAL_ENTITY} and revision = ${existing.revision}
-          returning revision`;
-        if (updated.length === 0) {
-          return yield* new DemoSeedRejected({ reason: 'finance state changed concurrently; run the seed again' });
-        }
+      const updated =
+        yield* sql`select revision from finance_billing.commit_records(${TENANT},${LEGAL_ENTITY},${existing?.revision ?? 0},${encoded}::jsonb)`;
+      if (updated.length === 0) {
+        return yield* new DemoSeedRejected({ reason: 'finance records changed concurrently; run the seed again' });
       }
       return yield* Effect.forEach(
         writes,

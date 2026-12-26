@@ -1,11 +1,9 @@
-import { defineScopedRoutine } from '@app/core-runtime';
+import { commitRecords, decodeFinanceState, readRecords } from '../services/finance-records.ts';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
-import { Context, DateTime, Duration, Effect, Option, Schema } from 'effect';
+import { Context, DateTime, Duration, Effect, Option } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { FinanceError } from '../../shared/actions/apply-command.ts';
-import { FinanceConflict, FinancePersistenceUnavailable } from '../../shared/actions/apply-command.ts';
-import { FinanceStateSchema } from '../../shared/apis/records.ts';
 import type { FinanceState, Invoice, OpportunityAwaitingVat, OpportunityLeftWon } from '../../shared/apis/records.ts';
 import type { CreateInvoiceFromOpportunityCommand } from '../../shared/outbox-consumers/opportunity-won-invoice.ts';
 import { FinanceTaxRates } from '../integrations/tax-rates.ts';
@@ -14,34 +12,6 @@ import { writeFinanceStaffEntriesForWorker } from '../services/finance-staff-ind
 import type { StaffLedger } from '../services/finance-staff-index.service.ts';
 import { transitionFinance } from '../services/persistence.service.ts';
 import type { FinanceValidators } from '../services/persistence.service.ts';
-
-const ownerModuleKey = 'finance.billing';
-const RevisionSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-
-export const readFinanceStateForWorkerRoutine = defineScopedRoutine({
-  name: 'read_finance_state_for_worker',
-  ownerModuleKey,
-  parameters: [
-    { source: 'tenantId', type: 'uuid' },
-    { source: 'legalEntityId', type: 'uuid' },
-  ],
-  resultSchema: Schema.Struct({ revision: RevisionSchema, state: Schema.Unknown }),
-  routineKey: 'finance-billing.read-finance-state-for-worker',
-  schema: 'finance_billing',
-});
-export const saveFinanceStateForWorkerRoutine = defineScopedRoutine({
-  name: 'save_finance_state_for_worker',
-  ownerModuleKey,
-  parameters: [
-    { source: 'tenantId', type: 'uuid' },
-    { source: 'legalEntityId', type: 'uuid' },
-    { source: 'input', type: 'integer' },
-    { source: 'input', type: 'jsonb' },
-  ],
-  resultSchema: Schema.Struct({ revision: RevisionSchema }),
-  routineKey: 'finance-billing.save-finance-state-for-worker',
-  schema: 'finance_billing',
-});
 
 /** The invocation a won message runs for: the one that marked the opportunity won, under its release. */
 export interface OpportunityWonOriginator {
@@ -80,16 +50,6 @@ const workerValidators = Effect.fn('Finance.opportunityWorkerValidators')(functi
   } satisfies FinanceValidators;
 });
 
-const unavailable = (cause: unknown) =>
-  Object.defineProperty(
-    new FinancePersistenceUnavailable({
-      code: 'finance_persistence_unavailable',
-      reason: 'Finance persistence is temporarily unavailable',
-    }),
-    'cause',
-    { value: cause },
-  );
-
 /**
  * How long a ledger remembers an opportunity that left WON before its invoice was drafted: longer than this worker
  * retries a won delivery at all (100 attempts, at most a day apart), so no older won message can outlive the record.
@@ -106,14 +66,13 @@ const AWAITING_VAT_MAX_RECORDS = 1000;
 const readLedger = Effect.fn('Finance.readOpportunityLedger')(function* readLedger(
   scope: OutboxWorkerLegalEntityScope,
 ): Effect.fn.Return<Option.Option<{ readonly revision: number; readonly state: FinanceState }>, FinanceError> {
-  const [row] = yield* scope.routineInvoker
-    .invoke(readFinanceStateForWorkerRoutine, [])
-    .pipe(Effect.mapError(unavailable));
+  const row = yield* readRecords(scope.routineInvoker, {
+    sections: ['invoices', 'opportunitiesAwaitingVat', 'opportunitiesLeftWon'],
+  });
   if (row === undefined) {
     return Option.none();
   }
-  const state = yield* Schema.decodeUnknownEffect(FinanceStateSchema)(row.state).pipe(Effect.mapError(unavailable));
-  return Option.some({ revision: row.revision, state });
+  return Option.some(yield* decodeFinanceState(row, scope));
 });
 
 /**
@@ -125,14 +84,8 @@ const saveLedger = Effect.fn('Finance.saveOpportunityLedger')(function* saveLedg
   before: StaffLedger,
   state: FinanceState,
 ): Effect.fn.Return<void, FinanceError, CoreSearchStaffWriters> {
-  const encoded = yield* Schema.encodeEffect(FinanceStateSchema)(state).pipe(Effect.mapError(unavailable));
-  const [saved] = yield* scope.routineInvoker
-    .invoke(saveFinanceStateForWorkerRoutine, [before.revision, encoded])
-    .pipe(Effect.mapError(unavailable));
-  if (saved === undefined) {
-    return yield* new FinanceConflict({ code: 'finance_conflict', reason: 'stale_revision' });
-  }
-  return yield* writeFinanceStaffEntriesForWorker(scope, before, { revision: saved.revision, state });
+  const revision = yield* commitRecords(scope.routineInvoker, before, state);
+  return yield* writeFinanceStaffEntriesForWorker(scope, before, { revision, state });
 });
 
 /**

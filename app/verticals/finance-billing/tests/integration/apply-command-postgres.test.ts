@@ -21,7 +21,7 @@ import { HttpServerRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import { ApplyCommandPayloadSchema, FinanceConflict } from '../../shared/actions/apply-command.ts';
 import { prepareApplyCommandServices } from '../../src/actions/apply-command.action.ts';
-import { financeStates } from '../../src/database/schema.ts';
+import { ledgerRevisions } from '../../src/database/schema.ts';
 import type { FinanceValidators } from '../../src/services/persistence.service.ts';
 import { FinanceReferenceValidators } from '../../src/services/reference-validation.ts';
 import { FinanceTaxRatesBaseline } from '../support/finance-tax-rates.ts';
@@ -46,7 +46,7 @@ const nativePreparation = Effect.scoped(
     const client = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
       Effect.provideService(Reactivity.Reactivity, reactivity),
     );
-    const database = yield* makeWithDefaults({ relations: defineRelations({ financeStates }) }).pipe(
+    const database = yield* makeWithDefaults({ relations: defineRelations({ ledgerRevisions }) }).pipe(
       Effect.provideService(PgClient.PgClient, client),
     );
     const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
@@ -140,13 +140,13 @@ const nativePreparation = Effect.scoped(
           insideTransaction = true;
           const scoped = yield* installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
           const services = yield* factory(scoped, scope, context.compositionRevision);
-          const revision = yield* services.save(services.prepared.transition.state, payload.expectedRevision);
+          const revision = yield* services.save(services.prepared.transition.state, services.prepared.current);
           expect(revision).toBe(1);
           const current = yield* services.load();
           expect(current.revision).toBe(1);
           expect(current.state.invoices[0]?.documentNumber).toBe('PREPARATION-REGRESSION');
           const stale = yield* services
-            .save(services.prepared.transition.state, payload.expectedRevision)
+            .save(services.prepared.transition.state, services.prepared.current)
             .pipe(Effect.flip);
           expect(Schema.is(FinanceConflict)(stale)).toBe(true);
           for (const changedScope of [

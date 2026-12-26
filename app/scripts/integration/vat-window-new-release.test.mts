@@ -25,7 +25,7 @@ import { makeTestDatabaseFromClient, makeTestPgClient } from '../../packages/cor
 import { FinanceStateSchema } from '../../verticals/finance-billing/shared/apis/records.ts';
 import type { FinanceState } from '../../verticals/finance-billing/shared/apis/records.ts';
 import { InvoiceRefSchema } from '../../verticals/finance-billing/shared/resources/invoice.ts';
-import { decodeFinanceState } from '../../verticals/finance-billing/src/services/finance-state-repository.ts';
+import { decodeFinanceState } from '../../verticals/finance-billing/src/services/finance-records.ts';
 import {
   OrderIdSchema,
   OrderSchema,
@@ -269,7 +269,7 @@ const checkLedger = Effect.fn('VatWindow.ledger')(function* checkLedger(report: 
     readonly state: unknown;
   }>(
     `select revision, state
-       from finance_billing.finance_states where tenant_id = $1 and legal_entity_id = $2`,
+       from finance_billing.read_records($1,$2)`,
     [report.tenantId, report.companyId],
   );
   const { revision, state } = yield* decodeFinanceState(Schema.decodeUnknownSync(RowSchema)(row));

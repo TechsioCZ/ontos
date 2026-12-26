@@ -262,6 +262,16 @@ export const grantSharedRuntimeRole = (
         }),
       { concurrency: 1, discard: true },
     );
+    // The blanket grant must not reopen the retired recovery copy. Remove with drop-retired-finance-states.
+    if (
+      (yield* exists(client, tableExistsQuery, 'finance_billing.ledger_revisions')) &&
+      (yield* exists(client, tableExistsQuery, 'finance_billing.finance_states'))
+    ) {
+      yield* query(
+        client,
+        `revoke insert, update, delete, truncate on table finance_billing.finance_states from public, ${runtimeRoleList}`,
+      );
+    }
     yield* Effect.forEach(
       SHARED_RUNTIME_REVOKED_SEQUENCES,
       (sequence) =>

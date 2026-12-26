@@ -12,11 +12,7 @@ import {
 import type { AgentGrantWritePolicy } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
-import { scriptedPgClientLayer } from '@app/core-runtime/testing/scripted-pg-client';
 import { GatewayPrincipalVerifierConfiguration } from '@app/gateway-principal-verifier/server';
-import { and, eq } from 'drizzle-orm';
-import { Reactivity } from 'effect/reactivity';
 import type { ApplyCommandPayload } from '../../shared/actions/apply-command.ts';
 import type { FinanceState, Invoice } from '../../shared/apis/records.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
@@ -25,7 +21,6 @@ import { transitionFinance } from '../../src/services/persistence.service.ts';
 import type { FinanceValidators } from '../../src/services/persistence.service.ts';
 import { FinanceReferenceValidators } from '../../src/services/reference-validation.ts';
 import { financeBillingRegistration } from '../../vertical.registration.ts';
-import { financeStates } from '../../src/database/schema.ts';
 import { FinanceTaxRatesBaseline } from '../support/finance-tax-rates.ts';
 
 const principal = {
@@ -94,11 +89,7 @@ const profileActionGrants = (writePolicy: AgentGrantWritePolicy) =>
     tenantId: principal.tenantId,
     writePolicy,
   }).filter((relationship) => relationship.resource?.objectType === 'action_grant');
-const queryCompilationLayer = scriptedPgClientLayer(Effect.die('Query compilation must not acquire SQL')).pipe(
-  Layer.provide(Reactivity.layer),
-);
-
-it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, queryCompilationLayer, FinanceTaxRatesBaseline))(
+it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, FinanceTaxRatesBaseline))(
   'Finance command authorization',
   (suite) => {
     suite.effect('executes an API-key principal through the real Action when native execute is allowed', () =>
@@ -118,23 +109,6 @@ it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, queryCompila
             resourceId: principal.authBindingId,
           },
         );
-        // Compile the exact owner SELECT with the native Drizzle driver. This client never executes:
-        // the registered preparation below runs that SQL through Core's read-only snapshot fixture.
-        const queryBuilder = yield* testCoreDatabase;
-        const snapshotQuery = queryBuilder
-          .select({
-            revision: financeStates.revision,
-            state: financeStates.state,
-          })
-          .from(financeStates)
-          .where(
-            and(
-              eq(financeStates.tenantId, principal.tenantId),
-              eq(financeStates.legalEntityId, principal.legalEntityId),
-            ),
-          )
-          .limit(1)
-          .toSQL();
         const harness = yield* makeActionTestHarness({
           access: 'allowed',
           ownerRegistration: financeBillingRegistration,
@@ -142,27 +116,32 @@ it.layer(Layer.mergeAll(unusedProductionServices, NodeCrypto.layer, queryCompila
             {
               execute: ({ params, scope }) => {
                 expect(scope).toEqual({ legalEntityId: principal.legalEntityId, tenantId: principal.tenantId });
-                expect(params).toEqual(snapshotQuery.params);
+                expect(params).toEqual([principal.tenantId, principal.legalEntityId, ['invoices'], null, null]);
                 return Effect.succeed([{ revision: 0, state: { financialPlanEntries: [], invoices: [] } }]);
               },
-              sql: snapshotQuery.sql,
+              sql: 'select * from "finance_billing"."read_records"($1::uuid, $2::uuid, $3::text[], $4::text, $5::text)',
             },
           ],
           services: [
             bindActionTestServices(applyCommandAction, {
+              currentRevision: unused,
               load: () =>
                 Effect.succeed({
                   revision: 0,
                   state: { financialPlanEntries: [], invoices: [] },
                 }),
               loadDocument: unused,
-              loadStateRow: unused,
-              prepared: { payload, transition },
-              save: (state, revision) =>
+              prepared: {
+                current: { revision: 0, state: { financialPlanEntries: [], invoices: [] } },
+                payload,
+                transition,
+              },
+              save: (state, { revision }) =>
                 Effect.sync(() => {
                   saved.push(state);
                   return revision + 1;
                 }),
+              snapshot: unused,
               writeDocument: () => Effect.void,
               writeStaffEntries: (before, after) =>
                 Effect.sync(() => {

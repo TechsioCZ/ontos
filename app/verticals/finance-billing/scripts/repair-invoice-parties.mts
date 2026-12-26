@@ -1,4 +1,5 @@
 // Idempotent, company-scoped identity repair only. Never reseeds or changes money/payment/export snapshots.
+import { recordChanges } from '../src/services/record-changes.ts';
 import { PgClient } from '@effect/sql-pg';
 import { NodeRuntime } from '@effect/platform-node';
 import { Config, Console, Effect, Layer, Schema } from 'effect';
@@ -24,8 +25,7 @@ const program = Effect.gen(function* repair() {
   yield* sql.withTransaction(
     Effect.gen(function* transaction() {
       const [row] = yield* sql<{ revision: number; state: unknown }>`
-      select revision, state from finance_billing.finance_states
-      where tenant_id=${tenant} and legal_entity_id=${entity}`;
+      select revision,state from finance_billing.read_records(${tenant},${entity})`;
       if (row === undefined) {
         return yield* new InvoicePartyRepairRejected({ reason: 'Missing Nájempark finance state' });
       }
@@ -54,12 +54,11 @@ const program = Effect.gen(function* repair() {
         yield* Console.log('Invoice Party links already complete; no write.');
         return yield* Effect.void;
       }
-      const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(FinanceStateSchema))({ ...state, invoices });
-      const updated = yield* sql`
-      update finance_billing.finance_states
-      set state=${encoded}::jsonb, revision=revision+1, updated_at=now()
-      where tenant_id=${tenant} and legal_entity_id=${entity} and revision=${row.revision}
-      returning revision`;
+      const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+        yield* recordChanges(state, { ...state, invoices }),
+      );
+      const updated =
+        yield* sql`select revision from finance_billing.commit_records(${tenant},${entity},${row.revision},${encoded}::jsonb)`;
       if (updated.length !== 1) {
         return yield* new InvoicePartyRepairRejected({
           reason: 'Concurrent finance change; retry scoped identity repair',

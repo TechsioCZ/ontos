@@ -1,5 +1,8 @@
 // @effect-diagnostics strictEffectProvide:off -- The test captures the worker's log lines with its own Logger layer; expires: 2027-03-31.
+import { commitRecordsRoutine } from '../../src/services/finance-records.ts';
+import { applyOpportunityChanges, decodeOpportunitySave } from '../support/opportunity-records.ts';
 import { NodeCrypto } from '@effect/platform-node';
+import { ScopedRoutineInvocationError } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@app/core-runtime';
 import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
@@ -25,7 +28,6 @@ import {
 import {
   OpportunityInvoiceLedger,
   opportunityInvoiceLedgerLive,
-  saveFinanceStateForWorkerRoutine,
 } from '../../src/workers/opportunity-invoice-ledger.ts';
 import { baselineVatChoices, testTaxRuleRevisionRef } from '../support/finance-tax-rates.ts';
 import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
@@ -92,13 +94,12 @@ const wonPayload = (vatRate: number, when?: WonOn) =>
   Schema.decodeEffect(OutboxPayloadSchema)(wonMessage(vatRate, when));
 
 /** One company's finance ledger, saved with a revision check exactly like the worker routines. */
-const SaveParametersSchema = Schema.Tuple([Schema.Int, Schema.Unknown]);
 
 /** The stored ledger row: its revision, how often a delivery saved it, and its encoded finance state. */
 interface StoredLedger {
   revision: number;
   saves: number;
-  state: unknown;
+  state: typeof FinanceStateSchema.Encoded;
 }
 
 const makeLedger = (company: string = legalEntityId, keepsLedger = true) => {
@@ -115,8 +116,8 @@ const makeLedger = (company: string = legalEntityId, keepsLedger = true) => {
         if (!keepsLedger) {
           return Effect.succeed([]);
         }
-        if (routine.routineKey === saveFinanceStateForWorkerRoutine.routineKey) {
-          const [expected, state] = Schema.decodeUnknownSync(SaveParametersSchema)(parameters);
+        if (routine.routineKey === commitRecordsRoutine.routineKey) {
+          const [expected, state] = applyOpportunityChanges(ledger.state, decodeOpportunitySave(parameters));
           if (expected !== ledger.revision) {
             return Effect.succeed([]);
           }
@@ -359,6 +360,40 @@ it.layer(workerServices)('How Core settles a won opportunity the worker cannot d
       const { scope } = makeLedger();
       const tax = taxAnswering(() => ({ ...baselineVatChoices(tenantId, '2026-11-02'), rates: [] }));
       expect(yield* settleFirstAttempt(scope, tax, wonMessage(21))).toEqual({ dead: 0, retried: 1, succeeded: 0 });
+    }),
+  );
+
+  suite.effect('a retired worker routine leaves the win pending and redelivery drafts exactly once', () =>
+    Effect.gen(function* retiredRoutine() {
+      const { invoices, scope } = makeLedger();
+      const tax = taxAnswering(() => baselineVatChoices(tenantId, '2026-11-02'));
+      const blocked: OutboxWorkerLegalEntityScope = {
+        ...scope,
+        routineInvoker: {
+          invoke: (routine) =>
+            Effect.fail(
+              new ScopedRoutineInvocationError({
+                code: 'scoped_routine_invocation_failed',
+                constraint: Option.none(),
+                ownerModuleKey: routine.ownerModuleKey,
+                postgresCode: Option.some('42883'),
+                reason: 'Routine no longer exists',
+                routineKey: routine.routineKey,
+              }),
+            ),
+        },
+      };
+      const message = wonMessage(21);
+      expect(yield* settleFirstAttempt(blocked, tax, message)).toEqual({ dead: 0, retried: 1, succeeded: 0 });
+      expect(invoices()).toEqual([]);
+      for (const attemptNumber of [2, 3]) {
+        expect(yield* settleFirstAttempt(scope, tax, message, attemptNumber)).toEqual({
+          dead: 0,
+          retried: 0,
+          succeeded: 1,
+        });
+      }
+      expect(invoices().map((invoice) => invoice.opportunityId)).toEqual([opportunityId]);
     }),
   );
 

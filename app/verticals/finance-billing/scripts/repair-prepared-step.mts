@@ -6,6 +6,7 @@
 //   node --env-file=.env verticals/finance-billing/scripts/repair-prepared-step.mts [--apply]
 //
 // Idempotent: invoices that already have `preparedAt` are skipped. Without --apply it only lists what would change.
+import { recordChanges } from '../src/services/record-changes.ts';
 import { PgClient } from '@effect/sql-pg';
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Config, Console, Effect, Layer, Schema } from 'effect';
@@ -57,7 +58,7 @@ const repair = Effect.fn('Finance.repairPreparedStep')(function* repairPreparedS
     legal_entity_id: string;
     revision: number;
     state: unknown;
-  }>`select legal_entity_id, revision, state from finance_billing.finance_states where tenant_id=${TENANT}`;
+  }>`select l.legal_entity_id, r.revision, r.state from finance_billing.ledger_revisions l cross join lateral finance_billing.read_records(l.tenant_id,l.legal_entity_id,array['invoices']) r where l.tenant_id=${TENANT}`;
   yield* Effect.forEach(
     rows,
     (row) =>
@@ -74,9 +75,11 @@ const repair = Effect.fn('Finance.repairPreparedStep')(function* repairPreparedS
         if (!apply || targets.length === 0) {
           return yield* Effect.void;
         }
-        const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(FinanceStateSchema))(withPreparedStep(state));
+        const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+          yield* recordChanges(state, withPreparedStep(state)),
+        );
         const updated =
-          yield* sql`update finance_billing.finance_states set state=${encoded}::jsonb,revision=revision+1,updated_at=now() where tenant_id=${TENANT} and legal_entity_id=${row.legal_entity_id} and revision=${row.revision} returning revision`;
+          yield* sql`select revision from finance_billing.commit_records(${TENANT},${row.legal_entity_id},${row.revision},${encoded}::jsonb)`;
         if (updated.length !== 1) {
           return yield* new PreparedStepRepairRejected({
             reason: `Finance ${row.legal_entity_id} changed concurrently; rerun`,

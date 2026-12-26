@@ -4,15 +4,15 @@ import { Effect, Logger, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
-import { decodeFinanceState } from '../../src/services/finance-state-repository.ts';
-import type { StateRow } from '../../src/services/finance-state-repository.ts';
+import { decodeFinanceState } from '../../src/services/finance-records.ts';
+import type { RecordsSnapshot } from '../../src/services/finance-records.ts';
 
 const scope = {
   legalEntityId: '31000000-0000-4000-8000-000000000021',
   tenantId: '21000000-0000-4000-8000-000000000021',
 };
 /** A ledger whose recorded VAT wait is stored as null (the class of fault that took stage's catalogues down). */
-const row: StateRow = {
+const row: RecordsSnapshot = {
   revision: 3,
   state: JSON.parse('{"financialPlanEntries":[],"invoices":[],"opportunitiesAwaitingVat":null}'),
 };
@@ -36,7 +36,7 @@ it.effect('an undecodable ledger answers unavailable with one WARN a minute per 
     const [first, second] = lines.map((line) => Schema.decodeUnknownSync(Schema.fromJsonString(LineSchema))(line));
     expect(first?.annotations).toEqual({
       company: scope.legalEntityId,
-      document: 'finance_billing.finance_states.state',
+      document: 'finance_billing.read_records',
       failures: 1,
       issues: [{ path: 'opportunitiesAwaitingVat', reason: 'InvalidType' }],
       module: 'finance.billing',

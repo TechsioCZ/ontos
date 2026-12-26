@@ -1,3 +1,4 @@
+import { readRecordsRoutine, commitRecordsRoutine } from '../../src/services/finance-records.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
 import { Effect, Layer, Option, Schema } from 'effect';
@@ -5,11 +6,7 @@ import { expect, it } from 'effect-rstest';
 import { FinanceReferenceUnavailable, FinanceRejected } from '../../shared/actions/apply-command.ts';
 import type { CreateInvoiceFromOpportunityCommand } from '../../shared/outbox-consumers/opportunity-won-invoice.ts';
 import { FinanceTaxRates } from '../../src/integrations/tax-rates.ts';
-import {
-  draftOpportunityInvoiceInScope,
-  readFinanceStateForWorkerRoutine,
-  saveFinanceStateForWorkerRoutine,
-} from '../../src/workers/opportunity-invoice-ledger.ts';
+import { draftOpportunityInvoiceInScope } from '../../src/workers/opportunity-invoice-ledger.ts';
 import { baselineVatChoices, standardLineVat } from '../support/finance-tax-rates.ts';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 
@@ -47,11 +44,11 @@ const scope: OutboxWorkerLegalEntityScope = {
   legalEntityId: 'a0000000-0000-4000-8000-000000000002',
   routineInvoker: {
     invoke: (routine, parameters) => {
-      if (routine.routineKey === saveFinanceStateForWorkerRoutine.routineKey) {
+      if (routine.routineKey === commitRecordsRoutine.routineKey) {
         saved.push(parameters);
         return Effect.succeed(Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([{ revision: 1 }]));
       }
-      expect(routine).toBe(readFinanceStateForWorkerRoutine);
+      expect(routine).toBe(readRecordsRoutine);
       return Effect.succeed(
         Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([
           { revision: 0, state: { financialPlanEntries: [], invoices: [] } },

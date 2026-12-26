@@ -9,7 +9,7 @@ import {
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { DateTime, Effect, Option } from 'effect';
 import type { OperationalScope, ReadFinishContext, ReadServiceFactory } from '@app/core-runtime';
-import { decodeFinanceState, persistenceService } from '../services/finance-state-repository.ts';
+import { decodeFinanceState, persistenceService } from '../services/finance-records.ts';
 import { projectFinanceRecords } from '../services/persistence.service.ts';
 import { applyCommandAction } from '../actions/apply-command.action.ts';
 import { pragueCalendarDate } from '../../shared/domain/finance-planning.ts';
@@ -21,7 +21,7 @@ type MutableRecordsResponse = { -readonly [Key in keyof RecordsResponse]: Record
 type Services = Effect.Success<ReturnType<typeof persistenceService>>;
 interface LoadedRecords {
   readonly document: Effect.Success<ReturnType<Services['loadDocument']>>;
-  readonly row: Effect.Success<ReturnType<Services['loadStateRow']>>;
+  readonly row: Effect.Success<ReturnType<Services['snapshot']>>;
 }
 
 const financeModuleKey = 'finance.billing';
@@ -114,7 +114,11 @@ export const recordsRead = defineRead(
             input.documentId === undefined
               ? Effect.succeed(Option.none<NonNullable<LoadedRecords['document']>>())
               : context.services.loadDocument(input.documentId).pipe(Effect.map(Option.fromUndefinedOr)),
-          row: context.services.loadStateRow(),
+          row: context.services.snapshot(
+            input.totalsOnly === true
+              ? { sections: ['invoices', 'financialPlanEntries', 'recurringTemplates'] }
+              : undefined,
+          ),
         },
         // Both reads share the read's single transaction connection.
         { concurrency: 1 },

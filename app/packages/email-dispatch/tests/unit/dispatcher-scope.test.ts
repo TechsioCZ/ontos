@@ -1,11 +1,13 @@
-import { Effect, Layer, Option } from 'effect';
+import { ConfigProvider, Effect, Layer, Option } from 'effect';
 import { Digest } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it, test } from 'effect-rstest';
 import type { PlannedEmail } from '../../src/dispatcher/contract.ts';
 import { deliveryIdempotencyKey, scheduleScopes, submitEmail } from '../../src/dispatcher/dispatch.ts';
 import { EmailDeliveryService } from '@app/email-delivery/server';
 import { parseDeliveryId } from '../../src/dispatcher/sources.ts';
 import type { PendingDelivery } from '../../src/dispatcher/sources.ts';
+import { emailTransport } from '../../src/transport.node.ts';
 import type { EmailTransportRuntime } from '../../src/transport-runtime.ts';
 
 const tenantA = '70000000-0000-4000-8000-00000000000a';
@@ -133,6 +135,32 @@ describe('one person in two companies', () => {
   });
 
   it.layer(Digest.layerWebCrypto)((suite) => {
+    suite.effect('records an ambiguous Cloudflare answer as UNKNOWN, never RETRY', () =>
+      Effect.gen(function* lostAnswer() {
+        const transport = yield* emailTransport.pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown({
+              CLOUDFLARE_EMAIL_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+              CLOUDFLARE_EMAIL_API_TOKEN: 'cfut_fictional_token',
+              EMAIL_PROVIDER: 'cloudflare-api',
+            }),
+          ),
+        );
+        const requests: Request[] = [];
+        const gateway: typeof globalThis.fetch = (input, init) => {
+          requests.push(new Request(input, init));
+          return Promise.resolve(new Response(null, { status: 504 }));
+        };
+        const planned = agendaEmail({ legalEntityId: entityA, tenantId: tenantA });
+        const outcome = yield* submitEmail(planned, transport).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, gateway),
+        );
+        expect(outcome).toEqual({ errorTag: 'EmailDeliveryAcceptanceIndeterminate', status: 'UNKNOWN' });
+        expect(requests.map(({ method, redirect }) => [method, redirect])).toEqual([['POST', 'manual']]);
+      }),
+    );
+
     suite.effect('submits each company e-mail under its own provider idempotency key', () =>
       Effect.gen(function* submitBothCompanies() {
         const keys: (string | undefined)[] = [];
