@@ -1,12 +1,10 @@
-import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { NodeCrypto } from '@effect/platform-node';
-import { PgClient } from '@effect/sql-pg';
-import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { OutboxPayloadSchema as ProviderObservationRecordedPayloadSchema } from '../../shared/outbox/communications-core-provider-observation-recorded-v1.ts';
@@ -49,6 +47,7 @@ import {
   recoveriesOf,
 } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
+import { begunAttempt } from '../support/call-boundary-world.spec.ts';
 
 /**
  * [#1402 AC-03/04/05, #1403 D1/D5/AC-02, T2-09] The provider observation ingest THROUGH the public boundary of the Action
@@ -278,22 +277,8 @@ describe('the Messaging Adapter hands a provider observation to the public Actio
     () =>
       Effect.gen(function* authorityless() {
         const world = yield* setup({ types: [recoverableType()] });
-        const { intentId } = yield* decideOne(world);
-        // an attempt written before the binding and the call permit existed: no provider was ever recorded for it
-        const attemptId = yield* nextId;
-        const admin = yield* loadDatabaseConnectionPair().pipe(
-          Effect.flatMap(({ admin: pair }) => PgClient.makeClient({ url: Redacted.make(pair.connectionString) })),
-        );
-        yield* admin.withTransaction(
-          Effect.gen(function* insertAttempt() {
-            yield* admin.unsafe(`select set_config('ontos.tenant_id', $1, true)`, [world.tenantId]);
-            yield* admin.unsafe(
-              `insert into communications.delivery_attempts (attempt_id, tenant_id, intent_id, attempt_number, state, prepared_at)
-               values ($1, $2, $3, 1, 'PREPARED', now())`,
-              [attemptId, world.tenantId, intentId],
-            );
-          }),
-        );
+        // Recreate a historical row by stopping before the binding and call permit.
+        const { attemptId, intentId } = yield* begunAttempt(world);
         const adapter = yield* boundary(world);
         const target = targetOf(world, intentId, attemptId);
         const details = { key: 'evt-first-callback', observedAt: at(10), providerKey: 'resend:account-x:production' };
@@ -784,38 +769,56 @@ describe('duplicate, reordered and conflicting observations through the public A
   );
 });
 
-describe('a late acceptance races the continuation of a proven non-acceptance (#1658)', () => {
-  const proven = Effect.fn('ObservationIngestTest.proven')(function* provenAbsent() {
+describe('late provider evidence races the continuation of a proven non-acceptance (#1658)', () => {
+  const proven = Effect.fn('ObservationIngestTest.proven')(function* provenAbsent(kind: 'acceptance' | 'delivery') {
     const first = yield* submitted(answers.timeout);
     const adapter = yield* boundary(first.world);
-    yield* adapter.issue(step22Double.nonAcceptanceProven(first.target, { key: 'recon-1', observedAt: at(3) }));
-    const late = adapter.issue(
-      step22Double.acceptanceProven(first.target, { key: 'event-late', observedAt: at(4) }, 'PROVIDER_EVENT'),
-    );
-    return { ...first, adapter, late };
-  });
-
-  it.live('while the owners are asked again: no second attempt and no second submission', () =>
-    Effect.gen(function* duringTheGates() {
-      const { attemptId, intentId, late, requestId, world } = yield* proven();
-      const next = handoffDouble(answers.accepted);
-      const release = world.release.state.answer;
-      world.release.state.answer = (request) => late.pipe(Effect.orDie, Effect.andThen(release(request)));
-      yield* deliver(world, { attemptId, intentId }, next);
-      expect(next.calls).toEqual([]);
-      expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
-      expect((yield* intentHistoryOf(world, requestId)).history.summary).toMatchObject({
+    expect(
+      yield* adapter.issue(step22Double.nonAcceptanceProven(first.target, { key: 'recon-1', observedAt: at(3) })),
+    ).toEqual({ outcome: 'RECORDED' });
+    const details = { key: 'event-late', observedAt: at(4) };
+    const late = adapter
+      .issue(
+        kind === 'delivery'
+          ? step22Double.delivered(first.target, details)
+          : step22Double.acceptanceProven(first.target, details, 'PROVIDER_EVENT'),
+      )
+      .pipe(Effect.tap((result) => Effect.sync(() => expect(result).toEqual({ outcome: 'RECORDED' }))));
+    const check = Effect.gen(function* checkOriginal() {
+      const observed = yield* observationsOf(first.world, first.intentId);
+      expect(observed.map(({ attemptId }) => attemptId)).toEqual([first.attemptId, first.attemptId]);
+      expect(observed.map(({ kind: recorded }) => recorded).toSorted()).toEqual([
+        kind === 'delivery' ? 'DELIVERY_PROVEN' : 'ACCEPTANCE_PROVEN',
+        'NON_ACCEPTANCE_PROVEN',
+      ]);
+      expect((yield* intentHistoryOf(first.world, first.requestId)).history.summary).toMatchObject({
         contradictory: true,
         status: 'INDETERMINATE',
       });
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    });
+    return { ...first, check, late };
+  });
+
+  it.live.each(['acceptance', 'delivery'] as const)(
+    'late %s while the owners are asked again prevents another attempt',
+    (kind) =>
+      Effect.gen(function* duringTheGates() {
+        const { attemptId, check, intentId, late, world } = yield* proven(kind);
+        const next = handoffDouble(answers.accepted);
+        const release = world.release.state.answer;
+        world.release.state.answer = (request) => late.pipe(Effect.orDie, Effect.andThen(release(request)));
+        yield* deliver(world, { attemptId, intentId }, next);
+        expect(next.calls).toEqual([]);
+        expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
+        yield* check;
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
-  it.live(
-    'after the new attempt began and before its call permit: the permit is refused and nothing is submitted',
-    () =>
+  it.live.each(['acceptance', 'delivery'] as const)(
+    'late %s after the new attempt began prevents its call permit and submission',
+    (kind) =>
       Effect.gen(function* beforeThePermit() {
-        const { intentId, late, world } = yield* proven();
+        const { check, intentId, late, world } = yield* proven(kind);
         const next = handoffDouble(answers.accepted);
         const real = scopedIn(world);
         let programs = 0;
@@ -826,6 +829,7 @@ describe('a late acceptance races the continuation of a proven non-acceptance (#
             return programs === 3 ? late.pipe(Effect.orDie, Effect.andThen(real(program))) : real(program);
           });
         yield* stepWith(world, next, intentId, world.types, undefined, interleaved);
+        yield* check;
         expect(next.calls).toEqual([]);
         expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual([
           'INDETERMINATE',

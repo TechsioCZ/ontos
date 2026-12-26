@@ -60,14 +60,12 @@ refusal must not be answered as `REJECTED`, which Communications reads as proven
 
 ## How evidence arrives
 
-Only qualified observations end the doubt, through the one `ingest-provider-observation` Action. With
-Resend the only acquisition path D22 plans is its webhook: deliveries, the provider's own retries and an
-operator's manual replay. The webhook route exists (#1651 to #1655, approved) but is mounted only when
-`ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED` is `true`, which stays off until the ingress limits the platform sets
-exist ([the deployment entry](../architecture/DEPLOYMENT.md)); nothing is registered at Resend yet, so no real Resend evidence reaches
-Communications until an operator registers the endpoint. Obtaining evidence is never
-a submission: the send endpoint is not used to look anything up, and reconciliation has no Messaging
-Adapter in its requirements.
+After a lost answer, the Resend webhook is the only implemented source of new provider events. It handles
+deliveries, provider retries and manual replay through `ingest-provider-observation`. The route defaults to off.
+[Deployment](../architecture/DEPLOYMENT.md#module-credentials-and-bindings) covers registration, the
+`ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED` flag and required ingress controls. No approved environment
+or live registration was supplied for [#2381](../evidence/2378/2381.md#prerequisites-of-real-reception).
+Never use the send endpoint for a lookup. Reconciliation has no Messaging Adapter in its requirements.
 
 Communications records what is evidenced and lets the same intent continue only after a proven
 non-acceptance, an approved recovery rule and every Current gate. An observation conflict is settled only
@@ -75,9 +73,8 @@ by a reconciliation of the same attempt, recorded after it and not disputed itse
 disputed acceptance or non-acceptance, and only while the attempt's evidence does not contradict itself.
 Any other conflict stays unresolved and keeps blocking: no reconciliation can prove a delivery or a bounce.
 
-Resend cannot prove non-acceptance, so with this provider an unknown outcome ends only with positive
-evidence or stays unknown. Its planned webhook mapping records provider events only, never a
-reconciliation, so **no conflict of Resend evidence is ever settled**.
+Resend can refuse a submission outright. After an unknown answer, no Resend event proves non-acceptance.
+The webhook records provider events only. It cannot settle an evidence conflict by reconciliation.
 
 ## The unresolved outcome
 
@@ -88,25 +85,41 @@ The history Reads show it for as long as it is true, from the stored facts:
   unknown, unanswered, contradicted or disputed effect. A disputed non-acceptance reads as
   `INDETERMINATE`, never as `FAILED`;
 - on the detail, under `communications.core.message-history-provider-correlation.read`: per attempt the
-  original provider, account, environment, safe provider reference and last observation, with the failure
-  class of a bounce or drop. No role holds this permission until its owner adopts it.
+  original provider, account and environment, plus the safe provider reference and last observation when
+  available, including the failure class of a bounce or drop. The Full access template includes this
+  permission. No narrower role has been decided.
 
-What an operator may do: redrive a `dead` delivery and replay the event in Resend through the mounted
-webhook route. Neither sends an unresolved message. There is no resend button and no way to mark an attempt as not accepted by hand.
+An authorised operator can redrive a `dead` delivery or replay a Resend webhook event as described below.
+Neither sends an unresolved message. There is no resend button or manual override for non-acceptance.
 An Explicit Resend of an unresolved original is refused (`RESEND_ORIGINAL_EFFECT_UNKNOWN`). A new source
 occurrence is the source owner's own decision, never a recovery step.
 
-**Operator procedure for `RECORD_QUALIFIED_EVIDENCE`.** The step is open until Resend's webhook is the evidence path,
-and nothing is registered at Resend yet, so today there is none that works end to end (gap, accepted under ruling 4). The
-procedure once the endpoint exists: an operator with the Resend dashboard (1) confirms the tenant's route entry
-(`ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS`) and the flag `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED` are on and the
-ingress limits exist; (2) registers `…/provider-notifications/resend/<routeKey>` at Resend with the signing secret of the
-entry; (3) finds the email of the attempt there (its tags `ontos_tenant`, `ontos_intent` and `ontos_attempt`) and replays
-its webhook events. The ingest records only what the event qualifies (see below); nothing is derived from an address, a
-subject or a time. A person reads the attempt's provider reference through
-`communications.core.message-history-provider-correlation.read`, which no role holds until its owner adopts it.
+**Checking an unresolved attempt before and after replay (#2381).** A 200 acknowledges the callback.
+It does not prove that Communications recorded an observation. Neither does a quiet log.
 
-Provider lookups and logs return personal data. None is built, and nothing archives a provider payload.
+1. Require an approved environment, registered endpoint, ingress limits, active adapter enrolment and an
+   authorised operator with access to the original Resend account. Check that the enabled route in
+   `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS` matches the original sender, Tenant, account and environment.
+2. Open the authorised message detail (`communications.core.message-history.read`). Check the original
+   attempt number, submission, `PROVIDER_OBSERVED` entries, headline and unresolved reasons. Use the additional
+   correlation permission above to check the binding, safe provider reference if present and last observation.
+   The detail omits raw attempt IDs. Require an exact match to the original `ontos_tenant`, `ontos_intent` and
+   `ontos_attempt` tags in the dashboard. An attempt number alone cannot establish that match.
+3. Replay only the matching webhook event. Read the same detail again and compare all those facts. The last
+   observation by recording order can be acceptance even when delivery is already proven. A dispute can remain
+   open beside a positive fact. A submission answer can establish acceptance or refusal without a callback.
+4. If access, correlation or evidence is missing, or facts conflict, keep the case open with Communications.
+   Never guess from address, subject or time. **Do not send again while uncertain**, even with the same key.
+   The product owner, operations and Communications still need to assign lookup, replay and missing-event roles.
+
+The adapter ignores missing tags or tags naming another Tenant. A qualified tuple matching no attempt
+for that Tenant and intent can yield `UNBOUND`. So can a historical attempt with no binding, call permit
+or provider identity in its answer. Current handoff commits the binding when it begins a callable attempt.
+
+A committed `UNBOUND` records no observation and logs `PROVIDER_EVIDENCE_NOT_RECORDED`. Under the same enrolled
+Principal, replay of the same qualified content returns `ALREADY_COMMITTED` internally, even if a binding now exists.
+The route answers 200 without another refusal log. There is no local payload archive. Treat dashboard data and
+provider logs as personal data.
 
 ## Waiting work in the history
 
@@ -150,8 +163,7 @@ sends through Y, and a delivery through Y does not lift it. Rows stored before t
 `NoEmail` bounce the earlier mapping recorded as a drop stays `DROPPED_BY_PROVIDER` and does not block; a redelivery of
 that event answers `DUPLICATE` and keeps the first record (migrations `20261208220400` and `20261208220449`). An
 authentic event whose body cannot be read is logged and answered 200: Resend is not asked to retry a poison event. An
-event whose attempt has no provider authority yet (no binding, no call permit) is answered `UNBOUND` and recorded as
-nothing; a callback that arrives before the attempt is bound is lost if Resend then gives up (gap).
+event refused as `UNBOUND` is covered by [the replay check](#the-unresolved-outcome).
 
 **The backlog list.** The list takes `attention` (one or more of the published attention values) as the
 backlog filter of its exact scope; `decidedAt` and `lastEventAt` give the age. The store narrows the rows

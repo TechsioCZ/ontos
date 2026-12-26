@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'effect-rstest';
-import { Option } from 'effect';
+import { DateTime, Option } from 'effect';
 
 import { externalCopyInventoryOf } from '../../shared/privacy-owner/outcome.ts';
 import { externalCertaintyOf } from '../../src/services/privacy-owner-external-copies.ts';
@@ -61,6 +61,33 @@ describe('the known holders', () => {
         { processingRelationshipRef: 'FICTIONAL-other', providerKey: 'provider-z', validFromMillis: 0 },
       ]).map(({ processingRelationshipRef }) => processingRelationshipRef),
     ).toStrictEqual(['FICTIONAL-r1', 'FICTIONAL-r2']);
+  });
+
+  it('uses the disclosure time even when the callback arrives in the next relationship (#2382)', () => {
+    const providerKey = 'resend:account-x:production';
+    const disclosure = {
+      attemptRef: 'attempt-a',
+      certainty: 'ACCEPTED',
+      dataKinds: ['MESSAGE_CONTENT'],
+      intentRef: 'intent-a',
+      preparedAt: DateTime.makeUnsafe(199),
+    } as const;
+    const copies = externalCopyInventoryOf(
+      [{ disclosure, observedAtMillis: 250, providerKey }],
+      'other:account-y:production',
+      [
+        { processingRelationshipRef: 'original', providerKey, validFromMillis: 100, validUntilMillis: 200 },
+        { processingRelationshipRef: 'replacement', providerKey, validFromMillis: 200 },
+      ],
+    );
+    expect(copies).toMatchObject([
+      {
+        disclosures: [disclosure],
+        processingRelationshipRef: 'original',
+        relationship: 'PRIOR_PROVIDER',
+        unresolvedHolder: false,
+      },
+    ]);
   });
 
   it('applies a relationship only to its own period and leaves the rest an unresolved holder', () => {

@@ -54,6 +54,46 @@ const reasonOf = (program: ReturnType<typeof createExternalObligation>) =>
     Effect.catchTag('ExternalObligationInvariantError', ({ reason }) => Effect.succeed(reason)),
   );
 
+/** Runs the protected Action's own handler over a repository that keeps what it was given. */
+const actionRecorder = (principalId = '30000000-0000-4000-8000-000000000003') => {
+  const recorded: ExternalObligation[] = [];
+  const run = (obligation: ExternalObligation) => {
+    const collector = createActionCollector(
+      recordExternalObligationAction.descriptor.domainEvents,
+      'privacy.core',
+      recordExternalObligationAction.descriptor.accessEvidencePolicy,
+      recordExternalObligationAction.descriptor.auditEvidenceSchema,
+      'a'.repeat(64),
+    );
+    return handleRecordExternalObligation(
+      { obligation },
+      {
+        actionInvocationId: '40000000-0000-4000-8000-000000000004',
+        addDomainEvent: collector.addDomainEvent,
+        addOutboxMessage: collector.addOutboxMessage,
+        compositionRevision: 'a'.repeat(64),
+        recordAuditEvidence: collector.recordAuditEvidence,
+        recordDataAccess: collector.recordDataAccess,
+        scope: {
+          authMethod: 'session',
+          correlationId: 'fictional-external-obligation',
+          legalEntityId: '20000000-0000-4000-8000-000000000002',
+          principalId,
+          tenantId: base.tenantId,
+        },
+        services: {
+          recordExternalObligation: (_tenantId, _legalEntityId, _invocationId, value) =>
+            Effect.sync(() => {
+              recorded.push(value);
+              return value;
+            }),
+        },
+      },
+    );
+  };
+  return { recorded, run };
+};
+
 describe('Privacy external recipient and processor obligations', () => {
   it.effect('keeps processor and known subprocessor obligations separate', () =>
     Effect.gen(function* separate() {
@@ -471,45 +511,135 @@ describe('Privacy external recipient and processor obligations', () => {
 
   it.effect('the protected Action records nothing for an effect claimed without evidence', () =>
     Effect.gen(function* actionRefuses() {
-      const recorded: ExternalObligation[] = [];
-      const collector = createActionCollector(
-        recordExternalObligationAction.descriptor.domainEvents,
-        'privacy.core',
-        recordExternalObligationAction.descriptor.accessEvidencePolicy,
-        recordExternalObligationAction.descriptor.auditEvidenceSchema,
-        'a'.repeat(64),
-      );
-      const run = (obligation: ExternalObligation) =>
-        handleRecordExternalObligation(
-          { obligation },
-          {
-            actionInvocationId: '40000000-0000-4000-8000-000000000004',
-            addDomainEvent: collector.addDomainEvent,
-            addOutboxMessage: collector.addOutboxMessage,
-            compositionRevision: 'a'.repeat(64),
-            recordAuditEvidence: collector.recordAuditEvidence,
-            recordDataAccess: collector.recordDataAccess,
-            scope: {
-              authMethod: 'session',
-              correlationId: 'fictional-external-obligation',
-              legalEntityId: '20000000-0000-4000-8000-000000000002',
-              principalId: '30000000-0000-4000-8000-000000000003',
-              tenantId: base.tenantId,
-            },
-            services: {
-              recordExternalObligation: (_tenantId, _legalEntityId, _invocationId, value) =>
-                Effect.sync(() => {
-                  recorded.push(value);
-                  return value;
-                }),
-            },
-          },
-        );
+      const { recorded, run } = actionRecorder();
       const refused = yield* Effect.flip(run({ ...base, evidence: [ack('provider-ack-123')] }));
       expect(refused).toMatchObject({ code: 'privacy_action_rejected' });
       expect(recorded).toEqual([]);
       yield* run(base);
       expect(recorded).toHaveLength(1);
+    }),
+  );
+
+  // These are limits of the current validation. Privacy has yet to decide how origin is to be verified.
+  it.effect('KNOWN LIMIT (#2382): the handler accepts equal v2 inputs from a fictional holder and a claimant', () =>
+    Effect.gen(function* unverifiedOrigin() {
+      const decode = Schema.decodeUnknownSync(RecordExternalObligationPayloadSchema, { onExcessProperty: 'error' });
+      const caller = '30000000-0000-4000-8000-0000000000ff';
+      // Two independent submissions. The second caller has no holder result, only the same field values.
+      const holder = decode({
+        obligation: { ...base, evidence: [effect('fictional-holder-result', 'processor-a', 'scope-a')] },
+      });
+      const claim = decode({
+        obligation: {
+          ...base,
+          evidence: [
+            {
+              issuerRef: 'processor-a',
+              kind: 'EXECUTION_EFFECT',
+              observedAt: at,
+              ref: 'fictional-holder-result',
+              targetRef: 'scope-a',
+            },
+          ],
+        },
+      });
+      expect(claim).toStrictEqual(holder);
+      const own = actionRecorder(caller);
+      const inOwnName = {
+        ...claim.obligation,
+        evidence: claim.obligation.evidence.map((entry) => ({ ...entry, issuerRef: caller })),
+      };
+      expect(yield* Effect.flip(own.run(inOwnName))).toMatchObject({ code: 'privacy_action_rejected' });
+      expect(own.recorded).toEqual([]);
+
+      for (const [recorder, input] of [
+        [actionRecorder(), holder],
+        [actionRecorder(caller), claim],
+      ] as const) {
+        yield* recorder.run(input.obligation);
+        expect(recorder.recorded).toEqual([holder.obligation]);
+        expect(assessExternalObligations(recorder.recorded).complete).toBe(true);
+      }
+    }),
+  );
+
+  it.effect('KNOWN LIMIT (#2382): a timestamp can predate creation and a fresh reference can name two scopes', () =>
+    Effect.gen(function* unverifiedFields() {
+      const earlier = obligationOf({ ...base, evidence: [{ ...effect('early'), observedAt: '2026-09-13T10:00:00Z' }] });
+      expect(yield* reasonOf(createExternalObligation(earlier))).toBe('ACCEPTED');
+      const two = { ...base, affectedScopeRefs: ['scope-a', 'scope-b'] };
+      const a = effect('shared-ref', 'processor-a', 'scope-a');
+      expect(yield* reasonOf(createExternalObligation({ ...two, evidence: [a, a] }))).toContain('every affected scope');
+      expect(yield* reasonOf(createExternalObligation({ ...two, evidence: [a, { ...a, targetRef: 'scope-b' }] }))).toBe(
+        'ACCEPTED',
+      );
+    }),
+  );
+
+  it.effect.each([
+    ['measure', { measureId: 'measure-2' }],
+    ['source decision revision', { sourceDecisionRevision: 3 }],
+  ] as const)(
+    'KNOWN LIMIT (#2382): an effect entry does not say for which %s it was made, so another obligation accepts it too',
+    ([, change]) =>
+      Effect.gen(function* unboundEntry() {
+        const other = obligationOf({ ...base, ...change, obligationId: 'obligation-b' });
+        expect(other.evidence).toEqual(base.evidence);
+        expect(yield* reasonOf(createExternalObligation(other))).toBe('ACCEPTED');
+      }),
+  );
+
+  // The rule is given (#1677 addendum, section 2 item 4). Its encoding here, NOT_APPLICABLE execution beside the notification
+  // status, is a reading of the current model that AWAITS PRIVACY'S CONFIRMATION (#2382).
+  it.effect('AWAITS PRIVACY CONFIRMATION (#2382): a required notification alone is judged by its own result', () =>
+    Effect.gen(function* notificationOnly() {
+      const notification = {
+        ...base,
+        evidence: [ack('fictional-notification-receipt')],
+        executionStatus: 'NOT_APPLICABLE',
+        forwardingStatus: 'NOT_REQUIRED',
+        requiredResult: 'downstream notification',
+      } as const;
+      expect(assessExternalObligations([yield* createExternalObligation(notification)]).complete).toBe(true);
+      const sent = yield* createExternalObligation({ ...notification, evidence: [], notificationStatus: 'SENT' });
+      const acknowledged = yield* reviseExternalObligation(
+        sent,
+        updateExternalObligationDelivery(sent, {
+          evidence: notification.evidence,
+          forwardingStatus: 'NOT_REQUIRED',
+          notificationStatus: 'ACKNOWLEDGED',
+          reason: null,
+          updatedAt: '2026-09-14T10:01:00Z',
+        }),
+      );
+      expect(acknowledged).toMatchObject({
+        evidence: notification.evidence,
+        executionStatus: 'NOT_APPLICABLE',
+        revision: 2,
+      });
+      expect(assessExternalObligations([acknowledged]).complete).toBe(true);
+      // sent, lost, failed or not yet sent is no acknowledged notification
+      for (const notificationStatus of ['PENDING', 'SENT', 'FAILED', 'INDETERMINATE'] as const) {
+        const open = yield* createExternalObligation({ ...notification, notificationStatus });
+        expect(assessExternalObligations([open])).toMatchObject({
+          complete: false,
+          unresolvedObligationIds: ['obligation-a'],
+        });
+      }
+      // the same receipt never shows that data was deleted, corrected or restricted
+      for (const executionStatus of ['ACHIEVED', 'PARTIAL'] as const) {
+        const mutation = { ...notification, executionStatus, requiredResult: 'downstream deletion' };
+        expect(yield* reasonOf(createExternalObligation(mutation))).toContain('execution effect evidence');
+      }
+      const deletion = { ...notification, executionStatus: 'PENDING', requiredResult: 'downstream deletion' } as const;
+      expect(assessExternalObligations([yield* createExternalObligation(deletion)]).complete).toBe(false);
+    }),
+  );
+
+  it.effect('KNOWN LIMIT (#2382): the assessor also completes a deletion wrongly declared NOT_APPLICABLE', () =>
+    Effect.gen(function* wronglyExempt() {
+      const deletion = yield* createExternalObligation({ ...base, evidence: [], executionStatus: 'NOT_APPLICABLE' });
+      expect(assessExternalObligations([deletion]).complete).toBe(true);
     }),
   );
 
