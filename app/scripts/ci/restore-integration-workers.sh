@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Run from app/, after start-integration-workers.sh, with this run's migrated and verified database
-# archive. The archive is checked before anything is written into a worker cluster.
+# Run from app/. Validate the same-run database and image archive before starting the clusters.
 set -euo pipefail
 umask 077
 
@@ -12,7 +11,7 @@ umask 077
 [[ "$ONTOS_CI_ISOLATED_WORKERS" == 2 || "$ONTOS_CI_ISOLATED_WORKERS" == 4 ]]
 [[ "$POSTGRES_USER" =~ ^[a-z_][a-z0-9_]*$ ]]
 [[ "$POSTGRES_DB" =~ ^[a-z_][a-z0-9_]*$ ]]
-for file in roles.sql database.dump database.acl manifest.json checksums.sha256; do
+for file in roles.sql database.dump database.acl manifest.json images.tar.zst checksums.sha256; do
   [[ -s "$INTEGRATION_DATABASE_ARCHIVE/$file" ]] || {
     echo "::error::The same-run integration database archive is missing $file."
     exit 1
@@ -25,6 +24,8 @@ done
 jq -e --arg revision "$GITHUB_SHA" --arg database "$POSTGRES_DB" --arg user "$POSTGRES_USER" \
   '.revision == $revision and .database == $database and .user == $user' \
   "$INTEGRATION_DATABASE_ARCHIVE/manifest.json" >/dev/null
+
+bash scripts/ci/start-integration-workers.sh
 
 restore_worker() {
   local database="ontos-ci-db-$1"

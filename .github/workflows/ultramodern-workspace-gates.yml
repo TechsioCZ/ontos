@@ -1105,8 +1105,10 @@ jobs:
           bash scripts/ci/restore-node-unit-artifacts.sh "$RUNNER_TEMP/native-composition-units"
           bash scripts/unpack-unit-build-outputs.sh "$RUNNER_TEMP/native-composition-units" .output
 
+      # Only independent clusters pull. Every owner row uses the images exported with its database.
       - name: Pull integration service images
         id: integration-images
+        if: matrix.suite != 'integration'
         background: true
         working-directory: app
         run: bash scripts/ci/pull-images.sh
@@ -1175,18 +1177,9 @@ jobs:
       - name: Wait for integration service images
         wait: integration-images
 
-      # An owner row starts its empty worker clusters first; only the restore below reads this run's archive.
-      - name: Start each integration worker's own empty PostgreSQL cluster and SpiceDB datastore
-        if: matrix.suite == 'integration'
-        working-directory: app
-        env:
-          ONTOS_CI_ISOLATED_WORKERS: '2'
-        run: bash scripts/ci/start-integration-workers.sh
-
-      # The owner rows need the database producer, so this run's archive exists when they start. The restore
-      # downloads it and loads it into every worker cluster while the Node artifacts transfer and
-      # unpack; the tests wait for both.
-      - name: Restore this run's migrated database into every worker cluster
+      # The producer has already pulled the pinned images and migrated the database. Start independent
+      # clusters from those exact images while Node artifacts unpack, without another registry admission.
+      - name: Restore this run's service images and migrated database into independent worker clusters
         id: integration-workers
         if: matrix.suite == 'integration'
         background: true

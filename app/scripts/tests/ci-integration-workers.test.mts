@@ -640,6 +640,12 @@ it('refuses to start without an explicit task list instead of inventing one', ()
   }
 });
 
+it('runs isolated workers offline with the producer images and rejects archive, pin or image drift', () => {
+  execFileSync('/bin/bash', [fileURLToPath(new URL('../ci/test-integration-images.sh', import.meta.url))], {
+    stdio: 'pipe',
+  });
+});
+
 it('refuses a missing database archive before writing into any worker cluster', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-archive-boundary-'));
   const invoked = path.join(directory, 'docker-invoked');

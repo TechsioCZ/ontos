@@ -1,6 +1,6 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Effect, FileSystem, Layer, Redacted, Result, Schema, Stream } from 'effect';
+import { Config, Effect, FileSystem, Layer, Option, Redacted, Result, Schema, Stream } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { ChildProcess } from 'effect/process';
@@ -23,6 +23,22 @@ const docker = (args: readonly string[], input?: string) =>
       stdout: 'pipe',
     }),
   ).pipe(Effect.scoped);
+
+// Save/load preserves the local image ID but not the registry digest alias. On an isolated CI lane,
+// use the exact image of its verified database, still starting a separate, empty container.
+const fixtureImage = Effect.gen(function* fixtureImage() {
+  const isolated = yield* Config.option(Config.String('ONTOS_CI_ISOLATED_WORKERS'));
+  if (Option.isNone(isolated)) {
+    return 'docker.io/library/postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5';
+  }
+  const container = yield* Config.String('ONTOS_TEST_DB_CONTAINER');
+  const image = yield* docker(['container', 'inspect', '--format', '{{.Image}}', container]);
+  const id = image.stdout.trim();
+  if (image.status !== 0 || !/^sha256:[0-9a-f]{64}$/u.test(id)) {
+    return yield* fixtureFailure('The verified integration database image is unavailable');
+  }
+  return id;
+});
 
 const tenant = '10000000-0000-4000-8000-000000000001';
 const company = '10000000-0000-4000-8000-000000000002';
@@ -66,8 +82,7 @@ it.live('recovers only one exact scoped intent on PostgreSQL, without row or pri
         'POSTGRES_USER=postgres',
         '--env',
         'POSTGRES_DB=postgres',
-        // Match the digest-qualified image cached by docker-compose.yml; --pull=never needs that exact reference.
-        'docker.io/library/postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5',
+        yield* fixtureImage,
       ]);
       if (started.status !== 0) {
         return yield* fixtureFailure(`Owned PostgreSQL startup failed: ${started.stderr}`);
