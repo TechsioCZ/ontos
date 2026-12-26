@@ -1982,11 +1982,14 @@ it('overlaps independent integration preparations and joins their failures befor
   const install = named(INSTALL_APP_STEP);
   expect(steps[install]?.background).toBeUndefined();
   const tls = named('Create the local SpiceDB TLS certificate');
-  const workers = steps.findIndex(({ run }) => run === START_INTEGRATION_WORKERS);
+  const workers = steps.findIndex(({ id }) => id === INTEGRATION_WORKERS_STEP_ID);
+  const certificate = steps.findIndex(({ run }) => run === 'bash scripts/ci/create-spicedb-tls.sh');
   const services = named(START_INTEGRATION_SERVICES_STEP);
+  const derive = named('Derive the fresh built Composition for native owner fixtures');
   for (const [id, consumer] of [
-    [INTEGRATION_IMAGES_STEP_ID, Math.min(workers, services)],
-    [NATIVE_ARTIFACTS_STEP_ID, named('Derive the fresh built Composition for native owner fixtures')],
+    [INTEGRATION_IMAGES_STEP_ID, services],
+    [NATIVE_ARTIFACTS_STEP_ID, derive],
+    [INTEGRATION_WORKERS_STEP_ID, derive],
   ] as const) {
     const launch = steps.findIndex((step) => step.id === id);
     const joins = steps.filter((step) => step.wait === id);
@@ -2001,8 +2004,19 @@ it('overlaps independent integration preparations and joins their failures befor
     expect(launch < join && join < consumer).toBe(true);
     expect(launch < install && install < join).toBe(true);
   }
-  expect(install < tls && tls < workers && tls < services).toBe(true);
+  expect(steps.findIndex(({ id }) => id === INTEGRATION_IMAGES_STEP_ID)).toBeLessThan(certificate);
+  expect(steps[certificate]?.if).toBe(BACKEND_INTEGRATION_CONDITION);
+  expect(steps[certificate]?.background).toBeUndefined();
+  expect(steps[certificate]?.['continue-on-error']).toBeUndefined();
+  expect(certificate).toBeLessThan(workers);
+  expect(install < tls && tls < services).toBe(true);
+  expect(steps[tls]?.if).toBeUndefined();
+  const tlsCommand = steps[tls]?.run;
+  expect(tlsCommand).toContain('mise exec -- pnpm spicedb:tls:local');
+  expect(tlsCommand).toContain('SPICEDB_CA_CERT<<SPICEDB_CA_CERT_EOF');
+  expect(tlsCommand).toContain('cat .spicedb-tls/cert.pem');
   const artifactsReady = steps.findIndex(({ wait }) => wait === NATIVE_ARTIFACTS_STEP_ID);
+  expect(artifactsReady).toBeLessThan(steps.findIndex(({ wait }) => wait === INTEGRATION_WORKERS_STEP_ID));
   for (const consumer of [
     FEDERATED_TYPES_STEP,
     BACKEND_FEDERATION_PROOF_STEP,
@@ -2010,42 +2024,50 @@ it('overlaps independent integration preparations and joins their failures befor
   ]) {
     expect(artifactsReady).toBeLessThan(named(consumer));
   }
+});
 
-  const unpackOutput = 'bash preparation output';
+it('stops each background integration preparation at the first command failure and returns its exit code', () => {
+  const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
+  const { steps } = jobs[OWNER_INTEGRATION_JOB];
   const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-integration-preparation-'));
   try {
     for (const command of ['gh', 'docker', 'bash']) {
       const executable = path.join(directory, command);
-      writeFileSync(executable, `#!/bin/sh\necho "${command} preparation output" >&2\nexit "$PREP_${command}"\n`);
+      writeFileSync(
+        executable,
+        `#!/bin/sh
+echo "${command} $1" >&2
+if [ "${command} $1" = "$PREP_FAIL" ]; then exit "$PREP_STATUS"; fi
+`,
+      );
       chmodSync(executable, 0o755);
     }
-    // Run the real background shell bodies with failing external commands: neither a failed download,
-    // image pull nor unpack may become a successful step for the native wait to join.
-    for (const [id, gh, docker, unpack, status, output] of [
-      [NATIVE_ARTIFACTS_STEP_ID, '37', '0', '0', 37, 'gh preparation output'],
-      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '43', 43, unpackOutput],
-      [INTEGRATION_IMAGES_STEP_ID, '0', '29', '0', 29, 'docker preparation output'],
-      [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '0', 0, unpackOutput],
+    // Fail each command in turn. Its exit code must reach the native wait and no later command may run.
+    const pull = 'docker compose';
+    const download = 'gh run';
+    for (const [id, commands] of [
+      [NATIVE_ARTIFACTS_STEP_ID, [download, UNPACK_NATIVE_ARTIFACTS_SCRIPT]],
+      [INTEGRATION_IMAGES_STEP_ID, [pull]],
+      [INTEGRATION_WORKERS_STEP_ID, [pull, START_INTEGRATION_WORKERS, download, RESTORE_INTEGRATION_WORKERS]],
     ] as const) {
       const step = steps.find((candidate) => candidate.id === id);
-      const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', step?.run ?? 'exit 0'], {
-        cwd: directory,
-        encoding: 'utf-8',
-        env: {
-          GITHUB_REPOSITORY: GATE_REPOSITORY,
-          GITHUB_RUN_ID: '123',
-          PATH: `${directory}:${STEP_PATH}`,
-          PREP_bash: unpack,
-          PREP_docker: docker,
-          PREP_gh: gh,
-          RUNNER_TEMP: directory,
-          SUITE: 'integration',
-        },
-      });
-      expect(result.status).toBe(status);
-      expect(result.stderr).toContain(output);
-      if (gh !== '0') {
-        expect(result.stderr).not.toContain(unpackOutput);
+      for (const [index, failure] of [...commands, ''].entries()) {
+        const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', step?.run ?? 'exit 1'], {
+          cwd: directory,
+          encoding: 'utf-8',
+          env: {
+            GITHUB_REPOSITORY: GATE_REPOSITORY,
+            GITHUB_RUN_ID: '123',
+            INTEGRATION_DATABASE_ARCHIVE: directory,
+            PATH: `${directory}:${STEP_PATH}`,
+            PREP_FAIL: failure,
+            PREP_STATUS: '37',
+            RUNNER_TEMP: directory,
+            SUITE: 'integration',
+          },
+        });
+        expect(result.status, failure).toBe(failure === '' ? 0 : 37);
+        expect(result.stderr.trim().split('\n')).toEqual(commands.slice(0, index + 1));
       }
     }
     // The bootstrap row only downloads here: its workspace must hold no built outputs while its
@@ -2060,16 +2082,15 @@ it('overlaps independent integration preparations and joins their failures befor
           GITHUB_REPOSITORY: GATE_REPOSITORY,
           GITHUB_RUN_ID: '123',
           PATH: `${directory}:${STEP_PATH}`,
-          PREP_bash: '43',
-          PREP_gh: '0',
+          PREP_FAIL: UNPACK_NATIVE_ARTIFACTS_SCRIPT,
+          PREP_STATUS: '43',
           RUNNER_TEMP: directory,
           SUITE: 'bootstrap',
         },
       },
     );
     expect(bootstrap.status).toBe(0);
-    expect(bootstrap.stderr).toContain('gh preparation output');
-    expect(bootstrap.stderr).not.toContain(unpackOutput);
+    expect(bootstrap.stderr.trim()).toBe(download);
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
@@ -2140,13 +2161,11 @@ it('publishes the verified database from its own producer and restores it only i
   // The owner rows need the producer, so the archive exists when they start. Empty clusters start first;
   // only the restore reads the archive, and the tests wait for that restore.
   expect(consumer.needs).toContain(SERVICE_INTEGRATION_JOB);
-  const workers = consumer.steps.findIndex(({ run }) => run === START_INTEGRATION_WORKERS);
   const restore = consumer.steps.findIndex(({ id }) => id === INTEGRATION_WORKERS_STEP_ID);
   const restored = consumer.steps.findIndex(({ wait }) => wait === INTEGRATION_WORKERS_STEP_ID);
   const tests = consumer.steps.findIndex(({ env }) => env?.['INTEGRATION_TASKS'] !== undefined);
-  expect(workers).toBeGreaterThan(-1);
-  expect(workers < restore && restore < restored && restored < tests).toBe(true);
-  expect(consumer.steps[workers]?.env?.['INTEGRATION_DATABASE_ARCHIVE']).toBeUndefined();
+  expect(restore).toBeGreaterThan(-1);
+  expect(restore < restored && restored < tests).toBe(true);
   expect(consumer.steps[restore]?.background).toBe(true);
   expect(consumer.steps[restore]?.if).toBe(BACKEND_INTEGRATION_CONDITION);
   // Nothing tells the restore to wait: the archive exists when the row starts.
@@ -2161,6 +2180,9 @@ it('publishes the verified database from its own producer and restores it only i
   // The download names this run's id, so it reads only this workflow run's archive.
   expect(consumer.steps[restore]?.run).toBe(
     [
+      'set -euo pipefail',
+      'docker compose pull',
+      START_INTEGRATION_WORKERS,
       `gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name ${INTEGRATION_DATABASE_ARTIFACT} --dir "$INTEGRATION_DATABASE_ARCHIVE"`,
       RESTORE_INTEGRATION_WORKERS,
       '',
@@ -2210,7 +2232,7 @@ it('supplies same-run built Composition to selected native owner integration sha
   const unpack = steps.findIndex(({ wait }) => wait === NATIVE_ARTIFACTS_STEP_ID);
   const derive = steps.findIndex(({ run }) => run?.includes('prove-build --snapshot-output') === true);
   const tests = steps.findIndex(({ env }) => env?.['INTEGRATION_TASKS'] !== undefined);
-  const workers = steps.findIndex(({ run }) => run === START_INTEGRATION_WORKERS);
+  const workers = steps.findIndex(({ id }) => id === INTEGRATION_WORKERS_STEP_ID);
   expect(workers).toBeGreaterThan(-1);
   expect(download < workers).toBe(true);
   expect(rows.flatMap((row) => row.tasks ?? []).filter((task) => task === 'whole:migrations')).toHaveLength(1);

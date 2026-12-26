@@ -987,6 +987,31 @@ jobs:
         working-directory: app
         run: docker compose pull
 
+      # Publish the pair before launching workers. Even if their pull outlasts the install, the
+      # local TLS command below will pin the same certificate that SpiceDB loads.
+      - name: Create the worker SpiceDB TLS certificate before install
+        if: matrix.suite == 'integration'
+        working-directory: app
+        run: bash scripts/ci/create-spicedb-tls.sh
+
+      # Owner rows need both producers, so the verified archive is already available. Pull here too
+      # so workers can start independently of the shared image wait while install and unpack run.
+      - name: Start integration workers and restore this run's migrated database
+        id: integration-workers
+        if: matrix.suite == 'integration'
+        background: true
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONTOS_CI_ISOLATED_WORKERS: '2'
+          INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
+        run: |
+          set -euo pipefail
+          docker compose pull
+          bash scripts/ci/start-integration-workers.sh
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name integration-database --dir "$INTEGRATION_DATABASE_ARCHIVE"
+          bash scripts/ci/restore-integration-workers.sh
+
       # Reuses the lockfile check of the first build shard (install-app lockfile-verdict); only a job that needs
       # the build job reads it, and a job without that need, or whose build job did not succeed, checks freshly.
       - name: Install the app workspace
@@ -1042,7 +1067,7 @@ jobs:
 
       - name: Create the local SpiceDB TLS certificate
         working-directory: app
-        # SpiceDB serves TLS only; every client pins this certificate as SPICEDB_CA_CERT.
+        # Reuse the worker pair on owner rows and generate it for the other suites.
         run: |
           mise exec -- pnpm spicedb:tls:local
           {
@@ -1051,34 +1076,10 @@ jobs:
             echo 'SPICEDB_CA_CERT_EOF'
           } >> "$GITHUB_ENV"
 
-      # TLS generation uses installed Effect packages; image pulls and artifact unpacking do not.
+      # All suites check the pull before the bootstrap, browser and database rows start services.
       # Native wait steps fail with the background step's exit code and retain its log.
       - name: Wait for integration service images
         wait: integration-images
-
-      # An owner row starts its empty worker clusters first; only the restore below reads this run's archive.
-      - name: Start each integration worker's own empty PostgreSQL cluster and SpiceDB datastore
-        if: matrix.suite == 'integration'
-        working-directory: app
-        env:
-          ONTOS_CI_ISOLATED_WORKERS: '2'
-        run: bash scripts/ci/start-integration-workers.sh
-
-      # The owner rows need the database producer, so this run's archive exists when they start. The restore
-      # downloads it and loads it into every worker cluster while the Node artifacts transfer and
-      # unpack; the tests wait for both.
-      - name: Restore this run's migrated database into every worker cluster
-        id: integration-workers
-        if: matrix.suite == 'integration'
-        background: true
-        working-directory: app
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ONTOS_CI_ISOLATED_WORKERS: '2'
-          INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
-        run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name integration-database --dir "$INTEGRATION_DATABASE_ARCHIVE"
-          bash scripts/ci/restore-integration-workers.sh
 
       - name: Start fresh PostgreSQL and SpiceDB services
         if: matrix.suite == 'bootstrap' || matrix.suite == 'browser' || matrix.suite == 'database'
