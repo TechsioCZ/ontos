@@ -411,9 +411,6 @@ export const readFullSearch = (guest: LinkGuest, query: string, excluded?: Exclu
     // Check each response before a temporary sibling can cause the whole page to be retried.
     if (excluded !== undefined) {
       const { categories, content, products } = decoded;
-      if (excluded.withdrawnId !== undefined) {
-        yield* Effect.logInfo('East Search after withdrawal', content);
-      }
       const stale = ({ link }: { readonly link: StorefrontSearchLink }) =>
         link.state === 'available' && excluded.urls.includes(link.url);
       if (
@@ -843,7 +840,6 @@ const verifyDiscoveryLinks = Effect.fn('Discovery.links')(function* verifyLinks(
     }
   }
   yield* checkRegional(west, shared, WEST);
-  yield* Effect.logInfo('East article withdrawn', { after, currentEastUrl, eastArticle, receipt });
   return { storefrontAppId: seeded.storefrontAppId, storefrontRegistrationId: seeded.storefrontRegistrationId };
 });
 
