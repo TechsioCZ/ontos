@@ -1,11 +1,17 @@
 import {
+  CartHandoffConfirmedTermsSchema,
   CartHandoffSourceSchema,
+  CartHandoffSubmissionSchema,
   buildCartHandoffSource,
   buildDirectPathCandidateOutput,
   decideCheckoutEntry,
   decideOrderCommitmentContext,
   matchRecoveryRevision,
+  submissionMatches,
 } from '@app/commerce-cart-contracts/domain/cart-handoff';
+import type { CartHandoffSubmission } from '@app/commerce-cart-contracts/domain/cart-handoff';
+import { CheckoutTermsSchema } from '@app/commerce-cart-contracts/domain/checkout';
+import type { CheckoutTerms } from '@app/commerce-cart-contracts/domain/checkout';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { draftOf, occ1, occ2 } from '../support/cart-draft-fixture.ts';
@@ -165,7 +171,7 @@ describe('Order commitment context (#1996)', () => {
       source: handoff,
       submissionRef: 'sub-1',
     });
-    expect(withoutTime.kind === 'CONTEXT_READY' && withoutTime.orderCommitmentTime).toBe(undefined);
+    expect(withoutTime.kind === 'CONTEXT_READY' && withoutTime.orderCommitmentTime).toBeUndefined();
   });
 });
 
@@ -211,5 +217,101 @@ describe('Direct-path candidate output and recovery after retention (#1993)', ()
     expect(matchRecoveryRevision(stored, { revisionId: 'source-id' })).toBe('SOURCE');
     expect(matchRecoveryRevision(stored, { revisionId: 'closing-id' })).toBe('CLOSING_REVISION_SUBSTITUTED');
     expect(matchRecoveryRevision(stored, { revisionId: 'other' })).toBe('MISMATCH');
+  });
+});
+
+describe('Frozen direct submission for E34 (#2152, #2155)', () => {
+  const sourceCart = draftOf([{ amount: '1.5', selectionId: occ1 }], { revision: 2 });
+  const closing = { revision: 3, revisionId: '50000000-0000-4000-8000-000000000003' };
+  const terms: CheckoutTerms = {
+    currencyCode: 'CZK',
+    displayMode: 'GROSS',
+    goods: '1210',
+    lines: [{ amount: '1210', occurrenceId: occ1, quantity: '1.5', unitId: 'm' }],
+    payable: '1309',
+    shipping: '99',
+  };
+  const submission: CartHandoffSubmission = {
+    choices: { deliveryOfferId: 'offer-1', paymentMethodId: 'card' },
+    closingRevision: closing,
+    evidence: ['checkout-choices.v1', 'delivery-offer:offer-1@3'],
+    orderCommitmentTime: '2026-12-26T10:00:00.000Z',
+    path: 'DIRECT',
+    reviewId: '90000000-0000-4000-8000-000000000001',
+    sourceRevision: { revision: 2, revisionId: sourceCart.revisionRef.revisionId },
+    submissionId: '90000000-0000-4000-8000-000000000002',
+    terms,
+  };
+
+  it('carries the confirmed Checkout terms unchanged and no personal data', () => {
+    // the confirmed terms keep the Checkout shape exactly, so what the customer saw is what E34 compares
+    const handedTerms: typeof CartHandoffConfirmedTermsSchema.Type = terms;
+    expect(
+      Schema.decodeUnknownSync(CartHandoffConfirmedTermsSchema)(Schema.encodeSync(CheckoutTermsSchema)(terms)),
+    ).toEqual(handedTerms);
+    expect(Schema.is(CartHandoffSubmissionSchema)(submission)).toBe(true);
+    expect(Object.keys(CartHandoffSubmissionSchema.fields.choices.fields).toSorted()).toEqual([
+      'deliveryOfferId',
+      'paymentMethodId',
+      'paymentTermId',
+    ]);
+    for (const personal of ['contact', 'destination', 'invoice']) {
+      expect(CartHandoffSubmissionSchema.fields).not.toHaveProperty(personal);
+      expect(CartHandoffSubmissionSchema.fields.choices.fields).not.toHaveProperty(personal);
+    }
+    expect(JSON.stringify(submission)).not.toMatch(/contact|email|phone|invoice|destination|recipient/iu);
+  });
+
+  it('adds the submission to the output only for its own source and closing revision', () => {
+    expect(buildDirectPathCandidateOutput({ closing, source: sourceCart, submission })?.submission).toEqual(submission);
+    expect(
+      buildDirectPathCandidateOutput({
+        closing: { ...closing, revisionId: '50000000-0000-4000-8000-000000000009' },
+        source: sourceCart,
+        submission,
+      }),
+    ).toBeUndefined();
+    expect(
+      buildDirectPathCandidateOutput({
+        closing,
+        source: sourceCart,
+        submission: { ...submission, sourceRevision: { ...submission.sourceRevision, revision: 1 } },
+      }),
+    ).toBeUndefined();
+    // the approved v1 path keeps its output without a submission
+    expect(buildDirectPathCandidateOutput({ closing, source: sourceCart })).not.toHaveProperty('submission');
+  });
+
+  it('matches a submission only by its own revision and stored identity', () => {
+    expect(submissionMatches(submission, { revision: 2, submissionRef: submission.reviewId })).toBe(true);
+    expect(submissionMatches(submission, { revision: 2, submissionRef: submission.submissionId })).toBe(true);
+    expect(submissionMatches(submission, { revision: 2, submissionRef: '90000000-0000-4000-8000-000000000003' })).toBe(
+      false,
+    );
+    expect(submissionMatches(submission, { revision: 3, submissionRef: submission.reviewId })).toBe(false);
+  });
+
+  it('passes the stored T and the submission on with the producer evidence, and nothing without it', () => {
+    const handoff = source(draftOf([{ amount: '1.5', selectionId: occ1 }], { revision: 2 }), 'CHECKOUT_ENTRY');
+    const context = decideOrderCommitmentContext({
+      evidence: { evidenceRef: 'ev-1', status: 'ISSUED' },
+      source: handoff,
+      submission,
+      submissionRef: submission.reviewId,
+    });
+    expect(context).toMatchObject({
+      kind: 'CONTEXT_READY',
+      orderCommitmentTime: submission.orderCommitmentTime,
+      submission,
+      submissionRef: submission.reviewId,
+    });
+    expect(
+      decideOrderCommitmentContext({
+        evidence: { status: 'UNAVAILABLE' },
+        source: handoff,
+        submission,
+        submissionRef: submission.reviewId,
+      }),
+    ).toEqual({ code: 'COMMITMENT_EVIDENCE_UNAVAILABLE', kind: 'UNAVAILABLE' });
   });
 });

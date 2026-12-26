@@ -130,7 +130,8 @@ export const StorefrontCartChoiceRequestSchema = Schema.Union([
 ]);
 export type StorefrontCartChoiceRequest = typeof StorefrontCartChoiceRequestSchema.Type;
 
-const StorefrontCartLineSchema = Schema.Struct({
+/** One held line of the Cart: the exact selection, its Quantity and Unit and, after normalization, both amounts. */
+export const StorefrontCartLineSchema = Schema.Struct({
   lineId: StorefrontSelectorSchema,
   preparation: Schema.optionalKey(
     Schema.Struct({

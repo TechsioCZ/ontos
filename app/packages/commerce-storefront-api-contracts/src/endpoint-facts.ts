@@ -477,3 +477,38 @@ export const cartChange = (entry: {
   purpose: entry.purpose,
   waitingComponents: [],
 });
+
+// A public wire contract exists before a tenant can complete the purchase. Keep deployment
+// readiness separate from tests of the edge with scripted owner replies (#2177).
+const checkoutOwnerIssues = [341, 342, 343, 1147, 1476, 1966, 1989, 2177] as const;
+const checkoutTests = [edgeTest('checkout', 'RD-08', 'ACT-01', 'ACT-04', 'ACT-05')];
+
+/** One read of Checkout of the caller's own Cart or submission, as a signed-in customer or as a Guest. */
+export const checkoutRead = (entry: {
+  readonly ownerOperations: readonly string[];
+  readonly purpose: string;
+}): StorefrontEndpointFacts => ({
+  acceptance: { negative: refusals(true), positive: checkoutTests },
+  audience: guestOrCustomer,
+  errorCodes: cartBoundaryCodes,
+  ownerIssues: checkoutOwnerIssues,
+  ownerOperations: [CURRENT_APPLICATION, ...entry.ownerOperations],
+  permission: `${COMMERCE_CART}.checkout: the Cart or submission of the caller's own purchasing context; a signed-in customer needs Cart read and purchase preparation rights, plus submission rights for recovery. A Guest needs verified continuity for this purchase`,
+  purpose: entry.purpose,
+  waitingComponents: [],
+});
+
+/** One change of Checkout of the caller's own open Cart, versioned by its revision. */
+export const checkoutChange = (entry: {
+  readonly ownerOperations: readonly string[];
+  readonly purpose: string;
+}): StorefrontEndpointFacts => ({
+  acceptance: { negative: refusals(true), positive: checkoutTests },
+  audience: guestOrCustomer,
+  errorCodes: [...cartChangeCodes, 'ACTION_REVISION_REQUIRED'],
+  ownerIssues: checkoutOwnerIssues,
+  ownerOperations: [CURRENT_APPLICATION, ...entry.ownerOperations],
+  permission: `${COMMERCE_CART}.checkout: the Cart prepare permission of the customer's profile or Counterparty (the submit permission for a submission, counterparty.purchase.submit for a Buyer), or the Current Guest continuity of the Cart; the Cart verifies the purchase-purpose context and the Cart read proof again at the change`,
+  purpose: entry.purpose,
+  waitingComponents: [],
+});

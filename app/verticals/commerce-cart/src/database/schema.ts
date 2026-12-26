@@ -604,8 +604,110 @@ export const finalCartCandidates = commerceCartSchema.table.withRLS(
   ],
 );
 
+/**
+ * The one current Checkout review of an OPEN Cart (E33 #2151, #2154): the exact terms and choices the customer was
+ * shown for one revision, with the owner evidence they rest on. Saving another review replaces it; writing it creates
+ * no Cart revision and never moves the inactivity clock. It names an exact revision, which must be the Cart's current
+ * OPEN one whenever it is written, so a review of a revision that moved on is never taken for the new one.
+ */
+export const cartCheckoutReviews = commerceCartSchema.table.withRLS(
+  'cart_checkout_reviews',
+  {
+    cartId: uuid('cart_id').notNull(),
+    evidence: jsonb('evidence').notNull(),
+    legalEntityId: uuid('legal_entity_id').notNull(),
+    review: jsonb('review').notNull(),
+    reviewId: uuid('review_id').notNull(),
+    revisionId: uuid('revision_id').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.cartId], name: 'cart_checkout_reviews_pk' }),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.cartId, table.revisionId],
+      foreignColumns: [
+        cartRevisions.tenantId,
+        cartRevisions.legalEntityId,
+        cartRevisions.cartId,
+        cartRevisions.revisionId,
+      ],
+      name: 'cart_checkout_reviews_revision_fk',
+    }),
+    check(
+      'cart_checkout_reviews_shape_ck',
+      sql`jsonb_typeof(${table.review}) = 'object' and ${table.review}->>'reviewId' = ${table.reviewId}::text and octet_length(${table.review}::text) <= 262144 and jsonb_typeof(${table.evidence}) = 'array' and jsonb_array_length(${table.evidence}) <= 100 and octet_length(${table.evidence}::text) <= 262144`,
+    ),
+    ...tenantLegalEntityRlsPolicies('cart_checkout_reviews_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
+/**
+ * The one frozen direct submission of a Cart (E33 #2107, #2152, #2153, #2154): the exact source candidate of the
+ * confirmed revision with every occurrence kept apart, the review the customer confirmed, its evidence, the holder (a
+ * Principal or a Guest session, never a stand-in Principal) and the Order Commitment Time T. It is written once,
+ * together with the one closing revision of the Cart, and never changed: a retry reads it, it never writes again. The
+ * approved `FINAL_CART_CANDIDATE.v1` path is a separate record and a Cart has at most one of the two.
+ */
+export const cartCheckoutSubmissions = commerceCartSchema.table.withRLS(
+  'cart_checkout_submissions',
+  {
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    candidate: jsonb('candidate').notNull(),
+    cartId: uuid('cart_id').notNull(),
+    closingRevisionId: uuid('closing_revision_id').notNull(),
+    evidence: jsonb('evidence').notNull(),
+    holderGuestSessionRef: text('holder_guest_session_ref'),
+    holderPrincipalId: uuid('holder_principal_id'),
+    legalEntityId: uuid('legal_entity_id').notNull(),
+    orderCommitmentTime: timestamp('order_commitment_time', { withTimezone: true }).notNull(),
+    review: jsonb('review').notNull(),
+    reviewId: uuid('review_id').notNull(),
+    scopeKey: text('scope_key').notNull(),
+    sourceRevisionId: uuid('source_revision_id').notNull(),
+    submissionId: uuid('submission_id').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.submissionId], name: 'cart_checkout_submissions_pk' }),
+    unique('cart_checkout_submissions_cart_uk').on(table.tenantId, table.cartId),
+    unique('cart_checkout_submissions_invocation_uk').on(table.tenantId, table.actionInvocationId),
+    unique('cart_checkout_submissions_review_uk').on(table.tenantId, table.reviewId),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.cartId, table.sourceRevisionId],
+      foreignColumns: [
+        cartRevisions.tenantId,
+        cartRevisions.legalEntityId,
+        cartRevisions.cartId,
+        cartRevisions.revisionId,
+      ],
+      name: 'cart_checkout_submissions_source_fk',
+    }),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.cartId, table.closingRevisionId],
+      foreignColumns: [
+        cartRevisions.tenantId,
+        cartRevisions.legalEntityId,
+        cartRevisions.cartId,
+        cartRevisions.revisionId,
+      ],
+      name: 'cart_checkout_submissions_closing_fk',
+    }),
+    check(
+      'cart_checkout_submissions_holder_ck',
+      sql`(${table.holderPrincipalId} is not null) <> (${table.holderGuestSessionRef} is not null) and (${table.holderGuestSessionRef} is null or char_length(${table.holderGuestSessionRef}) between 1 and 300) and char_length(${table.scopeKey}) between 1 and 1500`,
+    ),
+    check(
+      'cart_checkout_submissions_shape_ck',
+      sql`jsonb_typeof(${table.review}) = 'object' and ${table.review}->>'reviewId' = ${table.reviewId}::text and octet_length(${table.review}::text) <= 262144 and jsonb_typeof(${table.evidence}) = 'array' and jsonb_array_length(${table.evidence}) <= 100 and octet_length(${table.evidence}::text) <= 262144 and jsonb_typeof(${table.candidate}) = 'object' and octet_length(${table.candidate}::text) <= 2097152`,
+    ),
+    ...tenantLegalEntityRlsPolicies('cart_checkout_submissions_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
 export const COMMERCE_CART_BUSINESS_TABLES = [
   finalCartCandidates,
+  cartCheckoutReviews,
+  cartCheckoutSubmissions,
   carts,
   cartRevisions,
   cartRevisionSelections,

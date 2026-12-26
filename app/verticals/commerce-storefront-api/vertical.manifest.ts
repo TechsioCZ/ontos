@@ -25,6 +25,8 @@ import { CounterpartyInvitationDetailChannelApi } from '@app/commerce-storefront
 import { InvitationAcceptanceChannelApi } from '@app/commerce-storefront-api-contracts/invitation-acceptance';
 import { CartChangesChannelApi } from '@app/commerce-storefront-api-contracts/cart-changes';
 import { CartsChannelApi } from '@app/commerce-storefront-api-contracts/carts';
+import { CheckoutChangesChannelApi } from '@app/commerce-storefront-api-contracts/checkout-changes';
+import { CheckoutChannelApi } from '@app/commerce-storefront-api-contracts/checkout';
 import { InvoicesChannelApi } from '@app/commerce-storefront-api-contracts/invoices';
 import { RetailConsentChangeChannelApi } from '@app/commerce-storefront-api-contracts/retail-consent-change';
 import { RetailConsentsChannelApi } from '@app/commerce-storefront-api-contracts/retail-consents';
@@ -96,6 +98,8 @@ export const commerceStorefrontApiManifest: CommerceStorefrontApiManifest = defi
       // <generated-module-manifest-apis>
       'cart-changes': CartChangesChannelApi,
       carts: CartsChannelApi,
+      checkout: CheckoutChannelApi,
+      'checkout-changes': CheckoutChangesChannelApi,
       contents: ContentsChannelApi,
       context: ContextChannelApi,
       'counterparty-access': CounterpartyAccessChannelApi,

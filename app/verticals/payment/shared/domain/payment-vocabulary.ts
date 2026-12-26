@@ -66,6 +66,15 @@ const PAYMENT_APPLICABILITY_OUTCOMES = [
 export const PaymentApplicabilityOutcomeSchema = Schema.Literals(PAYMENT_APPLICABILITY_OUTCOMES);
 export type PaymentApplicabilityOutcome = typeof PaymentApplicabilityOutcomeSchema.Type;
 
+/**
+ * How Commerce Customer Context Payment Terms Resolution (#1960) arrived at the resolved term, verbatim:
+ * the customer's explicit choice, a profile's entitled preference, or the policy default (the only default
+ * a Guest has). A default or preference is never stated or verified as an explicit choice (#2128).
+ */
+export const PAYMENT_TERM_ORIGINS = ['EXPLICIT_CHOICE', 'PREFERRED_ENTITLEMENT', 'POLICY_FALLBACK'] as const;
+export const PaymentTermOriginSchema = Schema.Literals(PAYMENT_TERM_ORIGINS);
+export type PaymentTermOrigin = typeof PaymentTermOriginSchema.Type;
+
 /** Minimum Launch observation fact vocabulary (#1151). Provider names stay source metadata. */
 export const PAYMENT_OBSERVATION_FACT_KINDS = [
   'COLLECTION_PENDING',

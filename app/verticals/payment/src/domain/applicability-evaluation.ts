@@ -16,7 +16,7 @@ import type {
   PaymentGatewayAccountBinding,
 } from '../../shared/domain/payment-execution-binding.ts';
 import type { PaymentMonetaryAmount } from '../../shared/domain/payment-money.ts';
-import type { PaymentMethod } from '../../shared/domain/payment-vocabulary.ts';
+import type { PaymentMethod, PaymentTermOrigin } from '../../shared/domain/payment-vocabulary.ts';
 import { DeliveryCapabilityPort } from '../ports/delivery-capability-port.ts';
 import type { PaymentCodCapability } from '../ports/delivery-capability-port.ts';
 import type {
@@ -55,6 +55,8 @@ export interface PaymentMethodApplicabilityInput {
   /** Gateway binding evidence bound to the caller's own Core-scoped transaction. */
   readonly gateways: PaymentGatewayBindingEvidence;
   readonly ownerCall?: PaymentTermOwnerCall;
+  /** How #1960 resolved the term; the owner must verify exactly this origin and it is returned on AVAILABLE. */
+  readonly paymentTermOrigin: PaymentTermOrigin;
   /** The resolved term; it is returned unchanged on AVAILABLE and never replaced by method choice. */
   readonly paymentTermRef: PaymentTermRef;
   /** The exact purchase whose Current entitlement/policy the term owner decides (never the merchant configuration). */
@@ -198,22 +200,26 @@ const checkPurchaseScope = (
 /**
  * Interprets the exact C15 semantic snapshot + CCC Current entitlement/policy decision. Only
  * `DEFERRED_INVOICE` needs `NET_DAYS`; any other method keeps a `NET_DAYS` term unchanged (early payment).
- * No invoice issue DATE or due DATE is derived: the reusable condition is all Payment evaluates.
+ * No invoice issue DATE or due DATE is derived: the reusable condition is all Payment evaluates. Usable
+ * evidence resolved from another origin than the stated one concerns another subject, never a substitute.
  */
 export const interpretTermEvidence = (
   method: PaymentMethod,
-  requested: PaymentTermRef,
+  requested: { readonly origin: PaymentTermOrigin; readonly paymentTermRef: PaymentTermRef },
   evidence: PaymentTermUseEvidence,
   at: DateTime.Utc,
 ): CheckResult<PaymentApplicabilityTermEvidence> => {
-  if (!sameTermRef(evidence.paymentTermRef, requested)) {
+  if (!sameTermRef(evidence.paymentTermRef, requested.paymentTermRef)) {
     return subjectMismatch('PAYMENT_TERM');
   }
   return Match.value(evidence).pipe(
     Match.tagsExhaustive({
       NOT_USABLE: ({ reason }) => failed('PAYMENT_TERM', 'INCOMPATIBLE_TERM', TERM_NOT_USABLE_REASON[reason]),
       USABLE: (usable): CheckResult<PaymentApplicabilityTermEvidence> => {
-        if (!sameTermRef(usable.semanticSnapshot.paymentTermRef, requested)) {
+        if (
+          usable.origin !== requested.origin ||
+          !sameTermRef(usable.semanticSnapshot.paymentTermRef, requested.paymentTermRef)
+        ) {
           return subjectMismatch('PAYMENT_TERM');
         }
         if (isPaymentTermSnapshotRetiredAt(usable.semanticSnapshot, at)) {
@@ -224,7 +230,8 @@ export const interpretTermEvidence = (
         }
         return Result.succeed({
           entitlementEvidenceRef: usable.entitlementEvidenceRef,
-          paymentTermRef: requested,
+          origin: usable.origin,
+          paymentTermRef: requested.paymentTermRef,
           semanticSnapshot: usable.semanticSnapshot,
         });
       },
@@ -240,6 +247,7 @@ const checkTerm = Effect.fn('PaymentApplicability.checkTerm')(function* checkTer
   const request: Parameters<PaymentTermEvidenceService['verifyTermUse']>[0] = {
     customerConfigurationId: input.customerConfigurationId,
     method,
+    paymentTermOrigin: input.paymentTermOrigin,
     paymentTermRef: input.paymentTermRef,
     purchase: input.purchase,
     scope: input.scope,
@@ -248,7 +256,16 @@ const checkTerm = Effect.fn('PaymentApplicability.checkTerm')(function* checkTer
     .verifyTermUse(input.ownerCall === undefined ? request : { ...request, ownerCall: input.ownerCall })
     .pipe(
       Effect.flatMap((evidence) =>
-        DateTime.now.pipe(Effect.map((at) => interpretTermEvidence(method, input.paymentTermRef, evidence, at))),
+        DateTime.now.pipe(
+          Effect.map((at) =>
+            interpretTermEvidence(
+              method,
+              { origin: input.paymentTermOrigin, paymentTermRef: input.paymentTermRef },
+              evidence,
+              at,
+            ),
+          ),
+        ),
       ),
       Effect.catchTag('PaymentOwnerEvidenceUnavailable', () => Effect.succeed(unavailableToVerify('PAYMENT_TERM'))),
     );

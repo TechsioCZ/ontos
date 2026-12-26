@@ -123,9 +123,9 @@ edge admits a request itself before anything of it is decoded (`StorefrontChanne
 the headers would answer a request the edge accepts today as another problem. The OpenAPI document states them
 instead, generated from the header schemas of `request-headers.ts` and attached to the documented copy of the API only
 (`src/openapi-request-headers.ts`). It declares `Ontos-Channel` (required), `traceparent` and `X-Correlation-Id`
-(optional) on all 58 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
-`Ontos-Guest-Session` (optional) on localized product purchases, anonymous Variant price and availability, `Idempotency-Key` on the 24 changes
-and `If-Match` on the 17 versioned changes, all in lower case, and one Bearer scheme, `components.securitySchemes.bearer`,
+(optional) on all 73 operations, `Ontos-Customer-Session` on 58 routes (optional on enrollment start and Guest-or-customer routes),
+`Ontos-Guest-Session` (optional) on 17 routes including Cart and Checkout, `Idempotency-Key` on the 34 changes
+and `If-Match` on the 24 versioned changes, all in lower case, and one Bearer scheme, `components.securitySchemes.bearer`,
 on every operation. The two documentation routes are tokenless and not operations of the document. Seven changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
 `.revoke`, `counterparty-address-book.add`, `retail-address-book.add`, `counterparty-invitation.create`, `invitation-acceptance.accept`,
 `customer-enrollments.start`; `storefront-rest-conventions.test.ts` lists them, so an eighth
@@ -982,8 +982,7 @@ without a public preparatory call. The Cart routes below adopt it.
 
 The product owner ordered the Cart routes on 21 December 2026 (E29 #1906, #1974): `GET /carts/current`,
 `POST /carts/current/lines`, `PATCH` and `DELETE /carts/current/lines/{lineId}` and
-`POST /carts/current/price-confirmation`, each with the Market in the `marketId` query. They are the only routes added to
-the frozen interface. Each is one request (ADR-0041): the edge composes the holder, Customer Context's purchase-purpose
+`POST /carts/current/price-confirmation`, each with the Market in the `marketId` query. Each is one request (ADR-0041): the edge composes the holder, Customer Context's purchase-purpose
 context for exactly that candidate (`READ` for the Cart read, `PREPARE` for the change, each bound to the digest of the
 canonical candidate text), the Cart's current revision, and the Cart operation. The browser never holds a context or a
 Cart reference.
@@ -1005,11 +1004,26 @@ success; a rejected change is `ACTION_INVALID_INPUT` (`422`), which is also the 
 cannot take a held voucher choice. The routes are `blocked-on-owner` in the route table until Customer Context's Market
 eligibility and the Cart's checks with Assortment, Availability, Pricing and Tax are wired in production.
 
-- Customer Context owns session issuance. The Storefront API only accepts existing references.
+#### Checkout of the current Cart
+
+A single public request represents one customer intent. `GET /checkouts/current` rechecks the held choices.
+`PUT /checkouts/current/choices` replaces them. `POST /checkouts/current/price-consent` records consent to the
+exact review shown and returns a fresh review. Only `POST /checkouts/current/submissions` can submit it. All three
+changes require the Cart revision in `If-Match` and an `Idempotency-Key`. A changed price returns a review for
+explicit consent, including when a component decreased or the total stayed the same.
+
+`GET /checkouts/{cartId}/submissions/{submissionId}` recovers the named submission under fresh authority for its
+original holder. A later Cart is irrelevant. The public submission reference is the review identifier. A
+`SUBMITTED` result confirms local storage and closure. An order number requires the acceptance owner's result.
+The [E33 verification record](../evidence/2091/README.md) lists the owner dependencies that block a live purchase.
+
+#### Guest session continuity
+
+- Customer Context owns session issuance. Checkout only accepts existing references.
 - Variant price and availability are anonymous `B2C` routes under registered access (ADR-0039): a request with `Origin` is admitted only from a
   listed origin, the answer carries the CORS headers, and a preflight allows `Ontos-Guest-Session`.
 - The storefront may send an existing reference in `Ontos-Guest-Session` when asking for Variant price,
-  availability or both on a localized product detail. No other route reads it. The purchasing
+  availability or both on a localized product detail. Cart and Checkout also accept the reference. The purchasing
   context then seals the session, lasts no longer than it, and Customer Context reads it again at every verification:
   Pricing's proof names the session and its evidence (`ccc:guest-session:…`, `ccc:guest-evidence:…`) with the record's
   revision. The price is still a display price.

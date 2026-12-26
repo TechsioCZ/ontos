@@ -327,6 +327,7 @@ const retiredOn = (snapshot: PaymentTermDefinitionSnapshot, effectiveTo: string)
 const usableTermA = (semanticSnapshot: PaymentTermDefinitionSnapshot) => ({
   _tag: 'USABLE' as const,
   entitlementEvidenceRef: 'ent-a',
+  origin: 'EXPLICIT_CHOICE' as const,
   paymentTermRef: TERM_A,
   semanticSnapshot,
 });
@@ -348,6 +349,7 @@ describe('#1149 method conditions', () => {
       {
         _tag: 'USABLE',
         entitlementEvidenceRef: 'ent-a',
+        origin: 'EXPLICIT_CHOICE',
         paymentTermRef: TERM_A,
         semanticSnapshot: retained,
       },
@@ -371,6 +373,7 @@ describe('#1149 method conditions', () => {
         {
           _tag: 'USABLE',
           entitlementEvidenceRef: 'ent-a',
+          origin: 'EXPLICIT_CHOICE',
           paymentTermRef: TERM_B,
           semanticSnapshot: snapshotOf(TERM_B, { kind: 'NET_DAYS' }),
         },
@@ -381,6 +384,7 @@ describe('#1149 method conditions', () => {
         {
           _tag: 'USABLE',
           entitlementEvidenceRef: 'ent-a',
+          origin: 'EXPLICIT_CHOICE',
           paymentTermRef: TERM_A,
           semanticSnapshot: snapshotOf(TERM_A, { days: 30, kind: 'NET_DAYS' }, 'b'.repeat(64)),
         },
@@ -391,6 +395,7 @@ describe('#1149 method conditions', () => {
         {
           _tag: 'USABLE',
           entitlementEvidenceRef: 'ent-a',
+          origin: 'EXPLICIT_CHOICE',
           paymentTermRef: TERM_A,
           semanticSnapshot: snapshotOf(TERM_A, { kind: 'IMMEDIATE' }),
         },
@@ -572,6 +577,7 @@ describe('#1149 method-condition owner questions concern the exact stored purcha
             return {
               _tag: 'USABLE' as const,
               entitlementEvidenceRef: 'entitlement-1',
+              origin: 'EXPLICIT_CHOICE' as const,
               paymentTermRef: TERM_A,
               semanticSnapshot: retained,
             };

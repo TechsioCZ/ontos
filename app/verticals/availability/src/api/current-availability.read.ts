@@ -26,6 +26,7 @@ import {
   CurrentAvailabilityResponseSchema,
 } from '@app/availability-contracts/current-availability';
 import type { CurrentAvailabilityRequest } from '@app/availability-contracts/current-availability';
+import { asksAboutPurchaseCandidate } from '@app/availability-contracts/current-availability-values';
 import { availabilitySelectionOwnerPorts } from './availability-owner-ports.ts';
 import type { PurchasePurposeContextEvidence } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
 import type { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
@@ -172,7 +173,7 @@ const ownersFor = (
   purchaser: AvailabilityCartAssortmentSubject | undefined,
   { askTogether }: Pick<AvailabilitySetRounds, 'askTogether'>,
 ): AvailabilitySelectionOwners => {
-  if (requestedUse === 'CART_PREPARATION') {
+  if (asksAboutPurchaseCandidate({ purchaseContext, requestedUse })) {
     // Never falls through to the informational owners, whatever the request carries.
     return {
       assortment: cartPreparationAssortmentOwner(
@@ -245,7 +246,7 @@ const cartPreparationContextOwner = (
   context: CurrentAvailabilityContext,
   resolved: Ref.Ref<Option.Option<typeof AvailabilityPurchasingContextSchema.Type>>,
 ): AvailabilityPurchasingContextOwner | undefined => {
-  if (input.requestedUse !== 'CART_PREPARATION') {
+  if (!asksAboutPurchaseCandidate(input)) {
     return undefined;
   }
   if (Option.isNone(verified) || input.purchaseContext === undefined) {

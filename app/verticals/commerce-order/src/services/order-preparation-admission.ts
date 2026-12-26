@@ -1,4 +1,4 @@
-import { DateTime, Predicate } from 'effect';
+import { DateTime, Match, Predicate } from 'effect';
 import type { PrepareOrderCommitmentInput } from '../../shared/domain/order-commitment.ts';
 
 /** The trusted buyer, Legal Entity and Tenant that own one preparation. */
@@ -39,10 +39,16 @@ const sameCatalogSelection = (left: CatalogSelection, right: CatalogSelection) =
   left.packageOption?.pinnedContentRevisionRef === right.packageOption?.pinnedContentRevisionRef &&
   left.setCompositionRevisionRef?.setCompositionId === right.setCompositionRevisionRef?.setCompositionId &&
   left.setCompositionRevisionRef?.revision === right.setCompositionRevisionRef?.revision;
+// Each purchaser kind is named explicitly (#2394): a Guest purchase is never a Retail or company purchase,
+// and two Guests differ by TAX's reference of their own purchase.
 const subjectIdentity = (subject: TaxPurchase['purchasingSubject']) =>
-  Predicate.isTagged(subject, 'COUNTERPARTY')
-    ? `COUNTERPARTY:${subject.counterpartyRef}`
-    : `RETAIL:${subject.purchasingSubjectRef}`;
+  Match.value(subject).pipe(
+    Match.tagsExhaustive({
+      COUNTERPARTY: ({ counterpartyRef }) => `COUNTERPARTY:${counterpartyRef}`,
+      GUEST: ({ guestPurchaseRef }) => `GUEST:${guestPurchaseRef}`,
+      RETAIL_CUSTOMER: ({ purchasingSubjectRef }) => `RETAIL:${purchasingSubjectRef}`,
+    }),
+  );
 const sameTaxPurchase = (left: TaxPurchase, right: TaxPurchase) => {
   const rightById = new Map(right.purchaseDemandOccurrences.map((occurrence) => [occurrence.occurrenceId, occurrence]));
   return (

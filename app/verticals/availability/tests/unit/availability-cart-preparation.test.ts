@@ -303,7 +303,7 @@ it.effect('keeps a known ineligibility apart from a decision it cannot rely on',
   }),
 );
 
-it.effect('relies on Assortment for Cart preparation only, never for display or a binding use', () =>
+it.effect('relies on Assortment for the candidate uses only, never for display or an order commitment', () =>
   Effect.gen(function* otherUses() {
     const question = questionFor(retail);
     const owner = availabilityCartAssortmentOwnerService(
@@ -311,12 +311,18 @@ it.effect('relies on Assortment for Cart preparation only, never for display or 
       () => Effect.succeed(answerFor(question)),
       holderFor(question),
     );
-    for (const kind of ['INFORMATIONAL', 'CHECKOUT_SUBMISSION', 'ORDER_COMMITMENT'] as const) {
+    for (const kind of ['INFORMATIONAL', 'ORDER_COMMITMENT'] as const) {
       const failure = yield* owner
         .attest({ ...question, useBoundary: { ...question.useBoundary, kind } })
         .pipe(Effect.flip);
       expect(Schema.is(AvailabilityOwnerEvidenceUnverifiable)(failure)).toBe(true);
     }
+    // The checkout submission of the same candidate (#2148) rests on the same Assortment PURCHASE evidence.
+    const submission = yield* owner.attest({
+      ...question,
+      useBoundary: { ...question.useBoundary, kind: 'CHECKOUT_SUBMISSION' },
+    });
+    expect(said(submission)).toMatchObject({ evidenceRef, owner: 'ASSORTMENT' });
   }),
 );
 

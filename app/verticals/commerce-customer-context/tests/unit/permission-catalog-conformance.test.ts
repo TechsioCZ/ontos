@@ -96,6 +96,7 @@ describe('Retail Portal Permission catalog conformance (#332)', () => {
         ['retail.repeat_order', 'commerce.cart', 'standard'],
         ['retail.cart.read', 'commerce.cart', 'sensitive'],
         ['retail.cart.prepare', 'commerce.cart', 'standard'],
+        ['retail.purchase.submit', 'commerce.checkout', 'critical'],
         ['retail.aftercare.read', 'commerce.claims', 'sensitive'],
         ['retail.claim.create', 'commerce.claims', 'sensitive'],
         ['retail.consent.manage', 'privacy.core', 'critical'],
@@ -115,6 +116,7 @@ describe('Retail Portal Permission catalog conformance (#332)', () => {
       'retail.cart.read',
       'retail.claim.create',
       'retail.notifications.manage',
+      'retail.purchase.submit',
     ]);
   });
 });

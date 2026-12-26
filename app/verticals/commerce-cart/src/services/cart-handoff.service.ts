@@ -21,10 +21,13 @@ import { candidateDigestOf } from '@app/commerce-cart-contracts/domain/cart-cand
 import {
   buildCartHandoffSource,
   buildDirectPathCandidateOutput,
+  CartHandoffOccurrenceSchema,
   decideCheckoutEntry,
   decideOrderCommitmentContext,
+  submissionMatches,
 } from '@app/commerce-cart-contracts/domain/cart-handoff';
 import type {
+  CartHandoffOccurrence,
   CartHandoffPurpose,
   CartHandoffSource,
   CommitmentEvidenceAnswer,
@@ -40,6 +43,8 @@ import { Effect, Option, Schema } from 'effect';
 import { carts, cartRevisions, finalCartCandidates } from '../database/schema.ts';
 import type { CartCustomerChangeService, CartOwnerPortsFactory } from './cart-customer-change.service.ts';
 import { heldReadMaterialOf } from './cart-commitment-evidence-port.ts';
+import { heldDirectSubmission } from './cart-handoff-submission.ts';
+import type { HeldDirectSubmission } from './cart-handoff-submission.ts';
 import { unavailableHandoffPorts } from './cart-handoff-ports.ts';
 import type { CartHandoffPortSet, HandoffRecipientPort } from './cart-handoff-ports.ts';
 import { cartLifecycleService } from './cart-lifecycle.service.ts';
@@ -48,11 +53,30 @@ import { ownersFromReceipt } from './cart-receipt-owners.ts';
 const NOT_READ = 'The Cart could not be read';
 /** The time T a frozen final candidate carries; the only time the Cart ever passes on. */
 const FrozenCandidateTimeSchema = Schema.Struct({ orderCommitmentTime: Schema.String });
+const sameOccurrences = Schema.toEquivalence(Schema.Array(CartHandoffOccurrenceSchema));
 
 const failure = (code: CartChangeRejected['code'], reason: string) =>
   new CartChangeRejected({ code, reason, verdicts: [] });
 const because = (cause: unknown, code: CartChangeRejected['code'], reason: string) =>
   Object.defineProperty(failure(code, reason), 'cause', { value: cause });
+
+/**
+ * A direct submission carries the confirmed terms, choices and evidence of the purchase: only the customer's own first
+ * hop with the read right to the Cart's content receives it, and only with exactly the occurrences the source revision
+ * holds. Anything else is not handed over.
+ */
+const releaseDirect = (
+  disclosure: 'ACKNOWLEDGEMENT_ONLY' | 'CONTENT',
+  direct: HeldDirectSubmission,
+  occurrences: readonly CartHandoffOccurrence[],
+) => {
+  if (disclosure !== 'CONTENT') {
+    return failure('cart_authority_denied', 'The customer may not read the content of this submission');
+  }
+  return sameOccurrences(direct.occurrences, occurrences)
+    ? Effect.void
+    : failure('cart_population_unavailable', 'The frozen submission differs from its source revision');
+};
 
 /** The read request of a handoff: the customer's own proof, with the receipt only when the caller presented one. */
 const readRequestOf = (request: CartHandoffRequest) =>
@@ -394,16 +418,53 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
   });
 
   /**
+   * The one frozen record of a Cart: the approved `FINAL_CART_CANDIDATE.v1` (#2086) or the durable direct submission
+   * Checkout stored (#2152), never both. The direct submission is found only for the holder and Cart Scope that made it.
+   */
+  const frozenRecord = Effect.fn('cartHandoff.frozenRecord')(function* loadFrozenRecord(
+    request: CartHandoffRequest,
+    cartId: string,
+  ) {
+    // One transaction connection: the two records are read one after the other.
+    const [approved, direct] = yield* Effect.all(
+      [frozenSubmission(cartId), heldDirectSubmission(transaction, scope.tenantId, { cartId, scope: request.scope })],
+      { concurrency: 1 },
+    );
+    if (Option.isSome(approved) && Option.isSome(direct)) {
+      return yield* failure('cart_population_unavailable', 'The Cart holds two frozen records');
+    }
+    if (Option.isSome(direct)) {
+      const { submission } = direct.value;
+      return {
+        closingRevisionId: submission.closingRevision.revisionId,
+        direct: direct.value,
+        kind: 'DIRECT',
+        sourceRevisionId: submission.sourceRevision.revisionId,
+      } as const;
+    }
+    if (Option.isNone(approved)) {
+      return { kind: 'NONE' } as const;
+    }
+    return {
+      closingRevisionId: approved.value.finalRevisionId,
+      encodedCandidate: approved.value.encodedCandidate,
+      kind: 'APPROVED',
+      sourceRevisionId: approved.value.sourceRevisionId,
+    } as const;
+  });
+
+  /**
    * The direct-path output for the confirmed final submission (#1993, for #2107): the source revision of the intent and
    * the closing revision, exact decimal quantities, no approval or Principal stand-in. It is read from the stored
-   * revisions, so it is the same after the Cart closed and after anything later happened to the Cart.
+   * revisions, so it is the same after the Cart closed and after anything later happened to the Cart. A direct
+   * submission (#2152, #2155) adds its identity, T, the confirmed terms, the service choices and the evidence references.
    */
   const directPathOutput = Effect.fn('cartHandoff.directPathOutput')(function* directPathCandidate(
     request: CartHandoffRequest,
     target: { readonly cartRef: CartRef; readonly closingRevision: number; readonly sourceRevision: number },
   ) {
     yield* assertOperationScope(request.scope);
-    yield* verifyHeldRead(request, { cartRef: target.cartRef, revision: target.sourceRevision });
+    const disclosure = yield* verifyHeldRead(request, { cartRef: target.cartRef, revision: target.sourceRevision });
     const [source, closing] = yield* Effect.all(
       [
         heldRevision(request, { cartRef: target.cartRef, revision: target.sourceRevision }),
@@ -416,11 +477,11 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
     }
     // Only the closing revision of a recorded final submission is a submission: a Cart closed by inactivity, a transfer
     // or a repeat has none, and no other closing revision is taken for one.
-    const frozen = yield* frozenSubmission(target.cartRef.resourceId);
+    const frozen = yield* frozenRecord(request, target.cartRef.resourceId);
     if (
-      Option.isNone(frozen) ||
-      frozen.value.sourceRevisionId !== source.value.revisionRef.revisionId ||
-      frozen.value.finalRevisionId !== closing.value.revisionRef.revisionId
+      frozen.kind === 'NONE' ||
+      frozen.sourceRevisionId !== source.value.revisionRef.revisionId ||
+      frozen.closingRevisionId !== closing.value.revisionRef.revisionId
     ) {
       return { kind: 'NOT_FOUND' } satisfies CartRevisionHandoff;
     }
@@ -429,13 +490,19 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
       purpose: 'FINAL_CANDIDATE_OUTPUT',
       revision: target.sourceRevision,
     });
+    const submission = frozen.kind === 'DIRECT' ? frozen.direct.submission : undefined;
     const output = buildDirectPathCandidateOutput({
       closing: { revision: closing.value.revisionRef.revision, revisionId: closing.value.revisionRef.revisionId },
       source: source.value,
+      submission,
     });
-    return output === undefined
-      ? ({ kind: 'NOT_FOUND' } satisfies CartRevisionHandoff)
-      : ({ kind: 'OUTPUT', output } satisfies CartRevisionHandoff);
+    if (output === undefined) {
+      return { kind: 'NOT_FOUND' } satisfies CartRevisionHandoff;
+    }
+    if (frozen.kind === 'DIRECT') {
+      yield* releaseDirect(disclosure, frozen.direct, output.occurrences);
+    }
+    return { kind: 'OUTPUT', output } satisfies CartRevisionHandoff;
   });
 
   /**
@@ -449,7 +516,7 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
     asked?: CommitmentEvidenceAnswer,
   ) {
     yield* assertOperationScope(request.scope);
-    yield* verifyHeldRead(request, { cartRef: target.cartRef, revision: target.revision });
+    const disclosure = yield* verifyHeldRead(request, { cartRef: target.cartRef, revision: target.revision });
     const held = yield* heldRevision(request, { cartRef: target.cartRef, revision: target.revision });
     const built = Option.isSome(held)
       ? buildCartHandoffSource({ cart: held.value, purpose: 'ORDER_COMMITMENT_CONTEXT' })
@@ -457,15 +524,26 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
     if (built === undefined || built.kind !== 'SOURCE' || Option.isNone(held)) {
       return { kind: 'NOT_FOUND' } satisfies CartRevisionHandoff;
     }
-    // T is the one the frozen candidate of this very revision carries; a caller never supplies or refreshes it.
-    const frozen = yield* frozenSubmission(target.cartRef.resourceId);
-    if (Option.isNone(frozen) || frozen.value.sourceRevisionId !== held.value.revisionRef.revisionId) {
+    // T is the one the frozen record of this very revision carries; a caller never supplies or refreshes it. A direct
+    // submission is passed on only under the identity it was stored with, never for another purchase's reference.
+    const frozen = yield* frozenRecord(request, target.cartRef.resourceId);
+    if (
+      frozen.kind === 'NONE' ||
+      frozen.sourceRevisionId !== held.value.revisionRef.revisionId ||
+      (frozen.kind === 'DIRECT' && !submissionMatches(frozen.direct.submission, target))
+    ) {
       return { kind: 'NOT_FOUND' } satisfies CartRevisionHandoff;
     }
-    const frozenTime = Option.map(
-      Schema.decodeUnknownOption(FrozenCandidateTimeSchema)(frozen.value.encodedCandidate),
-      ({ orderCommitmentTime }) => orderCommitmentTime,
-    );
+    const frozenTime =
+      frozen.kind === 'APPROVED'
+        ? Option.map(
+            Schema.decodeUnknownOption(FrozenCandidateTimeSchema)(frozen.encodedCandidate),
+            ({ orderCommitmentTime }) => orderCommitmentTime,
+          )
+        : Option.some(frozen.direct.submission.orderCommitmentTime);
+    if (frozen.kind === 'DIRECT') {
+      yield* releaseDirect(disclosure, frozen.direct, built.source.occurrences);
+    }
     yield* verifyRecipient(request, {
       cartRef: target.cartRef,
       purpose: 'ORDER_COMMITMENT_CONTEXT',
@@ -486,6 +564,7 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
         evidence,
         frozenCommitmentTime: Option.getOrUndefined(frozenTime),
         source: built.source,
+        submission: frozen.kind === 'DIRECT' ? frozen.direct.submission : undefined,
         submissionRef: target.submissionRef,
       }),
       kind: 'CONTEXT',

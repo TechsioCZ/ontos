@@ -25,7 +25,9 @@ interface ReceiptPresentationInput {
 }
 
 /** The sealed answers of a presented receipt, or none when it is absent or does not open for exactly this candidate. */
-const openedAnswers = Effect.fn('cartReceiptOwners.answers')(function* answersOf(input: ReceiptPresentationInput) {
+export const openedAnswers = Effect.fn('cartReceiptOwners.answers')(function* answersOf(
+  input: ReceiptPresentationInput,
+) {
   const { candidateReceipt } = input;
   if (candidateReceipt === undefined) {
     return Option.none<CartCandidateAnswers>();

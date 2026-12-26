@@ -52,12 +52,13 @@ import {
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
-import { cartDeliveryBasisReadApiLive } from './cart-delivery-basis-read-server.ts';
 import { addCartItemActionApiLive } from './add-cart-item-action-server.ts';
+import { cartChangeCommitReadApiLive } from './cart-change-commit-read-server.ts';
+import { cartDeliveryBasisReadApiLive } from './cart-delivery-basis-read-server.ts';
 import { cartDiagnosticsReadApiLive } from './cart-diagnostics-read-server.ts';
 import { changeCartChoiceActionApiLive } from './change-cart-choice-action-server.ts';
 import { changeCartItemActionApiLive } from './change-cart-item-action-server.ts';
-import { cartChangeCommitReadApiLive } from './cart-change-commit-read-server.ts';
+import { checkoutActionApiLive } from './checkout-action-server.ts';
 import { checkoutEntryReadApiLive } from './checkout-entry-read-server.ts';
 import { closeCartDraftActionApiLive } from './close-cart-draft-action-server.ts';
 import { confirmCartPriceTermsActionApiLive } from './confirm-cart-price-terms-action-server.ts';
@@ -172,12 +173,13 @@ const cartGatewayAssertionRedemptionDatabaseLive = GatewayAssertionRedemptionDat
 
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // <generated-governed-http-handler-layers>
-  cartDeliveryBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   addCartItemActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   cartChangeCommitReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  cartDeliveryBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   cartDiagnosticsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   changeCartChoiceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   changeCartItemActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  checkoutActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   checkoutEntryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   closeCartDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   confirmCartPriceTermsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -213,9 +215,6 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
-  GovernedReadLayer.provide(
-    GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, GovernedGatewayAssertionRedemptionLive),
-  ),
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
       GovernedActionPrincipalVerifierLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

@@ -24,6 +24,8 @@ import { CustomerEnrollmentsChannelApi } from '@app/commerce-storefront-api-cont
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
 import { CartChangesChannelApi } from '@app/commerce-storefront-api-contracts/cart-changes';
 import { CartsChannelApi } from '@app/commerce-storefront-api-contracts/carts';
+import { CheckoutChangesChannelApi } from '@app/commerce-storefront-api-contracts/checkout-changes';
+import { CheckoutChannelApi } from '@app/commerce-storefront-api-contracts/checkout';
 import { InvoicesChannelApi } from '@app/commerce-storefront-api-contracts/invoices';
 // </generated-governed-http-api-imports>
 import { StorefrontDocumentationApi } from '@app/commerce-storefront-api-contracts/openapi';
@@ -83,6 +85,8 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(InvoicesChannelApi)
   .addHttpApi(CartsChannelApi)
   .addHttpApi(CartChangesChannelApi)
+  .addHttpApi(CheckoutChannelApi)
+  .addHttpApi(CheckoutChangesChannelApi)
   // </generated-governed-http-api-additions>
   // The public routes of the Storefront API's OpenAPI document and Swagger documentation, excluded from the document.
   .addHttpApi(StorefrontDocumentationApi)

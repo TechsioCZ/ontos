@@ -6,7 +6,10 @@ import { describe, expect, it, rs } from 'effect-rstest';
 import { prepareOrderCommitmentAction } from '../../src/actions/prepare-order-commitment.action.ts';
 import { ApprovalOwnerGateway } from '../../src/services/approval-owner-gateway.ts';
 import type { OrderCommitmentServices } from '../../src/services/order-commitment.service.ts';
-import { preparationProposalConflicts } from '../../src/services/order-preparation-admission.ts';
+import {
+  preparationProposalConflicts,
+  taxCandidateInputConflicts,
+} from '../../src/services/order-preparation-admission.ts';
 import { commerceOrderRegistration } from '../../vertical.registration.ts';
 import type { PreparationProposalFacts } from '../../src/services/order-preparation-admission.ts';
 import { orderBuyerPrincipalId, orderPreparationInput } from '../support/order-preparation-input.ts';
@@ -207,5 +210,27 @@ describe('Order preparation proposal admission', () => {
     ]) {
       expect(preparationProposalConflicts(input, changed)).toBe(true);
     }
+  });
+});
+
+// #2394: a Guest is its own purchaser kind; two Guests never share an identity and a Guest is never a company.
+describe('Order preparation purchaser identity', () => {
+  const guestA = { _tag: 'GUEST', guestPurchaseRef: `tax:guest-purchase:${'a'.repeat(64)}` } as const;
+  const guestB = { _tag: 'GUEST', guestPurchaseRef: `tax:guest-purchase:${'b'.repeat(64)}` } as const;
+  type Purchaser = OrderTaxCandidateEncoded['purchase']['purchasingSubject'];
+  const conflicts = (claimed: Purchaser, eligible: Purchaser) =>
+    taxCandidateInputConflicts(
+      orderPreparationInput({}, (candidate) =>
+        withCurrentEligibility((eligibility) => ({
+          ...eligibility,
+          purchase: { ...eligibility.purchase, purchasingSubject: eligible },
+        }))({ ...candidate, purchase: { ...candidate.purchase, purchasingSubject: claimed } }),
+      ).taxCandidate,
+    );
+  it('compares a Guest by its own purchase reference and never as another kind', () => {
+    expect(conflicts(guestA, guestA)).toBe(false);
+    expect(conflicts(guestA, guestB)).toBe(true);
+    expect(conflicts(guestA, { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: guestA.guestPurchaseRef })).toBe(true);
+    expect(conflicts(guestA, { _tag: 'COUNTERPARTY', counterpartyRef: guestA.guestPurchaseRef })).toBe(true);
   });
 });

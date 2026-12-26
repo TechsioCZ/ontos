@@ -9,7 +9,11 @@
  * fact; a display reference of ADR-0036 never opens here, and a reference of this kind never opens as a display one,
  * because the two authenticate under different domain labels.
  */
-import { requiredCartPermission } from '@app/commerce-customer-context-contracts/domain/cart-authority';
+import {
+  CHECKOUT_SUBMIT_PERMISSIONS,
+  decideCheckoutAuthority,
+  requiredCartPermission,
+} from '@app/commerce-customer-context-contracts/domain/cart-authority';
 import type { CartAuthorityAudience } from '@app/commerce-customer-context-contracts/domain/cart-authority';
 import {
   PURCHASE_PURPOSE_CONTEXT_REFERENCE_PREFIX,
@@ -23,6 +27,7 @@ import {
   PurchasePurposeContextRefSchema,
 } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
 import type {
+  PurchaseCheckoutAuthority,
   PurchasePurposeContextEvidence,
   PurchasePurposeContextIssued,
   PurchasePurposeContextOutcome,
@@ -252,8 +257,15 @@ const instantOf = (epochMillis: number): string => DateTime.formatIso(DateTime.m
 
 type Refusal = Exclude<PurchasePurposeContextOutcome, { readonly _tag: 'PURCHASE_CONTEXT_VERIFIED' }>;
 
-/** The owner facts held (the subject authority) or the refusal that says why not. */
-type OwnerCheck = Result.Result<PurchasePurposeContextEvidence['subjectAuthority'], Refusal>;
+/**
+ * The owner facts held (the subject authority and, for a `READ` context, the Checkout authority) or the refusal that
+ * says why not.
+ */
+interface OwnerFacts {
+  readonly checkoutAuthority?: PurchaseCheckoutAuthority;
+  readonly subjectAuthority: PurchasePurposeContextEvidence['subjectAuthority'];
+}
+type OwnerCheck = Result.Result<OwnerFacts, Refusal>;
 
 /** The scope and actor of a claim against what the operation itself establishes. */
 const claimMismatch = (
@@ -299,11 +311,15 @@ const notAuthorized = (
   reason: Extract<Refusal, { readonly _tag: 'PURCHASE_CONTEXT_NOT_AUTHORIZED' }>['reason'],
 ): OwnerCheck => refuse({ _tag: 'PURCHASE_CONTEXT_NOT_AUTHORIZED', reason });
 
-/** The Guest session behind a claimed continuity, read now. */
+/**
+ * The Guest session behind a claimed continuity, read now. A Guest holds no permission: the verified continuity of this
+ * purchase is what lets it submit (#2112), so a `READ` context states `SUBMIT`.
+ */
 const checkGuest = Effect.fn('PurchasePurposeContext.checkGuest')(function* checkGuest(
   rights: PurchasePurposeRights,
   trusted: PurchasePurposeTrustedScope,
   continuity: { readonly guestSessionRef: string },
+  operation: PurchasePurposeOperation,
 ) {
   const guestSessionId = guestSessionIdOf(continuity.guestSessionRef);
   const [record, now] = yield* Effect.all(
@@ -313,38 +329,89 @@ const checkGuest = Effect.fn('PurchasePurposeContext.checkGuest')(function* chec
   if (Option.isNone(record) || !isCurrentGuestSession(record.value, DateTime.toEpochMillis(now))) {
     return notAuthorized('GUEST_CONTINUITY_NOT_CURRENT');
   }
-  return Result.succeed({
+  const subjectAuthority = {
     guestSessionRef: continuity.guestSessionRef,
     kind: 'GUEST',
     revision: record.value.revision,
-  } satisfies PurchasePurposeContextEvidence['subjectAuthority']);
+  } satisfies PurchasePurposeContextEvidence['subjectAuthority'];
+  return Result.succeed<OwnerFacts>(
+    operation === 'READ' ? { checkoutAuthority: 'SUBMIT', subjectAuthority } : { subjectAuthority },
+  );
+});
+
+type PrincipalSubject = Extract<PurchasePurposeHolder, { readonly kind: 'PRINCIPAL' }>['purchasingSubject'];
+
+/** The owner's answer for one permission of the Principal on the exact profile or Counterparty, read now. */
+const askPermission = (
+  rights: PurchasePurposeRights,
+  principalId: string,
+  subject: PrincipalSubject,
+  permission: string,
+) =>
+  subject.kind === 'RETAIL_PROFILE'
+    ? rights.retail({ permission, principalId, profileId: subject.profileResourceId })
+    : rights.counterparty({ counterpartyId: subject.counterpartyResourceId, permission, principalId });
+
+/**
+ * The Checkout authority of a Principal whose read permission was just verified (E33 #2113, #2114): its prepare and
+ * submit permissions on the same profile or Counterparty, read now, so a revoked grant lowers it at this very use. The
+ * submit permission is asked only once prepare is held, because submit without prepare gives no more than read. An
+ * owner that cannot answer fails the verification as unavailable; it never lowers the authority to a refusal.
+ */
+const checkoutAuthorityOf = Effect.fn('PurchasePurposeContext.checkoutAuthority')(function* checkoutAuthorityOf(
+  rights: PurchasePurposeRights,
+  principalId: string,
+  subject: PrincipalSubject,
+) {
+  const audience = subject.kind === 'RETAIL_PROFILE' ? 'RETAIL' : 'COUNTERPARTY';
+  const read = requiredCartPermission(audience, 'READ');
+  const prepare = requiredCartPermission(audience, 'PREPARE');
+  const prepareAnswer = yield* askPermission(rights, principalId, subject, prepare);
+  if (prepareAnswer === 'PROFILE_NOT_CURRENT') {
+    return Result.fail('PROFILE_NOT_CURRENT' as const);
+  }
+  if (prepareAnswer !== 'ALLOWED') {
+    return Result.succeed(decideCheckoutAuthority({ audience, held: [read] }) ?? 'READ');
+  }
+  const submit = CHECKOUT_SUBMIT_PERMISSIONS[audience];
+  const submitAnswer = yield* askPermission(rights, principalId, subject, submit);
+  if (submitAnswer === 'PROFILE_NOT_CURRENT') {
+    return Result.fail('PROFILE_NOT_CURRENT' as const);
+  }
+  const held = submitAnswer === 'ALLOWED' ? [read, prepare, submit] : [read, prepare];
+  return Result.succeed(decideCheckoutAuthority({ audience, held }) ?? 'READ');
 });
 
 /** The Principal's Binding or access and its permission of the operation, read now. */
 const checkPrincipal = Effect.fn('PurchasePurposeContext.checkPrincipal')(function* checkPrincipal(
   rights: PurchasePurposeRights,
   principalId: string,
-  subject: Extract<PurchasePurposeHolder, { readonly kind: 'PRINCIPAL' }>['purchasingSubject'],
+  subject: PrincipalSubject,
   operation: PurchasePurposeOperation,
 ) {
   const retail = subject.kind === 'RETAIL_PROFILE';
   const permission = requiredCartPermission(retail ? 'RETAIL' : 'COUNTERPARTY', operation);
   const subjectResourceId = retail ? subject.profileResourceId : subject.counterpartyResourceId;
-  const answer = retail
-    ? yield* rights.retail({ permission, principalId, profileId: subject.profileResourceId })
-    : yield* rights.counterparty({ counterpartyId: subject.counterpartyResourceId, permission, principalId });
+  const answer = yield* askPermission(rights, principalId, subject, permission);
   if (answer === 'PROFILE_NOT_CURRENT') {
     return notAuthorized('PROFILE_NOT_CURRENT');
   }
   if (answer === 'PERMISSION_NOT_HELD') {
     return notAuthorized('PERMISSION_NOT_HELD');
   }
-  return Result.succeed({
+  const subjectAuthority = {
     kind: 'PROFILE',
     permission,
     principalId,
     subjectResourceId,
-  } satisfies PurchasePurposeContextEvidence['subjectAuthority']);
+  } satisfies PurchasePurposeContextEvidence['subjectAuthority'];
+  if (operation !== 'READ') {
+    return Result.succeed<OwnerFacts>({ subjectAuthority });
+  }
+  const checkout = yield* checkoutAuthorityOf(rights, principalId, subject);
+  return Result.isFailure(checkout)
+    ? notAuthorized(checkout.failure)
+    : Result.succeed<OwnerFacts>({ checkoutAuthority: checkout.success, subjectAuthority });
 });
 
 /**
@@ -376,7 +443,7 @@ const decideChecked = Effect.fn('PurchasePurposeContext.decide')(function* decid
   }
   const { holder } = scope;
   return holder.kind === 'GUEST'
-    ? yield* checkGuest(ports.rights, trusted, holder.continuity)
+    ? yield* checkGuest(ports.rights, trusted, holder.continuity, claim.operation)
     : yield* checkPrincipal(ports.rights, holder.principalId, holder.purchasingSubject, claim.operation);
 });
 
@@ -432,21 +499,25 @@ const evidenceOf = (
   contextRef: string,
   facts: Facts,
   evaluatedAt: number,
-  authority: PurchasePurposeContextEvidence['subjectAuthority'],
-): PurchasePurposeContextEvidence => ({
-  candidateDigest: claim.candidateDigest,
-  contextRef,
-  contextRevision: PURCHASE_PURPOSE_CONTEXT_REVISION,
-  currentness: {
-    evaluatedAt: instantOf(evaluatedAt),
-    validFrom: instantOf(facts.issuedAt),
-    validTo: instantOf(facts.expiresAt),
-  },
-  operation: claim.operation,
-  purpose: 'PURCHASE',
-  scope: claim.scope,
-  subjectAuthority: authority,
-});
+  owner: OwnerFacts,
+): PurchasePurposeContextEvidence => {
+  const evidence = {
+    candidateDigest: claim.candidateDigest,
+    contextRef,
+    contextRevision: PURCHASE_PURPOSE_CONTEXT_REVISION,
+    currentness: {
+      evaluatedAt: instantOf(evaluatedAt),
+      validFrom: instantOf(facts.issuedAt),
+      validTo: instantOf(facts.expiresAt),
+    },
+    operation: claim.operation,
+    purpose: 'PURCHASE',
+    scope: claim.scope,
+    subjectAuthority: owner.subjectAuthority,
+  } satisfies PurchasePurposeContextEvidence;
+  // Only a `READ` context states the Checkout authority; every other evidence keeps exactly its earlier shape.
+  return owner.checkoutAuthority === undefined ? evidence : { ...evidence, checkoutAuthority: owner.checkoutAuthority };
+};
 
 export interface PurchasePurposeContextAuthority {
   readonly issue: (

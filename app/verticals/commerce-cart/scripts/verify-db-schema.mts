@@ -22,6 +22,8 @@ const failure = (cause?: unknown) => {
 const expectedTables = new Set<string>(COMMERCE_CART_TABLES.map(getTableName));
 const businessTables = new Set<string>(COMMERCE_CART_BUSINESS_TABLES.map(getTableName));
 const expectedFunctions = [
+  'check_cart_checkout_review',
+  'check_cart_checkout_submission',
   'check_cart_population_consistency',
   'check_final_cart_candidate',
   'guard_cart_head_update',
@@ -92,9 +94,9 @@ const verify = Effect.gen(function* verifyCartSchemaEffect() {
     .pipe(Effect.mapError(failure));
   if (
     state === undefined ||
-    state.deferred_count !== 9 ||
-    state.trigger_count !== 24 ||
-    state.policy_count !== 49 ||
+    state.deferred_count !== 10 ||
+    state.trigger_count !== 27 ||
+    state.policy_count !== 57 ||
     !state.replay_infrastructure_safe ||
     state.journal_count !== 1 ||
     state.unsafe_functions !== 0 ||

@@ -4,7 +4,9 @@ import {
   PricingPublishedCommercialLineSchema,
 } from '@app/pricing-contracts/domain/commercial-total';
 import { decimalSumEquals } from '@app/pricing-contracts/domain/exact-decimal';
-import { BigDecimal, DateTime, Option, Predicate, Schema } from 'effect';
+import { guestPurchaseRefOf } from '@app/tax-contracts/domain/guest-purchase-binding';
+import type { GuestPurchaseRef } from '@app/tax-contracts/domain/guest-purchase-binding';
+import { BigDecimal, DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 import type { AcceptedPurchase } from './accepted-purchase.ts';
 import {
   OrderFinalPurchaseEvidenceSchema,
@@ -291,7 +293,61 @@ const paymentMatches = ({ delivery, payment }: AcceptedCommercial, p: AcceptedPu
   );
 };
 
-const taxMatches = (tax: FinalTax, c: AcceptedCommercial, p: AcceptedPurchase, t: string) => {
+/**
+ * How a Bundle is read. A `NEW` admission meets the current rules. A `RETAINED` Bundle was admitted earlier and keeps
+ * the rules it was admitted under, so a stored Order stays readable and recoverable without recomputing its Tax.
+ */
+const CommercialAdmissionSchema = Schema.Literals(['NEW', 'RETAINED']);
+export type CommercialAdmission = typeof CommercialAdmissionSchema.Type;
+/** Facts the pure check cannot derive itself: TAX's reference of a Guest purchase is a WebCrypto digest. */
+export interface CommercialTrust {
+  readonly admission: CommercialAdmission;
+  /** TAX's reference of this Guest's purchase; none for a signed-in buyer. */
+  readonly guestPurchaseRef: Option.Option<GuestPurchaseRef>;
+}
+
+/**
+ * TAX's reference of the Guest purchase (#2392), derived with TAX's own function from the verified Guest session the
+ * Bundle already holds (`buyer.guestId`, the session Pricing verified) in the purchase's Tenant and seller.
+ */
+export const commercialTrustOf = (purchase: AcceptedPurchase, admission: CommercialAdmission) =>
+  (purchase.buyer.kind === 'GUEST'
+    ? guestPurchaseRefOf({
+        guestSessionRef: purchase.buyer.guestId,
+        sellingLegalEntityRef: purchase.legalEntityId,
+        tenantId: purchase.tenantId,
+      }).pipe(Effect.map(Option.some))
+    : Effect.succeed(Option.none<GuestPurchaseRef>())
+  ).pipe(Effect.map((guestPurchaseRef): CommercialTrust => ({ admission, guestPurchaseRef })));
+
+type Purchaser = Decision['purchaseBinding']['purchasingSubject'];
+/**
+ * #2394 replaces #2044 for a Guest: TAX binds the Guest's own purchase, never the Party that the later #341
+ * attribution names, so the attribution changes neither the Tax identity nor the price. Retail keeps its Retail
+ * Customer (#2034) and a company its Counterparty (#2033). Only a Bundle retained from before #2394 may still name
+ * the attributed Party as a Retail Customer; a new Guest admission never does.
+ */
+const purchaserMatches = (subject: Purchaser, buyer: AcceptedPurchase['buyer'], trust: CommercialTrust) =>
+  Match.value(buyer).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      COUNTERPARTY: ({ counterpartyId }) =>
+        Predicate.isTagged(subject, 'COUNTERPARTY') && subject.counterpartyRef === counterpartyId,
+      GUEST: ({ partyId }) =>
+        (Predicate.isTagged(subject, 'GUEST') &&
+          Option.exists(trust.guestPurchaseRef, (ref) => ref === subject.guestPurchaseRef)) ||
+        (trust.admission === 'RETAINED' &&
+          Predicate.isTagged(subject, 'RETAIL_CUSTOMER') &&
+          subject.purchasingSubjectRef === partyId),
+      // Customer Context verifies the Retail profile for this purchase. Historical orders
+      // predating the profile binding retain the original Party-based TAX statement.
+      RETAIL: ({ partyId, profileId }) =>
+        Predicate.isTagged(subject, 'RETAIL_CUSTOMER') &&
+        (subject.purchasingSubjectRef === profileId ||
+          (trust.admission === 'RETAINED' && subject.purchasingSubjectRef === partyId)),
+    }),
+  );
+
+const taxMatches = (tax: FinalTax, c: AcceptedCommercial, p: AcceptedPurchase, t: string, trust: CommercialTrust) => {
   const { evidence, handoff } = tax;
   const { decision, result } = handoff.outcome;
   const b = decision.purchaseBinding;
@@ -313,9 +369,7 @@ const taxMatches = (tax: FinalTax, c: AcceptedCommercial, p: AcceptedPurchase, t
       : Predicate.isTagged(tax.customerSafe, 'TAX_AMOUNT') &&
         tax.customerSafe.purchaseTaxTotal.amount === result.purchaseTaxTotal.amount) &&
     matchesBinding(b, p, c) &&
-    (p.buyer.kind === 'COUNTERPARTY'
-      ? Predicate.isTagged(subject, 'COUNTERPARTY') && subject.counterpartyRef === p.buyer.counterpartyId
-      : Predicate.isTagged(subject, 'RETAIL_CUSTOMER') && subject.purchasingSubjectRef === p.buyer.partyId)
+    purchaserMatches(subject, p.buyer, trust)
   );
 };
 
@@ -380,6 +434,7 @@ export const isAcceptedCommercialValid = (
   commercial: AcceptedCommercial,
   purchase: AcceptedPurchase,
   orderCommitmentTime: string,
+  trust: CommercialTrust,
 ): boolean => {
   if (!Schema.is(AcceptedCommercialSchema)(commercial)) {
     return false;
@@ -398,7 +453,7 @@ export const isAcceptedCommercialValid = (
           item.cartId === purchase.cartId &&
           item.cartRevision === purchase.cartRevision),
     ) &&
-    taxMatches(tax, commercial, purchase, orderCommitmentTime) &&
+    taxMatches(tax, commercial, purchase, orderCommitmentTime, trust) &&
     pricingMatches(commercial, purchase, decision) &&
     deliveryMatches(commercial, purchase, decision) &&
     paymentMatches(commercial, purchase, orderCommitmentTime) &&

@@ -19,16 +19,17 @@ import {
 import { commerceCartSystemWorkloads } from './src/sweep/system-workloads.ts';
 import { commerceCartReadOpenSelectionPopulationPermission } from './shared/permissions/commerce-cart-read-open-selection-population.ts';
 // <generated-module-manifest-imports>
+import { addCartItemAction } from './src/actions/add-cart-item.action.ts';
+import { CartChangeCommitApi } from '@app/commerce-cart-contracts/cart-change-commit';
+import { cartChangeCommitRead } from './src/api/cart-change-commit.read.ts';
 import { CartDeliveryBasisApi } from '@app/commerce-cart-contracts/cart-delivery-basis';
 import { cartDeliveryBasisRead } from './src/api/cart-delivery-basis.read.ts';
-import { addCartItemAction } from './src/actions/add-cart-item.action.ts';
 import { CartDiagnosticsApi } from './shared/apis/cart-diagnostics.ts';
 import { cartDiagnosticsRead } from './src/api/cart-diagnostics.read.ts';
 import { cartResourceDescriptor } from './shared/resources/cart.ts';
 import { changeCartChoiceAction } from './src/actions/change-cart-choice.action.ts';
 import { changeCartItemAction } from './src/actions/change-cart-item.action.ts';
-import { CartChangeCommitApi } from '@app/commerce-cart-contracts/cart-change-commit';
-import { cartChangeCommitRead } from './src/api/cart-change-commit.read.ts';
+import { checkoutAction } from './src/actions/checkout.action.ts';
 import { CheckoutEntryApi } from '@app/commerce-cart-contracts/checkout-entry';
 import { checkoutEntryRead } from './src/api/checkout-entry.read.ts';
 import { closeCartDraftAction } from './src/actions/close-cart-draft.action.ts';
@@ -102,6 +103,7 @@ export const commerceCartManifest: OntosModuleManifestInput = defineOntosModuleM
       addCartItemAction,
       changeCartChoiceAction,
       changeCartItemAction,
+      checkoutAction,
       closeCartDraftAction,
       confirmCartPriceTermsAction,
       createCartDraftAction,

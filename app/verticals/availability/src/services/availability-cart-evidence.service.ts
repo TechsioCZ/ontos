@@ -52,9 +52,10 @@ const validUntilOf = (
   );
 
 /**
- * Binds the known outcome of one Cart preparation to the candidate it was asked for: AVAILABLE or UNAVAILABLE on exact
- * current authority, for the holder Customer Context verified. An undecided or merely informational answer binds
- * nothing, and no reservation is made. A binding that cannot be stored is no evidence: the answer stays, unbound.
+ * Binds the known outcome of one candidate decision (a Cart preparation, or a checkout submission of the candidate) to
+ * the candidate it was asked for: AVAILABLE or UNAVAILABLE on exact current authority of exactly that use, for the holder
+ * Customer Context verified. An undecided or merely informational answer binds nothing, and no reservation is made. A
+ * binding that cannot be stored is no evidence: the answer stays, unbound.
  */
 export const issueCartEvidence = Effect.fn('AvailabilityCartEvidence.issue')(function* issue(facts: {
   readonly context: StoredCartPreparation['purchasingContext'];
@@ -70,6 +71,8 @@ export const issueCartEvidence = Effect.fn('AvailabilityCartEvidence.issue')(fun
     outcome === undefined ||
     decision.authority !== 'CURRENT_EXACT_USE' ||
     decision.currentness !== 'OWNER_VERIFIED_CURRENT' ||
+    decision.useBoundary.kind !== request.requestedUse ||
+    (request.requestedUse !== 'CART_PREPARATION' && request.requestedUse !== 'CHECKOUT_SUBMISSION') ||
     request.demand === undefined ||
     request.assortmentEvidenceRef === undefined
   ) {
@@ -81,14 +84,18 @@ export const issueCartEvidence = Effect.fn('AvailabilityCartEvidence.issue')(fun
     return Option.none();
   }
   const holder = holderOfScope(verified.scope);
+  const preparation = {
+    assortmentEvidenceRef: request.assortmentEvidenceRef,
+    demand: request.demand,
+    quantity: request.quantity,
+    representedInBundle: request.representedInBundle,
+    selection: request.selection,
+  };
   const stored = yield* encodeStored({
-    preparation: {
-      assortmentEvidenceRef: request.assortmentEvidenceRef,
-      demand: request.demand,
-      quantity: request.quantity,
-      representedInBundle: request.representedInBundle,
-      selection: request.selection,
-    },
+    preparation:
+      request.requestedUse === 'CHECKOUT_SUBMISSION'
+        ? { ...preparation, requestedUse: 'CHECKOUT_SUBMISSION' as const }
+        : preparation,
     purchasingContext: context,
   }).pipe(Effect.option);
   if (Option.isNone(stored)) {

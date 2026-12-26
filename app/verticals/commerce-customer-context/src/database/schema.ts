@@ -741,7 +741,7 @@ export const retailPortalPermissionGrantTransitions = commerceCustomerContextSch
     positiveRevision('ccc_portal_permission_grants_binding_revision_ck', table.bindingRevision),
     check(
       'ccc_portal_permission_grants_code_ck',
-      sql`${table.permissionCode} in ('retail.profile.read', 'retail.settings.payment_term_preference.manage', 'retail.address_book.use', 'retail.address_book.manage', 'retail.history.read', 'retail.repeat_order', 'retail.cart.read', 'retail.cart.prepare', 'retail.aftercare.read', 'retail.claim.create', 'retail.consent.manage', 'retail.notifications.manage')`,
+      sql`${table.permissionCode} in ('retail.profile.read', 'retail.settings.payment_term_preference.manage', 'retail.address_book.use', 'retail.address_book.manage', 'retail.history.read', 'retail.repeat_order', 'retail.cart.read', 'retail.cart.prepare', 'retail.purchase.submit', 'retail.aftercare.read', 'retail.claim.create', 'retail.consent.manage', 'retail.notifications.manage')`,
     ),
     check(
       'ccc_portal_permission_grants_transition_ck',

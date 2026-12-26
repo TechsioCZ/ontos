@@ -605,6 +605,7 @@ it.live('#1148 creates bank transfer with exact Checkout facts and refuses a for
             customerConfigurationId: payload.customerConfigurationId,
             evidenceRef: 'fixture-checkout-purchase',
             payableAmount,
+            paymentTermOrigin: 'EXPLICIT_CHOICE',
             paymentTermRef: payload.paymentTermRef,
             purchaseCorrelationId: payload.purchaseCorrelationId,
             purchasingContext,
@@ -639,6 +640,115 @@ it.live('#1148 creates bank transfer with exact Checkout facts and refuses a for
   ),
 );
 
+it.live('#2128 creates a Guest Payment on the verified Guest policy default without stating it as a choice', () =>
+  runTracked((tracked) =>
+    Effect.gen(function* guestPolicyDefaultCreation() {
+      const scenario = yield* lifecycleScenario();
+      yield* enableMethod(scenario.native, scenario.scope, CUSTOMER_CONFIGURATION, 'BANK_TRANSFER_ADVANCE');
+      const composition = yield* makePaymentTermOwnerComposition();
+      const { revision } = composition.composition;
+      yield* tracked.activate(revision);
+      const { actions } = yield* makeLifecycleRuntimes(scenario.native, revision, {
+        applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(composition)),
+        expectedDeployment: paymentTermFixtureDeployment,
+      });
+      const storefrontId = 'storefront-guest-default';
+      const principal = trustVerifiedGatewayPrincipalContext(
+        { ...scenario.principal, trustedStorefrontId: storefrontId },
+        revision,
+      );
+      const purchasingContext: PaymentPurchasingContext = {
+        ...purchasingContextFor(scenario.scope, 'guest-default-purchase'),
+        subject: { guestEvidenceRef: 'checkout-guest-fact', guestSessionRef: 'checkout-guest-session', kind: 'GUEST' },
+      };
+      // The #2173 example: goods 1 210 Kč and shipping 99 Kč, one Purchase Payable Amount of 1 309 Kč.
+      const payableAmount = { amountMinor: 130_900, currency: 'CZK' } as const;
+      const base = scenario.intent({
+        payableAmount,
+        purchasingContext,
+        selection: { method: 'BANK_TRANSFER_ADVANCE' },
+      });
+      const asDefault = { ...base, paymentTermOrigin: 'POLICY_FALLBACK' as const };
+      const statedChoices: (string | undefined)[] = [];
+      // Customer Context's public answer for a Guest policy whose one default is not explicitly permitted (#1960).
+      const transport = Layer.succeed(PaymentTermOwnerTransport, {
+        acquire: () =>
+          Effect.succeed({
+            apiBaseUrl: 'https://gateway.test/commerce-customer-context/',
+            authorization: 'Bearer fixture-ccc',
+            compositionRevision: revision,
+            expiresAt: 1_800_000_000,
+          }),
+        executeGuest: (request) => {
+          statedChoices.push(request.explicitChoice?.resourceId);
+          return Effect.succeed(
+            request.explicitChoice === undefined
+              ? {
+                  _tag: 'POLICY_FALLBACK' as const,
+                  customerPaymentTermsRevision: null,
+                  definition: immediateSnapshot(base.paymentTermRef),
+                  policyRevision: 'policy-guest-1',
+                  policySource: 'storefront',
+                  purchasingContextRevision: request.purchasingContext.contextRevision,
+                  resolvedAt: request.at,
+                }
+              : {
+                  _tag: 'EXPLICIT_CHOICE_INVALID' as const,
+                  paymentTermRef: request.explicitChoice,
+                  reason: 'The explicit Guest Payment Term is not currently policy-permitted and usable',
+                },
+          );
+        },
+        executeProfile: () => Effect.die('A Guest purchase cannot use the profile term route'),
+      });
+      const checkoutWith = (paymentTermOrigin: 'EXPLICIT_CHOICE' | 'POLICY_FALLBACK') =>
+        Layer.succeed(PaymentPurchaseEvidencePort, {
+          readCurrent: () =>
+            Effect.succeed({
+              ...scenario.scope,
+              customerConfigurationId: base.customerConfigurationId,
+              evidenceRef: 'fixture-checkout-guest-default',
+              payableAmount,
+              paymentTermOrigin,
+              paymentTermRef: base.paymentTermRef,
+              purchaseCorrelationId: base.purchaseCorrelationId,
+              purchasingContext,
+              storefrontId,
+            }),
+        });
+      const ownersWith = (paymentTermOrigin: 'EXPLICIT_CHOICE' | 'POLICY_FALLBACK') =>
+        paymentProductionOwnerPortsLive.pipe(Layer.provide(Layer.mergeAll(checkoutWith(paymentTermOrigin), transport)));
+      const create = (input: typeof base) =>
+        actions.runAction({
+          payload: input,
+          principal,
+          registration: createPaymentAction,
+          transport: { correlationId: 'payment-guest-default-create', idempotencyKey: randomUUID() },
+        });
+
+      // A default stated as an explicit choice (schema v1 payload) is not the purchase the owner evidences.
+      const relabelled = yield* create(base).pipe(Effect.provide(ownersWith('POLICY_FALLBACK')), Effect.flip);
+      expect(relabelled).toMatchObject({ outcome: 'UNAVAILABLE_TO_VERIFY' });
+      // A purchase that really carries an explicit choice gets Customer Context's refusal, never IMMEDIATE.
+      const invalidChoice = yield* create(base).pipe(Effect.provide(ownersWith('EXPLICIT_CHOICE')), Effect.flip);
+      expect(invalidChoice).toMatchObject({ outcome: 'INCOMPATIBLE_TERM' });
+      // A default claim the purchase owner does not evidence is refused before Customer Context is asked.
+      const forgedDefault = yield* create(asDefault).pipe(Effect.provide(ownersWith('EXPLICIT_CHOICE')), Effect.flip);
+      expect(forgedDefault).toMatchObject({ outcome: 'UNAVAILABLE_TO_VERIFY' });
+      expect(statedChoices).toEqual([base.paymentTermRef.resourceId]);
+      expect(yield* paymentRows(scenario)).toHaveLength(0);
+
+      const created = yield* create(asDefault).pipe(Effect.provide(ownersWith('POLICY_FALLBACK')));
+      expect(created.replayed).toBe(false);
+      expect(created.payment.amount).toEqual(payableAmount);
+      expect(created.payment.paymentTermRef).toEqual(base.paymentTermRef);
+      // The default was re-resolved by the owner without any explicit choice.
+      expect(statedChoices).toEqual([base.paymentTermRef.resourceId, undefined]);
+      expect(yield* paymentRows(scenario)).toHaveLength(1);
+    }),
+  ),
+);
+
 it.live(
   '#1147 #1149 create-payment scopes the term question to the exact trusted purchasing context and keeps it immutably',
   () =>
@@ -653,6 +763,7 @@ it.live(
               return {
                 _tag: 'USABLE' as const,
                 entitlementEvidenceRef: `ccc-entitlement-${paymentTermRef.resourceId}`,
+                origin: 'EXPLICIT_CHOICE' as const,
                 paymentTermRef,
                 semanticSnapshot: lifecycleTermSnapshot(paymentTermRef, 1),
               };

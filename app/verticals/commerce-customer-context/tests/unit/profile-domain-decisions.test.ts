@@ -38,6 +38,7 @@ it('keeps the permission catalog exact and the launch baseline explicit', () => 
     'retail.consent.manage',
     'retail.history.read',
     'retail.profile.read',
+    'retail.purchase.submit',
     'retail.repeat_order',
   ]);
 });

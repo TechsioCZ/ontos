@@ -1,5 +1,9 @@
-import type { AvailabilityPurchaseContext } from '@app/availability-contracts/current-availability-values';
+import type {
+  AvailabilityCandidateUse,
+  AvailabilityPurchaseContext,
+} from '@app/availability-contracts/current-availability-values';
 import {
+  asksAboutPurchaseCandidate,
   sameAvailabilityQuantity,
   totalAvailabilityDemand,
 } from '@app/availability-contracts/current-availability-values';
@@ -19,8 +23,14 @@ export const evidenceRef = 'assortment-decision-1';
 /** The Market and Channel of the display context and of the purchase-purpose context of these Cart preparations. */
 export const cartMarketId = '33333333-3333-4333-8333-333333333333';
 
-/** One Cart preparation of a stock input, in the seller's company and one Market, with every owner's proof controlled. */
-export const cartInputOf = (base: AvailabilityEvaluationInput): AvailabilityEvaluationInput => {
+/**
+ * One candidate decision of a stock input (a Cart preparation unless another candidate use is named), in the seller's
+ * company and one Market, with every owner's proof controlled.
+ */
+export const cartInputOf = (
+  base: AvailabilityEvaluationInput,
+  use: AvailabilityCandidateUse = 'CART_PREPARATION',
+): AvailabilityEvaluationInput => {
   const verification = base.subject.purchasingContext.contextVerification;
   const subject = {
     ...base.subject,
@@ -48,7 +58,7 @@ export const cartInputOf = (base: AvailabilityEvaluationInput): AvailabilityEval
       },
     },
   };
-  const useBoundary = { kind: 'CART_PREPARATION' as const, requiredAt: base.useBoundary.requiredAt };
+  const useBoundary = { kind: use, requiredAt: base.useBoundary.requiredAt };
   return {
     ...base,
     ownerQualification: { ...base.ownerQualification, subject, useBoundary },
@@ -101,6 +111,7 @@ export const preparationRequest = (
   input: AvailabilityEvaluationInput,
   amounts: readonly string[],
   context: AvailabilityPurchaseContext = purchaseContext,
+  use: AvailabilityCandidateUse = 'CART_PREPARATION',
 ) =>
   Schema.decodeUnknownSync(AvailabilityConsumerRequestSchema)({
     assortmentEvidenceRef: evidenceRef,
@@ -109,7 +120,7 @@ export const preparationRequest = (
     purchaseContext: context,
     quantity: input.subject.quantity,
     representedInBundle: false,
-    requestedUse: 'CART_PREPARATION',
+    requestedUse: use,
     selection: input.subject.selection,
   });
 
@@ -117,14 +128,15 @@ export const refused = () =>
   new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'refused by the owner' });
 
 /**
- * An owner that checks what it is asked: the request must be a Cart preparation whose quantity is the exact sum of its
- * occurrences and the very quantity of the stored subject, and the proof is given only for the subject it was asked about.
+ * An owner that checks what it is asked: the request must be a purchase candidate use whose quantity is the exact sum of
+ * its occurrences and the very quantity of the stored subject, and the proof is given only for the subject it was asked
+ * about.
  */
 export const ownerOf = (input: AvailabilityEvaluationInput): typeof AvailabilityConsumerOwner.Service => ({
   readCurrent: () => Effect.succeed(input),
   resolve: (request) => {
     const total = request.demand === undefined ? Option.none() : totalAvailabilityDemand(request.demand);
-    return request.requestedUse === 'CART_PREPARATION' &&
+    return asksAboutPurchaseCandidate(request) &&
       Option.isSome(total) &&
       sameAvailabilityQuantity(total.value, request.quantity) &&
       sameAvailabilityQuantity(request.quantity, input.subject.quantity)

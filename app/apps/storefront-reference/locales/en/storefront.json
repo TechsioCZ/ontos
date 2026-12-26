@@ -364,9 +364,10 @@
       "replaceAndRepeat": "Replace my cart with this repeat"
     },
     "checkout": {
-      "allowed": "The cart can be handed over to complete the purchase. Completing it is not part of this screen.",
+      "allowed": "The cart is ready to complete the purchase.",
       "notAllowed": "The cart cannot be handed over to complete the purchase yet.",
-      "check": "Check readiness to continue"
+      "check": "Check readiness to continue",
+      "open": "Continue to checkout"
     }
   },
   "session": {
@@ -407,6 +408,181 @@
         "SESSION_LIMIT_REACHED": "This account is signed in on too many devices. Sign out on one of them first.",
         "VERIFICATION_REQUIRED": "Verify your email first, then sign in."
       }
+    }
+  },
+  "checkout": {
+    "copyStatus": "PROPOSED: the wording of Checkout (E33 #2172) awaits the product owner's approval.",
+    "title": "Checkout",
+    "loading": "Loading your purchase",
+    "pending": "Checking",
+    "noCart": "You have no open cart to check out.",
+    "expired": "The cart expired after 30 days of inactivity and cannot be checked out. Adding a product starts a new one.",
+    "forbidden": "This purchase is not available to you.",
+    "unavailable": "The purchase cannot be loaded right now. Nothing changed; try again.",
+    "selectionRequired": "Choose in the cart who you are buying for, then continue.",
+    "reload": "Load again",
+    "backToCart": "Back to cart",
+    "toCheckout": "Continue to checkout",
+    "required": "(required)",
+    "lines": {
+      "heading": "Items",
+      "unnamed": "Item",
+      "quantity": "{quantity} {unit}",
+      "amountBeforeTax": "Total before tax: {amount}"
+    },
+    "contact": {
+      "heading": "Contact",
+      "name": "Full name",
+      "email": "Email",
+      "emailHelp": "We send the order confirmation here.",
+      "emailFormat": "Enter an email like name@example.com.",
+      "phone": "Phone",
+      "phoneHelp": "Optional unless the chosen delivery or payment needs it."
+    },
+    "address": {
+      "recipientName": "Name or company",
+      "addressLine1": "Street and number",
+      "city": "City",
+      "postalCode": "Postal code",
+      "countryCode": "Country",
+      "countryHelp": "Two-letter country code, e.g. CZ.",
+      "countryFormat": "Enter a two-letter country code, e.g. CZ."
+    },
+    "invoice": {
+      "heading": "Billing address"
+    },
+    "destination": {
+      "heading": "Delivery address",
+      "sameAsInvoice": "Deliver to the billing address"
+    },
+    "delivery": {
+      "heading": "Delivery",
+      "none": "Delivery is offered once the delivery address is entered and checked."
+    },
+    "payment": {
+      "heading": "Payment",
+      "none": "Payment is offered once your details are checked."
+    },
+    "review": "Check details and update totals",
+    "dirty": "You changed your details. Have them checked before you place the order.",
+    "submit": "Place order",
+    "submitBlocked": "The order cannot be placed yet.",
+    "errorSummary": "Fix these details before placing the order",
+    "problem": {
+      "contact": {
+        "REQUIRED": "Enter your name and email.",
+        "INVALID": "The contact cannot be used. Check the name, email and phone.",
+        "UNAVAILABLE": "The contact could not be checked right now. Try again.",
+        "CHANGED": "The contact changed. Check it.",
+        "DENIED": "This contact cannot be used for the purchase."
+      },
+      "invoice": {
+        "REQUIRED": "Enter the billing address.",
+        "INVALID": "The billing address cannot be used. Correct it.",
+        "UNAVAILABLE": "The billing address could not be checked right now. Try again.",
+        "CHANGED": "The billing address changed. Check it.",
+        "DENIED": "You cannot use this billing address."
+      },
+      "destination": {
+        "REQUIRED": "Enter the delivery address.",
+        "INVALID": "We cannot deliver to this address. Correct it or choose another delivery.",
+        "UNAVAILABLE": "The delivery address could not be checked right now. Try again.",
+        "CHANGED": "The delivery address changed. Check it.",
+        "DENIED": "You cannot use this delivery address."
+      },
+      "delivery": {
+        "REQUIRED": "Choose a delivery.",
+        "INVALID": "The chosen delivery cannot be used. Choose another.",
+        "UNAVAILABLE": "Delivery could not be checked right now. Try again.",
+        "CHANGED": "The chosen delivery is no longer available. Choose another; nothing was chosen for you.",
+        "DENIED": "You cannot use this delivery."
+      },
+      "payment": {
+        "REQUIRED": "Choose a payment.",
+        "INVALID": "The chosen payment cannot be used. Choose another.",
+        "UNAVAILABLE": "Payment could not be checked right now. Try again.",
+        "CHANGED": "The chosen payment is no longer available. Choose another; nothing was chosen for you.",
+        "DENIED": "You cannot use this payment."
+      },
+      "cart": {
+        "REQUIRED": "The cart is empty.",
+        "INVALID": "The cart cannot be ordered now. Change it in the cart.",
+        "UNAVAILABLE": "The cart could not be checked right now. Try again.",
+        "CHANGED": "The cart changed. Check the items.",
+        "DENIED": "You cannot order this cart."
+      },
+      "terms": {
+        "REQUIRED": "Prices are not verified yet.",
+        "INVALID": "Prices cannot be confirmed.",
+        "UNAVAILABLE": "Prices could not be verified right now; the order cannot be placed without them. Try again.",
+        "CHANGED": "Prices changed. Check them.",
+        "DENIED": "These prices do not apply to you."
+      },
+      "authority": {
+        "REQUIRED": "Sign in to place the order.",
+        "INVALID": "Your permission cannot be verified.",
+        "UNAVAILABLE": "Your permission could not be verified right now. Try again.",
+        "CHANGED": "Your permission changed.",
+        "DENIED": "You are not permitted to place this order."
+      }
+    },
+    "totals": {
+      "goods": {
+        "GROSS": "Goods incl. VAT",
+        "NET": "Goods excl. VAT",
+        "NO_TAX_ADDED": "Goods"
+      },
+      "shipping": {
+        "GROSS": "Delivery incl. VAT",
+        "NET": "Delivery excl. VAT",
+        "NO_TAX_ADDED": "Delivery"
+      },
+      "shippingChoose": "Choose delivery",
+      "tax": {
+        "GROSS": "Of which VAT",
+        "NET": "VAT",
+        "NO_TAX_ADDED": "VAT"
+      },
+      "notVatPayer": "The seller is not a VAT payer; no tax is added",
+      "payable": "Total to pay",
+      "unknown": "Prices could not be verified yet, so they are not shown and the order cannot be placed."
+    },
+    "price": {
+      "title": "The price changed",
+      "description": "Accept the new prices before placing the order. Accepting does not place the order.",
+      "changed": "was {previous}, now {current}",
+      "unchanged": "{current}, unchanged",
+      "accept": "Accept new prices",
+      "close": "Not now",
+      "reopen": "Review the price change",
+      "required": "Prices changed. The order cannot be placed until you accept them."
+    },
+    "notice": {
+      "CHANGED_ELSEWHERE": "The cart changed elsewhere and the purchase was loaded again. Your last change was not made.",
+      "CONSENTED": "You accepted the new prices. You can place the order now.",
+      "REVIEW_AFTER_SUBMIT": "While placing the order the terms changed or could not be verified. The order was not placed. Check them and place it again.",
+      "UNAVAILABLE": "Your details could not be checked or saved right now. Nothing changed; try again.",
+      "REJECTED": {
+        "DENIED": "You are not permitted to make this change. Nothing changed.",
+        "INVALID": "The details were not accepted. Check them; nothing changed.",
+        "NOT_FOUND": "The purchase was not found."
+      },
+      "UNCERTAIN_CHANGE": "We could not confirm whether the change was saved. Repeat it; it will not be made twice.",
+      "retryChange": "Repeat change"
+    },
+    "submission": {
+      "ACCEPTED": "Your order was accepted.",
+      "orderNumber": "Order number",
+      "SUBMITTED": "Your order was placed and awaits acceptance. We show the order number once it is accepted.",
+      "PROCESSING": "We are processing your order. We show the order number once it is accepted.",
+      "UNKNOWN": "The result of your order cannot be confirmed right now. Do not place it again; check its status.",
+      "NOT_ACCEPTED": "Your order was not accepted. You can start a new purchase.",
+      "unverified": "The status could not be checked right now. The last known status is shown.",
+      "check": "Check order status",
+      "startOver": "Start a new purchase",
+      "uncertain": "We could not confirm whether your order was placed. Repeat it; the order will not be created twice.",
+      "committed": "Your order was already placed, but its result cannot be shown right now. Do not place a new one; check its status later.",
+      "retry": "Repeat placing the same order"
     }
   }
 }
