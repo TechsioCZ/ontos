@@ -20,6 +20,7 @@ import {
   processEnvironment,
   relayResponseHeaders,
   moduleCredentialCallersOf,
+  observeBootOwners,
   routeRequest,
   waitForReplicas,
 } from '../zerops/app-host.mts';
@@ -308,6 +309,46 @@ it.effect('waits for the last private owner even when every shared contract and 
       13_020, 14_102, 14_125, 14_200, 14_201, 14_202, 24_102, 24_125, 24_200, 24_201,
     ]);
   }),
+);
+
+it.effect(
+  'observes no artifact on shared ports until every replica serves, and never retries a failed observation',
+  () =>
+    Effect.gen(function* observeAfterImports() {
+      const units = hostedUnits(topology, intent);
+      const plan = unitProcessPlan(units, httpProcessesFor(4));
+      const probes = new Set<number>();
+      const manifests: number[] = [];
+      let loaded = false;
+      const http = HttpClient.make((request, url) => {
+        const port = Number(url.port);
+        const isManifest = url.pathname === '/mf-manifest.json';
+        if (isManifest) {
+          manifests.push(port);
+        } else {
+          probes.add(port);
+        }
+        const unavailable = (port === 24_125 && !loaded) || (port === 4125 && isManifest);
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(request, new Response('{}', { status: unavailable ? 503 : 200 })),
+        );
+      });
+      const boot = yield* observeBootOwners(units, plan, ORIGIN, Effect.void).pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.flip,
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust(Duration.seconds(12));
+      expect(units.every(({ port }) => probes.has(port))).toBe(true);
+      expect(probes.has(24_125)).toBe(true);
+      expect(manifests).toEqual([]);
+      loaded = true;
+      yield* TestClock.adjust(Duration.seconds(1));
+      const problem = yield* Fiber.join(boot);
+      expect(Schema.is(AppHostError)(problem)).toBe(true);
+      expect(problem).toMatchObject({ reason: 'crm /mf-manifest.json could not be observed' });
+      expect(manifests.filter((port) => port === 4125)).toHaveLength(1);
+    }),
 );
 
 describe('hostedUnits', () => {

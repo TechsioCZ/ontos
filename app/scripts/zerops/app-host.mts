@@ -1503,8 +1503,8 @@ const waitForUnits = (units: readonly HostedUnit[]) =>
   );
 
 /**
- * One listening replica suffices to observe a shared contract, but the public balancer and unit calls
- * use every private port. Probe the last units first so only a few requests wait on a still-loading process.
+ * A shared port can accept requests while its replicas are still importing other units. Probe each
+ * process through its private ports, last units first, before any one-shot artifact observation.
  */
 export const waitForReplicas = (plan: readonly UnitProcess[]) =>
   Effect.forEach(
@@ -2372,6 +2372,11 @@ const observeOwners = Effect.fn('AppHost.observeOwners')(function* observeOwners
   const observe = (owner: HostedUnit, artifactPath: string) =>
     fetchLoopback(`${loopbackOrigin(owner.port)}${artifactPath}`).pipe(
       Effect.map((bytes): ObservedArtifact => ({ bytes, url: publicArtifactUrl(owner, artifactPath, publicOrigin) })),
+      Effect.tapError((problem) =>
+        Console.error(
+          `[app-host] artifact observation failed: port=${String(owner.port)} path=${artifactPath} cause=${problem._tag}`,
+        ),
+      ),
       Effect.mapError(() => failure(`${owner.id} ${artifactPath} could not be observed`)),
     );
   const shell = owners.find(({ id }) => id === SHELL_ID);
@@ -2404,6 +2409,28 @@ const observeOwners = Effect.fn('AppHost.observeOwners')(function* observeOwners
     validity: ACTIVE_APPLICATION_COMPOSITION_POLICY.validity,
   });
 });
+
+/**
+ * The replicas import in opposite orders. Shared probes can all succeed halfway through startup, while
+ * a subsequent shared connection can land on a replica whose event loop is still loading other units.
+ * Join both sets of readiness probes and the migration before starting the bounded artifact reads.
+ */
+export const observeBootOwners = <E, R>(
+  units: readonly HostedUnit[],
+  plan: readonly UnitProcess[],
+  publicOrigin: string,
+  migrate: Effect.Effect<void, E, R>,
+) =>
+  Effect.all(
+    [
+      migrate,
+      waitForUnits(units).pipe(
+        timedBootStage('host.units-serving'),
+        Effect.andThen(waitForReplicas(plan).pipe(timedBootStage('host.private-ports'))),
+      ),
+    ],
+    { concurrency: 2, discard: true },
+  ).pipe(Effect.andThen(observeOwners(units, publicOrigin).pipe(timedBootStage('host.observe-owners'))));
 
 /** The release step's proof, kept on the container so a blocked or admitted release is readable afterwards. */
 const recordReleaseAccessStatus = (status: Omit<Parameters<typeof recordReleaseAccessVerification>[1], 'finishedAt'>) =>
@@ -2855,10 +2882,9 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   // environment can be checked beside the one that still holds it.
   const takesAuthority = yield* Config.Boolean('ONTOS_APP_HOST_PUBLISH').pipe(Config.withDefault(true));
   const observeOnly = Effect.gen(function* observeWithoutAuthority() {
-    yield* waitForUnits(units);
-    const snapshot = yield* observeOwners(units, publicOrigin);
+    const snapshot = yield* observeBootOwners(units, plan, publicOrigin, Effect.void);
     const release = hostReleaseOf(snapshot);
-    yield* Effect.all([provisionForRelease(release), waitForReplicas(plan)], { concurrency: 2, discard: true });
+    yield* provisionForRelease(release);
     // An observe-only host holds no authority: it retires only its own earlier boots' keys.
     yield* retireReplaced(release, { replaced: [], superseded: false }).pipe(Effect.forkChild);
     yield* healCredentials(release, Effect.succeed(true)).pipe(Effect.forkChild);
@@ -2904,16 +2930,14 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       timedBootStage('host.dead-outbox-gate'),
       untilBootAccepted,
     );
-    yield* Effect.all(
-      [
-        runChild('migrator', node, ['scripts/run-zerops-migrator.mjs'], workspaceRoot, {
-          MIGRATOR_ONCE: 'true',
-        }).pipe(timedBootStage('host.migrator')),
-        waitForUnits(units).pipe(timedBootStage('host.units-serving')),
-      ],
-      { concurrency: 'unbounded' },
+    const releaseSnapshot = yield* observeBootOwners(
+      units,
+      plan,
+      publicOrigin,
+      runChild('migrator', node, ['scripts/run-zerops-migrator.mjs'], workspaceRoot, {
+        MIGRATOR_ONCE: 'true',
+      }).pipe(timedBootStage('host.migrator')),
     );
-    const releaseSnapshot = yield* observeOwners(units, publicOrigin).pipe(timedBootStage('host.observe-owners'));
     // A process restarted inside a container that a newer release superseded never publishes its old release again.
     const holder = Option.map(EffectArray.head(yield* readAuthority), ({ activatedAtMillis, revision }) => ({
       activatedAtMillis,
@@ -2982,14 +3006,13 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     yield* Effect.all(
       [
         authorize,
-        waitForReplicas(plan).pipe(timedBootStage('host.private-ports')),
         bootstrapStageSymmyDemo.pipe(
           timedBootStage('host.symmy-demo-bootstrap'),
           Effect.catch(() => Console.error('[app-host] stage Symmy demo bootstrap failed; publishing anyway')),
         ),
         seedTenantThemes.pipe(timedBootStageJudged('host.tenant-themes', (seeded: boolean) => seeded)),
       ],
-      { concurrency: 4, discard: true },
+      { concurrency: 3, discard: true },
     );
     // A refusal before the drain started leaves the running release serving with nothing changed, so this boot tries
     // the same publication again in place, from a fresh observation, until the retiring release's work can drain.
