@@ -14,10 +14,13 @@ export { CSRF_TOKEN_LIFETIME, CsrfTokens } from './csrf-token.ts';
 export type { CsrfBinding, CsrfTokensService } from './csrf-token.ts';
 export {
   CustomerSessionPort,
+  endedSessionUntold,
   isSessionReference,
   sessionOfCookie,
   withCustomerSession,
+  withEndedSessionMark,
   withoutCustomerSession,
+  withoutEndedSessionMark,
 } from './customer-session.ts';
 export type { CustomerSessionService } from './customer-session.ts';
 export {

@@ -92,8 +92,15 @@ const cartState = async (page: Page) => {
 
 const openProduct = async (page: Page, product: { readonly path: string; readonly variant: string }) => {
   const response = await page.goto(`${ORIGIN}${product.path}?variant=${product.variant}`);
-  await page.getByRole('button', { name: 'Přidat do košíku' }).waitFor(SETTLE);
-  return response?.status() ?? 0;
+  const status = response?.status() ?? 0;
+  try {
+    await page.getByRole('button', { name: 'Přidat do košíku' }).waitFor(SETTLE);
+  } catch (error) {
+    throw new Error(`the product page (${String(status)}) offered no add; it says: ${await screenText(page)}`, {
+      cause: error,
+    });
+  }
+  return status;
 };
 
 const OUTCOMES = [

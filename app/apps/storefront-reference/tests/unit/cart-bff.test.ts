@@ -526,3 +526,34 @@ for (const code of ['CUSTOMER_SESSION_EXPIRED', 'CUSTOMER_SESSION_INVALID'] as c
     }),
   );
 }
+
+it.effect(
+  'tells a visitor whose session another part of the page forgot that it ended, and sends nothing as a Guest',
+  () => {
+    const { layer, network } = worldOf(json(200, guestIssued));
+    return Effect.gen(function* endedSession() {
+      const cookies = `${COOKIE_MARKET}; __Host-ontos-session-ended=1; ${GUEST_COOKIE}=${encodeURIComponent(GUEST)}`;
+      const token = yield* tokenOf(cookies);
+      const add = { 'idempotency-key': KEY };
+      const refused = yield* answerFor(write('POST', LINES_PATH, token, add, addBody, cookies));
+      expect(refused.status).toBe(401);
+      expect((yield* answerOf(refused)).code).toBe('CUSTOMER_SESSION_EXPIRED');
+      expect(cartCalls(network)).toEqual([]);
+      // Said once: the next decision is the visitor's own, as the Guest they now are.
+      expect(refused.headers.getSetCookie().join('\n')).toContain('__Host-ontos-session-ended=; Max-Age=0');
+      const told = `${COOKIE_MARKET}; ${GUEST_COOKIE}=${encodeURIComponent(GUEST)}`;
+      const again = yield* answerFor(write('POST', LINES_PATH, yield* tokenOf(told), add, addBody, told));
+      expect(again.status).toBe(200);
+      expect(cartCalls(network)).toHaveLength(1);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect('serves a signed-in customer whatever an earlier session came to', () => {
+  const { layer, network } = worldOf(json(200, openCart, { etag: REVISION_7 }));
+  return Effect.gen(function* signedInAgain() {
+    const cookies = `${COOKIE_MARKET}; __Host-ontos-session-ended=1; __Host-ontos-session=${CUSTOMER}`;
+    expect((yield* answerFor(get(CART_PATH, cookies))).status).toBe(200);
+    expect(cartCalls(network)[0]?.headers['ontos-customer-session']).toBe(CUSTOMER);
+  }).pipe(Effect.provide(layer));
+});

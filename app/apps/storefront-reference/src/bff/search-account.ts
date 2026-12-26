@@ -6,6 +6,8 @@ import {
   readCookie,
   safeHeaders,
   sessionOfCookie,
+  withEndedSessionMark,
+  withoutEndedSessionMark,
 } from '@app/storefront-foundation/bff';
 import type { StorefrontDeploymentProfile } from '@app/storefront-foundation/host';
 import { Effect, Option, Predicate, Redacted, Schema } from 'effect';
@@ -45,6 +47,7 @@ const authenticate = Effect.fnUntraced(function* authenticate(
   profile: StorefrontDeploymentProfile,
   form: URLSearchParams,
   headers: Headers,
+  cookie: string | null,
 ) {
   const email = field(form, 'email');
   const password = field(form, 'password');
@@ -69,11 +72,12 @@ const authenticate = Effect.fnUntraced(function* authenticate(
     yield* logout(session);
     return new Response(null, { headers, status: 403 });
   }
-  return Reply.empty({ headers, status: 204 }).pipe(
+  const signedIn = Reply.empty({ headers, status: 204 }).pipe(
     removeCompany,
     Reply.setCookieUnsafe(CUSTOMER_SESSION_COOKIE, Redacted.value(session), { ...cookieAttributes, expires, maxAge }),
     Reply.toWeb,
   );
+  return yield* withoutEndedSessionMark(signedIn, cookie);
 });
 const accountState = Effect.fnUntraced(function* state(
   profile: StorefrontDeploymentProfile,
@@ -84,7 +88,10 @@ const accountState = Effect.fnUntraced(function* state(
   const session = sessionOfCookie(request.headers.get('cookie'));
   const subjects = Option.isSome(session) ? yield* searchSubjects(profile, session.value) : { companies: noCompanies };
   if (Predicate.isString(subjects)) {
-    return subjects === 'SIGN_IN_REQUIRED' ? clear(headers, 401) : new Response(null, { headers, status: 403 });
+    // This read is the page's own, not the visitor's: what forgets the session here leaves the Cart to tell them.
+    return subjects === 'SIGN_IN_REQUIRED'
+      ? yield* withEndedSessionMark(clear(headers, 401))
+      : new Response(null, { headers, status: 403 });
   }
   if (field(form, 'action') === 'company') {
     const company = field(form, 'company');
@@ -133,7 +140,7 @@ export const answerAccount = Effect.fnUntraced(function* answerAccount(
     return reply(403);
   }
   if (action === 'login' && !present) {
-    return yield* authenticate(profile, form, headers);
+    return yield* authenticate(profile, form, headers, cookie);
   }
   if (action === 'company' || (action === 'state' && form.size === 1)) {
     return yield* accountState(profile, request, form, headers);

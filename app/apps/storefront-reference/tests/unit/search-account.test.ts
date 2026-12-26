@@ -91,6 +91,13 @@ it.effect('issues a private host cookie only after portal sign-in and trusted me
     expect(response.body).toBeNull();
   }),
 );
+it.effect('a new sign-in leaves nothing to tell of the session that ended before it', () =>
+  Effect.gen(function* check() {
+    const { response } = yield* run(request(login, '__Host-ontos-session-ended=1'));
+    expect(response.status).toBe(204);
+    expect(response.headers.getSetCookie().join('\n')).toContain('__Host-ontos-session-ended=; Max-Age=0');
+  }),
+);
 it.effect('no portal call on cross-origin, native form, or ambiguous credentials', () =>
   Effect.gen(function* check() {
     for (const req of [
@@ -373,9 +380,13 @@ it.effect('expired state refuses the old audience and expires both cookies', () 
     );
     expect(response.status).toBe(401);
     expect(response.body).toBeNull();
-    const cleared = response.headers.getSetCookie();
+    const written = response.headers.getSetCookie();
+    const cleared = written.filter((value) => value.includes('Max-Age=0'));
     expect(cleared).toHaveLength(2);
-    expect(cleared.every((value) => value.includes('Max-Age=0'))).toBe(true);
+    // The Cart still has to tell the visitor: the end of the session is kept until it does.
+    expect(written.filter((value) => !cleared.includes(value))).toEqual([
+      expect.stringContaining('__Host-ontos-session-ended=1;'),
+    ]);
   }),
 );
 

@@ -4,6 +4,7 @@ import {
   sessionOfCookie,
   withCustomerSession,
   withoutCustomerSession,
+  withoutEndedSessionMark,
 } from '@app/storefront-foundation/bff';
 import { PortalSessionRelay } from '@app/storefront-foundation/d24';
 import type { PortalSignInResult } from '@app/storefront-foundation/d24';
@@ -105,7 +106,10 @@ const signIn = Effect.fn('SessionBff.signIn')(function* signInOnce(
   if (result.outcome === 'UNAVAILABLE') {
     yield* Effect.logWarning('The portal could not be used for a sign-in');
   }
-  return yield* answerOfSignIn(result, base);
+  const answered = yield* answerOfSignIn(result, base);
+  return result.outcome === 'SIGNED_IN'
+    ? yield* withoutEndedSessionMark(answered, request.headers.get('cookie'))
+    : answered;
 });
 
 const signOut = Effect.fn('SessionBff.signOut')(function* signOutOnce(request: Request, base: Headers) {
