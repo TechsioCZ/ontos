@@ -8,7 +8,7 @@ import type {
   CatalogQuery,
   getCatalog,
   getCatalogPage,
-  getCheckoutRecommendations,
+  getRecommendations,
   getCategoryBranch,
   getCategoryListing,
   getCategoryTree,
@@ -29,7 +29,7 @@ interface Server {
   getCategoryBranch: typeof getCategoryBranch;
   getCategoryListing: typeof getCategoryListing;
   getCategoryTree: typeof getCategoryTree;
-  getCheckoutRecommendations: typeof getCheckoutRecommendations;
+  getRecommendations: typeof getRecommendations;
   getShellSnapshot: typeof getShellSnapshot;
   readCartProducts: typeof readCartProducts;
   readProducts: typeof readProducts;
@@ -419,10 +419,40 @@ describe("OntOS catalog server reads", () => {
       revision: 5,
       total: ids.length,
     });
-    const cards = await inRequest(() => server.getCheckoutRecommendations());
+    const { cards } = await inRequest(() => server.getRecommendations());
     expect(cards.map(({ id }) => id)).toEqual(["p4", "p2", "p1"]);
     expect(calls).toHaveLength(1);
     expect(catalogOf(calls[0])).toMatchObject({ featured: true, fields: "card" });
+  });
+  it("reads only the related selections, not the home page or navigation", async () => {
+    const source = { id: "self", name: "Bolt", relatedProductIds: ["p2", "self", "p1"] };
+    answer = () => ({ products: [product("p1"), product("p2")], revision: 5, total: 2 });
+    const { cards, related } = await inRequest(() => server.getRecommendations({ source }));
+    expect(related).toBe(true);
+    expect(cards.map(({ id }) => id)).toEqual(["p2", "p1"]);
+    expect(calls).toHaveLength(1);
+    expect(catalogOf(calls[0])).toMatchObject({
+      fields: "card",
+      includeCategories: false,
+      productIds: ["p2", "p1"],
+    });
+  });
+  it("ranks the three displayed recommendations by material, excluding self and missing images", async () => {
+    const source = { id: "self", name: "Bolt A2" };
+    const ids = ["self", "A2 missing", "c", "b", "a", "z A2"];
+    answer = () => ({
+      homepageFeaturedProductIds: ids,
+      products: ids.map((id) => ({
+        ...product(id),
+        imageSrc: id.includes("missing") ? "" : "/photo.jpg",
+      })),
+      revision: 5,
+      total: ids.length,
+    });
+    const { cards, related } = await inRequest(() => server.getRecommendations({ source }));
+    expect(related).toBe(false);
+    expect(cards.map(({ id }) => id)).toEqual(["z A2", "a", "b"]);
+    expect(calls).toHaveLength(1);
   });
   const pricedViews = [
     {

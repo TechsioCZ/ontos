@@ -4,7 +4,7 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
-import { cache } from "react";
+import { cache, Suspense } from "react";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 
 import { getBrand } from "@/brand";
@@ -32,12 +32,11 @@ import {
 import { compareVariants, toFilterBounds, VARIANT_PAGE_SIZE } from "@/lib/product-variant-table";
 import type { VariantTablePage } from "@/lib/product-variant-table";
 import { getDictionary, getMoney, marketHref } from "@/ontos/active-market";
-import { getCatalog, getCatalogPage } from "@/ontos/catalog-server";
+import { getCatalogPage, getRecommendations } from "@/ontos/catalog-server";
 import { purchaseProductOf, purchaseVariantOf } from "@/ontos/catalog-projection";
 import { renderOperation } from "@/ontos/render-operation";
 import { pendingWarehouseStock } from "@/ontos/warehouse-stock";
 import type { CatalogProduct } from "@/ontos/catalog-types";
-import { isImagePlaceholder } from "@/ontos/media-path";
 import { localizedAlternates, redirectToShownSlug, searchOf } from "@/ontos/localized-pages";
 
 const productUrlPath = (slug: string) => `/produkt/${slug}`;
@@ -262,55 +261,10 @@ const getVariantTableState = (
     variantPage,
   };
 };
-const getRecommendations = async (
-  product: CatalogProduct,
-  featuredCatalog: Awaited<ReturnType<typeof getCatalog>>,
-) => {
-  const materialMarkers = product.name.match(/\bA[1-5]\b|\b1\.\d{4}\b/giu) ?? [];
-  const recommendationScore = (candidateName: string) =>
-    materialMarkers.filter((marker) =>
-      candidateName.toLocaleUpperCase("cs-CZ").includes(marker.toLocaleUpperCase("cs-CZ")),
-    ).length;
-  const relatedIds = (product.relatedProductIds ?? []).filter((id) => id !== product.id);
-  const relatedProducts = relatedIds.length
-    ? await getCatalogPage(
-        { pageSize: relatedIds.length, productIds: relatedIds },
-        { fields: "card" },
-      )
-        .then(({ products }) =>
-          relatedIds.flatMap((id) => products.find((candidate) => candidate.id === id) ?? []),
-        )
-        .catch(() => [])
-    : [];
-  const recommendations = relatedProducts.length
-    ? relatedProducts
-    : featuredCatalog
-        .getHomepageFeaturedProducts()
-        .filter(
-          (candidate) =>
-            candidate.id !== product.id &&
-            candidate.name.trim().toLocaleUpperCase("cs-CZ") !== "AKCE" &&
-            candidate.priceMinor > 0 &&
-            !isImagePlaceholder(candidate.imageSrc),
-        )
-        .toSorted(
-          (left, right) =>
-            recommendationScore(right.name) - recommendationScore(left.name) ||
-            left.name.localeCompare(right.name, "cs"),
-        )
-        .slice(0, 3);
-
-  return { recommendations, relatedProducts };
-};
 const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
   const { slug } = await params;
-  // Recommendations come from the homepage selection (cards), read alongside the product detail.
-  const [
-    featuredCatalog,
-    { getCategoryById, getCategoryTrail, getProductBySlug, toProductSummary, warehouseDisplay },
-    cs,
-    money,
-  ] = await Promise.all([getCatalog(), getProductDetail(slug), getDictionary(), getMoney()]);
+  const [{ getCategoryById, getCategoryTrail, getProductBySlug, warehouseDisplay }, cs, money] =
+    await Promise.all([getProductDetail(slug), getDictionary(), getMoney()]);
   const search = await searchParams;
   const product = getProductBySlug(slug);
   if (!product) {
@@ -338,7 +292,6 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
     renderOperation(),
     warehouseDisplay,
   );
-  const related = await getRecommendations(product, featuredCatalog);
   const productDescriptionParagraphs = getProductDescriptionParagraphs(
     product.detail.descriptionParagraphs,
   );
@@ -346,7 +299,6 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
   return {
     ...purchase,
     ...table,
-    ...related,
     allowConfiguredCutting,
     brand: getBrand(),
     category,
@@ -360,7 +312,6 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps) => {
     productPath,
     purchaseItem: withStock(purchase.purchaseItem),
     tableVariants: table.tableVariants.map(withStock),
-    toProductSummary,
   };
 };
 type ProductPageData = Awaited<ReturnType<typeof loadProductPage>>;
@@ -793,22 +744,19 @@ const ProductVariantTable = ({ data }: { data: ProductPageData }) => {
   );
 };
 
-const ProductRecommendations = ({ data }: { data: ProductPageData }) => {
-  const { cs, recommendations, relatedProducts, toProductSummary } = data;
+const ProductRecommendations = async ({ data }: { data: ProductPageData }) => {
+  const { cs, product } = data;
+  const { cards, related } = await getRecommendations({ source: product });
   return (
-    recommendations.length > 0 && (
+    cards.length > 0 && (
       <section
         aria-labelledby="product-recommendations-title"
         className="sf-product-detail__surface sf-section sf-section--product-recommendations"
       >
         <h2 id="product-recommendations-title">
-          {relatedProducts.length ? cs.productPage.related : cs.catalog.recommendations}
+          {related ? cs.productPage.related : cs.catalog.recommendations}
         </h2>
-        <ProductGrid
-          action="detail"
-          columns="related"
-          products={recommendations.map(toProductSummary)}
-        />
+        <ProductGrid action="detail" columns="related" products={cards} />
       </section>
     )
   );
@@ -920,7 +868,9 @@ const ProductPage = async (props: ProductPageProps) => {
 
         <ProductVariantTable data={data} />
 
-        <ProductRecommendations data={data} />
+        <Suspense fallback={null}>
+          <ProductRecommendations data={data} />
+        </Suspense>
       </article>
 
       {hasMultipleVariants && (

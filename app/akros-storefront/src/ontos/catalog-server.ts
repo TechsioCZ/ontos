@@ -16,6 +16,7 @@ import { createFreshReader } from "./fresh-read";
 import { MERCHANDISE_OWNERS } from "./live-changes";
 import { createSharedReader, renewSharedReads } from "./shared-read";
 import { withCustomerPrices } from "./customer-prices";
+import { isImagePlaceholder } from "./media-path";
 import { withWarehouseStock } from "./warehouse-stock";
 import { projectCategories, projectProducts } from "./catalog-projection";
 import type { CatalogSnapshot, ProductPage } from "./catalog-projection";
@@ -552,14 +553,48 @@ export const getCatalogPage = async (
     };
   });
 
-/** Select cards before fetching group variants and individual prices. The cart already has its navigation tree. */
-export const getCheckoutRecommendations = async (options: OperationOptions = {}) =>
+type RecommendationSource = Pick<CatalogProduct, "id" | "name" | "relatedProductIds">;
+
+const rankedCards = (cards: CatalogProduct[], source: RecommendationSource) => {
+  const markers = source.name.match(/\bA[1-5]\b|\b1\.\d{4}\b/giu) ?? [];
+  const score = (name: string) =>
+    markers.filter((marker) =>
+      name.toLocaleUpperCase("cs-CZ").includes(marker.toLocaleUpperCase("cs-CZ")),
+    ).length;
+  return cards
+    .filter((card) => card.id !== source.id && !isImagePlaceholder(card.imageSrc))
+    .toSorted(
+      (left, right) =>
+        score(right.name) - score(left.name) || left.name.localeCompare(right.name, "cs"),
+    );
+};
+
+/** Select cards before reading any group variants or customer prices. Neither page needs navigation again. */
+export const getRecommendations = async ({
+  source,
+  ...options
+}: OperationOptions & { source?: RecommendationSource } = {}) =>
   await catalogWork(options, async (operation) => {
+    const relatedIds = source?.relatedProductIds?.filter((id) => id !== source.id) ?? [];
+    if (relatedIds.length > 0) {
+      const page = await readProducts(
+        { pageSize: relatedIds.length, productIds: relatedIds },
+        "card",
+        false,
+        { operation },
+      );
+      const model = createCatalog(page, { categories: [] });
+      const cards = relatedIds.flatMap((id) => model.getProductById(id) ?? []);
+      if (cards.length > 0) {
+        return { cards: cards.map(model.toProductSummary), related: true };
+      }
+    }
     const page = await readProducts(homeQuery, "card", false, { operation, shared: true });
     const model = createCatalog(page, { categories: [] });
-    const products = model.getHomepageFeaturedProducts().slice(0, 3);
+    const featured = model.getHomepageFeaturedProducts();
+    const products = (source ? rankedCards(featured, source) : featured).slice(0, 3);
     const priced = await withCustomerPrices({ ...page, products }, operation);
-    return priced.products.map(model.toProductSummary);
+    return { cards: priced.products.map(model.toProductSummary), related: false };
   });
 
 /** Homepage selection (cards) with the navigation tree; `categorySlug` adds that category's content. */
