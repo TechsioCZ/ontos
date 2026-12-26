@@ -1,3 +1,4 @@
+import { bindFixtureRoutes, validateFixtureRoute } from './support/symmy-c14-route-identities.mts';
 import { randomUUID } from 'node:crypto';
 
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
@@ -77,12 +78,11 @@ it.live(
                 writeTestTenantScopes(core, { legalEntityIds: [legalEntityId], principalId, tenantId }),
               ),
             ),
-          workloads: ['commerce.order.symmy-order-read'],
         });
         const { admin, legalEntityId, shell, tenantId } = fixture;
 
         // The operator enrolls the orders export with the buyer's ERP key read; the customers route is the fixture's.
-        const enrolled = yield* runRouteEnrollmentCommand(fixture.environment, {
+        const request = {
           configuration: {
             items: [
               {
@@ -113,7 +113,9 @@ it.live(
           routeKey: 'adminOrders',
           routeRevision: internalCustomerSource.routeRevision,
           tenantId,
-        });
+        } as const;
+        yield* bindFixtureRoutes(fixture, [yield* validateFixtureRoute(request)], 'orders');
+        const enrolled = yield* runRouteEnrollmentCommand(fixture.environment, request);
         expect(enrolled.outcome).toBe('enrolled');
 
         const buyerPrincipalId = fixture.governancePrincipalId;

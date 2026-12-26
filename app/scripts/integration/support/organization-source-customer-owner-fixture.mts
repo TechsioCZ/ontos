@@ -57,7 +57,13 @@ import {
   bindCustomerFixtureProviderKey,
   seedCustomerFixtureProviderPrincipal,
 } from './symmy-c14-customer-native-authority.mts';
-import { customerIntakeContext } from './symmy-c14-customer-rules.mts';
+import { customersBody, customerOccurrenceId, reportedOrganization } from './symmy-c14-customer-public.mts';
+import {
+  customerIntakeContext,
+  customerRouteConfiguration,
+  organizationOperations,
+} from './symmy-c14-customer-rules.mts';
+import { bindFixtureRoutes, validateFixtureRoute } from './symmy-c14-route-identities.mts';
 import {
   buildProductOwner,
   buildProductWorker,
@@ -79,20 +85,12 @@ const PROVIDER_NAMESPACE = 'INTERNAL_ORGANIZATION_CUSTOMERS';
 const PRICE_CREATE_KEY = 'pricing.price-group-catalog.create-price-group';
 const MEMBERSHIP_WRITE_KEY = 'commerce.customer-context.apply-customer-group-membership-source';
 const ASSIGN_ACTION = 'commerce.customer-context.assign-counterparty-price-group';
-const SOURCE_READ_WORKLOAD = 'commerce.customer-context.source-read';
-const PARTY_READ_WORKLOAD = 'party.registry.source-read';
-const PROFILE_FACTS_WORKLOAD = 'commerce.customer-context.organization-ico-facts.read';
-const PROFILE_ICO_WORKLOAD = 'privacy.core.organization-profile-ico-check';
-const PRICE_READ_WORKLOAD = 'pricing.price-group-catalog.source-read';
 const jobKey = 'integration.symmy.execute-symmy-job';
 const commerceApp = 'commerce-customer-context';
 const partyApp = 'party-registry';
 const symmyApp = 'symmy-integration';
 const priceGroupApp = 'price-group-catalog';
 const purpose = 'implementation-1096-registered-workload-gateway';
-const sourceWrite = 'commerce.customer-context.source-write';
-const partyWrite = 'party.registry.source-write';
-const businessRead = 'privacy.core.organization-business-check';
 const ownerApps = [partyApp, commerceApp, 'privacy', priceGroupApp] as const;
 const appIds = [...ownerApps, symmyApp] as const;
 const json = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Json));
@@ -120,7 +118,7 @@ export const OrganizationSourceEffectObservationSchema = Schema.Struct({
 
 /** Configuration only: every Party, Counterparty and Profile is produced by the accepted native DAG. */
 export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('OrganizationSourceCustomerOwner.fixture')(
-  function* fixture() {
+  function* fixture(publicImport: boolean) {
     const ports = yield* nativePorts(appIds);
     const { contracts, snapshot } = yield* productComposition(
       Object.fromEntries([...ports].map(([app, port]) => [app, `http://127.0.0.1:${port}/`])),
@@ -201,27 +199,6 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
       spiceDb: yield* loadSpiceDbConfig({ envPath: '/dev/null' }),
       tenantId,
     });
-    for (const principalId of [integration.principalId, systemId]) {
-      for (const workload of [
-        'integration.symmy-admit',
-        'integration.symmy-poll',
-        jobKey,
-        partyWrite,
-        PARTY_READ_WORKLOAD,
-        sourceWrite,
-        SOURCE_READ_WORKLOAD,
-        'commerce.customer-context.source-profile-proof',
-        businessRead,
-        PROFILE_ICO_WORKLOAD,
-        'integration.symmy.source-organization-facts.read',
-        'pricing.price-group-catalog.source-write',
-        PRICE_READ_WORKLOAD,
-        PROFILE_FACTS_WORKLOAD,
-      ]) {
-        yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status) values(${randomUUID()},${randomUUID()},${tenantId},${principalId},${workload},'active')`;
-      }
-    }
-    yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status) values(${randomUUID()},${randomUUID()},${tenantId},${integration.principalId},'privacy.core.source-processing-check','active')`;
     const key = yield* shell.issueFixtureProviderKey(integration);
     yield* bindCustomerFixtureProviderKey(admin, integration, key.providerKeyId);
     yield* key.acknowledgeBinding;
@@ -243,8 +220,9 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
     }
     const sourceRouteId = randomUUID();
     const routeId = randomUUID();
-    const occurrenceId = randomUUID();
-    const recordId = 'INTERNAL_ORGANIZATION_CUSTOMER_17';
+    const initialKey = 'INTERNAL_ORGANIZATION_SOURCE_JOB';
+    const occurrenceId = publicImport ? customerOccurrenceId(initialKey, 'customer-0') : randomUUID();
+    const recordId = publicImport ? reportedOrganization.customerId : 'INTERNAL_ORGANIZATION_CUSTOMER_17';
     const instant = DateTime.formatIso(yield* DateTime.now);
     const sourceReference = {
       occurrenceId,
@@ -490,16 +468,6 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
       route: { id: sourceRouteId, revision: organizationSourceFixture.routeRevision },
       tenantId,
     });
-    yield* seedCustomerProfileSourceAuthorityNativeFixture({
-      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
-      legalEntityId,
-      operatorPrincipalId: integration.issuerPrincipalId,
-      operatorProviderUserId: shell.providerUserId,
-      ownedDatabase: isolated,
-      route,
-      tenantId,
-      worker: registerSystemWorkload({ jobKey }),
-    });
     // The public customers route no longer takes a plan and the organization revisions have no public route: this
     // fixture carries its internal plans on the still internal selected group route, under its own test-only
     // enrollment. No production route and no allowed effect of one changes.
@@ -524,12 +492,12 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
       target: carrierGroupRef,
     };
     const encodedPlan = yield* Schema.encodeEffect(SymmyInternalExecutionPlanSchema)(plan);
-    const configuration = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
+    const carrier = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
       ...encodedPlan,
       items: encodedPlan.items.map((item) => ({
         ...item,
         effects: [
-          ...item.effects,
+          ...item.effects.map(({ effectKey, operation }) => ({ effectKey, operation })),
           {
             effectKey: 'allowed-org-membership',
             operation: {
@@ -564,7 +532,105 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
       sourceRouteId,
     });
     const lifecyclePolicy = { policyId: 'INTERNAL_ORGANIZATION_SOURCE_RETENTION', revision: '1' };
-    yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_code,route_revision,lifecycle_policy) values(${routeId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* Schema.encodeEffect(Schema.fromJsonString(SymmyRouteExecutionConfigurationSchema))(configuration)}::jsonb,${organizationSourceFixture.mappingRevision},'customerGroupCustomersBatch',${carrierCode},${organizationSourceFixture.routeRevision},${yield* json(lifecyclePolicy)}::jsonb)`;
+    const configuration = publicImport
+      ? yield* customerRouteConfiguration(sourceReference.source, recordId, organizationOperations)
+      : carrier;
+    const routeKey = publicImport ? 'customersBatch' : 'customerGroupCustomersBatch';
+    if (publicImport) {
+      yield* validateFixtureRoute({
+        configuration,
+        legalEntityId,
+        lifecyclePolicy,
+        mappingVersion: organizationSourceFixture.mappingRevision,
+        principalId: integration.principalId,
+        routeId,
+        routeKey,
+        routeRevision: organizationSourceFixture.routeRevision,
+        tenantId,
+      });
+    }
+    yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_code,route_revision,lifecycle_policy) values(${routeId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* Schema.encodeEffect(Schema.fromJsonString(SymmyRouteExecutionConfigurationSchema))(configuration)}::jsonb,${organizationSourceFixture.mappingRevision},${routeKey},${publicImport ? null : carrierCode},${organizationSourceFixture.routeRevision},${yield* json(lifecyclePolicy)}::jsonb)`;
+    // The company read below asks the owners through this route once the company exists.
+    const companyReadRoute = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
+      items: [
+        {
+          effects: [
+            {
+              effectKey: 'organization-profile-read',
+              operation: {
+                entrypointKey: 'commerce.customer-context.api.customer-profile-source-page',
+                moduleId: COMMERCE_MODULE_ID,
+                schemaVersion: '1',
+              },
+            },
+            {
+              effectKey: 'organization-ico-read',
+              operation: {
+                entrypointKey: 'commerce.customer-context.api.organization-customer-profile-ico',
+                moduleId: COMMERCE_MODULE_ID,
+                schemaVersion: '1',
+              },
+            },
+            {
+              effectKey: 'organization-name-read',
+              operation: {
+                entrypointKey: 'party.registry.api.organization-business-name-export',
+                moduleId: PARTY_MODULE_ID,
+                schemaVersion: '1',
+              },
+            },
+          ],
+          itemKey: 'organization-source-read',
+          source: {
+            entityKind: organizationSourceFixture.recordType,
+            issuerId: organizationSourceFixture.issuer,
+            sourceNamespace: organizationSourceFixture.namespace,
+            sourceRecordId: recordId,
+          },
+        },
+      ],
+      sourceRouteId,
+    });
+    yield* bindFixtureRoutes(
+      { admin, contracts, integration, systemId, tenantId },
+      publicImport
+        ? [{ configuration, routeKey }]
+        : [
+            { configuration, internalCarrier: true, routeKey: 'customerGroupCustomersBatch' },
+            { configuration: companyReadRoute, routeKey: 'adminCustomers' },
+          ],
+      publicImport ? 'customers' : 'organization',
+    );
+    // The authority is recorded only for a worker that already holds the Customer Context source write.
+    yield* seedCustomerProfileSourceAuthorityNativeFixture({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+      legalEntityId,
+      operatorPrincipalId: integration.issuerPrincipalId,
+      operatorProviderUserId: shell.providerUserId,
+      ownedDatabase: isolated,
+      route,
+      tenantId,
+      worker: registerSystemWorkload({ jobKey }),
+    });
+    const enrollReader = enrollCustomerProfileSourceReaderNativeFixture({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+      authority: {
+        issuer: route.issuer,
+        mappingRevision: route.mappingRevision,
+        namespace: route.namespace,
+        recordType: route.recordType,
+        route: route.route,
+      },
+      legalEntityId,
+      operatorPrincipalId: integration.issuerPrincipalId,
+      operatorProviderUserId: shell.providerUserId,
+      ownedDatabase: isolated,
+      readerPrincipalId: integration.principalId,
+      tenantId,
+    });
+    if (publicImport) {
+      yield* enrollReader;
+    }
     const partyUrl = new URL(Redacted.value(yield* Config.Redacted('PARTY_REGISTRY_DATABASE_URL')));
     const partyWorkerUrl = new URL(Redacted.value(yield* Config.Redacted('PARTY_REGISTRY_WORKER_DATABASE_URL')));
     for (const url of [partyUrl, partyWorkerUrl]) {
@@ -740,17 +806,20 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
     );
     const submitFor = (idempotencyKey: string, submittedPlan: typeof SymmyInternalExecutionPlanSchema.Type) =>
       Effect.gen(function* submit() {
-        const selectedCode = yield* selectCarrierGroup();
-        const response = yield* client.post(
-          `${shell.baseUrl}/api/symmy/v1/customer-groups/${selectedCode}/customers/batch`,
-          {
-            body: yield* HttpBody.json({
-              contractVersion: 'INTERNAL_C14',
-              plan: yield* Schema.encodeEffect(SymmyInternalExecutionPlanSchema)(submittedPlan),
-            }),
-            headers: { 'idempotency-key': idempotencyKey, 'x-api-key': Redacted.value(key.secret) },
-          },
-        );
+        const path = publicImport
+          ? 'customers/batch'
+          : `customer-groups/${yield* selectCarrierGroup()}/customers/batch`;
+        const response = yield* client.post(`${shell.baseUrl}/api/symmy/v1/${path}`, {
+          body: yield* HttpBody.json(
+            publicImport
+              ? customersBody(reportedOrganization)
+              : {
+                  contractVersion: 'INTERNAL_C14',
+                  plan: yield* Schema.encodeEffect(SymmyInternalExecutionPlanSchema)(submittedPlan),
+                },
+          ),
+          headers: { 'idempotency-key': idempotencyKey, 'x-api-key': Redacted.value(key.secret) },
+        });
         if (response.status !== 202) {
           yield* writeDiagnostics();
           yield* Effect.logError({
@@ -761,10 +830,35 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
         }
         return yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema)));
       });
-    const submit = submitFor('INTERNAL_ORGANIZATION_SOURCE_JOB', plan);
+    const submit = submitFor(initialKey, plan);
     const accepted = yield* submit;
-    const partyDigest = yield* organizationBusinessSourceInputDigest({ operation: 'CREATE', payload: { candidate } });
-    const onboardDigest = yield* organizationBusinessOnboardTemplateDigest(onboard);
+    // The owner chose the timestamps and materialized the profile effect ID. Scope each existing fixture
+    // decision to the exact accepted input of this job and occurrence, before starting its worker.
+    const acceptedIntent = (effectKey: string) =>
+      admin`select effect->'intent' as intent from symmy_integration.job_effects
+        where tenant_id=${tenantId} and job_id=${accepted.jobId} and effect_key=${effectKey}`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ intent: Schema.Json })]))),
+        Effect.map(([row]) => row.intent),
+      );
+    const createIntent = publicImport
+      ? yield* Schema.decodeUnknownEffect(Schema.Struct({ _tag: Schema.Literal('PartyCreate'), payload: Schema.Json }))(
+          yield* acceptedIntent(PARTY_CREATE_EFFECT),
+        )
+      : { payload: { candidate } };
+    if (publicImport) {
+      yield* Schema.decodeUnknownEffect(
+        Schema.Struct({
+          candidate: Schema.Struct({ businessName: Schema.Literal(reportedOrganization.businessName) }),
+        }),
+      )(createIntent.payload);
+    }
+    const partyDigest = yield* organizationBusinessSourceInputDigest({
+      operation: 'CREATE',
+      payload: createIntent.payload,
+    });
+    const onboardDigest = yield* organizationBusinessOnboardTemplateDigest(
+      publicImport ? yield* acceptedIntent(COUNTERPARTY_ONBOARD_EFFECT) : onboard,
+    );
     const assignedProfileEffectId = yield* observeAcceptedEffectIdNativeFixture({
       adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       effectKey: COUNTERPARTY_PROFILE_EFFECT,
@@ -778,13 +872,20 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
     });
     const acceptedProfile = yield* Schema.decodeUnknownEffect(OrganizationProfileSourceCreateTemplateSchema, {
       onExcessProperty: 'error',
-    })({
-      ...encodedProfile,
-      payload: {
-        ...encodedProfile.payload,
-        source: { ...encodedProfile.payload.source, effectId: assignedProfileEffectId },
-      },
-    });
+    })(
+      publicImport
+        ? yield* acceptedIntent(COUNTERPARTY_PROFILE_EFFECT)
+        : {
+            ...encodedProfile,
+            payload: {
+              ...encodedProfile.payload,
+              source: { ...encodedProfile.payload.source, effectId: assignedProfileEffectId },
+            },
+          },
+    );
+    if (acceptedProfile.payload.source.effectId !== assignedProfileEffectId) {
+      return yield* unavailable('Unexpected profile effect ID');
+    }
     const profileDigest = yield* fingerprintOrganizationProfileSourceCreateTemplate(acceptedProfile);
     const inputs = [
       {
@@ -955,63 +1056,8 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
     const getCompany = Effect.fn('OrganizationSourceCustomerOwner.getCompany')(function* getCompany() {
       const { source } = acceptedProfile.payload;
       if (!companyReadConfigured) {
-        yield* enrollCustomerProfileSourceReaderNativeFixture({
-          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
-          authority: {
-            issuer: source.issuer,
-            mappingRevision: source.mappingRevision,
-            namespace: source.namespace,
-            recordType: source.recordType,
-            route: source.route,
-          },
-          legalEntityId,
-          operatorPrincipalId: integration.issuerPrincipalId,
-          operatorProviderUserId: shell.providerUserId,
-          ownedDatabase: isolated,
-          readerPrincipalId: integration.principalId,
-          tenantId,
-        });
-        const readRoute = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
-          items: [
-            {
-              effects: [
-                {
-                  effectKey: 'organization-profile-read',
-                  operation: {
-                    entrypointKey: 'commerce.customer-context.api.customer-profile-source-page',
-                    moduleId: COMMERCE_MODULE_ID,
-                    schemaVersion: '1',
-                  },
-                },
-                {
-                  effectKey: 'organization-ico-read',
-                  operation: {
-                    entrypointKey: 'commerce.customer-context.api.organization-customer-profile-ico',
-                    moduleId: COMMERCE_MODULE_ID,
-                    schemaVersion: '1',
-                  },
-                },
-                {
-                  effectKey: 'organization-name-read',
-                  operation: {
-                    entrypointKey: 'party.registry.api.organization-business-name-export',
-                    moduleId: PARTY_MODULE_ID,
-                    schemaVersion: '1',
-                  },
-                },
-              ],
-              itemKey: 'organization-source-read',
-              source: {
-                entityKind: source.recordType,
-                issuerId: source.issuer,
-                sourceNamespace: source.namespace,
-                sourceRecordId: source.recordId,
-              },
-            },
-          ],
-          sourceRouteId: source.route.id,
-        });
-        yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision) values(${randomUUID()},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* Schema.encodeEffect(Schema.fromJsonString(SymmyRouteExecutionConfigurationSchema))(readRoute)}::jsonb,${source.mappingRevision},'adminCustomers',${source.route.revision})`;
+        yield* enrollReader;
+        yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision) values(${randomUUID()},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* Schema.encodeEffect(Schema.fromJsonString(SymmyRouteExecutionConfigurationSchema))(companyReadRoute)}::jsonb,${source.mappingRevision},'adminCustomers',${source.route.revision})`;
         companyReadConfigured = true;
       }
       return yield* client.get(`${shell.baseUrl}/api/symmy/v1/admin/customers`, {

@@ -1,4 +1,4 @@
-import { Array as EffectArray, Option, Result, Schema, pipe } from 'effect';
+import { Array as EffectArray, Option, Result, Schema, Struct, pipe } from 'effect';
 import { assert, describe, expect, it } from 'effect-rstest';
 
 import type { symmyJobRoutes } from '../../src/db/schema.ts';
@@ -61,6 +61,7 @@ import type {
   SymmyRouteEnrollmentRequest,
   SymmyRouteInventory,
 } from '../../src/ops/symmy-route-enrollment.ts';
+import { isSymmyCustomerIntakeRoute } from '../../shared/domain/symmy-job-identities.ts';
 import { SymmyJobRetentionPolicySchema } from '../../shared/domain/symmy-job-retention.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -292,22 +293,8 @@ const valid = {
     },
   }),
 } satisfies Record<Enrollable, () => RouteFields>;
-const enrollable: readonly Enrollable[] = [
-  'adminCustomers',
-  'adminOrders',
-  'adminProducts',
-  'adminRegions',
-  'categoriesBatch',
-  'customerGroupCustomersBatch',
-  'customerGroupsBatch',
-  'customersBatch',
-  'invoicesBatch',
-  'priceListCustomersBatch',
-  'priceListPricesBatch',
-  'priceLists',
-  'priceListsBatchUpsert',
-  'productsBatch',
-];
+/** Every route kind `valid` holds: its type demands one of each, so a new route kind is iterated without a list here. */
+const enrollable = Struct.keys(valid);
 /** A copy without the named keys: an absent optional key, never one set to undefined. */
 const without = <Value extends object>(value: Value, keys: readonly (keyof Value)[]) =>
   Object.fromEntries(Object.entries(value).filter(([key]) => !keys.some((omitted) => omitted === key)));
@@ -463,6 +450,31 @@ describe('Symmy route inventories', () => {
     const stock = symmyRouteInventoryOf('inventoryStockBatch');
     expect(Option.isOption(stock) && Option.isSome(stock)).toBe(true);
     expect(symmyRouteInventoryOf('assortmentRulesFixtureBatch')).toEqual(Option.none());
+  });
+
+  it('needs the Privacy intake check and subject admission exactly on the routes the runtime admits through it', () => {
+    for (const routeKey of enrollable) {
+      const { admission, admissionOperations = [] } = inventoryOf(routeKey);
+      const intake = isSymmyCustomerIntakeRoute(routeKey);
+      for (const expected of [
+        operation('privacy.core', 'privacy.core.api.source-processing-eligibility', '2'),
+        operation('privacy.core', 'privacy.core.admit-source-processing-subject'),
+      ]) {
+        const matches = admissionOperations.filter(
+          ({ entrypointKey, moduleId }) => moduleId === expected.moduleId && entrypointKey === expected.entrypointKey,
+        );
+        expect(matches, routeKey).toEqual(intake ? [expected] : []);
+      }
+      expect(inventoryOf(routeKey).admissionOperations ?? []).toEqual(admissionOperations);
+      expect(!intake || admission === 'job', routeKey).toBe(true);
+    }
+    expect(enrollable.filter((routeKey) => isSymmyCustomerIntakeRoute(routeKey))).not.toEqual([]);
+  });
+
+  it('needs no personal data admission for stock, which is resolved and written by a synchronous admission', () => {
+    const { admission, admissionOperations } = inventoryOf('inventoryStockBatch');
+    expect(admission).toBe('sync');
+    expect(admissionOperations).toBeUndefined();
   });
 
   it('resolves every executor operation and adapter read to exactly one call Symmy registers in its mode', () => {
