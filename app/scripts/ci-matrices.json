@@ -295,6 +295,7 @@
         "root:scripts/integration/projects-owner-candidates-field-grant.test.mts",
         "root:scripts/integration/invitation-staff-inviter.test.mts",
         "root:scripts/integration/application-composition-native-upgrade.test.mts",
+        "root:scripts/integration/content-storefront-registration-upgrade.test.mts",
         "root:scripts/integration/symmy-variant-identity.test.mts",
         "root:scripts/integration/commerce-search-metrics.test.mts",
         "./verticals/price-group-catalog#2/4"
