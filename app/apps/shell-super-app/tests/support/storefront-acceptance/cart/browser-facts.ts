@@ -14,7 +14,7 @@ export const WORDS = {
   cartExpired: 'Košík vypršel po 30 dnech',
   cartForbidden: 'Tento košík pro vás není dostupný.',
   cartUnavailable: 'Košík teď nelze načíst ani změnit. Nic se nezměnilo.',
-  checkoutAllowed: 'Košík lze předat k dokončení nákupu.',
+  checkoutAllowed: 'Košík je připravený k dokončení nákupu.',
   checkoutNotAllowed: 'Košík zatím nelze předat k dokončení nákupu.',
   conflict: 'Košík se mezitím změnil',
   notPurchasable: 'Produkt nelze ve vašem nákupním kontextu koupit, proto nebyl přidán.',

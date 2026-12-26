@@ -31,7 +31,16 @@ import { taxGrossBasisEvidenceFor } from '../../src/persistence/purchase-gross-b
 import { buyerVatStatusDeclarationsForScope } from '../../src/services/buyer-vat-status-declaration.service.ts';
 import { taxEvaluationForScope } from '../../src/services/tax-evaluation.service.ts';
 import { seedStandardVat } from '../support/public-gross-price.fixture.ts';
-import { purchaseBindingInput } from '../unit/tax-domain-fixtures.ts';
+import {
+  candidateDigest,
+  counterpartyResourceId,
+  guestSessionRef,
+  principalOfProfile,
+  purchaseOf,
+  retailProfileId,
+  termsRef,
+} from '../support/purchase-purpose-binding.ts';
+import type { Kind } from '../support/purchase-purpose-binding.ts';
 
 /*
  * The prospective merchandise Tax of a purchase candidate (#1958, #892, E29) on real PostgreSQL: TAX's own evaluation
@@ -43,15 +52,6 @@ import { purchaseBindingInput } from '../unit/tax-domain-fixtures.ts';
 
 const nextUuid = SecureRandom.SecureRandom.use((random) => random.uuidV4());
 const CATEGORY = 'cz-standard-goods';
-const candidateDigest = 'a'.repeat(64);
-const termsRef = `pricing:terms:${'b'.repeat(64)}`;
-const guestSessionRef = 'ccc:guest-session:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-const principalOfProfile = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
-const retailProfileId = 'retail-1';
-const counterpartyResourceId = 'counterparty-1';
-
-const KindSchema = Schema.Literals(['COUNTERPARTY', 'GUEST', 'RETAIL']);
-type Kind = typeof KindSchema.Type;
 
 interface Seller {
   readonly legalEntityId: string;
@@ -175,18 +175,6 @@ const pricingViewOf = (world: World, seller: Seller, kind: Kind): PricingCandida
   termsRef,
 });
 
-const purchaseOf = (world: World, seller: Seller, kind: Kind) => {
-  const base = purchaseBindingInput(['o1'], {
-    pricingResultRef: { pricingResultId: termsRef, revision: 1 },
-    purchaseCandidateRef: candidateDigest,
-    sellingLegalEntityRef: seller.legalEntityId,
-    tenantId: world.tenantId,
-  });
-  return kind === 'COUNTERPARTY'
-    ? { ...base, purchasingSubject: { _tag: 'COUNTERPARTY' as const, counterpartyRef: counterpartyResourceId } }
-    : base;
-};
-
 const verifiedPricingOf = (world: World, kind: Kind) =>
   Schema.decodeUnknownEffect(PurchasePurposePricingVerificationResponseSchema)({
     candidateDigest,
@@ -228,7 +216,7 @@ const issueGross = Effect.fn('GrossBasisPostgres.issue')(function* issueGross(
   const pricing = pricingViewOf(world, seller, kind);
   const tax = yield* Schema.decodeUnknownEffect(PurchasePurposeTaxInputSchema)({
     decompositionNeed: 'PER_TAXABLE_SUPPLY_UNIT',
-    purchase: purchaseOf(world, seller, kind),
+    purchase: yield* purchaseOf(world.tenantId, seller.legalEntityId, kind),
   });
   const verifiedPricing = yield* verifiedPricingOf(world, kind);
   const trusted = {
