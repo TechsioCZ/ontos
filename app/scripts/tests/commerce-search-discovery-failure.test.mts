@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it } from 'effect-rstest';
 import { discoveryFailureSummary } from '../integration/support/commerce-search-discovery-failure.mts';
 
+const contextOwner = 'commerce-customer-context';
 const searchOwner = 'commerce-search';
 const storefront = 'commerce-storefront-api';
 const id = randomUUID();
@@ -39,7 +40,7 @@ it('orders correlated terminals before the diagnostic tail without counting owne
         )}${'private'.repeat(5000)}\n`,
       ],
       [
-        'commerce-customer-context',
+        contextOwner,
         `${served(
           'commerce.customer-context.api.customer-price-group-resolution',
           '05.244',
@@ -125,11 +126,28 @@ it('does not treat an unterminated record or an unknown process alias as evidenc
 });
 
 const read = (key: string) => served(key, '01.244', 25);
+it('separates initial application and proof reads from renewal on the same listing', () => {
+  const application = 'commerce.storefront-registry.api.current-storefront-application';
+  const proof = 'commerce.customer-context.api.issue-storefront-discovery-proof';
+  const summary = discoveryFailureSummary(
+    new Map([
+      [storefront, edge],
+      ['storefront-registry', served(application, '00.644', 345) + read(proof)],
+      [contextOwner, served(proof, '01.244', 572) + served(proof, '08.244', 91) + read(application)],
+      [searchOwner, served(search, '04.244', 2900)],
+    ]),
+    id,
+  );
+  expect(summary).toContain(
+    'Registry: 1 [served 345ms ~@55..400ms]; Proof: 2 [served 572ms ~@428..1000ms, served 91ms ~@7909..8000ms]; Search: 1 [served 2900ms ~@1100..4000ms]',
+  );
+});
+
 it('labels only known context, market and availability reads on their owning processes', () => {
   const summary = discoveryFailureSummary(
     new Map([
       [storefront, edge],
-      ['commerce-customer-context', read('commerce.customer-context.api.storefront-purchasing-context')],
+      [contextOwner, read('commerce.customer-context.api.storefront-purchasing-context')],
       [
         'commerce-market-catalog',
         [

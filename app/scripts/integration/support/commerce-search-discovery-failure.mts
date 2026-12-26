@@ -4,6 +4,8 @@ const contextOwner = 'commerce-customer-context';
 const marketOwner = 'commerce-market-catalog';
 const edgeOwner = 'commerce-storefront-api';
 const routes = [
+  ['storefront-registry', 'commerce.storefront-registry.api.current-storefront-application', 'Registry'],
+  [contextOwner, 'commerce.customer-context.api.issue-storefront-discovery-proof', 'Proof'],
   ['commerce-search', 'commerce.search.api.storefront-product-search', 'Search'],
   ['pricing', 'commerce.pricing.api.current-pricing-alternatives', 'Pricing'],
   [contextOwner, 'commerce.customer-context.api.storefront-purchasing-context', 'Context'],
