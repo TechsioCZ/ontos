@@ -112,6 +112,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "whole:storefront-sitemap",
         "./apps/shell-super-app#7/26"
       ]
     },

@@ -217,9 +217,10 @@ it('narrows a storefront application source to its own unit tests and never narr
   expect(unregistered.mode).toBe('full');
 });
 
-it('selects all storefront price partitions exactly when the Shell package runs', () => {
+it('selects the whole storefront price and sitemap tasks exactly when the Shell package runs', () => {
   for (const changedPath of [
     'app/apps/shell-super-app/tests/integration/commerce-storefront-price.test.ts',
+    'app/packages/content-contracts/src/index.ts',
     PRICING_SOURCE,
     STOREFRONT_SOURCE,
   ]) {
@@ -230,6 +231,9 @@ it('selects all storefront price partitions exactly when the Shell package runs'
       tasks.filter((task) => task.startsWith('whole:storefront-price-')),
       changedPath,
     ).toHaveLength(tasks.some((task) => taskDirectory(task) === SHELL_DIRECTORY) ? 3 : 0);
+    expect(tasks.includes('whole:storefront-sitemap'), changedPath).toBe(
+      tasks.some((task) => taskDirectory(task) === SHELL_DIRECTORY),
+    );
   }
 });
 

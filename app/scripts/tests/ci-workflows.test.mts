@@ -2376,7 +2376,11 @@ const WHOLE_FILES = {
   './apps/shell-super-app': integrationFiles('apps/shell-super-app/tests/integration', '.test.ts').filter(
     (file) =>
       path.basename(file).startsWith('core-media-e2e-') ||
-      ['storefront-e0-acceptance.test.ts', 'commerce-storefront-price.test.ts'].includes(path.basename(file)),
+      [
+        'channel-publication-sitemap.test.ts',
+        'commerce-storefront-price.test.ts',
+        'storefront-e0-acceptance.test.ts',
+      ].includes(path.basename(file)),
   ),
   './packages/core-runtime': [
     'packages/core-runtime/tests/integration/core-media-s3-storage.test.ts',
@@ -2424,6 +2428,7 @@ const WHOLE_PROOFS = [
   'whole:storefront-price-markets',
   'whole:storefront-price-availability',
   'whole:storefront-price-outcomes',
+  'whole:storefront-sitemap',
   'whole:core-media',
   'whole:migrations',
   'whole:party-worker',
