@@ -65,7 +65,14 @@ const SymmyCustomerSchema = Schema.Union([
     kind: Schema.Literal('PERSON'),
     lastName: candidate.lastName.schema,
   }),
-  Schema.Struct({ ...shared, businessName: candidate.businessName.schema, kind: Schema.Literal('ORGANIZATION') }),
+  Schema.Struct({
+    ...shared,
+    businessName: candidate.businessName.schema,
+    kind: Schema.Literal('ORGANIZATION'),
+    vatPayer: Schema.optionalKey(
+      Schema.Boolean.annotate({ description: 'ABRA vatpayor for this organization. Omit to keep the current value.' }),
+    ),
+  }),
 ]);
 
 /** The public body of `POST /customers/batch`: one or more customers, within one plan. */

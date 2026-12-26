@@ -23,6 +23,12 @@ const withContacts = (contacts: Body) => withCustomer({ ...person, contacts });
 const withAddresses = (addresses: Body) => withCustomer({ ...organization, addresses });
 
 describe('Symmy customers batch request: customers', () => {
+  it('rejects non-boolean VAT status and any VAT status on a person', () => {
+    expect(accepts(withCustomer({ ...organization, vatPayer: null }))).toBe(false);
+    expect(accepts(withCustomer({ ...organization, vatPayer: 'false' }))).toBe(false);
+    expect(accepts(withCustomer({ ...person, vatPayer: false }))).toBe(false);
+  });
+
   it('accepts a person and an organization, one customer up to a full plan', () => {
     expect(accepts(withCustomer(person))).toBe(true);
     expect(accepts(withCustomer(organization))).toBe(true);

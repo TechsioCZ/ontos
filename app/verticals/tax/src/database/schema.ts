@@ -301,7 +301,7 @@ export interface GoverningTaxRuleRevision {
 }
 
 /**
- * Administrator-declared, append-only VAT status of one buyer Counterparty, held by TAX for the Selling Legal Entity in
+ * Append-only manual or ERP VAT status of one buyer Counterparty, held by TAX for the Selling Legal Entity in
  * scope (#2284, #907, product-owner decision D-D). Party Registry holds only the DIČ and says nothing of payer status.
  * Per Counterparty the latest `revision` is the head and supersedes every earlier one; `WITHDRAWN` ends the
  * declaration. `valid_from`/`valid_to` are the half-open validity `[valid_from, valid_to)` the administrator states; the
@@ -319,9 +319,15 @@ export const taxBuyerVatStatusDeclarations = taxSchema.table.withRLS(
     evidenceNoteRef: text('evidence_note_ref').notNull(),
     idempotencyKey: text('idempotency_key').notNull(),
     intentFingerprint: text('intent_fingerprint').notNull(),
+    issuerId: text('issuer_id'),
     kind: text('kind').notNull(),
     recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull(),
     revision: integer('revision').notNull(),
+    routeId: text('route_id'),
+    source: text('source').notNull().default('ONTOS_MANUAL'),
+    sourceNamespace: text('source_namespace'),
+    sourceRecordId: text('source_record_id'),
+    sourceRevision: text('source_revision'),
     status: text('status'),
     validFrom: timestamp('valid_from', { withTimezone: true }),
     validTo: timestamp('valid_to', { withTimezone: true }),
@@ -339,6 +345,10 @@ export const taxBuyerVatStatusDeclarations = taxSchema.table.withRLS(
       table.tenantId,
       table.legalEntityId,
       table.counterpartyRef,
+    ),
+    check(
+      'tax_buyer_vat_status_declarations_source_ck',
+      sql`(${table.source} = 'ONTOS_MANUAL' and num_nonnulls(${table.issuerId}, ${table.sourceNamespace}, ${table.routeId}, ${table.sourceRecordId}, ${table.sourceRevision}) = 0) or (${table.source} = 'ERP_VIA_SYMMY' and ${table.kind} = 'DECLARED' and ${table.status} is not null and ${table.validTo} is null and num_nonnulls(${table.issuerId}, ${table.sourceNamespace}, ${table.routeId}, ${table.sourceRecordId}, ${table.sourceRevision}) = 5)`,
     ),
     check('tax_buyer_vat_status_declarations_revision_ck', sql`${table.revision} >= 1`),
     ownerReference('tax_buyer_vat_status_declarations_counterparty_ck', table.counterpartyRef),

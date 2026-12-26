@@ -18,6 +18,7 @@ import { DeclareSellerVatRegimeActionApi } from './apis/declare-seller-vat-regim
 import { EndTaxRuleRevisionActionApi } from './apis/end-tax-rule-revision-action.ts';
 import { FinalizeOrderTaxActionApi } from './apis/finalize-order-tax-action.ts';
 import { FinalOrderTaxApi } from './apis/final-order-tax.ts';
+import { ImportBuyerVatStatusActionApi } from './apis/import-buyer-vat-status-action.ts';
 import { ImportSellerVatRegimeDeclarationsActionApi } from './apis/import-seller-vat-regime-declarations-action.ts';
 import { ListTaxRulesApi } from './apis/list-tax-rules.ts';
 import { PublicGrossPriceApi } from '@app/tax-contracts/public-gross-price';
@@ -107,6 +108,7 @@ export const taxApi = HttpApi.make('TaxApi')
   .addHttpApi(EndTaxRuleRevisionActionApi)
   .addHttpApi(FinalizeOrderTaxActionApi)
   .addHttpApi(FinalOrderTaxApi)
+  .addHttpApi(ImportBuyerVatStatusActionApi)
   .addHttpApi(ImportSellerVatRegimeDeclarationsActionApi)
   .addHttpApi(ListTaxRulesApi)
   .addHttpApi(PublicGrossPriceApi)

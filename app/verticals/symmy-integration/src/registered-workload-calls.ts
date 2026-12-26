@@ -1022,6 +1022,16 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: 'commerce.assortment.symmy-fixture-rule-import',
   },
+  {
+    audience: 'tax',
+    declarationKey: 'commerce.tax.buyer-vat-status.import',
+    entrypointKey: 'commerce.tax.import-buyer-vat-status',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: 'commerce.tax.symmy-buyer-vat-status',
+  },
   // origin/main 5118b15eb: symmy-c14-policy-fixture.mts — recovers one dated seller VAT declaration through Shell and C14 after response loss and authority revocation
   {
     audience: 'tax',

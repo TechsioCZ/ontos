@@ -116,6 +116,7 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'commerce.catalog.communications-document-disclosure',
   'commerce.order.symmy-order-read',
   'commerce.order.symmy-invoice-import',
+  'commerce.tax.symmy-buyer-vat-status',
 ]);
 const StageWorkloadKeySchema = WorkloadKeySchema.check(
   Schema.makeFilter((key) =>

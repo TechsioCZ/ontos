@@ -1,64 +1,86 @@
-# Buyer VAT status and Symmy
+# Buyer VAT status from Symmy for AKROS
 
-**The ERP write and read-back are BLOCKED** for #2395 and #2396. The customer contract work in
-[#1125](https://github.com/TechsioCZ/ontos/issues/1125) and
-[#1128](https://github.com/TechsioCZ/ontos/issues/1128) has no confirmed VAT status field or sample message.
-The [current customer batch schema](../../../apps/shell-super-app/api/symmy/customers-batch-request-contract.ts)
-accepts no such field. A tax identifier cannot establish whether a company pays VAT.
+Symmy confirmed that ABRA holds this flag as a boolean named `vatpayor`. The
+[customer batch endpoint](../../../apps/shell-super-app/api/symmy/customers-batch-request-contract.ts)
+accepts it on `POST /api/symmy/v1/customers/batch` as an optional `customers[].vatPayer`.
 
-## Check of the working AKROS demo
+```json
+{
+  "customers": [
+    { "kind": "ORGANIZATION", "customerId": "org-1", "businessName": "Example A", "vatPayer": true },
+    { "kind": "ORGANIZATION", "customerId": "org-2", "businessName": "Example B", "vatPayer": false }
+  ]
+}
+```
 
-On 26 December 2026 we checked `demo/sales-crm` at `173e7b03e650b8ad6f575342dc3ad94d8836ecad`.
-Its [customer batch schema](https://github.com/TechsioCZ/ontos/blob/173e7b03e650b8ad6f575342dc3ad94d8836ecad/app/apps/shell-super-app/api/symmy/customers-batch-request-contract.ts#L24-L82)
-accepts customer IDs, contact and address data, dealer discounts and official identifiers.
-The [organization examples](https://github.com/TechsioCZ/ontos/blob/173e7b03e650b8ad6f575342dc3ad94d8836ecad/app/verticals/symmy-integration/tests/unit/customer-intake-documented-customers.test.ts#L85-L101)
-include IČO and DIČ. Neither the examples nor the [customer export](https://github.com/TechsioCZ/ontos/blob/173e7b03e650b8ad6f575342dc3ad94d8836ecad/app/apps/shell-super-app/api/symmy/customer-export-public-contract.ts#L7-L39)
-state whether the buyer pays VAT. The [VAT import fixture](https://github.com/TechsioCZ/ontos/blob/173e7b03e650b8ad6f575342dc3ad94d8836ecad/app/scripts/integration/symmy-c14-tax-owner-conformance.test.mts#L30-L43)
-declares the seller's regime and uses an internal test issuer.
+Send `true` for a VAT payer and `false` for a non-payer. Omit the field to leave the last
+statement unchanged. Without any statement the status stays unknown. The API rejects `null`,
+strings, numbers and the field on a `PERSON`. Neither IČO nor DIČ implies a status.
+The change concerns import only. The customer export is unchanged.
 
-The [customer plan](https://github.com/TechsioCZ/ontos/blob/173e7b03e650b8ad6f575342dc3ad94d8836ecad/app/verticals/symmy-integration/src/persistence/symmy-customer-plan.ts#L569-L591)
-already resolves an enrolled source and legal entity. It orders profile assertions by the time OntOS received
-the batch and derives a revision from the idempotency key. A delayed older declaration with a distinct key
-could arrive last. Neither value establishes when an ERP VAT declaration took effect or which correction
-supersedes it. We found no vendor-confirmed buyer status payload or omission and clearing rules in this branch.
+## Operating the E33 import
 
-## Verified behavior
+The [planner](../../../verticals/symmy-integration/src/persistence/symmy-customer-plan.ts) adds
+a TAX write only for an explicit flag. Party and Commerce must resolve the same buyer on the
+same item. The worker supplies the original admission time, record, source and route. The sender
+supplies no effective date. Keep the original idempotency key on retry. An older admitted
+batch processed late cannot overwrite a newer statement. A new request containing old ERP
+data is indistinguishable from a genuine correction without an upstream sequence.
 
-The [import planner tests](../../../verticals/symmy-integration/tests/unit/symmy-customer-plan.test.ts)
-exercise a company with IČO and DIČ but no VAT status. The plan makes no declaration to TAX.
-The [Shell request tests](../../../apps/shell-super-app/tests/unit/symmy-customers-batch-request.test.ts)
-exercise the public request contract. A real Symmy exchange was not run.
+1. Deploy the migrations and both module contracts. Check that the company-scoped customer
+   route already supports organization onboarding and purchasing profiles.
+2. Enroll the authorized partner principal for `commerce.tax.symmy-buyer-vat-status`
+   in stage accounts, bootstrap the accounts and refresh enrollment for the worker
+   `integration.symmy.execute-symmy-job`. Existing routes receive no automatic grant.
+3. Advance the customer route revision. Add the following effect to the same CUSTOMER source
+   as the Party creation step. Check the [route enrollment](../../../verticals/symmy-integration/src/ops/symmy-route-enrollment.ts)
+   dry run, apply the reviewed request and verify it.
 
-The [source selection](../../../verticals/tax/src/services/buyer-vat-status-source-authority.ts)
-takes one ordered handover list per tenant from `ONTOS_TAX_BUYER_VAT_STATUS_SOURCES`.
-Each declaration still belongs to the exact selling company and Counterparty. The setting is a JSON array.
-For example, the following configuration makes the ERP authoritative from March 1.
+```json
+{
+  "effectKey": "buyer-vat-status",
+  "operation": {
+    "moduleId": "commerce.tax",
+    "entrypointKey": "commerce.tax.import-buyer-vat-status",
+    "schemaVersion": "1"
+  }
+}
+```
+
+4. Coordinate the source switch before sending the first batch. In the TAX deployment setting
+   `ONTOS_TAX_BUYER_VAT_STATUS_SOURCES`, append a handover to the tenant's history. Use the
+   route's issuer, namespace and effective source route ID. Preserve earlier handovers.
+   This example illustrates the configuration shape.
 
 ```json
 [
   {
     "tenantId": "0b0c3a3e-8a4f-4d1c-9d5e-2f6a7b8c9d01",
-    "handovers": [{ "since": "2026-03-01T00:00:00.000Z", "source": "ERP_VIA_SYMMY" }]
+    "handovers": [
+      {
+        "since": "2026-03-01T00:00:00.000Z",
+        "source": "ERP_VIA_SYMMY",
+        "issuerId": "example-erp",
+        "sourceNamespace": "customers",
+        "routeId": "9dddf816-0711-46f8-9d72-0635e4d693ad"
+      }
+    ]
   }
 ]
 ```
 
-Manual administration applies before the first handover. Every subsequent entry must advance the time
-and change the source. An invalid configuration makes the status unavailable. The
-[PostgreSQL declaration test](../../../verticals/tax/tests/integration/buyer-vat-status-declaration-postgres.test.ts)
-verified refusal of a manual declaration in the ERP period and preservation of the historical manual answer.
-An ERP period without an ERP statement has no usable status. Enabling this setting before the integration
-is available would block affected purchases. Configuration is deployment-managed. Editing past handovers
-can change historical answers because there is no immutable configuration journal.
+TAX defaults to manual administration. Source selection applies to the tenant, and declarations
+remain scoped to the selling company and Counterparty. The ERP period starts with unknown
+status. Missing data can block checkout until the first statement arrives. Editing past handovers
+can change historical answers. There is no immutable configuration journal.
 
-## What would unblock the import
+## Verification boundary
 
-Symmy needs to confirm anonymized payer and non-payer items for the existing
-`POST /api/symmy/v1/customers/batch` route. The examples must establish the field path and type, allowed values
-including unknown, omission versus null and empty values, validity dates and time zone, authorized ERP connection,
-company identity, source ordering for retries and delayed messages, and the read-back shape.
-
-Once confirmed, the batch processor can submit the resolved Counterparty and explicit status to TAX
-under the authorized connection. A replay, a delayed earlier revision, a foreign source, an ambiguous company
-and an omitted value must leave the current declaration unchanged. Until that is proven, the ERP cases
-in #2175 remain blocked.
+The [request tests](../../../apps/shell-super-app/tests/unit/symmy-customers-batch-request.test.ts),
+[plan tests](../../../verticals/symmy-integration/tests/unit/symmy-customer-plan.test.ts) and
+[worker tests](../../../verticals/symmy-integration/tests/unit/party-commerce-adapters.test.ts)
+cover admission, omission, both booleans and mismatched buyer receipts. The worker tests use
+the generated HTTP client with scripted peers. The [TAX PostgreSQL tests](../../../verticals/tax/tests/integration/buyer-vat-status-declaration-postgres.test.ts)
+cover source selection, receipt ordering and retained history. No live Symmy exchange, production
+enrollment or live B2B checkout was exercised. The AKROS demo branch stores the same input on
+its Commerce profile and has its own integration tests.

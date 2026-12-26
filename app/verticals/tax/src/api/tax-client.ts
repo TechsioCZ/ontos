@@ -16,6 +16,11 @@ export {
   executeDeclareBuyerVatStatusWithAuthorization,
 } from './declare-buyer-vat-status-action-client.ts';
 export type { DeclareBuyerVatStatusActionClientOptions } from './declare-buyer-vat-status-action-client.ts';
+export {
+  executeImportBuyerVatStatus,
+  executeImportBuyerVatStatusWithAuthorization,
+} from './import-buyer-vat-status-action-client.ts';
+export type { ImportBuyerVatStatusActionClientOptions } from './import-buyer-vat-status-action-client.ts';
 // </generated-action-http-client-exports>
 export * from './tax-correction-preview-client.ts';
 export * from './final-order-tax-client.ts';

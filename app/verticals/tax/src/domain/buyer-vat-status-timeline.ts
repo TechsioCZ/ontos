@@ -123,7 +123,13 @@ export const buyerVatStatusAt = (
     return { reason: 'CONFLICTING', state: 'MISSING' };
   }
   const authority = buyerVatStatusAuthorityAt(handovers, instant);
-  const head = headOf(statedWithin(revisions, authority));
+  const period = statedWithin(revisions, authority);
+  // A later customer update must not erase the status effective at an earlier receipt.
+  const head = headOf(
+    authority.source === 'ERP_VIA_SYMMY'
+      ? period.filter((row) => row.kind === 'DECLARED' && DateTime.isLessThanOrEqualTo(row.validFrom, instant))
+      : period,
+  );
   if (head === undefined) {
     return {
       reason: authority.source === 'ONTOS_MANUAL' ? 'NOT_DECLARED' : 'NOT_DELIVERED_BY_SOURCE',

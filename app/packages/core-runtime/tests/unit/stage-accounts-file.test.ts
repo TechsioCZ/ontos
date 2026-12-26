@@ -190,6 +190,7 @@ it.effect('accepts only the workloads a carrier declares, and refuses module-to-
     for (const workloadKey of [
       buildFactsWorkloadKey,
       'commerce.assortment.discovery-build-facts',
+      'commerce.tax.symmy-buyer-vat-status',
       'commerce.storefront-client',
       'commerce.storefront-registry.storefront-client',
       'commerce.search.discovery-projection',

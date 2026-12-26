@@ -75,6 +75,8 @@ const processingTarget = (intent: SymmyPartyCommerceIntent): Target | null =>
       EndPartyContactPoint: ({ payload }) => contactTarget(payload.contactPointRef.resourceId),
       EnsureRetailProfile: ({ payload }) => partyTarget(payload.subject.partyRef.resourceId),
       EnsureRetailProfileFromParty: () => null,
+      ImportBuyerVatStatus: ({ payload }) => target('COUNTERPARTY', payload.counterpartyRef),
+      ImportBuyerVatStatusFromCounterparty: () => null,
       NoOwnerWrite: () => null,
       OnboardCounterpartyCustomer: ({ payload }) => partyTarget(payload.partyRef.resourceId),
       OnboardCounterpartyCustomerFromParty: () => null,
@@ -132,7 +134,7 @@ const flattenProfileSource = (
         routeRef: source.route.id,
       };
 
-const deferredSource = (intent: SymmyPartyCommerceIntent): Source | null | 'DIRECT' =>
+const deferredSource = (intent: SymmyPartyCommerceIntent, occurrenceId: string): Source | null | 'DIRECT' =>
   Match.value(intent).pipe(
     Match.tags({
       AddPartyContactPointFromParty: ({ payload }) => flattenSourceReference(payload.sourceReference),
@@ -143,6 +145,14 @@ const deferredSource = (intent: SymmyPartyCommerceIntent): Source | null | 'DIRE
       AlignPartyNamesFromParty: ({ sourceReference }) => flattenSourceReference(sourceReference),
       CreateCounterpartyProfileFromCounterparty: ({ payload }) => flattenProfileSource(payload.source),
       EnsureRetailProfileFromParty: ({ payload }) => flattenProfileSource(payload.source),
+      ImportBuyerVatStatusFromCounterparty: ({ payload }) => ({
+        issuer: payload.issuerId,
+        namespace: payload.sourceNamespace,
+        occurrenceId,
+        recordId: payload.sourceRecordId,
+        recordType: 'CUSTOMER',
+        routeRef: payload.routeId,
+      }),
       NoOwnerWrite: ({ sourceReference }) => flattenSourceReference(sourceReference),
       OnboardCounterpartyCustomerFromParty: ({ payload }) => flattenSourceReference(payload.sourceReference),
       OrganizationCustomerProfileIcoFromProfileEffect: ({ sourceReference }) => flattenSourceReference(sourceReference),
@@ -221,7 +231,7 @@ const customerIntakeRequest = Effect.fn('SymmyCustomerIntakePrivacy.request')(fu
     recordType: record.entityKind,
     routeRef: record.route.integrationRouteId,
   };
-  const deferred = deferredSource(effect.intent);
+  const deferred = deferredSource(effect.intent, occurrenceId);
   const matches =
     deferred === 'DIRECT'
       ? symmyPartyCommerceIntentMatchesEffect({ effect, legalEntityId: scope.legalEntityId }, effect.intent)

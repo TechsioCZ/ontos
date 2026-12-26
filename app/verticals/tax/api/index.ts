@@ -58,6 +58,7 @@ import { declareSellerVatRegimeActionApiLive } from './declare-seller-vat-regime
 import { endTaxRuleRevisionActionApiLive } from './end-tax-rule-revision-action-server.ts';
 import { finalizeOrderTaxActionApiLive } from './finalize-order-tax-action-server.ts';
 import { finalOrderTaxReadApiLive } from './final-order-tax-read-server.ts';
+import { importBuyerVatStatusActionApiLive } from './import-buyer-vat-status-action-server.ts';
 import { importSellerVatRegimeDeclarationsActionApiLive } from './import-seller-vat-regime-declarations-action-server.ts';
 import { listTaxRulesReadApiLive } from './list-tax-rules-read-server.ts';
 import { publicGrossPriceReadApiLive } from './public-gross-price-read-server.ts';
@@ -194,6 +195,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   endTaxRuleRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   finalizeOrderTaxActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   finalOrderTaxReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  importBuyerVatStatusActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   importSellerVatRegimeDeclarationsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   listTaxRulesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   publicGrossPriceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

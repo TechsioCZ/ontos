@@ -1,3 +1,4 @@
+import { ImportBuyerVatStatusPayloadSchema } from '../../shared/actions/import-buyer-vat-status.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
 import { ConfigProvider, DateTime, Effect, Exit, Match, Schema } from 'effect';
@@ -64,6 +65,18 @@ const invocation = (scope: OperationalScope, actionInvocationId: string, at: Dat
   legalEntityId: scope.legalEntityId ?? '',
   operationTime: at,
   tenantId: scope.tenantId,
+});
+
+const sendReceipt = Effect.fnUntraced(function* sendReceiptToOwner(
+  runtime: CoreTestDatabase,
+  scope: OperationalScope,
+  id: string,
+  payload: typeof ImportBuyerVatStatusPayloadSchema.Encoded,
+) {
+  const command = yield* Schema.decodeEffect(ImportBuyerVatStatusPayloadSchema)(payload);
+  return yield* runScoped(runtime, scope, (transaction) =>
+    buyerVatStatusDeclarationsForScope(transaction, scope).importStatus(command, invocation(scope, id)),
+  );
 });
 
 const cleanup = (admin: TestDatabaseFromClient<typeof taxRelations>, tenantId: string) =>
@@ -315,7 +328,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('buyer VAT status decl
           'select 1 from tax.tax_buyer_vat_status_declarations where tenant_id = $1 and legal_entity_id = $2',
           [identity.tenantId, subject.legalEntityId],
         );
-        expect(rows.length).toBe(1);
+        expect(rows).toHaveLength(1);
       }),
     ),
   );
@@ -351,7 +364,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('buyer VAT status decl
             'select revision from tax.tax_buyer_vat_status_declarations where tenant_id = $1 order by revision',
             [identity.tenantId],
           );
-          expect(rows.length).toBe(2);
+          expect(rows).toHaveLength(2);
         }),
       ),
   );
@@ -392,10 +405,85 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('buyer VAT status decl
             'select revision from tax.tax_buyer_vat_status_declarations where tenant_id = $1 and legal_entity_id = $2',
             [identity.tenantId, legalEntityId],
           );
-          expect(rows.length).toBe(1);
+          expect(rows).toHaveLength(1);
           expect((yield* subject.history()).map(({ source }) => source)).toStrictEqual(['ONTOS_MANUAL']);
         }),
       ),
+  );
+
+  suite.effect('records only the enrolled ERP receipts in order and preserves prior effective status', () =>
+    Effect.scoped(
+      Effect.gen(function* importHistory() {
+        const { identity, runtime } = yield* acquireDatabases;
+        const subject = yield* seller(runtime, identity);
+        const binding = { issuerId: 'issuer', routeId: 'customers', sourceNamespace: 'abra' };
+        const configured = Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord({
+            [BUYER_VAT_STATUS_SOURCES_CONFIG_KEY]: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
+              {
+                handovers: [{ ...binding, since: '2026-01-01T00:00:00Z', source: 'ERP_VIA_SYMMY' }],
+                tenantId: identity.tenantId,
+              },
+            ]),
+          }),
+        );
+        const first = {
+          ...binding,
+          counterpartyRef: COUNTERPARTY,
+          observedAt: DateTime.makeUnsafe('2026-01-10T00:00:00Z'),
+          sourceEffectId: yield* nextUuid,
+          sourceRecordId: 'customer',
+          sourceRevision: 'a',
+          vatPayer: false,
+        };
+        const send = (payload: typeof first, id: string) =>
+          sendReceipt(runtime, subject.scope, id, { ...payload, observedAt: DateTime.formatIso(payload.observedAt) });
+        const actionId = yield* nextUuid;
+        expect(yield* send(first, actionId)).toMatchObject({
+          result: { _tag: 'DECLARATION_REJECTED', reason: 'SOURCE_NOT_AUTHORITATIVE' },
+        });
+        expect(yield* send({ ...first, issuerId: 'foreign' }, actionId).pipe(configured)).toMatchObject({
+          result: { reason: 'SOURCE_NOT_AUTHORITATIVE' },
+        });
+        expect(yield* send(first, actionId).pipe(configured)).toMatchObject({
+          result: {
+            _tag: 'RECORDED',
+            created: true,
+            revision: 1,
+            sourceEffectSettlement: { changed: true, key: first.sourceEffectId },
+          },
+        });
+        expect(yield* send(first, actionId).pipe(configured)).toMatchObject({
+          result: { created: false, sourceEffectSettlement: { changed: false, key: first.sourceEffectId } },
+        });
+        expect(yield* send(first, yield* nextUuid).pipe(configured)).toMatchObject({
+          result: { reason: 'DUPLICATE_RECEIPT' },
+        });
+        const second = {
+          ...first,
+          observedAt: DateTime.makeUnsafe('2026-01-20T00:00:00Z'),
+          sourceEffectId: yield* nextUuid,
+          sourceRevision: 'b',
+          vatPayer: true,
+        };
+        expect(yield* send(second, yield* nextUuid).pipe(configured)).toMatchObject({ result: { revision: 2 } });
+        expect(
+          yield* send({ ...first, sourceEffectId: yield* nextUuid, sourceRevision: 'c' }, yield* nextUuid).pipe(
+            configured,
+          ),
+        ).toMatchObject({ result: { reason: 'STALE_RECEIPT' } });
+        expect(yield* subject.statusAt('2026-01-15T00:00:00Z').pipe(configured)).toMatchObject({
+          revision: 1,
+          status: 'NON_PAYER',
+        });
+        expect(yield* subject.statusAt('2026-01-20T00:00:00Z').pipe(configured)).toMatchObject({
+          revision: 2,
+          status: 'VAT_PAYER',
+        });
+        expect((yield* subject.history()).map((row) => row.source)).toEqual(['ERP_VIA_SYMMY', 'ERP_VIA_SYMMY']);
+      }),
+    ),
   );
 
   suite.effect(

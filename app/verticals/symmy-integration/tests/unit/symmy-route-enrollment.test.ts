@@ -5,6 +5,7 @@ import type { symmyJobRoutes } from '../../src/db/schema.ts';
 import {
   addAddressOperation,
   addContactOperation,
+  buyerVatOperation,
   counterpartyProfileOperation,
   createPartyOperation,
   endContactOperation,
@@ -539,6 +540,7 @@ describe('Symmy route inventories', () => {
       ['customersBatch', createPartyOperation, undefined],
       ['customersBatch', updatePartyOperation, undefined],
       ['customersBatch', onboardOperation, undefined],
+      ['customersBatch', buyerVatOperation, undefined],
       ['customersBatch', addContactOperation, undefined],
       ['customersBatch', retailProfileOperation, undefined],
       ['customersBatch', counterpartyProfileOperation, undefined],
@@ -786,6 +788,35 @@ describe('Symmy route request refusals', () => {
         }),
       ),
     ).toEqual([]);
+  });
+
+  it('requires the TAX handover only for an explicitly enrolled buyer VAT worker operation', () => {
+    const vat = operation('commerce.tax', 'commerce.tax.import-buyer-vat-status');
+    const enrollment = withConfiguration('customersBatch', {
+      items: [
+        item('CUSTOMER', [
+          createParty,
+          updateParty,
+          replaceDic,
+          onboard,
+          counterpartyProfile,
+          vat,
+          ...customerStateReads,
+        ]),
+      ],
+    });
+    expect(codes(enrollment)).toEqual([]);
+    const prerequisite = expect.objectContaining({
+      configuration: 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES',
+      runtime: 'tax',
+    });
+    expect(symmyRuntimePrerequisites(enrollment)).toContainEqual(prerequisite);
+    expect(symmyRuntimePrerequisites(request('customersBatch'))).not.toContainEqual(prerequisite);
+    expect(
+      symmyIntegrationManifest.requirements?.operations
+        .filter(({ provider }) => provider.entrypointKey === vat.entrypointKey)
+        .map(({ entrypointKey }) => entrypointKey),
+    ).toEqual(['integration.symmy.execute-symmy-job']);
   });
 
   it('refuses mixed source identities and a write route without a lifecycle policy', () => {

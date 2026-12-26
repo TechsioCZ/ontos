@@ -245,3 +245,22 @@ describe('the single source of the buyer VAT status (#2395)', () => {
     expect(evaluate(withdraw(2), [before, after], handovers)).toStrictEqual({ revision: 3, verdict: 'ACCEPTED' });
   });
 });
+
+it('uses the receipt effective at the requested instant even after a later ERP correction', () => {
+  const handovers = [handover('ERP_VIA_SYMMY', '2026-01-01T00:00:00Z')];
+  const erp = { recordedAt: NOW, source: 'ERP_VIA_SYMMY' as const };
+  const revisions = [
+    declared(2, 'VAT_PAYER', '2026-06-01T00:00:00Z', undefined, erp),
+    declared(1, 'NON_PAYER', '2026-05-01T00:00:00Z', undefined, erp),
+  ];
+  expect(buyerVatStatusAt(revisions, at('2026-05-31T23:59:59Z'), handovers)).toEqual({
+    revision: 1,
+    state: 'DECLARED',
+    status: 'NON_PAYER',
+  });
+  expect(buyerVatStatusAt(revisions, at('2026-06-01T00:00:00Z'), handovers)).toEqual({
+    revision: 2,
+    state: 'DECLARED',
+    status: 'VAT_PAYER',
+  });
+});
