@@ -39,7 +39,7 @@ import { operatorOwnersOver, testPublicKeyOf } from '../../support/operator-owne
 import { testEvidence, testOwnerPorts } from '../../support/owner-ports.fixture.ts';
 import { instantIn } from '../../support/real-time.fixture.ts';
 import { admit, databaseOf, intentsOf, ownersConfirming } from '../../support/refresh-world.fixture.ts';
-import { uuid } from '../../support/schema-world.fixture.ts';
+import { Count, uuid } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import { homepage, product } from '../../support/sitemap-world.fixture.ts';
 import { systemActionsOf } from '../../support/system-actions.fixture.ts';
@@ -545,6 +545,13 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
               expect((yield* Fiber.join(worker)).outcome).toBe('CANDIDATE_KEPT');
               if (change === 'late refusal') {
                 expect(yield* read).toEqual([200, 200]);
+                // Which of the two saw the owner last is unknown, so the replacement is checked again at once.
+                const [due] = yield* world.select(
+                  Count,
+                  'SELECT count(*)::int AS n FROM "channel_publication".refresh_schedule WHERE target_id = $1 AND next_due_at <= now()',
+                  [target.targetId],
+                );
+                expect(due?.n).toBe(1);
               } else {
                 expect(yield* read).toEqual(change === 'outage' ? [200, 304] : [503, 503]);
                 expect((yield* admit(world, target)).result.outcome).toBe('ADMITTED');
