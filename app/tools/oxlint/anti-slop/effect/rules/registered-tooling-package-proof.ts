@@ -719,10 +719,9 @@ function staticDependencies(program: Program): string[] | null {
   });
   try {
     visitor.visit(program);
-  } catch (error) {
+  } catch {
     // Deeply nested code can exhaust the stack here first. The lexical proof decides then.
-    if (error instanceof RangeError) return null;
-    throw error;
+    return null;
   }
   return needsScope ? null : sources;
 }
