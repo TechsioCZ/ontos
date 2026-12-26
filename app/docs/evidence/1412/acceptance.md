@@ -6,9 +6,14 @@
 and 11 are blocked. The [matrix](#matrix) grades observed behaviour. A passing test with a substituted owner
 proves only the part it exercised. The [original December grades](#historical-evidence) apply to their dated runs.
 
-- **D24 acceptance is BLOCKED.** D24 still owes the requested Product note failure, complete Pricing outcomes
-  and exact Variant Content proof. The [owner gates](#owner-gates) and [invitation handoff](#invitation-evidence)
-  remain open. No December exception has been applied to this release.
+**26 December 2026 · recheck at `bb4ed29119` · 20 PASS, 10 BLOCKED.** RD-03 moved to PASS on the
+[local runs](run-output/2026-12-26-d24-detail-and-content.md#verification-runs) for #2354 and #2357.
+They used the D24 build at `20ac18c8db` with other outputs from `99656a3056`. The CI column still
+identifies the earlier build. Neither record is a run of the combined branch.
+
+- **D24 acceptance is BLOCKED.** [Pricing](#pricing-outcomes), [stock and Content](#stock-and-content),
+  [owner gates](#owner-gates) and [invitation handoff](#invitation-evidence) remain open.
+  No December exception has been applied to this release.
 - **Production readiness is BLOCKED.** Operations, Platform, Security and Privacy have no approved target
   [load, Composition, correlation and privacy record](deployment-and-core-contracts.md) here. No deployment
   can be inferred from the workflow name.
@@ -55,11 +60,11 @@ PASS concerns the named scenario. BLOCKED means a required result or decision is
 | ----- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | RD-01 | PASS    | [O10] api-context 796–854, 919–994, [O11] permission-context 615–635                                                                             | Seeded Catalog and Assortment return visible pages, exact Variant IDs and units, requested translation or a notice. A cursor cannot move to another tenant.                                                                   | Catalog and Assortment #1422                                                                                                                      |
 | RD-02 | PASS    | [O10] api-context 854–859, 919–971, 1029–1043                                                                                                    | Hidden and absent detail have the same 404 body. Hidden rows leave visible pages unchanged. Exhausted scan returns 503 without items or cursor. Stopping Assortment yields 503 without Product data.                          | D24 and Assortment #1422                                                                                                                          |
-| RD-03 | BLOCKED | [O11] owner-record, [O08] detail-components, [U08] localized-resources                                                                           | Required owner faults fail closed. Separate optional price and stock reads degrade safely. A stubbed offline note disappears without the required warning.                                                                    | D24 #2354 and Content #2357 must prove the [missing note case](#product-components).                                                              |
-| RD-04 | BLOCKED | [O06] [O07] [O08] price, [O20] Pricing, [U08] product-price                                                                                      | Real display price and no price, three substituted wire answers, separate owner indeterminacy and outages. See [each outcome](#pricing-outcomes).                                                                             | Pricing #895, Catalog and D24 #2354 need the missing end-to-end decisions and lease review.                                                       |
-| RD-05 | BLOCKED | [O05] availability 259–337, 459–473, [O08] detail-components 128–166, [U08] product-availability 105–162                                         | Owner with fixture-sealed context shows shortage. Edge returns informational AVAILABLE for two of three, INDETERMINATE both for five and on outage. Only unit tests check the shortage hint and a binding negative.           | Availability #874, #1805 and D24 #2354 need [exact use and the hint decision](#stock-and-content).                                                |
+| RD-03 | PASS    | [O11] owner-record, [O08] detail-components, [U08] localized-resources                                                                           | Required owner faults fail closed. Optional price and stock failures leave detail available. The [local Content case](#product-components) now returns the missing warning.                                                   | D24 #2354 and Content #2357. This checks the API response.                                                                                        |
+| RD-04 | BLOCKED | [O06] [O07] [O08] price, [O20] Pricing, [U08] product-price                                                                                      | Display price and no price from Pricing. Four substituted outcomes locally. [Owner indeterminacy and outages](#pricing-outcomes) are separate.                                                                                | Pricing #895, Catalog and D24 #2354 need the missing end-to-end decisions and lease review.                                                       |
+| RD-05 | BLOCKED | [O05] availability 259–337, 459–473, [O08] detail-components 128–166, [U08] product-availability 105–162                                         | Two of three units give informational AVAILABLE. The local [shortage and outage comparison](#stock-and-content) distinguishes the two INDETERMINATE answers.                                                                  | Availability #874, #1805 and D24 #2354 need [exact use and the hint decision](#stock-and-content).                                                |
 | RD-06 | PASS    | [O10] api-context, [O11] counterparty, [O04] consent, [O05] payment-terms, [O07] refusals                                                        | Real profile, address, default, grant, term and Consent reads with seeded rights. Foreign subjects refused, stopped term catalogue gives 503 without the term. Retail entitlement and Privacy capabilities supplied directly. | #325, #328, #332 and Privacy. Provisioning remains separate.                                                                                      |
-| RD-07 | BLOCKED | [O03] content 109–150, 223–252, 399–414, [O06] public-media 280–341, [O22] content-acceptance #2293                                              | Scope-specific text and revocation proven. Missing objects in the Shell case, MinIO in the byte test. No composed exact Variant text or target proof.                                                                         | D24 #2357, Content and Security need the [Variant and media checks](#stock-and-content).                                                          |
+| RD-07 | BLOCKED | [O03] content 109–150, 223–252, 399–414, [O06] public-media 280–341, [O22] content-acceptance #2293                                              | Exact Variant text and masked refusals pass locally. The grant test stores no bytes. The separate Core byte test uses MinIO.                                                                                                  | Content and Security must review registration. Verify [media and private link handling](#stock-and-content) on the target.                        |
 | RD-08 | PASS    | [O07] refusals 401–460, [O09] diagnostics, [O12] actions, [U08] error-catalogue and storefront-definition                                        | Mounted-route refusals plus typed body checks distinguish app and session challenges, status, Czech detail, key, retry and recovery. Unit checks compare declarations and catalogue.                                          | D24 #1425. PO approval of 13 texts is separate from matching their current values.                                                                |
 | RD-09 | PASS    | [O10] api-context, [O11] permission-context and counterparty, [O09] diagnostics 296–348, [O06] price, [U08] search-read-shares and search-routes | No-store, cross-scope refusals and fresh permission, visibility and Guest checks. An unavailable owner supplies no cached private answer. Guest Search reuse is bounded in clock and owner doubles.                           | D24 and Search own the [five-second exception](deployment-and-core-contracts.md#cache-and-diagnostics). Verify caches on the target under SEC-04. |
 | RD-10 | BLOCKED | [O09] diagnostics 459–554, [O10] configuration, [U08] channel-boundary-limits                                                                    | Fixture budgets, forced deadlines and saturation produce 413, 504 and 429. Missing `me.read` budget gives 503 while context still succeeds.                                                                                   | Operations and PO must [measure and approve route limits](deployment-and-core-contracts.md#limits-and-load).                                      |
@@ -82,22 +87,24 @@ PASS concerns the named scenario. BLOCKED means a required result or decision is
 
 ### Product components
 
-RD-03 distinguishes the required visibility path from optional reads. Each result below uses the matrix build.
+RD-03 distinguishes the required visibility path from optional reads. The job references cover the CI baseline. The [local recheck](run-output/2026-12-26-d24-detail-and-content.md#rd-03-one-component-missing) covers all five components.
 
-| Component    | Evidence and result                                                                                                                                                                                                                                                                                                              | Verdict for that case                                                                                                                          |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Catalog      | [O11] owner-record 64–100, 179–218 injects 503 on `customer-product-detail` specifically. Detail returns 503 naming Catalog in the record. [O09] diagnostics 374–386 sees `PRODUCT_DATA_UNAVAILABLE` on list. [O01] E1-14 intercepts all Catalog calls, so Assortment fails first and the page returns 503 without Product data. | PASS for required failure                                                                                                                      |
-| Assortment   | [O10] api-context 1029–1043 stops the process. Both list and detail give 503 `ASSORTMENT_VERIFICATION_UNAVAILABLE`. A verified hidden item gives 404 instead.                                                                                                                                                                    | PASS                                                                                                                                           |
-| Pricing      | [O06] price 477–508 and [O08] detail-components 152–166 stop Pricing. Detail remains 200. Public price returns 200 `INDETERMINATE` with `PRICE_TEMPORARILY_UNAVAILABLE` and no amount.                                                                                                                                           | PASS on separate REST reads                                                                                                                    |
-| Availability | [O08] detail-components 145–152 stops Availability. Detail remains 200 and two units still cost 200. Stock returns 200 `INDETERMINATE` with `AVAILABILITY_INDETERMINATE`.                                                                                                                                                        | PASS on separate REST reads                                                                                                                    |
-| Content      | [O03] content 410–414 and [O01] E1-14 show 503 for required text. [U08] localized-resources 941–970 supplies an offline `productUses` note. Product and other text survive with 200. [readProductTexts](../../../verticals/commerce-storefront-api/api/application/read-page.ts#L572-L605) reduces a failure to an empty list.   | BLOCKED for optional content. #2354 must distinguish absent from unavailable and prove `OPTIONAL_CONTENT_UNAVAILABLE` on the composed Product. |
+| Component    | Evidence and result                                                                                                                                                                                                                                                                                                              | Verdict for that case                                              |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Catalog      | [O11] owner-record 64–100, 179–218 injects 503 on `customer-product-detail` specifically. Detail returns 503 naming Catalog in the record. [O09] diagnostics 374–386 sees `PRODUCT_DATA_UNAVAILABLE` on list. [O01] E1-14 intercepts all Catalog calls, so Assortment fails first and the page returns 503 without Product data. | PASS for required failure                                          |
+| Assortment   | [O10] api-context 1029–1043 stops the process. Both list and detail give 503 `ASSORTMENT_VERIFICATION_UNAVAILABLE`. A verified hidden item gives 404 instead.                                                                                                                                                                    | PASS                                                               |
+| Pricing      | [O06] price 477–508 and [O08] detail-components 152–166 stop Pricing. Detail remains 200. Public price returns 200 `INDETERMINATE` with `PRICE_TEMPORARILY_UNAVAILABLE` and no amount.                                                                                                                                           | PASS on separate REST reads                                        |
+| Availability | [O08] detail-components 145–152 stops Availability. Detail remains 200 and two units still cost 200. Stock returns 200 `INDETERMINATE` with `AVAILABILITY_INDETERMINATE`.                                                                                                                                                        | PASS on separate REST reads                                        |
+| Content      | [O03] and [O01] show 503 for required text. The CI stub lost an optional note silently. In the [local recheck](run-output/2026-12-26-d24-detail-and-content.md#review-verification), stopping Content leaves the Product at 200 with no note and one `OPTIONAL_CONTENT_UNAVAILABLE`. An unpublished note alone gives no warning. | PASS for the API. The reference page does not display the warning. |
 
 ### Pricing outcomes
 
 For RD-04 the public answer is for the same Variant, Unit and quantity. Display data authorizes no purchase
 and establishes neither final tax nor a payable amount. [U08] product-price 57–83 checks all five unpriced
-projections without an amount. For the three Shell substitutions [O08] price 618–655 replaces
-`current-pricing-decision` for anonymous and Retail calls. A mapping PASS leaves real owner production of that outcome BLOCKED.
+projections without an amount. [O08] price 618–655 substitutes three decisions. The
+[local Shell test](run-output/2026-12-26-d24-detail-and-content.md#rd-04-price) adds a fourth,
+`PRICING_INDETERMINATE`, for both anonymous and Retail calls. Each mapping passes.
+The four decisions from a running Pricing owner through D24 remain BLOCKED.
 
 | Owner result or fault         | Source and public observation                                                                                                                                                                                                                                                               | Verdict for that case                                            |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
@@ -106,7 +113,7 @@ projections without an amount. For the three Shell substitutions [O08] price 618
 | `PRICING_CONFIGURATION_ERROR` | [O08] Shell answer maps to `CONFIGURATION_ERROR` and `PRICE_CONFIGURATION_ERROR`.                                                                                                                                                                                                           | PASS mapping, BLOCKED owner path                                 |
 | `PRICING_CONFLICT`            | [O08] Shell answer maps to `CONFLICT` and `PRICE_CONTEXT_CONFLICT`.                                                                                                                                                                                                                         | PASS mapping, BLOCKED owner path                                 |
 | `PRICING_STALE`               | [O08] Shell answer maps to `STALE` and `PRICE_STALE`.                                                                                                                                                                                                                                       | PASS mapping, BLOCKED owner path                                 |
-| `PRICING_INDETERMINATE`       | [O20] whole-candidate-tier-groups-public-read-postgres 155–187 revises a Catalog Unit rule. Real Pricing returns indeterminate with Market, purchase context and price-group substitutes. [U08] maps a synthetic result to `INDETERMINATE` and `PRICE_TEMPORARILY_UNAVAILABLE`.             | BLOCKED through D24. #2354 must join the two observations.       |
+| `PRICING_INDETERMINATE`       | [O20] whole-candidate-tier-groups-public-read-postgres 155–187 revises a Catalog Unit rule. Real Pricing returns indeterminate with Market, purchase context and price-group substitutes. [U08] maps a synthetic result to `INDETERMINATE` and `PRICE_TEMPORARILY_UNAVAILABLE`.             | PASS mapping locally, BLOCKED owner path                         |
 | Service or authority outage   | [O06] price 477–508, 604–615 stops Pricing or injects Customer Context failure. Anonymous answer is indeterminate without an amount. Retail with Pricing down gets 503 `AUTHORIZATION_UNAVAILABLE`. [O08] price 675–687 disables the relay and gets Retail 503 `CUSTOMER_DATA_UNAVAILABLE`. | PASS for failure handling. No substantive Pricing decision here. |
 
 ### Stock and Content
@@ -115,14 +122,16 @@ projections without an amount. For the three Shell substitutions [O08] price 618
   and a fixture-sealed Customer Context reference. Without `PURCHASE` authority the owner is indeterminate.
   With it, three usable units cover two and the owner reports `UNAVAILABLE` for five. Inventory outage is
   indeterminate. No reservation or delivery follows. In [O08] the public shortage and outage both stay
-  `INDETERMINATE`. [U08] proves the optional `informationalOutcome=UNAVAILABLE` only for current informational
-  shortage, absent on outage. Publication is **proposed** pending PO, D24 and D27. A binding negative requires
+  `INDETERMINATE`. The [local comparison](run-output/2026-12-26-d24-detail-and-content.md#rd-05-availability)
+  requests five units against three, then repeats with Availability stopped. Only the shortage carries
+  `informationalOutcome=UNAVAILABLE`. Publication is **proposed** pending PO, D24 and D27. A binding negative requires
   current `CURRENT_EXACT_USE`. #874 and #1805 must prove that authority for the exact selection.
 - **RD-07.** [O03] shows default and explicit Tenant text agree, Channel is explicit and two storefronts
-  receive different text for the same language and use. No scope fallback. #2357 still owes exact text,
-  missing translation and indistinguishable foreign or hidden selection on
-  `GET products/{productId}/variants/{variantId}/contents/{useKey}`. Content and Security must confirm the
-  registration UUID binding. [O06] prefers the application's media grant, then the tenant's. A grant
+  receive different text for the same language and use. The [local Variant test](run-output/2026-12-26-d24-detail-and-content.md#rd-07-content-and-media)
+  checks `GET products/{productId}/variants/{variantId}/contents/{useKey}` against Tenant and Channel publications.
+  A pinned missing translation gives `CONTENT_LANGUAGE_MISSING`. Foreign, hidden and unknown selections
+  have matching 404 responses even with Content down. Content and Security must confirm the registration UUID binding.
+  [O06] prefers the application's media grant, then the tenant's. A grant
   only for A supplies no public ID to B. Check the absence of private links on the target. After final
   revocation the text remains, the public ID disappears and the old URL is 404. Before revocation the seeded
   asset has no object (503). [O22] separately proves PNG 200, matching bytes and then 404 through Core with
@@ -130,11 +139,10 @@ projections without an amount. For the three Shell substitutions [O08] price 618
   owns Content acceptance, [#1577](https://github.com/TechsioCZ/ontos/issues/1577) served pages and
   [#1718](../1710/d25-integration.md#remaining-acceptance-work) exact offer agreement, publication, withdrawal and restore.
 
-**Pending, excluded from these grades.** #2354 component, shortage and Pricing tests, #2357 Variant
-Content tests, #2371 by-path routing and minimal-profile server tests, and #2372 served Variant selection
-and refusal tests are unmerged. For a replacement build compare the Git tree, affected owners, configuration,
-contracts and assertions. Recheck the relevant jobs and run only missing or affected cases. Recount keys
-before rollout. Do not copy a pass across a changed dependency.
+**D25 · 26 December 2026.** The [#2372 served test](../../../apps/storefront-reference/tests/served/product-page.test.ts)
+uses a scripted Storefront API. It checks exact Variant selection through redirects, masked 404s for
+invalid links and 503 without a redirect for unconfirmed membership. #2371 by-path routing and minimal
+profile remain BLOCKED. [#2373](../1562/2373-category-discovery.md) is PARTIAL. No public Category page was composed.
 
 ### Repeating a change
 
@@ -153,7 +161,8 @@ and the [per-route rules](../../architecture/COMMERCE_STOREFRONT_API_CONSUMER.md
   can create an account before recording its outcome fails. The
   [edge](../../../verticals/commerce-storefront-api/api/ingress/customer-enrollments-ingress.ts#L69-L73)
   can then return retryable `503 ACTION_SERVICE_UNAVAILABLE`. This is a source trace. If retrying, keep the
-  original key and intent. Never infer rollback from that response.
+  original key and intent. Never infer rollback from that response. [Production verification replay](../1598/acceptance.md#auth-and-privacy)
+  remains BLOCKED on #2349.
 - On 16 saved-address and access routes [the edge](../../../verticals/commerce-storefront-api/api/ingress/change-semantics.ts#L86-L107)
   asks Customer Context first. It sets `Idempotent-Replayed: true` for `COMMITTED` or `REJECTED`, then
   forwards to the owner under the original key. An open or absent record sets no marker. An open record
@@ -180,22 +189,22 @@ receipt by a person and granting access are distinct observations. D24 issues no
    `NOT_OBSERVED`, `PROVIDER_ACCEPTED` and `FAILED` itself and checks reset on resend. [O22]
    counterparty-invitation-release-postgres 91–355 allows the committed issuer, invitation and proof.
    Pending stays unconfirmed. Rollback, lost authority, revocation, expiry and supersession prevent release.
-   [The owner answer](../../../verticals/commerce-customer-context/src/services/counterparty-invitation-owner-answers.service.ts#L261-L310)
-   carries the supplied binding. [#2380](https://github.com/TechsioCZ/ontos/issues/2380) must prove independent
-   intent and attempt validation through Shell, including a same-company swap and revalidation after restart.
+   [#2380](../1598/acceptance.md#invitation-handover) adds an optional signed check for intent, issuing Action
+   and proof. Signing defaults off. The owner still echoes the attempt. I25 remains BLOCKED.
 2. **D21 Communications #1405 · preparation PASS in isolation, deployed preparation BLOCKED.**
    [O16] invitation-communications-transport 45–60, 455–530, 857–915 prepares and activates Czech text
    directly through the domain. The handler and worker check subject, original recipient, company and proof
    link in plain text and HTML. The fixture supplies workload and grant checks, Privacy references, company
    name, original address and claim URL. Missing Privacy evidence stops dispatch. The
    [Czech and English v1 wording](../../architecture/DEPLOYMENT.md#L1308-L1312) was approved on 9 December.
-   [#2352](https://github.com/TechsioCZ/ontos/issues/2352) must supply real relay, company, policy, locale,
-   activation and claim destination evidence.
+   [#2379](../2378/2379.md) verifies relay registration and revocation locally. Its public resend is Portal
+   Auth with a provider double. #2352 still needs the target relay, company, policy, locale, activation and claim page.
 3. **D22 #1682 · provider handoff and returned result BLOCKED.** [O16] #1680 exercises the Messaging Adapter
    against `CONTROLLED_DOUBLE` over HTTP. One accepted attempt stays one after redelivery and grants nothing.
    A lost answer stays unknown across restart without automatic resend. [O13] invitation-communication-outcome-reading
-   projects synthetic `SENT` then `FAILED` after bounce. **Real inbox receipt is unknown.** After
-   [OD-6](handoff.md#deployment-prerequisites), current Privacy authority and tenant activation,
+   projects synthetic `SENT` then `FAILED` after bounce. [#2381](../2378/2381.md#scenarios) checks late events
+   on controlled attempts. [#2382](../2378/2382.md#what-the-ledger-checks) establishes no external effect.
+   **Real inbox receipt is unknown.** After [OD-6](handoff.md#invitation-delivery), current Privacy authority and tenant activation,
    [#1682](https://github.com/TechsioCZ/ontos/issues/1682) and [#2383](https://github.com/TechsioCZ/ontos/issues/2383)
    must correlate the real handoff and returned outcome to the original intent and attempt. Record any
    independent receipt evidence separately.
@@ -238,12 +247,13 @@ Other dependencies stay **BLOCKED** at their owners.
 - [#895](https://github.com/TechsioCZ/ontos/issues/895), [#1803](https://github.com/TechsioCZ/ontos/issues/1803)
   and #1419 must exercise protected Guest Pricing and Quotation with current, foreign, stale and
   unavailable evidence. The [general production authority](../../../verticals/commerce-customer-context/api/commerce-customer-context-production-layers.ts#L57-L63)
-  remains unavailable. ID-06 covers the display path only. Catalog must review the
+  remains unavailable. [ID-06](run-output/2026-12-26-d24-detail-and-content.md#id-06-guest) covers display only.
+  Catalog must review the
   [five to ten minute validity lease](../../architecture/COMMERCE_STOREFRONT_API.md#catalogs-validity-lease)
   across consumers before release.
 - [#874](https://github.com/TechsioCZ/ontos/issues/874), [#1805](https://github.com/TechsioCZ/ontos/issues/1805),
   Catalog, Assortment and Content must supply the [selection and publication proofs](#stock-and-content).
-  The [Pricing](#pricing-outcomes) and [Product](#product-components) cases still require work in D24.
+  The [Pricing](#pricing-outcomes) owner paths remain open.
 
 ## Release decisions
 
@@ -251,14 +261,14 @@ The December decisions below are recorded for earlier work. The cited chat regis
 No release-specific confirmation was found in the [#1427 record](https://github.com/TechsioCZ/ontos/issues/1427).
 PO and the named owners must record the build, scope and decision for each exception they want to carry over.
 
-| Earlier decision                               | Carry-over to this release | Consequence                                                                                        |
-| ---------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------- |
-| 3 December, exclude externally owned scope     | not confirmed              | #1427 must identify any excluded work. The D24 parts of RD-03 and RD-04 remain open independently. |
-| 3 December, accept RD-10 without deployed load | not confirmed              | Operations and PO still owe measurements and thresholds.                                           |
-| 3 December, accept SEC-03 without a deployment | not confirmed              | Platform still owes the build, configuration and route correlations.                               |
-| 3 December, waive missing SEC-04 outputs       | not confirmed              | #1427 still needs H6, H8 and H9, including owner decisions.                                        |
-| 8 December, bring ACT-02 back into scope       | not confirmed              | Retain its technical PASS. PO, #1427 and Privacy must record release scope.                        |
-| 9 December, accept ACT-06 on tests alone       | not confirmed              | PO, #1427, #326 and #1405 must record any exception. Real transport remains unproved.              |
+| Earlier decision                               | Carry-over to this release | Consequence                                                                           |
+| ---------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------- |
+| 3 December, exclude externally owned scope     | not confirmed              | #1427 must identify any excluded work. RD-04 remains open independently.              |
+| 3 December, accept RD-10 without deployed load | not confirmed              | Operations and PO still owe measurements and thresholds.                              |
+| 3 December, accept SEC-03 without a deployment | not confirmed              | Platform still owes the build, configuration and route correlations.                  |
+| 3 December, waive missing SEC-04 outputs       | not confirmed              | #1427 still needs H6, H8 and H9, including owner decisions.                           |
+| 8 December, bring ACT-02 back into scope       | not confirmed              | Retain its technical PASS. PO, #1427 and Privacy must record release scope.           |
+| 9 December, accept ACT-06 on tests alone       | not confirmed              | PO, #1427, #326 and #1405 must record any exception. Real transport remains unproved. |
 
 ## Required outputs (#1427 H1–H9)
 

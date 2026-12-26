@@ -6,7 +6,10 @@ The [matrix](acceptance.md#matrix) and [job map](run-output/2026-12-26-suite-map
 Eight identity, five read, five action and one diagnostics scenario pass at their stated boundaries.
 Eleven scenarios are BLOCKED. The roll-up records evidence and changes no issue state.
 
-- **D24 acceptance · BLOCKED.** The remaining Product and Pricing cases include work in D24. The
+**26 December 2026 · recheck at `bb4ed29119`.** [RD-03](acceptance.md#product-components) adds one local
+pass. Eight identity, six read, five action and one diagnostics scenario now pass. Ten remain BLOCKED.
+
+- **D24 acceptance · BLOCKED.** Pricing, availability and Content gates remain open. The
   [original owners](acceptance.md#owner-gates) must also record their own acceptance. Carry-over of the
   [December decisions](acceptance.md#release-decisions) is **not confirmed**.
 - **Production readiness · BLOCKED.** The [deployment record](deployment-and-core-contracts.md) lacks
@@ -23,7 +26,7 @@ Eleven scenarios are BLOCKED. The roll-up records evidence and changes no issue 
 | #1416 and #1417 | Shell issues the client token and binds the registered application, seller and Channel.                                                                                                                   | Verify deployed enrollment, rotation, revocation and scopes.                             |
 | #1418 and #1419 | Commerce Portal identity and customer context stay separate from the client. A Guest reference supports display.                                                                                          | ID-06 requires owner-backed protected use.                                               |
 | #1420           | Retail and Counterparty revocations are exercised under a live session.                                                                                                                                   | #325–#328 and #332 require the original owners' evidence.                                |
-| #1421 and #1422 | Public and customer reads, scoped Content, Variant price, stock and media checks have distinct coverage.                                                                                                  | RD-03 to RD-05 and RD-07 need the [outstanding cases](acceptance.md#product-components). |
+| #1421 and #1422 | Public and customer reads, scoped Content, Variant price, stock and media checks have distinct coverage.                                                                                                  | [RD-04, RD-05 and RD-07](acceptance.md#reads-errors-cache-and-load) remain open.         |
 | #1423           | Saved addresses, Counterparty access, Privacy and [recovery](acceptance.md#repeating-a-change) have bounded CI proof.                                                                                     | Resolve Retail entitlement and [invitation delivery](acceptance.md#invitation-evidence). |
 | #1424 and #1425 | Problem Details, client limits and cache rules tested in fixtures.                                                                                                                                        | PO approval of [13 Czech texts](handoff.md#proposed-error-texts) and RD-10 sizing.       |
 | #1426           | CI correlates selected owner outcomes and tests redaction.                                                                                                                                                | SEC-02 and SEC-03 require target export, access, retention and deployment evidence.      |

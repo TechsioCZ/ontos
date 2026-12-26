@@ -37,7 +37,7 @@ While a Tenant is held:
 - the scheduler admits no refresh for it, and a delivered build request is not built;
 - a build that is running, or that finishes after the hold took effect, checks the hold again before it stages and
   before it issues, and issues **nothing**;
-- every public document of the Tenant answers `503 no-store` (a withdrawn target still answers its `404`);
+- otherwise servable documents answer `503 no-store`. Existing refusals stand, including `404` for a withdrawn target;
 - `status-summary` names `RESTORE_HELD`, or `RESTORE_HOLD_UNREADABLE` when the key cannot be read.
 
 **Never held:** the Actions (withdrawal, deactivation, exclusion, override, configuration, activation), the
@@ -60,17 +60,15 @@ Nothing in this runbook has been rehearsed against a deployed environment. The D
 
 1. **Before anything connects to the restored database**, set the hold for the Tenants it holds, or `*` for all:
    `[{"tenantId":"*"}]`. Restart the three services. Check the log for `channel-publication.restore-hold.configured`.
-   From this point nothing is scheduled, built or issued and every public document answers 503.
+   Verify the hold on every replica before it connects. Check for no scheduling, builds, staging or issuance.
+   Test both otherwise servable documents and existing refusals as [described above](#what-the-hold-is).
 2. From operator records (not from the restored database), list every change made after the backup was taken, and check
    the Tenant against its owners:
    - **The last trusted intent:** which targets are active, which were withdrawn or deactivated, and in which
      activation.
    - **Exclusions, overrides and configuration** changed after the backup, and which owners' facts (Catalog,
      Assortment, Availability, Content, Core Media, Registry, address owner) were revoked or narrowed since.
-   - **Reservations of public addresses.** They belong to the address owner (D25 / OntOS Registry). What Channel
-     Publication can say about them is recorded in `CHANNEL_PUBLICATION_GAPS.md`
-     (`BLOCKED_UPSTREAM`); check them with that owner. A target created after the backup is gone and a new one gets a
-     new public address.
+   - **Public addresses.** Compare reservations and aliases with the OntOS Registry. Confirm public HTTP with D25.
    - **Completeness:** whether the owners still state the Tenant's data completely.
      When something cannot be established, **the Tenant stays held**.
 3. **Apply the post-backup changes through their Actions.** They are not held. Withdrawals and deactivations first,
@@ -82,10 +80,11 @@ Nothing in this runbook has been rehearsed against a deployed environment. The D
    as `STALE_EPOCH`.
 5. **Lift the hold with a reference.** Replace the Tenant's entry (or `*`) by
    `{"tenantId":"<uuid>","reconciliationRef":"<ticket or record number of steps 2 to 4>"}` and restart the three
-   services. The reference is not judged; it must exist and it is logged at boot.
-6. The scheduler resumes on its next tick (30 seconds) and finds every active target due. A request left open is
-   announced again (after 5 minutes at first, then after a doubling wait). An attempt that the hold stopped is a worker
-   that is gone: it is taken over when its lease lapses. Nothing is replayed from the event stream.
+   services. Record the approval and reconciliation separately. The logged reference alone proves neither.
+6. Record ordinary and old-validator GETs immediately after restart, before the next build and after it.
+   Check actual scheduling and issuance times. A withdrawn feed must stay at 404 with no further issuance.
+   For an exclusion, verify that the old file stays unavailable and the fresh revision lists only eligible items.
+   Repeat after delayed work finishes. Record [both #2376 runs](../../app/docs/evidence/1710/2376.md#two-independent-runs).
 
    **The lift itself puts restored revisions back on air.** An active target whose restored revision no reapplied
    change stopped answers with that revision (200, and 304 to an old validator) from the lift until its next issue, or
@@ -116,8 +115,9 @@ that they will be.
   reference, and no `channel-publication.restore-hold.invalid`.
 - The operator Reads (`status-summary`, `problem-groups`) no longer name `RESTORE_HELD`, show new attempts for the
   Tenant's active targets, and no target you withdrew is active.
-- A withdrawal made in step 3 reports its paths; `STOREFRONT_ROUTE` stays unknown until the Storefront owner can prove
-  it.
+- Inspect each unresolved withdrawal path in [`operation-outcome`](../../app/docs/architecture/CHANNEL_PUBLICATION_HANDOFF.md#reading-the-outcomes).
+  A feed has no Storefront relay. For a sitemap, verify `STOREFRONT_ROUTE` against the scoped relay statement
+  and index. These checks cannot prove downstream deletion.
 
 ## First deployment
 

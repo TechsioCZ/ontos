@@ -1,8 +1,8 @@
 # D21 Communications acceptance for #1411
 
 **M21 stays open.** Three real Auth producers reach persisted decisions and readable history in
-controlled tests. The production replay cannot establish the held verification result. Relay
-enrolment, the composed public journeys and the owner inputs below still need evidence.
+controlled tests. The production replay cannot establish the held verification result. Target
+enrolment, complete public journeys and the owner inputs below still need evidence.
 
 [Original E01–E26 matrix](https://github.com/TechsioCZ/ontos/issues/1411#issuecomment-6983978238) ·
 [D22 amendment](https://github.com/TechsioCZ/ontos/issues/1411#issuecomment-7253937154) ·
@@ -10,14 +10,17 @@ enrolment, the composed public journeys and the owner inputs below still need ev
 
 ## How to read the evidence
 
-All rows use main [99656a3056089eeb4ac2149cd2a8b54662481864](https://github.com/TechsioCZ/ontos/commit/99656a3056089eeb4ac2149cd2a8b54662481864).
+The CI rows use main [99656a3056089eeb4ac2149cd2a8b54662481864](https://github.com/TechsioCZ/ontos/commit/99656a3056089eeb4ac2149cd2a8b54662481864).
 On 2026-12-25 UTC [merge queue 51858629857](https://github.com/TechsioCZ/ontos/actions/runs/51858629857)
 concluded `success`. [Job 160328121389](https://github.com/TechsioCZ/ontos/actions/runs/51858629857/job/160328121389)
 matched tree `82abad5aadbc3a05c4bdc5a784b08a2fe3c2ca27` to the full plan of
 [PR run 51854685576](https://github.com/TechsioCZ/ontos/actions/runs/51854685576) (success, attempt 1).
 The queue skipped duplicate work. Each job number below links to the executing PR run. Each title
 links to the pinned test. Where the runner printed only a passing file, the title and assertion
-come from that file. No local rerun, deployed Tenant or live provider is claimed.
+come from that file.
+
+**2026-12-26 · recheck at `bb4ed29119`.** The 73 scenario rows retain 57 PASS, 10 BLOCKED and
+6 NOT_RUN. The local records below identify separate builds. None proves a deployed Tenant or live provider.
 
 Each PASS covers just the stated assertion. Unless marked otherwise, integration tests use isolated
 PostgreSQL and fictional principals. “History” means the public list or detail Read through
@@ -28,13 +31,16 @@ boundaries. C21 covers contracts for unactivated variants. Downstream work stays
 
 ## Prerequisite and three Auth journeys
 
-**Relay enrolment · BLOCKED · #1681 / #2379.** [Deployment step 3](../../architecture/DEPLOYMENT.md#module-credentials-and-bindings)
-lacks a governed Core operation to bind each Tenant integration principal to the exact workloads of
-the Portal Auth communication relay and Communications handoff relay, including their delegated
-owner calls. The invitation relay needs its own profile. System workload enrolment for callback
-ingest cannot supply those bindings. Core and an authorized operator must demonstrate assignment,
-repeat, revocation, audit and isolation in the intended environment. Seeded bindings, manual SQL or
-additional user rights cannot establish this.
+**Relay enrolment · local PASS, target BLOCKED · #1681 / #2379.** The [operator check](../2378/2379.md#ac1-operator-and-workload-boundaries)
+covers all three relay profiles, repeat, revoke, rebind, audit and isolation with fixture operator identity.
+Core must decide whether [deployment step 3](../../architecture/DEPLOYMENT.md#module-credentials-and-bindings)
+satisfies OD-6. Operations must demonstrate enrolment on the target. Production invitation email remains blocked.
+
+**E02 and E09 · local resend.** [#2379](../2378/2379.md#ac2-public-resend-and-handoff) starts with
+seeded accounts. Real owner APIs and workers use fictional copy and policy. One configured public resend
+produced one accepted attempt and one POST to the HTTP double. Missing policy or copy stopped submission.
+The [drain check](../2378/2379.md#ac3-route-changes-and-drain) covers route changes and a lost D21 reply.
+Neither check joins public registration and replay to an authorized history Read.
 
 The [Auth test world](../../../scripts/integration/support/auth-communications-world.spec.mts) runs
 real Auth issuance and local outbox, a relay tick, Privacy bind and eligibility bodies, Communications
@@ -52,8 +58,8 @@ reads actual stored history in process. It cannot establish production replay.
 | E04 OTP · #1406                       | PASS    | The challenge subject matches. The generic request omits the code, the mailbox gets the issued one and history shows Czech B revision 1, acceptance only.                                                                                                                           | [160317848972] [`[AC-05 S1.7] an issued code is committed, decided once and reaches the recipient with the approved Czech copy, completed by Auth alone`][auth-communications-otp-108]                                  |
 | E02–E04 HTTP intake · #2379           | PASS    | Communications HTTP with seeded worker and simulated Auth returns 503 with no rows during outage. Without declared Privacy scope it stores one suppressed intent and replay adds nothing.                                                                                           | [160317849058] [`[T2-17 DEFECT] an admitted source worker is decided through the production owner ports: stored, suppressed on the undeclared Privacy scope, replayed on a repeat`][production-http-authorization-1934] |
 | E02 worker · #2379                    | PASS    | Separate Node host built from source, real Communications HTTP and Core outbox. Both deliveries finish, one protected release and one POST yield one `ACCEPTED` attempt in storage. Shell, Auth, Privacy and provider are loopback doubles. The claim and relay binding are seeded. | [160317848879] [`reaches the provider double once with the original address and link, and the host logs neither`][communications-worker-host-218]                                                                       |
-| E02 public verification · #2349/#2379 | BLOCKED | After relay enrolment, Auth, Privacy and D21 must join public registration, original issuance, current decision and one attempt to an authorized history Read. Repeat registration against the stored result.                                                                       | [D22 A1/A5/A16](../1598/acceptance.md#auth-and-privacy)                                                                                                                                                                 |
-| E03 public reset · #2379              | BLOCKED | The same owners need governed relays to follow a public reset to that original contact, decision, attempt and authorized history while preserving expiry and response parity.                                                                                                       | [D22 A2/A15/A16](../1598/acceptance.md#auth-and-privacy)                                                                                                                                                                |
+| E02 public verification · #2349/#2379 | BLOCKED | Auth, Privacy and D21 must join public registration, original issuance, current decision and one attempt to an authorized history Read. Repeat registration against the stored result.                                                                                              | [D22 A1/A5/A16](../1598/acceptance.md#auth-and-privacy)                                                                                                                                                                 |
+| E03 public reset · #2379              | BLOCKED | The same owners must follow a public reset to that original contact, decision, attempt and authorized history while preserving expiry and response parity.                                                                                                                          | [D22 A2/A15/A16](../1598/acceptance.md#auth-and-privacy)                                                                                                                                                                |
 | E04 public OTP · #2379                | BLOCKED | With the relay profiles, the same owners must join the public challenge to its decision, attempt and authorized history without copying the code into ordinary records or minting a replacement.                                                                                    | [D22 A3/A16](../1598/acceptance.md#auth-and-privacy)                                                                                                                                                                    |
 
 ## Decisions, current checks and copy
@@ -119,6 +125,10 @@ of a required message nor authority to send again. BR-07 leaves the committed fa
 | E17 provider detail · #2381   | PASS    | With scripted grants only authorized detail shows provider correlation. The field grant alone fails and the list omits correlation. No extra handoff or history mutation.                                            | [160317849058] [`shows the provider correlation of an unresolved attempt only with its field permission, and reading changes nothing`][message-history-access-802]                                                              |
 | E17 roles · #2381             | BLOCKED | PO and #1409 must confirm the role-to-scope and field grants and show those roles against the current source, including revoke. History alone grants no Order, Media, full body or secret access.                    | [List](../../../verticals/communications/src/api/message-history-list.read.ts) · [Detail](../../../verticals/communications/src/api/message-history-detail.read.ts)                                                             |
 
+**E13–E14 · local restart.** [#2381](../2378/2381.md#scenarios) killed a submitting worker after one
+request. The next worker made no call. A signed delivery reached the original attempt. The test read
+internal history. E17 still needs authorized roles on the target.
+
 The declarations use `communications.core.message-history.list` and `.read`, plus separate
 `communications.core.message-history-recipient-mask.list` and `.read`. Empty selectors apply
 across the exact Tenant or company scope for records without a source reference. The test roles
@@ -142,14 +152,15 @@ do not establish approved roles or a need for finer permissions.
 | E22 M21 · #1401/#1407 · #2379       | PASS    | Actual matcher creates a delivery for the Communications control topic only. Earlier source events produce zero deliveries, requests and intents.                                                                                                                              | [160317849058] [`a Tenant with earlier source events gets no message, no decision and no delivery for any Communications worker when Communications is matched`][no-automatic-backfill-105]            |
 | E22 C21 · ADR-0013                  | PASS    | Core marks an unmatched message under empty authority. Adding a fixture worker later matches zero and creates no delivery. No Approval or Order activation.                                                                                                                    | [160317849104] [`matches a complete empty authority once without backfilling a later installed consumer`][outbox-runtime-840]                                                                          |
 | E23/E16 C21 · #1405/#326 · #2380    | PASS    | Real creation, release, D21 and adapter with the [invitation substitutes](../1598/acceptance.md#invitation-handover). One original proof, company name without intended permissions, no leak in inspected rows, logs, outbox or history. Tenant list excludes company message. | [160317848840] [`[AC-D1, E23] a committed Action reaches the provider once, with the original address and the original proof`][invitation-communications-transport-456]                                |
-| E23 D22/D24 · #2379/#2380           | BLOCKED | Owner and Shell must bind proof, issuing operation and exact attempt with governed relay authority. D22 owns actual transport. D24 owns claim and grants.                                                                                                                      | [Six ACT-06 results](../1598/acceptance.md#invitation-handover)                                                                                                                                        |
+| E23 D22/D24 · #2379/#2380           | BLOCKED | Signing defaults off. The trace omits the attempt. Shell and #326 must resolve I25. D22 owns transport and D24 owns claim and grants.                                                                                                                                          | [Six ACT-06 results](../1598/acceptance.md#invitation-handover)                                                                                                                                        |
 | E24 D31–D43 · #1407                 | NOT_RUN | Approval, Order, Payment, Fulfillment, Billing and Claim owners resume only on their own activation and facts. No producer activated by a fixture.                                                                                                                             | [#1407](https://github.com/TechsioCZ/ontos/issues/1407)                                                                                                                                                |
 | E13/E14/E25 D22 · #2379/#2381/#2382 | NOT_RUN | Operations and Communications need an approved environment, provider, callback evidence and recipient. Privacy needs original-holder evidence. Acceptance, server delivery, inbox and Auth completion are distinct.                                                            | [#1682](../1598/acceptance.md#operational-evidence)                                                                                                                                                    |
-| E26 M21 · #1411                     | BLOCKED | QA must attach the missing public and owner evidence and recheck affected rows against the integrated revision after #2349, #2379, #2380, #2381 and #2382.                                                                                                                     | [#2352](https://github.com/TechsioCZ/ontos/issues/2352)                                                                                                                                                |
+| E26 M21 · #1411                     | BLOCKED | QA must attach the missing public and owner evidence, including #2349, then recheck affected rows on the integrated revision.                                                                                                                                                  | [#2352](https://github.com/TechsioCZ/ontos/issues/2352)                                                                                                                                                |
 
 ## Closure decision
 
-**Keep M21 open.** E02–E04 and E09 lack the joined public paths and relay enrolment (#2379).
+**Keep M21 open.** E02–E04 and E09 still lack the complete public paths and target enrolment.
+[#2382](../2378/2382.md#what-the-ledger-checks) shows why a declared issuer cannot prove execution in E19–E20.
 E07, E12 source consumption and E14 lack production verification replay (#2349). E10–E11 need
 trusted language and approved effective copy (#2350). E17 needs role confirmation. E19 and the
 manual part of E20 need approved inputs and effects (#2351, #2382). E21 needs runtime evidence.
