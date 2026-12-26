@@ -4,7 +4,7 @@ import type {
   CatalogPublicationSourceRequest,
   CatalogPublicationSourceResponse,
 } from '@app/catalog-selection-contracts/catalog-publication-source';
-import { DateTime, Effect, Option, Schema, Struct } from 'effect';
+import { Data, DateTime, Effect, Option, Schema, Struct } from 'effect';
 
 import { OfferSelectionSchema, itemIdentityKey } from '../../domain/items.ts';
 import type { OfferSelection } from '../../domain/items.ts';
@@ -16,9 +16,14 @@ import { catalogQuantityMemo } from '../read-memos.ts';
  * delivery or Action at hand; a call that was not admitted or did not reach the Catalog proves nothing about a product.
  */
 
+export class CatalogTenantMismatch extends Data.TaggedError('CatalogTenantMismatch') {
+  readonly failure = this._tag;
+  readonly reason = 'OWNER_CONFLICT';
+}
+
 export interface CatalogSourceAskFailed {
   readonly failure: string;
-  readonly reason: 'NOT_ADMITTED' | 'OWNER_UNAVAILABLE';
+  readonly reason: 'NOT_ADMITTED' | 'OWNER_UNAVAILABLE' | 'OWNER_CONFLICT';
 }
 
 export type CatalogSourceAsk = (

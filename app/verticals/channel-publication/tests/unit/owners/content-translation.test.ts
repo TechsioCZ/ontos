@@ -37,6 +37,7 @@ import {
   publishedUse,
   selectionChange,
   shownNothing,
+  tenantId,
   traverse,
   unpublishedUse,
 } from '../../support/content-owner.fixture.ts';
@@ -68,14 +69,24 @@ const expectTags = (values: readonly { readonly _tag: string }[], tags: readonly
 const contentScopesOf = (routes: readonly RouteTarget[]) =>
   routes.flatMap((route) => (Predicate.isTagged(route, 'ContentRoute') ? [route.scope] : []));
 
-const readUnpublished = (
-  outcome: Parameters<typeof unpublishedUse>[0],
-  scope: ContentReadScope = 'TENANT',
-  expected = false,
-) => translatePublishedContent({ expectedContent: expected, now, response: unpublishedUse(outcome), scope });
+const pointRequest = (scope: ContentReadScope, pinned: boolean) => {
+  const expectedContentRef = {
+    moduleId: 'commerce.content',
+    resourceId: id(1),
+    resourceType: 'commerce.content.content',
+    tenantId,
+  } as const;
+  const ask = { language: 'cs', use: { useKey: 'about-us' } };
+  return Result.getOrThrow(
+    publishedContentRequestOf(scope, application, channel, pinned ? { ...ask, expectedContentRef } : ask),
+  );
+};
+
+const readUnpublished = (outcome: Parameters<typeof unpublishedUse>[0]) =>
+  translatePublishedContent({ now, request: pointRequest('TENANT', true), response: unpublishedUse(outcome, 7, 1) });
 
 const readNotFound = (scope: ContentReadScope, expected: boolean) =>
-  translatePublishedContent({ expectedContent: expected, now, response: unpublishedUse('NOT_FOUND'), scope });
+  translatePublishedContent({ now, request: pointRequest(scope, expected), response: unpublishedUse('NOT_FOUND') });
 
 const askOn422 = (operation: ContentOperation, continued: boolean) => stopRuleOf({ continued, operation, status: 422 });
 
@@ -243,10 +254,9 @@ describe('published-content-set (#1722)', () => {
 describe('published-content (#1722)', () => {
   it('carries identifiers only, never the text of a Content', () => {
     const outcome = translatePublishedContent({
-      expectedContent: false,
       now,
+      request: pointRequest('TENANT', true),
       response: publishedUse(1),
-      scope: 'TENANT',
     });
     expectTagged(outcome, 'Usable');
     expect(Object.keys(Predicate.isTagged(outcome, 'Usable') ? outcome.value : {}).toSorted()).toEqual([

@@ -97,6 +97,7 @@ import { Duration, Effect, Match, Option, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { OwnerReadAuthority, isDelivery } from './authority.ts';
 import type { OwnerReadCaller } from './authority.ts';
+import { CatalogTenantMismatch } from './catalog/source.ts';
 import type { CatalogSourceAsk } from './catalog/source.ts';
 import type { ContentReadsAsk } from './content/ports.ts';
 import { ownerReadDestinations } from './requirements.ts';
@@ -306,14 +307,18 @@ export const ownerCallsFor = (caller: OwnerReadCaller, acquire: OwnerCallAcquire
 export type MarketDiscoveryAnswer = Effect.Success<ReturnType<ReturnType<typeof ownerCallsFor>['marketDiscovery']>>;
 export type RegistryApplicationAnswer = Effect.Success<ReturnType<ReturnType<typeof ownerCallsFor>['application']>>;
 
-/** The Catalog is asked for whoever the current build or operator Action runs for, and by nobody else. */
+/** Check the basis before any Catalog answer can be projected, retried or kept by a build. */
 export const catalogAskWith = (acquire?: OwnerCallAcquirer): CatalogSourceAsk =>
   Effect.fn('OwnerCalls.catalog')(function* askCatalog(request: CatalogPublicationSourceRequest) {
     const caller = yield* OwnerReadAuthority;
     if (Option.isNone(caller)) {
       return yield* new OwnerCallFailed({ failure: 'NoOwnerReadCaller', reason: 'NOT_ADMITTED' });
     }
-    return yield* ownerCallsFor(caller.value, acquire).catalog(request);
+    const answer = yield* ownerCallsFor(caller.value, acquire).catalog(request);
+    if (answer.basis.tenantId !== tenantOf(caller.value)) {
+      return yield* new CatalogTenantMismatch();
+    }
+    return answer;
   });
 
 /** Content admits the builder of a publication only (#2230), so it is asked inside a claimed delivery and nowhere else. */

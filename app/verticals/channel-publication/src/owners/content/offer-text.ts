@@ -1,10 +1,9 @@
-import type { PublishedContentRequest, PublishedContentResponse } from '@app/content-contracts/published-content';
-import { targetOfContext } from '@app/content-contracts/scope';
-import { Equal, Match, Option, Predicate } from 'effect';
-import type { DateTime } from 'effect';
+import type { PublishedContentResponse } from '@app/content-contracts/published-content';
+import { Match, Option, Predicate } from 'effect';
 
 import type { OfferTextOutcome } from '../../ports/offer-text.ts';
 import { translatePublishedContent } from './published-content.ts';
+import type { PublishedContentRead } from './published-content.ts';
 
 /*
  * D27 uses the published description selected for this standalone Variant, Storefront, use and language.
@@ -38,43 +37,16 @@ const plainTextOf = (blocks: readonly Block[]): Option.Option<string> =>
     Option.filter((text) => text !== ''),
   );
 
-export interface OfferTextRead {
-  readonly now: DateTime.Utc;
-  readonly request: PublishedContentRequest;
-  readonly response: PublishedContentResponse;
-}
-
-// The selection must match the Storefront exactly. Its author may have written the text for a wider scope.
-const matchesRequest = ({ context, language, use }: PublishedContentRequest, response: Published) => {
-  const { matchedTarget, scope } = response;
-  const tenantId = use.subject?.tenantId;
-  return (
-    Equal.equals(matchedTarget, targetOfContext(context)) &&
-    (scope.kind === 'TENANT' || scope.channel === context.channel) &&
-    (scope.kind !== 'STOREFRONT' || scope.storefrontAppId === context.storefrontAppId) &&
-    response.language === language &&
-    Equal.equals(response.use, use) &&
-    Equal.equals(response.subject, use.subject) &&
-    response.contentRef.tenantId === tenantId &&
-    response.variantRef.tenantId === tenantId &&
-    response.revisionRef.tenantId === tenantId
-  );
-};
-
-export const translateOfferText = ({ now, request, response }: OfferTextRead): OfferTextOutcome => {
-  const use = translatePublishedContent({ expectedContent: false, now, response, scope: 'STOREFRONT' });
+export const translateOfferText = (read: PublishedContentRead): OfferTextOutcome => {
+  const use = translatePublishedContent(read);
   // Only a published answer is usable; every other one is Content's own statement, handed on as it is.
   if (!Predicate.isTagged(use, 'Usable')) {
     return use;
   }
-  if (response.outcome !== 'PUBLISHED' || !matchesRequest(request, response)) {
-    return {
-      _tag: 'Unverifiable',
-      detail: 'Content answered for another publication, language, use or subject than asked',
-      reason: 'OWNER_CONFLICT',
-    };
+  if (read.response.outcome !== 'PUBLISHED') {
+    return { _tag: 'Unverifiable', reason: 'OWNER_CONFLICT' };
   }
-  return Option.match(plainTextOf(response.blocks), {
+  return Option.match(plainTextOf(read.response.blocks), {
     onNone: (): OfferTextOutcome => ({ _tag: 'Absent', evidence: use.evidence, reason: 'NOT_ELIGIBLE' }),
     onSome: (text): OfferTextOutcome => ({ _tag: 'Usable', evidence: use.evidence, value: { text } }),
   });

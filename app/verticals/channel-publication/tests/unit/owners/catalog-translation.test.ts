@@ -8,11 +8,14 @@ import type {
 } from '@app/catalog-selection-contracts/catalog-publication-source';
 import { DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
 import { Digest } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
 import { LanguageTagSchema, PublicHttpsUrlSchema, PublicationTenantIdSchema } from '../../../src/domain/identifiers.ts';
 import { configuredSelectionOfKey, itemIdentityKey, OfferSelectionSchema } from '../../../src/domain/items.ts';
 import { readDescriptiveFacts } from '../../../src/offers/descriptive.ts';
+import { OwnerReadAuthority } from '../../../src/owners/authority.ts';
+import { catalogAskWith } from '../../../src/owners/clients.ts';
 import { catalogCategoriesWith, catalogCategoryConfirmationWith } from '../../../src/owners/catalog/categories.ts';
 import { catalogChangesSinceWith } from '../../../src/owners/catalog/changes.ts';
 import { catalogOffersWith } from '../../../src/owners/catalog/offers.ts';
@@ -25,6 +28,7 @@ import { OfferTextPort } from '../../../src/ports/offer-text.ts';
 import { PublicMediaPort } from '../../../src/ports/public-media.ts';
 import { feedContext } from '../domain/fixtures.ts';
 import { outcomeLabel } from '../../support/feed-world.fixture.ts';
+import { delivery } from '../../support/owner-call-counts.fixture.ts';
 import { expectTagged } from '../../support/tagged.ts';
 
 /*
@@ -206,7 +210,41 @@ const completenessOf = (outcome: Effect.Success<ReturnType<typeof listWith>>) =>
     Match.orElse(({ _tag }) => _tag),
   );
 
+const fromCatalog = <Value>(read: Effect.Effect<Value>, response: CatalogPublicationSourceResponse) =>
+  read.pipe(
+    Effect.provideService(OwnerReadAuthority, Option.some({ _tag: 'Delivery', context: { ...delivery, tenantId } })),
+    Effect.provideService(FetchHttpClient.Fetch, () =>
+      Promise.resolve(Response.json(Schema.encodeSync(CatalogPublicationSourceResponseSchema)(response))),
+    ),
+  );
+
 describe('Catalog translation: the sellable set (#1722, #1729)', () => {
+  it.effect('checks the basis Tenant of even the first empty page and a matching Selection before projection', () =>
+    Effect.gen(function* crossedBasis() {
+      const ask = catalogAskWith(() =>
+        Effect.succeed({
+          apiBaseUrl: 'https://catalog.test/api',
+          authorization: 'Bearer test' as const,
+          compositionRevision: 'composition',
+          expiresAt: 0,
+        }),
+      );
+      const empty = page([], undefined, []);
+      const foreign = { ...state.basis, tenantId: id(9) };
+      expect(completenessOf(yield* fromCatalog(listWith(ask), empty))).toBe('SetComplete');
+      expectTagged(yield* fromCatalog(describeWith(ask), described()), 'Usable');
+      const crossed = [
+        yield* fromCatalog(listWith(ask), { ...empty, basis: foreign }),
+        yield* fromCatalog(listWith(ask), { ...page([], { ...cursor, basis: foreign }), basis: foreign }),
+        yield* fromCatalog(describeWith(ask), { ...described(), basis: foreign }),
+        yield* fromCatalog(describeWith(ask), { ...bare('not_found'), basis: foreign }),
+      ];
+      for (const result of crossed) {
+        expectTagged(result, 'Unverifiable', { reason: 'OWNER_CONFLICT' });
+      }
+    }),
+  );
+
   it.effect('passes on the Variants the records do not establish, and not those without a Unit', () =>
     Effect.gen(function* unestablished() {
       const source = catalog(page([{ reason: 'UNIT_NOT_AVAILABLE', variantId: id(8) }, { reason: 'NOT_ESTABLISHED' }]));
