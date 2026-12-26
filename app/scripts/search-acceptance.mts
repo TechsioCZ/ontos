@@ -2,8 +2,21 @@
 import { NodeServices } from '@effect/platform-node';
 import { loadConfig } from '@rstest/core';
 import { createRstest } from '@rstest/core/api';
-import { Config, Console, Effect, Exit, FileSystem, ManagedRuntime, Option, Path, Schema, Stream } from 'effect';
-import { Command, Flag } from 'effect/cli';
+import {
+  Array as EffectArray,
+  Cause,
+  Config,
+  Console,
+  Effect,
+  Exit,
+  FileSystem,
+  ManagedRuntime,
+  Option,
+  Path,
+  Schema,
+  Stream,
+} from 'effect';
+import { Argument, Command, Flag } from 'effect/cli';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import {
@@ -541,6 +554,46 @@ export const runSearchAcceptance = (options: AcceptanceOptions) =>
     return { diagnostics, exitCode, rows, summaries };
   });
 
+// Keep each scenario's manifest, checkout check and rollup independent while sharing one Node process.
+const verifyNative = Command.make(
+  'verify-native',
+  {
+    expected: Flag.Int('expected'),
+    inputs: Argument.String('scenario manifest evidence').pipe(Argument.atLeast(3)),
+  },
+  ({ expected, inputs }) =>
+    Effect.gen(function* verifyNativeProofs() {
+      const triples = yield* Schema.decodeUnknownEffect(
+        Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.String])),
+      )(EffectArray.chunksOf(inputs, 3));
+      if (triples.length !== expected || new Set(triples.map(([scenario]) => scenario)).size !== expected) {
+        return yield* reject(`Expected ${expected} distinct native proof scenarios.`);
+      }
+      const failures: string[] = [];
+      for (const [scenario, manifest, evidence] of triples) {
+        const result = yield* Effect.exit(
+          runSearchAcceptance({
+            benchmark: false,
+            commerce: false,
+            dryRun: false,
+            evidence,
+            integration: false,
+            manifest,
+            native: true,
+            proof: true,
+            scenario,
+          }),
+        );
+        if (Exit.isFailure(result)) {
+          failures.push(`${scenario}: ${String(Cause.squash(result.cause))}`);
+        } else if (result.value.exitCode !== 0) {
+          failures.push(`${scenario}: Required scenario proof failed.`);
+        }
+      }
+      return yield* failures.length === 0 ? Effect.void : reject(failures.join('\n'));
+    }),
+);
+
 const cli = Command.make(
   'search-acceptance',
   {
@@ -582,7 +635,7 @@ const cli = Command.make(
         exitCode === 0 ? Effect.void : reject('Required scenario proof or focused suite failed.'),
       ),
     ),
-);
+).pipe(Command.withSubcommands([verifyNative]));
 
 if (Schema.is(Schema.Struct({ main: Schema.Literal(true) }))(import.meta)) {
   // Set the exit code instead of exiting, so Node exits only after the record stream on stdout has drained.
