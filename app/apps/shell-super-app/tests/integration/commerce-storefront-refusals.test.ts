@@ -87,6 +87,15 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
   const acceptance = { claimProof: 'refused-claim-proof-0000', proofReference: 'refused-proof-reference' };
   // A Search question (ADR-0037, decision 8, proposed) is the whole question as its body.
   const question = { locale: 'cs-CZ', query: 'refused question' };
+  // The Cart of the caller (#1974): what each change declares, naming nothing the caller holds.
+  const quantity = { amount: '1', unitId: id };
+  const cartChanges: readonly (readonly [string, Schema.JsonObject])[] = [
+    ['cart-changes.add', { additions: [{ productId: id, quantity, variantId: id }] }],
+    ['cart-changes.change', { quantity }],
+    ['cart-changes.confirm-price', { termsRef: 'refused-terms-reference' }],
+    ['cart-changes.set-choice', { kind: 'CLEAR_CART_VOUCHER' }],
+    ['cart-changes.transfer', {}],
+  ];
   // The Guest preview question carries a receipt no staff member was issued; Search refuses it.
   const preview = {
     ...question,
@@ -95,6 +104,7 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
     revisionId: id,
   };
   return new Map<string, Schema.JsonObject>([
+    ...cartChanges,
     ['counterparty-access-change.grant', access],
     ['search.full', question],
     ['search.list', question],
@@ -151,12 +161,15 @@ const pathOf = (route: Route, targets: Targets) => {
     .replace(':counterpartyId', targets.counterpartyId)
     .replace(':grantId', targets.grantId)
     .replace(':invitationId', targets.id)
+    .replace(':lineId', targets.id)
     .replace(':productId', targets.id)
     .replace(':variantId', targets.id)
     .replace(':useKey', 'about-us');
   const queries: readonly (readonly [matches: boolean, query: string])[] = [
     // The exact purchase, stated together, of a price or availability no customer holds anything on.
     [/\/(?:price|availability)$/u.test(route.path), `locale=en&quantity=2&unitId=${targets.id}`],
+    // Every Cart route states the Market its Cart is held in.
+    [route.path.startsWith('/storefront/v1/carts'), `marketId=${targets.id}`],
     [route.path.endsWith('/content-changes'), 'after=0'],
     [route.path.endsWith('/contents'), ''],
     [route.path.includes('/contents/'), 'language=cs'],

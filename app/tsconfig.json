@@ -65,6 +65,9 @@
       "path": "packages/tax-contracts"
     },
     {
+      "path": "packages/inventory-contracts"
+    },
+    {
       "path": "packages/promotion-contracts"
     },
     {

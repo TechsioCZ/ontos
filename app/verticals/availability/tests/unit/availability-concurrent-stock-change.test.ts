@@ -7,7 +7,7 @@ import {
   CurrentStockEvidenceForAvailabilityAnswerSchema,
   InventoryStockEvidenceForAvailabilitySchema,
 } from '@app/inventory/api/current-stock-evidence-for-availability';
-import { InventoryBackendConfigurationCurrentResponseSchema } from '@app/inventory/api/inventory-backend-configuration-current';
+import { InventoryBackendConfigurationCurrentResponseSchema } from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { StockSharingEligibilityAnswerSchema } from '@app/inventory/api/stock-sharing-eligibility-resolution';
 import type { currentRelevantStockPositionSetOperation } from '@app/inventory/api/current-relevant-stock-position-set';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';

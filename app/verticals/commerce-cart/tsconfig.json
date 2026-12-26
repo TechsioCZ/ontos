@@ -55,9 +55,6 @@
     },
     {
       "path": "../commerce-customer-context"
-    },
-    {
-      "path": "../privacy"
     }
   ]
 }

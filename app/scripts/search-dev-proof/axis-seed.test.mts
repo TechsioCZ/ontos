@@ -208,7 +208,7 @@ it.effect('records a refused removal as FAIL and still removes everything after 
 );
 
 it('reads an empty Cart population from the basis digest alone', () => {
-  const empty = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
-  expect(emptyPopulation(`cart:v1:${tenantId}:7:${empty}`)).toBe(true);
-  expect(emptyPopulation(`cart:v1:${tenantId}:7:${'d'.repeat(64)}`)).toBe(false);
+  const empty = 'a117288688ad59388f308b82aa30755bcd67d6461625521d70a42c11912dcc05';
+  expect(emptyPopulation(`cart:v2:${tenantId}:7:${empty}`)).toBe(true);
+  expect(emptyPopulation(`cart:v2:${tenantId}:7:${'d'.repeat(64)}`)).toBe(false);
 });

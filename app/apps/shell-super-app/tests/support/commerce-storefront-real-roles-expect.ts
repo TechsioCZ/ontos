@@ -24,6 +24,7 @@ export const expectRetailRoles = Effect.fn(function* expectRetailRoles(accessCas
       'commerce.customer-context.retail-customer',
       'commerce.order.buyer',
       'commerce.pricing.customer',
+      'commerce.pricing.customer-alternatives',
       'privacy.core.consent-subject',
     ].toSorted(),
   );
@@ -32,7 +33,8 @@ export const expectRetailRoles = Effect.fn(function* expectRetailRoles(accessCas
 
 /**
  * A Buyer holds the roles of its Counterparty grants in the Counterparty's company and in no other company: every one of
- * its three ACTIVE grant rows is a source of the same nine roles, so the roles outlive any one revoked right.
+ * its three ACTIVE grant rows is a source of the same nine roles, so the roles outlive any one revoked right. The role
+ * for customer alternatives has one source, the profile-read row.
  */
 export const expectBuyerRoles = Effect.fn(function* expectBuyerRoles(
   accessCase: AccessAdminCase,
@@ -40,14 +42,18 @@ export const expectBuyerRoles = Effect.fn(function* expectBuyerRoles(
   principalId: string,
 ) {
   const held = yield* assignedPortalRoles(accessCase, principalId);
-  const expected = [
+  const ofEveryRow = [
     ...CART_JOURNEY_ROLE_KEYS,
     'commerce.customer-context.counterparty-customer',
     'commerce.order.buyer',
     'commerce.pricing.customer',
-  ].toSorted();
+  ];
+  const expected = [...ofEveryRow, 'commerce.pricing.customer-alternatives'].toSorted();
   expect([...new Set(held.map(({ roleKey }) => roleKey))].toSorted()).toEqual(expected);
-  expect(held, 'each of the three grant rows is one source of every role').toHaveLength(expected.length * 3);
+  expect(
+    held,
+    'each of the three grant rows is one source of every role, the profile-read row alone of the alternatives',
+  ).toHaveLength(ofEveryRow.length * 3 + 1);
   expect(
     new Set(held.map(({ legalEntityId }) => legalEntityId)),
     'the Buyer holds no role in the sibling company or any other',

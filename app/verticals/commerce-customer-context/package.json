@@ -289,7 +289,7 @@
     "@app/customer-payment-term-contracts": "workspace:*",
     "@app/email-delivery": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
-    "@app/inventory": "workspace:*",
+    "@app/inventory-contracts": "workspace:*",
     "@app/party-registry": "workspace:*",
     "@app/party-registry-contracts": "workspace:*",
     "@app/payment-term-catalog-contracts": "workspace:*",

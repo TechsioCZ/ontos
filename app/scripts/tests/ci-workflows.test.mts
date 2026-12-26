@@ -2123,6 +2123,25 @@ it("runs the reference storefront's own browser checks once, in the browser row"
   expect(manifest.scripts?.['test:browser']).toBe('playwright test');
 });
 
+it('installs Chromium for every row that runs a Shell integration shard, and waits for it before those suites', () => {
+  const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
+  // The Shell's integration suites drive the Cart's browser journeys, so its shards need the browser rows' Chromium.
+  const condition = `${BROWSER_ROW_CONDITION} || contains(toJSON(matrix.tasks), './apps/shell-super-app#')`;
+  for (const job of [BROWSER_INTEGRATION_JOB, OWNER_INTEGRATION_JOB] as const) {
+    const { steps } = jobs[job];
+    const install = steps.findIndex(({ id }) => id === 'chromium-install');
+    const waits = steps.flatMap(({ wait }, index) => (wait === 'chromium-install' ? [index] : []));
+    const suites = steps.findIndex(({ id }) => id === 'integration-suites');
+    expect(steps[install]).toMatchObject({ background: true, if: condition });
+    expect(steps[install]?.run).toContain('--filter @app/shell-super-app exec playwright');
+    expect(steps.find(({ id }) => id === 'playwright-cache')?.if).toBe(condition);
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toBeGreaterThan(install);
+    expect(suites).toBeGreaterThan(waits[0] ?? Number.POSITIVE_INFINITY);
+    expect(steps.findIndex(({ run }) => run === BROWSER_TEST_COMMAND)).toBeGreaterThan(suites);
+  }
+});
+
 it('publishes the verified database from its own producer and restores it only in jobs that need that producer', () => {
   const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
   const producer = jobs[SERVICE_INTEGRATION_JOB];

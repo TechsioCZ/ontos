@@ -5,8 +5,8 @@ import { Effect, Option } from 'effect';
 import {
   InventoryBackendConfigurationCurrentRequestSchema,
   InventoryBackendConfigurationCurrentResponseSchema,
-} from '../../shared/apis/inventory-backend-configuration-current.ts';
-import type { InventoryBackendConfigurationCurrentRequest } from '../../shared/apis/inventory-backend-configuration-current.ts';
+} from '@app/inventory-contracts/inventory-backend-configuration-current';
+import type { InventoryBackendConfigurationCurrentRequest } from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { InventoryBackendConfigurationPersistenceUnavailable } from '../../shared/domain/inventory-backend-configuration-persistence-unavailable.ts';
 import { inventoryBackendConfigurationPersistenceForScope } from '../persistence/inventory-backend-configuration-repository.ts';
 import type { InventoryBackendConfigurationService } from '../services/inventory-backend-configuration.service.ts';

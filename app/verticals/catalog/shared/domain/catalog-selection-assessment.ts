@@ -68,6 +68,10 @@ const hasExclusiveTypeProof = (basis: Basis, selection: CatalogSelection): boole
   return typed + untyped === 1;
 };
 
+/** The one reason for a pinned revision its owner has since replaced; the historical answer names it a change. */
+export const pinnedRevisionNotCurrentReason = (role: Basis[number]['role']): string =>
+  `Pinned ${role} revision is not Current; explicit reselection is required`;
+
 const assessPinnedRevisions = (
   selection: CatalogSelection,
   basis: Basis,
@@ -94,7 +98,7 @@ const assessPinnedRevisions = (
       continue;
     }
     if (hasRoleForRef(basis, role, revision.resourceRef)) {
-      return { reason: `Pinned ${role} revision is not Current; explicit reselection is required`, status: 'INVALID' };
+      return { reason: pinnedRevisionNotCurrentReason(role), status: 'INVALID' };
     }
     return { reason: `Exact ${role} Current revision is unverified`, status: 'INDETERMINATE' };
   }

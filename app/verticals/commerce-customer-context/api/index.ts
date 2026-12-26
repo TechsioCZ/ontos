@@ -196,13 +196,13 @@ import {
   commerceEnrollmentPreparedOwnerExecutionLive,
   composeActionAuthorizationPreflights,
 } from '../src/enrollment/orchestration/prepared-owner-authority.ts';
-// <generated-governed-http-handler-support-imports>
-import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import {
   GatewayAssertionRedemptionDatabaseLive as GovernedGatewayAssertionRedemptionDatabaseLive,
-  GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive,
   gatewayAssertionRedemptionPgClient,
-} from './auth/gateway-assertion-redemption.ts';
+} from '../src/auth/gateway-assertion-redemption-runtime.ts';
+// <generated-governed-http-handler-support-imports>
+import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
+import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 import {
   commerceCustomerContextOwnerRuntimeServicesLive,

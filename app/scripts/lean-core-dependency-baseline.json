@@ -41,11 +41,6 @@
       "class": "runtime"
     },
     {
-      "from": "verticals/commerce-cart",
-      "to": "verticals/privacy",
-      "class": "runtime"
-    },
-    {
       "from": "verticals/commerce-customer-context",
       "to": "apps/shell-super-app",
       "class": "test"
@@ -63,11 +58,6 @@
     {
       "from": "verticals/commerce-customer-context",
       "to": "verticals/commerce-market-catalog",
-      "class": "runtime"
-    },
-    {
-      "from": "verticals/commerce-customer-context",
-      "to": "verticals/inventory",
       "class": "runtime"
     },
     {

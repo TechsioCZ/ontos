@@ -1,4 +1,4 @@
-import { InventoryBackendConfigurationCurrentResponseSchema } from '@app/inventory/api/inventory-backend-configuration-current';
+import { InventoryBackendConfigurationCurrentResponseSchema } from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { RequestExecutionSchema } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';

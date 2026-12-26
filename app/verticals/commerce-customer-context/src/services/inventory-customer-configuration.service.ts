@@ -12,8 +12,8 @@ import { callAnswer } from '@app/core-runtime/sdk';
 import type {
   InventoryBackendConfigurationCurrentRequest,
   InventoryBackendConfigurationCurrentResponse,
-} from '@app/inventory/api/inventory-backend-configuration-current';
-import { CustomerConfigurationIdSchema } from '@app/inventory/launch-scope';
+} from '@app/inventory-contracts/inventory-backend-configuration-current';
+import { CustomerConfigurationIdSchema } from '@app/inventory-contracts/domain/inventory-backend-configuration';
 import { Config, DateTime, Effect, Option, Schema } from 'effect';
 
 /** What states the Customer Configuration of a Tenant: its id and the owner provenance of that statement. */

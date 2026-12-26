@@ -59,7 +59,6 @@ export {
 export type { CurrentRelevantStockPositionSetClientOptions } from './current-relevant-stock-position-set-client.ts';
 export * from './catalog-to-stock-binding-resolution-client.ts';
 export * from './commitment-protection-verification-client.ts';
-export * from './inventory-backend-configuration-current-client.ts';
 export * from './inventory-effect-outcome-client.ts';
 export * from './inventory-source-import-receipt-client.ts';
 export * from './inventory-reconciliation-evidence-client.ts';

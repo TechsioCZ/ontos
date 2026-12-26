@@ -1,7 +1,7 @@
 import type { CartProtectedScope } from '@app/commerce-cart-contracts/domain/cart-lifecycle';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { CART_RECORD_CONTENT_SCOPE_REF_BY_NAME } from '@app/privacy-contracts/domain/cart-record-content-scopes';
-import type { OutboxPayload } from '@app/privacy/outbox/privacy-measure-dispatched';
+import type { OutboxPayload } from '@app/privacy-contracts/outbox/privacy-measure-dispatched';
 import { Effect, Exit, Layer, Ref, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
