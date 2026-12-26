@@ -283,11 +283,19 @@ jobs:
       # file contents that history stays small. An unreachable base would force the complete suite and a
       # whole-tree lint on every multi-commit pull request in the queue. A push the queue-proof job skipped (a
       # branch without a merge queue) compares with its newest green push, any number of commits back.
+      # The diff reads Git trees. Materialize only planner inputs so blob:none avoids downloading the
+      # whole workspace before every gate (about 16 s for a full PR checkout, 3-4 s sparse locally).
       - name: Checkout the exact comparison history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ github.event_name != 'merge_group' && (github.event_name != 'push' || needs.queue-proof.result != 'skipped') && 2 || 0 }}
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /app/scripts/
+            /app/topology/
+            /app/pnpm-workspace.yaml
+            /app/**/package.json
           persist-credentials: false
       - name: Classify the complete diff without app dependencies
         id: changes

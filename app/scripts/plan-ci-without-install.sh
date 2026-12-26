@@ -3,6 +3,16 @@
 # packages: globs of pnpm-workspace.yaml read as plain text, and the pure impact algorithm, never
 # node_modules, code generation, mise or an installed compiler.
 set -euo pipefail
+
+# Workspace discovery skips directories without a manifest. Git's index includes even the files
+# omitted by sparse checkout, so a missing consumer must fail before we select any gates.
+git ls-files -z -- ':(glob)**/package.json' | while IFS= read -r -d '' manifest; do
+  if [[ ! -f "$manifest" ]]; then
+    printf 'Missing tracked manifest: %s\n' "$manifest" >&2
+    exit 1
+  fi
+done
+
 node --input-type=module - "$@" <<'JS'
 import { readFileSync, readdirSync, existsSync, appendFileSync, statSync } from 'node:fs';
 import {
