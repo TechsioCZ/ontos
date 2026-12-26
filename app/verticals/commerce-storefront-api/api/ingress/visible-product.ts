@@ -88,6 +88,8 @@ export const readVisibleProduct = Effect.fn('StorefrontProduct.readVisible')(fun
     readonly productId: string;
     readonly purchase?: AskedPurchase | undefined;
   },
+  // Localized addresses already report a crossed owner reply as unavailable authorization evidence.
+  mismatch: 'PRODUCT_DATA_UNAVAILABLE' | 'AUTHORIZATION_UNAVAILABLE' = 'PRODUCT_DATA_UNAVAILABLE',
 ) {
   const visibilityPayload = yield* ownerRequest(
     channel,
@@ -112,6 +114,9 @@ export const readVisibleProduct = Effect.fn('StorefrontProduct.readVisible')(fun
   if (visibility.channel !== channel.channel) {
     return yield* channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' });
   }
+  if (marketId !== undefined && visibility.marketId !== marketId) {
+    return yield* channel.refuse({ code: mismatch });
+  }
   const payload = yield* ownerRequest(channel, CustomerProductDetailRequestSchema, { locale, productId });
   const [catalog, catalogOptions] = ownerCall(yield* catalogCredential(channel));
   const product = yield* callStorefrontOwner(
@@ -119,6 +124,9 @@ export const readVisibleProduct = Effect.fn('StorefrontProduct.readVisible')(fun
     executeCustomerProductDetailWithAuthorization(payload, catalog, channel.correlationId, catalogOptions),
     mapCatalogProductDetailFailure,
   );
+  if (product.productId !== productId || product.locale !== locale) {
+    return yield* channel.refuse({ code: mismatch });
+  }
   /** `marketId` is the Market Assortment decided, which anything asked about the Product is asked in. */
   return { marketId: visibility.marketId, product, purchaseEligibility: visibility.purchase };
 });
