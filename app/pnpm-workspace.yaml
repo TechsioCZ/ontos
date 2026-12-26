@@ -115,6 +115,8 @@ patchedDependencies:
   # upstream: https://github.com/web-infra-dev/nde/tree/main
   ndepe@0.1.13: patches/ndepe@0.1.13.patch
   # upstream: https://github.com/web-infra-dev/modern.js (no upstream change exists yet; temporary local patch until the tool supports a Reference-only merged layer (Layer.merge(Layer.succeed(HttpMiddleware.TracerDisabledWhen)(fn)) after the handler Layer.provide steps of a defineEffectBff layer))
+  # upstream: https://github.com/ultramodernjs/ultramodern.js/tree/main/packages/toolkit/code-tools
+  # Reuse imports in batches of 100 API source files to bound Babel memory. Keep package boundaries distinct for nested manifests.
   '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.1': patches/@bleedingdev__modern-js-code-tools@3.17.0-ultramodern.1.patch
   # upstream: https://github.com/drizzle-team/drizzle-orm/pull/6380 (optional policy/role fields)
   # upstream: https://github.com/drizzle-team/drizzle-orm/pull/6429 (Effect 4.0.0 SqlError path and Schema.isBetweenLength; merged on rc5, unreleased)
