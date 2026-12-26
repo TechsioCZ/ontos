@@ -5,6 +5,7 @@ import { Effect, Path } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { provedShellGatewayDatabaseSources } from '../shell-gateway-database-proof.mts';
+import { freezePrograms } from './support/frozen-syntax.mts';
 
 const nativeRuntimeEntry = 'apps/shell-super-app/api/index.ts';
 const nativeTransportEntry = 'apps/shell-super-app/api/symmy/transport.ts';
@@ -63,9 +64,11 @@ const proveFixture = (sources: ReadonlyMap<string, string>) =>
     return [...provedShellGatewayDatabaseSources(sources, fixtureRoot, path, fixtureExports)];
   }).pipe(Effect.provide(Path.layer));
 
-it.effect('proves the actual registered issuer role rather than an auth directory', () =>
-  proveFixture(fixtureSources()).pipe(Effect.map((result) => expect(result).toEqual([helperFile]))),
-);
+it.effect('proves the actual registered issuer role rather than an auth directory', () => {
+  const sources = fixtureSources();
+  freezePrograms(sources);
+  return proveFixture(sources).pipe(Effect.map((result) => expect(result).toEqual([helperFile])));
+});
 
 it.effect.each([
   'Layer.empty.pipe(Layer.provideMerge(group))',

@@ -8,6 +8,7 @@ import { Effect } from 'effect';
 import { afterAll, expect, it } from 'effect-rstest';
 
 import { unconstrainedHttpApiContractSchemas, violationMessage } from '../api-contract-schema-rules.mts';
+import { freezeSyntax } from './support/frozen-syntax.mts';
 
 const contractApiFixturePath = 'verticals/catalog/src/contracts/api.ts';
 const contractBarrelFixturePath = 'verticals/catalog/src/contracts/barrel.ts';
@@ -165,6 +166,38 @@ it.live(
     });
     expect(result.toolErrors).toEqual([]);
     expect(result.diagnostics).toEqual([`${outer}: ${expected}`]);
+  }),
+);
+
+it.live(
+  'preserves a contract’s first path to a nested barrel without sharing that choice with other contracts',
+  Effect.fn(function* mixedPackagePaths() {
+    const outer = 'packages/example/src/consumer.ts';
+    const nested = 'packages/example/src/nested';
+    const contract = responseContract('@app/nested');
+    const root = yield* createWorkspace(
+      new Map([
+        [outer, `import { warm } from './nested/barrel'; warm();\n${contract}`],
+        ['packages/example/src/other.ts', contract],
+        [`${nested}/package.json`, '{"name":"@app/nested","exports":"./barrel.ts"}'],
+        [`${nested}/barrel.ts`, "export const warm = () => true; export { response } from '../unsafe';"],
+        [packageUnsafeFixturePath, "import { Schema } from 'effect'; export const response = Schema.Json;"],
+      ]),
+    );
+    yield* Effect.promise(() => symlink(path.join(root, nested), path.join(root, APP_SCOPE_LINK, 'nested'), 'dir'));
+    const result = checkMicroVerticalApiBoundaries({
+      configuredApps: [],
+      sourceRules: [
+        ({ module }) => {
+          freezeSyntax(module.file);
+          return [];
+        },
+        unconstrainedHttpApiContractSchemas,
+      ],
+      workspaceRoot: root,
+    });
+    expect(result.toolErrors).toEqual([]);
+    expect(result.diagnostics).toEqual([`${outer}: line 4: ${violationMessage}.`]);
   }),
 );
 

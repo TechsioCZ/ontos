@@ -13,6 +13,7 @@ import { makeScopedContextFactoryResolver } from '../scoped-context-factory-proo
 import { describeNativeSqlDatabase } from '../native-sql-success-proof.mts';
 import type { NativeSqlProofEnvironment } from '../native-sql-success-proof.mts';
 import type { PgDecoderImportEdge } from '../pg-decoder-custody-proof.mts';
+import { freezePrograms } from './support/frozen-syntax.mts';
 
 const root = '/context-factory';
 const owner = `${root}/verticals/owner`;
@@ -96,9 +97,11 @@ const conditionalConsumerSources = () => {
   );
   return snapshot;
 };
-it.effect('uses a closed unmounted service body only as a consumer source, never factory authority', () =>
-  resolve(conditionalConsumerSources()).pipe(Effect.map((result) => expect(result).toHaveLength(1))),
-);
+it.effect('uses a closed unmounted service body only as a consumer source, never factory authority', () => {
+  const snapshot = conditionalConsumerSources();
+  freezePrograms(snapshot);
+  return resolve(snapshot).pipe(Effect.map((result) => expect(result).toHaveLength(1)));
+});
 it.effect('follows an exact private same-owner named re-export for a consumer source', () => {
   const snapshot = conditionalConsumerSources();
   snapshot.set(

@@ -1,26 +1,46 @@
 diff --git a/dist/cjs/microvertical-api-boundary.cjs b/dist/cjs/microvertical-api-boundary.cjs
-index 09a18a40039856776053c4809ba95583c31e49a2..337325a2e4ef584d3e5b108cd24e9ca26f8ca799 100644
+index 09a18a40039856776053c4809ba95583c31e49a2..e53d541e764db9d944c08eef56dae741a5bba3dd 100644
 --- a/dist/cjs/microvertical-api-boundary.cjs
 +++ b/dist/cjs/microvertical-api-boundary.cjs
-@@ -816,8 +816,11 @@ function check(options, topology) {
+@@ -816,8 +816,12 @@ function check(options, topology) {
              ]);
          });
          const sourceRules = options.sourceRules ?? [];
-+        // OntOS: reuse imported Babel scopes across nearby files, releasing the graph every 100 roots.
-+        let graph;
++        // OntOS: reuse imported Babel scopes across nearby files, releasing the cache every 100 roots.
++        let batch;
 +        let roots = 0;
          for (const file of sourceRules.length ? sourceFiles : [])if (/\.[cm]?[jt]sx?$/u.test(file)) guarded(file, ()=>{
 -            const graph = (0, external_module_graph_cjs_namespaceObject.createModuleGraph)();
-+            if (roots++ % 100 === 0) graph = (0, external_module_graph_cjs_namespaceObject.createModuleGraph)();
++            if (roots++ % 100 === 0) batch = {};
++            const graph = (0, external_module_graph_cjs_namespaceObject.createModuleGraph)(batch);
              let module;
              try {
                  module = graph.module(absolute(file));
 diff --git a/dist/cjs/module-graph.cjs b/dist/cjs/module-graph.cjs
-index a42ff3373402aea863a370e7d282e7287524cc87..c4ee2f4a200924a4db54992ce6ec87888594859a 100644
+index a42ff3373402aea863a370e7d282e7287524cc87..b8f0b246fc188c6c2f4447cd32bc58a350b367be 100644
 --- a/dist/cjs/module-graph.cjs
 +++ b/dist/cjs/module-graph.cjs
-@@ -1104,17 +1104,20 @@ function createModuleGraph() {
-     const workspaces = new Map();
+@@ -1098,23 +1098,35 @@ const collectAliases = (binding, writes)=>{
+     ].some((owner)=>!tracked.has(owner))) return;
+     return found.filter((entry)=>!entry.dynamic && 0 === entry.depth);
+ };
+-function createModuleGraph() {
+-    const modules = new Map();
+-    const facts = new WeakMap();
+-    const workspaces = new Map();
++function createModuleGraph(batch) {
++    const cache = batch ?? {};
++    const modules = cache.modules ??= new Map();
++    const facts = cache.facts ??= new WeakMap();
++    const workspaces = cache.workspaces ??= new Map();
++    // A source rule historically saw the first boundary reached for each real path in this root.
++    // Keep that choice out of the batch cache, even when two specifiers alias the same file.
++    const selected = batch && new Map();
++    const select = (module)=>{
++        if (!selected || !module || module === 'external') return module;
++        if (!selected.has(module.path)) selected.set(module.path, module);
++        return selected.get(module.path);
++    };
      const load = (filePath, boundary)=>{
          const real = external_node_fs_default().realpathSync(filePath);
 -        let entry = modules.get(real);
@@ -45,7 +65,7 @@ index a42ff3373402aea863a370e7d282e7287524cc87..c4ee2f4a200924a4db54992ce6ec8788
                      mutations: parsed.mutations
                  };
                  facts.set(module, parsed.facts);
-@@ -1126,7 +1129,7 @@ function createModuleGraph() {
+@@ -1126,7 +1138,7 @@ function createModuleGraph() {
                  if (!(error instanceof external_source_analysis_cjs_namespaceObject.SourceSyntaxError)) throw error;
                  entry = error;
              }
@@ -54,22 +74,31 @@ index a42ff3373402aea863a370e7d282e7287524cc87..c4ee2f4a200924a4db54992ce6ec8788
          }
          if (entry instanceof external_source_analysis_cjs_namespaceObject.SourceSyntaxError) throw entry;
          return entry.module;
-@@ -1136,7 +1139,15 @@ function createModuleGraph() {
+@@ -1136,7 +1148,15 @@ function createModuleGraph() {
          if (known) return known;
          throw new Error(`${module.path}: module does not belong to this graph`);
      };
-+    // Module identity includes the boundary. Keep import results local to this graph.
-+    const imports = new Map();
++    // Module identity includes the boundary. Cache the target before selecting the root-local view.
++    const imports = cache.imports ??= new Map();
      const follow = (module, specifier)=>{
 +        if (!imports.has(module)) imports.set(module, new Map());
 +        const targets = imports.get(module);
 +        if (!targets.has(specifier)) targets.set(specifier, resolveImport(module, specifier));
-+        return targets.get(specifier);
++        return select(targets.get(specifier));
 +    };
 +    const resolveImport = (module, specifier)=>{
          const target = resolveModulePath(module, specifier, factsOf(module).workspace);
          if (target?.kind === 'external') return 'external';
          if (void 0 === target) return;
+@@ -1838,7 +1858,7 @@ function createModuleGraph() {
+         };
+     };
+     return {
+-        module: (filePath)=>load(filePath),
++        module: (filePath)=>select(load(filePath)),
+         resolve: (module, name, scope)=>resolveBinding(module, name, scope, [], new Set()),
+         resolveReference,
+         isUnboundReference,
 diff --git a/dist/cjs/strict-effect-runtime.cjs b/dist/cjs/strict-effect-runtime.cjs
 index 435abd17bc426e740c48fe8b2ce3e98a5aab5af6..2a830859b074cbc58049bddc9ada9fd6fb309168 100644
 --- a/dist/cjs/strict-effect-runtime.cjs
@@ -103,28 +132,48 @@ index 435abd17bc426e740c48fe8b2ce3e98a5aab5af6..2a830859b074cbc58049bddc9ada9fd6
          const rpc = (values)=>{
              const api = values.get('api');
 diff --git a/dist/esm/microvertical-api-boundary.js b/dist/esm/microvertical-api-boundary.js
-index b0ae21909fa845bcf48acddefd90f77d34fb7e9b..bd187e9046e66525760deefbb6726189c8e7ae63 100644
+index b0ae21909fa845bcf48acddefd90f77d34fb7e9b..eca469e138da852e75e7b1d5aaba71f6b2d217df 100644
 --- a/dist/esm/microvertical-api-boundary.js
 +++ b/dist/esm/microvertical-api-boundary.js
-@@ -770,8 +770,11 @@ function check(options, topology) {
+@@ -770,8 +770,12 @@ function check(options, topology) {
              ]);
          });
          const sourceRules = options.sourceRules ?? [];
-+        // OntOS: reuse imported Babel scopes across nearby files, releasing the graph every 100 roots.
-+        let graph;
++        // OntOS: reuse imported Babel scopes across nearby files, releasing the cache every 100 roots.
++        let batch;
 +        let roots = 0;
          for (const file of sourceRules.length ? sourceFiles : [])if (/\.[cm]?[jt]sx?$/u.test(file)) guarded(file, ()=>{
 -            const graph = createModuleGraph();
-+            if (roots++ % 100 === 0) graph = createModuleGraph();
++            if (roots++ % 100 === 0) batch = {};
++            const graph = createModuleGraph(batch);
              let module;
              try {
                  module = graph.module(absolute(file));
 diff --git a/dist/esm/module-graph.js b/dist/esm/module-graph.js
-index 742a1a4298fc261c7cde91b3e3fd2dcd85b07c0a..8dcf9565ca4af466f7ae0f92c40eae5633030448 100644
+index 742a1a4298fc261c7cde91b3e3fd2dcd85b07c0a..783be43312d90b5445680d19a4ec89fc7d9f897c 100644
 --- a/dist/esm/module-graph.js
 +++ b/dist/esm/module-graph.js
-@@ -1059,17 +1059,20 @@ function createModuleGraph() {
-     const workspaces = new Map();
+@@ -1053,23 +1053,35 @@ const collectAliases = (binding, writes)=>{
+     ].some((owner)=>!tracked.has(owner))) return;
+     return found.filter((entry)=>!entry.dynamic && 0 === entry.depth);
+ };
+-function createModuleGraph() {
+-    const modules = new Map();
+-    const facts = new WeakMap();
+-    const workspaces = new Map();
++function createModuleGraph(batch) {
++    const cache = batch ?? {};
++    const modules = cache.modules ??= new Map();
++    const facts = cache.facts ??= new WeakMap();
++    const workspaces = cache.workspaces ??= new Map();
++    // A source rule historically saw the first boundary reached for each real path in this root.
++    // Keep that choice out of the batch cache, even when two specifiers alias the same file.
++    const selected = batch && new Map();
++    const select = (module)=>{
++        if (!selected || !module || module === 'external') return module;
++        if (!selected.has(module.path)) selected.set(module.path, module);
++        return selected.get(module.path);
++    };
      const load = (filePath, boundary)=>{
          const real = node_fs.realpathSync(filePath);
 -        let entry = modules.get(real);
@@ -149,7 +198,7 @@ index 742a1a4298fc261c7cde91b3e3fd2dcd85b07c0a..8dcf9565ca4af466f7ae0f92c40eae56
                      mutations: parsed.mutations
                  };
                  facts.set(module, parsed.facts);
-@@ -1081,7 +1084,7 @@ function createModuleGraph() {
+@@ -1081,7 +1093,7 @@ function createModuleGraph() {
                  if (!(error instanceof SourceSyntaxError)) throw error;
                  entry = error;
              }
@@ -158,22 +207,31 @@ index 742a1a4298fc261c7cde91b3e3fd2dcd85b07c0a..8dcf9565ca4af466f7ae0f92c40eae56
          }
          if (entry instanceof SourceSyntaxError) throw entry;
          return entry.module;
-@@ -1091,7 +1094,15 @@ function createModuleGraph() {
+@@ -1091,7 +1103,15 @@ function createModuleGraph() {
          if (known) return known;
          throw new Error(`${module.path}: module does not belong to this graph`);
      };
-+    // Module identity includes the boundary. Keep import results local to this graph.
-+    const imports = new Map();
++    // Module identity includes the boundary. Cache the target before selecting the root-local view.
++    const imports = cache.imports ??= new Map();
      const follow = (module, specifier)=>{
 +        if (!imports.has(module)) imports.set(module, new Map());
 +        const targets = imports.get(module);
 +        if (!targets.has(specifier)) targets.set(specifier, resolveImport(module, specifier));
-+        return targets.get(specifier);
++        return select(targets.get(specifier));
 +    };
 +    const resolveImport = (module, specifier)=>{
          const target = resolveModulePath(module, specifier, factsOf(module).workspace);
          if (target?.kind === 'external') return 'external';
          if (void 0 === target) return;
+@@ -1793,7 +1813,7 @@ function createModuleGraph() {
+         };
+     };
+     return {
+-        module: (filePath)=>load(filePath),
++        module: (filePath)=>select(load(filePath)),
+         resolve: (module, name, scope)=>resolveBinding(module, name, scope, [], new Set()),
+         resolveReference,
+         isUnboundReference,
 diff --git a/dist/esm/strict-effect-runtime.js b/dist/esm/strict-effect-runtime.js
 index 7a76782a34e98989ab0ff62f807d87c870121108..e4f44058eb5aa8dd6f7f8c8521a62fc7b8b5eba5 100644
 --- a/dist/esm/strict-effect-runtime.js
@@ -207,28 +265,48 @@ index 7a76782a34e98989ab0ff62f807d87c870121108..e4f44058eb5aa8dd6f7f8c8521a62fc7
          const rpc = (values)=>{
              const api = values.get('api');
 diff --git a/dist/esm-node/microvertical-api-boundary.js b/dist/esm-node/microvertical-api-boundary.js
-index bdb96704bacf67bc3d6e1d46058e28e3922aae6c..f34efd7c752540eb683dd067018c8f9e8f728feb 100644
+index bdb96704bacf67bc3d6e1d46058e28e3922aae6c..8e802776e29575a5ce8eea96a44b73f25810803f 100644
 --- a/dist/esm-node/microvertical-api-boundary.js
 +++ b/dist/esm-node/microvertical-api-boundary.js
-@@ -771,8 +771,11 @@ function check(options, topology) {
+@@ -771,8 +771,12 @@ function check(options, topology) {
              ]);
          });
          const sourceRules = options.sourceRules ?? [];
-+        // OntOS: reuse imported Babel scopes across nearby files, releasing the graph every 100 roots.
-+        let graph;
++        // OntOS: reuse imported Babel scopes across nearby files, releasing the cache every 100 roots.
++        let batch;
 +        let roots = 0;
          for (const file of sourceRules.length ? sourceFiles : [])if (/\.[cm]?[jt]sx?$/u.test(file)) guarded(file, ()=>{
 -            const graph = createModuleGraph();
-+            if (roots++ % 100 === 0) graph = createModuleGraph();
++            if (roots++ % 100 === 0) batch = {};
++            const graph = createModuleGraph(batch);
              let module;
              try {
                  module = graph.module(absolute(file));
 diff --git a/dist/esm-node/module-graph.js b/dist/esm-node/module-graph.js
-index 2e71ffc0079b1d212633ab2bde003fc7baad5a3f..10c11858b598f8a5034efb1f9ec1a13a066e76b4 100644
+index 2e71ffc0079b1d212633ab2bde003fc7baad5a3f..c99d610751dde8ad8624176f0caf3d4642d3a094 100644
 --- a/dist/esm-node/module-graph.js
 +++ b/dist/esm-node/module-graph.js
-@@ -1060,17 +1060,20 @@ function createModuleGraph() {
-     const workspaces = new Map();
+@@ -1054,23 +1054,35 @@ const collectAliases = (binding, writes)=>{
+     ].some((owner)=>!tracked.has(owner))) return;
+     return found.filter((entry)=>!entry.dynamic && 0 === entry.depth);
+ };
+-function createModuleGraph() {
+-    const modules = new Map();
+-    const facts = new WeakMap();
+-    const workspaces = new Map();
++function createModuleGraph(batch) {
++    const cache = batch ?? {};
++    const modules = cache.modules ??= new Map();
++    const facts = cache.facts ??= new WeakMap();
++    const workspaces = cache.workspaces ??= new Map();
++    // A source rule historically saw the first boundary reached for each real path in this root.
++    // Keep that choice out of the batch cache, even when two specifiers alias the same file.
++    const selected = batch && new Map();
++    const select = (module)=>{
++        if (!selected || !module || module === 'external') return module;
++        if (!selected.has(module.path)) selected.set(module.path, module);
++        return selected.get(module.path);
++    };
      const load = (filePath, boundary)=>{
          const real = node_fs.realpathSync(filePath);
 -        let entry = modules.get(real);
@@ -253,7 +331,7 @@ index 2e71ffc0079b1d212633ab2bde003fc7baad5a3f..10c11858b598f8a5034efb1f9ec1a13a
                      mutations: parsed.mutations
                  };
                  facts.set(module, parsed.facts);
-@@ -1082,7 +1085,7 @@ function createModuleGraph() {
+@@ -1082,7 +1094,7 @@ function createModuleGraph() {
                  if (!(error instanceof SourceSyntaxError)) throw error;
                  entry = error;
              }
@@ -262,22 +340,31 @@ index 2e71ffc0079b1d212633ab2bde003fc7baad5a3f..10c11858b598f8a5034efb1f9ec1a13a
          }
          if (entry instanceof SourceSyntaxError) throw entry;
          return entry.module;
-@@ -1092,7 +1095,15 @@ function createModuleGraph() {
+@@ -1092,7 +1104,15 @@ function createModuleGraph() {
          if (known) return known;
          throw new Error(`${module.path}: module does not belong to this graph`);
      };
-+    // Module identity includes the boundary. Keep import results local to this graph.
-+    const imports = new Map();
++    // Module identity includes the boundary. Cache the target before selecting the root-local view.
++    const imports = cache.imports ??= new Map();
      const follow = (module, specifier)=>{
 +        if (!imports.has(module)) imports.set(module, new Map());
 +        const targets = imports.get(module);
 +        if (!targets.has(specifier)) targets.set(specifier, resolveImport(module, specifier));
-+        return targets.get(specifier);
++        return select(targets.get(specifier));
 +    };
 +    const resolveImport = (module, specifier)=>{
          const target = resolveModulePath(module, specifier, factsOf(module).workspace);
          if (target?.kind === 'external') return 'external';
          if (void 0 === target) return;
+@@ -1794,7 +1814,7 @@ function createModuleGraph() {
+         };
+     };
+     return {
+-        module: (filePath)=>load(filePath),
++        module: (filePath)=>select(load(filePath)),
+         resolve: (module, name, scope)=>resolveBinding(module, name, scope, [], new Set()),
+         resolveReference,
+         isUnboundReference,
 diff --git a/dist/esm-node/strict-effect-runtime.js b/dist/esm-node/strict-effect-runtime.js
 index 0f585dd858f20f73f32bd72785ffd26db6c1105d..703a6494dc877f4e26d250b13a689350c7a81441 100644
 --- a/dist/esm-node/strict-effect-runtime.js
@@ -311,7 +398,7 @@ index 0f585dd858f20f73f32bd72785ffd26db6c1105d..703a6494dc877f4e26d250b13a689350
          const rpc = (values)=>{
              const api = values.get('api');
 diff --git a/dist/types/microvertical-api-boundary.d.ts b/dist/types/microvertical-api-boundary.d.ts
-index ace5b6ffd18206f6fe6d20a7506ed2300a56eca7..18d15dd5e912a466c4425e60eed9df48d51d7e57 100644
+index ace5b6ffd18206f6fe6d20a7506ed2300a56eca7..082d9850b43679920aedf41d8dce6b7a96bac44e 100644
 --- a/dist/types/microvertical-api-boundary.d.ts
 +++ b/dist/types/microvertical-api-boundary.d.ts
 @@ -23,7 +23,7 @@ export interface MicroVerticalApiSourceRuleContext {
@@ -319,7 +406,7 @@ index ace5b6ffd18206f6fe6d20a7506ed2300a56eca7..18d15dd5e912a466c4425e60eed9df48
      readonly file: string;
      readonly module: SourceModule;
 -    /** One graph per source file, shared by every rule for that file. */
-+    /** Shared across a batch of source files. Rules must treat the graph and its ASTs as read-only. */
++    /** One graph per source file. Treat its ASTs as read-only because the batch shares parsed modules. */
      readonly graph: ModuleGraph;
  }
  /** A consumer-owned source rule; each returned message is a violation. */
