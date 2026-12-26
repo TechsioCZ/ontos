@@ -235,20 +235,70 @@ Contacts and audiences have their own [delete](https://resend.com/docs/api-refer
 endpoint. Communications sends no contact or audience data, and that endpoint says nothing about
 sent-email history.
 
-**The limit.** D22 can neither execute nor prove a provider-side measure at Resend. A `200`, a queue
-receipt or a support reply is at most an acknowledgement, never an execution effect. The 30-day expiry
-is the provider's plan setting, not a Privacy disposition, and no proof of it is documented.
+### The manual process
 
-**What the owner Read says.** Every external copy holder in the Communications privacy-owner coverage
-Read carries `providerMeasureCapability`: `MANUAL_REQUEST_NO_PROOF_DOCUMENTED` for a Resend account,
-`NONE_DOCUMENTED` for a subprocessor behind it and for a copy whose provider no stored fact names. It
-also carries `providerSideObligation`, a descriptor that claims no status: `statusAuthority` names Privacy's External Obligation ledger, which alone says whether the obligation is open or closed.
+**Do not request erasure of a current or former copy until all prerequisites are met.** Never use live data for
+acceptance. Under [AD-11](../../../docs/pr-2211-d22-audit-decisions.md), Communications (the D22 owner) asks the
+provider manually and hands the result to Privacy. Privacy owns the process, assesses evidence and alone records
+the obligation through `privacy.core.record-external-obligation`.
 
-**Next owner (AD-11).** Privacy stays the process owner and records the obligation through its
-External Obligation Action. The Communications module (the D22 Messaging Adapter owner) is the
-responsible owner. It makes the manual request to Resend and records what Resend returns. Only an
-`EXECUTION_EFFECT` issued by the role holder or that owner, about the exact holder, closes the
-obligation in Privacy's ledger.
+1. **Privacy identifies the original disclosure.** Use the authorised Communications
+   [coverage Read](../architecture/MESSAGING_ADAPTER.md#external-copies-and-provider-changes-1670-1671).
+   Match the attempt, original provider, account and environment to the Processing Relationship and legal role
+   holder at the time of handover. The technical `holderRef` cannot establish either. Keep each relationship,
+   holder and affected scope distinct, including subprocessors. A switch changes none of the earlier duties.
+   The `providerSideObligation` descriptor names Privacy's ledger as `statusAuthority`. Coverage establishes
+   neither the existence nor the status of an obligation.
+2. **Privacy establishes the current obligation.** Check the latest authorised Action result in the same Tenant
+   and Legal Entity for the dispatched measure. There is no separate ledger Read. If the prior state cannot be
+   established, stop and escalate to Privacy. Never infer absence from a missing result.
+   - Use revision 1 only for a confirmed new duty. For a pending erasure, record `executionStatus: PENDING`,
+     the Processing Relationship, role holder, affected scopes, original account and environment in the provenance,
+     and `communications.core` as `responsibleOwnerRef`. An unknown holder requires a reason. Stop and escalate
+     if the relationship or holder is unresolved. A revision cannot replace either.
+   - For an existing duty, keep its ID, creation time, measure, subject, source decision and revision, required
+     result, relationship, role holder, responsible owner and scope set. Carry forward original provenance,
+     partial progress and every evidence entry. Each [update](../../verticals/privacy/src/persistence/privacy-operation-postgres-repository.ts)
+     advances the current revision by exactly one. On conflict, reconcile with Privacy before proceeding.
+3. **Before any request, Communications checks authority with Privacy.** Require the approved owner procedure,
+   an authorised operator with access to the original account and correlation data, and an exact match to the
+   open erasure target (Tenant, controller, subject, measure, task, decision revision, holder, scope and provider
+   email IDs). Require current approval and human confirmation of that operation and current Legal Hold and
+   retention clearance for those targets. Dispatch alone cannot show this. Keep evidence of these checks for
+   Privacy to assess against the actual effect. If anything is missing, blocked or uncertain, **stop and refer
+   the open step to Privacy**. Reconcile any unknown prior outcome before considering a repeat.
+4. **Communications checks `providerMeasureCapability`.** For Resend (`MANUAL_REQUEST_NO_PROOF_DOCUMENTED`),
+   contact support only for the cleared email IDs under the **original** account. Never substitute today's sender.
+   For `NONE_DOCUMENTED` (including a subprocessor), stop and escalate to Privacy. Communications must first
+   establish an approved procedure for that holder.
+5. **Communications hands over the actual answer or lack of proof.** Give Privacy safe references, issuer,
+   exact target and observation time where available. Distinguish acknowledgement, refusal, no answer and
+   evidence of an effect. Privacy records the result or unresolved reason on the same obligation. An
+   `ACKNOWLEDGEMENT` shows receipt only. Leave pending or partial execution open. A ticket, `200`, promise,
+   human approval, plan expiry or local result proves no erasure. Qualified delivery can satisfy a separate
+   notification or forwarding step. Escalate missing proof to Privacy for a decision on the open scope.
+   Resend documents no proof for a single email or log.
+6. **Privacy assesses each target and checks the returned revision and status.** An `EXECUTION_EFFECT` is a
+   declaration. Count it only if Privacy can verify the holder's or responsible owner's authority and actual
+   result for this operation, decision revision, time and target, including the checks in step 3. Proof for A
+   alone can support `PARTIAL` when B remains open. `ACHIEVED` requires proof for every affected scope or a
+   new effect reference for the holder as a whole verified to cover all of them on this obligation. Preserve
+   every other duty. Use the returned Privacy state. An evidence entry alone closes nothing.
+
+**Limits and open decisions.** [#1677 §2 and AC-D1–4](https://github.com/TechsioCZ/ontos/issues/1677#issuecomment-7253860134)
+and [#1410](https://github.com/TechsioCZ/ontos/issues/1410#issuecomment-7253935632) require these checks.
+The [Action](../../verticals/privacy/src/actions/record-external-obligation.action.ts) and
+[ledger rules](../../verticals/privacy/shared/domain/external-obligations.ts) check declared evidence fields.
+[AD-6](../../../docs/pr-2211-d22-audit-decisions.md) did not establish issuer authenticity or Privacy sign-off.
+[Ruling 8](../architecture/MESSAGING_ADAPTER.md#production-prerequisites-and-owner-inputs) accepted missing approval
+and Legal Hold checks on the receipt. The write also lacks a retention check. No retention exception follows.
+
+- Privacy still needs to confirm the historical bindings (#1670), acceptable proof and issuer verification, how
+  the current checks are evidenced, notification-only treatment, how to verify prior state and how to handle
+  unprovable cases. No deadline is assumed. See [retention inputs](../evidence/2348/2351.md).
+- The named operator, deputy, escalation path and role adoption for
+  `communications.core.message-history-provider-correlation.read` remain open with the product owner.
+  AD-11 names a module. It grants no person access.
 
 ## Proof and limits
 
