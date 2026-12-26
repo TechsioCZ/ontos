@@ -1,8 +1,80 @@
+diff --git a/dist/cjs/microvertical-api-boundary.cjs b/dist/cjs/microvertical-api-boundary.cjs
+index 09a18a40039856776053c4809ba95583c31e49a2..337325a2e4ef584d3e5b108cd24e9ca26f8ca799 100644
+--- a/dist/cjs/microvertical-api-boundary.cjs
++++ b/dist/cjs/microvertical-api-boundary.cjs
+@@ -816,8 +816,11 @@ function check(options, topology) {
+             ]);
+         });
+         const sourceRules = options.sourceRules ?? [];
++        // OntOS: reuse imported Babel scopes across nearby files, releasing the graph every 100 roots.
++        let graph;
++        let roots = 0;
+         for (const file of sourceRules.length ? sourceFiles : [])if (/\.[cm]?[jt]sx?$/u.test(file)) guarded(file, ()=>{
+-            const graph = (0, external_module_graph_cjs_namespaceObject.createModuleGraph)();
++            if (roots++ % 100 === 0) graph = (0, external_module_graph_cjs_namespaceObject.createModuleGraph)();
+             let module;
+             try {
+                 module = graph.module(absolute(file));
+diff --git a/dist/cjs/module-graph.cjs b/dist/cjs/module-graph.cjs
+index a42ff3373402aea863a370e7d282e7287524cc87..c4ee2f4a200924a4db54992ce6ec87888594859a 100644
+--- a/dist/cjs/module-graph.cjs
++++ b/dist/cjs/module-graph.cjs
+@@ -1104,17 +1104,20 @@ function createModuleGraph() {
+     const workspaces = new Map();
+     const load = (filePath, boundary)=>{
+         const real = external_node_fs_default().realpathSync(filePath);
+-        let entry = modules.get(real);
++        const directory = external_node_path_default().dirname(real);
++        if (!workspaces.has(directory)) workspaces.set(directory, containingWorkspace(real));
++        const workspace = workspaces.get(directory);
++        // OntOS: a nested package's own root and an import from its parent can have different boundaries.
++        const owner = boundary ?? sourceBoundary(real, workspace);
++        const key = `${owner}\0${real}`;
++        let entry = modules.get(key);
+         if (void 0 === entry) {
+-            const directory = external_node_path_default().dirname(real);
+-            if (!workspaces.has(directory)) workspaces.set(directory, containingWorkspace(real));
+-            const workspace = workspaces.get(directory);
+             try {
+                 const parsed = parseModule(real, workspace);
+                 const module = {
+                     file: parsed.file,
+                     path: real,
+-                    boundary: boundary ?? sourceBoundary(real, workspace),
++                    boundary: owner,
+                     mutations: parsed.mutations
+                 };
+                 facts.set(module, parsed.facts);
+@@ -1126,7 +1129,7 @@ function createModuleGraph() {
+                 if (!(error instanceof external_source_analysis_cjs_namespaceObject.SourceSyntaxError)) throw error;
+                 entry = error;
+             }
+-            modules.set(real, entry);
++            modules.set(key, entry);
+         }
+         if (entry instanceof external_source_analysis_cjs_namespaceObject.SourceSyntaxError) throw entry;
+         return entry.module;
+@@ -1136,7 +1139,15 @@ function createModuleGraph() {
+         if (known) return known;
+         throw new Error(`${module.path}: module does not belong to this graph`);
+     };
++    // Module identity includes the boundary. Keep import results local to this graph.
++    const imports = new Map();
+     const follow = (module, specifier)=>{
++        if (!imports.has(module)) imports.set(module, new Map());
++        const targets = imports.get(module);
++        if (!targets.has(specifier)) targets.set(specifier, resolveImport(module, specifier));
++        return targets.get(specifier);
++    };
++    const resolveImport = (module, specifier)=>{
+         const target = resolveModulePath(module, specifier, factsOf(module).workspace);
+         if (target?.kind === 'external') return 'external';
+         if (void 0 === target) return;
 diff --git a/dist/cjs/strict-effect-runtime.cjs b/dist/cjs/strict-effect-runtime.cjs
-index 9d22e211ac0fb245d0c9315ee5ba5524c852df60..53b4d29b50aef586c91b4f810508757c92564374 100644
+index 435abd17bc426e740c48fe8b2ce3e98a5aab5af6..2a830859b074cbc58049bddc9ada9fd6fb309168 100644
 --- a/dist/cjs/strict-effect-runtime.cjs
 +++ b/dist/cjs/strict-effect-runtime.cjs
-@@ -487,6 +487,18 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+@@ -484,6 +484,18 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
                      'effect/Logger'
                  ]) && 1 === node.arguments.length || method(node.callee, 'Layer', 'mergeAll', layerSources) && node.arguments.length > 0 && node.arguments.every((argument)=>transport(argument, provided));
              });
@@ -21,7 +93,7 @@ index 9d22e211ac0fb245d0c9315ee5ba5524c852df60..53b4d29b50aef586c91b4f810508757c
          const directLayer = (node, api)=>guarded(node, (node)=>{
                  const init = initialized(node);
                  if (init) return directLayer(init, api);
-@@ -494,7 +506,7 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+@@ -491,7 +503,7 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
                      name: 'pipe'
                  })) return false;
                  const base = unwrap(node.callee.object);
@@ -30,6 +102,78 @@ index 9d22e211ac0fb245d0c9315ee5ba5524c852df60..53b4d29b50aef586c91b4f810508757c
              });
          const rpc = (values)=>{
              const api = values.get('api');
+diff --git a/dist/esm/microvertical-api-boundary.js b/dist/esm/microvertical-api-boundary.js
+index b0ae21909fa845bcf48acddefd90f77d34fb7e9b..bd187e9046e66525760deefbb6726189c8e7ae63 100644
+--- a/dist/esm/microvertical-api-boundary.js
++++ b/dist/esm/microvertical-api-boundary.js
+@@ -770,8 +770,11 @@ function check(options, topology) {
+             ]);
+         });
+         const sourceRules = options.sourceRules ?? [];
++        // OntOS: reuse imported Babel scopes across nearby files, releasing the graph every 100 roots.
++        let graph;
++        let roots = 0;
+         for (const file of sourceRules.length ? sourceFiles : [])if (/\.[cm]?[jt]sx?$/u.test(file)) guarded(file, ()=>{
+-            const graph = createModuleGraph();
++            if (roots++ % 100 === 0) graph = createModuleGraph();
+             let module;
+             try {
+                 module = graph.module(absolute(file));
+diff --git a/dist/esm/module-graph.js b/dist/esm/module-graph.js
+index 742a1a4298fc261c7cde91b3e3fd2dcd85b07c0a..8dcf9565ca4af466f7ae0f92c40eae5633030448 100644
+--- a/dist/esm/module-graph.js
++++ b/dist/esm/module-graph.js
+@@ -1059,17 +1059,20 @@ function createModuleGraph() {
+     const workspaces = new Map();
+     const load = (filePath, boundary)=>{
+         const real = node_fs.realpathSync(filePath);
+-        let entry = modules.get(real);
++        const directory = node_path.dirname(real);
++        if (!workspaces.has(directory)) workspaces.set(directory, containingWorkspace(real));
++        const workspace = workspaces.get(directory);
++        // OntOS: a nested package's own root and an import from its parent can have different boundaries.
++        const owner = boundary ?? sourceBoundary(real, workspace);
++        const key = `${owner}\0${real}`;
++        let entry = modules.get(key);
+         if (void 0 === entry) {
+-            const directory = node_path.dirname(real);
+-            if (!workspaces.has(directory)) workspaces.set(directory, containingWorkspace(real));
+-            const workspace = workspaces.get(directory);
+             try {
+                 const parsed = parseModule(real, workspace);
+                 const module = {
+                     file: parsed.file,
+                     path: real,
+-                    boundary: boundary ?? sourceBoundary(real, workspace),
++                    boundary: owner,
+                     mutations: parsed.mutations
+                 };
+                 facts.set(module, parsed.facts);
+@@ -1081,7 +1084,7 @@ function createModuleGraph() {
+                 if (!(error instanceof SourceSyntaxError)) throw error;
+                 entry = error;
+             }
+-            modules.set(real, entry);
++            modules.set(key, entry);
+         }
+         if (entry instanceof SourceSyntaxError) throw entry;
+         return entry.module;
+@@ -1091,7 +1094,15 @@ function createModuleGraph() {
+         if (known) return known;
+         throw new Error(`${module.path}: module does not belong to this graph`);
+     };
++    // Module identity includes the boundary. Keep import results local to this graph.
++    const imports = new Map();
+     const follow = (module, specifier)=>{
++        if (!imports.has(module)) imports.set(module, new Map());
++        const targets = imports.get(module);
++        if (!targets.has(specifier)) targets.set(specifier, resolveImport(module, specifier));
++        return targets.get(specifier);
++    };
++    const resolveImport = (module, specifier)=>{
+         const target = resolveModulePath(module, specifier, factsOf(module).workspace);
+         if (target?.kind === 'external') return 'external';
+         if (void 0 === target) return;
 diff --git a/dist/esm/strict-effect-runtime.js b/dist/esm/strict-effect-runtime.js
 index 7a76782a34e98989ab0ff62f807d87c870121108..e4f44058eb5aa8dd6f7f8c8521a62fc7b8b5eba5 100644
 --- a/dist/esm/strict-effect-runtime.js
@@ -62,6 +206,78 @@ index 7a76782a34e98989ab0ff62f807d87c870121108..e4f44058eb5aa8dd6f7f8c8521a62fc7
              });
          const rpc = (values)=>{
              const api = values.get('api');
+diff --git a/dist/esm-node/microvertical-api-boundary.js b/dist/esm-node/microvertical-api-boundary.js
+index bdb96704bacf67bc3d6e1d46058e28e3922aae6c..f34efd7c752540eb683dd067018c8f9e8f728feb 100644
+--- a/dist/esm-node/microvertical-api-boundary.js
++++ b/dist/esm-node/microvertical-api-boundary.js
+@@ -771,8 +771,11 @@ function check(options, topology) {
+             ]);
+         });
+         const sourceRules = options.sourceRules ?? [];
++        // OntOS: reuse imported Babel scopes across nearby files, releasing the graph every 100 roots.
++        let graph;
++        let roots = 0;
+         for (const file of sourceRules.length ? sourceFiles : [])if (/\.[cm]?[jt]sx?$/u.test(file)) guarded(file, ()=>{
+-            const graph = createModuleGraph();
++            if (roots++ % 100 === 0) graph = createModuleGraph();
+             let module;
+             try {
+                 module = graph.module(absolute(file));
+diff --git a/dist/esm-node/module-graph.js b/dist/esm-node/module-graph.js
+index 2e71ffc0079b1d212633ab2bde003fc7baad5a3f..10c11858b598f8a5034efb1f9ec1a13a066e76b4 100644
+--- a/dist/esm-node/module-graph.js
++++ b/dist/esm-node/module-graph.js
+@@ -1060,17 +1060,20 @@ function createModuleGraph() {
+     const workspaces = new Map();
+     const load = (filePath, boundary)=>{
+         const real = node_fs.realpathSync(filePath);
+-        let entry = modules.get(real);
++        const directory = node_path.dirname(real);
++        if (!workspaces.has(directory)) workspaces.set(directory, containingWorkspace(real));
++        const workspace = workspaces.get(directory);
++        // OntOS: a nested package's own root and an import from its parent can have different boundaries.
++        const owner = boundary ?? sourceBoundary(real, workspace);
++        const key = `${owner}\0${real}`;
++        let entry = modules.get(key);
+         if (void 0 === entry) {
+-            const directory = node_path.dirname(real);
+-            if (!workspaces.has(directory)) workspaces.set(directory, containingWorkspace(real));
+-            const workspace = workspaces.get(directory);
+             try {
+                 const parsed = parseModule(real, workspace);
+                 const module = {
+                     file: parsed.file,
+                     path: real,
+-                    boundary: boundary ?? sourceBoundary(real, workspace),
++                    boundary: owner,
+                     mutations: parsed.mutations
+                 };
+                 facts.set(module, parsed.facts);
+@@ -1082,7 +1085,7 @@ function createModuleGraph() {
+                 if (!(error instanceof SourceSyntaxError)) throw error;
+                 entry = error;
+             }
+-            modules.set(real, entry);
++            modules.set(key, entry);
+         }
+         if (entry instanceof SourceSyntaxError) throw entry;
+         return entry.module;
+@@ -1092,7 +1095,15 @@ function createModuleGraph() {
+         if (known) return known;
+         throw new Error(`${module.path}: module does not belong to this graph`);
+     };
++    // Module identity includes the boundary. Keep import results local to this graph.
++    const imports = new Map();
+     const follow = (module, specifier)=>{
++        if (!imports.has(module)) imports.set(module, new Map());
++        const targets = imports.get(module);
++        if (!targets.has(specifier)) targets.set(specifier, resolveImport(module, specifier));
++        return targets.get(specifier);
++    };
++    const resolveImport = (module, specifier)=>{
+         const target = resolveModulePath(module, specifier, factsOf(module).workspace);
+         if (target?.kind === 'external') return 'external';
+         if (void 0 === target) return;
 diff --git a/dist/esm-node/strict-effect-runtime.js b/dist/esm-node/strict-effect-runtime.js
 index 0f585dd858f20f73f32bd72785ffd26db6c1105d..703a6494dc877f4e26d250b13a689350c7a81441 100644
 --- a/dist/esm-node/strict-effect-runtime.js
@@ -94,3 +310,16 @@ index 0f585dd858f20f73f32bd72785ffd26db6c1105d..703a6494dc877f4e26d250b13a689350
              });
          const rpc = (values)=>{
              const api = values.get('api');
+diff --git a/dist/types/microvertical-api-boundary.d.ts b/dist/types/microvertical-api-boundary.d.ts
+index ace5b6ffd18206f6fe6d20a7506ed2300a56eca7..18d15dd5e912a466c4425e60eed9df48d51d7e57 100644
+--- a/dist/types/microvertical-api-boundary.d.ts
++++ b/dist/types/microvertical-api-boundary.d.ts
+@@ -23,7 +23,7 @@ export interface MicroVerticalApiSourceRuleContext {
+     /** Workspace-relative path of `module`. */
+     readonly file: string;
+     readonly module: SourceModule;
+-    /** One graph per source file, shared by every rule for that file. */
++    /** Shared across a batch of source files. Rules must treat the graph and its ASTs as read-only. */
+     readonly graph: ModuleGraph;
+ }
+ /** A consumer-owned source rule; each returned message is a violation. */

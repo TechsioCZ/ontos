@@ -278,7 +278,7 @@ overrides:
 packageExtensionsChecksum: sha256-f4Kr5Acv4dm1qyHYKapVV3u0EBaVn/8M20P60tQ6+g0=
 
 patchedDependencies:
-  '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.1': af3ba2802a4cc01bdc3498a0c0666135c2abd10c59e651eb4d5fe06884674adb
+  '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.1': fbdb2f62d7cad783a0324b499c7080acdb8fb17300b34e392b21a73989d11d9f
   '@bleedingdev/tanstack-redact@0.3.2': a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c
   '@lucas-barake/effect-form-react@1.1.0': b81e9eb02b7b44d1f88e4e1d719c5a3b164aefbe47b261e13f261a7711bd0f42
   '@techsio/ui-kit@0.67.0': ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8
@@ -401,7 +401,7 @@ importers:
         version: '@bleedingdev/modern-js-bff-effect@3.17.0-ultramodern.1(@effect/opentelemetry@4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.2.1))(@types/react@19.3.4)(core-js@3.52.0)(effect@4.2.1)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.2.0(react@19.3.1))(react-router@8.5.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       '@modern-js/code-tools':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.1(patch_hash=af3ba2802a4cc01bdc3498a0c0666135c2abd10c59e651eb4d5fe06884674adb)'
+        version: '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.1(patch_hash=fbdb2f62d7cad783a0324b499c7080acdb8fb17300b34e392b21a73989d11d9f)'
       '@modern-js/codesmith':
         specifier: 2.6.9
         version: 2.6.9(supports-color@10.2.2)
@@ -14788,7 +14788,7 @@ snapshots:
       - uglify-js
       - webpack-cli
 
-  '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.1(patch_hash=af3ba2802a4cc01bdc3498a0c0666135c2abd10c59e651eb4d5fe06884674adb)':
+  '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.1(patch_hash=fbdb2f62d7cad783a0324b499c7080acdb8fb17300b34e392b21a73989d11d9f)':
     dependencies:
       '@babel/parser': 8.1.9
       '@babel/traverse': 8.1.8

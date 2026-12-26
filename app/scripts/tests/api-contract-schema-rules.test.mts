@@ -3,11 +3,11 @@ import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { createModuleGraph } from '@modern-js/code-tools/microvertical-api-boundary';
+import { checkMicroVerticalApiBoundaries, createModuleGraph } from '@modern-js/code-tools/microvertical-api-boundary';
 import { Effect } from 'effect';
 import { afterAll, expect, it } from 'effect-rstest';
 
-import { unconstrainedHttpApiContractSchemas } from '../api-contract-schema-rules.mts';
+import { unconstrainedHttpApiContractSchemas, violationMessage } from '../api-contract-schema-rules.mts';
 
 const contractApiFixturePath = 'verticals/catalog/src/contracts/api.ts';
 const contractBarrelFixturePath = 'verticals/catalog/src/contracts/barrel.ts';
@@ -123,6 +123,50 @@ const violation = (files: ReadonlyMap<string, string>, file: string = contractAp
 /** `violation` for the common single-file case. */
 const violationOf = (content: string, file: string = contractApiFixturePath) =>
   violation(new Map([[file, content]]), file);
+
+const responseContract = (source: string) =>
+  `import { HttpApiEndpoint } from 'effect/http-api';
+import { response } from '${source}';
+HttpApiEndpoint.get('read', '/read', { success: response });`;
+
+it.live(
+  'keeps nested package boundaries independent of contract load order',
+  Effect.fn(function* nestedPackageBoundaries() {
+    const outer = 'packages/example/src/api.ts';
+    const inner = 'packages/example/src/nested/api.ts';
+    // Both contracts reach the same barrel. Only the outer package may follow it to ../unsafe.
+    const root = yield* createWorkspace(
+      new Map([
+        [outer, responseContract('./nested/barrel')],
+        [inner, responseContract('./barrel')],
+        ['packages/example/src/nested/package.json', '{"name":"@app/nested"}'],
+        ['packages/example/src/nested/barrel.ts', "export { response } from '../unsafe';"],
+        [packageUnsafeFixturePath, "import { Schema } from 'effect'; export const response = Schema.Unknown;"],
+      ]),
+    );
+    const expected = `line 3: ${violationMessage}.`;
+    for (const order of [
+      [outer, inner],
+      [inner, outer],
+    ]) {
+      const graph = createModuleGraph();
+      for (const file of order) {
+        const module = graph.module(path.join(root, file));
+        expect(unconstrainedHttpApiContractSchemas({ file, graph, module }), file).toEqual(
+          file === outer ? [expected] : [],
+        );
+      }
+    }
+
+    const result = checkMicroVerticalApiBoundaries({
+      configuredApps: [],
+      sourceRules: [unconstrainedHttpApiContractSchemas],
+      workspaceRoot: root,
+    });
+    expect(result.toolErrors).toEqual([]);
+    expect(result.diagnostics).toEqual([`${outer}: ${expected}`]);
+  }),
+);
 
 it.live(
   'requires concrete HttpApi contract schemas through Problem Details helpers',
