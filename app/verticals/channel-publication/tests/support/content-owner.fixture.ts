@@ -153,7 +153,8 @@ export const publishedFeedText = (
   blocks: readonly unknown[],
   storefront: { readonly channel: string; readonly storefrontAppId: string },
   language = 'cs',
-): PublishedContentResponse => {
+  position = 7,
+) => {
   const subject = {
     moduleId: 'commerce.catalog',
     resourceId: variantId,
@@ -161,13 +162,13 @@ export const publishedFeedText = (
     tenantId,
   };
   const scope = { ...storefront, kind: 'STOREFRONT' };
-  return decodePublished({
+  const response = decodePublished({
     blocks,
     catalogVerification: 'NOT_VERIFIED_BY_CONTENT',
-    changePosition: 7,
-    ...refs(5),
+    changePosition: position,
+    ...refs(position),
     dependencies: noDependencies,
-    kind: 'PAGE',
+    kind: 'MARKETING_COPY',
     language,
     matchedTarget: scope,
     outcome: 'PUBLISHED',
@@ -177,6 +178,10 @@ export const publishedFeedText = (
     titleSubjects: [],
     use: { subject, useKey: 'product-feed-description' },
   });
+  if (response.outcome !== 'PUBLISHED') {
+    throw new Error('Expected published feed text');
+  }
+  return response;
 };
 
 export const unpublishedUse = (
