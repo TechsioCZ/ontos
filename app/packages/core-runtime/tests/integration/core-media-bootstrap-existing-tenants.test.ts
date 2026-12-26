@@ -114,6 +114,7 @@ import {
   createTemplateDatabase,
   dropDatabase,
   replacedDatabase,
+  scenarioMigrations,
   ScenarioTemplate,
 } from '../support/access-scenarios/database.ts';
 import { insertMembership, insertRoleWithCells, tenantScopeIdOf } from '../support/access-scenarios/scenario.ts';
@@ -332,7 +333,8 @@ interface Stage {
 /** What a case may ask of the platform beside the installation: files and processes of its own. */
 type PlatformServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner;
 
-// Only the empty, fully migrated schema is shared. Each installation still starts without tenants.
+// The migration creates a database-local scope key. Keep it out of the template and replay its
+// original initializer in each clone, before any runtime connection can use the database.
 const buildStageTemplate = Effect.gen(function* buildStageTemplate() {
   const { admin } = yield* loadDatabaseConnectionPair();
   const crypto = yield* SecureRandom.SecureRandom;
@@ -342,7 +344,8 @@ const buildStageTemplate = Effect.gen(function* buildStageTemplate() {
   yield* Effect.addFinalizer(() => dropDatabase(server, database));
   yield* Effect.scoped(
     makeTestPgClient(replacedDatabase(admin.connectionString, database), { maxConnections: 1 }).pipe(
-      Effect.flatMap(createTemplateDatabase),
+      Effect.tap(createTemplateDatabase),
+      Effect.flatMap((client) => client.unsafe('truncate trust.scope_sealing_keys')),
     ),
   );
   return { database };
@@ -369,6 +372,17 @@ const withStage = <Value, Failure>(
     const admin = yield* makeTestPgClient(replacedDatabase(connections.admin.connectionString, database), {
       maxConnections: 2,
     });
+    const [seedTrust, duplicate] = (yield* scenarioMigrations).filter((statement) =>
+      statement.includes('INSERT INTO trust.scope_sealing_keys'),
+    );
+    if (seedTrust === undefined || duplicate !== undefined) {
+      return yield* Effect.die(new Error('Expected exactly one scope sealing key initializer in the Core migrations'));
+    }
+    yield* admin.unsafe(seedTrust).pipe(Effect.orDie);
+    const [key] = yield* admin<{
+      readonly count: number;
+    }>`select count(*)::int as count from trust.scope_sealing_keys`.pipe(Effect.orDie);
+    expect(key?.count).toBe(1);
     const runtime = yield* makeTestPgClient(
       yield* route(replacedDatabase(connections.runtime.connectionString, database)),
       { maxConnections: 2 },
