@@ -225,11 +225,12 @@ const launchProof = (environment: Record<string, string>) => {
       '  test -s "$CORE_MEDIA_EVIDENCE_DIR/runs/$run.files" || exit 1',
       'done',
       '[ "$report" = "$OMIT_REPORT" ] && exit 0',
-      // Once both lanes run, one of them signals the proof itself: the parent of its lane's shell.
+      // Once both lanes run, one of them signals the proof itself, two shells above its lane's shell.
       'if [ -n "$INTERRUPT" ]; then',
+      '  echo "started $report"',
       '  echo "$$" >>"$PIDS"',
       '  while [ "$(wc -l <"$PIDS")" -lt 2 ]; do sleep 0.02; done',
-      '  [ "$report" = shell-e2e-1.report.json ] && kill "-$INTERRUPT" "$(ps -o ppid= -p "$PPID" | tr -d " ")"',
+      '  [ "$report" = shell-e2e-1.report.json ] && kill "-$INTERRUPT" "$(ps -o ppid= -p "$(ps -o ppid= -p "$PPID" | tr -d " ")" | tr -d " ")"',
       '  exec sleep 60',
       'fi',
       String.raw`printf '%s\n' "$@" | jq -Rn --argjson observations "$OBSERVATIONS" '`,
@@ -288,6 +289,7 @@ const launchProof = (environment: Record<string, string>) => {
     return {
       declared,
       launches: readFileSync(launches, 'utf-8').trim().split('\n'),
+      output: result.stdout.toString(),
       pids: existsSync(pids) ? readFileSync(pids, 'utf-8').trim().split('\n') : [],
       record,
       recorded,
@@ -397,9 +399,15 @@ it('stops both lanes and their test processes when the proof is interrupted', ()
     ['INT', 130],
     ['TERM', 143],
   ] as const) {
-    const { launches, pids, record, status } = launchProof({ INTERRUPT: signal, ONTOS_CI_ISOLATED_WORKERS: '2' });
+    const { launches, output, pids, record, status } = launchProof({
+      INTERRUPT: signal,
+      ONTOS_CI_ISOLATED_WORKERS: '2',
+    });
     expect(status).toBe(exitCode);
     expect(record).toBeUndefined();
+    // What each lane had printed stays in the step log.
+    expect(output).toContain('[lane 1] started shell-e2e-1.report.json');
+    expect(output).toContain('[lane 2] started shell-e2e-2.report.json');
     // One reset and one run per lane: no later suite started.
     expect(launches).toHaveLength(3);
     expect(pids).toHaveLength(2);

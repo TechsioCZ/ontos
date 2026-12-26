@@ -155,6 +155,12 @@ run_partition() {
   return "$status"
 }
 
+# Marks a lane's output in the step log while it runs. It outlives an interrupt to pass on the last lines.
+lane_output() {
+  trap '' INT TERM HUP
+  exec sed -u "s/^/[lane $1] /"
+}
+
 status=0
 if [[ "${ONTOS_CI_ISOLATED_WORKERS:-}" == 2 || "${ONTOS_CI_ISOLATED_WORKERS:-}" == 4 ]]; then
   # Each partition leads its own process group, so an interrupted proof can stop its test processes too.
@@ -171,15 +177,14 @@ if [[ "${ONTOS_CI_ISOLATED_WORKERS:-}" == 2 || "${ONTOS_CI_ISOLATED_WORKERS:-}" 
   trap 'stop_partitions 143' TERM
   trap 'stop_partitions 129' HUP
   set -m
-  run_partition 1 1 </dev/null >"$runs/lane-1.log" 2>&1 &
+  { run_partition 1 1 2>&1 | lane_output 1; } </dev/null &
   first=$!
-  run_partition 2 2 </dev/null >"$runs/lane-2.log" 2>&1 &
+  { run_partition 2 2 2>&1 | lane_output 2; } </dev/null &
   second=$!
   set +m
   wait "$first" || status=1
   wait "$second" || status=1
   trap - INT TERM HUP
-  cat "$runs/lane-1.log" "$runs/lane-2.log" || status=1
 else
   run_partition 1 1 || status=1
   run_partition 2 1 || status=1
