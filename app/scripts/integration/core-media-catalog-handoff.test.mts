@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import {
   ActiveApplicationCompositionSnapshotSchema,
@@ -15,12 +16,18 @@ import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { assert, expect, it } from 'effect-rstest';
-import { Config, Duration, Effect, FileSystem, Layer, Option, Redacted, Schema } from 'effect';
+import { assert, expect, it, rstest } from 'effect-rstest';
+import { Config, Duration, Effect, FileSystem, Layer, Option, Redacted, Schema, Stream } from 'effect';
 import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
 import type { HttpClientResponse } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
+import { parseS3ObjectStorageConfig } from '../../packages/core-runtime/src/media/s3-config.ts';
+import { makeS3ObjectStorage } from '../../packages/core-runtime/src/media/s3-object-storage.ts';
+import { deriveMediaStorageKey } from '../../packages/core-runtime/src/media/storage-key.ts';
+import { startS3FaultProxy } from '../../packages/core-runtime/tests/support/s3-fault-proxy.ts';
+import { startCoreMediaGatewayRelay } from './support/core-media-gateway-relay.mts';
+import type { CurrentFault } from './support/core-media-gateway-relay.mts';
 import { observeOutcome, observeOutcomes } from './support/core-media-observations.mts';
 
 import {
@@ -40,7 +47,13 @@ import {
  * The Product and its Product and Variant assignments are written by Catalog's own Actions.
  *
  * Fixtures, not a claim: identities, grants, module activation and API-key bindings are seeded as an install would, and
- * the requester's Catalog assertion comes from the Shell fixture's setup key.
+ * the requester's Catalog assertion comes from the Shell fixture's setup key. The second company and the company of one
+ * asset are rows written by SQL.
+ *
+ * CONTROLLED FAULT INJECTION, in the second half: Catalog reaches the Shell through a relay that can withhold, change or
+ * delay Core's answer, the Shell reaches the emulator through a relay that can cut one object's stat, and one stored
+ * object is overwritten outside every Core path. Outside a fault both relays forward unchanged. None of it is a real
+ * incident or a statement about a real provider, and neither relay accepts a store that is not on loopback.
  *
  * Not run without an emulator (`CORE_MEDIA_S3_*`): it is skipped, or fails under `D20_E2E_REQUIRED=1`. It needs the
  * built Catalog, Market Catalog and Shell artifacts. Market Catalog is only the Shell fixture's second enrolled module
@@ -50,6 +63,8 @@ import {
 const catalogApp = 'catalog';
 const marketApp = 'commerce-market-catalog';
 const catalogModule = 'commerce.catalog';
+const currentCapabilityKey = 'core.media.asset-current.read';
+/** Everything the person needs but the right to ask Core for Current, which is granted after its refusal was read. */
 const capabilityKeys = [
   'commerce.catalog.product.create',
   'commerce.catalog.catalog-media.assign',
@@ -57,7 +72,6 @@ const capabilityKeys = [
   'commerce.catalog.catalog-document-current.read',
   'core.media.asset.upload',
   'core.media.asset.confirm',
-  'core.media.asset-current.read',
 ];
 
 const services = NodeChildProcessSpawner.layer.pipe(
@@ -96,7 +110,7 @@ const AssignmentHistorySchema = Schema.Array(Schema.Struct({ resource: Schema.St
 const CurrentAnswerSchema = Schema.Struct({
   assignments: Schema.Array(
     Schema.Struct({
-      assignment: Schema.Struct({ resourceRef: AssetRefSchema }),
+      assignment: Schema.Struct({ resourceRef: AssetRefSchema, target: AssetRefSchema }),
       current: Schema.optionalKey(
         Schema.Struct({
           resourceRef: AssetRefSchema,
@@ -109,6 +123,11 @@ const CurrentAnswerSchema = Schema.Struct({
   ),
   setRevision: Schema.Int,
 });
+
+const currentPath = '/reads/catalog-document-current';
+const inCompany = (legalEntityId?: string) => (legalEntityId === undefined ? {} : { legalEntityId });
+/** Catalog's published problem for a Current read it cannot answer. */
+const RefusalSchema = Schema.Struct({ _tag: Schema.String, retryable: Schema.Boolean });
 
 /** One request that must succeed; a refusal fails the test with the step, the status and the answered body. */
 const accepted = Effect.fn('CoreMediaHandoff.accepted')(function* accepted<A, I, E, R>(
@@ -272,48 +291,59 @@ const catalogClient = Effect.fn('CoreMediaHandoff.catalogClient')(function* cata
   compositionRevision: string,
 ) {
   const client = yield* HttpClient.HttpClient;
-  const post = Effect.fn('CoreMediaHandoff.catalogPost')(function* post<A, I>(
+  /** The person's request, for the company they selected or, without one, for the whole tenant. */
+  const send = Effect.fn('CoreMediaHandoff.catalogSend')(function* send(
     path: string,
-    schema: Schema.Codec<A, I>,
     payload: Schema.Json,
-    idempotencyKey?: string,
+    { idempotencyKey, legalEntityId }: { readonly idempotencyKey?: string; readonly legalEntityId?: string } = {},
   ) {
-    const gateway = yield* shell.issueFixtureSetupGateway({ audience: catalogApp });
+    const gateway = yield* shell.issueFixtureSetupGateway(
+      legalEntityId === undefined ? { audience: catalogApp } : { audience: catalogApp, legalEntityId },
+    );
     const headers = {
       authorization: `Bearer ${gateway.token}`,
       'x-correlation-id': randomUUID(),
       'x-ontos-composition-revision': compositionRevision,
     };
-    return yield* accepted(
-      path,
-      schema,
-      client.post(`${origin}/catalog-api${path}`, {
-        body: yield* HttpBody.json(payload),
-        headers: idempotencyKey === undefined ? headers : { ...headers, 'idempotency-key': idempotencyKey },
-      }),
-    );
+    return yield* client.post(`${origin}/catalog-api${path}`, {
+      body: yield* HttpBody.json(payload),
+      headers: idempotencyKey === undefined ? headers : { ...headers, 'idempotency-key': idempotencyKey },
+    });
   });
-  return { post };
+  const post = <A, I>(
+    path: string,
+    schema: Schema.Codec<A, I>,
+    payload: Schema.Json,
+    options?: { readonly idempotencyKey?: string; readonly legalEntityId?: string },
+  ) => accepted(path, schema, send(path, payload, options));
+  return { post, send };
 });
 
 const available = (ref: WireRef) => ({
-  assigned: ref.resourceId,
+  assigned: ref,
   kind: 'AVAILABLE',
   revision: { resourceRef: ref, revision: 1 },
 });
-const without = (ref: WireRef, kind: string) => ({ assigned: ref.resourceId, kind, revision: null });
+const without = (ref: WireRef, kind: string) => ({ assigned: ref, kind, revision: null });
 
 /** What Catalog answered for one target, entry by entry: the kind, the revision and whether it is the assigned file. */
 const observeCurrent = (
   ctx: Parameters<typeof observeOutcome>[0],
   label: string,
   expected: readonly ReturnType<typeof available | typeof without>[],
-  observed: readonly {
-    readonly assigned: string;
-    readonly kind: string;
-    readonly revision: { readonly resourceRef: { readonly resourceId: string }; readonly revision: number } | null;
-  }[],
+  { assignments, target }: typeof CurrentAnswerSchema.Type & { readonly target: WireRef },
 ) => {
+  const observed = assignments.map(({ assignment, current, kind }) => ({
+    assigned: assignment.resourceRef,
+    kind,
+    revision: current ?? null,
+  }));
+  observeOutcomes(
+    ctx,
+    `${label}, assigned to requested target`,
+    expected.map(() => true),
+    assignments.map(({ assignment }) => isDeepStrictEqual(assignment.target, target)),
+  );
   observeOutcomes(
     ctx,
     `${label}, kind`,
@@ -332,15 +362,56 @@ const observeCurrent = (
     expected.map(() => true),
     observed.map(
       (entry, index) =>
-        entry.assigned === expected[index]?.assigned &&
-        (entry.revision === null || entry.revision.resourceRef.resourceId === entry.assigned),
+        isDeepStrictEqual(entry.assigned, expected[index]?.assigned) &&
+        (entry.revision === null || isDeepStrictEqual(entry.revision.resourceRef, entry.assigned)),
     ),
   );
   expect(observed).toEqual(expected);
 };
 
+/**
+ * The object store as the Shell reaches it: through a relay that can cut one object's requests. `replace` overwrites the
+ * stored bytes of an asset at the emulator itself, with an adapter that does not ask for create-only writes.
+ */
+const relayedStore = Effect.fn('CoreMediaHandoff.relayedStore')(function* relayedStore(tenantId: string) {
+  const settings = yield* Config.all({
+    CORE_MEDIA_S3_ACCESS_KEY_ID: Config.String('CORE_MEDIA_S3_ACCESS_KEY_ID'),
+    CORE_MEDIA_S3_ADDRESSING_STYLE: Config.String('CORE_MEDIA_S3_ADDRESSING_STYLE'),
+    CORE_MEDIA_S3_BUCKET: Config.String('CORE_MEDIA_S3_BUCKET'),
+    CORE_MEDIA_S3_ENDPOINT: Config.String('CORE_MEDIA_S3_ENDPOINT'),
+    CORE_MEDIA_S3_REGION: Config.String('CORE_MEDIA_S3_REGION'),
+    CORE_MEDIA_S3_SECRET_ACCESS_KEY: Config.String('CORE_MEDIA_S3_SECRET_ACCESS_KEY'),
+  });
+  const direct = yield* parseS3ObjectStorageConfig({ ...settings, CORE_MEDIA_S3_CONDITIONAL_CREATE: 'unsupported' });
+  // It refuses an upstream that is not on loopback, before anything is written.
+  const relay = yield* startS3FaultProxy(direct.endpoint);
+  const storage = yield* makeS3ObjectStorage(direct);
+  const keyOf = (mediaAssetId: string) => deriveMediaStorageKey({ mediaAssetId, tenantId });
+  return {
+    keyOf,
+    relay,
+    replace: (mediaAssetId: string, bytes: Uint8Array) =>
+      storage.put({
+        body: Stream.make(bytes),
+        contentType: 'application/octet-stream',
+        key: keyOf(mediaAssetId),
+      }),
+  };
+});
+
+/** The Shell child inherits this process's settings, so the store it is configured with is stubbed around its start. */
+const withShellStore = <A, FailureError, Services>(
+  endpoint: URL,
+  start: Effect.Effect<A, FailureError, Services>,
+): Effect.Effect<A, FailureError, Services> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => rstest.stubEnv('CORE_MEDIA_S3_ENDPOINT', endpoint.origin)),
+    () => start,
+    () => Effect.sync(() => rstest.unstubAllEnvs()),
+  );
+
 it.live(
-  "D20 handoff: Catalog's own document Current read is answered by Core through the real Shell receiver",
+  "D20 handoff: Catalog's own document Current read is answered by Core through the real Shell receiver (CONTROLLED FAULT INJECTION: gateway relay, store relay, out-of-band replacement)",
   (ctx) =>
     Effect.scoped(
       Effect.gen(function* realCatalogHandoff() {
@@ -351,8 +422,11 @@ it.live(
           // BLOCKED, not passed: the run is not configured with an object-store emulator.
           return yield* Effect.sync(() => ctx.skip());
         }
-        const [catalogPort] = yield* nativePortList(1);
+        const tenantId = randomUUID();
+        const store = yield* relayedStore(tenantId);
+        const [catalogPort, relayPort] = yield* nativePortList(2);
         assert.isDefined(catalogPort);
+        assert.isDefined(relayPort);
         const catalogOrigin = `http://127.0.0.1:${catalogPort}`;
         const { catalog, snapshot } = yield* publishedComposition(`${catalogOrigin}/`);
         const database = yield* makeIsolatedNativeDatabaseFixture({
@@ -361,21 +435,26 @@ it.live(
           purpose: 'implementation-1096-registered-workload-gateway',
         });
         const admin = yield* PgClient.make({ url: Redacted.make(database.connections.admin.connectionString) });
-        const shell = yield* makeApiKeyGatewayNativeFixture({
-          additionalRelaySources: [{ sourceAppId: catalogApp }],
-          ownedDatabase: database,
-          productionGate: true,
-          relaySource: { sourceAppId: marketApp },
-          snapshotJson: yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
-            snapshot,
-          ),
-        });
+        const shell = yield* withShellStore(
+          store.relay.origin,
+          makeApiKeyGatewayNativeFixture({
+            additionalRelaySources: [{ sourceAppId: catalogApp }],
+            ownedDatabase: database,
+            productionGate: true,
+            relaySource: { sourceAppId: marketApp },
+            snapshotJson: yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
+              snapshot,
+            ),
+          }),
+        );
+        const gateway = yield* startCoreMediaGatewayRelay({ port: relayPort, shellOrigin: shell.baseUrl });
 
-        const tenantId = randomUUID();
         const legalEntityId = randomUUID();
+        const otherLegalEntityId = randomUUID();
         const slug = `d20-handoff-${tenantId}`;
         yield* admin`insert into core.tenants(tenant_id,name,slug,status,default_locale) values(${tenantId},'D20 handoff fixture',${slug},'active','en')`;
         yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status) values(${legalEntityId},${tenantId},'D20 handoff company','CZ','D20-HANDOFF','active')`;
+        yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status) values(${otherLegalEntityId},${tenantId},'D20 handoff other company','CZ','D20-HANDOFF-OTHER','active')`;
         for (const moduleKey of [...snapshot.composition.modules.map(({ moduleId }) => moduleId), 'core.media']) {
           yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${moduleKey},'active')`;
         }
@@ -387,19 +466,22 @@ it.live(
           snapshot,
           tenantId,
         });
-        yield* grantTestTenantRoleAccess({
-          adminConnectionString: Redacted.make(database.connections.admin.connectionString),
-          holders: [{ capabilityKeys, principalId: person.principalId }],
-          legalEntityIds: [legalEntityId],
-          spiceDb: yield* liveFixtureSpiceDb(
-            yield* Config.all({
-              SPICEDB_CA_CERT: Config.String('SPICEDB_CA_CERT'),
-              SPICEDB_ENDPOINT: Config.String('SPICEDB_ENDPOINT'),
-              SPICEDB_PRESHARED_KEY: Config.Redacted('SPICEDB_PRESHARED_KEY'),
-            }),
-          ),
-          tenantId,
-        });
+        const spiceDb = yield* liveFixtureSpiceDb(
+          yield* Config.all({
+            SPICEDB_CA_CERT: Config.String('SPICEDB_CA_CERT'),
+            SPICEDB_ENDPOINT: Config.String('SPICEDB_ENDPOINT'),
+            SPICEDB_PRESHARED_KEY: Config.Redacted('SPICEDB_PRESHARED_KEY'),
+          }),
+        );
+        const grant = (keys: readonly string[]) =>
+          grantTestTenantRoleAccess({
+            adminConnectionString: Redacted.make(database.connections.admin.connectionString),
+            holders: [{ capabilityKeys: keys, principalId: person.principalId }],
+            legalEntityIds: [legalEntityId, otherLegalEntityId],
+            spiceDb,
+            tenantId,
+          });
+        yield* grant(capabilityKeys);
 
         const owner = yield* startProductOwner({
           artifacts: yield* buildProductOwner(catalog),
@@ -418,7 +500,7 @@ it.live(
             ONTOS_GATEWAY_ISSUER: shell.issuer,
             ONTOS_GATEWAY_MODULE_API_KEY: Redacted.value(catalogCredential),
             ONTOS_GATEWAY_PUBLIC_JWKS: shell.publicJwks,
-            ONTOS_SHELL_GATEWAY_BASE_URL: `${shell.baseUrl}/shell-super-app-api`,
+            ONTOS_SHELL_GATEWAY_BASE_URL: `${gateway.origin}/shell-super-app-api`,
           },
           port: catalogPort,
           prefix: '/catalog-api',
@@ -434,12 +516,16 @@ it.live(
         const unknown = { ...ready, resourceId: randomUUID() };
 
         const catalogApi = yield* catalogClient(shell, catalogOrigin, snapshot.composition.revision);
-        const created = yield* catalogApi.post(
-          '/catalog/actions/create-product',
-          CreatedProductSchema,
-          { name: 'D20 handoff product' },
-          'd20-handoff-product',
-        );
+        const createProduct = (name: string) =>
+          catalogApi.post(
+            '/catalog/actions/create-product',
+            CreatedProductSchema,
+            { name },
+            {
+              idempotencyKey: name.replaceAll(' ', '-'),
+            },
+          );
+        const created = yield* createProduct('D20 handoff product');
         const { productRef } = created.product;
         const variantRef = {
           moduleId: catalogModule,
@@ -467,23 +553,24 @@ it.live(
               resourceRef,
               subjectRef,
             },
-            `d20-handoff-assign-${assignmentId}`,
+            { idempotencyKey: `d20-handoff-assign-${assignmentId}` },
           );
-        const originalAssignmentId = randomUUID();
-        yield* assign(productRef, ready, 1, { assignmentId: originalAssignmentId });
-        yield* assign(productRef, pending, 2);
-        yield* assign(productRef, unknown, 3);
-        yield* assign(variantRef, pending, 1);
-
-        const current = (target: WireRef) =>
-          catalogApi.post('/reads/catalog-document-current', CurrentAnswerSchema, { target }).pipe(
-            Effect.map(({ assignments }) =>
-              assignments.map(({ assignment, current: revision, kind }) => ({
-                assigned: assignment.resourceRef.resourceId,
-                kind,
-                revision: revision ?? null,
-              })),
-            ),
+        const remove = (subjectRef: WireRef, assignmentId: string, expectedSetRevision: number) =>
+          catalogApi.post(
+            '/catalog/actions/remove-catalog-media',
+            AssignedSchema,
+            {
+              assignmentId,
+              evidenceRefs: [],
+              expectedSetRevision,
+              reason: 'D20 handoff replacement',
+              subjectRef,
+            },
+            { idempotencyKey: `d20-handoff-remove-${assignmentId}` },
+          );
+        const current = (target: WireRef, selectedCompany?: string) =>
+          catalogApi.post(currentPath, CurrentAnswerSchema, { target }, inCompany(selectedCompany)).pipe(
+            Effect.map((answer) => ({ ...answer, target })),
             Effect.catchTag('HandoffStepRefused', (refused) =>
               owner.diagnostic.pipe(
                 Effect.flatMap((diagnostic) =>
@@ -493,13 +580,48 @@ it.live(
             ),
           );
         const delegated = shell.gatewayDiagnostics().pipe(Effect.map((outcomes) => outcomes.length));
+        const readProduct = Effect.fn('CoreMediaHandoff.readProduct')(function* readProduct(
+          label: string,
+          expected: readonly number[],
+        ) {
+          const before = yield* delegated;
+          const { statuses, value } = yield* gateway.during(undefined, current(productRef));
+          const issued = (yield* shell.gatewayDiagnostics()).slice(before);
+          observeOutcomes(
+            ctx,
+            `${label}, delegation`,
+            expected.map(() => 200),
+            issued.map(({ status }) => status),
+          );
+          expect(issued).toEqual(expected.map(() => ({ problem: 'success', status: 200 })));
+          observeOutcomes(ctx, `${label}, Core Current`, expected, statuses);
+          return value;
+        });
+        // Nothing is assigned yet: Catalog has no reason to ask Core.
+        observeCurrent(ctx, 'product with no assignment', [], yield* readProduct('empty set', []));
+
+        const originalAssignmentId = randomUUID();
+        yield* assign(productRef, ready, 1, { assignmentId: originalAssignmentId });
+        yield* assign(productRef, pending, 2);
+        yield* assign(productRef, unknown, 3);
+        yield* assign(variantRef, pending, 1);
+
+        // The person may read Catalog's assignments but not ask Core for Current: every file is forbidden, none absent.
+        observeCurrent(
+          ctx,
+          'product without the Current right',
+          [without(ready, 'FORBIDDEN'), without(pending, 'FORBIDDEN'), without(unknown, 'FORBIDDEN')],
+          yield* readProduct('before Current grant', [403]),
+        );
+        yield* grant([currentCapabilityKey]);
+
         const delegatedBefore = yield* delegated;
 
         observeCurrent(
           ctx,
           'product before storage',
           [available(ready), without(pending, 'CURRENT_UNVERIFIED'), without(unknown, 'ABSENT')],
-          yield* current(productRef),
+          yield* readProduct('after Current grant', [200]),
         );
         observeCurrent(
           ctx,
@@ -532,18 +654,7 @@ it.live(
         expect(delegations).toEqual(Array.from({ length: 5 }, () => ({ problem: 'success', status: 200 })));
 
         // Replacing is Catalog's own explicit choice: remove the old assignment, then assign the new file.
-        const removed = yield* catalogApi.post(
-          '/catalog/actions/remove-catalog-media',
-          AssignedSchema,
-          {
-            assignmentId: originalAssignmentId,
-            evidenceRefs: [],
-            expectedSetRevision: 3,
-            reason: 'D20 handoff replacement',
-            subjectRef: productRef,
-          },
-          `d20-handoff-remove-${originalAssignmentId}`,
-        );
+        const removed = yield* remove(productRef, originalAssignmentId, 3);
         yield* assign(productRef, replacement, 1, { expectedSetRevision: removed.setRevision });
         observeCurrent(
           ctx,
@@ -581,6 +692,133 @@ it.live(
           'replaced file in Core',
           ['ready'],
           kept.map((row) => String(row['status'])),
+        );
+
+        // A second Product for the other companies and the faults: one company-less file and one of the other company.
+        const foreignBytes = new TextEncoder().encode('D20 handoff: the document of the other company');
+        const foreign = yield* media.reserve(foreignBytes, 'other-company');
+        yield* media.store(foreign.resourceId, foreignBytes);
+        yield* admin`update core.media_assets set legal_entity_id = ${otherLegalEntityId}
+          where tenant_id = ${tenantId} and media_asset_id = ${foreign.resourceId}`;
+        const second = yield* createProduct('D20 handoff second product');
+        const secondRef = second.product.productRef;
+        yield* assign(secondRef, pending, 1);
+        const foreignAssignmentId = randomUUID();
+        yield* assign(secondRef, foreign, 2, { assignmentId: foreignAssignmentId });
+        const both = [available(pending), available(foreign)];
+
+        // The selected company narrows what Core answers: another company's file looks like one that never existed.
+        observeCurrent(ctx, 'no company selected', both, yield* current(secondRef));
+        observeCurrent(
+          ctx,
+          'the first company selected',
+          [available(pending), without(foreign, 'ABSENT')],
+          yield* current(secondRef, legalEntityId),
+        );
+        observeCurrent(ctx, 'the other company selected', both, yield* current(secondRef, otherLegalEntityId));
+
+        // CONTROLLED FAULT INJECTION between Catalog and the Shell. Each fault must have hit exactly one Current call.
+        const underFault = Effect.fn('CoreMediaHandoff.underFault')(function* underFault<A, FailureError, Services>(
+          label: string,
+          fault: CurrentFault,
+          read: Effect.Effect<A, FailureError, Services>,
+        ) {
+          const { injected, originals, statuses, value } = yield* gateway.during(fault, read);
+          observeOutcomes(ctx, `${label}, Core Current`, fault.kind === 'outage' ? [] : [200], statuses);
+          if (fault.kind !== 'outage') {
+            const entries = both.map(({ assigned, kind, revision }) => ({
+              current: revision,
+              kind,
+              resourceRef: assigned,
+            }));
+            observeOutcome(ctx, `${label}, both original entries`, true, isDeepStrictEqual(originals, [entries]));
+          }
+          observeOutcomes(ctx, `${label}, injected fault`, [fault.kind], injected);
+          return value;
+        });
+        /** The read is refused as a whole: Catalog's own retryable 503, and no file in the answer. */
+        const observeRefused = Effect.fn('CoreMediaHandoff.observeRefused')(function* observeRefused(
+          label: string,
+          fault: CurrentFault,
+        ) {
+          const refused = yield* underFault(
+            label,
+            fault,
+            Effect.gen(function* refusedRead() {
+              const response = yield* catalogApi.send(currentPath, { target: secondRef });
+              return { body: yield* response.text, status: response.status };
+            }),
+          );
+          observeOutcome(ctx, `${label}, status`, 503, refused.status);
+          const problem = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(RefusalSchema))(refused.body);
+          observeOutcome(ctx, `${label}, problem`, 'CatalogDocumentCurrentUnavailableProblem', problem._tag);
+          observeOutcome(ctx, `${label}, retryable`, true, problem.retryable);
+          observeOutcome(
+            ctx,
+            `${label}, names a file`,
+            false,
+            [ready, pending, replacement, foreign].some(({ resourceId }) => refused.body.includes(resourceId)),
+          );
+        });
+
+        yield* observeRefused('Core unreachable', { kind: 'outage' });
+        observeCurrent(ctx, 'after the outage', both, yield* current(secondRef));
+        yield* observeRefused('one entry missing', { change: (entries) => entries.slice(0, 1), kind: 'change_answer' });
+        // Keep the wire answer internally consistent, but substitute a different asset or the same id in another tenant.
+        for (const [label, change] of [
+          ['one entry of another file', { resourceId: ready.resourceId }],
+          ['same id in another tenant', { tenantId: randomUUID() }],
+        ] as const) {
+          const answer = yield* underFault(
+            label,
+            {
+              change: ([first, secondEntry]) => {
+                assert.isDefined(first);
+                assert.isDefined(secondEntry);
+                const other = { ...secondEntry.resourceRef, ...change };
+                return [
+                  first,
+                  { current: { resourceRef: other, revision: 1 }, kind: 'AVAILABLE' as const, resourceRef: other },
+                ];
+              },
+              kind: 'change_answer',
+            },
+            current(secondRef),
+          );
+          observeCurrent(ctx, label, [available(pending), without(foreign, 'RESOURCE_MISMATCH')], answer);
+        }
+
+        // Catalog's own Action removes the second file after Core answered and before Catalog has the answer. That answer
+        // still covers the file that is left, so only Catalog's check of the set revision can refuse the read.
+        yield* observeRefused('set changed during the read', {
+          kind: 'before_delivery',
+          run: remove(secondRef, foreignAssignmentId, 2).pipe(Effect.orDie, Effect.asVoid),
+        });
+        const fresh = yield* current(secondRef);
+        observeOutcome(ctx, 'after the changed set, set revision', 3, fresh.setRevision);
+        observeCurrent(ctx, 'after the changed set', [available(pending)], fresh);
+        yield* assign(secondRef, foreign, 2, { expectedSetRevision: 3 });
+
+        // CONTROLLED FAULT INJECTION at the store: one object's stat is cut, then another object is overwritten.
+        store.relay.setRules([
+          { fault: { kind: 'reset-before' }, method: 'HEAD', pathIncludes: store.keyOf(foreign.resourceId), times: 50 },
+        ]);
+        const cut = yield* current(secondRef);
+        store.relay.setRules([]);
+        observeOutcome(
+          ctx,
+          'store cut for one file, injected',
+          true,
+          store.relay.injected().some(({ fault, method }) => fault === 'reset-before' && method === 'HEAD'),
+        );
+        observeCurrent(ctx, 'store cut for one file', [available(pending), without(foreign, 'UNAVAILABLE')], cut);
+        observeCurrent(ctx, 'after the store cut', both, yield* current(secondRef));
+        yield* store.replace(foreign.resourceId, foreignBytes.toReversed());
+        observeCurrent(
+          ctx,
+          'stored content replaced',
+          [available(pending), without(foreign, 'CURRENT_UNVERIFIED')],
+          yield* current(secondRef),
         );
         return yield* Effect.void;
       }),

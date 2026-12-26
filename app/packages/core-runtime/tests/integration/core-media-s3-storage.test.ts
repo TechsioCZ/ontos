@@ -19,7 +19,7 @@ import { TenantMediaAssetKeySchema } from '../../src/media/identity.ts';
 import { ObjectStorage, ObjectStorageObjectMissing, ObjectStorageServerError } from '../../src/media/object-storage.ts';
 import type { ObjectStorageFailure, ObjectStorageService } from '../../src/media/object-storage.ts';
 import type { S3ObjectStorageConfigValue } from '../../src/media/s3-config.ts';
-import { makeS3ObjectStorage } from '../../src/media/s3-object-storage.ts';
+import { makeS3ObjectStorage, partSizeFor } from '../../src/media/s3-object-storage.ts';
 import { EMPTY_PAYLOAD_SHA256, signS3Request } from '../../src/media/s3-signing.ts';
 import { deriveMediaDisposalMarkerKey, deriveMediaStorageKey } from '../../src/media/storage-key.ts';
 import type { MediaStorageKey } from '../../src/media/storage-key.ts';
@@ -148,6 +148,32 @@ const unfinishedUploadKeys = Effect.fn('S3IntegrationTest.unfinishedUploads')(fu
   expect(text).toContain('<ListMultipartUploadsResult');
   return [...text.matchAll(/<Key>(?<key>[^<]+)<\/Key>/gu)].map((match) => match.groups?.['key'] ?? '');
 });
+
+/** A duplicate single PUT also yields ObjectStorageObjectExists. Observe the actual parts and completion. */
+const observeMultipart = (key: MediaStorageKey) => {
+  const parts: number[] = [];
+  const completions: boolean[] = [];
+  let uploadId: string | undefined;
+  const tap = HttpClient.tap(({ request, status, url }) =>
+    Effect.sync(() => {
+      const { pathname, searchParams } = new URL(url);
+      const id = searchParams.get('uploadId');
+      if (id === null || !pathname.endsWith(`/${key}`)) {
+        return;
+      }
+      uploadId ??= id;
+      if (request.method === 'PUT' && status === 200) {
+        expect(id === uploadId).toBe(true);
+        expect(searchParams.get('partNumber')).toBe(String(parts.length + 1));
+        parts.push(Predicate.isTagged(request.body, 'Uint8Array') ? request.body.body.byteLength : 0);
+      }
+      if (request.method === 'POST') {
+        completions.push(id === uploadId && request.headers['if-none-match'] === '*');
+      }
+    }),
+  );
+  return { completions, parts, tap };
+};
 
 const withProxy = <Value, Failure, Requirement>(
   ctx: { readonly skip: () => void },
@@ -308,15 +334,20 @@ for (const provider of s3Providers) {
         Effect.gen(function* createOnlyMultipart() {
           const base = yield* s3ProviderConfig(ctx);
           const on = yield* s3EvidenceName;
-          const storage = yield* storageFor(base);
           const key = yield* freshKey;
+          const partSize = partSizeFor(base.partSizeBytes);
+          const size = partSize + MIB;
+          const { completions, parts, tap } = observeMultipart(key);
+          const storage = yield* storageFor(base).pipe(Effect.updateService(HttpClient.HttpClient, tap));
           const first = encoder.encode('first and confirmed');
           yield* storage.put({ body: Stream.make(first), byteSize: first.byteLength, contentType: 'text/plain', key });
           yield* spaceSameKeyWrites;
-          const refused = yield* failureOf(
-            storage.put({ body: patterned(6 * MIB, MIB), byteSize: 6 * MIB, contentType: 'text/plain', key }),
-          );
-          observeOutcome(ctx, `multipart write to a stored key, ${on}`, 'ObjectStorageObjectExists', tagOf(refused));
+          const outcome = yield* storage
+            .put({ body: patterned(size, MIB), byteSize: size, contentType: 'text/plain', key })
+            .pipe(Effect.match({ onFailure: tagOf, onSuccess: () => 'STORED' }));
+          observeOutcomes(ctx, `accepted part sizes in bytes, ${on}`, [partSize, MIB], parts);
+          observeOutcomes(ctx, `conditional multipart completion, ${on}`, [true], completions);
+          observeOutcome(ctx, `multipart write to a stored key, ${on}`, 'ObjectStorageObjectExists', outcome);
           observeContent(
             ctx,
             `object after the multipart write, ${on}`,
