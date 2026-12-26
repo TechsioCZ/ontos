@@ -40,6 +40,7 @@ import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
 import {
   installedModuleKeysOf,
   reconcileStageContextBootstraps,
+  STAGE_MODULE_KEY,
 } from '@app/core-runtime/install/stage-context-bootstrap';
 import type { StageTenantBootstrap } from '@app/core-runtime/install/stage-context-bootstrap';
 import { ObjectStorage, loadS3ObjectStorageConfig, makeS3ObjectStorage } from '@app/core-runtime/media/edge';
@@ -195,7 +196,7 @@ const required = <Value>(value: Value | undefined, what: string): Effect.Effect<
 // The people of a tenant
 // ---------------------------------------------------------------------------------------------
 
-const rosterOf = (tenantId: string, label: string, installDeployedModules: boolean) =>
+const rosterOf = (tenantId: string, label: string) =>
   Effect.gen(function* makeRoster() {
     const crypto = yield* SecureRandom.SecureRandom;
     const actors = new Map<string, E2eActor>();
@@ -222,14 +223,15 @@ const rosterOf = (tenantId: string, label: string, installDeployedModules: boole
       tenant: {
         defaultLocale: 'cs',
         displayName: `E2E ${label} tenant`,
-        installDeployedModules,
+        // Even a Core-only world installs its exact composition. Otherwise stage falls back to Party Registry.
+        installDeployedModules: true,
         legalEntity: {
           legalEntityId: yield* crypto.uuidV4(),
           legalName: `E2E ${label} s.r.o.`,
           registrationCountry: 'CZ',
           registrationNumber: `E2E-${tenantId.slice(-8)}`,
         },
-        moduleKey: 'party.registry',
+        moduleKey: STAGE_MODULE_KEY,
         moduleStateId: yield* crypto.uuidV4(),
         slug: `e2e-${label}-${tenantId.slice(-8)}`,
         tenantId,
@@ -935,15 +937,11 @@ export const withMediaE2eWorld = <Value, Failure>(
 
       const tenantId = yield* crypto.uuidV4();
       const foreignTenantId = yield* crypto.uuidV4();
-      // Publishing the owner's capabilities alone does not activate its module for a tenant.
-      const installDeployedModules = installed.contracts.length > 0;
-      const roster = yield* rosterOf(tenantId, 'own', installDeployedModules);
-      const foreignRoster = yield* rosterOf(foreignTenantId, 'foreign', installDeployedModules);
-      // Publish the whole fixture composition for both tenants. The workspace artifact also lists
-      // unrelated deployments whose roles would otherwise be projected on every media command.
-      const moduleKeys = new Set(
-        installedModuleKeysOf([roster.bootstrap.tenant.moduleKey, 'shell-super-app', ...installed.moduleIds], catalog),
-      );
+      const roster = yield* rosterOf(tenantId, 'own');
+      const foreignRoster = yield* rosterOf(foreignTenantId, 'foreign');
+      // Both owners receive the whole release. Each grant reprojects it, so publish only Core, Shell and the
+      // scenario's deployed modules, just as the stage install does for the tenants.
+      const moduleKeys = new Set(installedModuleKeysOf(['shell-super-app', ...installed.moduleIds], catalog));
       const modules = catalog.filter(({ moduleId }) => moduleKeys.has(moduleId));
       // The real install path: identity rows, the derived `core.media` installation row and the owner's access.
       yield* reconcileStageContextBootstraps(
