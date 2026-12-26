@@ -16,6 +16,14 @@ if [[ "${1:-}" == --task ]]; then
   TIMEFORMAT="Suite CPU: task=$task user=%3Us system=%3Ss"
   time bash "${BASH_SOURCE[0]}" --execute "$task" || status=$?
   echo "Suite wall time: $((SECONDS - started))s slot=$ONTOS_CI_WORKER_SLOT task=$task status=$status"
+  if [[ "$status" != 0 && -n "${ONTOS_CI_ISOLATED_WORKERS:-}" ]]; then
+    # The next task empties this engine and the job removes it, so its last words are only readable here.
+    engine="ontos-ci-spicedb-$ONTOS_CI_WORKER_SLOT"
+    docker inspect --format \
+      "Engine $engine: status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} started={{.State.StartedAt}} finished={{.State.FinishedAt}} error={{.State.Error}}" \
+      "$engine" || true
+    { docker logs --timestamps "$engine" 2>&1 || true; } | awk '!/"level":"info"/' | tail -n 200
+  fi
   exit "$status"
 fi
 

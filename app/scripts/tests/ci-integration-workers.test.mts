@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -365,6 +365,50 @@ it('gives every task an empty engine as well as an empty database, and waits unt
     expect(engineCalls[0]).toBe('restart -t 0 ontos-ci-spicedb-2');
     expect(engineCalls.slice(1)).toHaveLength(2);
     expect(engineCalls.slice(1).every((call) => call.startsWith('exec ontos-ci-spicedb-2 '))).toBe(true);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+it('prints the state and the warnings of the engine a failed task ran against', () => {
+  // Run 51975870228: an engine went away 12 s after it started, and nothing kept its last words.
+  const directory = mkdtempSync(path.join(tmpdir(), 'ontos-engine-diagnostics-'));
+  const executables = {
+    docker: [
+      '#!/bin/sh',
+      'case "$*" in',
+      '  inspect*ontos-ci-spicedb-2) echo "status=exited exit=2" ;;',
+      String.raw`  logs*ontos-ci-spicedb-2) printf "%s\n" "{\"level\":\"info\"}" "fatal error: the last words" >&2 ;;`,
+      'esac',
+      '',
+    ],
+    mise: ['#!/bin/sh', 'exit "$LAUNCH_STATUS"', ''],
+  };
+  for (const [name, lines] of Object.entries(executables)) {
+    writeFileSync(path.join(directory, name), lines.join('\n'));
+    chmodSync(path.join(directory, name), 0o755);
+  }
+  const outputOf = (launchStatus: string) =>
+    spawnSync('/bin/bash', [integrationSuitesScript, '--task', './verticals/pricing'], {
+      cwd: fileURLToPath(new URL('../../', import.meta.url)),
+      env: {
+        LAUNCH_STATUS: launchStatus,
+        ONTOS_CI_ISOLATED_WORKERS: '2',
+        ONTOS_CI_WORKER_SLOT: '1',
+        PATH: `${directory}:${testPath}`,
+        POSTGRES_DB: 'ontos_ci',
+        POSTGRES_USER: 'ci_admin',
+      },
+    });
+  try {
+    const failed = outputOf('9');
+    expect(failed.status).toBe(9);
+    expect(failed.stdout.toString()).toContain('status=exited exit=2');
+    expect(failed.stdout.toString()).toContain('fatal error: the last words');
+    expect(failed.stdout.toString()).not.toContain('"level":"info"');
+    const passed = outputOf('0');
+    expect(passed.status).toBe(0);
+    expect(passed.stdout.toString()).not.toContain('fatal error: the last words');
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
