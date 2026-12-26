@@ -48,6 +48,7 @@
     "@app/pricing-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@app/tax": "workspace:*",
+    "@app/tax-contracts": "workspace:*",
     "@effect/opentelemetry": "4.2.1",
     "@effect/platform-node": "4.2.1",
     "@effect/sql-pg": "4.2.1",

@@ -7,7 +7,11 @@
  * the seller's place from Core with TAX's own place rules, its own Launch eligibility and its own clock. The Delivery
  * Destination and the Invoice Recipient are not material to this preview (the final Tax is decided again at commitment).
  * What it decided is one of four answers that stay apart: a verified zero (Tax decided zero), an unsupported case, an
- * outage and a missing fact. Shipping is not part of it; an unknown Delivery Offer is neither a zero nor a blocker.
+ * outage and a missing fact. Without a selected Delivery Offer it is the merchandise alone: an unknown Delivery Offer is
+ * neither a zero nor a blocker. With one, the Delivery handoff of its shipping (#1966) is evaluated too; TAX has no Delivery
+ * verification of it yet, so it is the one caller-supplied family and the answer is then not verified for readiness. The
+ * purchase is bound to a Retail customer, a Counterparty or a Guest, each checked against the subject Pricing verified
+ * (#2392); every input TAX used is stated with its origin (#2393).
  */
 import type { IsPurchaseCandidateAdmitted } from '../persistence/purchase-candidate-admission-persistence.ts';
 import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
@@ -25,11 +29,14 @@ import type { CatalogTaxCategoryAnswer, SellerPlaceAnswer } from '../integration
 import type {
   PurchasePurposeDisplayMode,
   PurchasePurposeTaxInput,
+  PurchasePurposeTaxProvenance,
   PurchasePurposeTaxResponse,
   PurchasePurposeTaxVerificationResponse,
 } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
+import { guestPurchaseRefOf } from '@app/tax-contracts/domain/guest-purchase-binding';
 import type {
   TaxEvaluationResponseContract,
+  TaxForeignEvidenceOrigin,
   TaxSupportedCaseEligibility,
 } from '@app/tax-contracts/domain/tax-evaluation-contracts';
 import { taxEvaluationIsOwnerVerified } from '@app/tax-contracts/domain/tax-evaluation-contracts';
@@ -241,15 +248,40 @@ const isVerifiedCounterparty = (claimed: PricingDecisionSubject, verified: Verif
   claimed.authorizationSubject.kind === 'COUNTERPARTY' &&
   claimed.authorizationSubject.counterpartyRef.resourceId === verified.subjectResourceId;
 
-/** The purchasing subject TAX is told must be the kind and the Counterparty the verified subject is, never another. */
-const purchasingSubjectAgrees = (request: Candidate, verified: VerifiedSubject, counterparty: boolean): boolean =>
+/**
+ * The purchaser TAX is told must be the very subject Pricing verified, never another (#2391, #2392): the same Counterparty,
+ * the same Retail profile, or the same Guest continuity. A Guest is bound by TAX's own reference of the verified Guest
+ * session in the trusted Tenant and Selling Legal Entity, derived here again: a session reference stated as a customer, a
+ * Guest reference of another session or company, and a Guest claimed for a signed-in subject (or the reverse) are each
+ * another purchase. `None` is an outage of TAX's own digest, never a refusal.
+ */
+const purchaserAgrees = (
+  request: Candidate,
+  verified: VerifiedSubject,
+  counterparty: boolean,
+  trusted: PurchasePurposeTaxTrustedScope,
+): Effect.Effect<Option.Option<boolean>> =>
   Match.value(request.tax.purchase.purchasingSubject).pipe(
-    Match.tag(
-      'COUNTERPARTY',
-      ({ counterpartyRef }) =>
-        counterparty && verified.kind === 'PROFILE' && counterpartyRef === verified.subjectResourceId,
+    Match.tag('COUNTERPARTY', ({ counterpartyRef }) =>
+      Effect.succeedSome(counterparty && verified.kind === 'PROFILE' && counterpartyRef === verified.subjectResourceId),
     ),
-    Match.tag('RETAIL_CUSTOMER', () => !counterparty),
+    Match.tag('RETAIL_CUSTOMER', ({ purchasingSubjectRef }) =>
+      Effect.succeedSome(
+        !counterparty && verified.kind === 'PROFILE' && purchasingSubjectRef === verified.subjectResourceId,
+      ),
+    ),
+    Match.tag('GUEST', ({ guestPurchaseRef }) =>
+      verified.kind === 'GUEST'
+        ? guestPurchaseRefOf({
+            guestSessionRef: verified.guestSessionRef,
+            sellingLegalEntityRef: trusted.legalEntityId,
+            tenantId: trusted.tenantId,
+          }).pipe(
+            Effect.map((expected) => Option.some(expected === guestPurchaseRef)),
+            Effect.orElseSucceed(() => Option.none<boolean>()),
+          )
+        : Effect.succeedSome(false),
+    ),
     Match.exhaustive,
   );
 
@@ -487,10 +519,20 @@ const evaluationRequestOf = (
         purchase: request.tax.purchase,
         taxRelevantTime,
       };
-      return catalog.length === 0 ? base : { ...base, catalog };
+      const { shipping } = request.tax;
+      const withShipping = shipping === undefined ? base : { ...base, shipping };
+      return catalog.length === 0 ? withShipping : { ...withShipping, catalog };
     }),
   );
 };
+
+/**
+ * The origin TAX states for its evaluation: every family TAX fetched or verified itself is owner-verified, and the shipping
+ * of a Delivery handoff is not, because TAX has no Delivery verification of it yet (#2393, #1966). One caller-supplied
+ * family makes the whole evaluation caller-supplied: it is never promoted by a label.
+ */
+const evaluationOriginOf = (request: Candidate): TaxForeignEvidenceOrigin =>
+  request.tax.shipping === undefined ? 'OWNER_VERIFIED' : 'CALLER_SUPPLIED_UNVERIFIED';
 
 type MissingFact = Extract<PurchasePurposeTaxResponse, { readonly status: 'MISSING_FACT' }>['fact'];
 
@@ -551,24 +593,124 @@ const displayModeOf = (
   return Option.match(buyer, { onNone: () => 'GROSS' as const, onSome: displayOfDeclared });
 };
 
-const evidenceRefOf = (request: Candidate, displayMode: PurchasePurposeDisplayMode, tax: Taxed['tax']): string =>
-  `tax:merchandise:${computeCanonicalValueHash({
+/**
+ * What TAX decided, as its reference: for this purchaser, so two Guests with the same lines and price never share one
+ * (#2392). The shipping source is part of it only when the answer includes shipping.
+ */
+const evidenceRefOf = (request: Candidate, displayMode: PurchasePurposeDisplayMode, tax: Taxed['tax']): string => {
+  const decided = {
     candidateDigest: request.pricing.candidateDigest,
     displayMode,
     pricingTermsRef: request.pricing.termsRef,
+    purchaser: request.tax.purchase.purchasingSubject,
     tax,
     tenantId: request.pricing.decision.tenantId,
-  })}`;
+  };
+  const { shippingSourceRef } = request.tax.purchase;
+  return `tax:merchandise:${computeCanonicalValueHash(
+    shippingSourceRef === undefined ? decided : { ...decided, shippingSourceRef },
+  )}`;
+};
 
 /**
- * Every foreign family of the answer is owner-verified: the Pricing terms with Pricing, the tax category with Catalog, the
- * seller's place with Core, and the eligibility is TAX's own decision. A caller states none of them.
+ * Where each foreign family of the answer came from: the Pricing terms with Pricing, the tax category with Catalog, the
+ * seller's place with Core, and the eligibility is TAX's own decision, so a caller states none of them. The shipping of a
+ * Delivery handoff, when present, is caller-supplied until Delivery verifies it for TAX (#1966).
  */
-const evidenceOrigins: Taxed['evidenceOrigins'] = {
-  catalog: 'OWNER_VERIFIED',
-  eligibility: 'OWNER_VERIFIED',
-  pricing: 'OWNER_VERIFIED',
-  sellerPlace: 'OWNER_VERIFIED',
+const evidenceOriginsOf = (request: Candidate): Taxed['evidenceOrigins'] => {
+  const owned = {
+    catalog: 'OWNER_VERIFIED',
+    eligibility: 'OWNER_VERIFIED',
+    pricing: 'OWNER_VERIFIED',
+    sellerPlace: 'OWNER_VERIFIED',
+  } as const;
+  return request.tax.shipping === undefined ? owned : { ...owned, shipping: 'CALLER_SUPPLIED_UNVERIFIED' };
+};
+
+const isZeroExact = ({ numerator }: { readonly numerator: string }): boolean => /^-?0+$/u.test(numerator);
+
+/** The shipping TAX evaluated, as the Delivery handoff states it, with its zero stated as zero. */
+const shippingProvenanceOf = (
+  shipping: NonNullable<PurchasePurposeTaxInput['shipping']>,
+  origin: Taxed['evidenceOrigins']['catalog'],
+): Option.Option<NonNullable<PurchasePurposeTaxProvenance['shipping']>> =>
+  Match.value(shipping.source).pipe(
+    Match.tag('CURRENT', ({ amount, shippingSourceRef }) =>
+      Option.some({
+        affectedOccurrenceIds: shipping.affectedOccurrenceIds,
+        amountBasis: amount.amountBasis,
+        origin,
+        owner: 'commerce.delivery' as const,
+        shippingSourceRef,
+        zeroAmount: isZeroExact(amount.amount),
+      }),
+    ),
+    Match.tag('NOT_ESTABLISHED', () => Option.none()),
+    Match.exhaustive,
+  );
+
+/** Every input of this evaluation with its owner, origin, reference and revision, bound to the one candidate (#2393). */
+const provenanceOf = (
+  request: Candidate,
+  evaluation: TaxEvaluationRequest,
+  origins: Taxed['evidenceOrigins'],
+): PurchasePurposeTaxProvenance => {
+  const { eligibility } = evaluation;
+  const seller = Match.value(evaluation.places.sellingLegalEntity).pipe(
+    Match.tag('OWNER_RESOLVED', ({ countryCode, ownerEvidenceRef }) => ({
+      countryCode,
+      evidenceRef: ownerEvidenceRef,
+    })),
+    // TAX evaluates only with the seller place Core resolved; any other fact never reaches a Tax answer.
+    Match.orElse(() => ({ countryCode: '', evidenceRef: '' })),
+  );
+  const base: PurchasePurposeTaxProvenance = {
+    candidateDigest: request.pricing.candidateDigest,
+    catalog: (evaluation.catalog ?? []).flatMap(({ classificationInput, occurrenceId }) =>
+      classificationInput.materialCatalogEvidence.flatMap((fact) =>
+        Match.value(fact).pipe(
+          Match.tag('CURRENT', ({ catalogFactRef, catalogFactRevisionRef }) => [
+            {
+              factRef: catalogFactRef,
+              factRevisionRef: catalogFactRevisionRef,
+              occurrenceId,
+              origin: origins.catalog,
+              owner: 'commerce.catalog' as const,
+            },
+          ]),
+          Match.tag('NOT_USABLE', () => []),
+          Match.exhaustive,
+        ),
+      ),
+    ),
+    eligibility: {
+      origin: origins.eligibility,
+      owner: 'commerce.tax',
+      ownerEvidenceRef: eligibility?.ownerEvidenceRef ?? `tax:launch-eligibility:${request.pricing.candidateDigest}`,
+      revision: eligibility?.ownerEvidenceRevisionRef ?? 'v1',
+    },
+    pricing: {
+      origin: origins.pricing,
+      owner: 'commerce.pricing',
+      pricingResultRevision: evaluation.pricing.pricingResultRef.revision,
+      termsRef: request.pricing.termsRef,
+    },
+    sellerPlace: {
+      ...seller,
+      origin: origins.sellerPlace,
+      owner: 'core.identity',
+    },
+    taxRelevantTime: evaluation.taxRelevantTime,
+  };
+  const { shipping } = request.tax;
+  const shippingOrigin = origins.shipping;
+  if (shipping === undefined || shippingOrigin === undefined) {
+    return base;
+  }
+  return Option.match(shippingProvenanceOf(shipping, shippingOrigin), {
+    onNone: () => base,
+    onSome: (stated) => ({ ...base, shipping: stated }),
+  });
 };
 
 /** A numerically zero amount, whatever its scale. */
@@ -587,23 +729,24 @@ const answerFromEvaluation = (
   request: Candidate,
   owners: PurchasePurposeTaxOwnerFacts,
   pricing: PricingCurrent,
-  evaluation: TaxEvaluationResponseContract,
+  evaluated: { readonly evaluation: TaxEvaluationResponseContract; readonly request: TaxEvaluationRequest },
   buyer: Option.Option<BuyerVatStatusAt>,
 ): PurchasePurposeTaxResponse => {
+  const { evaluation } = evaluated;
   const digested = digestedOf(request);
-  const evaluated = Match.value(evaluation).pipe(
+  const determination = Match.value(evaluation).pipe(
     Match.tag('EVALUATED', (value) => Option.some(value)),
     Match.tag('TAX_EVALUATION_REQUEST_REJECTED', () => Option.none<Evaluated>()),
     Match.exhaustive,
   );
-  if (Option.isNone(evaluated)) {
+  if (Option.isNone(determination)) {
     return {
       candidateDigest: digested.candidateDigest,
       reason: 'REQUEST_NOT_BOUND_TO_ONE_PURCHASE',
       status: 'REJECTED',
     };
   }
-  const { customerSafe, outcome } = evaluated.value;
+  const { customerSafe, outcome } = determination.value;
   const determined = Match.value(outcome).pipe(
     Match.tag('TAX_DETERMINED', () => true),
     Match.orElse(() => false),
@@ -623,7 +766,7 @@ const answerFromEvaluation = (
         status: 'MISSING_FACT',
       })),
       Match.tag('TAX_STATE_INDETERMINATE', (): PurchasePurposeTaxResponse => {
-        const fact = missingFactOf(request, owners, evaluated.value);
+        const fact = missingFactOf(request, owners, determination.value);
         return fact === 'CATALOG_UNAVAILABLE'
           ? { ...digested, retryable: true, source: 'CATALOG', status: 'UNAVAILABLE' }
           : { ...digested, fact, status: 'MISSING_FACT' };
@@ -631,7 +774,7 @@ const answerFromEvaluation = (
       Match.orElse((): PurchasePurposeTaxResponse => ({ ...digested, fact: 'TAX_RULE', status: 'MISSING_FACT' })),
     );
   }
-  const displayMode = displayModeOf(buyer, evaluated.value);
+  const displayMode = displayModeOf(buyer, determination.value);
   if (displayMode === 'BUYER_VAT_STATUS_MISSING') {
     return { ...digested, fact: 'BUYER_VAT_STATUS', status: 'MISSING_FACT' };
   }
@@ -643,12 +786,18 @@ const answerFromEvaluation = (
   if (Option.isNone(tax)) {
     return { ...digested, fact: 'REQUIRED_INPUT', status: 'MISSING_FACT' };
   }
-  const verifiedForReadiness = taxEvaluationIsOwnerVerified(evaluation);
+  const evidenceOrigins = evidenceOriginsOf(request);
+  // Readiness needs a determined Tax whose every used family TAX verified with its owner: the evaluation's own origin
+  // and each family's are both stated, and neither is promoted from the other.
+  const verifiedForReadiness =
+    taxEvaluationIsOwnerVerified(evaluation) &&
+    Object.values(evidenceOrigins).every((origin) => origin === 'OWNER_VERIFIED');
   return {
     ...digested,
     displayMode,
     evidenceOrigins,
     evidenceRef: evidenceRefOf(request, displayMode, tax.value),
+    provenance: provenanceOf(request, evaluated.request, evidenceOrigins),
     status: 'TAXED',
     subject: pricing.subject,
     tax: tax.value,
@@ -733,9 +882,16 @@ export const evaluateVerified = Effect.fn('PurchasePurposeTax.evaluateVerified')
   }
   const verifiedSubject = pricing.current.subject;
   const counterparty = isVerifiedCounterparty(request.pricing.subject, verifiedSubject);
+  const purchaser = yield* purchaserAgrees(request, verifiedSubject, counterparty, trusted);
+  if (Option.isNone(purchaser)) {
+    return {
+      answer: { ...digested, retryable: true, source: 'TAX_STATE', status: 'UNAVAILABLE' },
+      kind: 'ANSWER',
+    };
+  }
   if (
     !subjectIsVerified(request.pricing.subject, verifiedSubject) ||
-    !purchasingSubjectAgrees(request, verifiedSubject, counterparty) ||
+    !purchaser.value ||
     !purchaseBindsPricing(request, pricing.current)
   ) {
     return {
@@ -796,7 +952,7 @@ export const evaluateVerified = Effect.fn('PurchasePurposeTax.evaluateVerified')
     };
   }
   const evaluated = yield* ports
-    .evaluate(evaluationRequest.value, 'OWNER_VERIFIED')
+    .evaluate(evaluationRequest.value, evaluationOriginOf(request))
     .pipe(Effect.catchTag('TaxGovernancePersistenceUnavailable', () => Effect.succeed(Option.none())));
   return Option.match(evaluated, {
     onNone: () => ({
@@ -804,7 +960,13 @@ export const evaluateVerified = Effect.fn('PurchasePurposeTax.evaluateVerified')
       kind: 'ANSWER' as const,
     }),
     onSome: (evaluation) => ({
-      answer: answerFromEvaluation(request, ports.owners, pricing.current, evaluation, buyer.value),
+      answer: answerFromEvaluation(
+        request,
+        ports.owners,
+        pricing.current,
+        { evaluation, request: evaluationRequest.value },
+        buyer.value,
+      ),
       detail: { evaluation, pricing: pricing.current },
       kind: 'DECIDED' as const,
     }),

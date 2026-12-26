@@ -116,6 +116,7 @@ export const makeLifecycleOwnerContractFixture = Effect.fn('LifecycleOwnerContra
                   ? {
                       _tag: 'USABLE' as const,
                       entitlementEvidenceRef: `ccc-entitlement-${paymentTermRef.resourceId}`,
+                      origin: 'EXPLICIT_CHOICE' as const,
                       paymentTermRef,
                       semanticSnapshot: lifecycleTermSnapshot(paymentTermRef, metadataRevision),
                     }

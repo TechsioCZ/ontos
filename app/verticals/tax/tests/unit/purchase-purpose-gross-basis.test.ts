@@ -2,11 +2,12 @@ import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { PurchasePurposePricingVerificationResponseSchema } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import type { PurchasePurposePricingVerificationResponse } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import type { OperationalScope } from '@app/core-runtime';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ApplicableTaxRuleSetResponseSchema } from '../../shared/apis/applicable-tax-rule-set.ts';
+import { guestPurchaseRefOf } from '@app/tax-contracts/domain/guest-purchase-binding';
 import { PurchasePurposeTaxInputSchema } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
 import { SellerVatRegimeAtInstantResponseContractSchema } from '@app/tax-contracts/domain/seller-vat-regime-contracts';
 import type { BuyerVatStatusAt } from '../../src/domain/buyer-vat-status-timeline.ts';
@@ -193,6 +194,8 @@ interface TaxInputOptions {
   readonly counterparty?: boolean;
   /** What a caller may still send besides what the contract states: it decides nothing and is dropped on decode. */
   readonly extra?: ExtraCallerFields;
+  /** Who the purchase is bound to; a Guest by default, as the default Pricing subject is (#2392). */
+  readonly purchaser?: 'GUEST' | 'RETAIL';
   readonly selection?: Partial<
     ReturnType<typeof purchaseBindingInput>['purchaseDemandOccurrences'][number]['catalogSelection']
   >;
@@ -213,15 +216,35 @@ const taxInput = (options: TaxInputOptions) => {
             catalogSelection: { ...occurrence.catalogSelection, ...options.selection },
           })),
         };
-  const purchase =
-    options.counterparty === true
-      ? { ...withSelection, purchasingSubject: { _tag: 'COUNTERPARTY' as const, counterpartyRef: 'counterparty-1' } }
-      : withSelection;
-  return Schema.decodeUnknownEffect(PurchasePurposeTaxInputSchema)({
-    ...options.extra,
-    decompositionNeed: 'PER_TAXABLE_SUPPLY_UNIT',
-    purchase,
-  });
+  const kind = options.counterparty === true ? 'COUNTERPARTY' : (options.purchaser ?? 'GUEST');
+  const purchaser = Match.value(kind).pipe(
+    Match.when('COUNTERPARTY', () =>
+      Effect.succeed({ _tag: 'COUNTERPARTY' as const, counterpartyRef: counterpartyResourceId }),
+    ),
+    Match.when('RETAIL', () =>
+      Effect.succeed({ _tag: 'RETAIL_CUSTOMER' as const, purchasingSubjectRef: retailProfileId }),
+    ),
+    Match.when('GUEST', () =>
+      guestPurchaseRefOf({
+        guestSessionRef,
+        sellingLegalEntityRef: 'selling-legal-entity-1',
+        tenantId: 'tenant-1',
+      }).pipe(
+        Effect.orDie,
+        Effect.map((guestPurchaseRef) => ({ _tag: 'GUEST' as const, guestPurchaseRef })),
+      ),
+    ),
+    Match.exhaustive,
+  );
+  return purchaser.pipe(
+    Effect.flatMap((purchasingSubject) =>
+      Schema.decodeUnknownEffect(PurchasePurposeTaxInputSchema)({
+        ...options.extra,
+        decompositionNeed: 'PER_TAXABLE_SUPPLY_UNIT',
+        purchase: { ...withSelection, purchasingSubject },
+      }),
+    ),
+  );
 };
 
 /** What Catalog states for the one selection of the purchase, and Core for the seller. */
@@ -392,7 +415,8 @@ const issueFor = (
 ) =>
   Effect.gen(function* issued() {
     yield* atTaxTime;
-    const tax = yield* taxInput(options.input ?? {});
+    const retail = options.subject?.kind === 'PROFILE' && options.subject.authorizationSubject.kind === 'RETAIL';
+    const tax = yield* taxInput({ purchaser: retail ? 'RETAIL' : 'GUEST', ...options.input });
     const pricing =
       options.pricing ?? Effect.succeed(yield* currentPricing(options.amount ?? '1000', options.verified));
     return yield* grossPurchasePurposeBasis(

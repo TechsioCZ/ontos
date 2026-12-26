@@ -13,7 +13,7 @@ import {
   DirectProofsSchema,
   validCommitAuthority,
   validDirectProofs,
-  validDirectPurchase,
+  verifyDirectPurchase,
 } from '../../shared/domain/direct-order.ts';
 import type {
   CommitDirect,
@@ -261,7 +261,7 @@ export const directOrderPersistence = (
       source.bundleHash !== binding.bundleHash ||
       source.buyerPrincipalId !== bundle.purchase.buyer.principalId ||
       attempt.buyerPrincipalId !== source.buyerPrincipalId ||
-      !validDirectPurchase(bundle, binding) ||
+      !(yield* verifyDirectPurchase(bundle, binding, 'RETAINED').pipe(Effect.mapError(unavailable))) ||
       (attempt.status === 'COMMITTED') !== (stored !== null)
     ) {
       return yield* conflict();
@@ -318,7 +318,10 @@ export const directOrderPersistence = (
     bundle,
   }: typeof PrepareDirectSchema.Type) {
     const owner = yield* authorize(binding);
-    if (!validDirectPurchase(bundle, binding) || (yield* directBundleHash(bundle)) !== binding.bundleHash) {
+    if (
+      !(yield* verifyDirectPurchase(bundle, binding, 'NEW').pipe(Effect.mapError(unavailable))) ||
+      (yield* directBundleHash(bundle)) !== binding.bundleHash
+    ) {
       return yield* conflict();
     }
     const { attemptId, bundleHash, bundleId, submissionId } = binding;

@@ -10,10 +10,11 @@ import { AvailabilityPurchasingContextSchema } from './availability-subject.ts';
 const reference = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed());
 
 /**
- * What Availability keeps of one Cart preparation so that it can ask the owners about exactly the same use again: the
- * preparation the Cart candidate named (exact Selection, the independent occurrences, the Assortment evidence reference)
- * and the Commerce context snapshot the Selection was decided in (references only). The snapshot fixes the Channel,
- * Market and Storefront facts; its currentness is never taken from it, a verification asks Customer Context again.
+ * What Availability keeps of one candidate decision so that it can ask the owners about exactly the same use again: the
+ * preparation the Cart candidate named (exact Selection, the independent occurrences, the Assortment evidence reference),
+ * the use it was decided for and the Commerce context snapshot the Selection was decided in (references only). The
+ * snapshot fixes the Channel, Market and Storefront facts; its currentness is never taken from it, a verification asks
+ * Customer Context again.
  */
 export const StoredCartPreparationSchema = Schema.Struct({
   preparation: Schema.Struct({
@@ -21,6 +22,8 @@ export const StoredCartPreparationSchema = Schema.Struct({
     demand: Schema.Array(AvailabilityPurchaseDemandOccurrenceSchema),
     quantity: AvailabilityRequestedQuantitySchema,
     representedInBundle: Schema.Boolean,
+    /** Present only for a checkout submission (#2148); a binding without it was issued for a Cart preparation. */
+    requestedUse: Schema.optionalKey(Schema.Literal('CHECKOUT_SUBMISSION')),
     selection: CatalogSelectionWithQuantitySchema.fields.selection,
   }),
   purchasingContext: AvailabilityPurchasingContextSchema,

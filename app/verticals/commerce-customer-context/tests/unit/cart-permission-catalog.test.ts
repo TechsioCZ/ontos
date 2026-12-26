@@ -10,9 +10,8 @@ import {
 } from '../../shared/domain/permission-catalog.ts';
 import {
   RETAIL_PORTAL_PERMISSION_CATALOG,
-  RETAIL_PORTAL_PERMISSION_CATALOG_REVISION,
-  RETAIL_PORTAL_SELF_SERVICE_BASELINE,
   RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1,
+  RETAIL_PORTAL_SELF_SERVICE_BASELINE_V2,
 } from '../../shared/domain/profile-contracts.ts';
 
 const migration = readFileSync(
@@ -49,8 +48,7 @@ describe('Cart permission catalog entries (#1932, #1933)', () => {
   });
 
   it('adds the Retail Cart codes in a new catalog revision and leaves the earlier Self-Service set unchanged', () => {
-    expect(RETAIL_PORTAL_PERMISSION_CATALOG_REVISION).toBe('retail-portal-permission-catalog.v2');
-    expect(RETAIL_PORTAL_SELF_SERVICE_BASELINE.toSorted()).toEqual(
+    expect(RETAIL_PORTAL_SELF_SERVICE_BASELINE_V2.toSorted()).toEqual(
       [...RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1, 'retail.cart.prepare', 'retail.cart.read'].toSorted(),
     );
     expect(RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1).not.toContain('retail.cart.read');

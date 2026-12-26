@@ -111,6 +111,24 @@ export const AvailabilityUseBoundarySchema = Schema.Struct({
   requiredAt: AvailabilityInstantSchema,
 });
 
+/**
+ * The uses Availability decides for one exact purchase candidate (E29 #1954, E33 #2148): the Cart preparation, and the
+ * checkout submission of the same candidate. A decision for one never stands for the other.
+ */
+export const AvailabilityCandidateUseSchema = Schema.Literals(['CART_PREPARATION', 'CHECKOUT_SUBMISSION']);
+export type AvailabilityCandidateUse = typeof AvailabilityCandidateUseSchema.Type;
+
+/**
+ * Whether a request asks about one exact purchase candidate: a Cart preparation always does, a checkout submission does
+ * when it names the candidate's purchase-purpose context. Any other request is decided without a candidate.
+ */
+export const asksAboutPurchaseCandidate = (request: {
+  readonly purchaseContext?: unknown;
+  readonly requestedUse: typeof AvailabilityUseBoundarySchema.Type.kind;
+}): boolean =>
+  request.requestedUse === 'CART_PREPARATION' ||
+  (request.requestedUse === 'CHECKOUT_SUBMISSION' && request.purchaseContext !== undefined);
+
 export const AvailabilityRequestedQuantitySchema = Schema.Struct({
   ...CatalogSelectionWithQuantitySchema.fields.quantity.fields,
   unitRef: ProductUnitRefSchema,
@@ -246,7 +264,8 @@ export const AvailabilityDecisionContextSchema = Schema.Struct({
  * built; #1954 still requires Availability-owner review of the contract and forbids claiming production readiness
  * without it, so the marker stays. The read answers AVAILABLE for a Cart preparation only when Assortment verifies the
  * PURCHASE evidence of exactly this candidate and Customer Context verifies its purchase-purpose context; the holder that
- * context names, not a display context, is the purchasing subject.
+ * context names, not a display context, is the purchasing subject. A `CHECKOUT_SUBMISSION` that names the same three
+ * (E33 #2148) is decided the same way for its own use, and its evidence states that use; it extends the same sign-off.
  */
 /**
  * The purchase-purpose context of one Cart candidate: what the verified-context claim states and the sealed reference
@@ -317,6 +336,11 @@ export const AvailabilityCartEvidenceVerifyResponseSchema = Schema.Union([
     operation: PurchasePurposeOperationSchema,
     outcome: Schema.Literals(['AVAILABLE', 'UNAVAILABLE']),
     quantity: AvailabilityRequestedQuantitySchema,
+    /**
+     * The exact use the evidence was issued for and decided again for now. Availability always states it; an answer
+     * without it is a Cart preparation's, and only `CHECKOUT_SUBMISSION` evidence can stand for a checkout submission.
+     */
+    requestedUse: Schema.optionalKey(AvailabilityCandidateUseSchema),
     selection: CatalogSelectionWithQuantitySchema.fields.selection,
     status: Schema.Literal('CURRENT'),
     validUntil: AvailabilityInstantSchema,
@@ -331,10 +355,10 @@ export const AvailabilityCartEvidenceVerifyResponseSchema = Schema.Union([
 export type AvailabilityCartEvidenceVerifyResponse = typeof AvailabilityCartEvidenceVerifyResponseSchema.Type;
 
 export const AvailabilityConsumerRequestSchema = Schema.Struct({
-  /** Cart preparation only: the owner-issued Assortment PURCHASE evidence reference for this exact Selection and context. */
+  /** A candidate use only: the owner-issued Assortment PURCHASE evidence reference for this exact Selection and context. */
   assortmentEvidenceRef: Schema.optionalKey(reference),
   contextResolutionRef: reference,
-  /** Cart preparation only: the independent occurrences of this exact Selection; `quantity` is their exact sum. */
+  /** A candidate use only: the independent occurrences of this exact Selection; `quantity` is their exact sum. */
   demand: Schema.optionalKey(
     Schema.Array(AvailabilityPurchaseDemandOccurrenceSchema).check(
       Schema.isMinLength(1),
@@ -342,7 +366,10 @@ export const AvailabilityConsumerRequestSchema = Schema.Struct({
     ),
   ),
   previousResultRef: Schema.optionalKey(reference),
-  /** Cart preparation only: the purchase-purpose context of the candidate, as D24 holds it, and its claim. */
+  /**
+   * A candidate use only: the purchase-purpose context of the candidate, as D24 holds it, and its claim. A Cart
+   * preparation always names it; a checkout submission names it to be decided for that exact candidate (#2148).
+   */
   purchaseContext: Schema.optionalKey(AvailabilityPurchaseContextSchema),
   quantity: AvailabilityRequestedQuantitySchema.check(positiveDecimal),
   representedInBundle: Schema.Boolean,
@@ -350,19 +377,23 @@ export const AvailabilityConsumerRequestSchema = Schema.Struct({
   selection: CatalogSelectionWithQuantitySchema.fields.selection,
 }).check(
   Schema.makeFilter((request) => {
-    if (request.requestedUse !== 'CART_PREPARATION') {
-      return request.demand === undefined &&
-        request.assortmentEvidenceRef === undefined &&
-        request.purchaseContext === undefined
+    const names = [request.demand, request.assortmentEvidenceRef, request.purchaseContext].filter(
+      (named) => named !== undefined,
+    ).length;
+    if (request.requestedUse !== 'CART_PREPARATION' && request.requestedUse !== 'CHECKOUT_SUBMISSION') {
+      return names === 0
         ? undefined
-        : 'Purchase demand, Assortment evidence and a purchase context belong only to Cart preparation';
+        : 'Purchase demand, Assortment evidence and a purchase context belong only to a purchase candidate use';
     }
     if (
       request.demand === undefined ||
       request.assortmentEvidenceRef === undefined ||
       request.purchaseContext === undefined
     ) {
-      return 'Cart preparation names its occurrences, the purchase context and the Assortment PURCHASE evidence it rests on';
+      // A checkout submission that names none of its candidate is decided without one, as before.
+      return request.requestedUse === 'CHECKOUT_SUBMISSION' && names === 0
+        ? undefined
+        : 'A purchase candidate use names its occurrences, the purchase context and the Assortment PURCHASE evidence it rests on';
     }
     const total = totalAvailabilityDemand(request.demand);
     return Option.isSome(total) &&
@@ -390,7 +421,7 @@ export const AvailabilityConsumerDecisionSchema = Schema.Struct({
 });
 export const AvailabilityConsumerResponseSchema = Schema.Struct({
   bundleDisposition: Schema.Literals(['NOT_REPRESENTED', 'UNCHANGED', 'REPLACEMENT_REQUIRED']),
-  /** Cart preparation only: present when a known outcome of the exact use was bound to the candidate. */
+  /** A candidate use only: present when a known outcome of the exact use was bound to the candidate. */
   cartEvidence: Schema.optionalKey(AvailabilityCartEvidenceSchema),
   currentDecision: AvailabilityConsumerDecisionSchema,
   originalDecision: Schema.optional(AvailabilityConsumerDecisionSchema),

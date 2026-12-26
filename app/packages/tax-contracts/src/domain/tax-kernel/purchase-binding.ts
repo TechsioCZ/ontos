@@ -60,12 +60,40 @@ export const PurchaseDemandOccurrenceSchema = Schema.Struct({
 });
 export type PurchaseDemandOccurrence = typeof PurchaseDemandOccurrenceSchema.Type;
 
+const RetailCustomerSubjectSchema = Schema.TaggedStruct('RETAIL_CUSTOMER', {
+  purchasingSubjectRef: BoundedIdentifierSchema,
+});
+const CounterpartySubjectSchema = Schema.TaggedStruct('COUNTERPARTY', { counterpartyRef: BoundedIdentifierSchema });
+
 /** B2C Retail Customer has no Tax VAT payer model; B2B subject is a Counterparty (#918 F4-F5, #923 F1-F4). */
-export const PurchasingSubjectSchema = Schema.Union([
-  Schema.TaggedStruct('RETAIL_CUSTOMER', { purchasingSubjectRef: BoundedIdentifierSchema }),
-  Schema.TaggedStruct('COUNTERPARTY', { counterpartyRef: BoundedIdentifierSchema }),
-]);
+export const PurchasingSubjectSchema = Schema.Union([RetailCustomerSubjectSchema, CounterpartySubjectSchema]);
 export type PurchasingSubject = typeof PurchasingSubjectSchema.Type;
+
+export const GUEST_PURCHASE_REF_PREFIX = 'tax:guest-purchase:';
+
+/**
+ * TAX's one-way reference of the verified continuity of one Guest in one Tenant and Selling Legal Entity (#2392). It is
+ * derived from the Customer Context Guest session that the purchase-purpose context and Pricing verified (see
+ * `guestPurchaseRefOf`), so the session reference itself is never stored, compared or handed on by TAX. Holding it
+ * proves nothing: TAX derives it again from the verified session and compares.
+ */
+export const GuestPurchaseRefSchema = Schema.String.check(Schema.isPattern(/^tax:guest-purchase:[0-9a-f]{64}$/u)).pipe(
+  Schema.brand('GuestPurchaseRef'),
+);
+export type GuestPurchaseRef = typeof GuestPurchaseRefSchema.Type;
+
+/**
+ * Who the purchase is bound to (#2391, #2392): a signed-in Retail customer, a Counterparty, or a Guest. A Guest is not a
+ * Purchasing Subject and has no profile: its member is the verified binding to that Guest's anonymous purchase. A
+ * later attachment of a person and profile (#341) keeps it; a real sign-in or transfer (#1934) is another purchase.
+ * The field that carries it keeps its v1 name `purchasingSubject`, so earlier stored results still decode.
+ */
+export const TaxPurchaserSchema = Schema.Union([
+  RetailCustomerSubjectSchema,
+  CounterpartySubjectSchema,
+  Schema.TaggedStruct('GUEST', { guestPurchaseRef: GuestPurchaseRefSchema }),
+]);
+export type TaxPurchaser = typeof TaxPurchaserSchema.Type;
 
 export const TaxTenantIdSchema = BoundedIdentifierSchema.pipe(Schema.brand('TaxTenantId'));
 export const PricingResultIdSchema = BoundedIdentifierSchema.pipe(Schema.brand('PricingResultId'));
@@ -105,7 +133,7 @@ export const TaxPurchaseBindingSchema = Schema.Struct({
   pricingResultRef: PricingResultRefSchema,
   purchaseCandidateRef: BoundedIdentifierSchema,
   purchaseDemandOccurrences: Schema.NonEmptyArray(PurchaseDemandOccurrenceSchema).check(distinctOccurrences),
-  purchasingSubject: PurchasingSubjectSchema,
+  purchasingSubject: TaxPurchaserSchema,
   sellingLegalEntityRef: BoundedIdentifierSchema,
   shippingSourceRef: Schema.optionalKey(ShippingSourceRefSchema),
   tenantId: TaxTenantIdSchema,
@@ -130,19 +158,21 @@ const sameOccurrenceSet = (left: readonly PurchaseDemandOccurrence[], right: rea
   );
 };
 
-const purchasingSubjectIdentity = (subject: PurchasingSubject) =>
+const purchaserIdentity = (subject: TaxPurchaser) =>
   Match.value(subject).pipe(
     Match.tag('RETAIL_CUSTOMER', ({ purchasingSubjectRef }) => ({
       kind: 'RETAIL_CUSTOMER',
       ref: purchasingSubjectRef,
     })),
     Match.tag('COUNTERPARTY', ({ counterpartyRef }) => ({ kind: 'COUNTERPARTY', ref: counterpartyRef })),
+    Match.tag('GUEST', ({ guestPurchaseRef }) => ({ kind: 'GUEST', ref: guestPurchaseRef })),
     Match.exhaustive,
   );
 
-const sameSubject = (left: PurchasingSubject, right: PurchasingSubject) => {
-  const leftIdentity = purchasingSubjectIdentity(left);
-  const rightIdentity = purchasingSubjectIdentity(right);
+/** Same kind and same exact reference: a Guest never equals a Retail customer or another Guest (#2392). */
+const sameSubject = (left: TaxPurchaser, right: TaxPurchaser) => {
+  const leftIdentity = purchaserIdentity(left);
+  const rightIdentity = purchaserIdentity(right);
   return leftIdentity.kind === rightIdentity.kind && leftIdentity.ref === rightIdentity.ref;
 };
 

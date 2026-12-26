@@ -185,6 +185,7 @@ export const ProfileReadProvenanceSchema = Schema.Struct({
 const CART_OWNING_CAPABILITY = 'commerce.cart' as const;
 const RETAIL_CART_READ = 'retail.cart.read' as const;
 const RETAIL_CART_PREPARE = 'retail.cart.prepare' as const;
+const RETAIL_PURCHASE_SUBMIT = 'retail.purchase.submit' as const;
 
 export const RETAIL_PORTAL_PERMISSION_CODES = [
   'retail.profile.read',
@@ -195,6 +196,7 @@ export const RETAIL_PORTAL_PERMISSION_CODES = [
   'retail.repeat_order',
   RETAIL_CART_READ,
   RETAIL_CART_PREPARE,
+  RETAIL_PURCHASE_SUBMIT,
   'retail.aftercare.read',
   'retail.claim.create',
   'retail.consent.manage',
@@ -314,6 +316,16 @@ export const RETAIL_PORTAL_PERMISSION_CATALOG = [
     protectedEntrypoints: [],
   },
   {
+    code: RETAIL_PURCHASE_SUBMIT,
+    evidenceSensitivity: 'critical',
+    launchBaseline: true,
+    meaning:
+      'Submit the bound profile’s own current purchase from its OPEN Cart in Checkout; grants no read or preparation of it.',
+    optionalCapability: null,
+    owningCapability: 'commerce.checkout',
+    protectedEntrypoints: [],
+  },
+  {
     code: 'retail.aftercare.read',
     evidenceSensitivity: 'sensitive',
     launchBaseline: true,
@@ -369,7 +381,7 @@ export const RETAIL_PORTAL_SELF_SERVICE_BASELINE = RETAIL_PORTAL_PERMISSION_CATA
  * needs a new revision and a migration: the owner database expands the enrollment bootstrap from the same set, and
  * no catalog edit changes a grant that already exists.
  */
-export const RETAIL_PORTAL_PERMISSION_CATALOG_REVISION = 'retail-portal-permission-catalog.v2';
+export const RETAIL_PORTAL_PERMISSION_CATALOG_REVISION = 'retail-portal-permission-catalog.v3';
 
 /**
  * The Self-Service set of the previous catalog revision, `retail-portal-permission-catalog.v1`. Bindings activated
@@ -377,7 +389,17 @@ export const RETAIL_PORTAL_PERMISSION_CATALOG_REVISION = 'retail-portal-permissi
  * enrollment bootstrap created after it, or that an administrator granted them (#1932). Never regranted.
  */
 export const RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1: readonly RetailPortalPermissionCode[] =
-  RETAIL_PORTAL_SELF_SERVICE_BASELINE.filter((code) => code !== RETAIL_CART_READ && code !== RETAIL_CART_PREPARE);
+  RETAIL_PORTAL_SELF_SERVICE_BASELINE.filter(
+    (code) => code !== RETAIL_CART_READ && code !== RETAIL_CART_PREPARE && code !== RETAIL_PURCHASE_SUBMIT,
+  );
+
+/**
+ * The Self-Service set of catalog revision `retail-portal-permission-catalog.v2`. `v3` adds the submit permission of
+ * Checkout (#2113): a Binding enrolled from `v3` on holds it with its other Self-Service grants, and a Binding enrolled
+ * before holds it only when an administrator grants it. Never regranted, and an explicit revocation stays effective.
+ */
+export const RETAIL_PORTAL_SELF_SERVICE_BASELINE_V2: readonly RetailPortalPermissionCode[] =
+  RETAIL_PORTAL_SELF_SERVICE_BASELINE.filter((code) => code !== RETAIL_PURCHASE_SUBMIT);
 
 // oxlint-disable-next-line eslint/no-unused-vars -- Reserved private schema retained as part of the generated profile contract structure.
 const RetailPortalAuthorityGroupSchema = Schema.Struct({

@@ -104,8 +104,26 @@ export const PurchasePurposeContextRequestSchema = Schema.Struct({
 });
 export type PurchasePurposeContextRequest = typeof PurchasePurposeContextRequestSchema.Type;
 
+/**
+ * What the verified holder may do with this purchase in Checkout (E33 #2111–#2115), stated by Customer Context from its
+ * own facts read at this use, never sealed and never taken from the caller:
+ *
+ * - `SUBMIT`: the Guest's continuity is verified, or the Principal holds the read, prepare and submit permissions of the
+ *   exact Retail profile or Counterparty in this Storefront (`retail.cart.read`, `retail.cart.prepare`,
+ *   `retail.purchase.submit`; `counterparty.cart.read`, `counterparty.purchase.prepare`,
+ *   `counterparty.purchase.submit`);
+ * - `PREPARE`: read and prepare, no submit;
+ * - `READ`: read alone.
+ *
+ * Only a `READ` context states it; the request is unchanged. A revoked permission lowers it at the next verification.
+ * An absent value never means `SUBMIT`.
+ */
+export const PurchaseCheckoutAuthoritySchema = Schema.Literals(['SUBMIT', 'PREPARE', 'READ']);
+export type PurchaseCheckoutAuthority = typeof PurchaseCheckoutAuthoritySchema.Type;
+
 export const PurchasePurposeContextEvidenceSchema = Schema.Struct({
   candidateDigest: PurchaseCandidateDigestSchema,
+  checkoutAuthority: Schema.optionalKey(PurchaseCheckoutAuthoritySchema),
   contextRef: PurchasePurposeContextRefSchema,
   contextRevision: Schema.Literal(PURCHASE_PURPOSE_CONTEXT_REVISION),
   currentness: Schema.Struct({

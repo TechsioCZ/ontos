@@ -1,0 +1,59 @@
+import { TenantIdSchema } from '@app/core-runtime/access/ids';
+import { Config, DateTime, Effect, Schema } from 'effect';
+
+import { BuyerVatStatusSourceSchema } from '../../shared/actions/buyer-vat-status-declaration.ts';
+import type { BuyerVatStatusSourceHandover } from '../domain/buyer-vat-status-timeline.ts';
+import { unavailable } from './tax-governance-persistence.ts';
+import type { PersistenceUnavailable } from './tax-governance-persistence.ts';
+
+/** The tenant configuration that names the single source of the buyer VAT status (#2395). */
+export const BUYER_VAT_STATUS_SOURCES_CONFIG_KEY = 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES';
+
+const HandoverSchema = Schema.Struct({ since: Schema.DateTimeUtcFromString, source: BuyerVatStatusSourceSchema });
+
+/**
+ * The handovers of one tenant in time order. Manual administration holds before the first one, so every
+ * handover changes the source: two consecutive equal sources, or a first one that keeps manual administration, would
+ * be a handover moment that hands nothing over and is refused as a misconfiguration.
+ */
+const HandoversSchema = Schema.NonEmptyArray(HandoverSchema).check(
+  Schema.isMaxLength(64),
+  Schema.makeFilter((handovers) =>
+    handovers.every(
+      ({ since, source }, index) =>
+        source !== (handovers[index - 1]?.source ?? 'ONTOS_MANUAL') &&
+        (index === 0 || DateTime.isGreaterThan(since, handovers[index - 1]?.since ?? since)),
+    )
+      ? undefined
+      : 'Handovers must be in strictly increasing time order and each must change the source',
+  ),
+);
+
+const BuyerVatStatusSourcesConfigSchema = Schema.Array(
+  Schema.Struct({ handovers: HandoversSchema, tenantId: TenantIdSchema }),
+).check(
+  Schema.isMaxLength(1024),
+  Schema.makeFilter((entries) =>
+    new Set(entries.map(({ tenantId }) => tenantId)).size === entries.length
+      ? undefined
+      : 'A tenant has one list of handovers',
+  ),
+);
+
+const configuredSources = Config.schema(
+  Schema.fromJsonString(BuyerVatStatusSourcesConfigSchema),
+  BUYER_VAT_STATUS_SOURCES_CONFIG_KEY,
+).pipe(Config.withDefault([]));
+
+/**
+ * The configured handovers of the tenant in scope; none keeps manual administration. A configuration that
+ * cannot be read or decoded is an unavailable answer, never a fallback to another source (#2395: an outage does not
+ * switch the source).
+ */
+export const buyerVatStatusSourceHandovers = (
+  tenantId: string,
+): Effect.Effect<readonly BuyerVatStatusSourceHandover[], PersistenceUnavailable> =>
+  configuredSources.pipe(
+    Effect.map((entries) => entries.find((entry) => entry.tenantId === tenantId)?.handovers ?? []),
+    Effect.mapError(unavailable),
+  );

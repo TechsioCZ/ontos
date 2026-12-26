@@ -53,8 +53,8 @@ export const availabilityCartAssortmentOwnerService = (
     input: AvailabilityAttestationRequest,
   ): Effect.fn.Return<Effect.Success<ReturnType<AvailabilityAssortmentOwner['attest']>>, AvailabilityOwnerFailure> {
     const { subject, useBoundary } = input;
-    if (useBoundary.kind !== 'CART_PREPARATION') {
-      return yield* unverifiable('Assortment evidence of a Cart answers only Cart preparation');
+    if (useBoundary.kind !== 'CART_PREPARATION' && useBoundary.kind !== 'CHECKOUT_SUBMISSION') {
+      return yield* unverifiable('Assortment evidence of a Cart answers only its preparation and checkout submission');
     }
     const stated = yield* readDecision(evidenceRef);
     const answer = yield* Schema.decodeUnknownEffect(Schema.toType(AvailabilityCartAssortmentAnswerSchema))(

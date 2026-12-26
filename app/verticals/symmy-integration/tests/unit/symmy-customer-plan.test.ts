@@ -946,3 +946,47 @@ describe('Symmy customer rows', () => {
     expect(Result.isFailure(decode([]))).toBe(true);
   });
 });
+
+/**
+ * #2396: the Symmy customer contract carries no buyer VAT status (app/docs/evidence/2091/symmy.md). These are internal
+ * proofs of what the import does without one; no real Symmy payload was run.
+ */
+describe('Symmy customer import without a buyer VAT status (#2396)', () => {
+  const taxDeclare = { entrypointKey: 'commerce.tax.declare-buyer-vat-status', moduleId: 'commerce.tax' } as const;
+  const identified = organization({
+    officialIdentifiers: [
+      { identifierType: 'ICO', value: '27082440' },
+      { identifierType: 'CZ_DIC', value: 'CZ27082440' },
+    ],
+  });
+
+  it.effect('plans a company with an ICO and a DIC and no status, and no effect reaches TAX or states a status', () =>
+    Effect.gen(function* withoutStatus() {
+      // Even a route that enrolled the TAX declaration gets no TAX effect: nothing in the row states a status.
+      const enrolled = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+        ...fullTemplate,
+        items: fullTemplate.items.map((item) => ({
+          ...item,
+          effects: [...item.effects, { effectKey: 'enrolled-tax', operation: { ...taxDeclare, schemaVersion: '1' } }],
+        })),
+      });
+      for (const template of [fullTemplate, enrolled]) {
+        const plan = Option.getOrThrow(yield* build(rowsOf(identified), { template }));
+        const effects = plan.items.flatMap((item) => item.effects);
+        expect(plan.items[0]?.unsupportedBranches).toBeUndefined();
+        expect(effects.map(({ effectKey }) => effectKey)).toContain('counterparty-profile');
+        expect(effects.some(({ operation }) => operation.moduleId === 'commerce.tax')).toBe(false);
+        const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(effects);
+        expect(encoded).not.toMatch(/VAT_PAYER|NON_PAYER|vatStatus|buyerVat/u);
+      }
+    }),
+  );
+
+  it('the customer row has no member for a VAT status: a stated one is not part of the contract', () => {
+    const strict = Schema.decodeUnknownResult(SymmyCustomerRowsSchema, { onExcessProperty: 'error' });
+    expect(Result.isSuccess(strict([identified]))).toBe(true);
+    for (const stated of [{ vatStatus: 'VAT_PAYER' }, { buyerVatStatus: 'NON_PAYER' }, { vat_payer: true }]) {
+      expect(Result.isFailure(strict([{ ...identified, ...stated }])), JSON.stringify(stated)).toBe(true);
+    }
+  });
+});
