@@ -199,7 +199,7 @@ const gateConfig = '$PWD/scripts/ci/gate.mts';
 const absoluteWeightedShardScript = `$PWD/${weightedShardScript}`;
 
 const contractGenerators = new Set(
-  ['promotion', 'communications', 'privacy', 'content', 'channel-publication'].map(
+  ['pricing', 'promotion', 'communications', 'privacy', 'content', 'channel-publication'].map(
     (vertical) => `../../scripts/generate-ontos-module-contract.mts --vertical ${vertical} --target dist`,
   ),
 );
