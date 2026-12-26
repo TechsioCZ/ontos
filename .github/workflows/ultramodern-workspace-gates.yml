@@ -1281,11 +1281,10 @@ jobs:
         if: ${{ steps.integration-suites.outcome == 'success' && matrix.suite == 'integration' && contains(matrix.tasks, 'root:scripts/integration/commerce-search-discovery.test.mts') }}
         working-directory: app
         run: |
+          dir="$RUNNER_TEMP/commerce-search-evidence"
+          proofs=()
           verify_discovery() {
-            mise exec -- pnpm search:acceptance --native --proof \
-              --scenario "$1" \
-              --manifest "$RUNNER_TEMP/commerce-search-evidence/$2" \
-              --evidence "$RUNNER_TEMP/commerce-search-evidence/$3" > /dev/null
+            proofs+=("$1" "$dir/$2" "$dir/$3")
           }
           verify_discovery 'commerce/#1704/H1-01/d24/NATIVE_COMPOSITION' guest-manifest.json h1-01.jsonl
           verify_discovery 'commerce/#1704/H1-03/d24/NATIVE_COMPOSITION' manifest.json h1-03.jsonl
@@ -1345,6 +1344,7 @@ jobs:
           verify_discovery 'commerce/#1709/H6-06/operator-recovered-scope/NATIVE_COMPOSITION' recovery-a-manifest.json h6-06-a.jsonl
           verify_discovery 'commerce/#1709/H6-06/operator-unaffected-scope/NATIVE_COMPOSITION' recovery-b-manifest.json h6-06-b.jsonl
           verify_discovery 'commerce/#1709/H6-07/operator/NATIVE_COMPOSITION' restriction-manifest.json h6-07.jsonl
+          mise exec -- node scripts/search-acceptance.mts verify-native --expected 58 "${proofs[@]}" > /dev/null
 
       - name: Upload the verified native discovery and disclosure isolation evidence
         if: ${{ steps.discovery-proof.outcome == 'success' }}
@@ -1477,11 +1477,10 @@ jobs:
         if: ${{ steps.integration-suites.outcome == 'success' && matrix.suite == 'integration' && contains(matrix.tasks, 'root:scripts/integration/commerce-search-b2b-discovery.test.mts') }}
         working-directory: app
         run: |
+          dir="$RUNNER_TEMP/commerce-search-evidence"
+          proofs=()
           verify_business() {
-            mise exec -- pnpm search:acceptance --native --proof \
-              --scenario "$1" \
-              --manifest "$RUNNER_TEMP/commerce-search-evidence/$2" \
-              --evidence "$RUNNER_TEMP/commerce-search-evidence/$3" > /dev/null
+            proofs+=("$1" "$dir/$2" "$dir/$3")
           }
           for variant in withdrawal-{b,c}-{cs-CZ,en-US}-{before,after}-{product-searches,searches,search-suggestions}; do
             verify_business "commerce/#1704/H1-02/d24-$variant/NATIVE_COMPOSITION" "$variant-manifest.json" "h1-02-$variant.jsonl"
@@ -1490,6 +1489,7 @@ jobs:
           verify_business 'commerce/#1705/H2-02/d24-b2b-a/NATIVE_COMPOSITION' b2b-a-manifest.json h2-02-b2b-a.jsonl
           verify_business 'commerce/#1705/H2-02/d24-b2b-b/NATIVE_COMPOSITION' b2b-b-manifest.json h2-02-b2b-b.jsonl
           verify_business 'commerce/#1705/H2-05/d24-subject-changed/NATIVE_COMPOSITION' subject-changed-manifest.json h2-05-subject-changed.jsonl
+          mise exec -- node scripts/search-acceptance.mts verify-native --expected 28 "${proofs[@]}" > /dev/null
 
       - name: Upload the verified native business-buyer discovery evidence
         if: ${{ steps.business-discovery-proof.outcome == 'success' }}

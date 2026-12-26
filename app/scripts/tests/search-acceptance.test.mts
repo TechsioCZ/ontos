@@ -336,6 +336,37 @@ describe('Search acceptance evidence runner', () => {
     ),
   );
 
+  it.effect('checks every native proof in a batch and names both failed and unreadable scenarios', () =>
+    runWithNode(
+      Effect.gen(function* verifyBatch() {
+        const guest = yield* proofFixture(h1Guest);
+        const retail = yield* proofFixture(h1Retail);
+        const business = yield* proofFixture(h1B2b, { status: fail });
+        const batch = ['verify-native', '--expected', '2'];
+        const first = [guest.scenario, guest.manifestFile, guest.evidenceFile];
+        const second = [retail.scenario, retail.manifestFile, retail.evidenceFile];
+        const accepted = yield* invoke([...batch, ...first, ...second]);
+        expect(accepted.status, accepted.stderr).toBe(0);
+        expect((yield* invoke([...batch, ...first])).status).toBe(1);
+        expect((yield* invoke([...batch, ...first, ...first])).status).toBe(1);
+
+        const rejected = yield* invoke([
+          ...batch,
+          business.scenario,
+          business.manifestFile,
+          business.evidenceFile,
+          guest.scenario,
+          `${guest.manifestFile}.missing`,
+          guest.evidenceFile,
+        ]);
+        expect(rejected.status).toBe(1);
+        expect(rejected.stderr).toContain(h1B2b);
+        expect(rejected.stderr).toContain(h1Guest);
+        expect(rejected.stderr).toContain(invalidManifest);
+      }),
+    ),
+  );
+
   it.effect('requires separate native evidence for each Current company binding', () =>
     runWithNode(
       Effect.gen(function* companyRows() {
