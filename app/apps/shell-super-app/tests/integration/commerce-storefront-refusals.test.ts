@@ -93,6 +93,7 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
     ['cart-changes.add', { additions: [{ productId: id, quantity, variantId: id }] }],
     ['cart-changes.change', { quantity }],
     ['cart-changes.confirm-price', { termsRef: 'refused-terms-reference' }],
+    ['cart-changes.repeat-order', { orderId: id, profileId: id }],
     ['cart-changes.set-choice', { kind: 'CLEAR_CART_VOUCHER' }],
     ['cart-changes.transfer', {}],
   ];
@@ -122,6 +123,8 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
 };
 
 const isSigned = (route: Route) => route.signed;
+/** The Cart of a Guest or a customer: it needs no session, but never downgrades a presented one to a Guest. */
+const isCart = (route: Route) => route.path.startsWith('/storefront/v1/carts');
 /** A public read is never a change: a Search question is a `POST` that changes nothing and takes no key. */
 const isChange = (route: Route) => route.errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED');
 /** A question's correlation id is always the edge's own, never the one the request sends. */
@@ -169,7 +172,7 @@ const pathOf = (route: Route, targets: Targets) => {
     // The exact purchase, stated together, of a price or availability no customer holds anything on.
     [/\/(?:price|availability)$/u.test(route.path), `locale=en&quantity=2&unitId=${targets.id}`],
     // Every Cart route states the Market its Cart is held in.
-    [route.path.startsWith('/storefront/v1/carts'), `marketId=${targets.id}`],
+    [isCart(route), `marketId=${targets.id}`],
     [route.path.endsWith('/content-changes'), 'after=0'],
     [route.path.endsWith('/contents'), ''],
     [route.path.includes('/contents/'), 'language=cs'],
@@ -276,10 +279,10 @@ const refusesAtTheBoundary = Effect.fn(function* refusesAtTheBoundary(caller: Ca
   if (isSigned(route)) {
     const missing = isChange(route) ? 'ACTION_AUTHENTICATION_REQUIRED' : 'CUSTOMER_SESSION_REQUIRED';
     yield* refused(caller, route, { code: missing, status: 401 }, { cookie: null });
-    yield* refused(caller, route, { code: 'CUSTOMER_SESSION_INVALID', status: 401 }, { cookie: 'session=forged' });
-  } else {
-    yield* ignoresThePresentedSession(caller, route);
   }
+  yield* isSigned(route) || isCart(route)
+    ? refused(caller, route, { code: 'CUSTOMER_SESSION_INVALID', status: 401 }, { cookie: 'session=forged' })
+    : ignoresThePresentedSession(caller, route);
   if (isChange(route)) {
     const expected = { code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED', status: 428 };
     yield* refused(caller, route, expected, { idempotencyKey: null });
@@ -452,6 +455,7 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
       'cart-changes.change',
       'cart-changes.confirm-price',
       'cart-changes.remove',
+      'cart-changes.repeat-order',
       'cart-changes.set-choice',
       'cart-changes.transfer',
       'search.list',

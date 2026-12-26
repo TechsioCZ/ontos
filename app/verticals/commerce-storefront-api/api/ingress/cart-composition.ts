@@ -15,6 +15,10 @@ import {
   portalAccessSubjectsClient,
   portalCounterpartySubjectsClient,
 } from '@app/commerce-customer-context-contracts/retail-customer/client';
+import type {
+  CustomerPurchasingContextView,
+  StorefrontPurchasingContextView,
+} from '@app/commerce-customer-context-contracts/purchasing-context';
 import { executeCustomerPurchasingContextViewWithAuthorization } from '@app/commerce-customer-context-contracts/purchasing-context/client';
 import type {
   StorefrontChannelRequestContext,
@@ -237,6 +241,21 @@ const counterpartySubject = (
   );
 
 /**
+ * Why Customer Context issued no context for the Market the caller named: Pricing not stating its currencies is an outage
+ * the caller may repeat; every other answer means the Market cannot be selected.
+ */
+const refuseMarketContext = (
+  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
+  view: Pick<CustomerPurchasingContextView | StorefrontPurchasingContextView, 'outcome'>,
+) =>
+  channel.refuse({
+    code:
+      view.outcome === 'PRICING_CURRENCY_SUPPORT_UNAVAILABLE'
+        ? 'CUSTOMER_DATA_UNAVAILABLE'
+        : 'MARKET_UNAVAILABLE_FOR_SELECTION',
+  });
+
+/**
  * The signed-in customer's holder: the one active Retail profile or Counterparty the person may use, and the Principal
  * Customer Context states for it. A person with several, or none, is refused: no choice is made for them.
  */
@@ -249,7 +268,7 @@ const customerHolder = Effect.fn('CartComposition.customerHolder')(function* res
   const { guestSessionRef: _ignored, ...withoutGuest } = channel;
   const market = yield* callStorefrontOwner(channel, askStorefrontPurchasingContext(withoutGuest, marketId, pricing));
   if (market.outcome !== 'ISSUED') {
-    return yield* channel.refuse({ code: 'MARKET_UNAVAILABLE_FOR_SELECTION' });
+    return yield* refuseMarketContext(channel, market);
   }
   const owner = yield* retailOwnerRequest(channel);
   const subject =
@@ -494,7 +513,7 @@ export const displayContextOf = Effect.fn('CartComposition.displayContext')(func
     mapOwnerReadFailure,
   );
   const issued = issuedPriceContext(view);
-  return Option.isSome(issued) ? issued.value : yield* channel.refuse({ code: 'MARKET_UNAVAILABLE_FOR_SELECTION' });
+  return Option.isSome(issued) ? issued.value : yield* refuseMarketContext(channel, view);
 });
 
 /** What a Cart read answered, or why the caller was given no context for it. */

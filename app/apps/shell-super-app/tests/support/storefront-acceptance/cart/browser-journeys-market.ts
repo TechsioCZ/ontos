@@ -396,9 +396,9 @@ export const marketChoiceJourney = (bw: BrowserWorld) =>
       facts: facts.steps,
       owners: owners.map(({ owner, path, status }) => `${owner} ${path} ${String(status)}`),
     };
-    yield* fileSystem.makeDirectory(`${appDirectory}.cache/cart-browser`, { recursive: true }).pipe(Effect.ignore);
+    yield* fileSystem.makeDirectory(`${appDirectory}/.cache/cart-browser`, { recursive: true }).pipe(Effect.ignore);
     yield* fileSystem
-      .writeFileString(`${appDirectory}.cache/cart-browser/market-choice-run.json`, JSON.stringify(dump, undefined, 2))
+      .writeFileString(`${appDirectory}/.cache/cart-browser/market-choice-run.json`, JSON.stringify(dump, undefined, 2))
       .pipe(Effect.ignore);
     return yield* judge({ a, b, bw, calls, carts, facts, owners });
   });
