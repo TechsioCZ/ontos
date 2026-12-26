@@ -1,3 +1,4 @@
+import type { CheckoutChoices } from '@app/commerce-cart-contracts/domain/checkout';
 import type { CartChangeAcknowledgement, CartCurrentRead } from '@app/commerce-cart-contracts/domain/cart-evaluation';
 import type {
   StorefrontCartChangeResponse,
@@ -414,6 +415,9 @@ interface VerifiedRead {
 export const readVerifiedCart = Effect.fn('CartsIngress.readVerified')(function* readVerified(
   channel: ReadChannel,
   input: {
+    /** Checkout's submission of the held candidate (E33 #2151): Availability decides that use of it. */
+    readonly checkoutChoices?: CheckoutChoices | 'SAVED' | undefined;
+    readonly checkoutSubmission?: boolean | undefined;
     readonly display?: Parameters<typeof displayContextOf>[1]['display'];
     readonly guestSessionRef?: string | undefined;
     readonly marketContextRef?: string | undefined;
@@ -446,6 +450,8 @@ export const readVerifiedCart = Effect.fn('CartsIngress.readVerified')(function*
     const receipt = yield* receiptForCandidate(channel, {
       base,
       change: { kind: 'READ' },
+      checkoutChoices: input.checkoutChoices,
+      checkoutSubmission: input.checkoutSubmission,
       choices: view.choices,
       contextRef: context.contextRef,
       display,

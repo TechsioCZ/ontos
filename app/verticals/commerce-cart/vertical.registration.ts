@@ -4,12 +4,13 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { commerceCartManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
-import { cartDeliveryBasisRead } from './src/api/cart-delivery-basis.read.ts';
 import { addCartItemAction } from './src/actions/add-cart-item.action.ts';
+import { cartChangeCommitRead } from './src/api/cart-change-commit.read.ts';
+import { cartDeliveryBasisRead } from './src/api/cart-delivery-basis.read.ts';
 import { cartDiagnosticsRead } from './src/api/cart-diagnostics.read.ts';
 import { changeCartChoiceAction } from './src/actions/change-cart-choice.action.ts';
 import { changeCartItemAction } from './src/actions/change-cart-item.action.ts';
-import { cartChangeCommitRead } from './src/api/cart-change-commit.read.ts';
+import { checkoutAction } from './src/actions/checkout.action.ts';
 import { checkoutEntryRead } from './src/api/checkout-entry.read.ts';
 import { closeCartDraftAction } from './src/actions/close-cart-draft.action.ts';
 import { confirmCartPriceTermsAction } from './src/actions/confirm-cart-price-terms.action.ts';
@@ -39,6 +40,7 @@ export const commerceCartRegistration = defineVerticalRuntimeRegistration({
     addCartItemAction,
     changeCartChoiceAction,
     changeCartItemAction,
+    checkoutAction,
     closeCartDraftAction,
     confirmCartPriceTermsAction,
     createCartDraftAction,

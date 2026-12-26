@@ -97,7 +97,7 @@ const BODY_TIMEOUT = '5 seconds';
 const isChange = (route: CartRelayRoute) => route !== 'read' && route !== 'checkout-entry' && route !== 'me';
 
 /** Whether the `Cookie` header names a cookie, however broken its value: a broken session is still a session that was presented. */
-const holdsCookieNamed = (header: string | null, name: string): boolean =>
+export const holdsCookieNamed = (header: string | null, name: string): boolean =>
   (header ?? '').split(';').some((part) => part.trim().startsWith(`${name}=`));
 
 const encodeProblem = Schema.encodeUnknownEffect(Schema.fromJsonString(StorefrontProblemSchema));
@@ -106,7 +106,7 @@ const encodeNothing = Schema.encodeUnknownEffect(
 );
 const encodeToken = Schema.encodeUnknownEffect(Schema.fromJsonString(TokenWireSchema));
 
-const problemResponse = Effect.fn('CartBff.problemResponse')(function* problemAnswer(
+export const problemResponse = Effect.fn('CartBff.problemResponse')(function* problemAnswer(
   problem: StorefrontProblem,
   base: Headers,
   retryAfter?: string,
@@ -179,11 +179,11 @@ const APPLICATION_FAULTS: ReadonlySet<string> = new Set([
   'STOREFRONT_NOT_PERMITTED',
 ]);
 
-const isApplicationFault = ({ code, status }: StorefrontProblem): boolean =>
+export const isApplicationFault = ({ code, status }: StorefrontProblem): boolean =>
   APPLICATION_FAULTS.has(code) || (code === 'ACTION_INVALID_INPUT' && status === 400);
 
 /** The codes by which the API says the customer's session is over: expired, or not one it can resolve. */
-const SESSION_ENDED: ReadonlySet<string> = new Set(['CUSTOMER_SESSION_EXPIRED', 'CUSTOMER_SESSION_INVALID']);
+export const SESSION_ENDED: ReadonlySet<string> = new Set(['CUSTOMER_SESSION_EXPIRED', 'CUSTOMER_SESSION_INVALID']);
 
 const UNAVAILABLE = { code: 'ACTION_SERVICE_UNAVAILABLE', retryable: true, status: 503 } as const;
 const UNCONFIRMED = { code: 'ACTION_COMMIT_UNCONFIRMED' } as const;

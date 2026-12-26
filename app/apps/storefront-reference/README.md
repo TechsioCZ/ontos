@@ -50,6 +50,12 @@ The sign-in page is `/sign-in` and is a small form over the existing Commerce Po
 
 The browser asks the backend at `/_bff/session` (`POST` signs in, `DELETE` signs out, `GET` says whether the browser holds a session). Each is one request of the portal. The portal's session token is kept in the HttpOnly `__Host-ontos-session` cookie, never in an answer, and the Guest cookie is not touched, so the Cart offers the choice between the two Carts after signing in. A session the owner says is over is forgotten by the browser, and the page asks for a sign-in that returns to the same page; only a path of this storefront is ever followed after signing in.
 
+## Checkout
+
+Checkout is the `/checkout` page. Add `/checkout` to `reservedPaths` of the deployment so that the address authority does not decide it. The page is a client island. It calls only the backend routes `GET /_bff/checkouts/current`, `PUT /_bff/checkouts/current/choices`, `POST /_bff/checkouts/current/price-consent`, `POST /_bff/checkouts/current/submissions` and `GET /_bff/checkouts/{cartId}/submissions/{submissionId}?revision=`. The backend relays each one as a single request to the Storefront API (ADR-0041) and adds the visitor's own session or Guest cookie and market. Every change carries the `x-csrf-token` from `/_bff/token`, an `Idempotency-Key` and `If-Match`. Only Problem Details declared for the operation reach the browser.
+
+The tab keeps a submission the customer decided in session storage. After a refresh or a lost answer, the page repeats it with the same key, or reads its outcome. It never submits anew. The storage holds no secret and grants nothing.
+
 ## Publishing
 
 Use `change-storefront-language` to create, prepare, enable or disable a language. Use the Registry address Actions to publish paths. A new language needs its own addresses and published representations. An alias names a target and follows its current canonical address in one hop. A disabled language stops serving its aliases as well.

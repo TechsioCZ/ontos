@@ -6,7 +6,8 @@ import {
   RemoveCartItemPayloadSchema,
 } from '@app/commerce-cart-contracts/domain/cart-evaluation';
 import type { AddCartItemPayload, ChangeCartItemPayload } from '@app/commerce-cart-contracts/domain/cart-evaluation';
-import { retryIdentityOf } from '@app/commerce-cart-contracts/domain/cart-retry-identity';
+import { checkoutRetryIdentityOf, retryIdentityOf } from '@app/commerce-cart-contracts/domain/cart-retry-identity';
+import { CheckoutPayloadSchema } from '@app/commerce-cart-contracts/domain/checkout';
 import { CartScopeSchema } from '@app/commerce-cart-contracts/domain/cart-scope';
 import { computeActionRequestHash } from '@app/core-runtime/access/enforcement';
 import { requestIdentityOf } from '@app/core-runtime/actions/request-identity';
@@ -233,4 +234,75 @@ it.effect('fingerprints a change, a removal and a price confirmation by the Cart
     expect(hashOf(confirm, confirmed(2, 'one'))).toBe(hashOf(confirm, confirmed(5, 'two')));
     expect(hashOf(confirm, confirmed(2, 'one', 'terms-2'))).not.toBe(hashOf(confirm, confirmed(2, 'one')));
   }),
+);
+
+const guestScope = (evidence: string, session: string) =>
+  Schema.encodeUnknownSync(CartScopeSchema)(guest(evidence, session));
+
+/*
+ * E33 #2153: one Checkout submission keeps its target, content and expected revision under its key; only the proofs of
+ * the moment (context, Guest evidence, receipt) may differ between its sends.
+ */
+it.effect(
+  'gives a Checkout step one fingerprint across fresh proofs, never across another intent, revision or Cart',
+  () =>
+    Effect.sync(() => {
+      const checkout = checkoutRetryIdentityOf(CheckoutPayloadSchema);
+      const sent = (
+        nonce: string,
+        context: string,
+        overrides: Partial<
+          Pick<typeof CheckoutPayloadSchema.Encoded, 'cartId' | 'intent' | 'presentedRevision' | 'scope'>
+        > = {},
+      ) =>
+        Schema.decodeUnknownSync(CheckoutPayloadSchema)({
+          candidateReceipt: receiptOf(nonce),
+          cartId: cartRef.resourceId,
+          contextRef: contextOf(context),
+          intent: { kind: 'SUBMIT', reviewId: occurrenceId },
+          presentedRevision: 3,
+          scope: Schema.encodeUnknownSync(CartScopeSchema)(scope),
+          ...overrides,
+        });
+      const first = hashOf(checkout, sent('one', 'window-1'));
+      expect(hashOf(checkout, sent('two', 'window-2'))).toBe(first);
+      expect(hashOf(checkout, sent('one', 'window-1', { presentedRevision: 4 }))).not.toBe(first);
+      expect(hashOf(checkout, sent('one', 'window-1', { cartId: '99999999-9999-4999-8999-999999999990' }))).not.toBe(
+        first,
+      );
+      expect(
+        hashOf(
+          checkout,
+          sent('one', 'window-1', { intent: { kind: 'SUBMIT', reviewId: '88888888-8888-4888-8888-888888888880' } }),
+        ),
+      ).not.toBe(first);
+      expect(
+        hashOf(checkout, sent('one', 'window-1', { intent: { kind: 'RECOVER', reviewId: occurrenceId } })),
+      ).not.toBe(first);
+      const session = '22222222-2222-4222-8222-222222222222';
+      expect(
+        hashOf(
+          checkout,
+          sent('one', 'window-1', { scope: guestScope('11111111-1111-4111-8111-111111111111', session) }),
+        ),
+      ).toBe(
+        hashOf(
+          checkout,
+          sent('two', 'window-2', { scope: guestScope('33333333-3333-4333-8333-333333333333', session) }),
+        ),
+      );
+      expect(
+        hashOf(
+          checkout,
+          sent('one', 'window-1', { scope: guestScope('11111111-1111-4111-8111-111111111111', session) }),
+        ),
+      ).not.toBe(
+        hashOf(
+          checkout,
+          sent('one', 'window-1', {
+            scope: guestScope('11111111-1111-4111-8111-111111111111', '44444444-4444-4444-8444-444444444444'),
+          }),
+        ),
+      );
+    }),
 );

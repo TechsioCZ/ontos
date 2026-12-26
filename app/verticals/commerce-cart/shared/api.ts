@@ -8,12 +8,13 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 
 // <generated-governed-http-api-imports>
-import { CartDeliveryBasisApi } from '@app/commerce-cart-contracts/cart-delivery-basis';
 import { AddCartItemActionApi } from './apis/add-cart-item-action.ts';
+import { CartChangeCommitApi } from '@app/commerce-cart-contracts/cart-change-commit';
+import { CartDeliveryBasisApi } from '@app/commerce-cart-contracts/cart-delivery-basis';
 import { CartDiagnosticsApi } from './apis/cart-diagnostics.ts';
 import { ChangeCartChoiceActionApi } from './apis/change-cart-choice-action.ts';
 import { ChangeCartItemActionApi } from './apis/change-cart-item-action.ts';
-import { CartChangeCommitApi } from '@app/commerce-cart-contracts/cart-change-commit';
+import { CheckoutActionApi } from './apis/checkout-action.ts';
 import { CheckoutEntryApi } from '@app/commerce-cart-contracts/checkout-entry';
 import { CloseCartDraftActionApi } from './apis/close-cart-draft-action.ts';
 import { ConfirmCartPriceTermsActionApi } from './apis/confirm-cart-price-terms-action.ts';
@@ -62,12 +63,13 @@ export const commerceCartFoundationApi = HttpApi.make('CommerceCartApiFoundation
 export const commerceCartApi = HttpApi.make('CommerceCartApi')
   .addHttpApi(commerceCartFoundationApi)
   // <generated-governed-http-api-additions>
-  .addHttpApi(CartDeliveryBasisApi)
   .addHttpApi(AddCartItemActionApi)
   .addHttpApi(CartChangeCommitApi)
+  .addHttpApi(CartDeliveryBasisApi)
   .addHttpApi(CartDiagnosticsApi)
   .addHttpApi(ChangeCartChoiceActionApi)
   .addHttpApi(ChangeCartItemActionApi)
+  .addHttpApi(CheckoutActionApi)
   .addHttpApi(CheckoutEntryApi)
   .addHttpApi(CloseCartDraftActionApi)
   .addHttpApi(ConfirmCartPriceTermsActionApi)

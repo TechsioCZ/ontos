@@ -48,6 +48,8 @@
     "./invoices": "./src/invoices.ts",
     "./carts": "./src/carts.ts",
     "./cart-changes": "./src/cart-changes.ts",
+    "./checkout": "./src/checkout.ts",
+    "./checkout-changes": "./src/checkout-changes.ts",
     "./product-content": "./src/product-content.ts",
     "./retail-consent-change": "./src/retail-consent-change.ts",
     "./retail-consents": "./src/retail-consents.ts",

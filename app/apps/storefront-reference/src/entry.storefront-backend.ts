@@ -31,6 +31,8 @@ import { Digest, Kdf, Mac, SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { answerB2bBff } from './bff/b2b-bff.ts';
 import { answerCartBff } from './bff/cart-bff.ts';
+import { answerCheckoutBff } from './bff/checkout-bff.ts';
+import { CheckoutRelay } from './bff/checkout-relay.ts';
 import { notAvailableOnStorefront } from './bff/not-available-page.ts';
 import { pageMarketSelection } from './bff/page-market-selection.ts';
 import { portalAuthEndpointLayer } from './bff/portal-session-config.ts';
@@ -48,6 +50,7 @@ const local = (url: string) => ['localhost', '127.0.0.1', '[::1]'].includes(new 
 
 export const storefrontServerLayer = D24Reader.connectionLayer.pipe(
   Layer.provideMerge(CartRelay.connectionLayer),
+  Layer.provideMerge(CheckoutRelay.connectionLayer),
   Layer.provideMerge(PortalSessionRelay.layer),
   Layer.provideMerge(portalAuthEndpointLayer),
   Layer.provideMerge(CsrfTokens.connectionLayer),
@@ -200,6 +203,11 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
   const cart = yield* answerCartBff(request);
   if (Option.isSome(cart)) {
     return cart;
+  }
+  // The Checkout routes likewise: one browser request is one request of the API, before any page is read.
+  const checkout = yield* answerCheckoutBff(request);
+  if (Option.isSome(checkout)) {
+    return checkout;
   }
   // The customer's session routes likewise: one request of the portal, before any page is read.
   const session = yield* answerSessionBff(request);

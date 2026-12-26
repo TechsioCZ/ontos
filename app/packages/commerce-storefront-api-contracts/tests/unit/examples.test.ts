@@ -119,8 +119,10 @@ const checkRequest = Effect.fnUntraced(function* checkRequest(routeKey: string, 
     yield* exactly(schemas.params, params);
   }
   const { headers } = request;
-  // A change of an owner Action carries the storefront's idempotency key; a read, Reads only, does not.
-  const sendsKey = endpoint.annotations.ownerOperations.some((operation) => !operation.includes('.api.'));
+  // A change of an owner Action carries the storefront's idempotency key. A read sends none, also one the edge answers
+  // with an owner Action under a fresh key of its own (Checkout's read and its submission's recovery).
+  const sendsKey =
+    endpoint.method !== 'GET' && endpoint.annotations.ownerOperations.some((operation) => !operation.includes('.api.'));
   const versioned = endpoint.annotations.errorCodes.includes('ACTION_REVISION_REQUIRED');
   yield* exactly(requestHeadersOf(versioned, sendsKey), headers);
   const channels: readonly string[] = endpoint.annotations.audience.channels;

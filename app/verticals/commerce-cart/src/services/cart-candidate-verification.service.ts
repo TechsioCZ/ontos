@@ -8,6 +8,8 @@
  * operation, or gives no usable answer, is `UNAVAILABLE`, which is never a positive. What is left is judged by the same
  * `evaluateCandidate` and `decideAdmission` the write uses, and sealed for exactly this candidate.
  */
+import type { CheckoutChoices } from '@app/commerce-cart-contracts/domain/checkout';
+import { collectCheckoutEvidence } from './checkout-choice-verification.ts';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts';
 import type { CatalogQuantityHandoff } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
@@ -140,6 +142,7 @@ const sameScope = (claimed: PurchasePurposeScope, scope: CartScope): boolean => 
 
 interface VerifiedContext {
   readonly answer: PurchasingContextAnswer;
+  readonly checkoutAuthority?: 'READ' | 'PREPARE' | 'SUBMIT' | undefined;
   /** The moment the purchase-purpose context stops being current; the receipt never outlives it. */
   readonly validTo?: number | undefined;
 }
@@ -214,7 +217,11 @@ export const verifyContextFor = Effect.fn('cartCandidateVerification.verifyConte
   const readsContent =
     subject.kind === 'GUEST' || input.operation === 'READ' || subject.permission.endsWith('.cart.read');
   const disclosure = readsContent ? 'CONTENT' : 'ACKNOWLEDGEMENT_ONLY';
-  return { answer: { disclosure, status: 'VERIFIED' }, validTo } satisfies VerifiedContext;
+  return {
+    answer: { disclosure, status: 'VERIFIED' },
+    checkoutAuthority: verified.checkoutAuthority,
+    validTo,
+  } satisfies VerifiedContext;
 });
 
 /** Whether the Pricing decision the edge presented prices exactly the occurrences, selections and quantities asked. */
@@ -546,6 +553,7 @@ export const ownerOfRefusal = (
 /** The Cart state a verification judges against, read in one short transaction before any owner is asked. */
 export interface CandidateState {
   readonly baseline?: PricingProposedTermsSnapshot | undefined;
+  readonly checkoutChoices?: CheckoutChoices | undefined;
   readonly held?: CartDraft | undefined;
 }
 
@@ -710,8 +718,12 @@ export const verifyPurchaseCandidate = Effect.fn('cartCandidateVerification.veri
     answers: Omit<CartCandidateAnswers, 'disclosure'>,
     notAfter: number | undefined,
   ) {
+    const disclosed = { ...answers, disclosure: verifiedContext.disclosure };
     const { candidateReceipt, expiresAt } = yield* sealCartCandidateReceipt(key, binding, {
-      answers: { ...answers, disclosure: verifiedContext.disclosure },
+      answers:
+        verified.checkoutAuthority === undefined
+          ? disclosed
+          : { ...disclosed, checkoutAuthority: verified.checkoutAuthority },
       contextRef: request.contextRef,
       digest: candidateDigest,
       notAfter,
@@ -749,5 +761,7 @@ export const verifyPurchaseCandidate = Effect.fn('cartCandidateVerification.veri
   if (judgement.kind === 'REFUSED') {
     return judgement.refusal satisfies VerifyPurchaseCandidateResponse;
   }
-  return yield* seal(judgement.answers, judgement.notAfter);
+  const checkoutChoices = yield* collectCheckoutEvidence(request, verified.checkoutAuthority, state.checkoutChoices);
+  const answers = checkoutChoices === undefined ? judgement.answers : { ...judgement.answers, checkoutChoices };
+  return yield* seal(answers, judgement.notAfter);
 });

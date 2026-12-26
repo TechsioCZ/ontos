@@ -68,11 +68,18 @@ const materialOf = (input: VerifyChangeCandidateRequest): CartChangeCandidateMat
   version: 'cart-change-candidate.v1',
 });
 
+const checkoutGrant = (checkoutAuthority: 'PREPARE' | 'SUBMIT' | undefined) =>
+  checkoutAuthority === undefined ? {} : { checkoutAuthority };
+
 /** The Customer Context answer for a context issued to `subject`, bound to exactly the candidate asked about. */
 const contextCalls =
   (
     subject: { readonly principalId: string; readonly subjectResourceId: string },
-    overrides: { readonly candidateDigest?: string; readonly validTo?: string } = {},
+    overrides: {
+      readonly candidateDigest?: string;
+      readonly checkoutAuthority?: 'PREPARE' | 'SUBMIT';
+      readonly validTo?: string;
+    } = {},
   ): CandidateOwnerCalls['context'] =>
   (verifyRequest) =>
     Effect.succeed({
@@ -81,6 +88,7 @@ const contextCalls =
         _tag: 'PURCHASE_CONTEXT_VERIFIED',
         evidence: {
           candidateDigest: overrides.candidateDigest ?? verifyRequest.request.candidateDigest,
+          ...checkoutGrant(overrides.checkoutAuthority),
           contextRef: verifyRequest.contextRef,
           contextRevision: 'purchase-purpose.v1',
           currentness: {
@@ -317,5 +325,37 @@ it.effect('reports a conflict when the Cart is no longer at the revision the can
       state,
     });
     expect(answer).toEqual({ status: 'CONFLICT' });
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect('seals only the Checkout permission Customer Context verified for this read, including a downgrade', () =>
+  Effect.gen(function* checkoutPermission() {
+    const input = request({ kind: 'READ' }, 'READ');
+    const digest = yield* candidateDigestOf(materialOf(input));
+    for (const grant of [{ checkoutAuthority: 'SUBMIT' }, { checkoutAuthority: 'PREPARE' }, {}] as const) {
+      const answer = yield* verifyPurchaseCandidate({
+        calls: callsWith(contextCalls(holder, grant)),
+        key,
+        request: input,
+        state,
+      });
+      expect(answer.status).toBe('VERIFIED');
+      if (answer.status !== 'VERIFIED') {
+        return;
+      }
+      const proof = yield* openCartCandidateReceipt(
+        key,
+        { sellingLegalEntityId: sle, storefrontId: scope.storefrontId, tenantId },
+        {
+          contextRef,
+          digest,
+          operation: 'READ',
+          receipt: answer.candidateReceipt,
+        },
+      );
+      expect(Option.isSome(proof) && proof.value.checkoutAuthority).toBe(
+        'checkoutAuthority' in grant ? grant.checkoutAuthority : undefined,
+      );
+    }
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
