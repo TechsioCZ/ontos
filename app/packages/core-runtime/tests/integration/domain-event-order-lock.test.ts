@@ -2,9 +2,8 @@
  * One Tenant's Domain Events commit in sequence order, whoever writes them, and writing one never stalls an insert that
  * references the Tenant. Every proof runs two or more PostgreSQL sessions against the migrated Core schema.
  *
- * The writers are the lock footprints of this release and of the previous one, which runs beside it during a rollout:
- * the previous Action and Worker completion lock the Tenant row FOR UPDATE before their event, and the previous
- * invitation acceptance locks nothing itself.
+ * Both sides of the current rollout use the event-order trigger. Keep the pre-trigger Action and completion
+ * footprints too: their explicit FOR UPDATE is exercised in every ordered pair and under forced contention.
  */
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
@@ -15,6 +14,8 @@ import { expect, it } from 'effect-rstest';
 import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { actionInvocations, auditEvents, coreRelations, domainEvents, tenants } from '../../src/db/schema.ts';
 import type { CoreTransaction } from '../../src/db/types.ts';
+import { changeTenantModuleStateAction } from '../../src/modules/actions/change-tenant-module-state.action.ts';
+import { lockTenantForModuleStateChange } from '../../src/modules/tenant-module-state-service.ts';
 import { persistOutboxWorkerCompletion } from '../../src/outbox/completion-publication.ts';
 import { makeIsolatedNativeDatabaseFixture } from '../../src/testing/isolated-native-database.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
@@ -109,20 +110,20 @@ const fixture = Effect.gen(function* eventOrderFixture() {
     completion,
     /** An accepted invitation, in this release and the previous one: the evidence and the event, no lock of its own. */
     invitation: (transaction: CoreTransaction) => audit(transaction).pipe(Effect.andThen(event(transaction))),
-    /** A module state change, which upgrades the write lock to FOR UPDATE before it writes its event. */
+    /** System entrypoints bypass the tenant-scope recheckWrite. Use the actual lifecycle lock, not an upgrade. */
     lifecycle: (transaction: CoreTransaction) =>
-      lockTenant(transaction, 'no key update').pipe(
-        Effect.andThen(lockTenant(transaction, 'update')),
+      lockTenantForModuleStateChange(transaction, tenantId).pipe(
+        Effect.andThen(audit(transaction)),
         Effect.andThen(event(transaction)),
       ),
-    /** The previous release's Action. */
+    /** The pre-trigger Action. */
     previousAction: (transaction: CoreTransaction) =>
       lockTenant(transaction, 'no key update').pipe(
         Effect.andThen(audit(transaction)),
         Effect.andThen(lockTenant(transaction, 'update')),
         Effect.andThen(event(transaction)),
       ),
-    /** The previous release's Worker completion. */
+    /** The pre-trigger Worker completion. */
     previousCompletion: (transaction: CoreTransaction) =>
       lockTenant(transaction, 'update').pipe(Effect.andThen(event(transaction))),
   };
@@ -168,6 +169,7 @@ const fixture = Effect.gen(function* eventOrderFixture() {
     }
     expect.fail('The second session never waited for the first');
   });
+  expect(changeTenantModuleStateAction.descriptor.entrypoint.scope).toBe('system');
   return { awaitBlocked, database, event, hold, insertWithinMoment, lockTenant, observer, tenantId, writers };
 });
 type WriterKey = keyof Effect.Success<typeof fixture>['writers'];
@@ -270,7 +272,7 @@ it.layer(nativeServices, { excludeTestServices: true })('domain event order lock
 
   suite.effect('no event appears behind one a reader already saw, and no mix of writers deadlocks', () =>
     Effect.gen(function* mixedWritersUnderAReader() {
-      const { database, observer, tenantId, writers } = yield* fixture;
+      const { awaitBlocked, database, hold, observer, tenantId, writers } = yield* fixture;
       const rounds = 20;
       const done = yield* Deferred.make<null>();
       const reader = yield* Effect.gen(function* readForward() {
@@ -298,16 +300,38 @@ it.layer(nativeServices, { excludeTestServices: true })('domain event order lock
         }
         return { late, seen };
       }).pipe(Effect.forkScoped);
+      // Race the deployed writers freely, including the old direct FOR UPDATE completion. Neither side
+      // of this rollout upgrades a Tenant row lock to order events.
+      const direct = WRITERS.filter((key) => key !== 'previousAction');
       const work = Array.from(
         { length: SESSIONS * rounds },
-        (_value, index) => WRITERS[index % WRITERS.length] ?? 'action',
+        (_value, index) => direct[index % direct.length] ?? 'action',
       );
       yield* Effect.forEach(work, (writer) => database.transaction(writers[writer]), {
         concurrency: SESSIONS,
         discard: true,
       });
+      // Exercise the historical upgrade with all eight sessions and the same reader. Force the three-way
+      // contention on every round: the invitation holds KEY SHARE, the old Action holds NO KEY UPDATE
+      // and waits for UPDATE, and a new Action queues behind it. The event lock must not invert that order.
+      const contend = Effect.fn(function* contendWithUpgrade() {
+        const invitation = yield* hold(writers.invitation);
+        yield* invitation.written;
+        const upgrading = yield* hold(writers.previousAction);
+        yield* awaitBlocked(invitation.pid, upgrading.pid);
+        const queued = yield* hold(writers.action);
+        yield* awaitBlocked(upgrading.pid, queued.pid);
+        const others = yield* Effect.forEach(direct, (key) => hold(writers[key]), { concurrency: 1 });
+        expect(others.length + 3).toBe(SESSIONS);
+        const [first, second, third] = yield* Effect.all(
+          [invitation.commit, upgrading.commit, queued.commit, ...others.map((other) => other.commit)] as const,
+          { concurrency: SESSIONS },
+        );
+        expect(first < second && second < third).toBe(true);
+      }, Effect.scoped);
+      yield* Effect.forEach(Array.from({ length: rounds }), () => contend(), { concurrency: 1, discard: true });
       yield* Deferred.succeed(done, null);
-      expect(yield* Fiber.join(reader)).toEqual({ late: 0, seen: SESSIONS * rounds });
+      expect(yield* Fiber.join(reader)).toEqual({ late: 0, seen: SESSIONS * rounds * 2 });
     }),
   );
 });

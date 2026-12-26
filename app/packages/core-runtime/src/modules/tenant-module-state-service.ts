@@ -288,6 +288,14 @@ const persistenceUnavailable = (cause?: unknown) => {
   return error;
 };
 
+/** System lifecycle writes take their strongest Tenant lock first. Upgrading a NO KEY UPDATE lock
+ * can deadlock with a queued owner write when another session takes a foreign-key KEY SHARE. */
+export const lockTenantForModuleStateChange = (
+  transaction: Pick<ScopedTransactionExecutor, 'select'>,
+  tenantId: string,
+) =>
+  transaction.select({ tenantId: tenants.tenantId }).from(tenants).where(eq(tenants.tenantId, tenantId)).for('update');
+
 /** The audit event of a module a person's activation installed with another (its manifest's `installsWith`). */
 export const TENANT_MODULE_INSTALLED_WITH_EVENT = 'core.modules.tenant-module-installed-with';
 /**
@@ -365,12 +373,9 @@ export const reconcileTenantStaffSearch = Effect.fn('TenantModuleStateService.re
     readonly CoreSearchStaffRebuildTarget[],
     TenantModuleStatePersistenceUnavailableError | TenantModuleStateTenantMissingError
   > {
-    const locked = yield* transaction
-      .select({ tenantId: tenants.tenantId })
-      .from(tenants)
-      .where(eq(tenants.tenantId, input.tenantId))
-      .for('update')
-      .pipe(Effect.mapError(persistenceUnavailable));
+    const locked = yield* lockTenantForModuleStateChange(transaction, input.tenantId).pipe(
+      Effect.mapError(persistenceUnavailable),
+    );
     if (locked.length === 0) {
       return yield* new TenantModuleStateTenantMissingError({
         code: 'tenant_module_state_tenant_missing',
@@ -421,20 +426,10 @@ export const persistTenantModuleStateChange = Effect.fn('TenantModuleStateServic
     transaction: ScopedTransactionExecutor,
     input: PersistTenantModuleStateChangeInput,
   ): Effect.fn.Return<PersistTenantModuleStateChangeResult, TenantModuleStateTransitionError> {
-    const { changeSource, tenantRows } = yield* resolveTenantModuleStateChangeSource(input.authMethod).pipe(
-      Effect.zipWith(
-        Effect.suspend(() =>
-          transaction
-            .select({ tenantId: tenants.tenantId })
-            .from(tenants)
-            .where(eq(tenants.tenantId, input.tenantId))
-            .for('update')
-            .pipe(Effect.mapError(persistenceUnavailable)),
-        ),
-        (source, rows) => ({ changeSource: source, tenantRows: rows }),
-      ),
+    const changeSource = yield* resolveTenantModuleStateChangeSource(input.authMethod);
+    const [tenant] = yield* lockTenantForModuleStateChange(transaction, input.tenantId).pipe(
+      Effect.mapError(persistenceUnavailable),
     );
-    const [tenant] = tenantRows;
     if (tenant === undefined) {
       return yield* new TenantModuleStateTenantMissingError({
         code: 'tenant_module_state_tenant_missing',
