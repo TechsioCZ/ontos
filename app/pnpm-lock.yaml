@@ -279,6 +279,7 @@ packageExtensionsChecksum: sha256-f4Kr5Acv4dm1qyHYKapVV3u0EBaVn/8M20P60tQ6+g0=
 
 patchedDependencies:
   '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.1': 90fa471c3feaf449f94d7b7612b8d4387bda8c2b7da91832c780c2e9195d2c9f
+  '@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.1': 07ffeae6ad6cf8f71d1bb0551607c0ee3c7513245bf8cac17efa75222b45356c
   '@bleedingdev/tanstack-redact@0.3.2': a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c
   '@lucas-barake/effect-form-react@1.1.0': b81e9eb02b7b44d1f88e4e1d719c5a3b164aefbe47b261e13f261a7711bd0f42
   '@techsio/ui-kit@0.67.0': ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8
@@ -416,7 +417,7 @@ importers:
         version: '@bleedingdev/modern-js-ultramodern-app-tools@3.17.0-ultramodern.1(816eda98f938d10cb83bde2cee44f6b3)'
       '@modern-js/ultramodern-create':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.1(b81b33761628c8df228b787395ead1f6)'
+        version: '@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.1(patch_hash=07ffeae6ad6cf8f71d1bb0551607c0ee3c7513245bf8cac17efa75222b45356c)(b81b33761628c8df228b787395ead1f6)'
       '@nkzw/eslint-plugin':
         specifier: 2.0.0
         version: 2.0.0(eslint@9.39.5(jiti@2.7.0)(supports-color@10.2.2))
@@ -16091,7 +16092,7 @@ snapshots:
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.1(b81b33761628c8df228b787395ead1f6)':
+  '@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.1(patch_hash=07ffeae6ad6cf8f71d1bb0551607c0ee3c7513245bf8cac17efa75222b45356c)(b81b33761628c8df228b787395ead1f6)':
     dependencies:
       '@babel/core': 8.1.9
       '@babel/parser': 8.1.9

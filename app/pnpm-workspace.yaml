@@ -106,6 +106,8 @@ allowBuilds:
   sharp: true
   workerd: true
 patchedDependencies:
+  # upstream: https://github.com/ultramodernjs/ultramodern.js (load only the selected app's route metadata and share imports across its routes).
+  '@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.1': patches/@bleedingdev__modern-js-ultramodern-create@3.17.0-ultramodern.1.patch
   # upstream: https://github.com/TechsioCZ/new-engine/tree/main/libs/ui (OverlayPortal must hydrate its inline server content before moving it to the portal).
   '@techsio/ui-kit@0.67.0': patches/@techsio__ui-kit@0.67.0.patch
   # upstream: https://github.com/ultramodernjs/ultramodern.js (Redact abandons hydration on streamed theme resources).

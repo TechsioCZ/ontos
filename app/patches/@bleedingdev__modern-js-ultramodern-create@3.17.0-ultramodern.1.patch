@@ -1,0 +1,41 @@
+diff --git a/templates/workspace-scripts/generate-public-surface-assets.mjs b/templates/workspace-scripts/generate-public-surface-assets.mjs
+--- a/templates/workspace-scripts/generate-public-surface-assets.mjs
++++ b/templates/workspace-scripts/generate-public-surface-assets.mjs
+@@ -37,7 +37,16 @@
+   }
+   visit(routesRoot);
++  if (files.length === 0) return [];
++  // One tsImport namespace per app lets routes share their imported dependencies.
++  const exports = files.sort().map((file, index) =>
++    `export * as route${index} from ${JSON.stringify(pathToFileURL(file).href)};`,
++  );
++  const modules = await tsImport(`data:text/javascript,${encodeURIComponent(exports.join('\n'))}`, {
++    parentURL: import.meta.url,
++    tsconfig: false,
++  });
+   const routes = [];
+-  for (const file of files.sort()) {
+-    const module = await tsImport(pathToFileURL(file).href, { parentURL: import.meta.url, tsconfig: false });
++  for (const [index, file] of files.entries()) {
++    const module = modules[`route${index}`];
+     const route = module.routeMeta ?? module.default?.routeMeta ?? module.default?.default ?? module.default;
+     if (!route || typeof route !== 'object' || route.ownerAppId !== app.id ||
+@@ -118,8 +127,9 @@
+-export async function readGeneratedContractView() {
++export async function readGeneratedContractView(appId) {
+   const topology = readJson(topologyPath);
+   if (topology.schemaVersion !== 1 || !topology.shell || !Array.isArray(topology.verticals)) {
+     throw new Error('Invalid topology/reference-topology.json');
+   }
+-  const apps = [topology.shell, ...topology.verticals, ...(topology.shells ?? [])];
++  const apps = [topology.shell, ...topology.verticals, ...(topology.shells ?? [])]
++    .filter(app => appId === undefined || app.id === appId);
+   return {
+     sourcePath: topologyPath,
+@@ -654,5 +664,5 @@
+       process.exit(0);
+     }
+-    const contract = await readGeneratedContractView();
++    const contract = await readGeneratedContractView(args.appId);
+     const app = contract.apps?.find(candidate => candidate.id === args.appId);
+     if (!app) {
