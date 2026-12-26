@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -204,11 +204,11 @@ it('records a root integration file, whose reported path is already relative to 
 
 const testFiles = (launch: string | undefined) => launch?.match(/tests\/integration\/\S+\.test\.ts/gu) ?? [];
 
-it('requires every case, runs the digest guard with its own setting and records no credential', () => {
+const launchProof = (environment: Record<string, string>) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-core-media-proof-'));
   const launches = path.join(directory, 'launches');
   const evidence = path.join(directory, 'evidence');
-  // Stands in for pnpm and the evidence command: it records what each launch would have run with.
+  // Stand in for Rstest with one observed case per file. Run the real evidence command over those reports.
   writeFileSync(
     path.join(directory, 'mise'),
     [
@@ -216,21 +216,37 @@ it('requires every case, runs the digest guard with its own setting and records 
       // A restore hold inherited from the caller's environment must not reach any run of the proof.
       'printenv CORE_MEDIA_RESTORE_HOLD >/dev/null && exit 1',
       'guard="$(printenv CORE_MEDIA_DIGEST_STEP_TIMEOUT_MS || echo unset)"',
-      String.raw`printf "%s|%s|%s|%s|%s\n" "$D20_E2E_REQUIRED" "$guard" "$CORE_MEDIA_S3_ENDPOINT" "$SPICEDB_ENDPOINT" "$*" >>"$LAUNCHES"`,
+      'report="$(basename "$ONTOS_RSTEST_JSON_REPORT")"',
+      String.raw`printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n" "$report" "$ONTOS_CI_WORKER_SLOT" "$CORE_MEDIA_S3_BUCKET" "$ONTOS_CI_ENGINE_RELAY_PORT" "$ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL" "$D20_E2E_REQUIRED" "$guard" "$CORE_MEDIA_S3_ENDPOINT" "$SPICEDB_ENDPOINT" "$*" >>"$LAUNCHES"`,
+      'if [ "$3" = node ]; then shift 3; exec "$NODE" "$@"; fi',
+      'for run in shell-e2e-1 shell-e2e-2 shell-digest-step-guard core-runtime-s3-providers catalog-chain; do',
+      '  test -s "$CORE_MEDIA_EVIDENCE_DIR/runs/$run.files" || exit 1',
+      'done',
+      '[ "$report" = "$OMIT_REPORT" ] && exit 0',
+      String.raw`printf '%s\n' "$@" | jq -Rn --argjson observations "$OBSERVATIONS" '`,
+      '  {status: "pass", files: [inputs | select(endswith(".test.ts") or endswith(".test.mts")) |',
+      '    {testPath: ., status: "pass", results: [{fullName: "case", status: "pass", meta: {coreMediaEvidence: $observations}}]}]}',
+      '\' >"$ONTOS_RSTEST_JSON_REPORT" || exit 1',
+      '[ "$report" != "$FAIL_RUN" ]',
       '',
     ].join('\n'),
   );
-  writeFileSync(path.join(directory, 'docker'), '#!/bin/sh\necho pinned-emulator-image\n');
+  writeFileSync(
+    path.join(directory, 'docker'),
+    '#!/bin/sh\nif [ "$1" = inspect ]; then echo pinned-emulator-image; else echo "reset $3" >>"$LAUNCHES"; fi\n',
+  );
   for (const executable of ['mise', 'docker']) {
     chmodSync(path.join(directory, executable), 0o755);
   }
   try {
-    execFileSync('/bin/bash', [path.join(app, 'scripts/ci/run-core-media-proof.sh')], {
+    const result = spawnSync('/bin/bash', [path.join(app, 'scripts/ci/run-core-media-proof.sh')], {
       cwd: app,
       env: {
         CORE_MEDIA_EVIDENCE_DIR: evidence,
         CORE_MEDIA_RESTORE_HOLD: '[{"tenantId":"*"}]',
         LAUNCHES: launches,
+        NODE: process.execPath,
+        OBSERVATIONS: JSON.stringify([content, outcome]),
         ONTOS_CI_CORE_MEDIA_COMPOSITION_PORT: '19012',
         ONTOS_CI_CORE_MEDIA_ENGINE_RELAY_PORT: '19011',
         ONTOS_CI_CORE_MEDIA_S3_RELAY_PORT: '19010',
@@ -242,63 +258,125 @@ it('requires every case, runs the digest guard with its own setting and records 
         ONTOS_GATEWAY_PRIVATE_JWK: 'never-recorded-key',
         ONTOS_GATEWAY_PUBLIC_JWKS: 'public',
         PATH: `${directory}:/usr/bin:/bin`,
+        POSTGRES_DB: 'ontos_ci',
+        POSTGRES_USER: 'admin',
         SPICEDB_ENDPOINT: 'localhost:50051',
+        TMPDIR: directory,
+        ...environment,
       },
       stdio: 'pipe',
     });
-    const [e2e, guard, providers, chain, record] = readFileSync(launches, 'utf-8').trim().split('\n');
-    expect(e2e).toContain(
-      '1|unset|http://127.0.0.1:19010|localhost:19011|exec -- pnpm --filter ./apps/shell-super-app',
-    );
-    expect(guard).toContain('1|50|http://127.0.0.1:19010|localhost:19011|exec -- pnpm --filter ./apps/shell-super-app');
-    expect(providers).toContain(
-      '1|unset|http://127.0.0.1:19000|localhost:50051|exec -- pnpm --filter ./packages/core-runtime',
-    );
-    // The real Catalog chain talks to the store and the engine directly: nothing in it cuts them.
-    expect(chain).toContain(
-      '1|unset|http://127.0.0.1:19000|localhost:50051|exec -- pnpm exec rstest --project integration scripts/integration/core-media-catalog-handoff.test.mts --pool.maxWorkers 1',
-    );
-    expect(record).toContain('exec -- node scripts/ci/core-media-evidence.mts --runs ');
-    for (const launch of [e2e, guard, providers]) {
-      expect(launch).toContain('--pool.maxWorkers 1 --testTimeout 120000');
-    }
-    // Every Shell end-to-end file runs exactly once, the digest guard only with its setting.
-    const shellFiles = readdirSync(path.join(app, SHELL, 'tests/integration'))
-      .filter((file) => file.startsWith('core-media-e2e-'))
-      .map((file) => `tests/integration/${file}`);
-    expect(EffectArray.sort([...testFiles(e2e), ...testFiles(guard)], Order.String)).toEqual(
-      EffectArray.sort(shellFiles, Order.String),
-    );
-    expect(testFiles(guard)).toEqual(['tests/integration/core-media-e2e-digest-step-guard.test.ts']);
-    // Every suite that registers the provider rows runs here: left in a shard without a store it would only skip.
-    const coreIntegration = path.join(app, 'packages/core-runtime/tests/integration');
-    const providerSuites = readdirSync(coreIntegration)
-      .filter((file) => readFileSync(path.join(coreIntegration, file), 'utf-8').includes('/s3-provider-under-test.ts'))
-      .map((file) => `tests/integration/${file}`);
-    expect(EffectArray.sort(testFiles(providers), Order.String)).toEqual(
-      EffectArray.sort(providerSuites, Order.String),
-    );
-    // Every file the proof runs must keep observations: one that kept none cannot leave the record PASS.
     const runs = path.join(evidence, 'runs');
     const declared = readdirSync(runs)
       .filter((file) => file.endsWith('.files'))
       .flatMap((file) => readFileSync(path.join(runs, file), 'utf-8').split('\n').filter(Boolean));
-    const expectedFiles = [
-      ...shellFiles.map((file) => `${SHELL}/${file}`),
-      ...providerSuites.map((file) => `packages/core-runtime/${file}`),
-      'scripts/integration/core-media-catalog-handoff.test.mts',
-    ];
-    expect(EffectArray.sort(declared, Order.String)).toEqual(EffectArray.sort(expectedFiles, Order.String));
-    expect(
-      declared.filter((file) => observedCoreMediaEvidence([run(['pass']), silentRun(file)]).status === 'PASS'),
-    ).toEqual([]);
     // The declarations and settings the record is built from hold no credential.
     const recorded = readdirSync(runs)
       .map((file) => readFileSync(path.join(runs, file), 'utf-8'))
       .join('');
-    expect(recorded).toContain('pinned-emulator-image');
-    expect(recorded).not.toContain('never-recorded');
+    const record: unknown = JSON.parse(readFileSync(path.join(evidence, 'core-media-evidence.json'), 'utf-8'));
+    return {
+      declared,
+      launches: readFileSync(launches, 'utf-8').trim().split('\n'),
+      record,
+      recorded,
+      status: result.status,
+    };
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
+};
+
+it('partitions every case across isolated workers, runs the guard separately and records no credential', () => {
+  const { declared, launches, record, recorded, status } = launchProof({ ONTOS_CI_ISOLATED_WORKERS: '2' });
+  expect(status).toBe(0);
+  const launchFor = (name: string) => launches.find((line) => line.startsWith(`${name}.report.json|`));
+  const first = launchFor('shell-e2e-1');
+  const second = launchFor('shell-e2e-2');
+  const guard = launchFor('shell-digest-step-guard');
+  const providers = launchFor('core-runtime-s3-providers');
+  const chain = launchFor('catalog-chain');
+  expect(launches.filter((line) => line.startsWith('reset '))).toEqual(['reset ontos-ci-db-2']);
+  expect(launches.indexOf('reset ontos-ci-db-2')).toBeLessThan(launches.indexOf(second ?? ''));
+  expect(first).toContain(
+    '|1|bucket|19011|http://127.0.0.1:19012/composition|1|unset|http://127.0.0.1:19010|localhost:19011|exec -- pnpm --filter ./apps/shell-super-app',
+  );
+  expect(second).toContain(
+    '|2|bucket|19021|http://127.0.0.1:19022/composition|1|unset|http://127.0.0.1:19020|localhost:19021|exec -- pnpm --filter ./apps/shell-super-app',
+  );
+  expect(guard).toContain(
+    '|2|bucket|19021|http://127.0.0.1:19022/composition|1|50|http://127.0.0.1:19020|localhost:19021|exec -- pnpm --filter ./apps/shell-super-app',
+  );
+  expect(providers).toContain(
+    '|2|bucket|||1|unset|http://127.0.0.1:19000|localhost:50051|exec -- pnpm --filter ./packages/core-runtime',
+  );
+  // The real Catalog chain talks to the store and the engine directly: nothing in it cuts them.
+  expect(chain).toContain(
+    '|2|bucket|||1|unset|http://127.0.0.1:19000|localhost:50051|exec -- pnpm exec rstest --project integration scripts/integration/core-media-catalog-handoff.test.mts --pool.maxWorkers 1',
+  );
+  expect(launches).toHaveLength(7);
+  expect(launches.at(-1)).toContain('exec -- node scripts/ci/core-media-evidence.mts --runs ');
+  for (const launch of [first, second, guard, providers, chain]) {
+    expect(launch).toContain('--pool.maxWorkers 1 --testTimeout 120000');
+  }
+  // Every Shell end-to-end file runs exactly once, the digest guard only with its setting.
+  const shellFiles = readdirSync(path.join(app, SHELL, 'tests/integration'))
+    .filter((file) => file.startsWith('core-media-e2e-'))
+    .map((file) => `tests/integration/${file}`);
+  expect(EffectArray.sort([...testFiles(first), ...testFiles(second), ...testFiles(guard)], Order.String)).toEqual(
+    EffectArray.sort(shellFiles, Order.String),
+  );
+  expect(EffectArray.sort(testFiles(first), Order.String)).toEqual(
+    ['acceptance-1-3', 'acceptance-4-5', 'disposal', 'http-routes', 'recovery-faults'].map(
+      (name) => `tests/integration/core-media-e2e-${name}.test.ts`,
+    ),
+  );
+  expect(testFiles(guard)).toEqual(['tests/integration/core-media-e2e-digest-step-guard.test.ts']);
+  // Every suite that registers the provider rows runs here: left in a shard without a store it would only skip.
+  const coreIntegration = path.join(app, 'packages/core-runtime/tests/integration');
+  const providerSuites = readdirSync(coreIntegration)
+    .filter((file) => readFileSync(path.join(coreIntegration, file), 'utf-8').includes('/s3-provider-under-test.ts'))
+    .map((file) => `tests/integration/${file}`);
+  expect(EffectArray.sort(testFiles(providers), Order.String)).toEqual(EffectArray.sort(providerSuites, Order.String));
+  // Every file the proof runs must keep observations: one that kept none cannot leave the record PASS.
+  const expectedFiles = [
+    ...shellFiles.map((file) => `${SHELL}/${file}`),
+    ...providerSuites.map((file) => `packages/core-runtime/${file}`),
+    'scripts/integration/core-media-catalog-handoff.test.mts',
+  ];
+  expect(EffectArray.sort(declared, Order.String)).toEqual(EffectArray.sort(expectedFiles, Order.String));
+  expect(
+    declared.filter((file) => observedCoreMediaEvidence([run(['pass']), silentRun(file)]).status === 'PASS'),
+  ).toEqual([]);
+  expect(recorded).toContain('pinned-emulator-image');
+  expect(recorded).not.toContain('never-recorded');
+  expect(record).toMatchObject({
+    status: 'PASS',
+    totals: { failed: 0, files: expectedFiles.length, passed: expectedFiles.length, skipped: 0 },
+  });
+});
+
+it('runs both partitions on the first slot without isolated workers', () => {
+  const { launches, status } = launchProof({});
+  expect(status).toBe(0);
+  expect(launches).toHaveLength(6);
+  expect(launches[0]).toContain('shell-e2e-1.report.json|1|bucket|19011|');
+  expect(launches[1]).toContain('shell-e2e-2.report.json|1|bucket|19011|');
+});
+
+it('keeps either lane failure even when all reports pass and still writes the record', () => {
+  for (const lane of [1, 2]) {
+    const { record, status } = launchProof({
+      FAIL_RUN: `shell-e2e-${lane}.report.json`,
+      ONTOS_CI_ISOLATED_WORKERS: '4',
+    });
+    expect(status).toBe(1);
+    expect(record).toMatchObject({ status: 'PASS' });
+  }
+});
+
+it('fails the whole proof when a successful lane leaves no report', () => {
+  const { record, status } = launchProof({ OMIT_REPORT: 'shell-e2e-2.report.json', ONTOS_CI_ISOLATED_WORKERS: '2' });
+  expect(status).toBe(1);
+  expect(record).toMatchObject({ status: UNVERIFIED });
 });
