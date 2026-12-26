@@ -9,6 +9,7 @@
     "tsBuildInfoFile": "../../node_modules/.cache/tsgo/scripts__ci__rstest-report.tsbuildinfo"
   },
   "files": [
+    "rstest-build-cache.mts",
     "rstest-json-report.mts"
   ]
 }

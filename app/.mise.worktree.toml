@@ -1,0 +1,6 @@
+# Opt in for disposable local checkouts with mise -E worktree. Deployments
+# must retain the self-contained installation from pnpm-workspace.yaml.
+[env]
+PNPM_CONFIG_PACKAGE_IMPORT_METHOD = "auto"
+ONTOS_RSTEST_CACHE = "1"
+ONTOS_ANALYSIS_CACHE = "1"
