@@ -10,11 +10,11 @@ For the comparison on 26 December 2026 see the [owner contracts and open decisio
 
 ## Where it lives
 
-| Concern           | Place                                                                                                                                                     |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deployment        | `verticals/channel-publication` (`@app/channel-publication`), app id `channel-publication`, module `commerce.channel-publication`, API only               |
-| Published schemas | `packages/channel-publication-contracts` (`@app/channel-publication-contracts`): the opaque public document key and the storefront sitemap relay contract |
-| Storage           | PostgreSQL schema `channel_publication`, journal `drizzle.__drizzle_migrations_channel_publication`, runtime role `ontos_runtime`                         |
+| Concern           | Place                                                                                                                                                      |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deployment        | `verticals/channel-publication` (`@app/channel-publication`), app id `channel-publication`, module `commerce.channel-publication`, API only                |
+| Published schemas | `packages/channel-publication-contracts` (`@app/channel-publication-contracts`) covers the document key, relay and internal `current-sitemap-targets` Read |
+| Storage           | PostgreSQL schema `channel_publication`, journal `drizzle.__drizzle_migrations_channel_publication`, runtime role `ontos_runtime`                          |
 
 The schema holds the gateway assertion replay ledger and the publication model described under [Persistence](#persistence-1721). The module's default activation state is `inactive`.
 
@@ -113,7 +113,7 @@ To change an operation, edit its `src/actions/<name>.action.ts` or `src/api/<nam
   - A new restriction (exclusion, deselection) records an invalidation: the published file is not served again before a rebuild. A manual refresh or recovery records an intent and its outbox message and builds nothing.
   - A target keeps one recipient registration for its whole life; the same one may be claimed again after an attested release. The display name is a versioned setting. A target's public key is derived by `PublicKeyPort` ([Public route and public address](#public-route-and-public-address-1735-1736)), never stored and never in an Action reply; `target-detail` can return it to an authorized operator only if derivation succeeds and the digest matches. Target creation requires the secret.
 - **DEV-09 (diagnostics and history, #1742).**
-  - The six Reads answer from stored facts only and write nothing. They report intent, published revision, last issuance, latest attempt and withdrawal as separate facts, with the bounded history of the lifecycle trace; no historical file or owner payload is kept.
+  - The six staff Reads answer from stored facts only and write nothing. They report intent, published revision, last issuance, latest attempt and withdrawal as separate facts, with the bounded history of the lifecycle trace; no historical file or owner payload is kept.
   - A count says what it counts and whether it is whole. It is exact only when the attempt judged the whole set and every entry is recorded; otherwise it is a lower bound. `NOT_ATTEMPTED` and `NOT_RECORDED` are unknown, never zero. Whether the published file lists an item is stated apart from what the latest attempt found (`inPublishedRevision`); an item no attempt named is never called included on that ground.
   - A reason is mapped to an owning domain, a certainty and an allowed next step (`src/operations/guidance.ts`); an unknown code is reported as unverified with the owner `NOT_ESTABLISHED`. Guidance grants nothing and the source owner's own operation fixes source data.
   - `serving` states only what stored facts say: the restore hold and the public route are judged where a request is served.
@@ -194,7 +194,7 @@ Each mapper exports `fieldMatrix` (tag, requirement REQUIRED, CONDITIONAL, OPTIO
 
 The feed builder (`feedOutputBuilder`) answers a sitemap context with `CONTEXT_NOT_SERVED` and is composed with the sitemap builder by context tag in `OutputBuildersLive` (see "Ports and compositions" below). A proven-empty offer set is `NO_ELIGIBLE_ITEMS` with the Catalog's evidence, listed offers that are all withheld are `ALL_OFFERS_WITHHELD`, a recipient key collision is `RECIPIENT_KEY_COLLISION`, and the `FeedBuildReport` (withheld causes, ended offers and unique successors, field notes, receiver claim, registration scope key, collisions, unmatched Tenant rules, a registration change) crosses the interface as the interface's `BuildReport`. The Catalog answer of `describeSelection` echoes its `language`; a mismatch withholds that one offer with `DESCRIPTION_LANGUAGE_MISMATCH` (D27-port field, no owner wire contract is invented).
 
-**Recipient key namespace.** `offerKeyNamespace` and `recipient_offer_key_bind` use account, language and feed label for Google. Heureka and Zboží.cz use the account string alone, so the same string shares a namespace within a Tenant. A key held by another target there can stop a build with `RECIPIENT_KEY_COLLISION`. See the [product decision still needed](CHANNEL_PUBLICATION_GAPS.md#open-items) and [collision tests](CHANNEL_PUBLICATION_MIGRATION_HANDOFF.md#recipient-collision).
+**Recipient key namespace.** `offerKeyNamespace` and `recipient_offer_key_bind` use account, language and feed label for Google. Heureka and Zboží.cz use the account string alone, so the same string shares a namespace within a Tenant. A key held by another target there can stop a build with `RECIPIENT_KEY_COLLISION`. See the [product decision still needed](CHANNEL_PUBLICATION_GAPS.md#open-items) and [collision tests](CHANNEL_PUBLICATION_MIGRATION_HANDOFF.md#recipient-collision). Change the namespace policy only by updating the domain rule, SQL enforcement in a migration, `scripts/db-definitions.json` and the schema proof in `scripts/verify-db-schema.mts` together.
 
 ## Lifecycle: evidence, switching, withdrawal and public serving (#1734 to #1737)
 
@@ -311,7 +311,7 @@ the public prefix (a longer value, an unknown path, a method no route declares) 
   the Tenant id and the target id, base64url (`src/operations/public-key.ts`). Persistence keeps only the SHA-256 digest
   of the key. The secret has at least 32 bytes; without it no key is derived, `create-target` answers
   `public_key_unavailable` and nothing is named.
-- **Rotation.** This implementation has one secret and no rotation procedure. A different secret derives different keys. [Compromise handling](CHANNEL_PUBLICATION_GAPS.md#open-items) remains open.
+- **Rotation.** This implementation has one secret and no rotation procedure. Changing the secret leaves the stored digest and the old key valid. Replacing addresses requires coordinating each recipient's registered pickup and the corresponding Storefront sitemap relay bindings. [Compromise handling](CHANNEL_PUBLICATION_GAPS.md#open-items) remains open.
 - **Address.** `ONTOS_CHANNEL_PUBLICATION_PUBLIC_BASE_URL` (the unit's API base over HTTPS, loopback HTTP for local
   runs) followed by `/channel-publication/public/<key>`.
 - **Feed address.** With the same public base and secret, a feed's address survives new revisions, withdrawal and reactivation on the same target. Another language has another target and key.
@@ -327,7 +327,7 @@ The Storefront accepts GET and HEAD and can forward `If-None-Match`. HEAD carrie
 
 The statement at `.well-known/ontos-sitemap-relay.json` identifies the contract version, application, host, path prefix and SHA-256 of the **document key**. XML bytes have separate artifact digests. D27 checks the statement over HTTPS to establish the part directory before the first build and to verify the route on withdrawal. The withdrawal check also needs the relayed index's D27 404 `no-store`.
 
-Within a Tenant, a sitemap target is unique to its application, Channel and Site Scope. Renaming a page or changing languages within that scope preserves the target and key. A new host or prefix needs its own target and binding before issuance. See [the missing lookup and proposed owners](CHANNEL_PUBLICATION_GAPS.md#document-address-of-a-site-scope-2374) and [the outstanding host checks](../evidence/1710/2385.md).
+Within a Tenant, a sitemap target is unique to its application, Channel and Site Scope. Renaming a page or changing languages within that scope preserves the target and key. A new host or prefix needs its own target and binding before issuance. See [D27's internal lookup and remaining integration work](CHANNEL_PUBLICATION_GAPS.md#document-address-of-a-site-scope-2374) and [the outstanding host checks](../evidence/1710/2385.md).
 
 ## Sitemap: selection, language and date, serialization (#1726 to #1728)
 
@@ -486,7 +486,7 @@ Outbox Workers and Core's delivery retries.
 - **Continuity** (`continuity.ts`). After a failed build or a prolonged admission failure the worker applies the [continuity rules](#a-build-that-produced-nothing-and-the-public-gate-1724-1728-1734-1735-1737). Stopping serving through invalidation leaves activation intent intact.
 - **Retry.** A build that stopped on something that can pass (context or completeness not established, a fact not
   verifiable) is tried again after 1, 5, 15 and 60 minutes, then only by the interval and new signals.
-- **Change signals** (`signals.ts`). Content, Catalog, Assortment and the [Registry poll](#storefront-addresses-1722-1726-1735) advance positions with their effects. A lost position resets and makes dependent work due. Losing an address or Assortment position also invalidates prior evidence for affected targets. A refusal invalidates. An unanswered read keeps the position and brings work forward once per outage. Silence alone triggers no change. Repair requires a successful authoritative reread and, for changed bytes, fresh issuance.
+- **Change signals** (`signals.ts`). Content, Catalog, Assortment and the [Registry poll](#storefront-addresses-1722-1726-1735) advance positions with their effects. A Content selection change revalidates just one route and language only when it names both Content and Variant for a subjectless page in the exact scope and replaces no prior Variant. Otherwise D27 revalidates the application, since a switch can also affect the old page without naming its Content. A lost position resets and makes dependent work due. Losing an address or Assortment position also invalidates prior evidence for affected targets. A refusal invalidates. An unanswered read keeps the position and brings work forward once per outage. Silence alone triggers no change. Repair requires a successful authoritative reread and, for changed bytes, fresh issuance.
 - **Withdrawal check** (`confirm-withdrawal` worker). Under the `withdrawal-worker` enrollment, states which paths are
   proven stopped; the restore hold never puts it off.
 
@@ -500,7 +500,7 @@ These are provisional code settings at `99656a3056`. The product owner, operatio
 | Range a Tenant may set                                      | 900 s to 604,800 s (15 min to 7 days)                     | `operations/refresh-interval.ts`       |
 | Maximum age of a reusable baseline since the last full pass | 86,400 s, then the next pass is full                      | `refresh/policy.ts`                    |
 | Scheduler tick                                              | 30 s                                                      | `refresh/policy.ts`                    |
-| Admissions per Tenant per tick                              | 20, longest overdue first                                 | `refresh/scheduler.ts`                 |
+| Admissions per Tenant per tick                              | Up to 20 in a rotating window                             | `refresh/scheduler.ts`                 |
 | Due-age warning                                             | A target overdue by more than 900 s is counted and logged | `refresh/policy.ts`                    |
 | Attempt lease and build-message lease                       | 900 s                                                     | `refresh/policy.ts`, build worker      |
 | Unanswered request announced again after                    | 300 s, doubling per unanswered request up to 320 min      | `refresh/policy.ts`                    |
@@ -514,7 +514,9 @@ These are provisional code settings at `99656a3056`. The product owner, operatio
 | Delivery retries of both workers                            | 5 attempts, 1 s doubling to 60 s; then Core holds it dead | worker definitions                     |
 | Withdrawal check lease                                      | 60 s                                                      | confirm-withdrawal worker              |
 
-Capacity and sustained recovery time need measurements for the installation (#1738).
+The scheduler sorts due targets by ascending `nextDueAt` (missing counts as zero). With more than 20 due it starts at `(epoch minute × 20) mod due count` and wraps around so that a refused admission gives way to others.
+
+Each build delivery covers one target. The schedule has no random jitter or specified throughput. Synchronized builds can contend even with bounded admissions. Measure capacity and sustained recovery time for the installation (#1738).
 
 ### Incremental processing (#1739)
 
@@ -527,6 +529,8 @@ Silence cannot establish that an owner is unchanged. Neither the poll interval n
 ### Owner call counts (#2244)
 
 The [25 December 2026 UTC CI run](CHANNEL_PUBLICATION_MIGRATION_HANDOFF.md#results-on-2026-12-26) passed `tests/unit/refresh/owner-call-counts.test.ts`. The [fixture](../../verticals/channel-publication/tests/support/owner-call-counts.fixture.ts) counts calls to wire doubles and a substitute `SiteScopesPort`. Counts describe that fixture only.
+
+Call counts can understate database work. Catalog classification can load the Tenant's entire category table for each classified Product. Repeated changes between list pages can exhaust the [two Catalog restarts](#decisions-where-the-issues-leave-a-gap-1) and stop the pass.
 
 The feed starts with 200 offers of 200 Products and keeps 188. The sitemap covers 250 routes in two languages (200 Products, 20 Categories, 30 Content pages) and keeps 474 of 500 candidates. The test compares work without within-build sharing (`before`) with `outputBuildersOver` (`after`) and checks bytes, exclusions and evidence. It also measures two confirmations of declared context.
 

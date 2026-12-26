@@ -28,7 +28,7 @@ The evidence per leaf is in `app/docs/evidence/1710/`, the gaps per owner in
 
 ## Calling
 
-- Actions are `POST /channel-publication/actions/<name>` and Reads are `POST /reads/<name>` under this module's API
+- Staff Actions are `POST /channel-publication/actions/<name>` and staff Reads are `POST /reads/<name>` under this module's API
   base (`/channel-publication-api`), with the existing Shell gateway assertion. An Action needs an `Idempotency-Key`.
 - Typed clients: `execute<Name>` from `@app/channel-publication/api/client` for Actions and
   `@app/channel-publication/api/<name>/client` for Reads. Request and response schemas are in
@@ -95,6 +95,8 @@ announces, so a manual refresh and a scheduled one pass through the same build a
 `confirm-withdrawal` consumes the message a withdrawal announces and decides whether it is `COMPLETE`.
 
 ## Reads
+
+The six Reads below are for staff. The separate internal [`current-sitemap-targets` Read](CHANNEL_PUBLICATION_GAPS.md#document-address-of-a-site-scope-2374) requires D24 and a verified Storefront client with a company. It has no staff capability.
 
 Capability `commerce.channel-publication.<name>.read`, risk routine, evidence metadata only. Refusals: 401, 403, 404
 `target_not_found` (all but `list-targets`) and 503.
