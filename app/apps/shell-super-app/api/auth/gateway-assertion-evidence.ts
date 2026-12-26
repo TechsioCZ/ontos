@@ -20,9 +20,12 @@ import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { GatewayDelegationVerification } from './gateway-delegation-verification.ts';
 import { optionalStorefrontClientAdmission } from './storefront-client/admission.ts';
 
-/** Only scalar facts and the two finite nested restrictions cross this private evidence boundary. */
+/** Only scalar facts and the finite nested restrictions cross this private evidence boundary. */
 export const snapshotRegisteredGatewayWorkload = (workload: RegisteredGatewayWorkload): RegisteredGatewayWorkload => {
   const snapshot = { ...workload };
+  if (workload.invitationHandoff !== undefined) {
+    snapshot.invitationHandoff = Object.freeze({ ...workload.invitationHandoff });
+  }
   if (workload.organizationProcessingRead !== undefined) {
     snapshot.organizationProcessingRead = Object.freeze({ ...workload.organizationProcessingRead });
   }

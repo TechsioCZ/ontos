@@ -105,6 +105,7 @@ import {
   GatewayDelegationExchangeLedger,
   makeGatewayDelegationExchangeLedger,
 } from '../../apps/shell-super-app/api/auth/gateway-delegation-exchanges.service.ts';
+import { INVITATION_HANDOFF_SIGNED_VARIABLE } from '../../apps/shell-super-app/api/auth/gateway-invitation-route-scope.ts';
 import { issueDelegatedGatewayContextAssertion } from '../../apps/shell-super-app/api/auth/gateway-delegation-issuer.ts';
 import { GatewayDelegationVerificationLive } from '../../apps/shell-super-app/api/auth/gateway-delegation-verification.ts';
 import { parseGatewayIssuerConfig } from '../../apps/shell-super-app/api/auth/gateway-issuer-config.ts';
@@ -655,7 +656,7 @@ const world = Effect.gen(function* admissionWorld() {
     ONTOS_GATEWAY_ISSUER: issuer,
     ONTOS_GATEWAY_PUBLIC_JWKS: json({ keys: [{ ...publicJwk, alg: 'EdDSA', kid: 'l2', use: 'sig' }] }),
   };
-  const configuration = ConfigProvider.fromUnknown({
+  const shellEnvironment = {
     ...keyEnvironment,
     ONTOS_GATEWAY_MODULE_BINDINGS: json(
       APP_IDS.map((sourceAppId) => ({
@@ -665,7 +666,13 @@ const world = Effect.gen(function* admissionWorld() {
         sourceBuildMarker: markerOf(sourceAppId),
       })),
     ),
+  };
+  const configuration = ConfigProvider.fromUnknown({
+    ...shellEnvironment,
+    [INVITATION_HANDOFF_SIGNED_VARIABLE]: 'true',
   });
+  /** The Shell as it is deployed first: it signs no traced handoff (#2380). */
+  const unsignedConfiguration = ConfigProvider.fromUnknown(shellEnvironment);
   const signing = yield* parseGatewayIssuerConfig({
     ONTOS_GATEWAY_ISSUER: issuer,
     ONTOS_GATEWAY_PRIVATE_JWK: json({ ...privateJwk, alg: 'EdDSA', kid: 'l2', use: 'sig' }),
@@ -718,7 +725,7 @@ const world = Effect.gen(function* admissionWorld() {
 
   type Subject = (typeof GatewayDelegatedContextRequestSchema.Encoded)['subject'];
   /** What the Shell answers one module credential that asks for a context for `audience`. */
-  const issue = (caller: AppId, audience: AppId, subject: Subject) =>
+  const issue = (caller: AppId, audience: AppId, subject: Subject, shell = configuration) =>
     Effect.gen(function* issueDelegated() {
       const payload = yield* Schema.decodeUnknownEffect(GatewayDelegatedContextRequestSchema)({
         audience,
@@ -739,7 +746,7 @@ const world = Effect.gen(function* admissionWorld() {
       Effect.provide(staffAuthenticationNamespaceRegistryLayer(['shell-super-app', ...Object.keys(APPS)])),
       Effect.provide(GatewayOriginatorEvidenceLive),
       Effect.provide(issuance),
-      Effect.provideService(ConfigProvider.ConfigProvider, configuration),
+      Effect.provideService(ConfigProvider.ConfigProvider, shell),
       Effect.provide(NodeCrypto.layer),
     );
 
@@ -756,15 +763,22 @@ const world = Effect.gen(function* admissionWorld() {
   };
 
   /** Communications asking an owner inside its own claimed delivery, as its adapters build the subject. */
-  const handoffAsk = (name: OwnerCallName, delivery: Delivery, extra: Record<string, string> = {}) => {
+  const handoffAsk = (
+    name: OwnerCallName,
+    delivery: Delivery,
+    extra: Record<string, string> = {},
+    shell = configuration,
+  ) => {
     const call = OWNER_CALLS[name];
     // the reconcile worker asks no owner and holds no requirement (T4-7)
     const requirementKey =
       delivery.workerKey === PREPARE_WORKER ? ownerAskRequirementKey(PREPARE_WORKER, call.ask) : undefined;
-    return issue(COMMUNICATIONS_APP, call.audience, {
-      ...workerSubject(delivery, call.declarationKey, requirementKey),
-      ...extra,
-    });
+    return issue(
+      COMMUNICATIONS_APP,
+      call.audience,
+      { ...workerSubject(delivery, call.declarationKey, requirementKey), ...extra },
+      shell,
+    );
   };
 
   /** Communications asking an owner while it decides one submitted request: the incoming assertion is the evidence. */
@@ -1195,6 +1209,7 @@ const world = Effect.gen(function* admissionWorld() {
     sourceSystem,
     submitGate,
     tenantId,
+    unsignedConfiguration,
     workerSubject,
   };
 });
@@ -1382,6 +1397,7 @@ describe('Who the Shell issues an owner call to, and whether the owner receives 
 
 /** Every value is FICTIONAL. */
 const INVITEE_ADDRESS = 'invitee.fictional@example.test';
+const OTHER_INVITEE_ADDRESS = 'second-invitee.fictional@example.test';
 const CAPTURE_MARKER = 'l2-invitation-chain-log-capture';
 const COMPANY_DISPLAY_NAME = 'FICTIONAL Invitation Shop';
 const CLAIM_PAGE = 'https://shop.fictional.example/invitation';
@@ -1423,6 +1439,8 @@ const endOf = (span: Tracer.NativeSpan) =>
     Match.orElse(() => ''),
   );
 
+const handoffOfWorkload = (principal: TrustedPrincipalContext) =>
+  readVerifiedGatewayWorkload(principal)?.invitationHandoff;
 const companyOf = (principal: TrustedPrincipalContext) => readVerifiedGatewayWorkload(principal)?.legalEntityId;
 
 /** What the Shell said to one delegated request: `issued`, or its closed refusal. */
@@ -1442,20 +1460,12 @@ const invitationChain = Effect.gen(function* chain() {
   yield* sql`insert into core.legal_entities (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
     values (${otherCompany}::uuid, ${tenantId}::uuid, 'FICTIONAL other company', 'CZ', '2', 'active')`;
 
-  // the invitee's e-mail Contact Point in Party Registry, which only Party Registry may answer with
-  const partyId = randomUUID();
-  const contactPointId = randomUUID();
-  yield* sql`insert into party.parties (party_id, tenant_id, current_type) values (${partyId}::uuid, ${tenantId}::uuid, 'PERSON')`;
-  // the company's Counterparty, and the person as its contact person: why Create admitted this contact
+  // the company's Counterparty
   const counterpartyId = randomUUID();
   const organizationId = randomUUID();
   yield* sql`insert into party.parties (party_id, tenant_id, current_type) values (${organizationId}::uuid, ${tenantId}::uuid, 'ORGANIZATION')`;
   yield* sql`insert into party.counterparties (counterparty_id, tenant_id, party_id, legal_entity_id, creation_reason, evidence_refs, source_record_refs, provenance_source, provenance_method, accepted_by_action_invocation_id, accepted_by_principal_id, policy_version)
     values (${counterpartyId}::uuid, ${tenantId}::uuid, ${organizationId}::uuid, ${legalEntityId}::uuid, 'FICTIONAL', '["fictional-evidence"]'::jsonb, '[]'::jsonb, 'USER_ASSERTION', 'MANUAL_CONFIRMATION', ${randomUUID()}::uuid, ${w.adminPrincipal}::uuid, 'counterparty.v1')`;
-  yield* sql`insert into party.party_relationships (tenant_id, from_party_id, to_party_id, relationship_type, valid_from, provenance_source, provenance_method, accepted_by_action_invocation_id, accepted_by_principal_id, policy_version)
-    values (${tenantId}::uuid, ${partyId}::uuid, ${organizationId}::uuid, 'CONTACT_PERSON_OF', now() - interval '10 days', 'USER_ASSERTION', 'MANUAL_CONFIRMATION', ${randomUUID()}::uuid, ${w.adminPrincipal}::uuid, 'party-relationship.v1')`;
-  yield* sql`insert into party.party_contact_points (contact_point_id, tenant_id, party_id, contact_point_type, display_value, normalized_value, normalization_version, privacy_classification, provenance_method, provenance_source, policy_version, accepted_by_action_invocation_id, accepted_by_principal_id, valid_from)
-    values (${contactPointId}::uuid, ${tenantId}::uuid, ${partyId}::uuid, 'EMAIL', ${INVITEE_ADDRESS}, ${INVITEE_ADDRESS}, 'v1', 'PERSONAL', 'MANUAL_CONFIRMATION', 'USER_ASSERTION', 'party-contact-point.v1', ${randomUUID()}::uuid, ${w.adminPrincipal}::uuid, now() - interval '1 day')`;
 
   const realm: CounterpartyInvitationRealm = {
     counterpartyPurchasingProfileId: randomUUID(),
@@ -1487,83 +1497,96 @@ const invitationChain = Effect.gen(function* chain() {
   );
 
   const capture = makeCapturingCounterpartyInvitationProofSealer();
-  const issueInvocation = yield* w
-    .invocation(w.adminPrincipal, CREATE_INVITATION_ACTION, { company: legalEntityId })
-    .pipe(Effect.provide(w.admin));
   const inviting = yield* counterpartyAccessOwnerRun(realm, w.runtimeConnectionString);
-  const expiresAt = Schema.decodeUnknownSync(AccessInstantSchema)(yield* inviting.expiryInOneDay);
-  const created = yield* inviting.run((transaction) =>
-    withCounterpartyAccessPort(realm, transaction, capture.live, (port) =>
-      port.createInvitation({
-        ...counterpartyInvitationOwnerRequest(realm),
-        actionInvocationId: issueInvocation,
-        deliveryMethod: 'VERIFIED_CONTACT_POINT',
-        deliveryReference: `${contactPointId}:1`,
-        expiresAt,
-        intendedPermissions: ['counterparty.purchase.submit'],
-        reason: 'FICTIONAL invitation chain',
-      }),
-    ).pipe(Effect.orDie),
-  );
-  const sealed = capture.staged.at(-1);
-  if (sealed === undefined || created.deliveryRequest === undefined) {
-    return yield* Effect.die('The owner sealed no proof');
-  }
-  const { invitation } = created;
-  const delivery = invitationDeliveryRequestedPayload({
-    deliveryRequest: created.deliveryRequest,
-    invitation,
-    issueActionInvocationId: issueInvocation,
-    legalEntityId,
-  });
-  const subject = {
-    moduleKey: CUSTOMER_CONTEXT_MODULE,
-    resourceId: invitation.invitationRef.resourceId,
-    resourceType: INVITATION_RESOURCE_TYPE,
-  };
-  const wire = Schema.decodeUnknownSync(Schema.Json)(delivery);
-  yield* w
-    .record({ origin: issueInvocation, payload: wire, subject, topic: DELIVERY_REQUESTED_TOPIC })
-    .pipe(Effect.provide(w.admin));
+  /** One committed invitation of the company, to one person of its own. */
+  const invite = Effect.fn('L2.invite')(function* invited(address: string) {
+    // the invitee's e-mail Contact Point in Party Registry, which only Party Registry may answer with
+    const partyId = randomUUID();
+    const contactPointId = randomUUID();
+    yield* sql`insert into party.parties (party_id, tenant_id, current_type) values (${partyId}::uuid, ${tenantId}::uuid, 'PERSON')`;
+    // the person as the Counterparty's contact person: why Create admitted this contact
+    yield* sql`insert into party.party_relationships (tenant_id, from_party_id, to_party_id, relationship_type, valid_from, provenance_source, provenance_method, accepted_by_action_invocation_id, accepted_by_principal_id, policy_version)
+    values (${tenantId}::uuid, ${partyId}::uuid, ${organizationId}::uuid, 'CONTACT_PERSON_OF', now() - interval '10 days', 'USER_ASSERTION', 'MANUAL_CONFIRMATION', ${randomUUID()}::uuid, ${w.adminPrincipal}::uuid, 'party-relationship.v1')`;
+    yield* sql`insert into party.party_contact_points (contact_point_id, tenant_id, party_id, contact_point_type, display_value, normalized_value, normalization_version, privacy_classification, provenance_method, provenance_source, policy_version, accepted_by_action_invocation_id, accepted_by_principal_id, valid_from)
+    values (${contactPointId}::uuid, ${tenantId}::uuid, ${partyId}::uuid, 'EMAIL', ${address}, ${address}, 'v1', 'PERSONAL', 'MANUAL_CONFIRMATION', 'USER_ASSERTION', 'party-contact-point.v1', ${randomUUID()}::uuid, ${w.adminPrincipal}::uuid, now() - interval '1 day')`;
+    const issueInvocation = yield* w
+      .invocation(w.adminPrincipal, CREATE_INVITATION_ACTION, { company: legalEntityId })
+      .pipe(Effect.provide(w.admin));
+    const expiresAt = Schema.decodeUnknownSync(AccessInstantSchema)(yield* inviting.expiryInOneDay);
+    const created = yield* inviting.run((transaction) =>
+      withCounterpartyAccessPort(realm, transaction, capture.live, (port) =>
+        port.createInvitation({
+          ...counterpartyInvitationOwnerRequest(realm),
+          actionInvocationId: issueInvocation,
+          deliveryMethod: 'VERIFIED_CONTACT_POINT',
+          deliveryReference: `${contactPointId}:1`,
+          expiresAt,
+          intendedPermissions: ['counterparty.purchase.submit'],
+          reason: 'FICTIONAL invitation chain',
+        }),
+      ).pipe(Effect.orDie),
+    );
+    const sealed = capture.staged.at(-1);
+    if (sealed === undefined || created.deliveryRequest === undefined) {
+      return yield* Effect.die('The owner sealed no proof');
+    }
+    const { invitation } = created;
+    const delivery = invitationDeliveryRequestedPayload({
+      deliveryRequest: created.deliveryRequest,
+      invitation,
+      issueActionInvocationId: issueInvocation,
+      legalEntityId,
+    });
+    const subject = {
+      moduleKey: CUSTOMER_CONTEXT_MODULE,
+      resourceId: invitation.invitationRef.resourceId,
+      resourceType: INVITATION_RESOURCE_TYPE,
+    };
+    const wire = Schema.decodeUnknownSync(Schema.Json)(delivery);
+    yield* w
+      .record({ origin: issueInvocation, payload: wire, subject, topic: DELIVERY_REQUESTED_TOPIC })
+      .pipe(Effect.provide(w.admin));
 
-  /** The relay Action's message of one reference, claimed by the source worker. */
-  const sourceDeliveryOf = (relayed: Schema.Json) =>
-    Effect.gen(function* relayedDelivery() {
-      const relay = yield* w.invocation(w.invitationRelay, INVITATION_RELAY_ACTION);
-      const message = yield* w.record({
-        origin: relay,
-        payload: { delivery: relayed },
-        subject,
-        topic: COMMUNICATION_REQUESTED_TOPIC,
-      });
-      return yield* w.deliver(message, CUSTOMER_CONTEXT_APP, INVITATION_SOURCE_WORKER_KEY);
-    }).pipe(Effect.provide(w.admin));
+    /** The relay Action's message of one reference, claimed by the source worker. */
+    const sourceDeliveryOf = (relayed: Schema.Json) =>
+      Effect.gen(function* relayedDelivery() {
+        const relay = yield* w.invocation(w.invitationRelay, INVITATION_RELAY_ACTION);
+        const message = yield* w.record({
+          origin: relay,
+          payload: { delivery: relayed },
+          subject,
+          topic: COMMUNICATION_REQUESTED_TOPIC,
+        });
+        return yield* w.deliver(message, CUSTOMER_CONTEXT_APP, INVITATION_SOURCE_WORKER_KEY);
+      }).pipe(Effect.provide(w.admin));
 
-  const assessmentInput = Schema.decodeUnknownSync(CounterpartyInvitationAssessmentRequestSchema)({
-    contactProofReference: sealed.binding.proofReference,
-    counterpartyId: sealed.binding.counterpartyResourceId,
-    invitationId: sealed.binding.invitationId,
-    issueActionInvocationId: sealed.binding.issueActionInvocationId,
-    proofReference: sealed.binding.proofReference,
+    const assessmentInput = Schema.decodeUnknownSync(CounterpartyInvitationAssessmentRequestSchema)({
+      contactProofReference: sealed.binding.proofReference,
+      counterpartyId: sealed.binding.counterpartyResourceId,
+      invitationId: sealed.binding.invitationId,
+      issueActionInvocationId: sealed.binding.issueActionInvocationId,
+      proofReference: sealed.binding.proofReference,
+    });
+    return {
+      assessmentInput,
+      contactPointId,
+      delivery: wire,
+      personId: partyId,
+      reference: Schema.decodeUnknownSync(DeliveryReferenceSchema)(wire),
+      /** The release Communications asks for in the handoff of one of its intents. */
+      releaseInputFor: (intentId: string) =>
+        Schema.decodeUnknownSync(CounterpartyInvitationReleaseRequestSchema)({
+          ...assessmentInput,
+          binding: { attemptId: 'attempt-1', intentId, templateContentDigest: 'digest-1' },
+        }),
+      secret: sealed.secret,
+      source: yield* sourceDeliveryOf(wire),
+      sourceDeliveryOf,
+      subject,
+    };
   });
-  return {
-    assessmentInput,
-    capture,
-    contactPointId,
-    delivery: wire,
-    otherCompany,
-    personId: partyId,
-    reference: Schema.decodeUnknownSync(DeliveryReferenceSchema)(wire),
-    releaseInput: Schema.decodeUnknownSync(CounterpartyInvitationReleaseRequestSchema)({
-      ...assessmentInput,
-      binding: { attemptId: 'attempt-1', intentId: 'intent-1', templateContentDigest: 'digest-1' },
-    }),
-    secret: sealed.secret,
-    source: yield* sourceDeliveryOf(wire),
-    sourceDeliveryOf,
-    subject,
-    w,
-  };
+
+  return { ...(yield* invite(INVITEE_ADDRESS)), capture, invite, otherCompany, w };
 });
 
 describe('The company invitation chain (#1405, owner decision OD-5 option B)', () => {
@@ -1803,12 +1826,15 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
               });
             }),
           );
-        const releaseInvitation = (principal: TrustedPrincipalContext) =>
+        const releaseInvitation = (
+          principal: TrustedPrincipalContext,
+          input: typeof CounterpartyInvitationReleaseRequestSchema.Type,
+        ) =>
           owned(
             Effect.gen(function* run() {
               const reads = yield* ReadRuntime;
               return yield* reads.runRead({
-                input: c.releaseInput,
+                input,
                 principal,
                 registration: counterpartyInvitationReleaseRead,
                 transport: transport(CUSTOMER_CONTEXT_MODULE),
@@ -1898,6 +1924,7 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
               topic: HANDOFF_REQUESTED_TOPIC,
             });
             return {
+              intentId,
               prepare: yield* w.deliver(message, COMMUNICATIONS_APP, PREPARE_WORKER),
               reconcile: yield* w.deliver(message, COMMUNICATIONS_APP, RECONCILE_WORKER),
             };
@@ -1914,7 +1941,7 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
         });
         const releaseContext = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
         const releaser = yield* w.received(CUSTOMER_CONTEXT_APP, releaseContext.token);
-        const released = yield* releaseInvitation(releaser);
+        const released = yield* releaseInvitation(releaser, c.releaseInputFor(handoff.intentId));
         if (released.kind !== 'RELEASED') {
           return yield* Effect.die('The Current proof was not released');
         }
@@ -1941,6 +1968,85 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
         const handoffEligibility = yield* observed(w.handoffAsk('eligibility', handoff.prepare, inCompany));
         const eligible = yield* w.received(PRIVACY_APP, handoffEligibility.token);
         expect(yield* askEligibility(eligible, bound.bindingRef, bindPayload)).toMatchObject({ outcome: 'ALLOWED' });
+
+        // #2380: a second Current invitation of the same company, to another person
+        const second = yield* c.invite(OTHER_INVITEE_ADDRESS);
+        const secondSubmit = yield* w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, {
+          ...w.workerSubject(second.source, SUBMIT_DECLARATION, INVITATION_SOURCE_REQUIREMENT.key),
+          legalEntityId: company,
+        });
+        const secondRun = (yield* w.received(COMMUNICATIONS_APP, secondSubmit.token)).authContextRef;
+        if (secondRun === undefined) {
+          return yield* Effect.die('The Shell issued no run reference');
+        }
+        const secondHandoff = yield* handoffOf(secondRun, company);
+        const releaseUnder = Effect.fn('L2.releaseUnder')(function* releaseIn(
+          asking: typeof handoff,
+          input: typeof CounterpartyInvitationReleaseRequestSchema.Type,
+          shell?: typeof w.unsignedConfiguration,
+        ) {
+          const signed = yield* observed(w.handoffAsk('invitationRelease', asking.prepare, inCompany, shell));
+          const principal = yield* w.received(CUSTOMER_CONTEXT_APP, signed.token);
+          return { answer: yield* releaseInvitation(principal, input), handoff: handoffOfWorkload(principal) };
+        });
+        const recipientDigestOf = (proofReference: string) =>
+          Effect.gen(function* storedDigest() {
+            const sql = yield* PgClient.PgClient;
+            return yield* sql<{ readonly recipient_digest: string | null }>`select recipient_digest
+              from commerce_customer_context.counterparty_invitation_claim_proofs
+              where proof_reference = ${proofReference}`;
+          }).pipe(
+            Effect.provide(w.admin),
+            Effect.map((rows) => rows.map(({ recipient_digest }) => recipient_digest)),
+          );
+        const mismatch = { kind: 'REFUSED', reason: 'BINDING_MISMATCH' };
+        const own = c.releaseInputFor(handoff.intentId);
+        const others = second.releaseInputFor(handoff.intentId);
+        // the Shell signs what Core recorded of the handoff; what the caller asks for changes nothing of it
+        expect(handoffOfWorkload(releaser)).toEqual({
+          intentId: handoff.intentId,
+          issueActionInvocationId: c.assessmentInput.issueActionInvocationId,
+          proofReference: c.assessmentInput.proofReference,
+        });
+        for (const [why, asking, input] of [
+          ['the complete other invitation', handoff, others],
+          [
+            'the first invitation from the handoff of the second',
+            secondHandoff,
+            c.releaseInputFor(secondHandoff.intentId),
+          ],
+          [
+            'the other proof',
+            handoff,
+            { ...own, contactProofReference: others.proofReference, proofReference: others.proofReference },
+          ],
+          ['the other issuing operation', handoff, { ...own, issueActionInvocationId: others.issueActionInvocationId }],
+          ['the intent of the other handoff', handoff, c.releaseInputFor(secondHandoff.intentId)],
+        ] as const) {
+          expect([why, (yield* releaseUnder(asking, input)).answer]).toEqual([why, mismatch]);
+        }
+        // nothing was opened for the second invitation: no recipient is recorded until its own handoff releases it
+        expect(yield* recipientDigestOf(second.assessmentInput.proofReference)).toEqual([null]);
+        const secondRelease = yield* releaseUnder(secondHandoff, second.releaseInputFor(secondHandoff.intentId));
+        if (secondRelease.answer.kind !== 'RELEASED') {
+          return yield* Effect.die('The second Current proof was not released');
+        }
+        expect(Redacted.value(secondRelease.answer.endpoint)).toBe(OTHER_INVITEE_ADDRESS);
+        expect(Redacted.value(secondRelease.answer.claimLink)).toContain(encodeURIComponent(second.secret));
+        expect((yield* releaseUnder(handoff, own)).answer.kind).toBe('RELEASED');
+        // only the release carries the trace: not the other handoff asks, and not the owner's follow-up to Party Registry
+        for (const [name, audience] of [
+          ['invitationAssessment', CUSTOMER_CONTEXT_APP],
+          ['eligibility', PRIVACY_APP],
+        ] as const) {
+          const asked = yield* w.handoffAsk(name, handoff.prepare, inCompany);
+          expect([name, handoffOfWorkload(yield* w.received(audience, asked.token))]).toEqual([name, undefined]);
+        }
+        expect(partyAsked.filter((asked) => handoffOfWorkload(asked) !== undefined)).toEqual([]);
+        // rollout: a Shell that does not sign yet states nothing and breaks no release, but closes no swap either
+        const unsigned = yield* releaseUnder(handoff, own, w.unsignedConfiguration);
+        expect([unsigned.answer.kind, unsigned.handoff]).toEqual(['RELEASED', undefined]);
+        expect((yield* releaseUnder(handoff, others, w.unsignedConfiguration)).answer.kind).toBe('RELEASED');
 
         // refusals of the handoff hop: another company, Tenant, worker, caller, route, and an intent of another source
         const names = ['invitationAssessment', 'invitationRelease', 'eligibility'] as const;
@@ -2046,13 +2152,23 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
         yield* leave(true);
         const untied = { kind: 'REFUSED', reason: 'CONTACT_NOT_TIED' };
         const untiedRelease = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
-        expect(yield* releaseInvitation(yield* w.received(CUSTOMER_CONTEXT_APP, untiedRelease.token))).toEqual(untied);
+        expect(
+          yield* releaseInvitation(
+            yield* w.received(CUSTOMER_CONTEXT_APP, untiedRelease.token),
+            c.releaseInputFor(handoff.intentId),
+          ),
+        ).toEqual(untied);
         const untiedAssessment = yield* observed(w.handoffAsk('invitationAssessment', handoff.prepare, inCompany));
         expect(yield* assess(yield* w.received(CUSTOMER_CONTEXT_APP, untiedAssessment.token))).toEqual(untied);
         // and still tied, it sends: the relationship back, the same invitation is released again
         yield* leave(false);
         const tiedAgain = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
-        expect(yield* releaseInvitation(yield* w.received(CUSTOMER_CONTEXT_APP, tiedAgain.token))).toMatchObject({
+        expect(
+          yield* releaseInvitation(
+            yield* w.received(CUSTOMER_CONTEXT_APP, tiedAgain.token),
+            c.releaseInputFor(handoff.intentId),
+          ),
+        ).toMatchObject({
           kind: 'RELEASED',
         });
 
@@ -2063,7 +2179,12 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
         }).pipe(Effect.provide(w.admin));
         const again = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
         const gone = { kind: 'REFUSED', reason: 'CONTACT_NOT_CURRENT' };
-        expect(yield* releaseInvitation(yield* w.received(CUSTOMER_CONTEXT_APP, again.token))).toEqual(gone);
+        expect(
+          yield* releaseInvitation(
+            yield* w.received(CUSTOMER_CONTEXT_APP, again.token),
+            c.releaseInputFor(handoff.intentId),
+          ),
+        ).toEqual(gone);
         const judged = yield* observed(w.handoffAsk('invitationAssessment', handoff.prepare, inCompany));
         expect(yield* assess(yield* w.received(CUSTOMER_CONTEXT_APP, judged.token))).toEqual(gone);
 
@@ -2118,7 +2239,15 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
         expect(traced).toContain('CounterpartyInvitationMessageFacts');
         expect(logged.join('\n')).toContain(CAPTURE_MARKER);
         expect(ownerTraced).toContain('PartyContactPointPersistenceService.findPartyContactPointRecord');
-        for (const secret of [c.secret, encodeURIComponent(c.secret), CLAIM_PAGE, INVITEE_ADDRESS]) {
+        for (const secret of [
+          c.secret,
+          encodeURIComponent(c.secret),
+          second.secret,
+          encodeURIComponent(second.secret),
+          CLAIM_PAGE,
+          INVITEE_ADDRESS,
+          OTHER_INVITEE_ADDRESS,
+        ]) {
           expect(stored).not.toContain(secret);
           expect(traced).not.toContain(secret);
           expect(ownerTraced).not.toContain(secret);

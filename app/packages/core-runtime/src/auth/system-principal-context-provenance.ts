@@ -80,6 +80,18 @@ export type RegisteredGatewayRecovery = typeof RegisteredGatewayRecoverySchema.T
 export const RegisteredGatewayOrganizationProcessingReadSchema = Schema.Struct({ requestHash: RequestHashSchema });
 export type RegisteredGatewayOrganizationProcessingRead = typeof RegisteredGatewayOrganizationProcessingReadSchema.Type;
 
+/**
+ * The one invitation proof the intent of a current handoff delivery was accepted for (#2380): what the Shell traced from
+ * Core's own records of that delivery, never what the caller names. It names references only. The invitation owner
+ * releases no other proof under a workload that carries it; a workload without it states nothing.
+ */
+const RegisteredGatewayInvitationHandoffSchema = Schema.Struct({
+  intentId: decodedStringBrand(Schema.NonEmptyString, 'InvitationHandoffIntentId'),
+  issueActionInvocationId: AdmissionInvocationIdSchema,
+  proofReference: Schema.NonEmptyString,
+});
+export type RegisteredGatewayInvitationHandoff = typeof RegisteredGatewayInvitationHandoffSchema.Type;
+
 /** Signed by Shell only after native delivery and registered binding admission. */
 export const RegisteredGatewayWorkloadSchema = Schema.Struct({
   admissionInvocationId: AdmissionInvocationIdSchema,
@@ -87,6 +99,7 @@ export const RegisteredGatewayWorkloadSchema = Schema.Struct({
   claimId: Schema.optionalKey(ClaimIdSchema),
   declarationKey: DeclarationKeySchema,
   entrypointKey: EntrypointKeySchema,
+  invitationHandoff: Schema.optionalKey(RegisteredGatewayInvitationHandoffSchema),
   jobKey: JobKeySchema,
   legalEntityId: Schema.optionalKey(LegalEntityIdSchema),
   legalEntityScope: Schema.Literals(['forbidden', 'optional', 'required']),
@@ -112,6 +125,15 @@ export const RegisteredGatewayWorkloadSchema = Schema.Struct({
       workload.legalEntityId !== undefined)
       ? undefined
       : 'Organization processing authority permits only its exact scoped Read without recovery',
+  ),
+  Schema.makeFilter((workload) =>
+    workload.invitationHandoff === undefined ||
+    (workload.sourceMode === 'worker' &&
+      workload.claimId !== undefined &&
+      workload.legalEntityId !== undefined &&
+      workload.recovery === undefined)
+      ? undefined
+      : 'An invitation handoff belongs only to the current claim of one company-scoped worker delivery',
   ),
   Schema.makeFilter((workload) =>
     workload.sourceMode !== 'historical_delivery' ||
@@ -406,6 +428,9 @@ const freezeRegisteredGatewayWorkload = (workload: RegisteredGatewayWorkload): R
   }
   if (workload.recovery !== undefined) {
     return Object.freeze({ ...workload, recovery: Object.freeze({ ...workload.recovery }) });
+  }
+  if (workload.invitationHandoff !== undefined) {
+    return Object.freeze({ ...workload, invitationHandoff: Object.freeze({ ...workload.invitationHandoff }) });
   }
   return Object.freeze({ ...workload });
 };

@@ -5,6 +5,13 @@ import {
 } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
+import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
+import {
+  preserveSystemPrincipalContextTrust,
+  RegisteredGatewayWorkloadSchema,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import type { RegisteredGatewayInvitationHandoff } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Exit, Layer, Match, Option, Redacted, Result, Schema, Tracer } from 'effect';
 import { FetchHttpClient } from 'effect/http';
@@ -160,6 +167,77 @@ it.effect('answers a contact that is not the occurrence proof as a mismatch with
     expect(yield* counterpartyInvitationAssessmentAnswer(other, services(calls))).toEqual(mismatch);
     expect(yield* counterpartyInvitationReleaseAnswer(other, services(calls))).toEqual(mismatch);
     expect(calls).toEqual(noCalls());
+  }),
+);
+
+/** The asking Read as the Shell signed it; without a handoff, as a Shell that does not trace one yet signs it. */
+const signedOperation = (invitationHandoff?: RegisteredGatewayInvitationHandoff): OperationalScope => {
+  const run = '80000000-0000-4000-8000-000000000001';
+  const workload = {
+    admissionInvocationId: run,
+    bindingIncarnation: '80000000-0000-4000-8000-000000000002',
+    claimId: 'fictional-claim',
+    declarationKey: 'commerce.customer-context.counterparty-invitation-release.read',
+    entrypointKey: 'commerce.customer-context.api.counterparty-invitation-release',
+    jobKey: 'communications.core.message-handoff',
+    legalEntityId: owner.legalEntityId,
+    legalEntityScope: 'required',
+    originalOwnerBindingIncarnation: '80000000-0000-4000-8000-000000000003',
+    originalPrincipalId: '80000000-0000-4000-8000-000000000004',
+    originalWorkloadBindingIncarnation: '80000000-0000-4000-8000-000000000005',
+    originalWorkloadKey: 'communications.core.handoff-relay',
+    runReference: run,
+    schemaVersion: '1',
+    sourceAppId: 'communications',
+    sourceBuildMarker: 'fixture-build',
+    sourceMode: 'worker',
+    workerKey: 'communications.core.prepare-message-handoff',
+    workerModuleKey: 'communications.core',
+    workloadKey: 'commerce.customer-context.communications-invitation-release',
+  };
+  const principal = trustVerifiedGatewayPrincipalContext(
+    Schema.decodeSync(TrustedPrincipalContextSchema)({
+      authContextRef: `job:communications.core.message-handoff:run:${run}`,
+      authMethod: 'system',
+      principalId: operation.principalId,
+      tenantId: owner.tenantId,
+    }),
+    'a'.repeat(64),
+    undefined,
+    undefined,
+    Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)(
+      invitationHandoff === undefined ? workload : { ...workload, invitationHandoff },
+    ),
+  );
+  return preserveSystemPrincipalContextTrust(principal, {
+    ...principal,
+    correlationId: operation.correlationId,
+    legalEntityId: owner.legalEntityId,
+  });
+};
+
+it.effect('releases under a signed handoff only what that handoff is for, and opens nothing otherwise (#2380)', () =>
+  Effect.gen(function* handoffBound() {
+    const handoff = {
+      intentId: request.binding.intentId,
+      issueActionInvocationId: request.issueActionInvocationId,
+      proofReference: request.proofReference,
+    };
+    const other = '90000000-0000-4000-8000-000000000001';
+    for (const change of [{ intentId: other }, { issueActionInvocationId: other }, { proofReference: other }]) {
+      const calls = noCalls();
+      const signed = services(calls, { operation: signedOperation({ ...handoff, ...change }) });
+      expect(yield* counterpartyInvitationReleaseAnswer(request, signed)).toEqual({
+        kind: 'REFUSED',
+        reason: 'BINDING_MISMATCH',
+      });
+      expect(calls).toEqual(noCalls());
+    }
+    // the exact handoff, and the workload of a Shell that signs none yet
+    for (const signed of [signedOperation(handoff), signedOperation()]) {
+      const answer = yield* counterpartyInvitationReleaseAnswer(request, services(noCalls(), { operation: signed }));
+      expect(answer.kind).toBe('RELEASED');
+    }
   }),
 );
 

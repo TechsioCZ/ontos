@@ -1,6 +1,12 @@
+import { ConfigProvider, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { INVITATION_EVIDENCE, invitationRouteOf } from '../../api/auth/gateway-invitation-route-scope.ts';
+import {
+  INVITATION_EVIDENCE,
+  INVITATION_HANDOFF_SIGNED_VARIABLE,
+  invitationHandoffSigned,
+  invitationRouteOf,
+} from '../../api/auth/gateway-invitation-route-scope.ts';
 import type { InvitationRouteCall } from '../../api/auth/gateway-invitation-route-scope.ts';
 
 /**
@@ -54,4 +60,53 @@ describe('the invitation outcome observer route', () => {
       expect(invitationRouteOf({ ...outcomeFeedCall, ...change })).toBeUndefined();
     }
   });
+});
+
+describe('the traced handoff of the invitation release (#2380)', () => {
+  it('is for the release Read alone', () => {
+    const handoff: InvitationRouteCall = {
+      audience: 'commerce-customer-context',
+      declarationKey: 'commerce.customer-context.counterparty-invitation-release.read',
+      entrypointKey: 'commerce.customer-context.api.counterparty-invitation-release',
+      originalActionKey: INVITATION_EVIDENCE.handoffRelayAction,
+      schemaVersion: '1',
+      sourceAppId: 'communications',
+      workerKey: INVITATION_EVIDENCE.handoffWorker,
+      workloadKey: 'commerce.customer-context.communications-invitation-release',
+    };
+    const assessment: InvitationRouteCall = {
+      ...handoff,
+      declarationKey: 'commerce.customer-context.counterparty-invitation-assessment.read',
+      entrypointKey: 'commerce.customer-context.api.counterparty-invitation-assessment',
+      workloadKey: 'commerce.customer-context.communications-invitation-assessment',
+    };
+    expect(
+      [handoff, assessment, submitCall, outcomeFeedCall].map((call) => {
+        const route = invitationRouteOf(call);
+        return [route?.hop, route?.signsHandoff];
+      }),
+    ).toEqual([
+      ['HANDOFF', true],
+      ['HANDOFF', undefined],
+      ['SOURCE', undefined],
+      ['SOURCE', undefined],
+    ]);
+  });
+
+  it.effect.each([
+    ['true', true],
+    ['false', false],
+    ['1', false],
+    ['', false],
+    [undefined, false],
+  ] as const)('the deployment flag %s signs it: %s', ([flag, signed]) =>
+    Effect.gen(function* deployed() {
+      expect(yield* invitationHandoffSigned).toBe(signed);
+    }).pipe(
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromEnvRecord(flag === undefined ? {} : { [INVITATION_HANDOFF_SIGNED_VARIABLE]: flag }),
+      ),
+    ),
+  );
 });

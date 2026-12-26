@@ -1267,6 +1267,35 @@ it.effect('reports the signed version of a v1 assertion and the workload of a v4
     expect(systemClaims.assertionVersion).toBe(WORKLOAD_GATEWAY_ASSERTION_VERSION);
     expect(systemClaims.workload).toStrictEqual(workload);
     expect(systemClaims.actor).toBeUndefined();
+
+    // #2380: every receiver must know the signed handoff before the Shell signs one, because claims are decoded strictly
+    const handoffWorkload = {
+      ...workload,
+      claimId: 'fictional-claim',
+      invitationHandoff: {
+        intentId: '70000000-0000-4000-8000-000000000001',
+        issueActionInvocationId: '70000000-0000-4000-8000-000000000002',
+        proofReference: 'fictional-proof-reference',
+      },
+      legalEntityId: '70000000-0000-4000-8000-000000000003',
+      sourceMode: 'worker' as const,
+    };
+    const handoff = yield* makeFixture(
+      'party-registry',
+      WORKLOAD_GATEWAY_ASSERTION_VERSION,
+      {
+        authContextRef: `job:source-import:run:${runReference}`,
+        authMethod: 'system',
+        principalId: principal.principalId,
+        tenantId: principal.tenantId,
+      },
+      { workload: handoffWorkload },
+    );
+    const handoffClaims = yield* claimsVerifier.verifyAssertionClaims(
+      Redacted.make(`Bearer ${handoff.token}`),
+      claimsOptions(handoff.environment),
+    );
+    expect(handoffClaims.workload).toStrictEqual(handoffWorkload);
   }).pipe(withGatewayComposition),
 );
 
