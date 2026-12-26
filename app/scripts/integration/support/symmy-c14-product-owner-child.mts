@@ -2,7 +2,11 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 
 import { OntosDeploymentIdentitySchema } from '@app/core-runtime';
-import { NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices } from '@effect/platform-node';
+// The platform barrel also loads Redis and its command modules in every fresh owner process.
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { layer as nodeHttpServerLayer } from '@effect/platform-node/NodeHttpServer';
+import { runMain } from '@effect/platform-node/NodeRuntime';
+import { layer as nodeServicesLayer } from '@effect/platform-node/NodeServices';
 import { dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
 import type { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Config, Effect, FileSystem, Layer, Option, Predicate, Ref, Schema } from 'effect';
@@ -131,7 +135,7 @@ const observeAssortmentStaleFact = Effect.fn('SymmyC14ProductOwnerChild.observeA
   },
 );
 
-const serve = Effect.scoped(
+const receiver = Layer.effectDiscard(
   Effect.gen(function* serveActualOwner() {
     const artifact = yield* Config.String('ONTOS_C14_OWNER_ARTIFACT');
     const prefix = yield* Config.schema(
@@ -325,14 +329,13 @@ const serve = Effect.scoped(
     });
     yield* (yield* HttpServer.HttpServer).serve(application);
     yield* sendOutput({ marker: owner.marker, port, type: 'ready' });
-    return yield* Effect.never;
   }),
 );
 
 const serverLayer = Layer.unwrap(
   Effect.gen(function* ownerServer() {
     const port = yield* Config.Number('ONTOS_C14_OWNER_PORT');
-    return NodeHttpServer.layer(createServer, { host: '127.0.0.1', port });
+    return nodeHttpServerLayer(createServer, { host: '127.0.0.1', port });
   }),
 );
-NodeRuntime.runMain(serve.pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, serverLayer))));
+runMain(receiver.pipe(Layer.provide(Layer.mergeAll(nodeServicesLayer, nodeCryptoLayer, serverLayer)), Layer.launch));
