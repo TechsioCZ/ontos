@@ -5591,6 +5591,203 @@
           }
         }
       ]
+    },
+    "checkout.read": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "Checkout requires verified Customer Context, invoice and destination, Delivery, whole-purchase TAX and Payment evidence. See #2177 for the owner dependencies. An unverified purchase cannot be submitted.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/checkouts/current",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Vaše údaje teď nelze načíst. Zkuste to prosím později.",
+              "status": 503,
+              "title": "customer data unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-unavailable",
+              "retryable": true,
+              "code": "CUSTOMER_DATA_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.dataUnavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "checkout.submission": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "Checkout requires verified Customer Context, invoice and destination, Delivery, whole-purchase TAX and Payment evidence. See #2177 for the owner dependencies. An unverified purchase cannot be submitted.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/checkouts/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee/submissions/ffffffff-ffff-4fff-8fff-ffffffffffff",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+              "revision": "3"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Požadované údaje nebyly nalezeny.",
+              "status": 404,
+              "title": "customer data not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-not-found",
+              "code": "CUSTOMER_DATA_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.notFound",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "checkout-changes.review": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "Checkout requires verified Customer Context, invoice and destination, Delivery, whole-purchase TAX and Payment evidence. See #2177 for the owner dependencies. An unverified purchase cannot be submitted.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/checkouts/current/choices",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2",
+              "if-match": "\"2\""
+            },
+            "body": {
+              "contact": {
+                "email": "jana@example.cz",
+                "name": "Jana Nováková"
+              },
+              "deliveryOfferId": "courier",
+              "destination": {
+                "addressLine1": "Dlouhá 1",
+                "city": "Praha",
+                "countryCode": "CZ",
+                "postalCode": "110 00",
+                "recipientName": "Jana Nováková"
+              },
+              "paymentMethodId": "card"
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 412,
+            "body": {
+              "_tag": "StorefrontPreconditionFailedProblem",
+              "detail": "Údaje se mezitím změnily. Načtěte aktuální verzi a zkuste to znovu.",
+              "status": 412,
+              "title": "action revision conflict",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-revision-conflict",
+              "code": "ACTION_REVISION_CONFLICT",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.revisionConflict",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "checkout-changes.consent-price": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "Checkout requires verified Customer Context, invoice and destination, Delivery, whole-purchase TAX and Payment evidence. See #2177 for the owner dependencies. An unverified purchase cannot be submitted.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/checkouts/current/price-consent",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2",
+              "if-match": "\"3\""
+            },
+            "body": {
+              "reviewId": "ffffffff-ffff-4fff-8fff-ffffffffffff"
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Změnu teď nelze zpracovat. Zkuste to prosím později.",
+              "status": 503,
+              "title": "action service unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-service-unavailable",
+              "retryable": true,
+              "code": "ACTION_SERVICE_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.unavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "checkout-changes.submit": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "Checkout requires verified Customer Context, invoice and destination, Delivery, whole-purchase TAX and Payment evidence. See #2177 for the owner dependencies. An unverified purchase cannot be submitted.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/checkouts/current/submissions",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-3",
+              "if-match": "\"3\""
+            },
+            "body": {
+              "cartId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+              "reviewId": "ffffffff-ffff-4fff-8fff-ffffffffffff"
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Změnu teď nelze zpracovat. Zkuste to prosím později.",
+              "status": 503,
+              "title": "action service unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-service-unavailable",
+              "retryable": true,
+              "code": "ACTION_SERVICE_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.unavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
     }
   }
 }

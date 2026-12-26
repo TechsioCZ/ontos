@@ -75,3 +75,23 @@ export const transferRetryIdentityOf = <Wire extends Schema.Codec<CartTransferPr
       ...proofConstants(['target'], 'NO_OPEN_CART'),
     ],
   });
+
+/** The proofs of the moment a Checkout request carries: it names its Cart by id and its revision as the intent itself. */
+interface CheckoutProofs {
+  readonly candidateReceipt?: string | undefined;
+  readonly contextRef: string;
+}
+
+/**
+ * The payload schema of the Checkout Action (E33 #2153): the fingerprint keeps the scope, the Cart, the presented revision
+ * and the whole intent, so one submission keeps its target, content and expected revision under its key. Only the proofs
+ * of the moment become constants, so a retry with a fresh context and receipt finds the stored reply.
+ */
+export const checkoutRetryIdentityOf = <Wire extends Schema.Codec<CheckoutProofs, unknown>>(wire: Wire) =>
+  wire.annotate({
+    [REQUEST_IDENTITY_ANNOTATION]: [
+      { path: ['contextRef'], value: FINGERPRINT_CONTEXT_REF },
+      { path: ['scope', 'holder', 'continuity', 'guestEvidenceRef'], value: FINGERPRINT_GUEST_EVIDENCE },
+      { path: ['candidateReceipt'], value: CART_RETRY_RECEIPT_FINGERPRINT },
+    ],
+  });

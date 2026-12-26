@@ -368,7 +368,11 @@ for (const [price, said] of [
     const confirmation = world.apiCalls().find(({ url }) => url.pathname.endsWith('/price-confirmation'));
     expect(JSON.parse(confirmation?.body ?? '{}')).toEqual({ termsRef: `terms-${price}` });
     await page.getByRole('button', { name: 'Pokračovat' }).click();
-    await expect(page.getByText(/Košík lze předat k dokončení nákupu/u)).toBeVisible();
+    await expect(page.getByText('Košík je připravený k dokončení nákupu.')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Pokračovat k dokončení nákupu' })).toHaveAttribute(
+      'href',
+      '/checkout',
+    );
   });
 }
 

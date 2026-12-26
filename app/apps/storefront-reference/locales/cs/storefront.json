@@ -364,9 +364,10 @@
       "replaceAndRepeat": "Nahradit můj košík tímto opakováním"
     },
     "checkout": {
-      "allowed": "Košík lze předat k dokončení nákupu. Samotné dokončení není součástí této obrazovky.",
+      "allowed": "Košík je připravený k dokončení nákupu.",
       "notAllowed": "Košík zatím nelze předat k dokončení nákupu.",
-      "check": "Ověřit připravenost k pokračování"
+      "check": "Ověřit připravenost k pokračování",
+      "open": "Pokračovat k dokončení nákupu"
     }
   },
   "session": {
@@ -407,6 +408,181 @@
         "SESSION_LIMIT_REACHED": "Účet je přihlášený na příliš mnoha zařízeních. Nejdřív se odhlaste na jednom z nich.",
         "VERIFICATION_REQUIRED": "Nejdřív ověřte e-mail, pak se přihlaste."
       }
+    }
+  },
+  "checkout": {
+    "copyStatus": "PROPOSED: the wording of Checkout (E33 #2172) awaits the product owner's approval.",
+    "title": "Dokončení nákupu",
+    "loading": "Načítáme váš nákup",
+    "pending": "Ověřujeme",
+    "noCart": "Nemáte otevřený košík, který by šlo dokončit.",
+    "expired": "Košík vypršel po 30 dnech nečinnosti a nelze ho dokončit. Přidáním produktu založíte nový.",
+    "forbidden": "Tento nákup pro vás není dostupný.",
+    "unavailable": "Nákup teď nelze načíst. Nic se nezměnilo; zkuste to znovu.",
+    "selectionRequired": "Vyberte v košíku, za koho nakupujete, a pak pokračujte.",
+    "reload": "Načíst znovu",
+    "backToCart": "Zpět do košíku",
+    "toCheckout": "Pokračovat k dokončení nákupu",
+    "required": "(povinné)",
+    "lines": {
+      "heading": "Položky",
+      "unnamed": "Položka",
+      "quantity": "{quantity} {unit}",
+      "amountBeforeTax": "Celkem před daní: {amount}"
+    },
+    "contact": {
+      "heading": "Kontakt",
+      "name": "Jméno a příjmení",
+      "email": "E-mail",
+      "emailHelp": "Pošleme na něj potvrzení objednávky.",
+      "emailFormat": "Zadejte e-mail ve tvaru jmeno@example.cz.",
+      "phone": "Telefon",
+      "phoneHelp": "Nepovinné, pokud ho nevyžaduje zvolená doprava nebo platba."
+    },
+    "address": {
+      "recipientName": "Jméno nebo firma",
+      "addressLine1": "Ulice a číslo",
+      "city": "Město",
+      "postalCode": "PSČ",
+      "countryCode": "Země",
+      "countryHelp": "Dvoupísmenný kód země, například CZ.",
+      "countryFormat": "Zadejte dvoupísmenný kód země, například CZ."
+    },
+    "invoice": {
+      "heading": "Fakturační adresa"
+    },
+    "destination": {
+      "heading": "Doručovací adresa",
+      "sameAsInvoice": "Doručit na fakturační adresu"
+    },
+    "delivery": {
+      "heading": "Doprava",
+      "none": "Doprava se nabídne po vyplnění doručovací adresy a jejím ověření."
+    },
+    "payment": {
+      "heading": "Platba",
+      "none": "Platba se nabídne po ověření údajů."
+    },
+    "review": "Ověřit údaje a přepočítat",
+    "dirty": "Údaje jste změnili. Před odesláním je nechte ověřit.",
+    "submit": "Odeslat objednávku",
+    "submitBlocked": "Objednávku zatím nelze odeslat.",
+    "errorSummary": "Před odesláním opravte tyto údaje",
+    "problem": {
+      "contact": {
+        "REQUIRED": "Doplňte jméno a e-mail.",
+        "INVALID": "Kontakt nelze použít. Zkontrolujte jméno, e-mail a telefon.",
+        "UNAVAILABLE": "Kontakt se teď nepodařilo ověřit. Zkuste to znovu.",
+        "CHANGED": "Kontakt se změnil. Zkontrolujte ho.",
+        "DENIED": "Tento kontakt nelze pro nákup použít."
+      },
+      "invoice": {
+        "REQUIRED": "Doplňte fakturační adresu.",
+        "INVALID": "Fakturační adresu nelze použít. Opravte ji.",
+        "UNAVAILABLE": "Fakturační adresu se teď nepodařilo ověřit. Zkuste to znovu.",
+        "CHANGED": "Fakturační adresa se změnila. Zkontrolujte ji.",
+        "DENIED": "Tuto fakturační adresu nemůžete použít."
+      },
+      "destination": {
+        "REQUIRED": "Doplňte doručovací adresu.",
+        "INVALID": "Na tuto adresu nelze doručit. Opravte ji nebo zvolte jinou dopravu.",
+        "UNAVAILABLE": "Doručovací adresu se teď nepodařilo ověřit. Zkuste to znovu.",
+        "CHANGED": "Doručovací adresa se změnila. Zkontrolujte ji.",
+        "DENIED": "Tuto doručovací adresu nemůžete použít."
+      },
+      "delivery": {
+        "REQUIRED": "Vyberte dopravu.",
+        "INVALID": "Zvolenou dopravu nelze použít. Vyberte jinou.",
+        "UNAVAILABLE": "Dopravu se teď nepodařilo ověřit. Zkuste to znovu.",
+        "CHANGED": "Zvolená doprava už není k dispozici. Vyberte jinou; nic jsme za vás nevybrali.",
+        "DENIED": "Tuto dopravu nemůžete použít."
+      },
+      "payment": {
+        "REQUIRED": "Vyberte platbu.",
+        "INVALID": "Zvolenou platbu nelze použít. Vyberte jinou.",
+        "UNAVAILABLE": "Platbu se teď nepodařilo ověřit. Zkuste to znovu.",
+        "CHANGED": "Zvolená platba už není k dispozici. Vyberte jinou; nic jsme za vás nevybrali.",
+        "DENIED": "Tuto platbu nemůžete použít."
+      },
+      "cart": {
+        "REQUIRED": "Košík je prázdný.",
+        "INVALID": "Košík teď nelze objednat. Upravte ho v košíku.",
+        "UNAVAILABLE": "Košík se teď nepodařilo ověřit. Zkuste to znovu.",
+        "CHANGED": "Košík se změnil. Zkontrolujte položky.",
+        "DENIED": "Tento košík nemůžete objednat."
+      },
+      "terms": {
+        "REQUIRED": "Ceny zatím nejsou ověřené.",
+        "INVALID": "Ceny nelze potvrdit.",
+        "UNAVAILABLE": "Ceny se teď nepodařilo ověřit; bez nich nelze objednat. Zkuste to znovu.",
+        "CHANGED": "Ceny se změnily. Zkontrolujte je.",
+        "DENIED": "Tyto ceny pro vás neplatí."
+      },
+      "authority": {
+        "REQUIRED": "K odeslání objednávky se přihlaste.",
+        "INVALID": "Vaše oprávnění nelze ověřit.",
+        "UNAVAILABLE": "Vaše oprávnění se teď nepodařilo ověřit. Zkuste to znovu.",
+        "CHANGED": "Vaše oprávnění se změnilo.",
+        "DENIED": "Nemáte oprávnění tuto objednávku odeslat."
+      }
+    },
+    "totals": {
+      "goods": {
+        "GROSS": "Zboží s DPH",
+        "NET": "Zboží bez DPH",
+        "NO_TAX_ADDED": "Zboží"
+      },
+      "shipping": {
+        "GROSS": "Doprava s DPH",
+        "NET": "Doprava bez DPH",
+        "NO_TAX_ADDED": "Doprava"
+      },
+      "shippingChoose": "Vyberte dopravu",
+      "tax": {
+        "GROSS": "Z toho DPH",
+        "NET": "DPH",
+        "NO_TAX_ADDED": "DPH"
+      },
+      "notVatPayer": "Prodávající není plátce DPH; daň se nepřičítá",
+      "payable": "Celkem k úhradě",
+      "unknown": "Ceny se zatím nepodařilo ověřit, proto se nezobrazují a objednávku nelze odeslat."
+    },
+    "price": {
+      "title": "Cena se změnila",
+      "description": "Před odesláním přijměte nové ceny. Přijetí objednávku neodešle.",
+      "changed": "původně {previous}, nyní {current}",
+      "unchanged": "{current}, beze změny",
+      "accept": "Přijmout nové ceny",
+      "close": "Zatím nepřijímat",
+      "reopen": "Zkontrolovat změnu ceny",
+      "required": "Ceny se změnily. Bez jejich přijetí nelze objednávku odeslat."
+    },
+    "notice": {
+      "CHANGED_ELSEWHERE": "Košík se mezitím změnil jinde a nákup byl znovu načten. Vaše poslední změna nebyla provedena.",
+      "CONSENTED": "Nové ceny jste přijali. Objednávku teď můžete odeslat.",
+      "REVIEW_AFTER_SUBMIT": "Při odesílání se podmínky změnily nebo je nešlo ověřit. Objednávka nebyla odeslána. Zkontrolujte je a odešlete ji znovu.",
+      "UNAVAILABLE": "Údaje se teď nepodařilo ověřit ani uložit. Nic se nezměnilo; zkuste to znovu.",
+      "REJECTED": {
+        "DENIED": "K této změně nemáte oprávnění. Nic se nezměnilo.",
+        "INVALID": "Zadané údaje nebyly přijaty. Zkontrolujte je; nic se nezměnilo.",
+        "NOT_FOUND": "Nákup nebyl nalezen."
+      },
+      "UNCERTAIN_CHANGE": "Nepodařilo se potvrdit, zda se změna uložila. Zopakujte ji; neprovede se dvakrát.",
+      "retryChange": "Zopakovat změnu"
+    },
+    "submission": {
+      "ACCEPTED": "Objednávka byla přijata.",
+      "orderNumber": "Číslo objednávky",
+      "SUBMITTED": "Objednávka byla odeslána a čeká na přijetí. Číslo objednávky zobrazíme, jakmile bude přijata.",
+      "PROCESSING": "Objednávku zpracováváme. Číslo objednávky zobrazíme, jakmile bude přijata.",
+      "UNKNOWN": "Výsledek objednávky teď nelze potvrdit. Neodesílejte ji znovu; ověřte její stav.",
+      "NOT_ACCEPTED": "Objednávka nebyla přijata. Můžete začít nový nákup.",
+      "unverified": "Stav se teď nepodařilo ověřit. Zobrazujeme poslední známý stav.",
+      "check": "Ověřit stav objednávky",
+      "startOver": "Začít nový nákup",
+      "uncertain": "Nepodařilo se potvrdit, zda byla objednávka odeslána. Zopakujte odeslání; objednávka nevznikne dvakrát.",
+      "committed": "Objednávka už byla odeslána, ale její výsledek teď nelze zobrazit. Neodesílejte novou; zkuste stav ověřit později.",
+      "retry": "Zopakovat odeslání téže objednávky"
     }
   }
 }

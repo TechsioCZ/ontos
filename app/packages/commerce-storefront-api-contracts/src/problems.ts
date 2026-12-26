@@ -109,6 +109,12 @@ export const StorefrontRefusalClassSchema = Schema.Literals([
   'QUANTITY_NOT_PERMITTED',
   'VOUCHER_BASIS_MISSING',
   'PRICE_TERMS_CHANGED',
+  /** Checkout (E33 #2169, #2170): the review named is not the owners' terms now, a changed price needs its consent first, */
+  /** what still stops the purchase is not resolved, or the Cart was already submitted. */
+  'CART_CLOSED',
+  'CHECKOUT_NOT_READY',
+  'CHECKOUT_REVIEW_STALE',
+  'PRICE_CONSENT_REQUIRED',
 ]);
 export type StorefrontRefusalClass = typeof StorefrontRefusalClassSchema.Type;
 /** The one class of a revision conflict (kept narrow: the whole Storefront API definition must stay serializable by the compiler, TS7056). */

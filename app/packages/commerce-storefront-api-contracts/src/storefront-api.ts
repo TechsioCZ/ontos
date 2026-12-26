@@ -2,6 +2,8 @@ import { HttpApi } from 'effect/http-api';
 
 import { CartChangesChannelApi } from './cart-changes.ts';
 import { CartsChannelApi } from './carts.ts';
+import { CheckoutChangesChannelApi } from './checkout-changes.ts';
+import { CheckoutChannelApi } from './checkout.ts';
 import { ContextChannelApi } from './context.ts';
 import { CustomerEnrollmentDetailChannelApi } from './customer-enrollment-detail.ts';
 import { CustomerEnrollmentsChannelApi } from './customer-enrollments.ts';
@@ -57,6 +59,8 @@ type StorefrontApiGroups = GroupsOf<
   | typeof InvoicesChannelApi
   | typeof CartsChannelApi
   | typeof CartChangesChannelApi
+  | typeof CheckoutChannelApi
+  | typeof CheckoutChangesChannelApi
 >;
 
 /**
@@ -89,4 +93,6 @@ export const StorefrontApi: HttpApi.HttpApi<'StorefrontApi', StorefrontApiGroups
   .addHttpApi(CustomerEnrollmentDetailChannelApi)
   .addHttpApi(InvoicesChannelApi)
   .addHttpApi(CartsChannelApi)
-  .addHttpApi(CartChangesChannelApi);
+  .addHttpApi(CartChangesChannelApi)
+  .addHttpApi(CheckoutChannelApi)
+  .addHttpApi(CheckoutChangesChannelApi);

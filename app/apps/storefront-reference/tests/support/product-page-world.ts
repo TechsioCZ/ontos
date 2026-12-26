@@ -28,6 +28,7 @@ import { Duration, Layer, Option, Redacted, Schema } from 'effect';
 import { Digest, Kdf, Mac, SecureRandom } from 'effect/crypto';
 
 import { StorefrontSecurity } from '../../src/bff/storefront-security.ts';
+import { CheckoutRelay } from '../../src/bff/checkout-relay.ts';
 
 export const host = 'shop.example.test';
 export const alternateHost = 'second.example.test';
@@ -526,6 +527,7 @@ export const productWorld = ({
   );
   const owners = CsrfTokens.layer.pipe(
     Layer.provideMerge(CartRelay.connectionLayer),
+    Layer.provideMerge(CheckoutRelay.connectionLayer),
     Layer.provideMerge(PortalSessionRelay.layer),
     Layer.provideMerge(Layer.succeed(PortalAuthEndpoint, { baseUrl: Option.none() })),
     Layer.provideMerge(StorefrontOwnerFacts.layer),
@@ -562,6 +564,7 @@ export const productWorld = ({
     reads,
     server: D24Reader.connectionLayer.pipe(
       Layer.provideMerge(CartRelay.connectionLayer),
+      Layer.provideMerge(CheckoutRelay.connectionLayer),
       Layer.provideMerge(PortalSessionRelay.layer),
       Layer.provideMerge(Layer.succeed(PortalAuthEndpoint, { baseUrl: Option.none() })),
       Layer.provideMerge(CsrfTokens.connectionLayer),

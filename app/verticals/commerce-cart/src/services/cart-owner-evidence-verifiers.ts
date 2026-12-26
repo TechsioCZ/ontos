@@ -155,6 +155,39 @@ const availabilityAnswerOf = (
   );
 };
 
+/**
+ * Whether one verified Availability answer stands for a checkout submission (#2148): the reference is current and bound
+ * to this candidate, operation and holder (`evidence`), states AVAILABLE, and was issued and decided again now for exactly
+ * `CHECKOUT_SUBMISSION`. A Cart preparation's evidence, or an answer that states no use, never does.
+ */
+const availableForSubmission = (
+  evidence: EvidenceAnswer,
+  response: VerifyCartAvailabilityEvidenceResponse | undefined,
+): boolean =>
+  evidence.status === 'CURRENT' &&
+  evidence.decided === 'POSITIVE' &&
+  response?.status === 'CURRENT' &&
+  response.outcome === 'AVAILABLE' &&
+  response.requestedUse === 'CHECKOUT_SUBMISSION';
+
+/**
+ * The Availability verdicts, marked as a checkout submission's only when the candidate has occurrences, every occurrence
+ * is positive (its exact Selection and summed demand, from the candidate's own resulting amounts) and every reference
+ * presented stands for a submission. Anything less is the same verdicts without the mark.
+ */
+const markedForSubmission = (
+  answer: OccurrenceVerdictsAnswer,
+  occurrences: readonly CandidateOccurrence[],
+  everyForSubmission: boolean,
+): OccurrenceVerdictsAnswer =>
+  answer.status === 'ANSWERED' &&
+  everyForSubmission &&
+  occurrences.length > 0 &&
+  answer.verdicts.length === occurrences.length &&
+  answer.verdicts.every(({ outcome }) => outcome === 'CURRENT')
+    ? { ...answer, checkoutSubmission: true }
+    : answer;
+
 /** The refusal an owner's non-current answer is, in the Cart's own vocabulary, for one occurrence or the whole candidate. */
 const refusalVerdictOf = (
   owner: CartOwnerVerdict['owner'],
@@ -341,12 +374,25 @@ export const evidenceVerifiers = (
     const answers = yield* Effect.forEach(
       refs,
       ({ evidenceRef }) =>
-        calls
-          .availability({ candidateDigest, evidenceRef, purchaseContext: { claim: claim.value, contextRef } })
-          .pipe(Effect.map((outcome) => availabilityAnswerOf(binding, Option.getOrUndefined(callAnswer(outcome))))),
+        calls.availability({ candidateDigest, evidenceRef, purchaseContext: { claim: claim.value, contextRef } }).pipe(
+          Effect.map((outcome) => {
+            const response = Option.getOrUndefined(callAnswer(outcome));
+            const stated = availabilityAnswerOf(binding, response);
+            return { forSubmission: availableForSubmission(stated, response), stated };
+          }),
+        ),
       { concurrency: 4 },
     );
-    return selectionVerdicts(availabilityRules, request.occurrences, answers);
+    const verdicts = selectionVerdicts(
+      availabilityRules,
+      request.occurrences,
+      answers.map(({ stated }) => stated),
+    );
+    return markedForSubmission(
+      verdicts,
+      request.occurrences,
+      answers.length > 0 && answers.every(({ forSubmission }) => forSubmission),
+    );
   });
 
   const quantity = Effect.fn('cartOwnerEvidence.quantity')(function* verifyQuantity(request: CandidateRequest) {

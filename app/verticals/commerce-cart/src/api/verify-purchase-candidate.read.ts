@@ -170,7 +170,12 @@ const runVerifyPurchaseCandidate = Effect.fn('VerifyPurchaseCandidateRead.run')(
     return { evidence: { resultCount: transfer.status === 'VERIFIED' ? 1 : 0 }, result: transfer };
   }
   const state = yield* context
-    .transaction((services) => services.stateOf(input.scope))
+    .transaction((services) =>
+      services.stateOf(
+        input.scope,
+        input.checkoutChoices === 'SAVED' && input.operation === 'READ' ? 'SAVED' : undefined,
+      ),
+    )
     .pipe(Effect.mapError(unreadable));
   const result = yield* verifyPurchaseCandidate({ calls, key, request: input, state });
   return { evidence: { resultCount: result.status === 'VERIFIED' ? 1 : 0 }, result };

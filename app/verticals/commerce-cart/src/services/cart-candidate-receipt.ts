@@ -36,6 +36,7 @@ import { PricingProposedTermsSnapshotSchema } from '@app/pricing-contracts/domai
 import { Clock, Config, Duration, Effect, Option, Redacted, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Base64, Base64Url, Hex } from 'effect/encoding';
+import { CheckoutChoiceEvidenceSchema } from './checkout-choices-owners.ts';
 import { HistoricalSelectionAnswerSchema } from './cart-historical-selection-port.ts';
 import type {
   CartOwnerPortSet,
@@ -86,7 +87,11 @@ export const cartCandidateReceiptKey = Config.Redacted('ONTOS_CART_CANDIDATE_REC
 export type CartCandidateReceiptKey = Effect.Success<typeof cartCandidateReceiptKey>;
 
 const OccurrenceVerdictsAnswerSchema = Schema.Union([
-  Schema.Struct({ status: Schema.Literal('ANSWERED'), verdicts: Schema.Array(CartOwnerVerdictSchema) }),
+  Schema.Struct({
+    checkoutSubmission: Schema.optionalKey(Schema.Literal(true)),
+    status: Schema.Literal('ANSWERED'),
+    verdicts: Schema.Array(CartOwnerVerdictSchema),
+  }),
   Schema.Struct({ status: Schema.Literal('UNAVAILABLE') }),
 ]);
 
@@ -156,6 +161,8 @@ export const CartCandidateAnswersSchema = Schema.Struct({
   assortment: Schema.optionalKey(OccurrenceVerdictsAnswerSchema),
   availability: Schema.optionalKey(OccurrenceVerdictsAnswerSchema),
   catalog: Schema.Array(CatalogEntrySchema),
+  checkoutAuthority: Schema.optionalKey(Schema.Literals(['READ', 'PREPARE', 'SUBMIT'])),
+  checkoutChoices: Schema.optionalKey(CheckoutChoiceEvidenceSchema),
   /** The right the verified purchasing context proved; it decides what the write may show of the Cart. */
   disclosure: Schema.Literals(['ACKNOWLEDGEMENT_ONLY', 'CONTENT']),
   /** The Catalog equivalence of each historical Selection of a Repeat Order the candidate was judged on; absent otherwise. */

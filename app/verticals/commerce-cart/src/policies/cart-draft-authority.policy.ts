@@ -43,6 +43,10 @@ import {
   CartTransferPayloadSchema,
 } from '@app/commerce-cart-contracts/domain/cart-transfer';
 import type { CartTransferPayload } from '@app/commerce-cart-contracts/domain/cart-transfer';
+import { CheckoutPayloadSchema } from '@app/commerce-cart-contracts/domain/checkout';
+import type { CheckoutPayload } from '@app/commerce-cart-contracts/domain/checkout';
+import type { CartCandidateAnswers } from '../services/cart-candidate-receipt.ts';
+import { authorizeCheckout } from '../services/checkout-authority.ts';
 import { InitializePopulationAuthorityPayloadSchema } from '../../shared/actions/initialize-population-authority.ts';
 import { CreateCartDraftPayloadSchema } from '../../shared/actions/create-cart-draft.ts';
 import { ReviseCartDraftPayloadSchema } from '../../shared/actions/revise-cart-draft.ts';
@@ -67,6 +71,7 @@ const removeItemKey = 'commerce.cart.remove-cart-item';
 const confirmPriceKey = 'commerce.cart.confirm-cart-price-terms';
 const transferKey = 'commerce.cart.transfer-guest-cart';
 const repeatKey = 'commerce.cart.repeat-order-into-cart';
+const checkoutKey = 'commerce.cart.checkout';
 const customerChangeKeys: ReadonlySet<string> = new Set([
   addItemKey,
   changeChoiceKey,
@@ -135,6 +140,22 @@ const customerOperationTargetsTenant = (
   return customerChangeTargetsTenant(payload, tenantId);
 };
 
+const isCheckoutPayload = Schema.is(CheckoutPayloadSchema);
+const CustomerWritePayloadSchema = Schema.Union([CustomerOperationPayloadSchema, CheckoutPayloadSchema]);
+const isCustomerWritePayload = Schema.is(CustomerWritePayloadSchema);
+
+/** Whether a customer write (a change, the transfer, the repeat or a Checkout step) names only the trusted Tenant. */
+const customerWriteTargetsTenant = (
+  actionKey: string,
+  payload: typeof CustomerWritePayloadSchema.Type,
+  tenantId: string,
+): boolean => {
+  if (customerChangeKeys.has(actionKey) && isCustomerOperationPayload(payload)) {
+    return customerOperationTargetsTenant(payload, tenantId);
+  }
+  return actionKey === checkoutKey && isCheckoutPayload(payload) && payload.scope.tenantId === tenantId;
+};
+
 const finalizeTargetsTenant = (payload: typeof FinalizeCartCandidatePayloadSchema.Type, tenantId: string) =>
   payload.cartRef.tenantId === tenantId && payload.requestRef.tenantId === tenantId;
 
@@ -171,10 +192,9 @@ export const cartDraftAuthorityPolicy = defineMicroverticalPolicy<unknown, typeo
     if (action.actionKey === closeKey && Schema.is(CloseCartDraftPayloadSchema)(payload)) {
       return payload.cartRef.tenantId === principal.tenantId ? Effect.void : denied();
     }
-    if (customerChangeKeys.has(action.actionKey) && isCustomerOperationPayload(payload)) {
-      return customerOperationTargetsTenant(payload, principal.tenantId) ? Effect.void : denied();
-    }
-    return denied();
+    return isCustomerWritePayload(payload) && customerWriteTargetsTenant(action.actionKey, payload, principal.tenantId)
+      ? Effect.void
+      : denied();
   },
   owningModuleKey: cartModuleKey,
   policyKey: 'commerce.cart.cart-draft-authority.v1',
@@ -304,6 +324,24 @@ export const cartRepeatOwnerFacts = (payload: CartRepeatPayload): OwnerAccessFac
   );
 };
 
+const checkoutProofFact = `${cartModuleKey}.checkout.proof` as const;
+const encodeCheckoutProof = Schema.encodeResult(Schema.fromJsonString(CheckoutPayloadSchema));
+const decodeCheckoutProof = Schema.decodeUnknownResult(Schema.fromJsonString(CheckoutPayloadSchema));
+
+/**
+ * What a Checkout step is about, stated as owner facts: its proofs (scope, purchase-purpose context, receipt, Cart and
+ * presented revision) and its intent without the customer's choices, so no contact or address reaches the overlay. They
+ * grant nothing; the replay check reads them to verify the Checkout authority again.
+ */
+export const checkoutOwnerFacts = (payload: CheckoutPayload): OwnerAccessFacts => {
+  const proof: CheckoutPayload =
+    payload.intent.kind === 'REVIEW' ? { ...payload, intent: { choices: {}, kind: 'REVIEW' } } : payload;
+  return {
+    [checkoutProofFact]: Result.getOrElse(encodeCheckoutProof(proof), () => ''),
+    [scopeKeyFact]: cartScopeKey(payload.scope),
+  };
+};
+
 const ownedCartTarget = (
   facts: OwnerAccessFacts | undefined,
 ): Readonly<{ moduleId: string; resourceId: string; resourceType: string }> | undefined => {
@@ -363,7 +401,7 @@ const planWriteAuthority = (input: OwnerAuthorizationInput): CartOwnerAuthorityP
     // The sweep reads its candidates without a lock; the population root is taken by the first close, like a write's.
     return input.scope.legalEntityId === undefined ? deniedPlan : allowedPlan;
   }
-  if (customerChangeKeys.has(input.operationKey)) {
+  if (customerChangeKeys.has(input.operationKey) || input.operationKey === checkoutKey) {
     // The customer's authority is the purchasing context verified inside the handler; the Cart lock is taken only
     // for the write, never held while the owners are asked.
     return input.scope.legalEntityId === undefined ? deniedPlan : allowedPlan;
@@ -549,9 +587,104 @@ const authorizeCustomerChangeReplay = Effect.fn('CartDraftAuthorityPolicy.author
 );
 
 /**
+ * Whether a freshly verified Checkout authority may receive the saved reply of a step (E33 #2153, #2113). It is stricter
+ * than running the step: a saved reply of any intent may carry the customer's choices or terms, so the read right alone
+ * never releases one (a fresh step with a new key decides what a reader sees), and the result of a submission is
+ * released only to a caller who may still submit for this purchase.
+ */
+const checkoutReplayReleases = (intent: CheckoutPayload['intent']['kind'], answers: CartCandidateAnswers): boolean => {
+  if (answers.disclosure !== 'CONTENT') {
+    return false;
+  }
+  return intent === 'SUBMIT' || intent === 'RECOVER'
+    ? answers.checkoutAuthority === 'SUBMIT'
+    : answers.checkoutAuthority === 'PREPARE' || answers.checkoutAuthority === 'SUBMIT';
+};
+
+export type CheckoutReplayVerdict =
+  | { readonly kind: 'denied' }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'verified'; readonly payload: CheckoutPayload; readonly scopeKey: string };
+const deniedReplay: CheckoutReplayVerdict = { kind: 'denied' };
+const unavailableReplay: CheckoutReplayVerdict = { kind: 'unavailable' };
+
+/**
+ * The Checkout authority of a replay, judged on the fresh proofs of the retry exactly as a new step judges it, and then
+ * the stricter release rule. It reads no Cart state; a denied authority is `denied` and an owner that cannot answer is
+ * `unavailable`, and neither releases a reply.
+ */
+export const verifyCheckoutReplay = Effect.fn('CartDraftAuthorityPolicy.verifyCheckoutReplay')(
+  function* verifyCheckoutReplayEffect(input: OwnerAuthorizationInput) {
+    const facts = input.ownerFacts;
+    const proof = facts?.[checkoutProofFact];
+    const scopeKey = facts?.[scopeKeyFact];
+    if (proof === undefined || scopeKey === undefined) {
+      return deniedReplay;
+    }
+    const decoded = decodeCheckoutProof(proof);
+    if (Result.isFailure(decoded) || replayScopeRefused(decoded.success.scope, input, scopeKey)) {
+      return deniedReplay;
+    }
+    const payload = decoded.success;
+    return yield* authorizeCheckout(payload, input.scope).pipe(
+      Effect.map(({ answers }): CheckoutReplayVerdict =>
+        checkoutReplayReleases(payload.intent.kind, answers) ? { kind: 'verified', payload, scopeKey } : deniedReplay,
+      ),
+      Effect.catchTag('CartChangeRejected', (failure) =>
+        Effect.succeed(failure.code === 'cart_authority_denied' ? deniedReplay : unavailableReplay),
+      ),
+    );
+  },
+  Effect.orElseSucceed(() => unavailableReplay),
+);
+
+export interface RecordedCartHolder {
+  readonly creatorPrincipalId: string | null;
+  readonly guestSessionRef: string | null;
+}
+
+/** Whether exactly one Cart is recorded under the step's Cart and scope, and for the very holder the scope names. */
+export const recordedForHolder = (holder: CartScope['holder'], recorded: readonly RecordedCartHolder[]): boolean => {
+  const [row] = recorded;
+  return (
+    recorded.length === 1 &&
+    row !== undefined &&
+    (holder.kind === 'PRINCIPAL'
+      ? row.creatorPrincipalId === holder.principalId && row.guestSessionRef === null
+      : row.creatorPrincipalId === null && row.guestSessionRef === holder.continuity.guestSessionRef)
+  );
+};
+
+/**
+ * The current decision for a replay of a committed Checkout step. Core does not run the handler for a saved reply, so
+ * this is the only place the replay is judged: the Checkout authority is verified again (`verifyCheckoutReplay`), and the
+ * very Cart the step named must still be recorded for the same holder, OPEN or CLOSED.
+ */
+const authorizeCheckoutReplay = Effect.fn('CartDraftAuthorityPolicy.authorizeCheckoutReplay')(
+  function* authorizeCheckoutReplayEffect(transaction: ScopedTransactionExecutor, input: OwnerAuthorizationInput) {
+    const verdict = yield* verifyCheckoutReplay(input);
+    if (verdict.kind !== 'verified') {
+      return verdict.kind;
+    }
+    const recorded = yield* transaction
+      .select({ creatorPrincipalId: carts.creatorPrincipalId, guestSessionRef: carts.guestSessionRef })
+      .from(carts)
+      .where(
+        and(
+          eq(carts.tenantId, input.scope.tenantId),
+          eq(carts.cartId, verdict.payload.cartId),
+          eq(carts.scopeKey, verdict.scopeKey),
+        ),
+      );
+    return recordedForHolder(verdict.payload.scope.holder, recorded) ? ('allowed' as const) : ('denied' as const);
+  },
+  Effect.orElseSucceed(() => 'unavailable' as const),
+);
+
+/**
  * The Cart owner rule over its own state (O67-Q1, O70). A Cart deployment registers only its own
- * module, so an entrypoint of another module is answered by the gate alone. Only a customer change opts into the
- * replay recheck; every other Cart action keeps the earlier behaviour of never being judged again on replay.
+ * module, so an entrypoint of another module is answered by the gate alone. Only a customer change and a Checkout step
+ * opt into the replay recheck; every other Cart action keeps the earlier behaviour of never being judged again on replay.
  */
 export const makeCartOwnerAuthorizationOverlay = (
   purchasingContext: PurchasingContextPort,
@@ -560,10 +693,17 @@ export const makeCartOwnerAuthorizationOverlay = (
     input.owningModuleKey === cartModuleKey
       ? authorizeCartOwner(transaction, input)
       : Effect.succeed('allowed' as const),
-  authorizeReplay: (transaction, input) =>
-    input.owningModuleKey === cartModuleKey && customerChangeKeys.has(input.operationKey)
+  authorizeReplay: (transaction, input) => {
+    if (input.owningModuleKey !== cartModuleKey) {
+      return Effect.succeed('allowed' as const);
+    }
+    if (input.operationKey === checkoutKey) {
+      return authorizeCheckoutReplay(transaction, input);
+    }
+    return customerChangeKeys.has(input.operationKey)
       ? authorizeCustomerChangeReplay(transaction, input, purchasingContext)
-      : Effect.succeed('allowed' as const),
+      : Effect.succeed('allowed' as const);
+  },
 });
 export const cartOwnerAuthorizationOverlay: OwnerAuthorizationOverlayService = makeCartOwnerAuthorizationOverlay(
   productionPurchasingContextPort,

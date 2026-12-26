@@ -176,6 +176,91 @@ export const decideCheckoutEntry = (input: {
   };
 };
 
+const RevisionNumberSchema = Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 1 }));
+
+const RevisionIdentitySchema = Schema.Struct({
+  revision: RevisionNumberSchema,
+  revisionId: CartRevisionIdSchema,
+});
+
+const handoffMoney = Schema.String.check(Schema.isPattern(/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/u), Schema.isMaxLength(80));
+const handoffRef = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300));
+const handoffUuid = Schema.String.check(Schema.isUUID());
+const HandoffUnitIdSchema = handoffRef.pipe(Schema.brand('CartHandoffUnitId'), Schema.decodeTo(handoffRef));
+const HandoffDeliveryOfferIdSchema = handoffRef.pipe(
+  Schema.brand('CartHandoffDeliveryOfferId'),
+  Schema.decodeTo(handoffRef),
+);
+const HandoffPaymentMethodIdSchema = handoffRef.pipe(
+  Schema.brand('CartHandoffPaymentMethodId'),
+  Schema.decodeTo(handoffRef),
+);
+const HandoffPaymentTermIdSchema = handoffRef.pipe(
+  Schema.brand('CartHandoffPaymentTermId'),
+  Schema.decodeTo(handoffRef),
+);
+const HandoffReviewIdSchema = handoffUuid.pipe(Schema.brand('CartHandoffReviewId'), Schema.decodeTo(handoffUuid));
+const HandoffSubmissionIdSchema = handoffUuid.pipe(
+  Schema.brand('CartHandoffSubmissionId'),
+  Schema.decodeTo(handoffUuid),
+);
+
+/**
+ * The terms the customer confirmed when submitting (E33 #2151, #2152), exactly as frozen: decimal strings in the major
+ * unit, the display mode and one line per occurrence. They are what the customer saw, for E34 to compare the final TAX
+ * at T against (#2121, #2134); they are no Pricing, TAX or payment proof. The shape is the Checkout terms' own, kept here
+ * because Checkout's contract builds on this module.
+ */
+export const CartHandoffConfirmedTermsSchema = Schema.Struct({
+  currencyCode: Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/u)),
+  displayMode: Schema.Literals(['GROSS', 'NET', 'NO_TAX_ADDED']),
+  goods: handoffMoney,
+  lines: Schema.Array(
+    Schema.Struct({
+      amount: handoffMoney,
+      occurrenceId: CartSelectionIdSchema,
+      quantity: handoffRef,
+      unitId: HandoffUnitIdSchema,
+    }),
+  ),
+  payable: handoffMoney,
+  shipping: handoffMoney,
+  tax: Schema.optionalKey(handoffMoney),
+});
+
+/**
+ * The durable frozen direct submission (E33 #2152, #2155 for E34 #2120): the identity of the one stored submission, the
+ * source and the closing revision, the Order Commitment Time T fixed once at the real submission, the confirmed terms,
+ * the service choices by reference and the references of the owner evidence they rest on. It carries no contact,
+ * invoice recipient or delivery destination: no personal data leaves through a handoff. The Cart neither fixes nor
+ * refreshes T here, and the submission is no approval, reservation, payment or Order.
+ */
+export const CartHandoffSubmissionSchema = Schema.Struct({
+  choices: Schema.Struct({
+    deliveryOfferId: Schema.optionalKey(HandoffDeliveryOfferIdSchema),
+    paymentMethodId: Schema.optionalKey(HandoffPaymentMethodIdSchema),
+    paymentTermId: Schema.optionalKey(HandoffPaymentTermIdSchema),
+  }),
+  closingRevision: RevisionIdentitySchema,
+  evidence: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000))).check(
+    Schema.isMaxLength(100),
+  ),
+  orderCommitmentTime: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(40)),
+  path: Schema.Literal('DIRECT'),
+  reviewId: HandoffReviewIdSchema,
+  sourceRevision: RevisionIdentitySchema,
+  submissionId: HandoffSubmissionIdSchema,
+  terms: Schema.optionalKey(CartHandoffConfirmedTermsSchema),
+});
+export type CartHandoffSubmission = typeof CartHandoffSubmissionSchema.Type;
+
+/**
+ * A caller names a direct submission by the identity it holds: the review the customer submitted (the public
+ * submission identity) or the stored submission's own. Any other reference is another purchase's and is never matched.
+ */
+const namesSubmission = (submission: CartHandoffSubmission, submissionRef: string): boolean =>
+  submissionRef === submission.reviewId || submissionRef === submission.submissionId;
+
 /**
  * Order commitment context (#1996): the source plus a reference to owner evidence that a Commerce producer issued
  * (#1935). Without that producer's evidence the context is `UNAVAILABLE` and no positive context exists; a flag, a
@@ -191,26 +276,46 @@ export type OrderCommitmentContext =
       readonly kind: 'CONTEXT_READY';
       readonly orderCommitmentTime?: string | undefined;
       readonly source: CartHandoffSource;
+      /** The frozen direct submission of this revision; absent for the approved `FINAL_CART_CANDIDATE.v1` path. */
+      readonly submission?: CartHandoffSubmission;
       readonly submissionRef: string;
     }
   | { readonly code: 'COMMITMENT_EVIDENCE_UNAVAILABLE'; readonly kind: 'UNAVAILABLE' };
 
-/** `orderCommitmentTime` is only ever the one the frozen candidate carries; the Cart never fixes or refreshes it. */
+/**
+ * A direct submission belongs to a commitment context only for its own source revision and the identity it was stored
+ * under; a submission of another revision or another purchase is never passed on.
+ */
+export const submissionMatches = (
+  submission: CartHandoffSubmission,
+  target: { readonly revision: number; readonly submissionRef: string },
+): boolean =>
+  submission.sourceRevision.revision === target.revision && namesSubmission(submission, target.submissionRef);
+
+/**
+ * `orderCommitmentTime` is only ever the one the frozen record carries; the Cart never fixes or refreshes it. A direct
+ * submission brings its own T, fixed once at the real submission; the caller has matched it with `submissionMatches`.
+ */
 export const decideOrderCommitmentContext = (input: {
   readonly evidence: CommitmentEvidenceAnswer;
   readonly frozenCommitmentTime?: string | undefined;
   readonly source: CartHandoffSource;
+  readonly submission?: CartHandoffSubmission | undefined;
   readonly submissionRef: string;
-}): OrderCommitmentContext =>
-  input.evidence.status === 'ISSUED'
-    ? {
-        evidenceRef: input.evidence.evidenceRef,
-        kind: 'CONTEXT_READY',
-        orderCommitmentTime: input.frozenCommitmentTime,
-        source: input.source,
-        submissionRef: input.submissionRef,
-      }
-    : { code: 'COMMITMENT_EVIDENCE_UNAVAILABLE', kind: 'UNAVAILABLE' };
+}): OrderCommitmentContext => {
+  if (input.evidence.status !== 'ISSUED') {
+    return { code: 'COMMITMENT_EVIDENCE_UNAVAILABLE', kind: 'UNAVAILABLE' };
+  }
+  const { submission } = input;
+  const ready = {
+    evidenceRef: input.evidence.evidenceRef,
+    kind: 'CONTEXT_READY',
+    orderCommitmentTime: submission?.orderCommitmentTime ?? input.frozenCommitmentTime,
+    source: input.source,
+    submissionRef: input.submissionRef,
+  } as const;
+  return submission === undefined ? ready : { ...ready, submission };
+};
 
 /**
  * The direct-path output for the confirmed final submission (#1993, for #2107): the source revision of the intent and
@@ -223,26 +328,36 @@ export interface DirectPathCandidateOutput {
   readonly closingRevision: { readonly revision: number; readonly revisionId: string };
   readonly occurrences: readonly CartHandoffOccurrence[];
   readonly sourceRevision: { readonly revision: number; readonly revisionId: string };
+  /** The frozen direct submission these revisions belong to; absent for the approved `FINAL_CART_CANDIDATE.v1` path. */
+  readonly submission?: CartHandoffSubmission;
 }
 
 export const buildDirectPathCandidateOutput = (input: {
   readonly closing: { readonly revision: number; readonly revisionId: string };
   readonly source: CartDraft;
+  readonly submission?: CartHandoffSubmission | undefined;
 }): DirectPathCandidateOutput | undefined => {
   const handoff = buildCartHandoffSource({ cart: input.source, purpose: 'FINAL_CANDIDATE_OUTPUT' });
+  const { submission } = input;
   if (
     handoff.kind !== 'SOURCE' ||
     input.closing.revision !== input.source.revisionRef.revision + 1 ||
-    input.closing.revisionId === input.source.revisionRef.revisionId
+    input.closing.revisionId === input.source.revisionRef.revisionId ||
+    (submission !== undefined &&
+      (submission.sourceRevision.revisionId !== input.source.revisionRef.revisionId ||
+        submission.sourceRevision.revision !== input.source.revisionRef.revision ||
+        submission.closingRevision.revisionId !== input.closing.revisionId ||
+        submission.closingRevision.revision !== input.closing.revision))
   ) {
     return undefined;
   }
-  return {
+  const output = {
     cartRef: input.source.cartRef,
     closingRevision: input.closing,
     occurrences: handoff.source.occurrences,
     sourceRevision: { revision: input.source.revisionRef.revision, revisionId: input.source.revisionRef.revisionId },
   };
+  return submission === undefined ? output : { ...output, submission };
 };
 
 /**
@@ -285,8 +400,6 @@ export const CartCheckoutEntryRequestSchema = Schema.Struct({
   presentedRevision: Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 1 })),
 });
 
-const RevisionNumberSchema = Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 1 }));
-
 export const CheckoutEntryDecisionSchema = Schema.Union([
   Schema.Struct({ blockers: Schema.Array(CartBlockerSchema), kind: Schema.Literals(['BLOCKED', 'UNVERIFIABLE']) }),
   Schema.Struct({ currentRevision: RevisionNumberSchema, kind: Schema.Literal('REVISION_CHANGED') }),
@@ -309,16 +422,12 @@ export const CartFinalCandidateOutputRequestSchema = Schema.Struct({
   sourceRevision: RevisionNumberSchema,
 });
 
-const RevisionIdentitySchema = Schema.Struct({
-  revision: RevisionNumberSchema,
-  revisionId: CartRevisionIdSchema,
-});
-
 export const DirectPathCandidateOutputSchema = Schema.Struct({
   cartRef: CartRefSchema,
   closingRevision: RevisionIdentitySchema,
   occurrences: Schema.Array(CartHandoffOccurrenceSchema),
   sourceRevision: RevisionIdentitySchema,
+  submission: Schema.optionalKey(CartHandoffSubmissionSchema),
 });
 
 export const CartFinalCandidateOutputResponseSchema = Schema.Union([
@@ -343,6 +452,7 @@ export const OrderCommitmentContextSchema = Schema.Union([
     kind: Schema.Literal('CONTEXT_READY'),
     orderCommitmentTime: Schema.optional(Schema.String),
     source: CartHandoffSourceSchema,
+    submission: Schema.optionalKey(CartHandoffSubmissionSchema),
     submissionRef: Schema.String,
   }),
   Schema.Struct({ code: Schema.Literal('COMMITMENT_EVIDENCE_UNAVAILABLE'), kind: Schema.Literal('UNAVAILABLE') }),

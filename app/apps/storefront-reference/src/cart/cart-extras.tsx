@@ -1,8 +1,10 @@
 import { Button } from '@techsio/ui-kit/atoms/button';
+import { LinkButton } from '@techsio/ui-kit/atoms/link-button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { SearchForm } from '@techsio/ui-kit/molecules/search-form';
 import { useState } from 'react';
 
+import { CHECKOUT_PAGE_PATH } from '../checkout/checkout-bff-paths.ts';
 import type { Labels } from '../storefront/labels.ts';
 import type { CheckoutNotice } from './cart-controller.ts';
 import type { CartSubject, TransferChoice, TransferNotice } from './cart-model.ts';
@@ -135,7 +137,12 @@ export const CheckoutNoticeView = ({
   readonly words: CartWords;
 }) => {
   if (notice.entry === 'ALLOWED') {
-    return <StatusText status="success">{words.checkout.allowed}</StatusText>;
+    return (
+      <>
+        <StatusText status="success">{words.checkout.allowed}</StatusText>
+        <LinkButton href={CHECKOUT_PAGE_PATH}>{words.checkout.open}</LinkButton>
+      </>
+    );
   }
   if (notice.entry === 'UNKNOWN') {
     return <StatusText status="error">{words.unavailable.CART}</StatusText>;
