@@ -15,6 +15,33 @@ interface PurchaseAmounts {
 
 const exact = /^(?:0|[1-9]\d*)(?:\.\d+)?$/u;
 
+const roundMinor = (value: BigDecimal.BigDecimal) =>
+  BigDecimal.scale(BigDecimal.round(value, { mode: 'half-from-zero', scale: 2 }), 2).value;
+
+const validShippingTax = ({
+  purchaseTaxMinor,
+  roundingRevision,
+  shippingMinor,
+  shippingTaxMinor,
+}: Pick<PurchaseAmounts, 'purchaseTaxMinor' | 'roundingRevision' | 'shippingMinor' | 'shippingTaxMinor'>) => {
+  if (roundingRevision !== 1 && roundingRevision !== 2) {
+    return false;
+  }
+  if (roundingRevision === 2 && purchaseTaxMinor !== undefined) {
+    if (
+      shippingTaxMinor === undefined ||
+      shippingTaxMinor < 0n ||
+      shippingTaxMinor > purchaseTaxMinor ||
+      (shippingMinor === 0n && shippingTaxMinor !== 0n)
+    ) {
+      return false;
+    }
+  } else if (shippingTaxMinor !== undefined) {
+    return false;
+  }
+  return true;
+};
+
 /**
  * ADR-0029. Both the Checkout quote and the Order check use the same frozen owner amounts, independent of display.
  * TAX supplies the rounded shipping VAT. It enters the payable once, already included for a GROSS charge.
@@ -34,19 +61,7 @@ export const purchasePayable = ({
   if (goodsNetMinor < 0n || shippingMinor < 0n || vat < 0n || lineCount < 1) {
     return Option.none();
   }
-  if (roundingRevision !== 1 && roundingRevision !== 2) {
-    return Option.none();
-  }
-  if (roundingRevision === 2 && purchaseTaxMinor !== undefined) {
-    if (
-      shippingTaxMinor === undefined ||
-      shippingTaxMinor < 0n ||
-      shippingTaxMinor > vat ||
-      (shippingMinor === 0n && shippingTaxMinor !== 0n)
-    ) {
-      return Option.none();
-    }
-  } else if (shippingTaxMinor !== undefined) {
+  if (!validShippingTax({ purchaseTaxMinor, roundingRevision, shippingMinor, shippingTaxMinor })) {
     return Option.none();
   }
   const base = goodsNetMinor + shippingMinor;
@@ -63,8 +78,6 @@ export const purchasePayable = ({
     return Option.none();
   }
   const exactAmounts = checkoutNetTax.map((item) => BigDecimal.fromStringUnsafe(item.exactAmount));
-  const roundMinor = (value: BigDecimal.BigDecimal) =>
-    BigDecimal.scale(BigDecimal.round(value, { mode: 'half-from-zero', scale: 2 }), 2).value;
   if (roundingRevision === 1) {
     const added = roundMinor(BigDecimal.sumAll(exactAmounts));
     const included = vat - added;

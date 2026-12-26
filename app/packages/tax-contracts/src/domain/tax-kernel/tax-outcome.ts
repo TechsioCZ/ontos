@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { Predicate, Schema } from 'effect';
 
 import { TaxDecisionSchema } from './tax-decision.ts';
 import { TaxNonSuccessOutcomeSchema } from './tax-non-success-outcome.ts';
@@ -27,9 +27,9 @@ const taxResultBindsToDecision = (decision: TaxDecision, result: TaxResult): boo
   }
   // Check the allocation of stated VAT without recalculating the taxable basis or deciding a rate.
   const shipped = new Set(decision.shippingAllocation?.unitAllocations.map((item) => item.taxableSupplyUnitId));
-  const contributions = result.units.flatMap(({ taxableSupplyUnitId: id, shippingTax }) => {
+  const contributions = result.units.flatMap(({ shippingTax, taxableSupplyUnitId: id }) => {
     const treatment = units.get(id)?.treatment;
-    return shippingTax !== undefined && shipped.has(id) && treatment?._tag === 'TAXABLE'
+    return shippingTax !== undefined && shipped.has(id) && Predicate.isTagged(treatment, 'TAXABLE')
       ? [{ exact: shippingTax.exact, id, ratePercent: treatment.ratePercent }]
       : [];
   });
@@ -38,7 +38,7 @@ const taxResultBindsToDecision = (decision: TaxDecision, result: TaxResult): boo
   }
   const allocations = allocateShippingVat(contributions);
   return result.units.every(
-    ({ taxableSupplyUnitId: id, shippingTax }) =>
+    ({ shippingTax, taxableSupplyUnitId: id }) =>
       shippingTax?.published.amount === allocations.get(id)?.published.amount,
   );
 };

@@ -238,7 +238,7 @@ describe('separate shipping VAT (ADR-0029 revision 2)', () => {
     const decision = decodeTaxDecision(originalDecisionInput([{ ...first, shipping: '99' }]));
     const [current] = finalizeTaxDecisionUnits(decision, policy);
     const [previous] = finalizeTaxDecisionUnits(decision, { ...policy, revision: 1 });
-    expect(current.shippingTax?.exact).toEqual({ numerator: '189', denominator: '11' });
+    expect(current.shippingTax?.exact).toEqual({ denominator: '11', numerator: '189' });
     expect(current.shippingTax?.published.amount).toBe('17.18');
     expect(current.publishedTaxAmount.amount).toBe('38.18');
     expect(previous.shippingTax).toBeUndefined();

@@ -33,9 +33,9 @@ export interface CheckoutShippingPrice {
   readonly displayMode: DisplayMode;
   /** TAX publishes the VAT for the complete purchase, including Delivery. */
   readonly purchaseTaxTotal?: string | undefined;
+  readonly shippingTax?: string;
   /** Delivery's original charge, before display conversion. */
   readonly sourceAmount: string;
-  readonly shippingTax?: string;
 }
 
 const NON_NEGATIVE_DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d+)?$/u;
