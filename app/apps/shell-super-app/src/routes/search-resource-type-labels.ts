@@ -104,6 +104,8 @@ export const searchResourceTypeLabels = {
   'party.registry.party-official-identifier': label('Úřední identifikátor', 'Official identifier'),
   'party.registry.party-relationship': label('Vztah kontaktů', 'Contact relationship'),
   'party.registry.person-engagement-profile': label('Profil spolupráce s osobou', 'Person engagement profile'),
+  'payment.core.payment': label('Platba', 'Payment'),
+  'payment.core.payment-root': label('Platby', 'Payments'),
   'payment.term-catalog.payment-term': label('Platební podmínka', 'Payment term'),
   'payment.term-catalog.payment-term-catalog-root': label('Katalog platebních podmínek', 'Payment term catalog'),
   'pricing.price-group-catalog.price-group': label('Cenová skupina', 'Price group'),
