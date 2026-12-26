@@ -1,9 +1,9 @@
 import { Match, Order, Result, Schema } from 'effect';
 
 import type { FrozenOrderCandidate } from '../../shared/actions/order-tax-finalization.ts';
-import { TaxEvaluationRequestSchema } from '../../shared/domain/tax-evaluation-contracts.ts';
-import type { TaxEvaluationRequest } from '../../shared/domain/tax-evaluation-contracts.ts';
-import type { OrderCommitmentTime } from '../../shared/domain/tax-kernel/tax-time.ts';
+import { TaxEvaluationRequestSchema } from '@app/tax-contracts/domain/tax-evaluation-contracts';
+import type { TaxEvaluationRequest } from '@app/tax-contracts/domain/tax-evaluation-contracts';
+import type { OrderCommitmentTime } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 import type { TaxMeaningFingerprint } from './tax-evaluation.ts';
 import { finalLaunchOrderTaxRelevantTime } from './tax-time.ts';
 

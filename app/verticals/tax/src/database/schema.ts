@@ -8,6 +8,7 @@ import {
   integer,
   jsonb,
   pgSchema,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -15,8 +16,8 @@ import {
 } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
-import type { TaxEvaluationEvidenceSchema } from '../../shared/domain/tax-evaluation-contracts.ts';
-import type { TaxOutcomeSuccessSchema } from '../../shared/domain/tax-kernel/tax-outcome.ts';
+import type { TaxEvaluationEvidenceSchema } from '@app/tax-contracts/domain/tax-evaluation-contracts';
+import type { TaxOutcomeSuccessSchema } from '@app/tax-contracts/domain/tax-kernel/tax-outcome';
 
 /** Private TAX persistence schema. Other owners use generated TAX contracts. */
 export const TAX_SCHEMA_NAME = 'tax';
@@ -27,6 +28,7 @@ export const TAX_TABLE_INVENTORY = [
   'tax_rule_revision_end_facts',
   'tax_rule_corrections',
   'tax_seller_vat_regime_declarations',
+  'tax_buyer_vat_status_declarations',
   'tax_order_tax_finalizations',
 ] as const;
 
@@ -299,6 +301,59 @@ export interface GoverningTaxRuleRevision {
 }
 
 /**
+ * Administrator-declared, append-only VAT status of one buyer Counterparty, held by TAX for the Selling Legal Entity in
+ * scope (#2284, #907, product-owner decision D-D). Party Registry holds only the DIČ and says nothing of payer status.
+ * Per Counterparty the latest `revision` is the head and supersedes every earlier one; `WITHDRAWN` ends the
+ * declaration. `valid_from`/`valid_to` are the half-open validity `[valid_from, valid_to)` the administrator states; the
+ * provenance is who declared (`actor_principal_id`), when (`recorded_at`, the trusted Action operation time) and the
+ * `evidence_note_ref` the declaration relied on.
+ */
+export const taxBuyerVatStatusDeclarations = taxSchema.table.withRLS(
+  'tax_buyer_vat_status_declarations',
+  {
+    taxBuyerVatStatusDeclarationId: uuid('tax_buyer_vat_status_declaration_id').defaultRandom().primaryKey(),
+    ...scopeColumns(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actorPrincipalId: uuid('actor_principal_id').notNull(),
+    counterpartyRef: text('counterparty_ref').notNull(),
+    evidenceNoteRef: text('evidence_note_ref').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    intentFingerprint: text('intent_fingerprint').notNull(),
+    kind: text('kind').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull(),
+    revision: integer('revision').notNull(),
+    status: text('status'),
+    validFrom: timestamp('valid_from', { withTimezone: true }),
+    validTo: timestamp('valid_to', { withTimezone: true }),
+  },
+  (table) => [
+    scopeIdentity('tax_buyer_vat_status_declarations_scope_id_uk', table, table.taxBuyerVatStatusDeclarationId),
+    unique('tax_buyer_vat_status_declarations_revision_uk').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.counterpartyRef,
+      table.revision,
+    ),
+    unique('tax_buyer_vat_status_declarations_idempotency_uk').on(table.tenantId, table.idempotencyKey),
+    index('tax_buyer_vat_status_declarations_counterparty_idx').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.counterpartyRef,
+    ),
+    check('tax_buyer_vat_status_declarations_revision_ck', sql`${table.revision} >= 1`),
+    ownerReference('tax_buyer_vat_status_declarations_counterparty_ck', table.counterpartyRef),
+    ownerReference('tax_buyer_vat_status_declarations_evidence_ck', table.evidenceNoteRef),
+    check('tax_buyer_vat_status_declarations_kind_ck', sql`${table.kind} in ('DECLARED', 'WITHDRAWN')`),
+    check(
+      'tax_buyer_vat_status_declarations_shape_ck',
+      sql`(${table.kind} = 'DECLARED' and ${table.status} in ('VAT_PAYER', 'NON_PAYER') and ${table.validFrom} is not null and (${table.validTo} is null or ${table.validTo} > ${table.validFrom}) and ${table.validFrom} <= ${table.recordedAt}) or (${table.kind} = 'WITHDRAWN' and ${table.status} is null and ${table.validFrom} is null and ${table.validTo} is null)`,
+    ),
+    fingerprint('tax_buyer_vat_status_declarations_fingerprint_ck', table.intentFingerprint),
+    ...scopedPolicies('tax_buyer_vat_status_declarations_scope', table),
+  ],
+);
+
+/**
  * One durable, immutable final Launch Order Tax per submission (#944 F10-F13, #941 F9): the Decision with its Result
  * fixed at Order Commitment Time T, the evidence of the evaluation that produced it and the frozen intent it
  * answers. Only successful finals are stored; a proven non-finalization may run again (#944 F12). Append-only: a
@@ -340,9 +395,90 @@ export const taxOrderTaxFinalizations = taxSchema.table.withRLS(
   ],
 );
 
+/**
+ * A signed-in customer's own first hop at TAX for one purchase candidate (E29 Q2, ADR-0041): this owner's private record
+ * of its own authenticated caller, read by nobody else. Unlike the append-only governance tables it is a short-lived,
+ * mutable receipt: Tenant, company, Storefront and Principal come from the operation's verified scope, never the
+ * payload; the context reference is kept only as its SHA-256; a row expires after at most 300 seconds and the next
+ * admission of the same Tenant and company removes what has expired.
+ */
+export const taxPurchaseCandidateAdmissions = taxSchema.table.withRLS(
+  'purchase_candidate_admissions',
+  {
+    admittedAt: timestamp('admitted_at', { withTimezone: true }).notNull(),
+    candidateDigest: text('candidate_digest').notNull(),
+    contextRefHash: text('context_ref_hash').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    legalEntityId: uuid('legal_entity_id').notNull(),
+    principalId: uuid('principal_id').notNull(),
+    storefrontId: text('storefront_id').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [
+        table.tenantId,
+        table.legalEntityId,
+        table.storefrontId,
+        table.principalId,
+        table.candidateDigest,
+        table.contextRefHash,
+      ],
+      name: 'tax_purchase_candidate_admissions_pk',
+    }),
+    index('tax_purchase_candidate_admissions_expiry_idx').on(table.tenantId, table.legalEntityId, table.expiresAt),
+    check('tax_purchase_candidate_admissions_storefront_ck', sql`length(${table.storefrontId}) between 1 and 300`),
+    check('tax_purchase_candidate_admissions_candidate_ck', sql`${table.candidateDigest} ~ '^[0-9a-f]{64}$'`),
+    check('tax_purchase_candidate_admissions_context_ck', sql`${table.contextRefHash} ~ '^[0-9a-f]{64}$'`),
+    check(
+      'tax_purchase_candidate_admissions_period_ck',
+      sql`${table.expiresAt} > ${table.admittedAt} and ${table.expiresAt} <= ${table.admittedAt} + interval '300 seconds'`,
+    ),
+    ...scopedPolicies('tax_purchase_candidate_admissions_scope', table),
+  ],
+);
+
+/**
+ * The GROSS basis TAX issued for one purchase candidate (#1957, #894, #1808, H4): this owner's own record of what it
+ * stated, so that a consumer holding only the evidence reference can ask TAX whether it is still what TAX said. Tenant and
+ * company come from the operation's verified scope; the holder is kept only as a SHA-256 of its canonical form. A row is
+ * valid for at most 300 seconds and the next issue of the same Tenant and company removes what has expired.
+ */
+export const taxPurchaseGrossBasisEvidence = taxSchema.table.withRLS(
+  'purchase_gross_basis_evidence',
+  {
+    candidateDigest: text('candidate_digest').notNull(),
+    evidenceRef: text('evidence_ref').notNull(),
+    holderHash: text('holder_hash').notNull(),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull(),
+    legalEntityId: uuid('legal_entity_id').notNull(),
+    payload: jsonb('payload').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    validUntil: timestamp('valid_until', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.legalEntityId, table.evidenceRef],
+      name: 'tax_purchase_gross_basis_evidence_pk',
+    }),
+    index('tax_purchase_gross_basis_evidence_expiry_idx').on(table.tenantId, table.legalEntityId, table.validUntil),
+    check('tax_purchase_gross_basis_evidence_ref_ck', sql`${table.evidenceRef} ~ '^tax:gross-basis:[0-9a-f]{64}$'`),
+    check('tax_purchase_gross_basis_evidence_candidate_ck', sql`${table.candidateDigest} ~ '^[0-9a-f]{64}$'`),
+    check('tax_purchase_gross_basis_evidence_holder_ck', sql`${table.holderHash} ~ '^[0-9a-f]{64}$'`),
+    check(
+      'tax_purchase_gross_basis_evidence_period_ck',
+      sql`${table.validUntil} > ${table.issuedAt} and ${table.validUntil} <= ${table.issuedAt} + interval '300 seconds'`,
+    ),
+    ...scopedPolicies('tax_purchase_gross_basis_evidence_scope', table),
+  ],
+);
+
 const databaseSchema = {
   gatewayAssertionRedemptions,
+  taxBuyerVatStatusDeclarations,
   taxOrderTaxFinalizations,
+  taxPurchaseCandidateAdmissions,
+  taxPurchaseGrossBasisEvidence,
   taxRuleCorrections,
   taxRuleRevisionEndFacts,
   taxRuleRevisions,
@@ -356,6 +492,7 @@ export const TAX_TABLES = [
   taxRuleRevisionEndFacts,
   taxRuleCorrections,
   taxSellerVatRegimeDeclarations,
+  taxBuyerVatStatusDeclarations,
   taxOrderTaxFinalizations,
 ] as const;
 

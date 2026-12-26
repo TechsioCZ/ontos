@@ -4,6 +4,8 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { promotionManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { admitPurchaseCandidateRead } from './src/api/admit-purchase-candidate.read.ts';
+import { confirmVoucherChoicesRead } from './src/api/confirm-voucher-choices.read.ts';
 import { createPromotionDraftAction } from './src/actions/create-promotion-draft.action.ts';
 import { createPromotionSuccessorAction } from './src/actions/create-promotion-successor.action.ts';
 import { disablePromotionAction } from './src/actions/disable-promotion.action.ts';
@@ -18,6 +20,7 @@ import { publishPromotionAction } from './src/actions/publish-promotion.action.t
 import { readPromotionPoliciesRead } from './src/api/read-promotion-policies.read.ts';
 import { readPromotionsRead } from './src/api/read-promotions.read.ts';
 import { readVouchersRead } from './src/api/read-vouchers.read.ts';
+import { resolveVoucherCodeRead } from './src/api/resolve-voucher-code.read.ts';
 import { retirePromotionAction } from './src/actions/retire-promotion.action.ts';
 import { setBasisPolicyAction } from './src/actions/set-basis-policy.action.ts';
 import { setCartRankingAction } from './src/actions/set-cart-ranking.action.ts';
@@ -47,11 +50,14 @@ export const promotionRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'admit-purchase-candidate': () => import('@app/promotion-contracts/admit-purchase-candidate/client'),
+      'confirm-voucher-choices': () => import('@app/promotion-contracts/confirm-voucher-choices/client'),
       'preview-promotions': () => import('./src/api/preview-promotions-client.ts'),
       'promotion-detail': () => import('./src/api/promotion-detail-client.ts'),
       'read-promotion-policies': () => import('./src/api/read-promotion-policies-client.ts'),
       'read-promotions': () => import('./src/api/read-promotions-client.ts'),
       'read-vouchers': () => import('./src/api/read-vouchers-client.ts'),
+      'resolve-voucher-code': () => import('@app/promotion-contracts/resolve-voucher-code/client'),
       'verify-promotion-proof': () => import('@app/promotion-contracts/verify-promotion-proof/client'),
       'voucher-detail': () => import('./src/api/voucher-detail-client.ts'),
       // </generated-module-registration-apis>
@@ -80,12 +86,15 @@ export const promotionRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    admitPurchaseCandidateRead,
+    confirmVoucherChoicesRead,
     previewPromotionsRead,
     promotionDetailRead,
     readPromotionPoliciesRead,
     readPromotionsRead,
     readVouchersRead,
     voucherDetailRead,
+    resolveVoucherCodeRead,
     verifyPromotionProofRead,
     // </generated-module-registration-reads>
   ],

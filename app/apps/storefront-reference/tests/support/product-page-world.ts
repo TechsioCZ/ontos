@@ -1,5 +1,8 @@
 import {
   CallLimits,
+  CartRelay,
+  PortalAuthEndpoint,
+  PortalSessionRelay,
   D24DisclosureGate,
   D24Reader,
   RetailPriceReads,
@@ -21,7 +24,7 @@ import {
 import type { SeenRequest } from '@app/storefront-foundation/testing';
 import { CsrfTokens } from '@app/storefront-foundation/bff';
 import { HostResolutionSchema } from '@app/storefront-url-contracts';
-import { Duration, Layer, Redacted, Schema } from 'effect';
+import { Duration, Layer, Option, Redacted, Schema } from 'effect';
 import { Digest, Kdf, Mac, SecureRandom } from 'effect/crypto';
 
 import { StorefrontSecurity } from '../../src/bff/storefront-security.ts';
@@ -522,6 +525,9 @@ export const productWorld = ({
     Layer.succeed(StorefrontSecurity, { notFoundFloor: Duration.millis(floorMillis) }),
   );
   const owners = CsrfTokens.layer.pipe(
+    Layer.provideMerge(CartRelay.connectionLayer),
+    Layer.provideMerge(PortalSessionRelay.layer),
+    Layer.provideMerge(Layer.succeed(PortalAuthEndpoint, { baseUrl: Option.none() })),
     Layer.provideMerge(StorefrontOwnerFacts.layer),
     Layer.provideMerge(D24Reader.layer),
     Layer.provideMerge(CallLimits.layer),
@@ -555,6 +561,10 @@ export const productWorld = ({
     profile,
     reads,
     server: D24Reader.connectionLayer.pipe(
+      Layer.provideMerge(CartRelay.connectionLayer),
+      Layer.provideMerge(PortalSessionRelay.layer),
+      Layer.provideMerge(Layer.succeed(PortalAuthEndpoint, { baseUrl: Option.none() })),
+      Layer.provideMerge(CsrfTokens.connectionLayer),
       Layer.provideMerge(CallLimits.layer),
       Layer.provideMerge(StorefrontTokenProvider.connectionLayer),
       Layer.provideMerge(base),

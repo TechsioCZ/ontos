@@ -7,7 +7,7 @@ import {
   CreateTaxRulePayloadSchema,
   CreateTaxRuleRevisionPayloadSchema,
   EndTaxRuleRevisionPayloadSchema,
-} from '../../shared/actions/tax-governance.ts';
+} from '@app/tax-contracts/actions/tax-governance';
 import {
   DeclareSellerVatRegimePayloadSchema,
   DeclareSellerVatRegimeResultSchema,

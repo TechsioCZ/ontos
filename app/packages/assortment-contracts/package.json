@@ -38,7 +38,16 @@
     "./verify-guest-discovery-coverage/client": "./src/api/verify-guest-discovery-coverage-client.ts",
     "./set-source-product-visibility": "./src/actions/set-source-product-visibility.ts",
     "./set-source-product-visibility/api": "./src/apis/set-source-product-visibility-action.ts",
-    "./set-source-product-visibility/client": "./src/api/set-source-product-visibility-action-client.ts"
+    "./set-source-product-visibility/client": "./src/api/set-source-product-visibility-action-client.ts",
+    "./admit-purchase-candidate": "./src/apis/admit-purchase-candidate.ts",
+    "./admit-purchase-candidate/client": "./src/api/admit-purchase-candidate-client.ts",
+    "./catalog-selection": "./src/catalog-selection.ts",
+    "./issue-purchase-eligibility": "./src/apis/issue-purchase-eligibility.ts",
+    "./issue-purchase-eligibility/client": "./src/api/issue-purchase-eligibility-client.ts",
+    "./portal-roles": "./src/portal-roles.ts",
+    "./purchase-evidence-wire": "./src/purchase-evidence-wire.ts",
+    "./verify-purchase-evidence": "./src/apis/verify-purchase-evidence.ts",
+    "./verify-purchase-evidence/client": "./src/api/verify-purchase-evidence-client.ts"
   },
   "dependencies": {
     "@app/catalog-selection-contracts": "workspace:*",
@@ -50,13 +59,16 @@
   "ontosContractOwner": {
     "appId": "assortment",
     "moduleApis": [
+      "admit-purchase-candidate",
       "decide-guest-discovery-now",
       "discovery-disclosure",
+      "issue-purchase-eligibility",
       "publication-disclosure",
       "seal-counterparty-discovery-coverage",
       "seal-guest-discovery-coverage",
       "verify-counterparty-discovery-coverage",
-      "verify-guest-discovery-coverage"
+      "verify-guest-discovery-coverage",
+      "verify-purchase-evidence"
     ],
     "moduleId": "commerce.assortment",
     "packageName": "@app/assortment"

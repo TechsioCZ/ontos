@@ -66,6 +66,23 @@
         "REFUSED": "The price is not shown in this view.",
         "SESSION_REFUSED": "The price for your account cannot be shown."
       }
+    },
+    "addToCart": {
+      "label": "Add to cart",
+      "pending": "Adding to the cart",
+      "added": "Added to the cart.",
+      "retry": "Repeat the addition",
+      "uncertain": "We could not confirm whether the product was added. Repeat the addition; it will not be applied twice.",
+      "needsVariant": "Choose a variant with a unit that can be bought.",
+      "viewCart": "View the cart",
+      "rejected": "The product could not be added. The cart stays as it was.",
+      "notPurchasable": "The product cannot be bought in your shopping context, so it was not added.",
+      "quantityNormalizationRequired": "This quantity cannot be bought at the precision entered (the unit has a fixed step). Enter a quantity that matches the step; nothing was rounded or added.",
+      "quantityNotPermitted": "This quantity cannot be bought in your shopping context. Change it; nothing was added.",
+      "unavailable": "The cart cannot be changed right now. Nothing was added.",
+      "forbidden": "This cart is not available to you.",
+      "selection": "You hold several purchasing subjects; choose one in the cart.",
+      "conflict": "The cart changed in the meantime. Open it to check its state."
     }
   },
   "market": {
@@ -168,6 +185,228 @@
     "paging": {
       "next": "Next page",
       "first": "First page"
+    }
+  },
+  "b2bProduct": {
+    "copyStatus": "PROPOSED: the wording of the B2B product page (E29 #1998, #2004; the public price with Tax labelled as the public price, never as the buyer's price) awaits the product owner's approval.",
+    "loading": "Loading the product",
+    "notFound": "This product is not available here.",
+    "unavailable": "The product could not be loaded right now. Please try again later.",
+    "notAvailableOnStorefront": "This page is not available on this storefront.",
+    "publicPriceNote": "The public price of the offer, not your price as a buyer. The Cart shows amounts in the display mode of your account, for a buyer without VAT.",
+    "price": {
+      "withTax": "Public price including VAT",
+      "beforeTax": "Public price without VAT (the price with VAT is not stated)",
+      "noAmount": "No public price is available.",
+      "notRead": "The public price could not be loaded.",
+      "forQuantity": "for {quantity} {unit}",
+      "forQuantityOnly": "for quantity {quantity}"
+    },
+    "availabilityNotRead": "The availability could not be loaded."
+  },
+  "cart": {
+    "title": "Your cart",
+    "loading": "Loading your cart",
+    "empty": "Your cart is empty. Add a product to start.",
+    "expired": "The cart expired after 30 days of inactivity and cannot be restored. Add a product to start a new one.",
+    "forbidden": "This cart is not available to you.",
+    "uncertain": "We could not confirm whether your last change was saved. Repeat it to be sure; it will not be applied twice.",
+    "uncertainRetry": "Repeat the change",
+    "conflict": "Your cart changed elsewhere. Review the current cart and decide again.",
+    "changedElsewhere": "The cart changed elsewhere and was loaded again. Your change was not made.",
+    "priceTermsChanged": "The price changed in the meantime and the cart was loaded again. Check the new price and confirm it if you accept it.",
+    "intent": {
+      "CHANGE_QUANTITY": "You wanted to change the quantity of",
+      "REMOVE_LINE": "You wanted to remove"
+    },
+    "conflictUse": "Show the current cart",
+    "stale": "These amounts may be out of date. Verify the cart again before going on.",
+    "reverify": "Verify again",
+    "rejected": {
+      "NOT_AVAILABLE": "The product is not available, so it was not added.",
+      "NOT_IN_ASSORTMENT": "The product cannot be bought in your shopping context, so it was not added.",
+      "NO_PRICE": "No price could be confirmed for the product, so it was not added.",
+      "QUANTITY_NORMALIZATION_REQUIRED": "The quantity does not match the unit step, so it was not changed. Enter a quantity that matches the step; nothing was rounded.",
+      "QUANTITY_NOT_PERMITTED": "This quantity cannot be bought in your shopping context. Change it; the cart stays as it was.",
+      "UNVERIFIABLE": "We could not verify the product, so it was not added. Try again.",
+      "VOUCHER_BASIS_MISSING": "The discount cannot be verified yet, so it cannot be applied. The cart stays as it was.",
+      "NOT_ACCEPTED": "The change could not be made because the owner of the purchase did not accept it. The cart stays as it was.",
+      "VOUCHER_NOT_ACCEPTED": "The code could not be accepted. Check it; the cart stayed as it was."
+    },
+    "unavailable": {
+      "CART": "The cart cannot be loaded or changed right now. Nothing was changed.",
+      "PRICING": "Prices could not be verified right now.",
+      "AVAILABILITY": "Availability could not be verified right now. Nothing was removed.",
+      "ASSORTMENT": "We could not verify whether you can buy this product right now.",
+      "TAX": "Tax could not be verified right now."
+    },
+    "line": {
+      "quantity": "Quantity",
+      "remove": "Remove from cart",
+      "available": "Available: {quantity} {unit}",
+      "total": "Total before tax: {amount}",
+      "issue": {
+        "SOLD_OUT": "Sold out.",
+        "INSUFFICIENT_QUANTITY": "Not enough in stock for the quantity you asked.",
+        "SELECTION_NOT_ALLOWED": "This selection cannot be bought in your shopping context.",
+        "UNVERIFIABLE": "We could not verify this item. This does not mean it is sold out."
+      },
+      "priceChange": {
+        "DOWN": "The price went down from {previous} to {proposed}.",
+        "UP": "The price went up from {previous} to {proposed}.",
+        "confirm": "Accept the price {proposed}",
+        "CHANGED": "The price changed to {proposed}."
+      },
+      "requestedNormalized": "You asked for {requested} {unit}; adjusted to {quantity} {unit}",
+      "quantityWithUnit": "{quantity} {unit}",
+      "quantityInvalid": "Enter a quantity above zero. To take the item out, use Remove.",
+      "untitled": "Cart item",
+      "totalPlain": "Amount: {amount}"
+    },
+    "totals": {
+      "goods": "Goods before tax",
+      "tax": "Tax",
+      "voucher": "Voucher",
+      "voucherApplied": "Discount",
+      "voucherNotApplied": "Voucher not applied",
+      "voucherRejected": "Voucher was not accepted",
+      "total": "Subtotal (without shipping)",
+      "unknown": "The total could not be verified, so none is shown.",
+      "shipping": "Shipping",
+      "shippingUnknown": "Not known yet; not free",
+      "verified": "Verified amount (tax and shipping are not itemised yet)",
+      "totalGross": "Price with VAT (without shipping)",
+      "totalNet": "Price without VAT (without shipping)",
+      "totalFinal": "Final price (without shipping)",
+      "taxNet": "VAT (added later)",
+      "notVatPayer": "The seller is not a VAT payer; no tax is added"
+    },
+    "blockers": {
+      "title": "You cannot continue yet",
+      "INSUFFICIENT_QUANTITY": "Reduce a quantity or remove the item with too little stock.",
+      "MERCHANDISE_TAX_NOT_ESTABLISHED": "The tax on the goods cannot be established yet, so the price is not final. Verifying again changes nothing.",
+      "MERCHANDISE_TAX_UNKNOWN": "The tax of the goods could not be verified. Verify the cart again.",
+      "PRICE_RECONFIRMATION": "Accept or reject the changed prices.",
+      "SELECTION_NOT_ALLOWED": "Remove the item that cannot be bought.",
+      "SOLD_OUT": "Remove the sold-out item.",
+      "UNVERIFIABLE": "Verify the cart again.",
+      "CART_CLOSED": "This cart is closed.",
+      "MANDATORY_CHOICE": "A required choice is missing.",
+      "NOT_AUTHORIZED": "You are not allowed to continue.",
+      "NO_PRICE": "No price can be confirmed for an item."
+    },
+    "continue": "Continue",
+    "ready": "Your cart is ready to continue.",
+    "reload": "Reload the cart",
+    "pending": "Saving the change",
+    "copyStatus": "PROPOSED: the wording of the Cart keys added for E29 #1975 (selectionRequired, subject, voucher, paymentTerm, repeatOrder, checkout, transfer, line.untitled, line.totalPlain, totals.verified, totals.totalGross/totalNet/totalFinal/taxNet/notVatPayer (the display modes of E29 #1975), blockers.*, changedElsewhere, priceTermsChanged (E29 #2000), intent.*, rejected.NOT_ACCEPTED, rejected.NOT_IN_ASSORTMENT (E29 #1946/#1952/#1997), rejected.VOUCHER_NOT_ACCEPTED, rejected.QUANTITY_NORMALIZATION_REQUIRED/QUANTITY_NOT_PERMITTED, cart.expired (E29 #1977), rejected.VOUCHER_BASIS_MISSING (E29 #1957, #1808) and product.addToCart.quantityNormalizationRequired/quantityNotPermitted (E29 #1949/#1950), voucher.codeHelp for the typed Voucher Code of #1957, product.addToCart incl. notPurchasable) awaits the product owner's approval.",
+    "selectionRequired": "You hold several purchasing subjects. Choose the one you are buying for; nothing is chosen for you.",
+    "subject": {
+      "title": "Who you are buying for",
+      "loading": "Loading your purchasing subjects",
+      "none": "You have no purchasing subject to choose.",
+      "RETAIL_PROFILE": "Personal profile {id}",
+      "COUNTERPARTY": "Company {id}",
+      "choose": "Buy as: {name}"
+    },
+    "transfer": {
+      "title": "Your cart from before you signed in",
+      "explain": "You have a cart from before you signed in and another one on your account. Both hold items and nothing is merged. Choose the one you want to keep.",
+      "useGuest": "Use the cart from before I signed in",
+      "keepRetail": "Keep the cart on my account",
+      "transferred": "The cart from before you signed in is now your cart.",
+      "keptTarget": "Your cart on your account was kept."
+    },
+    "voucher": {
+      "title": "Voucher",
+      "codeLabel": "Voucher code",
+      "codeHelp": "Enter the code you were given. It applies to the whole cart; it is not stored and leaves the field once sent.",
+      "apply": "Apply voucher",
+      "clear": "Remove the voucher from the cart"
+    },
+    "paymentTerm": {
+      "title": "Payment term",
+      "help": "The payment terms on offer are not shown in the cart yet. You can clear a chosen term; none is forced.",
+      "clear": "Clear the payment term"
+    },
+    "repeatOrder": {
+      "title": "Repeat an order",
+      "help": "Order {order} is offered for repeating. The products that can be bought today are added to a new cart at today's prices; nothing else of the order is carried over.",
+      "pending": "Repeating the order",
+      "created": "A new cart was made from your order.",
+      "repeated": "This order was already repeated; this is the same cart.",
+      "nothingRepeatable": "Nothing from this order can be bought again today. No cart was made and your cart is unchanged.",
+      "nothingUnreadable": "We could not check today's rules for this order. No cart was made and your cart is unchanged; try again later.",
+      "uncertain": "We could not confirm whether the order was repeated. Repeat it; it will not be applied twice.",
+      "retry": "Repeat the order again",
+      "unavailable": "Repeating an order is not available in this store yet.",
+      "forbidden": "You may not repeat this order.",
+      "rejected": "This order cannot be repeated.",
+      "conflict": "Your cart changed. Reload it and repeat the order.",
+      "selection": "You have several purchasing subjects. Choose the one you buy for first.",
+      "line": {
+        "added": "Added to the cart.",
+        "changed": "Added with another quantity: {requested} became {resulting}.",
+        "skipped": "Not added: {reason}"
+      },
+      "reasons": {
+        "CONFIGURATION_CHANGED": "its configuration is no longer the same",
+        "CURRENT_RULE_UNAVAILABLE": "today's rules could not be checked",
+        "CURRENT_SELECTION_REQUIRED": "it needs a new choice",
+        "NOT_PURCHASABLE": "it cannot be bought now",
+        "QUANTITY_RULE_CONFLICT": "the quantity does not fit today's rules",
+        "SELECTION_NOT_EQUIVALENT": "it is no longer the same product",
+        "SOURCE_NOT_REPEATABLE": "it cannot be repeated"
+      },
+      "copyStatus": "PROPOSED: the wording of repeatOrder (E29 #1976) awaits the product owner's approval.",
+      "needsOrder": "Open one of your orders from your order history to repeat it here.",
+      "repeat": "Repeat the order",
+      "replaceAndRepeat": "Replace my cart with this repeat"
+    },
+    "checkout": {
+      "allowed": "The cart can be handed over to complete the purchase. Completing it is not part of this screen.",
+      "notAllowed": "The cart cannot be handed over to complete the purchase yet.",
+      "check": "Check readiness to continue"
+    }
+  },
+  "session": {
+    "copyStatus": "PROPOSED: the wording of the sign-in page, the account link and the sign-in prompt (E29 #1998, S3) awaits the product owner's approval.",
+    "navLabel": "Account",
+    "signInLink": "Sign in",
+    "signOutButton": "Sign out",
+    "signingOut": "Signing out",
+    "signedOut": "You have been signed out.",
+    "signOutNotConfirmed": "You are signed out in this browser. The account service did not confirm it, so sign out again later if this is a shared device.",
+    "signOutFailed": "Signing out failed. Try again.",
+    "prompt": {
+      "required": "Sign in to continue. Your cart as a guest stays as it is.",
+      "expired": "Your session has expired. Sign in again to continue where you were.",
+      "action": "Sign in"
+    },
+    "page": {
+      "title": "Sign in",
+      "intro": "Use the account you have with us.",
+      "expired": "Your session has expired. Sign in again to continue.",
+      "required": "Sign in to continue.",
+      "email": "Email",
+      "password": "Password",
+      "submit": "Sign in",
+      "pending": "Signing in",
+      "needsEmail": "Enter your email.",
+      "needsPassword": "Enter your password.",
+      "done": "You are signed in. Continuing.",
+      "continue": "Continue",
+      "unavailable": "Signing in is not available right now. Try again later.",
+      "retryAfter": "Too many attempts. Try again in {seconds} seconds.",
+      "refused": {
+        "ACCOUNT_DISABLED": "This account is disabled.",
+        "AUTHENTICATION_FAILED": "The email or the password is not correct.",
+        "INVALID": "Check the email and the password and try again.",
+        "MFA_NOT_SUPPORTED": "This account needs a second step that this page cannot do.",
+        "RATE_LIMITED": "Too many attempts. Try again later.",
+        "SESSION_LIMIT_REACHED": "This account is signed in on too many devices. Sign out on one of them first.",
+        "VERIFICATION_REQUIRED": "Verify your email first, then sign in."
+      }
     }
   }
 }

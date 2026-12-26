@@ -5,23 +5,23 @@ import type { TaxCaseUnsupported, TaxNotEstablishedOutcome } from './tax-non-suc
 import {
   NotMaterialTaxPlaceFactSchema,
   OwnerResolvedTaxPlaceFactSchema,
-} from '../../shared/domain/tax-kernel/tax-jurisdiction.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-jurisdiction';
 import type {
   MaterialityDeclaredTaxPlaceFact,
   OwnerResolvedTaxPlaceFact,
   TaxJurisdictionDetermination,
   TaxJurisdictionInput,
   TaxPlaceFact,
-} from '../../shared/domain/tax-kernel/tax-jurisdiction.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-jurisdiction';
 
 export {
   TaxJurisdictionDeterminationSchema,
   TaxJurisdictionInputSchema,
-} from '../../shared/domain/tax-kernel/tax-jurisdiction.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-jurisdiction';
 export type {
   TaxJurisdictionDetermination,
   TaxJurisdictionInput,
-} from '../../shared/domain/tax-kernel/tax-jurisdiction.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-jurisdiction';
 
 export type TaxJurisdictionFailure = TaxCaseUnsupported | TaxNotEstablishedOutcome;
 

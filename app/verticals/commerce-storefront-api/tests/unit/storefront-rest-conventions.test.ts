@@ -131,11 +131,11 @@ const known = new Set(routes.map(({ id }) => id));
 const idsExist = (ids: readonly string[]) => ids.filter((id) => !known.has(id));
 
 describe('the Storefront API definition the conventions are read from', () => {
-  it('states every endpoint fully, with 59 operations whose answers all decode', () => {
+  it('states every endpoint fully, with 68 operations whose answers all decode', () => {
     expect(gaps).toStrictEqual([]);
-    expect(routes).toHaveLength(59);
+    expect(routes).toHaveLength(68);
     const countOf = (method: string) => routes.filter(({ endpoint }) => endpoint.method === method).length;
-    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 31, 2, 10, 7]);
+    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([10, 33, 3, 15, 7]);
     for (const path of [
       '/storefront/v1/pages',
       '/storefront/v1/product-details',
@@ -222,9 +222,23 @@ describe('POST creates with 201 and Location', () => {
   // T4-7 / lane-4 L4-17: the invitation create also answers 200 ALREADY_PENDING, with the existing one's Location;
   // an enrollment start answers 200 EXISTING where an equivalent start already created the enrollment (ADR-0039).
   const alsoAnswers200 = ['counterparty-invitation.create', 'customer-enrollments.start'];
+  // The Cart: a change answers its acknowledgement (never a created resource with a Location of its own: the Cart is read
+  // at `/carts/current`), so these four POSTs answer 200 alone, with the revision as ETag.
+  const answers200Only = [
+    'cart-changes.add',
+    'cart-changes.confirm-price',
+    'cart-changes.repeat-order',
+    'cart-changes.set-choice',
+    'cart-changes.transfer',
+  ];
 
   it('declares 201 with Location on every POST, and no other status than the listed 200', () => {
     expect(idsOf(posts)).toStrictEqual([
+      'cart-changes.add',
+      'cart-changes.confirm-price',
+      'cart-changes.repeat-order',
+      'cart-changes.set-choice',
+      'cart-changes.transfer',
       'counterparty-access-change.grant',
       'counterparty-address-book.add',
       'counterparty-invitation.create',
@@ -233,6 +247,11 @@ describe('POST creates with 201 and Location', () => {
       'retail-address-book.add',
     ]);
     for (const route of posts) {
+      if (answers200Only.includes(route.id)) {
+        expect(statusesOf(route), route.id).toStrictEqual([200]);
+        expect(declaresHeader(route, 'location'), route.id).toBe(false);
+        continue;
+      }
       expect(statusesOf(route), route.id).toStrictEqual(alsoAnswers200.includes(route.id) ? [200, 201] : [201]);
       for (const [status, { headers }] of route.successes) {
         expect(headers, `${route.id} ${status}`).toContain('location');
@@ -242,7 +261,10 @@ describe('POST creates with 201 and Location', () => {
 
   it('keeps the 200 of the invitation create: a listed deviation that disappears fails (T4-7)', () => {
     expect(idsExist(alsoAnswers200)).toStrictEqual([]);
-    expect(posts.filter(({ successes }) => successes.has(200)).map(({ id }) => id)).toStrictEqual(alsoAnswers200);
+    expect(posts.filter(({ successes }) => successes.has(200)).map(({ id }) => id)).toStrictEqual([
+      ...answers200Only,
+      ...alsoAnswers200,
+    ]);
   });
 });
 
@@ -250,7 +272,7 @@ describe('DELETE answers 204 without a body', () => {
   const deletes = routes.filter(({ endpoint }) => endpoint.method === 'DELETE');
 
   it('declares only 204 and no content on every DELETE', () => {
-    expect(deletes).toHaveLength(9);
+    expect(deletes).toHaveLength(10);
     for (const route of deletes) {
       expect(statusesOf(route), route.id).toStrictEqual([204]);
       expect(route.successes.get(204)?.body, route.id).toBe(false);
@@ -270,7 +292,7 @@ describe('PUT and PATCH answer 200', () => {
 describe('every change requires an Idempotency-Key, which is a 428', () => {
   it('declares ACTION_IDEMPOTENCY_KEY_REQUIRED, a 428, on every change route', () => {
     expect(statusesOfCode('ACTION_IDEMPOTENCY_KEY_REQUIRED')).toStrictEqual([428]);
-    expect(changes).toHaveLength(24);
+    expect(changes).toHaveLength(31);
     expect(idsOf(changes.filter((route) => !hasCode(route, 'ACTION_IDEMPOTENCY_KEY_REQUIRED')))).toStrictEqual([]);
   });
 
@@ -281,15 +303,19 @@ describe('every change requires an Idempotency-Key, which is a 428', () => {
 
 describe('a read declares no ACTION_ code', () => {
   it('states no ACTION_ error code on any GET, and never a Replayed or revision refusal', () => {
-    expect(reads).toHaveLength(31);
+    expect(reads).toHaveLength(33);
     expect(reads.flatMap((route) => [...route.codes].filter((code) => code.startsWith('ACTION_')))).toStrictEqual([]);
     expect(reads.filter((route) => declaresHeader(route, 'idempotent-replayed')).map(({ id }) => id)).toStrictEqual([]);
   });
 });
 
 describe('a versioned change declares 428 and 412', () => {
-  // The 17 changes that name the revision they change in If-Match; each answers 428 without it and 412 when it is stale.
+  // The 21 changes that name the revision they change in If-Match; each answers 428 without it and 412 when it is stale.
   const versioned = [
+    'cart-changes.change',
+    'cart-changes.confirm-price',
+    'cart-changes.remove',
+    'cart-changes.set-choice',
     'counterparty-address-book.clear-default-billing',
     'counterparty-address-book.clear-default-delivery',
     'counterparty-address-book.remove',
@@ -335,7 +361,7 @@ describe('a versioned change declares 428 and 412', () => {
   it('declares no 428 on a create except the delivery of an invitation, which names the revision it resends', () => {
     expect(
       idsOf(changes.filter((route) => route.endpoint.method === 'POST' && hasCode(route, 'ACTION_REVISION_REQUIRED'))),
-    ).toStrictEqual(['counterparty-invitation.deliver']);
+    ).toStrictEqual(['cart-changes.confirm-price', 'cart-changes.set-choice', 'counterparty-invitation.deliver']);
   });
 
   /*
@@ -347,6 +373,9 @@ describe('a versioned change declares 428 and 412', () => {
       changes.filter((route) => hasCode(route, 'ACTION_REVISION_CONFLICT') && !versioned.includes(route.id)),
     );
     expect(declaredWithoutRevision).toStrictEqual([
+      'cart-changes.add',
+      'cart-changes.repeat-order',
+      'cart-changes.transfer',
       'counterparty-access-change.grant',
       'counterparty-access-change.revoke',
       'counterparty-address-book.add',
@@ -400,8 +429,15 @@ describe('Idempotent-Replayed and ETag declarations', () => {
     ]);
   });
 
-  it('declares no Idempotent-Replayed on the invitation create, delivery and revoke and the preference clear (T2-9)', () => {
+  it('declares no Idempotent-Replayed on the Cart changes, the invitation create, delivery and revoke and the preference clear (T2-9)', () => {
     expect(idsOf(changes.filter((route) => !declaresHeader(route, 'idempotent-replayed')))).toStrictEqual([
+      'cart-changes.add',
+      'cart-changes.change',
+      'cart-changes.confirm-price',
+      'cart-changes.remove',
+      'cart-changes.repeat-order',
+      'cart-changes.set-choice',
+      'cart-changes.transfer',
       'counterparty-invitation.create',
       'counterparty-invitation.deliver',
       'counterparty-invitation.revoke',
@@ -409,8 +445,10 @@ describe('Idempotent-Replayed and ETag declarations', () => {
     ]);
   });
 
-  it('declares an ETag on exactly the nine versioned reads; the two lists that carry a revision have none (T3-20)', () => {
+  it('declares an ETag on exactly the eleven versioned reads, the Cart among them; the two lists that carry a revision have none (T3-20)', () => {
     expect(idsOf(reads.filter((route) => declaresHeader(route, 'etag')))).toStrictEqual([
+      'carts.checkout-entry',
+      'carts.read',
       'counterparty-invitation-detail.read',
       'counterparty-payment-terms.read',
       'counterparty-profile.address-defaults.read',
@@ -463,11 +501,16 @@ describe('nouns and selectors (T3-26)', () => {
     'acceptance',
     'availability',
     'billing',
+    'checkout-entry',
     'context',
+    'current',
     'delivery',
     'me',
     'payment-term-preference',
     'price',
+    'price-confirmation',
+    'repeat-order',
+    'transfer',
   ];
 
   it('names every collection in the plural; the singular segments are exactly the listed singletons', () => {
@@ -516,8 +559,11 @@ const edgeFormOf = ({ id }: Route) => edgeForms.get(id);
  * definition's own schemas, the edge's route table and the versioned changes above.
  */
 describe('the document states the request headers and the Bearer security (T2-4, T2-5)', () => {
-  // The seven changes that read and validate an If-Match they never use (a malformed one is a 400): none names a revision.
+  // The eight changes that read and validate an If-Match they never use (a malformed one is a 400): none names a revision.
   const readsIfMatchWithoutNeedingIt = [
+    'cart-changes.add',
+    'cart-changes.repeat-order',
+    'cart-changes.transfer',
     'counterparty-access-change.grant',
     'counterparty-access-change.revoke',
     'counterparty-address-book.add',
@@ -559,7 +605,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
 
   it('declares If-Match as required on every versioned change and on nothing else', () => {
     const versioned = changes.filter((route) => hasCode(route, 'ACTION_REVISION_REQUIRED'));
-    expect(versioned).toHaveLength(17);
+    expect(versioned).toHaveLength(21);
     expect(idsOf(requiring(storefrontHeaderNames.ifMatch))).toStrictEqual(idsOf(versioned));
     expect(idsOf(declaring(storefrontHeaderNames.ifMatch))).toStrictEqual(idsOf(versioned));
   });
@@ -574,9 +620,30 @@ describe('the document states the request headers and the Bearer security (T2-4,
   it('declares Ontos-Customer-Session as required on every customer route, which the edge route table decides', () => {
     const publicRoutes = routes.filter((route) => ['publicAction', 'publicRead'].includes(edgeFormOf(route) ?? ''));
     expect(publicRoutes).toHaveLength(20);
-    expect(idsOf(requiring(storefrontHeaderNames.customerSession))).toStrictEqual(
-      idsOf(routes.filter((route) => !publicRoutes.includes(route))),
+    // The Cart takes a customer session or none (Guest-or-customer form): it is optional there, never required.
+    const guestOrCustomerRoutes = routes.filter((route) =>
+      ['guestOrCustomerAction', 'guestOrCustomerRead'].includes(edgeFormOf(route) ?? ''),
     );
+    expect(idsOf(guestOrCustomerRoutes)).toStrictEqual([
+      'cart-changes.add',
+      'cart-changes.change',
+      'cart-changes.confirm-price',
+      'cart-changes.remove',
+      'cart-changes.repeat-order',
+      'cart-changes.set-choice',
+      'cart-changes.transfer',
+      'carts.checkout-entry',
+      'carts.read',
+    ]);
+    expect(idsOf(requiring(storefrontHeaderNames.customerSession))).toStrictEqual(
+      idsOf(routes.filter((route) => !publicRoutes.includes(route) && !guestOrCustomerRoutes.includes(route))),
+    );
+    expect(
+      idsOf(guestOrCustomerRoutes.filter((route) => requiring(storefrontHeaderNames.customerSession).includes(route))),
+    ).toStrictEqual([]);
+    expect(
+      idsOf(guestOrCustomerRoutes.filter((route) => !route.headers.has(storefrontHeaderNames.guestSession))),
+    ).toStrictEqual([]);
     // Optional on enrollment, and on a Product listing where only a Retail selection requires it.
     expect(
       idsOf(declaring(storefrontHeaderNames.customerSession).filter((route) => publicRoutes.includes(route))),
@@ -587,9 +654,11 @@ describe('the document states the request headers and the Bearer security (T2-4,
       'search.preview',
       'search.suggestions',
     ]);
-    expect(idsOf(changes.filter((route) => edgeFormOf(route) !== 'customerAction'))).toStrictEqual([
-      'customer-enrollments.start',
-    ]);
+    expect(
+      idsOf(
+        changes.filter((route) => edgeFormOf(route) !== 'customerAction' && !guestOrCustomerRoutes.includes(route)),
+      ),
+    ).toStrictEqual(['customer-enrollments.start']);
   });
 
   it('states each header inline, with no schema component the document would have to carry', () => {
@@ -598,7 +667,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
         parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
       ),
     );
-    expect(headerSchemas).toHaveLength(265);
+    expect(headerSchemas).toHaveLength(321);
     expect(headerSchemas.filter((schema) => schema.includes('$ref'))).toStrictEqual([]);
   });
 

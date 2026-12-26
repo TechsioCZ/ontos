@@ -1,3 +1,4 @@
+import { CartChoicesSchema } from './cart-choices.ts';
 import { CatalogSelectionSchema, ProductUnitRefSchema } from '@app/catalog-selection-contracts';
 import { Schema } from 'effect';
 import {
@@ -9,6 +10,8 @@ import {
   CartSelectionIdSchema,
   CartTenantIdSchema,
 } from '../resources/cart.ts';
+import { CartQuantityPreparationSchema } from './cart-evaluation.ts';
+import { CartGuestContinuitySchema, CartRequestedQuantityAmountSchema } from './cart-scope.ts';
 
 export const CartIdentitySchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed());
 export const CartRevisionNumberSchema = Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 1 }));
@@ -19,11 +22,7 @@ export const CartRevisionRefSchema = Schema.Struct({
   revisionId: CartRevisionIdSchema,
 });
 export const CartRequestedQuantitySchema = Schema.Struct({
-  amount: Schema.String.check(
-    Schema.isMaxLength(100),
-    Schema.isPattern(/^(?:0|[1-9]\d*)(?:\.\d+)?$/u),
-    Schema.makeFilter((value) => (/^0(?:\.0+)?$/u.test(value) ? 'Requested quantity must be positive' : undefined)),
-  ),
+  amount: CartRequestedQuantityAmountSchema,
   unitRef: ProductUnitRefSchema,
 });
 export const CartDraftAddEntrySchema = Schema.Struct({
@@ -43,8 +42,11 @@ export const CartDraftRetainEntrySchema = Schema.Struct({
 });
 export const CartDraftEntryInstructionSchema = Schema.Union([CartDraftAddEntrySchema, CartDraftRetainEntrySchema]);
 export const CartHeldSelectionSchema = Schema.Struct({
-  createdByPrincipalId: CartPrincipalIdSchema,
+  /** Present for a Principal-held Cart; a Guest-held Cart records no Principal for its entries. */
+  createdByPrincipalId: Schema.optionalKey(CartPrincipalIdSchema),
   originRevisionId: CartRevisionIdSchema,
+  /** The Catalog preparation of this occurrence: requested and resulting quantity with the owner rule (#1949). */
+  preparation: Schema.optionalKey(CartQuantityPreparationSchema),
   quantity: CartRequestedQuantitySchema,
   selection: CatalogSelectionSchema,
   selectionId: CartSelectionIdSchema,
@@ -52,14 +54,18 @@ export const CartHeldSelectionSchema = Schema.Struct({
 });
 export const CartDraftSchema = Schema.Struct({
   cartRef: CartRefSchema,
+  /** The explicit Voucher and Payment Term choices held on this revision (#1957, #1960); absent when none are held. */
+  choices: Schema.optionalKey(CartChoicesSchema),
   createdAt: Schema.DateTimeUtcFromString,
   entries: Schema.Array(CartHeldSelectionSchema),
+  /** The verified Guest continuity of a Guest-held Cart. Exactly one of this and `preparationPrincipalId` is set. */
+  guestHolder: Schema.optionalKey(CartGuestContinuitySchema),
   intendedContext: Schema.Struct({
     legalEntityId: CartLegalEntityIdSchema,
     verification: Schema.Literal('UNVERIFIED_PREPARATION'),
   }),
   legalEntityId: CartLegalEntityIdSchema,
-  preparationPrincipalId: CartPrincipalIdSchema,
+  preparationPrincipalId: Schema.optionalKey(CartPrincipalIdSchema),
   recordedAt: Schema.DateTimeUtcFromString,
   revisionRef: CartRevisionRefSchema,
   status: Schema.Literals(['OPEN', 'CLOSED']),
@@ -71,6 +77,13 @@ export const CartDraftSchema = Schema.Struct({
       draft.revisionRef.resourceRef.tenantId !== draft.cartRef.tenantId
     ) {
       return 'Cart identity and intended Legal Entity must match';
+    }
+    const principalHeld = draft.preparationPrincipalId !== undefined;
+    if (
+      principalHeld === (draft.guestHolder !== undefined) ||
+      draft.entries.some(({ createdByPrincipalId }) => (createdByPrincipalId !== undefined) !== principalHeld)
+    ) {
+      return 'A Cart is held by exactly one Principal or one Guest continuity';
     }
     if (
       new Set(draft.entries.map(({ selectionId }) => selectionId)).size !== draft.entries.length ||

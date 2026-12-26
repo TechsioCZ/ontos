@@ -59,6 +59,7 @@ export const PRICING_TABLE_INVENTORY = [
   'external_price_source_policies',
   'external_price_source_policy_ends',
   'price_reduction_declarations',
+  'purchase_candidate_admissions',
   'fee_action_invocation_receipts',
   'fee_set_heads',
   'fee_set_revisions',
@@ -3604,6 +3605,49 @@ export const zeroFloorScheduleAcknowledgements = pricingSchema.table.withRLS(
   ],
 );
 
+/**
+ * A signed-in customer's own first hop at Pricing for one purchase candidate (E29 Q2, ADR-0041). The row is this owner's
+ * private record of its own authenticated caller: nobody else reads it and it carries no key or cross-owner format. The
+ * scope columns and the Principal come from the operation's verified scope, never from the payload; the context
+ * reference is kept only as its SHA-256. A row is upserted for the same caller and candidate and expires after at most
+ * 300 seconds; an expired row is purged by the next admission of the same Tenant and company.
+ */
+export const purchaseCandidateAdmissions = pricingSchema.table.withRLS(
+  'purchase_candidate_admissions',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    legalEntityId: uuid('legal_entity_id').notNull(),
+    storefrontId: text('storefront_id').notNull(),
+    principalId: uuid('principal_id').notNull(),
+    candidateDigest: text('candidate_digest').notNull(),
+    contextRefHash: text('context_ref_hash').notNull(),
+    admittedAt: timestamp('admitted_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [
+        table.tenantId,
+        table.legalEntityId,
+        table.storefrontId,
+        table.principalId,
+        table.candidateDigest,
+        table.contextRefHash,
+      ],
+      name: 'pricing_purchase_candidate_admissions_pk',
+    }),
+    index('pricing_purchase_candidate_admissions_expiry_idx').on(table.tenantId, table.legalEntityId, table.expiresAt),
+    check('pricing_purchase_candidate_admissions_storefront_ck', sql`length(${table.storefrontId}) between 1 and 300`),
+    check('pricing_purchase_candidate_admissions_candidate_ck', sql`${table.candidateDigest} ~ '^[0-9a-f]{64}$'`),
+    check('pricing_purchase_candidate_admissions_context_ck', sql`${table.contextRefHash} ~ '^[0-9a-f]{64}$'`),
+    check(
+      'pricing_purchase_candidate_admissions_period_ck',
+      sql`${table.expiresAt} > ${table.admittedAt} and ${table.expiresAt} <= ${table.admittedAt} + interval '300 seconds'`,
+    ),
+    ...tenantLegalEntityRlsPolicies('pricing_purchase_candidate_admissions_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
 export const PRICING_TABLES = [
   contractualDiscountActionInvocationReceipts,
   contractualDiscountRevisions,
@@ -3656,6 +3700,7 @@ export const PRICING_TABLES = [
   pricingCommitmentConfirmationIssuanceReceipts,
   pricingCommitmentConfirmations,
   pricingQuotations,
+  purchaseCandidateAdmissions,
   quantityTierActionResultReceipts,
   quantityTierRevisions,
   quantityTierSetHeads,

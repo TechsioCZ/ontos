@@ -63,6 +63,8 @@ services:
     type: nodejs@24
   - hostname: privacyworker
     type: nodejs@24
+  - hostname: commercecartworker
+    type: nodejs@24
   - hostname: commerceorderworker
     type: nodejs@24
   - hostname: paymentworker

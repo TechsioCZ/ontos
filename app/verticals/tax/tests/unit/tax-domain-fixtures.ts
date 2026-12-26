@@ -1,14 +1,14 @@
 import { Option, Schema } from 'effect';
 
-import { TaxPurchaseBindingSchema } from '../../shared/domain/tax-kernel/purchase-binding.ts';
+import { TaxPurchaseBindingSchema } from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
 import {
   TaxDecisionSchema,
   TaxDecisionUnitSchema,
   TaxableDecisionUnitSchema,
-} from '../../shared/domain/tax-kernel/tax-decision.ts';
-import type { TaxDecision } from '../../shared/domain/tax-kernel/tax-decision.ts';
-import { taxExactRationalFromDecimal } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { TaxExactRational } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-decision';
+import type { TaxDecision } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
+import { taxExactRationalFromDecimal } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { TaxExactRational } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import { composeTaxResult } from '../../src/domain/tax-result.ts';
 import type { TaxResult } from '../../src/domain/tax-result.ts';
 import { LAUNCH_CZK_TAX_ROUNDING_POLICY } from '../../src/domain/tax-rounding.ts';

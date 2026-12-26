@@ -19,12 +19,16 @@ export const storefrontContextCall = (
   channel: StorefrontChannelRequestContext,
   marketId: string,
   delegation: StorefrontOwnerDelegation,
+  pricing?: 'NOT_NEEDED',
 ) => {
   const { guestSessionRef } = channel;
-  return executeStorefrontPurchasingContextViewWithAuthorization(
+  const asked =
     guestSessionRef === undefined
       ? { channel: channel.channel, marketId }
-      : { channel: channel.channel, guestSessionRef, marketId },
+      : { channel: channel.channel, guestSessionRef, marketId };
+  return executeStorefrontPurchasingContextViewWithAuthorization(
+    // Only the removal of a Cart line states that nothing is priced on the answer (#2002); every other ask omits it.
+    pricing === undefined ? asked : { ...asked, pricing },
     delegation.authorization,
     channel.correlationId,
     { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
@@ -39,9 +43,10 @@ export const storefrontContextCall = (
 export const askStorefrontPurchasingContext = Effect.fn('ProductsIngress.purchasingContext')(function* askContext(
   channel: StorefrontChannelRequestContext,
   marketId: string,
+  pricing?: 'NOT_NEEDED',
 ) {
   const delegation = yield* channel.delegate('commerce-customer-context');
-  return yield* storefrontContextCall(channel, marketId, delegation);
+  return yield* storefrontContextCall(channel, marketId, delegation, pricing);
 });
 
 export const retailContextCall = (

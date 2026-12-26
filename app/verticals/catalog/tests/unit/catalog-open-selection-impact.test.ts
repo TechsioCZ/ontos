@@ -236,7 +236,7 @@ it.effect('does not release Catalog evidence on an unavailable Cart material has
       owner: 'commerce.cart',
       protocol: 'CART_OPEN_SELECTION_POPULATION.v1',
       revisionToken: `cart:v1:${tenantId}:1:${digest}`,
-      scope: 'TENANT_ALL_DURABLE_OPEN_CART_SELECTIONS',
+      scope: 'TENANT_ALL_DURABLE_OPEN_PRINCIPAL_CART_SELECTIONS',
       selectionCount: 0,
       tenantId,
     });

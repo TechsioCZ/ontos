@@ -378,7 +378,7 @@ const makeRecordingOwner = (mode: ReadMode, tenant = tenantId) => {
   const bindings = new Map<string, { commercialScope: unknown; ruleRevision: unknown }>();
   const definitionRef = benchmarkCatalogRef(tenant, definitionKind, allocated('f', 1));
   const cartDigest = 'b'.repeat(64);
-  const cartToken = `cart:v1:${tenant}:0:${cartDigest}`;
+  const cartToken = `cart:v2:${tenant}:0:${cartDigest}`;
   const alteredProductId = allocatedProductId(alteredOrdinal);
   // An unknown identity answers with a record that cannot decode, never with a guessed fact.
   const missingProduct: OwnerProduct = {

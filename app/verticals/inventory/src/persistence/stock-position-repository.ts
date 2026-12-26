@@ -142,7 +142,7 @@ const positionRefFor = (row: StockPositionRow) => ({
 const storedNumericPattern = /^(?<integer>\d+)(?:\.(?<fraction>\d+))?$/u;
 
 /** PostgreSQL numeric(scale) text is exact but padded; domain decimals are exact and canonical. */
-const canonicalAmount = (amount: string | null): string => {
+export const canonicalAmount = (amount: string | null): string => {
   if (amount === null) {
     return '';
   }

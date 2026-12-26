@@ -24,9 +24,9 @@ import type { CompleteTaxRuleState } from './tax-rule-selection.ts';
 import {
   taxExactRationalFromDecimal,
   taxExactRationalsEqual,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { SellerVatRegime } from '../../shared/domain/tax-kernel/seller-vat-regime.ts';
-import type { TaxRelevantTime } from '../../shared/domain/tax-kernel/tax-time.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { SellerVatRegime } from '@app/tax-contracts/domain/tax-kernel/seller-vat-regime';
+import type { TaxRelevantTime } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 
 /**
  * Shadow comparison of the applicable VAT rate for one Tax Classification at a Tax-Relevant Time: the declared

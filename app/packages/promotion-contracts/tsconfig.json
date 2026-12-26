@@ -12,5 +12,5 @@
     "types": ["node"]
   },
   "include": ["src"],
-  "references": [{ "path": "../core-runtime" }, { "path": "../pricing-contracts" }, { "path": "../shared-contracts" }]
+  "references": [{ "path": "../commerce-customer-context-contracts" }, { "path": "../core-runtime" }, { "path": "../pricing-contracts" }, { "path": "../shared-contracts" }]
 }

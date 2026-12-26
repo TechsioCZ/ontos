@@ -1,7 +1,7 @@
 import { DateTime, Match, Option, Result, Schema } from 'effect';
 
 import { SellerVatRegimeDeclarationMigrationContentSchema } from '../../shared/actions/seller-vat-regime-declaration.ts';
-import { TaxRuleRevisionContentSchema } from '../../shared/actions/tax-governance.ts';
+import { TaxRuleRevisionContentSchema } from '@app/tax-contracts/actions/tax-governance';
 import {
   TaxMigrationCompleteSchema,
   TaxMigrationConflictingSchema,

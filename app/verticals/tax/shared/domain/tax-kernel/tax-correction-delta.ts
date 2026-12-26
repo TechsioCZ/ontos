@@ -6,10 +6,13 @@ import {
   OrderLineageSchema,
   isBillingDocumentRecord,
 } from './accepted-tax-terms.ts';
-import { TaxDecisionIdSchema } from './tax-decision.ts';
-import { BoundedIdentifierSchema, distinctBy } from './tax-domain-primitives.ts';
-import { NonNegativeTaxExactRationalSchema, TaxExactRationalSchema } from './tax-exact-rational.ts';
-import type { TaxExactRational } from './tax-exact-rational.ts';
+import { TaxDecisionIdSchema } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
+import { BoundedIdentifierSchema, distinctBy } from '@app/tax-contracts/domain/tax-kernel/tax-domain-primitives';
+import {
+  NonNegativeTaxExactRationalSchema,
+  TaxExactRationalSchema,
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { TaxExactRational } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import {
   TAX_HISTORICAL_INPUT_UNRESOLVED,
   TaxHistoricalInputUnresolvedReasonSchema,
@@ -20,12 +23,18 @@ import {
   TaxMonetaryAmountSchema,
   signedTaxMonetaryAmountMinorUnits,
   taxMonetaryAmountMinorUnits,
-} from './tax-monetary-amount.ts';
-import type { SignedTaxMonetaryAmount, TaxMonetaryAmount } from './tax-monetary-amount.ts';
-import { TaxRoundingPolicySchema } from './tax-rounding.ts';
-import { TaxAmountBasisSchema } from './taxable-basis.ts';
-import { SellerNotVatPayerTreatmentSchema, TaxDecisionTreatmentSchema } from './tax-treatment.ts';
-import { TaxableSupplyUnitIdSchema } from './taxable-supply-unit.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
+import type {
+  SignedTaxMonetaryAmount,
+  TaxMonetaryAmount,
+} from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
+import { TaxRoundingPolicySchema } from '@app/tax-contracts/domain/tax-kernel/tax-rounding';
+import { TaxAmountBasisSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
+import {
+  SellerNotVatPayerTreatmentSchema,
+  TaxDecisionTreatmentSchema,
+} from '@app/tax-contracts/domain/tax-kernel/tax-treatment';
+import { TaxableSupplyUnitIdSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-supply-unit';
 
 /**
  * Cumulative corrected state of one original Taxable Supply Unit: remaining accepted quantity, the remaining exact

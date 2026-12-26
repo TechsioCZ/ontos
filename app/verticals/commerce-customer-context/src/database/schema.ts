@@ -87,6 +87,7 @@ export const COMMERCE_CUSTOMER_CONTEXT_TABLE_INVENTORY = [
   'customer_setting_revisions',
   'guest_retail_attributions',
   'guest_sessions',
+  'purchase_candidate_evidence',
   'market_bootstrap_policy_candidate_generations',
   'market_bootstrap_policy_candidate_revisions',
   'market_retirement_reservations',
@@ -740,7 +741,7 @@ export const retailPortalPermissionGrantTransitions = commerceCustomerContextSch
     positiveRevision('ccc_portal_permission_grants_binding_revision_ck', table.bindingRevision),
     check(
       'ccc_portal_permission_grants_code_ck',
-      sql`${table.permissionCode} in ('retail.profile.read', 'retail.settings.payment_term_preference.manage', 'retail.address_book.use', 'retail.address_book.manage', 'retail.history.read', 'retail.repeat_order', 'retail.aftercare.read', 'retail.claim.create', 'retail.consent.manage', 'retail.notifications.manage')`,
+      sql`${table.permissionCode} in ('retail.profile.read', 'retail.settings.payment_term_preference.manage', 'retail.address_book.use', 'retail.address_book.manage', 'retail.history.read', 'retail.repeat_order', 'retail.cart.read', 'retail.cart.prepare', 'retail.aftercare.read', 'retail.claim.create', 'retail.consent.manage', 'retail.notifications.manage')`,
     ),
     check(
       'ccc_portal_permission_grants_transition_ck',
@@ -1204,6 +1205,49 @@ export const guestSessions = commerceCustomerContextSchema.table.withRLS(
       sql`${table.currentRevision} = case when ${table.revokedAt} is null then 1 else 2 end`,
     ),
     ...scopedPolicies('ccc_guest_sessions_scope', table),
+  ],
+);
+
+/**
+ * What Customer Context answered for one purchase candidate (E29 #1950, #1959, #1960): the candidate digest, operation and
+ * holder it was issued for, the owner basis the answer was decided from and the digest of the answer. Append-only: a
+ * resolution that changes is a new row, never a rewrite of the evidence that was observed.
+ */
+export const purchaseCandidateEvidence = commerceCustomerContextSchema.table.withRLS(
+  'purchase_candidate_evidence',
+  {
+    evidenceId: uuid('evidence_id').defaultRandom().primaryKey(),
+    ...scopeColumns(),
+    basis: jsonb('basis').$type<DatabaseJsonObject>().notNull(),
+    candidateDigest: text('candidate_digest').notNull(),
+    contextDigest: text('context_digest').notNull(),
+    holderKind: text('holder_kind').notNull(),
+    holderRef: text('holder_ref').notNull(),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull(),
+    kind: text('kind').notNull(),
+    operation: text('operation').notNull(),
+    outcomeDigest: text('outcome_digest').notNull(),
+    storefrontId: uuid('storefront_id').notNull(),
+    validUntil: timestamp('valid_until', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    scopeIdentity('ccc_purchase_candidate_evidence_scope_id_uk', table, table.evidenceId),
+    check('ccc_purchase_candidate_evidence_kind_ck', sql`${table.kind} in ('QUANTITY', 'CURRENCY', 'PAYMENT_TERMS')`),
+    check('ccc_purchase_candidate_evidence_operation_ck', sql`${table.operation} in ('READ', 'PREPARE')`),
+    check(
+      'ccc_purchase_candidate_evidence_holder_ck',
+      sql`${table.holderKind} in ('GUEST', 'RETAIL_PROFILE', 'COUNTERPARTY') and length(${table.holderRef}) between 1 and 400`,
+    ),
+    check(
+      'ccc_purchase_candidate_evidence_digests_ck',
+      sql`${table.candidateDigest} ~ '^[0-9a-f]{64}$' and ${table.contextDigest} ~ '^[0-9a-f]{64}$' and ${table.outcomeDigest} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check('ccc_purchase_candidate_evidence_period_ck', sql`${table.validUntil} > ${table.issuedAt}`),
+    check(
+      'ccc_purchase_candidate_evidence_basis_ck',
+      sql`jsonb_typeof(${table.basis}) = 'object' and octet_length(${table.basis}::text) <= 262144`,
+    ),
+    ...scopedPolicies('ccc_purchase_candidate_evidence_scope', table),
   ],
 );
 
@@ -3491,6 +3535,7 @@ const commerceCustomerContextDatabaseSchema = {
   profileReconciliationCases,
   profileReconciliationOwnerOutcomes,
   purchaseApprovalRequests,
+  purchaseCandidateEvidence,
   purchaseCurrencyPolicyRevisions,
   purchaseProposalBases,
   purchaseProposalRevisions,
@@ -3554,6 +3599,7 @@ export const COMMERCE_CUSTOMER_CONTEXT_TABLES = [
   customerSettingRevisions,
   guestRetailAttributions,
   guestSessions,
+  purchaseCandidateEvidence,
   marketBootstrapPolicyCandidateGenerations,
   marketBootstrapPolicyCandidateRevisions,
   marketRetirementReservations,

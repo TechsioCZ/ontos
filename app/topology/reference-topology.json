@@ -9113,6 +9113,12 @@
       "description": "Tax-owned public contracts of the gross amount Tax states of a public price."
     },
     {
+      "id": "inventory-contracts",
+      "package": "@app/inventory-contracts",
+      "path": "packages/inventory-contracts",
+      "description": "Inventory-owned public contracts of the Current backend configuration of a Customer Configuration."
+    },
+    {
       "id": "pricing-contracts",
       "package": "@app/pricing-contracts",
       "path": "packages/pricing-contracts",

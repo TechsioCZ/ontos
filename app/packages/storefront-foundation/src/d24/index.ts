@@ -21,9 +21,29 @@ export { D24Reader } from './d24-reader.ts';
 export type { D24Read, D24ReaderService, D24Result, StorefrontApiClient } from './d24-reader.ts';
 export { D24_OPERATIONS, DECLARED_CODES, DISPOSITION_OF_CODE, dispositionOf, isDeclaredFor } from './outcomes.ts';
 export type { ApiRefusal, D24Operation, Disposition } from './outcomes.ts';
+export { B2B_PRODUCT_OPERATIONS, B2B_PRODUCT_QUANTITY, readB2bProduct } from './b2b-product-reads.ts';
+export type { B2bProductAnswer, B2bProductReadInput, B2bSelectedVariant } from './b2b-product-reads.ts';
 export { D24HostAdmission } from './host-admission.ts';
 export { readLocalizedResource, resourceOperation } from './localized-resource.ts';
 export { D24DisclosureGate } from './disclosure-gate.ts';
 export { StorefrontOwnerFacts } from './owner-facts.ts';
 export { RetailPriceReads } from './retail-price-reads.ts';
 export type { RetailPriceAnswer, RetailPriceQuery, RetailPriceReadsService } from './retail-price-reads.ts';
+export { CART_RELAY_ROUTES, CartRelay } from './cart-relay.ts';
+export type {
+  CartRelayAnswered,
+  CartRelayInput,
+  CartRelayRefusal,
+  CartRelayResult,
+  CartRelayRoute,
+  CartRelayService,
+} from './cart-relay.ts';
+export { PortalAuthEndpoint } from './portal-auth-endpoint.ts';
+export { PortalSessionRelay, PortalSignInRefusalSchema } from './portal-session-relay.ts';
+export type {
+  PortalSessionRelayService,
+  PortalSignInInput,
+  PortalSignInResult,
+  PortalSignOutInput,
+  PortalSignOutResult,
+} from './portal-session-relay.ts';

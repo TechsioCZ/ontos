@@ -27,6 +27,9 @@
     },
     {
       "path": "../shared-contracts"
+    },
+    {
+      "path": "../payment-term-catalog-contracts"
     }
   ]
 }

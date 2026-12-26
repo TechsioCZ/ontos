@@ -143,6 +143,7 @@ it('provisions the exact least-privilege Pricing runtime table surface', () => {
       { privileges: ['select', 'insert'], table: 'price_source_assertion_deliveries' },
       { privileges: ['select', 'insert'], table: 'price_source_assertions' },
       { privileges: ['select', 'insert'], table: 'prices' },
+      { privileges: ['delete', 'insert', 'select', 'update'], table: 'purchase_candidate_admissions' },
       { privileges: ['select', 'insert'], table: 'quantity_tier_revisions' },
       { privileges: ['select', 'insert'], table: 'quantity_tier_schedule_acknowledgements' },
       { privileges: ['select', 'insert'], table: 'quantity_tier_schedule_entries' },
@@ -152,7 +153,7 @@ it('provisions the exact least-privilege Pricing runtime table surface', () => {
       { privileges: ['select', 'insert'], table: 'quantity_tiers' },
     ]),
   );
-  expect(PRICING_RUNTIME_TABLE_GRANTS).toHaveLength(65);
+  expect(PRICING_RUNTIME_TABLE_GRANTS).toHaveLength(66);
   expect(new Set(PRICING_RUNTIME_TABLE_GRANTS.map(({ table }) => table)).size).toBe(
     PRICING_RUNTIME_TABLE_GRANTS.length,
   );
@@ -178,6 +179,7 @@ it('provisions the exact least-privilege Pricing runtime table surface', () => {
   expect(PRICING_RUNTIME_TABLE_GRANTS.map(({ table }) => table)).not.toContain('material_evidence_proof_receipts');
   expect(PRICING_RUNTIME_TABLE_GRANTS.map(({ table }) => table)).not.toContain('currency_support_proof_receipts');
   expect(PRICING_RUNTIME_TABLE_GRANTS.filter(({ privileges }) => privileges.join(',').includes('delete'))).toEqual([
+    { privileges: ['delete', 'insert', 'select', 'update'], table: 'purchase_candidate_admissions' },
     { privileges: ['delete', 'insert', 'select'], table: 'gateway_assertion_redemptions' },
   ]);
 });
@@ -221,7 +223,7 @@ it('exposes only the governed Pricing routine signatures to the runtime role', (
       'pricing.end_external_price_source_policy_v1(uuid,uuid,jsonb)',
     ]),
   );
-  expect(PRICING_RUNTIME_ROUTINE_SIGNATURES).toHaveLength(96);
+  expect(PRICING_RUNTIME_ROUTINE_SIGNATURES).toHaveLength(97);
   const signatures = PRICING_RUNTIME_ROUTINE_SIGNATURES.map(normalizedRoutine);
   expect(new Set(signatures).size).toBe(signatures.length);
   for (const signature of migrationRoutineGrants) {

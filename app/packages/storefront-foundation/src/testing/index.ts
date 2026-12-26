@@ -11,7 +11,7 @@ export {
   priceFactsDouble,
   urlResolutionDouble,
 } from './resolution.ts';
-export { fakeNetwork, json } from './d24-network.ts';
+export { fakeNetwork, json, problemAnswer } from './d24-network.ts';
 export type { FakeAnswer, SeenRequest } from './d24-network.ts';
 export {
   documentedBody,

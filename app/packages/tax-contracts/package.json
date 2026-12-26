@@ -5,14 +5,55 @@
   "description": "Tax-owned public contracts of the gross amount Tax states of a public price.",
   "type": "module",
   "exports": {
+    "./actions/tax-governance": "./src/actions/tax-governance.ts",
+    "./domain/purchase-purpose-tax-contracts": "./src/domain/purchase-purpose-tax-contracts.ts",
+    "./domain/seller-vat-regime-contracts": "./src/domain/seller-vat-regime-contracts.ts",
+    "./domain/tax-evaluation-contracts": "./src/domain/tax-evaluation-contracts.ts",
+    "./domain/tax-governed-read-contracts": "./src/domain/tax-governed-read-contracts.ts",
+    "./domain/tax-kernel/customer-safe-tax-projection": "./src/domain/tax-kernel/customer-safe-tax-projection.ts",
+    "./domain/tax-kernel/launch-coverage": "./src/domain/tax-kernel/launch-coverage.ts",
+    "./domain/tax-kernel/purchase-binding": "./src/domain/tax-kernel/purchase-binding.ts",
+    "./domain/tax-kernel/seller-vat-regime": "./src/domain/tax-kernel/seller-vat-regime.ts",
+    "./domain/tax-kernel/shipping-allocation": "./src/domain/tax-kernel/shipping-allocation.ts",
+    "./domain/tax-kernel/tax-classification": "./src/domain/tax-kernel/tax-classification.ts",
+    "./domain/tax-kernel/tax-decision": "./src/domain/tax-kernel/tax-decision.ts",
+    "./domain/tax-kernel/tax-domain-primitives": "./src/domain/tax-kernel/tax-domain-primitives.ts",
+    "./domain/tax-kernel/tax-exact-rational": "./src/domain/tax-kernel/tax-exact-rational.ts",
+    "./domain/tax-kernel/tax-jurisdiction": "./src/domain/tax-kernel/tax-jurisdiction.ts",
+    "./domain/tax-kernel/tax-monetary-amount": "./src/domain/tax-kernel/tax-monetary-amount.ts",
+    "./domain/tax-kernel/tax-non-success-outcome": "./src/domain/tax-kernel/tax-non-success-outcome.ts",
+    "./domain/tax-kernel/tax-outcome": "./src/domain/tax-kernel/tax-outcome.ts",
+    "./domain/tax-kernel/tax-result": "./src/domain/tax-kernel/tax-result.ts",
+    "./domain/tax-kernel/tax-rounding": "./src/domain/tax-kernel/tax-rounding.ts",
+    "./domain/tax-kernel/tax-time": "./src/domain/tax-kernel/tax-time.ts",
+    "./domain/tax-kernel/tax-treatment": "./src/domain/tax-kernel/tax-treatment.ts",
+    "./domain/tax-kernel/taxable-basis": "./src/domain/tax-kernel/taxable-basis.ts",
+    "./domain/tax-kernel/taxable-supply-unit": "./src/domain/tax-kernel/taxable-supply-unit.ts",
+    "./portal-roles": "./src/portal-roles.ts",
     "./public-gross-price": "./src/apis/public-gross-price.ts",
-    "./public-gross-price/client": "./src/api/public-gross-price-client.ts"
+    "./public-gross-price/client": "./src/api/public-gross-price-client.ts",
+    "./admit-purchase-candidate": "./src/apis/admit-purchase-candidate.ts",
+    "./admit-purchase-candidate/client": "./src/api/admit-purchase-candidate-client.ts",
+    "./domain/purchase-purpose-gross-basis-contracts": "./src/domain/purchase-purpose-gross-basis-contracts.ts",
+    "./purchase-purpose-gross-basis": "./src/apis/purchase-purpose-gross-basis.ts",
+    "./purchase-purpose-gross-basis/client": "./src/api/purchase-purpose-gross-basis-client.ts",
+    "./purchase-purpose-gross-basis-verification": "./src/apis/purchase-purpose-gross-basis-verification.ts",
+    "./purchase-purpose-gross-basis-verification/client": "./src/api/purchase-purpose-gross-basis-verification-client.ts",
+    "./purchase-purpose-tax": "./src/apis/purchase-purpose-tax.ts",
+    "./purchase-purpose-tax-verification": "./src/apis/purchase-purpose-tax-verification.ts",
+    "./purchase-purpose-tax-verification/client": "./src/api/purchase-purpose-tax-verification-client.ts",
+    "./purchase-purpose-tax/client": "./src/api/purchase-purpose-tax-client.ts",
+    "./resources/seller-vat-regime-declaration": "./src/resources/seller-vat-regime-declaration.ts",
+    "./resources/tax-rule": "./src/resources/tax-rule.ts",
+    "./resources/tax-rule-revision": "./src/resources/tax-rule-revision.ts"
   },
   "scripts": {
     "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
+    "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
+    "@app/pricing-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "effect": "4.2.1"
   },
@@ -22,7 +63,12 @@
   "ontosContractOwner": {
     "appId": "tax",
     "moduleApis": [
-      "public-gross-price"
+      "public-gross-price",
+      "purchase-purpose-gross-basis",
+      "purchase-purpose-gross-basis-verification",
+      "purchase-purpose-tax",
+      "purchase-purpose-tax-verification",
+      "admit-purchase-candidate"
     ],
     "moduleId": "commerce.tax",
     "packageName": "@app/tax"

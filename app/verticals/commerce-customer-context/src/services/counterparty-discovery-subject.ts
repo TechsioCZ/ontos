@@ -1,7 +1,7 @@
 import type { OperationalScope } from '@app/core-runtime';
 import type { CounterpartyDiscoveryProofRequest } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
 import { Effect, Option, Predicate } from 'effect';
-import { restrictionsAdmitMarket } from '../api/customer-purchasing-context.read.ts';
+import { restrictionsAdmitMarket } from './market-subject-restrictions.service.ts';
 import { readCurrentMarketSubjectRestrictionsFromServices } from '../api/market-subject-restrictions-current.read.ts';
 import { listPrincipalCounterpartyGrants } from '../persistence/access-persistence.ts';
 import { readPrincipalCounterpartySubjects } from '../persistence/counterparty-subject-persistence.ts';

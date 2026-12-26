@@ -2,25 +2,25 @@ import { Array as Arr, Match, Option, Schema, pipe } from 'effect';
 import type { NonEmptyReadonlyArray } from 'effect/Array';
 
 import type { TaxOutcome, TaxOutcomeSuccess } from './tax-outcome.ts';
-import { TaxableDecisionUnitSchema } from '../../shared/domain/tax-kernel/tax-decision.ts';
+import { TaxableDecisionUnitSchema } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
 import { taxableSupplyUnitSourceOccurrenceIds } from './taxable-supply-unit.ts';
-import { CUSTOMER_SAFE_TAX_PROJECTION_VERSION } from '../../shared/domain/tax-kernel/customer-safe-tax-projection.ts';
+import { CUSTOMER_SAFE_TAX_PROJECTION_VERSION } from '@app/tax-contracts/domain/tax-kernel/customer-safe-tax-projection';
 import type {
   CustomerSafeTaxComponent,
   CustomerSafeTaxDecompositionNeed,
   CustomerSafeTaxProjection,
-} from '../../shared/domain/tax-kernel/customer-safe-tax-projection.ts';
+} from '@app/tax-contracts/domain/tax-kernel/customer-safe-tax-projection';
 
 export {
   CUSTOMER_SAFE_TAX_PROJECTION_VERSION,
   CustomerSafeSellerNotVatPayerSchema,
   CustomerSafeTaxNotDeterminedSchema,
   CustomerSafeTaxProjectionSchema,
-} from '../../shared/domain/tax-kernel/customer-safe-tax-projection.ts';
+} from '@app/tax-contracts/domain/tax-kernel/customer-safe-tax-projection';
 export type {
   CustomerSafeTaxDecompositionNeed,
   CustomerSafeTaxProjection,
-} from '../../shared/domain/tax-kernel/customer-safe-tax-projection.ts';
+} from '@app/tax-contracts/domain/tax-kernel/customer-safe-tax-projection';
 
 /**
  * Joins each Decision unit with its published Result amount by Taxable Supply Unit identity, never by array position

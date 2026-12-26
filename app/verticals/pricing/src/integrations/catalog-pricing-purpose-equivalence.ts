@@ -20,7 +20,7 @@ import type {
 } from '@app/pricing-contracts/domain/quantity-tier-aggregation';
 import { CatalogPricingPurposeEquivalenceResolutionSchema } from '@app/pricing-contracts/domain/quantity-tier-aggregation';
 import { PricingCommercialScopeSchema } from '@app/pricing-contracts/domain/pricing-commercial-scope';
-import { Context, Effect, Redacted, Schema } from 'effect';
+import { Context, DateTime, Duration, Effect, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { PricingCatalogSelectionUnavailable } from '../../shared/domain/pricing-catalog-selection-unavailable.ts';
@@ -59,6 +59,9 @@ const unavailable = (reason: string, cause?: unknown): PricingCatalogSelectionUn
   });
   return cause === undefined ? failure : Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
 };
+
+/** A lease Catalog states for a meaning with no scheduled end lasts 5 to 10 minutes. */
+const MAX_DISPLAY_PRICE_LEASE_MILLIS = Duration.toMillis(Duration.minutes(10));
 
 const sameSelection = Schema.toEquivalence(CatalogSelectionSchema);
 const sameCommercialScope = Schema.toEquivalence(PricingCommercialScopeSchema);
@@ -208,10 +211,26 @@ const confirmedResponseBinds = (
   const boundaries = response.assessments.map(
     ({ handoff }) => handoff.evidence.validUntil ?? handoff.completeness.nextApplicabilityBoundary,
   );
-  const validThrough = boundaries.every((boundary): boundary is string => boundary !== undefined)
-    ? boundaries.toSorted().at(0)
-    : undefined;
-  if (observedAt !== response.currentness.observedAt || validThrough !== response.currentness.validThrough) {
+  const stated = boundaries.filter((boundary): boundary is string => boundary !== undefined).toSorted();
+  const validThrough = stated.length === boundaries.length ? stated.at(0) : undefined;
+  if (observedAt !== response.currentness.observedAt) {
+    return false;
+  }
+  if (validThrough === undefined) {
+    // A selection with no boundary of its own is stated a short lease by Catalog (ADR-0036), which is not a boundary
+    // its handoff carries: it must be a future end within the lease, and never later than a boundary any line states.
+    const lease = response.currentness.validThrough;
+    if (
+      observedAt === undefined ||
+      lease === undefined ||
+      lease <= observedAt ||
+      DateTime.toEpochMillis(DateTime.makeUnsafe(lease)) - DateTime.toEpochMillis(DateTime.makeUnsafe(observedAt)) >
+        MAX_DISPLAY_PRICE_LEASE_MILLIS ||
+      (stated[0] !== undefined && lease > stated[0])
+    ) {
+      return false;
+    }
+  } else if (validThrough !== response.currentness.validThrough) {
     return false;
   }
   return response.evidence.members.every((member, index) => {

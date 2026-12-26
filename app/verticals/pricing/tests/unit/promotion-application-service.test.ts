@@ -1,15 +1,23 @@
 /** Pricing x Promotion application set (#1808): applied once, attributed, current, never guessed. */
+import type { PricingGrossBasisEvidence } from '@app/pricing-contracts/domain/promotion-application-set';
+import { purchasePurposeDecisionContextRef } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
+import { PricingGrossBasisEvidenceService } from '../../src/services/pricing-gross-basis-evidence.ts';
 import { PricingPromotionCompositionReadySchema } from '@app/pricing-contracts/domain/promotion-composition';
+import type { PricingPromotionCompositionReady } from '@app/pricing-contracts/domain/promotion-composition';
 import { composePricingDiscounts } from '../../src/services/discount-composition.service.ts';
 import { composePricingDiscountFeeAllocations } from '../../src/services/discount-fee-allocation-composition.service.ts';
 import {
   evaluatePricingPromotion,
   PricingPromotionUnavailable,
   PricingPromotionUnverifiable,
+  PricingPromotionVoucherRejected,
 } from '../../src/services/promotion-application.service.ts';
-import type { PricingPromotionOwnerPort } from '../../src/services/promotion-application.service.ts';
+import type {
+  PricingPromotionOwnerPort,
+  PricingPromotionOwnerQuestion,
+} from '../../src/services/promotion-application.service.ts';
 import { makePricingPromotionOwner } from '../../src/integrations/promotion-owner.ts';
-import { Effect, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Redacted, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -199,6 +207,289 @@ describe('Pricing applies the Promotion application set (#1808)', () => {
       }).pipe(Effect.flip);
 
       expect(failure).toBeInstanceOf(PricingPromotionUnavailable);
+    }),
+  );
+});
+
+const candidateDigest = 'c'.repeat(64);
+const evidenceRef = `tax:gross-basis:${'d'.repeat(64)}`;
+const grossLines = (occurrenceIds: readonly string[]) =>
+  occurrenceIds.map((occurrenceId, index) =>
+    index === 0
+      ? { amount: '121', netAmount: '100', occurrenceId, taxAmount: '21' }
+      : { amount: '60.5', netAmount: '50', occurrenceId, taxAmount: '10.5' },
+  );
+
+/** Evaluates the two-line candidate of a purchase-purpose context, with what the Read set, and records what Promotion was asked. */
+const askWith = (evidence: (occurrenceIds: readonly string[]) => PricingGrossBasisEvidence | undefined) =>
+  Effect.gen(function* asked() {
+    yield* TestClock.setTime(evaluationTime);
+    const precursor = yield* twoLines;
+    const { decision } = precursor.candidate;
+    const purposeDecision = {
+      ...decision,
+      purchasingContext: {
+        ...decision.purchasingContext,
+        contextRef: purchasePurposeDecisionContextRef(candidateDigest),
+      },
+    };
+    const questions: PricingPromotionOwnerQuestion[] = [];
+    const owner: PricingPromotionOwnerPort = {
+      ask: (question, forDecision) => {
+        questions.push(question);
+        return noApplicableOffer(forDecision.tenantId);
+      },
+    };
+    const gross = evidence(purposeDecision.lines.map(({ occurrenceId }) => occurrenceId));
+    const evaluated = evaluatePricingPromotion({
+      ...precursor,
+      candidate: { ...precursor.candidate, decision: purposeDecision },
+      owner,
+    });
+    const outcome = yield* (
+      gross === undefined ? evaluated : evaluated.pipe(Effect.provideService(PricingGrossBasisEvidenceService, gross))
+    ).pipe(Effect.result);
+    return { outcome, questions };
+  });
+
+const evidenceOf =
+  (change: Partial<PricingGrossBasisEvidence> = {}) =>
+  (occurrenceIds: readonly string[]): PricingGrossBasisEvidence => ({
+    candidateDigest,
+    evidenceRef,
+    lines: grossLines(occurrenceIds),
+    validUntil: DateTime.makeUnsafe('2030-01-01T00:00:00.000Z'),
+    ...change,
+  });
+
+describe("Pricing hands TAX's GROSS basis to Promotion without deriving it (PO decision H4, #1957, #894, #1808)", () => {
+  it.effect("states TAX's evidence and TAX's lines as the GROSS basis, and never a NET line relabelled", () =>
+    Effect.gen(function* statesGross() {
+      const { outcome, questions } = yield* askWith(evidenceOf());
+      expect(Result.isSuccess(outcome)).toBe(true);
+      const [question] = questions;
+      const basis = question?.pricingBasis;
+      expect(basis).toMatchObject({
+        amountBasis: 'GROSS',
+        grossEvidence: { candidateDigest, evidenceRef },
+        lines: [
+          { amount: '121', occurrenceId: expect.any(String) },
+          { amount: '60.5', occurrenceId: expect.any(String) },
+        ],
+      });
+      // Pricing's own NET values of these lines are 100 and 50: none of them is stated as the GROSS basis.
+      expect(basis?.lines.map(({ amount }) => amount)).not.toContain('100');
+    }),
+  );
+
+  it.effect('states the NET basis unchanged when the candidate holds no GROSS evidence', () =>
+    Effect.gen(function* statesNet() {
+      const { questions } = yield* askWith(() => {});
+      expect(questions[0]?.pricingBasis).toMatchObject({ amountBasis: 'NET_TAX_EXCLUSIVE' });
+      expect(questions[0]?.pricingBasis).not.toHaveProperty('grossEvidence');
+    }),
+  );
+
+  it.effect(
+    'refuses evidence for another candidate, a missing or foreign line or an expired window before asking Promotion',
+    () =>
+      Effect.gen(function* refuses() {
+        const bad: ((occurrenceIds: readonly string[]) => PricingGrossBasisEvidence)[] = [
+          evidenceOf({ candidateDigest: 'e'.repeat(64) }),
+          (occurrenceIds) => ({ ...evidenceOf()(occurrenceIds), lines: grossLines(occurrenceIds).slice(0, 1) }),
+          (occurrenceIds) => ({
+            ...evidenceOf()(occurrenceIds),
+            lines: grossLines(occurrenceIds).map((line) => ({ ...line, occurrenceId: `${line.occurrenceId}-other` })),
+          }),
+          evidenceOf({ validUntil: DateTime.makeUnsafe('2026-01-01T00:00:00.000Z') }),
+        ];
+        for (const evidence of bad) {
+          const { outcome, questions } = yield* askWith(evidence);
+          expect(questions).toHaveLength(0);
+          expect(Result.isFailure(outcome) && outcome.failure).toBeInstanceOf(PricingPromotionVoucherRejected);
+        }
+      }),
+  );
+});
+
+/** A GROSS Voucher result of the two-line candidate (GROSS 121 / 60.5 over NET 100 / 50) composed through Pricing. */
+const grossComposed = (
+  grossApplications: PromotionOwnerFixtureInput['applications'],
+  evidence: (occurrenceIds: readonly string[]) => PricingGrossBasisEvidence = evidenceOf(),
+) =>
+  Effect.gen(function* composedGross() {
+    yield* TestClock.setTime(evaluationTime);
+    const precursor = yield* twoLines;
+    const { decision } = precursor.candidate;
+    const purposeDecision = {
+      ...decision,
+      purchasingContext: {
+        ...decision.purchasingContext,
+        contextRef: purchasePurposeDecisionContextRef(candidateDigest),
+      },
+    };
+    return yield* evaluatePricingPromotion({
+      ...precursor,
+      candidate: { ...precursor.candidate, decision: purposeDecision },
+      owner: promotionOwnerFixture({ applications: grossApplications, basisMode: 'GROSS_TAX_INCLUSIVE' }),
+    }).pipe(
+      Effect.provideService(
+        PricingGrossBasisEvidenceService,
+        evidence(purposeDecision.lines.map(({ occurrenceId }) => occurrenceId)),
+      ),
+    );
+  });
+
+const grossCart = (a: string, b: string): PromotionOwnerFixtureInput['applications'] => [
+  {
+    allocations: [
+      { amount: a, occurrenceId: 'line-a' },
+      { amount: b, occurrenceId: 'line-b' },
+    ],
+    applicationId: cartApplicationId,
+    appliedBenefit: String(Number(a) + Number(b)),
+    layer: 'CART',
+    promotionId: '00000000-0000-4000-8000-000000000922',
+  },
+];
+
+const appliedGross = (composed: PricingPromotionCompositionReady) => {
+  const { promotion } = composed;
+  if (promotion.outcome !== 'PROMOTION_APPLIED' || promotion.grossConversion === undefined) {
+    throw new Error('Expected an applied GROSS composition');
+  }
+  return { grossConversion: promotion.grossConversion, promotion };
+};
+
+const selectedGross = (applicationsOfSet: PromotionOwnerFixtureInput['applications']) =>
+  grossComposed(applicationsOfSet).pipe(
+    Effect.flatMap((selection) =>
+      selection.kind === 'PROMOTION_SELECTED'
+        ? Effect.succeed(selection.composition)
+        : Effect.die('Expected a selected GROSS composition'),
+    ),
+  );
+
+describe("Pricing composes a GROSS Voucher result as its NET effect, from TAX's amounts only (w81, H4)", () => {
+  it.effect('turns a 10 % GROSS benefit into the NET benefit of the same share and keeps both numbers', () =>
+    Effect.gen(function* tenPercent() {
+      // 10 % of GROSS 121 and 60.5 is 12.1 and 6.05; NET 100 and 50 carry the same share: 10 and 5.
+      const composed = yield* selectedGross(grossCart('12.1', '6.05'));
+      expect(composed.lines.map(({ prePromotionValue }) => prePromotionValue.amount)).toEqual(['100', '50']);
+      expect(composed.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['90', '45']);
+      expect(composed.promotion).toMatchObject({
+        contribution: money('-15'),
+        grossConversion: {
+          evidenceRef,
+          lines: [
+            {
+              grossAfter: '108.9',
+              grossBefore: '121',
+              grossBenefit: '12.1',
+              netAfter: '90',
+              netBefore: '100',
+              netBenefit: '10',
+            },
+            {
+              grossAfter: '54.45',
+              grossBefore: '60.5',
+              grossBenefit: '6.05',
+              netAfter: '45',
+              netBefore: '50',
+              netBenefit: '5',
+            },
+          ],
+        },
+        outcome: 'PROMOTION_APPLIED',
+      });
+      // The owner's set stays attached verbatim: GROSS, Promotion's own amounts, never relabelled NET.
+      expect(composed.promotion.applicationSet).toMatchObject({ basisMode: 'GROSS_TAX_INCLUSIVE' });
+      expect(composed.promotion.applicationSet.applications[0]?.appliedBenefit).toBe('18.15');
+      expect(Schema.is(PricingPromotionCompositionReadySchema)(composed)).toBe(true);
+    }),
+  );
+
+  it.effect('gives the cent a rounding leaves to the first occurrence by id, so the NET lines add up exactly', () =>
+    Effect.gen(function* remainder() {
+      // 0.1 on each GROSS line is 0.0826 NET on each: the exact total 0.1653 is 0.17, one cent more than the cut lines.
+      const composed = yield* selectedGross(grossCart('0.1', '0.1'));
+      expect(
+        composed.promotion.outcome === 'PROMOTION_APPLIED' &&
+          composed.promotion.grossConversion?.lines.map(({ netBenefit }) => netBenefit),
+      ).toEqual(['0.09', '0.08']);
+      expect(composed.promotion).toMatchObject({ contribution: money('-0.17') });
+      expect(composed.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['99.91', '49.92']);
+    }),
+  );
+
+  it.effect('a benefit of the whole GROSS line leaves a NET price of zero and never a negative one', () =>
+    Effect.gen(function* whole() {
+      const composed = yield* selectedGross(grossCart('121', '60.5'));
+      expect(composed.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['0', '0']);
+      expect(composed.promotion).toMatchObject({ contribution: money('-150') });
+    }),
+  );
+
+  it.effect('refuses a conversion the TAX amounts cannot carry instead of guessing a NET benefit', () =>
+    Effect.gen(function* refuses() {
+      const failures = [
+        // TAX's NET is not the NET Pricing holds for the line: evidence for other terms is never converted.
+        yield* grossComposed(grossCart('12.1', '6.05'), (ids) => ({
+          ...evidenceOf()(ids),
+          lines: grossLines(ids).map((line, index) =>
+            index === 0 ? { amount: '122', netAmount: '101', occurrenceId: line.occurrenceId, taxAmount: '21' } : line,
+          ),
+        })).pipe(Effect.flip),
+      ];
+      for (const failure of failures) {
+        expect(failure).toBeInstanceOf(PricingPromotionUnverifiable);
+      }
+    }),
+  );
+
+  it.effect('publishes no GROSS composition whose NET effect was edited, dropped or double counted', () =>
+    Effect.gen(function* refusesTampering() {
+      const composed = yield* selectedGross(grossCart('12.1', '6.05'));
+      const accepts = Schema.is(PricingPromotionCompositionReadySchema);
+      const { grossConversion, promotion } = appliedGross(composed);
+      expect(accepts(composed)).toBe(true);
+      // No conversion: the GROSS amounts would be subtracted from a NET price.
+      const { grossConversion: _dropped, ...withoutConversion } = promotion;
+      expect(accepts({ ...composed, promotion: withoutConversion })).toBe(false);
+      // A NET benefit that is not what the conversion of TAX's numbers gives.
+      expect(
+        accepts({
+          ...composed,
+          promotion: {
+            ...promotion,
+            grossConversion: {
+              ...grossConversion,
+              lines: grossConversion.lines.map((line, index) =>
+                index === 0 ? { ...line, netAfter: '89', netBenefit: '11' } : line,
+              ),
+            },
+          },
+        }),
+      ).toBe(false);
+      // The GROSS benefit taken as the NET reduction: a discount applied twice in two currencies of tax.
+      expect(
+        accepts({
+          ...composed,
+          lines: composed.lines.map((line) => ({ ...line, rawPreTaxValue: line.prePromotionValue })),
+        }),
+      ).toBe(false);
+      expect(accepts({ ...composed, promotion: { ...promotion, contribution: money('-18.15') } })).toBe(false);
+    }),
+  );
+
+  it.effect('keeps a GROSS set with no application as unchanged NET lines', () =>
+    Effect.gen(function* none() {
+      const selection = yield* grossComposed([]);
+      expect(selection.kind).toBe('PROMOTION_SELECTED');
+      if (selection.kind === 'PROMOTION_SELECTED') {
+        expect(selection.composition.promotion.outcome).toBe('PROMOTION_NOT_APPLICABLE');
+        expect(selection.composition.lines.map(({ rawPreTaxValue }) => rawPreTaxValue.amount)).toEqual(['100', '50']);
+      }
     }),
   );
 });

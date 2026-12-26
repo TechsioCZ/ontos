@@ -13,6 +13,7 @@ import { Context, Effect, Layer, Schema } from 'effect';
 import { openFenceOwnerReads } from './shared-owner-read.ts';
 import type { PricingFenceOwnerReads } from './shared-owner-read.ts';
 
+import { PricingPromotionRejectionClassCodeSchema } from '../services/pricing-promotion-voucher-rejected.ts';
 import { pricingExternalOwnerEvidenceValidationService } from '../services/external-owner-evidence-validation.service.ts';
 import type {
   PricingMaterialEvidenceFenceExpectation,
@@ -54,6 +55,29 @@ export class PricingOwnerMaterialEvidenceFenceGatewayUnavailable extends Schema.
     retryable: Schema.Literal(true),
   },
 ) {}
+
+/**
+ * A published owner client knew the answer and it is a refusal: Promotion rejected a Voucher choice the
+ * candidate holds (#1957). It is not an outage, so a retry changes nothing and the fence never reads it as one.
+ */
+export class PricingOwnerMaterialEvidenceFenceGatewayRejected extends Schema.TaggedError<PricingOwnerMaterialEvidenceFenceGatewayRejected>()(
+  'PricingOwnerMaterialEvidenceFenceGatewayRejected',
+  {
+    ownerModuleId: PricingMaterialEvidenceOwnerModuleSchema,
+    reason: boundedReason,
+    reasonCode: PricingPromotionRejectionClassCodeSchema,
+    retryable: Schema.Literal(false),
+  },
+) {}
+
+export type PricingOwnerMaterialEvidenceFenceGatewayFailure =
+  | PricingOwnerMaterialEvidenceFenceGatewayUnavailable
+  | PricingOwnerMaterialEvidenceFenceGatewayRejected;
+
+const isKnownRejection = Schema.is(PricingOwnerMaterialEvidenceFenceGatewayRejected);
+/** A known rejection names the owner's code in the reason; every other failure keeps its own. */
+const describedReason = (reason: string, cause: unknown): string =>
+  isKnownRejection(cause) ? `${reason} (${cause.reasonCode})` : reason;
 
 export interface PricingOwnerMaterialEvidenceFenceGatewayRequest {
   readonly candidateRef: string;
@@ -116,14 +140,11 @@ export interface PricingOwnerMaterialEvidenceFenceGateway {
     request: PricingOwnerMaterialEvidenceGenerationFenceRequest,
   ) => Effect.Effect<
     PricingOwnerMaterialEvidenceGenerationFenceResult,
-    PricingOwnerMaterialEvidenceFenceGatewayUnavailable
+    PricingOwnerMaterialEvidenceFenceGatewayFailure
   >;
   readonly verifyOpaqueProofsAgainstCurrentState: (
     request: PricingOwnerMaterialEvidenceFenceGatewayRequest,
-  ) => Effect.Effect<
-    PricingOwnerMaterialEvidenceFenceGatewayResult,
-    PricingOwnerMaterialEvidenceFenceGatewayUnavailable
-  >;
+  ) => Effect.Effect<PricingOwnerMaterialEvidenceFenceGatewayResult, PricingOwnerMaterialEvidenceFenceGatewayFailure>;
 }
 
 /** Owner-local Pricing facts: Price, Tier, Discount, Fee, floor, and Currency Support. */
@@ -168,8 +189,8 @@ const retryableFailure = (
     candidateRef,
     family: source.family,
     predicateRef: source.predicateRef,
-    reason,
-    retryable: true,
+    reason: describedReason(reason, cause),
+    retryable: !isKnownRejection(cause),
   });
   return cause === undefined ? failure : Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
 };
@@ -249,8 +270,8 @@ const ownerFailureWithoutSource = (
 ): PricingMaterialEvidenceUnverifiableFailure => {
   const failure = new PricingMaterialEvidenceUnverifiableFailure({
     candidateRef,
-    reason: `${ownerModuleId}: ${reason}`,
-    retryable: true,
+    reason: `${ownerModuleId}: ${describedReason(reason, cause)}`,
+    retryable: !isKnownRejection(cause),
   });
   return cause === undefined ? failure : Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
 };

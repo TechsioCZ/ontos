@@ -23,7 +23,7 @@ const CommandEntrySchema = Schema.Struct({
   'typescript-build': Schema.optionalKey(Schema.Boolean),
 });
 const IntegrationEntrySchema = Schema.Struct({
-  lanes: Schema.optionalKey(Schema.Literals([2, 4])),
+  lanes: Schema.optionalKey(Schema.Literals([1, 2, 4])),
   name: Schema.String,
   'native-composition': Schema.optionalKey(Schema.Boolean),
   'proof-packages': Schema.optionalKey(Schema.Array(Schema.String)),

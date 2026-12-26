@@ -1,3 +1,5 @@
+import { executePriceGroupResolution } from './purchase-price-group-resolution.ts';
+import type { PriceGroupClientFailure } from './purchase-price-group-resolution.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { Hex } from 'effect/encoding';
@@ -10,7 +12,6 @@ import type {
   PricingCurrentMarketEvidenceRequest,
   PricingMarketSourceReceipt,
 } from '@app/commerce-market-catalog/api/pricing-current-market-evidence';
-import { executeCustomerPriceGroupResolutionWithAuthorization } from '@app/commerce-customer-context/api/customer-price-group-resolution/client';
 import {
   CustomerPriceGroupResolutionRequestSchema,
   CustomerPriceGroupResolutionResponseSchema,
@@ -41,6 +42,8 @@ import {
 } from '@app/pricing-contracts/domain/discount';
 import { PricingContractualDiscountSetPredicateSchema } from '@app/pricing-contracts/domain/contractual-discount-set';
 import type { OperationContextUnavailable, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { PurchasePurposeContextReplay } from '../services/purchase-purpose-pricing.service.ts';
+import { PRICING_PURPOSE_DECISION_CONTEXT_PREFIX } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 
 import {
   PricingCatalogMaterialEvidenceFenceGateway,
@@ -1636,18 +1639,14 @@ export const pricingCurrentDecisionMarketOwnerFinalFenceLive = Layer.effect(
   }),
 );
 
-type CustomerGroupClientEffect = ReturnType<typeof executeCustomerPriceGroupResolutionWithAuthorization>;
-type CustomerGroupClientFailure =
-  CustomerGroupClientEffect extends Effect.Effect<unknown, infer Failure, unknown> ? Failure : never;
 type CustomerGroupExecutor = (
   payload: CustomerPriceGroupResolutionRequest,
   credential: Redacted.Redacted,
   requestCorrelation: string,
   options: { readonly baseUrl: URL; readonly compositionRevision: string },
-) => Effect.Effect<unknown, CustomerGroupClientFailure>;
+) => Effect.Effect<unknown, PriceGroupClientFailure>;
 
-const executeAuthorizedCustomerGroup: CustomerGroupExecutor = (payload, credential, correlation, options) =>
-  executeCustomerPriceGroupResolutionWithAuthorization(payload, Redacted.value(credential), correlation, options);
+const executeAuthorizedCustomerGroup: CustomerGroupExecutor = executePriceGroupResolution;
 type PurchaseContextClientEffect = ReturnType<typeof executePricingPurchaseContextVerificationWithAuthorization>;
 type PurchaseContextClientFailure =
   PurchaseContextClientEffect extends Effect.Effect<unknown, infer Failure, unknown> ? Failure : never;
@@ -1668,6 +1667,29 @@ const samePurchaseSubjectAuthority = Schema.toEquivalence(
   PricingPurchaseContextVerificationEvidenceSchema.fields.subjectAuthority,
 );
 const sameCustomerGroupResolution = Schema.toEquivalence(PriceGroupAssignmentResolutionSchema);
+
+const isPurchasePurposeDecisionContext = (contextRef: string): boolean =>
+  contextRef.startsWith(PRICING_PURPOSE_DECISION_CONTEXT_PREFIX);
+
+/** The owner's current answer for the very purchase-purpose request this evaluation was issued for. */
+const purchasePurposeReplayed = (operationTime: string) =>
+  Effect.serviceOption(PurchasePurposeContextReplay).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () =>
+          customerContextGatewayUnavailable('A purchase-purpose context can only be replayed by its own request'),
+        onSome: ({ replay }) =>
+          replay(operationTime).pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => customerContextGatewayUnavailable('Purchase Context is no longer verified by its owner'),
+                onSome: Effect.succeed,
+              }),
+            ),
+          ),
+      }),
+    ),
+  );
 
 export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (dependencies: {
   readonly acquire: OwnerGatewayConnectionAcquire;
@@ -1790,6 +1812,29 @@ export const makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway = (
         customerContextGatewayUnavailable('Purchase Context replay request is invalid', cause),
       ),
     );
+    if (isPurchasePurposeDecisionContext(retainedRequest.purchasingContext.contextRef)) {
+      // A purchase-purpose context is replayed through Customer Context's purchase-purpose verification, by the
+      // very request that issued it (#898); the display verification cannot state it.
+      const now = yield* DateTime.now;
+      const replayed = yield* purchasePurposeReplayed(now.pipe(DateTime.formatIso));
+      const retainedPurpose = yield* Schema.decodeUnknownEffect(PricingPurchaseContextVerificationEvidenceSchema)(
+        material.evidence,
+      ).pipe(
+        Effect.mapError((cause) =>
+          customerContextGatewayUnavailable('Retained Purchase Context evidence is invalid', cause),
+        ),
+      );
+      if (
+        replayed.ownerRef !== retainedPurpose.ownerRef ||
+        replayed.ownerRevisionRef !== retainedPurpose.ownerRevisionRef ||
+        replayed.verificationRef !== retainedPurpose.verificationRef ||
+        !samePurchaseVerifiedScope(replayed.verifiedScope, retainedPurpose.verifiedScope) ||
+        !samePurchaseSubjectAuthority(replayed.subjectAuthority, retainedPurpose.subjectAuthority)
+      ) {
+        return yield* customerContextGatewayUnavailable('Purchase Context owner revision changed before publication');
+      }
+      return replayed;
+    }
     const correlation = ownerCorrelationOf(candidateRef);
     const { operationTime, raw } = yield* ownerReads.purchaseContext(
       { compositionRevision, correlation, payload: retainedRequest, phase, scope },

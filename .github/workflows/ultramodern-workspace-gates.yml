@@ -1011,10 +1011,11 @@ jobs:
           lockfile-verdict: ${{ needs.node-artifact-build.result == 'success' && 'reuse' || '' }}
 
       # The Chromium build is pinned by the Playwright version in the lockfile; its system libraries are not cached.
-      # Only warm-caches on main saves it, so parallel jobs never race to save.
+      # Only warm-caches on main saves it, so parallel jobs never race to save. The Shell's integration suites drive
+      # the same Chromium through the Cart's browser journeys, so a row that runs a Shell shard installs it too.
       - name: Restore the Playwright Chromium build
         id: playwright-cache
-        if: matrix.suite == 'browser'
+        if: matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
@@ -1024,11 +1025,11 @@ jobs:
       # packages are cached per runner image. apt reuses a cached package only when it matches the index.
       - name: Name the Chromium system-library package cache
         id: chromium-debs
-        if: matrix.suite == 'browser'
+        if: matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#')
         run: echo "key=playwright-apt-debs-$ImageOS-$ImageVersion-${{ hashFiles('app/pnpm-lock.yaml') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Chromium system-library packages
-        if: matrix.suite == 'browser'
+        if: matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/playwright-apt-debs
@@ -1036,11 +1037,11 @@ jobs:
           restore-keys: playwright-apt-debs-
 
       # The system-library install goes through apt and can take minutes on a slow mirror, so it runs in the
-      # background while the services start and the migrations run; the browser tests wait for it below.
+      # background while the services start and the migrations run; the first tests that need it wait for it below.
       - name: Install Chromium and its runtime dependencies
         id: chromium-install
         background: true
-        if: matrix.suite == 'browser'
+        if: matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#')
         timeout-minutes: 10
         working-directory: app
         env:
@@ -1271,6 +1272,10 @@ jobs:
           MODERN_PUBLIC_SITE_URL: http://localhost:8080
           ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
         run: mise exec -- pnpm active-composition:publish prove-build
+
+      # `wait` always runs, including in rows of no browser test where the install was skipped.
+      - name: Wait for the Chromium install
+        wait: chromium-install
 
       - name: Run database, RLS, Action, authorization, identity, Outbox, module-state, Shell, and Contacts integration tests, including Party Registry
         id: integration-suites
@@ -1547,10 +1552,6 @@ jobs:
           path: ${{ runner.temp }}/content-acceptance-evidence
           if-no-files-found: error
           retention-days: 90
-
-      # `wait` always runs, including on non-browser shards where the install was skipped.
-      - name: Wait for the Chromium install
-        wait: chromium-install
 
       - name: Run parallel authenticated browser tests without retries
         if: matrix.suite == 'browser'

@@ -226,6 +226,8 @@ import {
 // <generated-governed-http-handler-imports>
 import { acceptCounterpartyAccessInvitationApiLive } from './accept-counterparty-access-invitation-server.ts';
 import { addSavedAddressActionApiLive } from './add-saved-address-action-server.ts';
+import { administerCommerceQuantityRuleActionApiLive } from './administer-commerce-quantity-rule-action-server.ts';
+import { administerPurchaseCurrencyPolicyActionApiLive } from './administer-purchase-currency-policy-action-server.ts';
 import { admitCustomerGroupMembershipSnapshotActionApiLive } from './admit-customer-group-membership-snapshot-action-server.ts';
 import { applyCustomerGroupMembershipSourceActionApiLive } from './apply-customer-group-membership-source-action-server.ts';
 import { archiveCustomerGroupActionApiLive } from './archive-customer-group-action-server.ts';
@@ -310,9 +312,11 @@ import { guestAttributionStatusReadApiLive } from './guest-attribution-status-re
 import { guestDiscoverySliceBasisReadApiLive } from './guest-discovery-slice-basis-read-server.ts';
 import { guestPaymentTermsResolutionReadApiLive } from './guest-payment-terms-resolution-read-server.ts';
 import { guestStorefrontDiscoveryContextReadApiLive } from './guest-storefront-discovery-context-read-server.ts';
+import { inventoryQualifiedContextReadApiLive } from './inventory-qualified-context-read-server.ts';
 import { invoiceRecipientResolutionReadApiLive } from './invoice-recipient-resolution-read-server.ts';
 import { issueGuestSessionActionApiLive } from './issue-guest-session-action-server.ts';
 import { issueStorefrontDiscoveryProofReadApiLive } from './issue-storefront-discovery-proof-read-server.ts';
+import { issuePurchasePurposeContextReadApiLive } from './issue-purchase-purpose-context-read-server.ts';
 import { marketAffectedUseAssessmentReadApiLive } from './market-affected-use-assessment-read-server.ts';
 import { marketBootstrapPolicyCurrentReadApiLive } from './market-bootstrap-policy-current-read-server.ts';
 import { marketBootstrapResolutionReadApiLive } from './market-bootstrap-resolution-read-server.ts';
@@ -342,9 +346,12 @@ import { profileReconciliationReadReadApiLive } from './profile-reconciliation-r
 import { publicMinimumQuantityReadApiLive } from './public-minimum-quantity-read-server.ts';
 import { purchaseCurrencyPolicyCurrentReadApiLive } from './purchase-currency-policy-current-read-server.ts';
 import { purchaseCurrencyResolutionReadApiLive } from './purchase-currency-resolution-read-server.ts';
+import { purchaseCustomerGroupMembershipSetReadApiLive } from './purchase-customer-group-membership-set-read-server.ts';
 import { purchaseLimitEvaluationReadApiLive } from './purchase-limit-evaluation-read-server.ts';
 import { purchaseLimitPolicyReadReadApiLive } from './purchase-limit-policy-read-read-server.ts';
+import { purchasePriceGroupResolutionReadApiLive } from './purchase-price-group-resolution-read-server.ts';
 import { purchaseProposalBasisReadApiLive } from './purchase-proposal-basis-read-server.ts';
+import { purchasePurposePurchasingContextReadApiLive } from './purchase-purpose-purchasing-context-read-server.ts';
 import { purchasingContextResolutionReadApiLive } from './purchasing-context-resolution-read-server.ts';
 import { reactivateCustomerGroupActionApiLive } from './reactivate-customer-group-action-server.ts';
 import { reactivateCustomerProfileActionApiLive } from './reactivate-customer-profile-action-server.ts';
@@ -400,7 +407,11 @@ import { terminatePortalEnrollmentActionApiLive } from './terminate-portal-enrol
 import { triggerPurchaseApprovalActionApiLive } from './trigger-purchase-approval-action-server.ts';
 import { updateCustomerGroupActionApiLive } from './update-customer-group-action-server.ts';
 import { updateSavedAddressActionApiLive } from './update-saved-address-action-server.ts';
+import { verifyCurrencyEvidenceReadApiLive } from './verify-currency-evidence-read-server.ts';
 import { verifyEffectiveCustomerGroupMembershipSetV1ReadApiLive } from './verify-effective-customer-group-membership-set-v1-read-server.ts';
+import { verifyPaymentTermsEvidenceReadApiLive } from './verify-payment-terms-evidence-read-server.ts';
+import { verifyPurchasePurposeContextReadApiLive } from './verify-purchase-purpose-context-read-server.ts';
+import { verifyQuantityEvidenceReadApiLive } from './verify-quantity-evidence-read-server.ts';
 import { verifyRetailPurchasingSubjectCurrentV1ReadApiLive } from './verify-retail-purchasing-subject-current-v1-read-server.ts';
 // </generated-governed-http-handler-imports>
 
@@ -1456,6 +1467,8 @@ export const makeCommerceCustomerContextApiRuntime = (
     ),
     // <generated-governed-http-handler-layers>
     addSavedAddressActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    administerCommerceQuantityRuleActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    administerPurchaseCurrencyPolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     admitCustomerGroupMembershipSnapshotActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     applyCustomerGroupMembershipSourceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     archiveCustomerGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -1540,9 +1553,11 @@ export const makeCommerceCustomerContextApiRuntime = (
     guestDiscoverySliceBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestPaymentTermsResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestStorefrontDiscoveryContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    inventoryQualifiedContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     invoiceRecipientResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     issueGuestSessionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     issueStorefrontDiscoveryProofReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    issuePurchasePurposeContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketAffectedUseAssessmentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketBootstrapPolicyCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketBootstrapResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -1572,9 +1587,12 @@ export const makeCommerceCustomerContextApiRuntime = (
     publicMinimumQuantityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchaseCurrencyPolicyCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchaseCurrencyResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    purchaseCustomerGroupMembershipSetReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchaseLimitEvaluationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchaseLimitPolicyReadReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    purchasePriceGroupResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchaseProposalBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    purchasePurposePurchasingContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchasingContextResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     reactivateCustomerGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     reactivateCustomerProfileActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -1630,7 +1648,11 @@ export const makeCommerceCustomerContextApiRuntime = (
     triggerPurchaseApprovalActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     updateCustomerGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     updateSavedAddressActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    verifyCurrencyEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     verifyEffectiveCustomerGroupMembershipSetV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    verifyPaymentTermsEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    verifyPurchasePurposeContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    verifyQuantityEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     verifyRetailPurchasingSubjectCurrentV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   );

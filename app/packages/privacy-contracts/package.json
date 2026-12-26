@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     "./domain/anti-resurrection": "./src/domain/anti-resurrection.ts",
+    "./domain/cart-record-content-scopes": "./src/domain/cart-record-content-scopes.ts",
     "./domain/own-consent": "./src/domain/own-consent.ts",
     "./domain/party-reference": "./src/domain/party-reference.ts",
     "./domain/pre-verification-binding-ref": "./src/domain/pre-verification-binding-ref.ts",

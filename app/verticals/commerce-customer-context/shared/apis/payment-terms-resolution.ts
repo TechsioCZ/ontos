@@ -10,6 +10,7 @@ import {
   PaymentTermsTimestampSchema,
 } from '../domain/payment-term-contracts.ts';
 import { PaymentTermsResolutionOutcomeSchema } from '../domain/payment-terms.ts';
+import { PurchaseCandidateBindingSchema } from '../domain/purchase-candidate-binding.ts';
 
 const purchasingContextIdentifier = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 const channelId = purchasingContextIdentifier.pipe(
@@ -29,6 +30,8 @@ const storefrontId = purchasingContextIdentifier.pipe(
 export const PaymentTermsResolutionRequestSchema = Schema.Struct({
   at: PaymentTermsTimestampSchema,
   authorizationSubject: PaymentTermsAuthorizationSubjectSchema,
+  /** The pre-write purchase candidate this resolution is for; absent for a stored Cart (#1960). */
+  candidate: Schema.optionalKey(PurchaseCandidateBindingSchema),
   explicitChoice: Schema.optionalKey(PaymentTermReferenceSchema),
   profileRef: CommerceCustomerProfileRefSchema,
   purchasingContext: Schema.Struct({

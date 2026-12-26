@@ -53,6 +53,8 @@ import {
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
+import { admitPurchaseCandidateReadApiLive } from './admit-purchase-candidate-read-server.ts';
+import { confirmVoucherChoicesReadApiLive } from './confirm-voucher-choices-read-server.ts';
 import { createPromotionDraftActionApiLive } from './create-promotion-draft-action-server.ts';
 import { createPromotionSuccessorActionApiLive } from './create-promotion-successor-action-server.ts';
 import { disablePromotionActionApiLive } from './disable-promotion-action-server.ts';
@@ -67,6 +69,7 @@ import { publishPromotionActionApiLive } from './publish-promotion-action-server
 import { readPromotionPoliciesReadApiLive } from './read-promotion-policies-read-server.ts';
 import { readPromotionsReadApiLive } from './read-promotions-read-server.ts';
 import { readVouchersReadApiLive } from './read-vouchers-read-server.ts';
+import { resolveVoucherCodeReadApiLive } from './resolve-voucher-code-read-server.ts';
 import { retirePromotionActionApiLive } from './retire-promotion-action-server.ts';
 import { setBasisPolicyActionApiLive } from './set-basis-policy-action-server.ts';
 import { setCartRankingActionApiLive } from './set-cart-ranking-action-server.ts';
@@ -165,6 +168,8 @@ const promotionStaffFirstBuildLive = PromotionStaffFirstBuildLive.pipe(
 
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // <generated-governed-http-handler-layers>
+  admitPurchaseCandidateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  confirmVoucherChoicesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   createPromotionDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createPromotionSuccessorActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   disablePromotionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -179,6 +184,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   readPromotionPoliciesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   readPromotionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   readVouchersReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  resolveVoucherCodeReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   retirePromotionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   setBasisPolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   setCartRankingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

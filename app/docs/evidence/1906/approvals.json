@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "required": [
+    { "approval": "H1", "who": "Product owner", "issues": [1972, 1930, 1952, 1958, 1974, 1976, 1929, 1935, 1959, 1980, 1975], "question": "Publish the prepared comments: 30 s window (#1972), first-hop owner facts (#1930, #1952), TAX owns the buyer's VAT status (#1958), Repeat Order as a D24 composition (#1974, #1976), V2 population with Guest (#1929), Customer Configuration source (#1935), currency preference Later (#1959), diagnostics retention (#1980), PROPOSED texts (#1975)" },
+    { "approval": "H2", "who": "Product owner names the security reviewer; owners of Assortment, Pricing, TAX, Customer Context, Cart, Catalog, Promotion and Core confirm", "issues": [1930, 1952, 898, 1972, 1973, 1976, 1957, 1958, 1996, 2004], "question": "Admission inventory rows, the five customer roles (ADR-0041 no new portal capability) and the holder of commerce.tax.buyer-vat-status.declare" },
+    { "approval": "H3", "who": "Availability owner", "issues": [1954], "question": "Sign off the extended Availability contract (CART_PREPARATION, demand, evidence, verification operation)" },
+    { "approval": "H4", "who": "Product owner with the owners of Pricing, TAX and Promotion", "issues": [1957, 898, 2000], "question": "TAX may publish the GROSS basis before discount that D24 passes to Promotion, with a new Promotion to TAX admission for verification" },
+    { "approval": "H5", "who": "Product owner, Order owner", "issues": [1976, 1998, 2002], "question": "Repeat Order accepted through RepeatCartOwner and the Cart result, with the history #336 a named gap, or #336 activated" },
+    { "approval": "H6", "who": "Inventory owner", "issues": [1935, 1996, 2004], "question": "Inventory publishes the receiving operation for the Commerce context now, or E29 is accepted on contract compatibility until #877" },
+    { "approval": "H7", "who": "Owner of the Storefront API interface (ADR-0037)", "issues": [1974], "question": "Agrees to the added Cart routes, union members and problem classes" },
+    { "approval": "H8", "who": "Privacy and legal", "issues": [1978, 1980], "question": "Retention Rule values for Cart content and diagnostics, and Privacy accepts the Cart as the executor of its own measures" }
+  ],
+  "posted": []
+}

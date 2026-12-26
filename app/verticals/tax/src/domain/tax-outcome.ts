@@ -1,6 +1,6 @@
 import { Schema } from 'effect';
 
-import { TaxOutcomeSuccessSchema as BoundTaxOutcomeSuccessSchema } from '../../shared/domain/tax-kernel/tax-outcome.ts';
+import { TaxOutcomeSuccessSchema as BoundTaxOutcomeSuccessSchema } from '@app/tax-contracts/domain/tax-kernel/tax-outcome';
 import { TaxNonSuccessOutcomeSchema } from './tax-non-success-outcome.ts';
 import { taxResultFollowsFromDecision } from './tax-result.ts';
 

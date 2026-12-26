@@ -51,6 +51,9 @@
       "path": "../../packages/catalog-selection-contracts"
     },
     {
+      "path": "../../packages/inventory-contracts"
+    },
+    {
       "path": "../../packages/assortment-contracts"
     },
     {

@@ -4,7 +4,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import {
   SellerVatRegimeAtInstantRequestContractSchema,
   SellerVatRegimeAtInstantResponseContractSchema,
-} from '../domain/seller-vat-regime-contracts.ts';
+} from '@app/tax-contracts/domain/seller-vat-regime-contracts';
 
 export const SellerVatRegimeAtInstantRequestSchema = SellerVatRegimeAtInstantRequestContractSchema;
 export type SellerVatRegimeAtInstantRequest = typeof SellerVatRegimeAtInstantRequestContractSchema.Type;

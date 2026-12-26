@@ -77,8 +77,12 @@ const productType = 'commerce.catalog.product';
 const lengthDimension = 'length';
 const BATCH = 50;
 const OTHER_RECEIPT = 'another receipt';
-/** Cart's digest of an empty open-selection population: Catalog assigns a Product Type only under it. */
-const EMPTY_POPULATION = createHash('sha256').update('[]').digest('hex');
+const sha256Hex = (material: string) => createHash('sha256').update(material).digest('hex');
+/**
+ * The digest of an empty open-selection population, one page without entries: Catalog assigns a Product Type only under
+ * it.
+ */
+const EMPTY_POPULATION = sha256Hex(sha256Hex('[]'));
 
 export const CART_SELECTIONS_NEED =
   'No open Cart selection in the Demo Tenant: Catalog assigns no Product Type while any Cart holds a selection';

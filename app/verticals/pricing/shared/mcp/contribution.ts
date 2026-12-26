@@ -100,6 +100,8 @@ export const pricingMcpContribution = defineOntosMcpContribution({
     en: 'Pricing',
   },
   reads: {
+    // The signed-in customer's own first hop for a purchase candidate: never a general agent tool.
+    'admit-purchase-candidate': 'hidden',
     'commercial-fee-definition': {
       title: {
         cs: 'Definice obchodního poplatku',
@@ -153,6 +155,8 @@ export const pricingMcpContribution = defineOntosMcpContribution({
     'price-source-result-lookup': OntosMcpHidden,
     // Owner-to-owner read of the public price; never a general agent tool.
     'public-offer-price': OntosMcpHidden,
+    'purchase-purpose-pricing': 'hidden',
+    'purchase-purpose-pricing-verification': 'hidden',
     'quantity-tier-result-lookup': 'hidden',
     'quotation-result-lookup': 'hidden',
     'quotation-verification': 'hidden',

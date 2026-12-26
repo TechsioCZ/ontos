@@ -1,4 +1,5 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion, effect-native/no-sync-schema-codec, effect-native/no-unbranded-identifier-schema, effect-native/prefer-match-over-tag-switch, eslint/default-case, eslint/prefer-destructuring, react-doctor/js-cache-property-access, react-doctor/js-combine-iterations, sonarjs/too-many-break-or-continue-in-loop, typescript/array-type, typescript/consistent-return, typescript/no-unsafe-type-assertion, unicorn/no-array-reduce, unicorn/no-array-sort, unicorn/switch-case-braces -- This pure, schema-validated resolver is the explicit policy decision table; tracked in: #333; remove-when: the resolver is generated from the approved quantity-policy contract. */
+import { QuantityEvidenceSchema } from '@app/commerce-customer-context-contracts/domain/purchase-candidate-evidence';
 import { Schema } from 'effect';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
@@ -28,6 +29,7 @@ import {
   ExactPositiveCommerceQuantitySchema,
   QuantityEnvelopeSchema,
 } from './customer-commerce-policy.ts';
+import { PurchaseCandidateBindingSchema } from './purchase-candidate-binding.ts';
 import { CommerceQuantityCatalogLineRequestSchema } from './commerce-quantity-catalog-port.ts';
 import type {
   CurrentCommerceQuantityCatalogLine,
@@ -56,6 +58,8 @@ export type CommerceQuantityResolutionSubject = typeof CommerceQuantityResolutio
 
 export const CommerceQuantityResolutionRequestSchema = Schema.Struct({
   at: CustomerCommercePolicyInstantSchema,
+  /** Absent for a purchase that names a stored Cart line; present binds the answer to a pre-write candidate. */
+  candidate: Schema.optionalKey(PurchaseCandidateBindingSchema),
   lines: Schema.Array(CommerceQuantityCatalogLineRequestSchema).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   purchasingContext: CommerceQuantityPurchasingContextSchema,
   subject: CommerceQuantityResolutionSubjectSchema,
@@ -93,6 +97,8 @@ const CommerceQuantityLineEvidenceSchema = Schema.Struct({
 
 export const CommerceQuantityPermittedSchema = Schema.TaggedStruct('COMMERCE_QUANTITY_PERMITTED', {
   assignmentCompleteness: Schema.toEncoded(OwnerVerifiableSetCompletenessEvidenceSchema),
+  /** Candidate-bound evidence of this answer, present only for a candidate-bound resolution (#1950). */
+  evidence: Schema.optionalKey(QuantityEvidenceSchema),
   lines: Schema.Array(CommerceQuantityLineEvidenceSchema),
   observedAt: CustomerCommercePolicyInstantSchema,
   ruleCompleteness: Schema.toEncoded(OwnerVerifiableSetCompletenessEvidenceSchema),
@@ -100,6 +106,8 @@ export const CommerceQuantityPermittedSchema = Schema.TaggedStruct('COMMERCE_QUA
 
 const CommerceQuantityRejectedSchema = Schema.TaggedStruct('COMMERCE_QUANTITY_REJECTED', {
   actualQuantity: ExactPositiveCommerceQuantitySchema,
+  /** Candidate-bound evidence of this answer, present only for a candidate-bound resolution (#1950). */
+  evidence: Schema.optionalKey(QuantityEvidenceSchema),
   limit: ExactPositiveCommerceQuantitySchema,
   lineIds: Schema.Array(stableReference),
   reason: Schema.Literals([
@@ -137,7 +145,13 @@ const CommerceQuantityUnverifiableSchema = Schema.TaggedStruct('COMMERCE_QUANTIT
   ]),
 });
 
+/** The purchase-purpose context of the candidate is not the verified one: nothing is resolved for it (#1950). */
+const CommerceQuantityContextRefusedSchema = Schema.TaggedStruct('COMMERCE_QUANTITY_CONTEXT_REFUSED', {
+  reason: Schema.Literals(['CONTEXT_MISMATCH', 'CONTEXT_NOT_AUTHORIZED']),
+});
+
 export const CommerceQuantityResolutionOutcomeSchema = Schema.Union([
+  CommerceQuantityContextRefusedSchema,
   CommerceQuantityPermittedSchema,
   CommerceQuantityRejectedSchema,
   CommerceQuantityMissingSchema,

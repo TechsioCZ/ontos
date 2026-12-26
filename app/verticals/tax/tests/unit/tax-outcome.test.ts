@@ -5,7 +5,7 @@ import { TaxRuleMissingSchema } from '../../src/domain/tax-non-success-outcome.t
 import {
   TaxOutcomeSchema as PublishedTaxOutcomeSchema,
   TaxOutcomeSuccessSchema as PublishedTaxOutcomeSuccessSchema,
-} from '../../shared/domain/tax-kernel/tax-outcome.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-outcome';
 import { TaxOutcomeSchema, TaxOutcomeSuccessSchema } from '../../src/domain/tax-outcome.ts';
 import { TaxResultSchema } from '../../src/domain/tax-result.ts';
 import {

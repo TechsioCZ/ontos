@@ -1,0 +1,2808 @@
+{
+  "1946.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "adds a line (Guest session issued, candidate priced and verified)"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "adds a line after the four owners admitted the customer"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "admits an add on the receipt the real verification sealed from CURRENT owners"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "admits a new occurrence when every owner proves its condition and the whole candidate is priced"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "refuses a price that covers another purchase, another currency or unverified merchandise Tax"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "rejects an addition when the whole candidate cannot be priced"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-verification.test.ts",
+        "name": "reports a conflict when the Cart is no longer at the revision the candidate was based on"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence-g2.test.ts",
+        "name": "refuses the owner whose evidence belongs to another candidate",
+        "substitutes": [
+          "no composed run drives this case; the Cart owner is proven with the other owners scripted at their ports"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1946.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "creates no Cart when the first addition is refused or cannot be verified"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "keeps the Cart and its revision when a later addition is refused"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "adds an eligible product while a held one is out of stock"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "creates no Cart for a rejected first addition and none for browsing"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "lets an independent eligible addition through while a held occurrence is out of stock"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "leaves nothing in the Catalog population after a rejected first addition"
+      }
+    ],
+    "gaps": []
+  },
+  "1946.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "removes an occurrence during a Pricing and Availability outage and leaves the same empty OPEN Cart"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "removes an occurrence on a context-only receipt while every other owner is unavailable"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "removes exactly the named occurrence and leaves nothing new to judge"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "prepares no quantity for a removal, so no owner is asked about it"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "keeps the same OPEN Cart after the last removal"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "asks the owners again about the lines that remain after a removal"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "blocks the Cart that stops meeting a quantity rule"
+      }
+    ],
+    "gaps": []
+  },
+  "1946.H5": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "states a refusal to the Storefront as safe lines of the closed vocabularies only"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "keeps every secret and owner reference out of the answer and the headers"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "maps a Cart that cannot verify an owner to the fail-closed refusal"
+      },
+      {
+        "kind": "tests",
+        "suite": "reference-unit",
+        "file": "tests/unit/cart-screen.test.ts",
+        "name": "shows a partial Cart"
+      }
+    ],
+    "gaps": []
+  },
+  "1946.PO": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "adds a line after the four owners admitted the customer"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "refuses a removal of an occurrence the Cart does not hold, and any change without verified authority"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "no later owner is asked and the Cart is never written"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "stops an add of a Variant Assortment answers INELIGIBLE as a typed refusal of the product"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "rejects as unverifiable, never as success, when any one required owner is unavailable"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "writes nothing without a receipt"
+      }
+    ],
+    "gaps": []
+  },
+  "1947.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Catalog for the Cart purpose, Customer Context for the Quantity of every occurrence, and hands the Cart the references"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "treats a known invalid preparation as a rejection and an unproven one as unverifiable"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "never accepts an answer about another selection, another amount or a foreign Tenant"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps requested and resulting quantity with the owner rule when Catalog normalizes"
+      },
+      {
+        "file": "tests/unit/quantity-preparation-read.test.ts",
+        "kind": "tests",
+        "name": "returns the purpose-scoped Catalog handoff without claiming a commercial verdict",
+        "suite": "catalog-unit"
+      }
+    ],
+    "gaps": []
+  },
+  "1947.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "adds a line after the four owners admitted the customer"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "admits an add on the receipt the real verification sealed from CURRENT owners"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "opens the Cart on the first admitted addition"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "confirms an unchanged held selection and keeps the held preparation"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "never accepts an answer about another selection, another amount or a foreign Tenant"
+      }
+    ],
+    "gaps": []
+  },
+  "1947.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "never accepts an answer about another selection, another amount or a foreign Tenant"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps the pinned package revision and Set composition, never the latest"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "treats a known invalid preparation as a rejection and an unproven one as unverifiable"
+      },
+      {
+        "file": "tests/unit/configuration-selection-validator.test.ts",
+        "kind": "tests",
+        "name": "distinguishes required, duplicate, unknown, and wrong-kind choices",
+        "suite": "catalog-unit"
+      },
+      {
+        "file": "tests/unit/catalog-selection-package-unit-basis.test.ts",
+        "kind": "tests",
+        "name": "keeps required, unknown value, unknown choice and stale definition failures (#1263)",
+        "suite": "catalog-unit"
+      },
+      {
+        "file": "tests/unit/product-configuration-equivalence.test.ts",
+        "kind": "tests",
+        "name": "does not infer unchanged meaning from equal keys, values, or display labels",
+        "suite": "catalog-unit"
+      },
+      {
+        "file": "tests/unit/catalog-selection-change-impact.test.ts",
+        "kind": "tests",
+        "name": "keeps a display-only configuration revision Current with owner equivalence evidence",
+        "suite": "catalog-unit"
+      }
+    ],
+    "gaps": []
+  },
+  "1947.H1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps the pinned package revision and Set composition, never the latest"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "translates the whole Selection of a held line, the Package Option included, for Assortment and Catalog"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "has no Cart addition without an explicit Variant"
+      }
+    ],
+    "gaps": []
+  },
+  "1947.H2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "treats a known invalid preparation as a rejection and an unproven one as unverifiable"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "creates no Cart when the first addition is refused or cannot be verified"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "keeps the Cart and its revision when a later addition is refused"
+      },
+      {
+        "kind": "tests",
+        "suite": "catalog-unit",
+        "file": "tests/unit/configuration-selection-validator.test.ts",
+        "name": "distinguishes required, duplicate, unknown, and wrong-kind choices"
+      },
+      {
+        "kind": "tests",
+        "suite": "catalog-unit",
+        "file": "tests/unit/catalog-selection-package-unit-basis.test.ts",
+        "name": "keeps required, unknown value, unknown choice and stale definition failures"
+      }
+    ],
+    "gaps": []
+  },
+  "1947.H5": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "changes quantity into a new occurrence without touching the others"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "never merges two independent occurrences of the same selection"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "confirms an unchanged held selection and keeps the held preparation"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "reports a changed Unit rule as a rejection and never overwrites the held request"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps a retired selection and an unreachable Catalog apart"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "changes a Variant or a Package Option into a new occurrence"
+      }
+    ],
+    "gaps": []
+  },
+  "1948.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "translates the whole Selection of a held line, the Package Option included, for Assortment and Catalog"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Catalog for the pinned components with the workload credential and states them to Assortment"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Availability for the quantity Catalog resulted in, never the one that was asked"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps the pinned package revision and Set composition, never the latest"
+      },
+      {
+        "file": "tests/unit/set-purchase-composition.test.ts",
+        "kind": "tests",
+        "name": "evaluates the pinned top-level Set and every required component conjunctively",
+        "suite": "assortment-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "keeps a Set one purchase occurrence"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-set-product-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Assortment decision scripted at the Cart port (the owner decision is proven by its own real PostgreSQL suite)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "assortment-integration",
+        "file": "tests/integration/purchase-evidence-set-postgres.test.ts",
+        "name": "*"
+      }
+    ],
+    "gaps": []
+  },
+  "1948.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps the pinned package revision and Set composition, never the latest"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "refuses a pinned composition that is"
+      },
+      {
+        "file": "tests/integration/set-effective-revision-selection-postgres.test.ts",
+        "kind": "tests",
+        "name": "keeps effective R1 through public future R2 publication and preserves exact history, CAS and recovery",
+        "suite": "catalog-integration"
+      },
+      {
+        "file": "tests/unit/catalog-selection-package-unit-basis.test.ts",
+        "kind": "tests",
+        "name": "keeps the selected effective Set revision Current while its published successor is future",
+        "suite": "catalog-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "blocks a held Set whose pinned composition Catalog no longer confirms"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "REAL_TEST_MISSING",
+        "issue": 1948,
+        "owner": "Catalog (Set composition revisioning)",
+        "text": "a change of only the name of a Set is not asserted: the Cart compares the pinned composition revision and carries no Set name; whether a name-only edit publishes a new revision is Catalog's rule"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "Catalog (Set composition revisions and equivalence)",
+      "reason": "The Cart holds only the pinned package and Set composition revision numbers and never reads a name. Whether a name-only edit of a Set publishes a new composition revision, or is confirmed equivalent, is decided by Catalog; a test would be a Catalog test of its Set publication rules and is not a Cart behaviour. Packaged Set, a new revision with a changed component and a missing component are tested."
+    }
+  },
+  "1948.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps the pinned package revision and Set composition, never the latest"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-historical-selection-postgres.test.ts",
+        "name": "resolves each line through the Catalog call, seals the answers, and the Action honours them without a port"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-repeat-pinned-set-g2.test.ts",
+        "name": "repeats a Set only on the composition it was pinned to"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "blocks a held Set whose pinned composition Catalog no longer confirms"
+      }
+    ],
+    "gaps": []
+  },
+  "1948.H1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps the pinned package revision and Set composition, never the latest"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Catalog for the pinned components with the workload credential and states them to Assortment"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "keeps a Set one purchase occurrence"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-set-product-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Assortment decision scripted at the Cart port (the owner decision is proven by its own real PostgreSQL suite)"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1948.H3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps the pinned package revision and Set composition, never the latest"
+      },
+      {
+        "file": "tests/integration/set-effective-revision-selection-postgres.test.ts",
+        "kind": "tests",
+        "name": "keeps effective R1 through public future R2 publication and preserves exact history, CAS and recovery",
+        "suite": "catalog-integration"
+      },
+      {
+        "file": "tests/unit/catalog-selection-package-unit-basis.test.ts",
+        "kind": "tests",
+        "name": "keeps the selected effective Set revision Current while its published successor is future",
+        "suite": "catalog-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "blocks a held Set whose pinned composition Catalog no longer confirms"
+      }
+    ],
+    "gaps": []
+  },
+  "1948.H4": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "creates no approval, commitment, reservation or time, and states shipping as not determined"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-set-product-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Assortment decision scripted at the Cart port (the owner decision is proven by its own real PostgreSQL suite)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-readiness-boundaries-postgres.test.ts",
+        "name": "creates no lifecycle state, Order Acceptance"
+      }
+    ],
+    "gaps": []
+  },
+  "1949.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps an exact decimal as it is"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "never accepts an answer about another selection, another amount or a foreign Tenant"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/commerce-quantity-public-minimum.test.ts",
+        "name": "is a whole amount for a target that cannot be split"
+      },
+      {
+        "file": "tests/unit/catalog-quantity-preparation.test.ts",
+        "kind": "tests",
+        "name": "rejects a fractional package count before rounding",
+        "suite": "catalog-unit"
+      },
+      {
+        "file": "tests/unit/catalog-quantity-handoff.test.ts",
+        "kind": "tests",
+        "name": "ties converted content to prepared package count without replacing the purchase-line quantity",
+        "suite": "catalog-unit"
+      },
+      {
+        "file": "tests/unit/catalog-selection-package-unit-basis.test.ts",
+        "kind": "tests",
+        "name": "rejects missing or contradictory exact content without turning it into purchase quantity",
+        "suite": "catalog-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-no-normalization-engine.test.ts",
+        "name": "*"
+      }
+    ],
+    "gaps": []
+  },
+  "1949.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps requested and resulting quantity with the owner rule when Catalog normalizes"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "opens the Cart on the first admitted addition and holds requested and resulting quantity"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoffs.test.ts",
+        "name": "hands over every occurrence independently, with both quantities and the exact revision"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "changes a line only through Catalog Quantity Normalization and shows both quantities"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Availability for the quantity Catalog resulted in, never the one that was asked"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "hands the owners the quantity Catalog resulted in"
+      },
+      {
+        "kind": "tests",
+        "suite": "reference-unit",
+        "file": "tests/unit/cart-screen-interaction.test.ts",
+        "name": "puts the quantity the owner normalized to into the field"
+      }
+    ],
+    "gaps": []
+  },
+  "1949.H2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Availability for the quantity Catalog resulted in, never the one that was asked"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "never offers an occurrence Catalog could not prepare to the other owners with an invented quantity"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "treats a known invalid preparation as a rejection and an unproven one as unverifiable"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "refuses a resulting amount that is not a positive quantity instead of removing or defaulting it"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "hands the owners the quantity Catalog resulted in"
+      }
+    ],
+    "gaps": []
+  },
+  "1949.H5": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-no-normalization-engine.test.ts",
+        "name": "*"
+      }
+    ],
+    "gaps": []
+  },
+  "1950.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "adds a line (Guest session issued, candidate priced and verified)"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "adds a line after the four owners admitted the customer"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Catalog for the Cart purpose, Customer Context for the Quantity of every occurrence, and hands the Cart the references"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "stops the change at the Quantity owner that cannot answer"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/commerce-quantity-resolution-governed-read.test.ts",
+        "name": "the registered production factory needs a trusted seller and Storefront before it asks any owner"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-native-integration",
+        "file": "tests/integration/quantity-profile-admission-postgres.test.ts",
+        "name": "serves concrete Quantity Current over production HTTP"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "judges an edited occurrence by its new amount only",
+        "substitutes": [
+          "no composed run drives this case; the Cart owner is proven with the other owners scripted at their ports"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1950.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/commerce-quantity-resolution.test.ts",
+        "name": "aggregates split rows only for the exact equivalent Catalog Selection"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/commerce-quantity-resolution.test.ts",
+        "name": "does not pool different Variants, configurations, or set constituents"
+      },
+      {
+        "kind": "tests",
+        "suite": "context-unit",
+        "file": "tests/unit/commerce-quantity-resolution.test.ts",
+        "name": "applies one Product rule to two independently evidenced Variants without pooling them"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "never merges two independent occurrences of the same selection"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "judges an edited occurrence by its new amount only"
+      }
+    ],
+    "gaps": []
+  },
+  "1950.H5": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "blocks on each required condition on its own and keeps the others visible"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "removes an occurrence during a Pricing and Availability outage"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "blocks the Cart that stops meeting a quantity rule"
+      }
+    ],
+    "gaps": []
+  },
+  "1951.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "confirms an unchanged held selection and keeps the held preparation"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-historical-selection-postgres.test.ts",
+        "name": "resolves each line through the Catalog call, seals the answers, and the Action honours them without a port"
+      },
+      {
+        "file": "tests/unit/catalog-selection-change-impact.test.ts",
+        "kind": "tests",
+        "name": "keeps a display-only configuration revision Current with owner equivalence evidence",
+        "suite": "catalog-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/catalog-selection-change-impact.test.ts",
+        "kind": "tests",
+        "name": "invalidates an open selection when the proposed revision removes its chosen option",
+        "suite": "catalog-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/product-configuration-equivalence.test.ts",
+        "kind": "tests",
+        "name": "does not infer unchanged meaning from equal keys, values, or display labels",
+        "suite": "catalog-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "blocks a held Set whose pinned composition Catalog no longer confirms",
+        "substitutes": [
+          "Catalog scripted at the Cart port; the real Catalog change impact is proven by its own suite"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1951.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "reports a changed Unit rule as a rejection and never overwrites the held request"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps a retired selection and an unreachable Catalog apart"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps the pinned package revision and Set composition, never the latest"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "removes an occurrence during a Pricing and Availability outage"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "keeps an invalid held selection as it is"
+      }
+    ],
+    "gaps": []
+  },
+  "1951.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "asks every owner again on each read, also when nothing changed, and never moves the revision"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "blocks on each required condition on its own and keeps the others visible"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-material-outage.test.ts",
+        "name": "rolls back the Cart close and never inserts a candidate if its material hash rejects or stalls"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "answers a complete population at 1,000 entries and an explicit unavailability at 1,001"
+      },
+      {
+        "file": "tests/unit/catalog-selection-change-impact.test.ts",
+        "kind": "tests",
+        "name": "re-reads the complete Cart population and rejects a changed revision token",
+        "suite": "catalog-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/unit/catalog-selection-change-impact.test.ts",
+        "kind": "tests",
+        "name": "blocks when an affected open selection has no Current-VALID Catalog evidence",
+        "suite": "catalog-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "ignores a late answer that was given for an older occurrence",
+        "substitutes": [
+          "no composed run drives this case; the Cart owner is proven with the other owners scripted at their ports"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "conflicts a stale change and lets exactly one racing first addition open the Cart"
+      }
+    ],
+    "gaps": []
+  },
+  "1951.H4": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "removes an occurrence during a Pricing and Availability outage"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "removes exactly the named occurrence and leaves nothing new to judge"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "changes quantity into a new occurrence without touching the others"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "keeps an invalid held selection as it is"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "changes a Variant or a Package Option into a new occurrence"
+      }
+    ],
+    "gaps": []
+  },
+  "1952.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Retail and Buyer portal capabilities are granted with the test role access, not by Core at the binding (#1932/#2113)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "after the four owners admitted the customer",
+        "substitutes": [
+          "Retail and Buyer portal capabilities are granted with the test role access, not by Core at the binding (#1932/#2113)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-buyer-journey.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Retail and Buyer portal capabilities are granted with the test role access, not by Core at the binding (#1932/#2113)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "translates the whole Selection of a held line, the Package Option included"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "accepts an Assortment decision only for the exact Selection, candidate and holder it was issued for"
+      },
+      {
+        "file": "tests/unit/purchase-decision-source.test.ts",
+        "kind": "tests",
+        "name": "decides PURCHASE for a Guest, a Retail Customer and a Counterparty Buyer from their own rules",
+        "suite": "assortment-unit",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "file": "tests/integration/purchase-evidence-request-role-postgres.test.ts",
+        "kind": "tests",
+        "name": "decides a Package Option and a Configuration the same way, and keeps the rule of its Variant",
+        "suite": "assortment-integration",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "keeps a Set one purchase occurrence",
+        "substitutes": [
+          "no composed run drives this case; the Cart owner is proven with the other owners scripted at their ports"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-set-product-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Assortment decision scripted at the Cart port (the owner decision is proven by its own real PostgreSQL suite)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "assortment-integration",
+        "file": "tests/integration/purchase-decision-source-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "assortment-integration",
+        "file": "tests/integration/purchase-evidence-issuance-postgres.test.ts",
+        "name": "*"
+      }
+    ],
+    "gaps": []
+  },
+  "1952.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "is never a positive when the owner is down, stale, mismatching or was given no reference"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "rejects as unverifiable, never as success, when any one required owner is unavailable"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps a known refusal distinct from an unverifiable owner"
+      },
+      {
+        "file": "tests/unit/purchase-decision-source.test.ts",
+        "kind": "tests",
+        "name": "verifies a Retail decision: its membership proof is asked of Customer Context and a change is STALE",
+        "suite": "assortment-unit"
+      },
+      {
+        "file": "tests/unit/purchase-decision-source.test.ts",
+        "kind": "tests",
+        "name": "keeps a known denial apart from not being able to decide",
+        "suite": "assortment-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "shows an owner rule that changed after the add on the next read"
+      }
+    ],
+    "gaps": []
+  },
+  "1952.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "writes nothing without a receipt, and nothing on a receipt of another holder, change, operation or base"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "removes an occurrence on a context-only receipt while every other owner is unavailable"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "shows an owner rule that changed after the add on the next read"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "writes nothing without a receipt"
+      }
+    ],
+    "gaps": []
+  },
+  "1952.H1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "accepts an Assortment decision only for the exact Selection, candidate and holder it was issued for"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "does not credit an owner for an occurrence it did not answer for"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "lets an independent eligible addition through while a held occurrence is out of stock"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "keeps an Assortment that cannot decide a retryable 503"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "judges an edited occurrence by its new amount only"
+      }
+    ],
+    "gaps": []
+  },
+  "1952.H2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "is never a positive when the owner is down, stale, mismatching or was given no reference"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps a known refusal distinct from an unverifiable owner"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "keeps an Assortment that cannot decide a retryable 503"
+      },
+      {
+        "file": "tests/unit/set-purchase-composition.test.ts",
+        "kind": "tests",
+        "name": "rejects VISIBILITY composition attempts before invoking the constituent resolver",
+        "suite": "assortment-unit"
+      },
+      {
+        "file": "tests/unit/purchase-decision-source.test.ts",
+        "kind": "tests",
+        "name": "answers INDETERMINATE, never ELIGIBLE, when a required owner cannot answer",
+        "suite": "assortment-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence-g2.test.ts",
+        "name": "takes no PURCHASE statement that is a visibility one"
+      }
+    ],
+    "gaps": []
+  },
+  "1952.H3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "accepts an Assortment decision only for the exact Selection, candidate and holder it was issued for"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "is never a positive when the owner is down, stale, mismatching or was given no reference"
+      },
+      {
+        "file": "tests/unit/purchase-decision-source.test.ts",
+        "kind": "tests",
+        "name": "verifies an issued PURCHASE evidence by re-asking its own proofs, without a quantity or a context",
+        "suite": "assortment-unit"
+      },
+      {
+        "file": "tests/unit/set-purchase-composition.test.ts",
+        "kind": "tests",
+        "name": "rejects a composition source that does not exactly match the request pinned revision",
+        "suite": "assortment-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "assortment-integration",
+        "file": "tests/integration/purchase-evidence-set-postgres.test.ts",
+        "name": "*"
+      }
+    ],
+    "gaps": []
+  },
+  "1952.H4": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "lets an independent eligible addition through while a held occurrence is out of stock"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "blocks on each required condition on its own and keeps the others visible"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "states a refusal to the Storefront as safe lines of the closed vocabularies only"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "marks a held Set that Assortment now refuses"
+      }
+    ],
+    "gaps": []
+  },
+  "1952.H5": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Retail and Buyer portal capabilities are granted with the test role access, not by Core at the binding (#1932/#2113)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "after the four owners admitted the customer",
+        "substitutes": [
+          "Retail and Buyer portal capabilities are granted with the test role access, not by Core at the binding (#1932/#2113)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-buyer-journey.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Retail and Buyer portal capabilities are granted with the test role access, not by Core at the binding (#1932/#2113)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-fixtures.test.ts",
+        "name": "makes a Variant purchasable with a price, stock and a PURCHASE rule its owners read back",
+        "substitutes": [
+          "Retail and Buyer portal capabilities are granted with the test role access, not by Core at the binding (#1932/#2113)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "keeps a Set one purchase occurrence",
+        "substitutes": [
+          "no composed run drives this case; the Cart owner is proven with the other owners scripted at their ports"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-set-product-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Assortment decision scripted at the Cart port (the owner decision is proven by its own real PostgreSQL suite)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "assortment-integration",
+        "file": "tests/integration/purchase-evidence-set-postgres.test.ts",
+        "name": "*"
+      }
+    ],
+    "gaps": []
+  },
+  "1952.PO": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "accepts an Assortment decision only for the exact Selection, candidate and holder it was issued for"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "is never a positive when the owner is down, stale, mismatching or was given no reference"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*"
+      },
+      {
+        "file": "tests/unit/purchase-decision-source.test.ts",
+        "kind": "tests",
+        "name": "rejects a subject whose owner states another one, and a trusted context of another seller",
+        "suite": "assortment-unit"
+      },
+      {
+        "file": "tests/unit/purchase-decision-source.test.ts",
+        "kind": "tests",
+        "name": "does not let a rule of another selection decide this one",
+        "suite": "assortment-unit"
+      },
+      {
+        "file": "tests/unit/purchase-decision-source.test.ts",
+        "kind": "tests",
+        "name": "composes a Set from the Set itself and every required component in one context",
+        "suite": "assortment-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "assortment-integration",
+        "file": "tests/integration/purchase-decision-source-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "assortment-integration",
+        "file": "tests/integration/purchase-evidence-issuance-postgres.test.ts",
+        "name": "*"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "OWNER_DECISION",
+        "issue": 1952,
+        "owner": "product owner (HITL)",
+        "text": "the new operation admission needs the owner's approval (approvals H1/H2 of 1906 name #1952; none posted yet)"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "Product owner and security reviewer (approvals H1/H2 of #1906)",
+      "issue": 1906,
+      "reason": "The admission of the new Assortment operation is an owner decision (approvals H1 and H2 of #1906 name #1952) and no approval is posted; a decision cannot be tested. What can be tested is: Assortment decides, stores and re-verifies the PURCHASE evidence for a Guest, Retail Customer and Buyer over real PostgreSQL, and the Cart accepts it only for the exact selection, candidate and holder."
+    }
+  },
+  "1952.PO2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "rejects as unverifiable, never as success, when any one required owner is unavailable"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps a known refusal distinct from an unverifiable owner"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "creates no Cart when the first addition is refused or cannot be verified"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "keeps the Cart and its revision when a later addition is refused"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Catalog for the pinned components with the workload credential and states them to Assortment"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "marks a held Set that Assortment now refuses"
+      }
+    ],
+    "gaps": []
+  },
+  "1953.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Catalog for the pinned components with the workload credential and states them to Assortment"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "refuses a pinned composition that is"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps the pinned package revision and Set composition, never the latest"
+      },
+      {
+        "file": "tests/unit/set-purchase-composition.test.ts",
+        "kind": "tests",
+        "name": "rejects VISIBILITY composition attempts before invoking the constituent resolver",
+        "suite": "assortment-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "assortment-integration",
+        "file": "tests/integration/purchase-evidence-set-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-set-product-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Assortment decision scripted at the Cart port (the owner decision is proven by its own real PostgreSQL suite)"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1953.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps a known refusal distinct from an unverifiable owner"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "blocks on each required condition on its own and keeps the others visible"
+      },
+      {
+        "file": "tests/unit/set-purchase-composition.test.ts",
+        "kind": "tests",
+        "name": "evaluates the pinned top-level Set and every required component conjunctively",
+        "suite": "assortment-unit"
+      },
+      {
+        "file": "tests/unit/set-purchase-composition.test.ts",
+        "kind": "tests",
+        "name": "returns INDETERMINATE only after all constituents are evaluated when no deny exists",
+        "suite": "assortment-unit"
+      },
+      {
+        "file": "tests/unit/set-purchase-composition.test.ts",
+        "kind": "tests",
+        "name": "short-circuits on an authoritative INELIGIBLE without fabricating sibling decisions",
+        "suite": "assortment-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "takes the Set outcome of Assortment as it is"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "marks a held Set that Assortment now refuses"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-set-product-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Assortment decision scripted at the Cart port (the owner decision is proven by its own real PostgreSQL suite)"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1953.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "states a refusal to the Storefront as safe lines of the closed vocabularies only"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-set-product-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Assortment decision scripted at the Cart port (the owner decision is proven by its own real PostgreSQL suite)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "blocks a held Set whose pinned composition Catalog no longer confirms"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "shows an owner rule that changed after the add on the next read"
+      }
+    ],
+    "gaps": []
+  },
+  "1953.H1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Catalog for the pinned components with the workload credential and states them to Assortment"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps the pinned package revision and Set composition, never the latest"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "keeps a Set one purchase occurrence"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-set-product-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Assortment decision scripted at the Cart port (the owner decision is proven by its own real PostgreSQL suite)"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1953.H2": {
+    "evidence": [
+      {
+        "file": "tests/unit/set-purchase-composition.test.ts",
+        "kind": "tests",
+        "name": "evaluates the pinned top-level Set and every required component conjunctively",
+        "suite": "assortment-unit"
+      },
+      {
+        "file": "tests/unit/purchase-decision-source.test.ts",
+        "kind": "tests",
+        "name": "composes a Set from the Set itself and every required component in one context",
+        "suite": "assortment-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "takes the Set outcome of Assortment as it is"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-set-product-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Assortment decision scripted at the Cart port (the owner decision is proven by its own real PostgreSQL suite)"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1953.H3": {
+    "evidence": [
+      {
+        "file": "tests/unit/set-purchase-composition.test.ts",
+        "kind": "tests",
+        "name": "rejects a valid-looking constituent decision that carries sibling evidence",
+        "suite": "assortment-unit"
+      },
+      {
+        "file": "tests/unit/set-purchase-composition.test.ts",
+        "kind": "tests",
+        "name": "short-circuits on an authoritative INELIGIBLE without fabricating sibling decisions",
+        "suite": "assortment-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "assortment-integration",
+        "file": "tests/integration/purchase-evidence-set-postgres.test.ts",
+        "name": "*"
+      }
+    ],
+    "gaps": []
+  },
+  "1953.H4": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "keeps the Cart and its revision when a later addition is refused"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "blocks on each required condition on its own and keeps the others visible"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-set-product-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Assortment decision scripted at the Cart port (the owner decision is proven by its own real PostgreSQL suite)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "marks a held Set that Assortment now refuses"
+      }
+    ],
+    "gaps": []
+  },
+  "1953.H5": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-set-product-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Assortment decision scripted at the Cart port (the owner decision is proven by its own real PostgreSQL suite)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "assortment-integration",
+        "file": "tests/integration/purchase-evidence-set-postgres.test.ts",
+        "name": "*"
+      }
+    ],
+    "gaps": []
+  },
+  "1954.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "after the four owners admitted the customer"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "reads an empty Cart, adds a line"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-buyer-journey.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "takes Availability over the summed demand of the occurrences of one Selection, and nothing else"
+      },
+      {
+        "file": "tests/integration/availability-cart-evidence-postgres.test.ts",
+        "kind": "tests",
+        "name": "binds the five acceptance rows through the issue and verify Reads for a",
+        "suite": "availability-integration",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-guest.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-signed-in.test.ts",
+        "name": "*"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "OWNER_DECISION",
+        "issue": 1954,
+        "owner": "Availability owner",
+        "text": "the extended Availability contract (CART_PREPARATION) needs the Availability owner's sign-off, approval H3 not posted"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "Availability owner (approval H3 of #1906)",
+      "issue": 1954,
+      "reason": "The sign-off of the extended Availability contract (CART_PREPARATION, demand, evidence, verification operation) is the Availability owner's decision and approval H3 is not posted; a sign-off cannot be tested. What can be tested is: Availability evaluates and verifies the summed demand over real PostgreSQL, the Cart consumes it, and the composed Guest, Retail and Buyer runs."
+    }
+  },
+  "1954.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "takes Availability over the summed demand of the occurrences of one Selection, and nothing else"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "sums decimal demand exactly"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Availability for the quantity Catalog resulted in, never the one that was asked"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps requested and resulting quantity with the owner rule when Catalog normalizes"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "changes quantity into a new occurrence without touching the others"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "never merges two independent occurrences of the same selection"
+      },
+      {
+        "file": "tests/unit/availability-cart-preparation.test.ts",
+        "kind": "tests",
+        "name": "evaluates the whole summed quantity of independent occurrences and never each of them alone",
+        "suite": "availability-unit"
+      },
+      {
+        "file": "tests/unit/availability-cart-preparation.test.ts",
+        "kind": "tests",
+        "name": "decides the five acceptance rows of the summed demand for Guest, Retail and Counterparty",
+        "suite": "availability-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence-g2.test.ts",
+        "name": "sums 3 + 3 of one Selection"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence-g2.test.ts",
+        "name": "does not pool a Package Option or a Set"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "judges an edited occurrence by its new amount only"
+      }
+    ],
+    "gaps": []
+  },
+  "1954.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "reads no stock statement into an Availability outcome that is none"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "takes Availability over the summed demand of the occurrences of one Selection, and nothing else"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps a known refusal distinct from an unverifiable owner"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "rejects as unverifiable, never as success, when any one required owner is unavailable"
+      },
+      {
+        "file": "tests/unit/availability-cart-preparation.test.ts",
+        "kind": "tests",
+        "name": "distinguishes a known shortage from evidence it cannot verify",
+        "suite": "availability-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-readiness-boundaries-postgres.test.ts",
+        "name": "creates no lifecycle state, Order Acceptance"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "keeps the Cart and its revision when a later addition is refused"
+      }
+    ],
+    "gaps": []
+  },
+  "1954.H1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "admits a new occurrence when every owner proves its condition and the whole candidate is priced"
+      },
+      {
+        "file": "tests/unit/availability-cart-preparation.test.ts",
+        "kind": "tests",
+        "name": "decides the five acceptance rows of the summed demand for Guest, Retail and Counterparty",
+        "suite": "availability-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence-g2.test.ts",
+        "name": "judges the five rows of the demand table"
+      }
+    ],
+    "gaps": []
+  },
+  "1954.H2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "keeps the Cart and its revision when a later addition is refused"
+      },
+      {
+        "file": "tests/unit/availability-cart-preparation.test.ts",
+        "kind": "tests",
+        "name": "decides the five acceptance rows of the summed demand for Guest, Retail and Counterparty",
+        "suite": "availability-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence-g2.test.ts",
+        "name": "judges the five rows of the demand table"
+      }
+    ],
+    "gaps": []
+  },
+  "1954.H3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "creates no Cart when the first addition is refused or cannot be verified"
+      },
+      {
+        "file": "tests/unit/availability-cart-preparation.test.ts",
+        "kind": "tests",
+        "name": "decides the five acceptance rows of the summed demand for Guest, Retail and Counterparty",
+        "suite": "availability-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence-g2.test.ts",
+        "name": "judges the five rows of the demand table"
+      }
+    ],
+    "gaps": []
+  },
+  "1954.H5": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "lets an independent eligible addition through while a held occurrence is out of stock"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "blocks on each required condition on its own and keeps the others visible"
+      },
+      {
+        "file": "tests/unit/availability-cart-preparation.test.ts",
+        "kind": "tests",
+        "name": "decides the five acceptance rows of the summed demand for Guest, Retail and Counterparty",
+        "suite": "availability-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence-g2.test.ts",
+        "name": "judges the five rows of the demand table"
+      },
+      {
+        "kind": "tests",
+        "suite": "reference-unit",
+        "file": "tests/unit/cart-screen-interaction.test.ts",
+        "name": "continues only on a verified Cart without blockers"
+      },
+      {
+        "kind": "tests",
+        "suite": "reference-unit",
+        "file": "tests/unit/cart-screen.test.ts",
+        "name": "shows a partial Cart"
+      }
+    ],
+    "gaps": []
+  },
+  "1954.H6": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "after the four owners admitted the customer"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "reads an empty Cart, adds a line"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-buyer-journey.test.ts",
+        "name": "*"
+      },
+      {
+        "file": "tests/integration/availability-cart-evidence-postgres.test.ts",
+        "kind": "tests",
+        "name": "binds the five acceptance rows through the issue and verify Reads for a",
+        "suite": "availability-integration",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence-g2.test.ts",
+        "name": "sums 3 + 3 of one Selection",
+        "substitutes": [
+          "no composed run drives this case; the Cart owner is proven with the other owners scripted at their ports"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence-g2.test.ts",
+        "name": "does not pool a Package Option or a Set",
+        "substitutes": [
+          "no composed run drives this case; the Cart owner is proven with the other owners scripted at their ports"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1954.PO": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "takes Availability over the summed demand of the occurrences of one Selection, and nothing else"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "reads no stock statement into an Availability outcome that is none"
+      },
+      {
+        "file": "tests/integration/availability-cart-evidence-postgres.test.ts",
+        "kind": "tests",
+        "name": "refuses a reference of another candidate, operation, holder or Tenant and one that has ended",
+        "suite": "availability-integration"
+      },
+      {
+        "file": "tests/unit/availability-cart-first-hop-guards.test.ts",
+        "kind": "tests",
+        "name": "refuses a caller that is not the Cart before any read",
+        "suite": "availability-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence-g2.test.ts",
+        "name": "judges the five rows of the demand table"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "OWNER_DECISION",
+        "issue": 1954,
+        "owner": "Availability owner",
+        "text": "the owner contract extension needs the Availability owner's sign-off, approval H3 not posted"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "Availability owner (approval H3 of #1906)",
+      "issue": 1954,
+      "reason": "The sign-off of the extended Availability contract is the Availability owner's decision and approval H3 is not posted; a sign-off cannot be tested. Tested: evidence of another amount, subject or an informational READ operation is refused at the Cart, and a stale decision is not accepted."
+    }
+  },
+  "1954.PO2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "rejects as unverifiable, never as success, when any one required owner is unavailable"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps a known refusal distinct from an unverifiable owner"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence.test.ts",
+        "name": "takes Availability over the summed demand of the occurrences of one Selection, and nothing else"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "creates no Cart when the first addition is refused or cannot be verified"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "blocks the Cart that stops meeting a quantity rule"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "marks a held Set that Assortment now refuses"
+      }
+    ],
+    "gaps": []
+  },
+  "1955.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps a known refusal distinct from an unverifiable owner"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps a retired selection and an unreachable Catalog apart"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "reports a changed Unit rule as a rejection and never overwrites the held request"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "never accepts an answer about another selection, another amount or a foreign Tenant"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "conflicts a stale change and lets exactly one racing first addition open the Cart"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "is a conflict, never an entry, when the Cart says the revision moved"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "ignores a late answer that was given for an older occurrence"
+      }
+    ],
+    "gaps": []
+  },
+  "1955.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-price-reconfirmation.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "requires the customer to reconfirm a price that went up, and one that went down"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "ignores the previous terms the edge claims and asks Pricing about the Cart"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "never takes a classification of other terms than the held ones"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "asks for the reconfirmation again once an accepted Quotation is no longer valid"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-wave2b-fixes-postgres.test.ts",
+        "name": "does not confirm a price on an expired Cart"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "confirms the price terms the caller saw, at the revision it saw"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-guest.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-signed-in.test.ts",
+        "name": "*"
+      },
+      {
+        "file": "tests/unit/price-reconfirmation.test.ts",
+        "kind": "tests",
+        "name": "requires confirmation when one line rises and another falls by the same amount",
+        "suite": "pricing-contracts-unit"
+      },
+      {
+        "file": "tests/unit/price-reconfirmation.test.ts",
+        "kind": "tests",
+        "name": "fails closed when the comparison is unverifiable or the retained Quotation has expired",
+        "suite": "pricing-contracts-unit"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "REAL_TEST_MISSING",
+        "issue": 1955,
+        "owner": "Pricing Quotation / Checkout #2134",
+        "text": "a valid Pricing Quotation is not driven in the composed runs, and the handing of the confirmed terms to Checkout (#2134) is not asserted in the Cart suites"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "Pricing (Quotation) and Checkout #2134",
+      "issue": 2134,
+      "reason": "A composed run with a valid exact-matching Quotation needs Pricing to issue a Quotation to a Guest or Retail holder, which the composed world does not provide; the hand-over of the confirmed terms is consumed by Checkout (#2134), outside E29. Both directions of the reconfirmation, an expired Quotation and the binding of the consent to the shown terms are tested at the Cart and at Pricing."
+    }
+  },
+  "1955.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "answers a retried invocation from what it committed, without judging again or a second effect"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-lost-reply-guest.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-lost-reply-retail.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "never forwards on a record the Cart could not answer"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "maps a Cart that cannot verify an owner to the fail-closed refusal, never to a success"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "shows a recovered owner as a new usable result"
+      }
+    ],
+    "gaps": []
+  },
+  "1955.H3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-price-reconfirmation.test.ts",
+        "name": "needs confirmation when the proposed price goes up and when it goes down"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-price-reconfirmation.test.ts",
+        "name": "does not take a mixed change with the same total for consent"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-price-reconfirmation.test.ts",
+        "name": "needs nothing for unchanged terms and keeps a guaranteed Quotation without asking"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "asks for the reconfirmation again once an accepted Quotation is no longer valid"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-guest.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-signed-in.test.ts",
+        "name": "*"
+      },
+      {
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "kind": "tests",
+        "name": "keeps the quoted price while the price list moves, and states the retained guarantee itself",
+        "suite": "pricing-unit"
+      }
+    ],
+    "gaps": [
+      {
+        "class": "REAL_TEST_MISSING",
+        "issue": 1955,
+        "owner": "Pricing (Quotation)",
+        "text": "a valid exact-matching Quotation is not driven in the composed runs"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "owner": "Pricing (Quotation)",
+      "reason": "A composed run needs Pricing to issue a valid Quotation to the holder, which the composed world does not provide. Reconfirmation in both directions, a guaranteed Quotation kept without asking and an expired one are tested at the Cart and at Pricing."
+    }
+  },
+  "1955.H5": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "blocks on each required condition on its own and keeps the others visible"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-price-reconfirmation.test.ts",
+        "name": "keeps a Cart with an unconfirmed price change out of Checkout whatever else holds"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "changes one input of shared evidence"
+      }
+    ],
+    "gaps": []
+  },
+  "1955.PO": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "blocks on each required condition on its own and keeps the others visible"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-price-reconfirmation.test.ts",
+        "name": "blocks on a comparison Pricing could not make, and on a missing current price"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "reports a changed Unit rule as a rejection and never overwrites the held request"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-read-asks-again-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "marks a held Set that Assortment now refuses"
+      }
+    ],
+    "gaps": []
+  },
+  "1956.B1": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "is ready only for a non-empty OPEN Cart with every current result"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "is not ready when authority is not current, and unverifiable authority is not a rejection"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "compares the currency the owner resolved with the currency Pricing priced in"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-buyer-journey.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Retail and Buyer portal capabilities are granted with the test role access, not by Core at the binding (#1932/#2113)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Retail and Buyer portal capabilities are granted with the test role access, not by Core at the binding (#1932/#2113)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-guest.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Retail and Buyer portal capabilities are granted with the test role access, not by Core at the binding (#1932/#2113)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-signed-in.test.ts",
+        "name": "*",
+        "substitutes": [
+          "Retail and Buyer portal capabilities are granted with the test role access, not by Core at the binding (#1932/#2113)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "changes one input of shared evidence"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "states readiness as a state and blockers of a closed vocabulary"
+      }
+    ],
+    "gaps": []
+  },
+  "1956.B2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "blocks on each required condition on its own and keeps the others visible"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "asks nothing of a Payment Term or delivery the customer has not chosen"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "treats merchandise Tax that is not verified as a retryable readiness blocker"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "refuses a price that covers another purchase, another currency or unverified merchandise Tax"
+      },
+      {
+        "file": "tests/unit/tax-public-evaluation-remediation.test.ts",
+        "kind": "tests",
+        "name": "does not present a determined Tax from caller-supplied facts as verified merchandise Tax",
+        "suite": "tax-unit"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "changes one input of shared evidence"
+      }
+    ],
+    "gaps": []
+  },
+  "1956.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-wave2b-fixes-postgres.test.ts",
+        "name": "hands over only the revision its Checkout decision was made on"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "is a conflict, never an entry, when the Cart says the revision moved"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "allows entry only for a Cart that is ready on the evidence the owners verified now"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "states what blocks a Cart that is not ready, and changes nothing"
+      }
+    ],
+    "gaps": []
+  },
+  "1956.H5": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "states what blocks a Cart that is not ready, and changes nothing"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "is ready only for a non-empty OPEN Cart with every current result"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-readiness-boundaries-postgres.test.ts",
+        "name": "creates no lifecycle state, Order Acceptance"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-judgement-g2.test.ts",
+        "name": "states readiness as a state and blockers of a closed vocabulary"
+      }
+    ],
+    "gaps": []
+  },
+  "1956.PO": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "reference-unit",
+        "file": "tests/unit/cart-screen-interaction.test.ts",
+        "name": "continues only on a verified Cart without blockers",
+        "substitutes": [
+          "browser level not driven for this bullet; the Storefront reference unit tests drive the UI, the Cart edge and owner tests the backend; the browser journeys I1 (Guest Cart cycle to READY) and I3 (price change holds Continue back) are mapped to #1997 and #2000"
+        ]
+      }
+    ],
+    "gaps": [],
+    "level": "OWNER_TEST"
+  }
+}

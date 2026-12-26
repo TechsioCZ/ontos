@@ -12,7 +12,9 @@ import { profileReactivationEligibilityEvaluatorFactoryLive } from '../src/integ
 import { profileCounterpartyRoleEligibilityResolverFactoryLive } from '../src/profile-counterparty-role-eligibility.ts';
 import { partyRegistryGuestResolverFactoryLive } from '../src/integrations/party-registry-guest-resolver.ts';
 import { partyRegistryRetailPartyResolverFactoryLive } from '../src/integrations/party-registry-retail-party-resolver.ts';
-import { unavailableHistoryActionOwnerPorts, RepeatCartOwner } from '../shared/domain/history-action-ports.ts';
+import { CustomerHistoryPortsService, unavailableCustomerHistoryPorts } from '../shared/domain/history-ports.ts';
+import { verifiedRepeatCartOwnerLive } from '../src/integrations/repeat-cart-owner-verified.ts';
+import { repeatCartPreparationLive } from '../src/integrations/repeat-cart-preparation.ts';
 import { applicationCompositionMarketReferenceOwnerDeploymentStateAuthorityLive } from './application-composition-market-reference-owner-authority.ts';
 import {
   pricingPurchaseContextOwnerAuthorityUnavailableLive,
@@ -51,8 +53,14 @@ const unavailablePurchaseCurrencyPurchasingContextPortLive = Layer.succeed(
   PurchaseCurrencyPurchasingContextPort,
   unavailablePurchaseCurrencyPurchasingContextPort(),
 );
-const unavailableHistoryActionOwners = unavailableHistoryActionOwnerPorts();
-const unavailableRepeatCartOwnerLive = Layer.succeed(RepeatCartOwner, unavailableHistoryActionOwners.carts);
+/**
+ * The customer history ports in production: every owner of a record stays unavailable (Order history is another
+ * owner's, #336), except the Cart preparation, which leaves each line to the Cart's own verification of the repeat.
+ */
+const customerHistoryPortsLive = Layer.succeed(CustomerHistoryPortsService, {
+  ...unavailableCustomerHistoryPorts(),
+  cart: repeatCartPreparationLive,
+});
 
 /**
  * The owner authority of Pricing's purchase-context verification in production: unavailable, because no owner-backed
@@ -72,7 +80,8 @@ export const commerceCustomerContextProductionExternalPortsLive = Layer.mergeAll
   // The invitation message's original address, company display name and claim link (#1405); unsupplied releases nothing.
   counterpartyInvitationMessageFactsLive,
   unavailablePurchaseCurrencyPurchasingContextPortLive,
-  unavailableRepeatCartOwnerLive,
+  verifiedRepeatCartOwnerLive,
+  customerHistoryPortsLive,
   applicationCompositionMarketReferenceOwnerDeploymentStateAuthorityLive,
   commerceCustomerContextProductionPricingAuthorityLive,
 );

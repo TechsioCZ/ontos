@@ -244,8 +244,8 @@ it('recognizes only the search POST and reserves the path segment', () => {
     ),
   ).toBe(false);
   expect(asksForSearch(new Request(`${url}ing`, { headers: request().headers, method: 'POST' }))).toBe(false);
-  expect(exemptionOf({ reservedPaths: [] }, '/search')).toBe('RESERVED');
-  expect(exemptionOf({ reservedPaths: [] }, '/searching')).toBe('NONE');
+  expect(exemptionOf({ d24: { channel: 'B2C' }, reservedPaths: [] }, '/search')).toBe('RESERVED');
+  expect(exemptionOf({ d24: { channel: 'B2C' }, reservedPaths: [] }, '/searching')).toBe('NONE');
 });
 it.effect('blocks cross-site search before calling the API', () =>
   Effect.gen(function* check() {

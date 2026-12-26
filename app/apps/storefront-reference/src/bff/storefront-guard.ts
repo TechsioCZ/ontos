@@ -13,6 +13,7 @@ import {
   sessionOfCookie,
 } from '@app/storefront-foundation/bff';
 import { pageBudgetExceeded } from '@app/storefront-foundation/d24';
+import { b2bProductRouteOf } from '@app/storefront-foundation/host';
 import { StorefrontDeployment } from '@app/storefront-foundation/host/deployment';
 import type { StorefrontDeploymentProfile } from '@app/storefront-foundation/host';
 import { Effect, Exit, Option, Ref, Schema } from 'effect';
@@ -123,7 +124,9 @@ type Exemption = typeof ExemptionSchema.Type;
 
 /** Which of the framework's own paths, or of the deployment's reserved ones, a path is. */
 export const exemptionOf = (
-  profile: Pick<StorefrontDeploymentProfile, 'reservedPaths'>,
+  profile: Pick<StorefrontDeploymentProfile, 'reservedPaths'> & {
+    readonly d24: Pick<StorefrontDeploymentProfile['d24'], 'channel'>;
+  },
   pathname: string,
 ): Exemption => {
   if (
@@ -132,9 +135,11 @@ export const exemptionOf = (
   ) {
     return 'ASSET';
   }
-  return [CATEGORY_PATH, SEARCH_PATH, ...profile.reservedPaths].some(
-    (reserved) => pathname === reserved || pathname.startsWith(`${reserved}/`),
-  )
+  // The B2B product page is the application's own address, not one the address authority decides.
+  return b2bProductRouteOf(profile, pathname).kind === 'SERVED' ||
+    [CATEGORY_PATH, SEARCH_PATH, ...profile.reservedPaths].some(
+      (reserved) => pathname === reserved || pathname.startsWith(`${reserved}/`),
+    )
     ? 'RESERVED'
     : 'NONE';
 };

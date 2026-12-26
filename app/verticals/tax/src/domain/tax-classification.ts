@@ -1,8 +1,8 @@
 import { Array as Arr, Match, Order, Result, pipe } from 'effect';
 import type { NonEmptyReadonlyArray } from 'effect/Array';
 
-import { isSameCatalogSelection } from '../../shared/domain/tax-kernel/purchase-binding.ts';
-import type { CatalogSelection } from '../../shared/domain/tax-kernel/purchase-binding.ts';
+import { isSameCatalogSelection } from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
+import type { CatalogSelection } from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
 import { taxNotEstablishedOutcome } from './tax-non-success-outcome.ts';
 import type { TaxNotEstablishedOutcome, TaxStateIndeterminate } from './tax-non-success-outcome.ts';
 import type {
@@ -11,20 +11,20 @@ import type {
   TaxClassification,
   TaxClassificationCode,
   TaxClassificationInput,
-} from '../../shared/domain/tax-kernel/tax-classification.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-classification';
 
-import { TaxClassificationCodeSchema } from '../../shared/domain/tax-kernel/tax-classification.ts';
+import { TaxClassificationCodeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-classification';
 
 export {
   TaxClassificationCodeSchema,
   TaxClassificationInputSchema,
-} from '../../shared/domain/tax-kernel/tax-classification.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-classification';
 export type {
   CatalogTaxEvidence,
   CurrentCatalogTaxEvidence,
   TaxClassification,
   TaxClassificationInput,
-} from '../../shared/domain/tax-kernel/tax-classification.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-classification';
 
 /** What a Tax-owned interpretation may see: the exact selection and its verified material evidence only (#926 F7). */
 export interface TaxClassificationBasis {

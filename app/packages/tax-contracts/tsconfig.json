@@ -14,6 +14,8 @@
   "include": ["src"],
   "references": [
     { "path": "../core-runtime" },
-    { "path": "../shared-contracts" }
+    { "path": "../shared-contracts" },
+    { "path": "../pricing-contracts" },
+    { "path": "../commerce-customer-context-contracts" }
   ]
 }

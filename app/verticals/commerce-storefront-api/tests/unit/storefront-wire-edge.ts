@@ -128,7 +128,11 @@ const routeLimitsOf = (deadlineMillis: number, addressAttempts?: number) =>
 interface WireOptions {
   readonly addressAttempts?: number;
   readonly deadlineMillis?: number;
+  /** More deployment configuration of the edge, beside the fixed one (an operator switch of a route). */
+  readonly environment?: Readonly<Record<string, string>>;
   readonly exchange?: (audience: string, legalEntityScope: string | undefined) => Response | null;
+  /** The storefront application the access token names; a Cart scope needs its Storefront id to be a UUID. */
+  readonly holder?: typeof client;
   /** The Channels the Registry states as published to anyone; it states none by default. */
   readonly publicPublicationChannels?: readonly ('B2B' | 'B2C')[];
 }
@@ -202,7 +206,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
           .setJti(jti)
           .sign(privateKey),
     );
-  const bearer = yield* bearerFor(client, '60000000-0000-4000-8000-000000000001');
+  const bearer = yield* bearerFor(options.holder ?? client, '60000000-0000-4000-8000-000000000001');
 
   const calls: OwnerRequest[] = [];
   /** Every credential the edge asked Shell for, as it asked. */
@@ -261,6 +265,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
 
   const runtime = makeRuntime(hostLive);
   const environment = ConfigProvider.fromUnknown({
+    ...options.environment,
     ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: portalBaseUrl,
     ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
     ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,

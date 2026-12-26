@@ -179,6 +179,7 @@ import type {
   LoadActionCommittedReplyInput,
 } from './repository.ts';
 import { recordFailedActionRequest } from './request-record.ts';
+import { requestIdentityOf } from './request-identity.ts';
 import {
   ActionRepository,
   computeActionRequestHash,
@@ -1988,7 +1989,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           try: () =>
             computeActionRequestHash({
               actionKey: input.registration.descriptor.actionKey,
-              normalizedPayload,
+              normalizedPayload: requestIdentityOf(input.registration.descriptor.payloadSchema, normalizedPayload),
               owningModuleKey: input.registration.descriptor.owningModuleKey,
               principal,
               schemaVersion: input.registration.descriptor.schemaVersion,

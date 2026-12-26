@@ -5,8 +5,8 @@ import { Effect, Option } from 'effect';
 import {
   InventoryBackendConfigurationCurrentRequestSchema,
   InventoryBackendConfigurationCurrentResponseSchema,
-} from '../../shared/apis/inventory-backend-configuration-current.ts';
-import type { InventoryBackendConfigurationCurrentRequest } from '../../shared/apis/inventory-backend-configuration-current.ts';
+} from '@app/inventory-contracts/inventory-backend-configuration-current';
+import type { InventoryBackendConfigurationCurrentRequest } from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { InventoryBackendConfigurationPersistenceUnavailable } from '../../shared/domain/inventory-backend-configuration-persistence-unavailable.ts';
 import { inventoryBackendConfigurationPersistenceForScope } from '../persistence/inventory-backend-configuration-repository.ts';
 import type { InventoryBackendConfigurationService } from '../services/inventory-backend-configuration.service.ts';
@@ -27,8 +27,9 @@ const inventoryBackendConfigurationCurrentEntrypoint = defineTenantModuleEntrypo
 export const inventoryBackendConfigurationCurrentRead = defineRead(
   {
     accessActor: {
-      callers: ['availability'],
-      reason: 'Availability reads the selected Inventory Backend for the subject it decides availability for',
+      callers: ['availability', 'commerce-customer-context'],
+      reason:
+        'Availability reads the selected Inventory Backend for the subject it decides availability for; Customer Context reads it for the Tenant it states the Inventory-qualified context of',
       subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client', 'commerce.channel-publication.owner-reads'],
     },

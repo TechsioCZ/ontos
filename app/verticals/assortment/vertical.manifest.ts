@@ -26,6 +26,8 @@ import { assortmentFixtureOwnerRequirements } from './src/adapters/assortment-fi
 // <generated-module-manifest-imports>
 import { ApplicabilityBindingDetailApi } from './shared/apis/applicability-binding-detail.ts';
 import { applicabilityBindingDetailRead } from './src/api/applicability-binding-detail.read.ts';
+import { AdmitPurchaseCandidateApi } from '@app/assortment-contracts/admit-purchase-candidate';
+import { admitPurchaseCandidateRead } from './src/api/admit-purchase-candidate.read.ts';
 import { applicabilityBindingResourceDescriptor } from './shared/resources/applicability-binding.ts';
 import { assortmentStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { ClosedAssortmentBoundaryDetailApi } from './shared/apis/closed-assortment-boundary-detail.ts';
@@ -48,6 +50,8 @@ import { guestBrowseContextResourceDescriptor } from './shared/resources/guest-b
 import { importSymmyRuleAction } from './src/actions/import-symmy-rule.action.ts';
 import { ImportSymmyRuleActionApi } from './shared/apis/import-symmy-rule-action.ts';
 import { issueAssortmentCommitmentConfirmationAction } from './src/actions/issue-assortment-commitment-confirmation.action.ts';
+import { IssuePurchaseEligibilityApi } from '@app/assortment-contracts/issue-purchase-eligibility';
+import { issuePurchaseEligibilityRead } from './src/api/issue-purchase-eligibility.read.ts';
 import { PublicationDisclosureApi } from '@app/assortment-contracts/publication-disclosure';
 import { publicationDisclosureRead } from './src/api/publication-disclosure.read.ts';
 import { PurchaseApi } from './shared/apis/purchase.ts';
@@ -76,6 +80,8 @@ import { VerifyCounterpartyDiscoveryCoverageApi } from '@app/assortment-contract
 import { verifyCounterpartyDiscoveryCoverageRead } from './src/api/verify-counterparty-discovery-coverage.read.ts';
 import { VerifyGuestDiscoveryCoverageApi } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import { verifyGuestDiscoveryCoverageRead } from './src/api/verify-guest-discovery-coverage.read.ts';
+import { VerifyPurchaseEvidenceApi } from '@app/assortment-contracts/verify-purchase-evidence';
+import { verifyPurchaseEvidenceRead } from './src/api/verify-purchase-evidence.read.ts';
 import { VisibilityApi } from './shared/apis/visibility.ts';
 // </generated-module-manifest-imports>
 import { counterpartyClassificationFenceOperation } from '@app/catalog-selection-contracts/counterparty-classification-fence';
@@ -88,6 +94,8 @@ import {
   counterpartyBuildOperationRequirements,
   guestBuildOperationRequirements,
 } from './src/adapters/guest-build-owner-calls.ts';
+import { catalogPurchaseRequirements } from './src/integrations/catalog-purchase-owner-readers.ts';
+import { customerContextPurchaseRequirements } from './src/integrations/customer-context-purchase-owner-readers.ts';
 import { assortmentMcpContribution } from './shared/mcp/contribution.ts';
 import { assortmentRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
@@ -259,6 +267,18 @@ const storefrontPurchaseRequirements = [
   ),
 ];
 
+/** PURCHASE evaluation asks Catalog about the exact Selection, a Set's composition and classification, and Customer Context about the verified context and memberships, for the request's storefront client. */
+const issuanceCondition = 'commerce.assortment.condition.purchase-evidence-issuance';
+const verificationCondition = 'commerce.assortment.condition.purchase-evidence-verification';
+const issueReadName = 'issue-purchase-eligibility';
+const verifyReadName = 'verify-purchase-evidence';
+const purchaseEvaluationCatalogRequirements = [
+  ...catalogPurchaseRequirements(issueReadName, issuanceCondition),
+  ...catalogPurchaseRequirements(verifyReadName, verificationCondition),
+  ...customerContextPurchaseRequirements(issueReadName, issuanceCondition),
+  ...customerContextPurchaseRequirements(verifyReadName, verificationCondition),
+];
+
 /** The Assortment module: its manifest identity and the writer of its staff search units. */
 const assortmentModuleId = 'commerce.assortment';
 /** Where every Assortment configuration detail read answers its record. */
@@ -297,6 +317,7 @@ export const assortmentManifest = defineOntosModuleManifest({
     ],
     api: {
       // <generated-module-manifest-apis>
+      'admit-purchase-candidate': AdmitPurchaseCandidateApi,
       'applicability-binding-detail': ApplicabilityBindingDetailApi,
       'closed-assortment-boundary-detail': ClosedAssortmentBoundaryDetailApi,
       configuration: ConfigurationApi,
@@ -304,6 +325,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       'decision-explanation': DecisionExplanationApi,
       'discovery-disclosure': DiscoveryDisclosureApi,
       'import-symmy-rule-action': ImportSymmyRuleActionApi,
+      'issue-purchase-eligibility': IssuePurchaseEligibilityApi,
       'publication-disclosure': PublicationDisclosureApi,
       purchase: PurchaseApi,
       'rule-revision-detail': RuleRevisionDetailApi,
@@ -316,6 +338,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       'storefront-purchase-eligibility': StorefrontPurchaseEligibilityApi,
       'verify-counterparty-discovery-coverage': VerifyCounterpartyDiscoveryCoverageApi,
       'verify-guest-discovery-coverage': VerifyGuestDiscoveryCoverageApi,
+      'verify-purchase-evidence': VerifyPurchaseEvidenceApi,
       visibility: VisibilityApi,
       // </generated-module-manifest-apis>
     },
@@ -356,6 +379,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         registration: decideGuestDiscoveryNowRead,
       },
       {
+        apiKey: 'admit-purchase-candidate',
+        operationKey: 'admitPurchaseCandidate.execute',
+        registration: admitPurchaseCandidateRead,
+      },
+      {
         apiKey: 'discovery-disclosure',
         operationKey: 'discoveryDisclosure.execute',
         registration: discoveryDisclosureRead,
@@ -364,6 +392,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         apiKey: 'import-symmy-rule-action',
         operationKey: 'importSymmyRuleAction.execute',
         registration: importSymmyRuleAction,
+      },
+      {
+        apiKey: 'issue-purchase-eligibility',
+        operationKey: 'issuePurchaseEligibility.execute',
+        registration: issuePurchaseEligibilityRead,
       },
       {
         apiKey: 'publication-disclosure',
@@ -415,6 +448,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         apiKey: 'verify-guest-discovery-coverage',
         operationKey: 'verifyGuestDiscoveryCoverage.execute',
         registration: verifyGuestDiscoveryCoverageRead,
+      },
+      {
+        apiKey: 'verify-purchase-evidence',
+        operationKey: 'verifyPurchaseEvidence.execute',
+        registration: verifyPurchaseEvidenceRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -497,6 +535,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       ...guestCoverageVerificationRequirements,
       ...counterpartyCoverageVerificationRequirements,
       ...assortmentProposedOwnerRequirements,
+      ...purchaseEvaluationCatalogRequirements,
     ],
     schemaVersion: '1',
   },

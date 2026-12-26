@@ -1,12 +1,15 @@
-import { ReadPermissionDenied, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import type { OpenSelectionPopulationV2Response } from '@app/commerce-cart-contracts/open-selection-population-v2';
+import { ReadHandlerUnavailable, ReadPermissionDenied, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { Effect, Schema, Struct } from 'effect';
+import { NodeCrypto } from '@effect/platform-node';
+import { Effect, Option, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { createHash } from 'node:crypto';
 
 import { OpenSelectionImpactBasisResponseSchema } from '../../shared/apis/open-selection-impact-basis.ts';
 import {
   admitImpactBasisCaller,
-  impactBasisOf,
+  impactBasisTokenOf,
   openSelectionImpactBasisRead,
 } from '../../src/api/open-selection-impact-basis.read.ts';
 
@@ -14,20 +17,25 @@ const id = (n: number) => `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')
 const tenantId = id(1);
 const otherTenantId = id(2);
 const sellingLegalEntityId = id(3);
-const digest = 'd'.repeat(64);
-const revisionToken = `cart:v1:${tenantId}:7:${digest}`;
+const sha256Hex = (material: string) => createHash('sha256').update(material).digest('hex');
 const request = { tenantId } as const;
 const staff = { principalId: id(4), tenantId } as const;
-const cartRef = { moduleId: 'commerce.cart', resourceId: id(5), resourceType: 'commerce.cart.cart', tenantId };
-/** A population holding one open selection of a buyer; none of it may reach the staff answer. */
-const population = {
-  complete: true,
-  digest,
-  entries: [{ cartRef, legalEntityId: sellingLegalEntityId, preparationPrincipalId: id(6), selectionId: id(7) }],
-  generation: '7',
-  revisionToken,
-  selectionCount: 1,
-  tenantId,
+/** The digest a token ends with: of the digests of its pages, in order. */
+const digestOfPages = (...materials: readonly string[]) =>
+  sha256Hex(materials.map((material) => sha256Hex(material)).join(','));
+/** The fields of a population page its token is taken over; the entries it holds never reach the staff answer. */
+const page = (material: string, generation: string, next: Option.Option<{ cartId: string; position: number }>) =>
+  ({ generation, next, pageDigest: sha256Hex(material) }) satisfies Partial<OpenSelectionPopulationV2Response>;
+/** Two-page populations whose generation moves with every read until the given one. */
+const changesFor = (reads: number) => {
+  let read = 0;
+  return () => {
+    read += 1;
+    const generation = String(Math.min(read, reads));
+    return Effect.succeed(
+      page('same', generation, read % 2 === 1 ? Option.some({ cartId: id(5), position: 0 }) : Option.none()),
+    );
+  };
 };
 const refused = (scope: { readonly tenantId: string; readonly trustedStorefrontId?: string }, asked = request) =>
   Effect.gen(function* refusal() {
@@ -35,19 +43,44 @@ const refused = (scope: { readonly tenantId: string; readonly trustedStorefrontI
     expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
   });
 
-it.effect('answers a Catalog administrator of the Tenant its revision token and nothing of any Cart', () =>
-  Effect.gen(function* allowed() {
+it.effect('states the token Catalog compares for no open selection, and nothing of any Cart', () =>
+  Effect.gen(function* empty() {
     yield* admitImpactBasisCaller(request, staff);
-    const basis = impactBasisOf(population);
-    expect(basis).toEqual({ revisionToken, tenantId });
+    const revisionToken = yield* impactBasisTokenOf(() => Effect.succeed(page('[]', '7', Option.none())), tenantId);
+    // Catalog (`cartPopulationEvidenceOfPages`) binds the generation and the digest of the joined page digests.
+    expect(revisionToken).toBe(`cart:v2:${tenantId}:7:${digestOfPages('[]')}`);
+    const basis = { revisionToken, tenantId };
     expect(
       Schema.decodeUnknownSync(OpenSelectionImpactBasisResponseSchema, { onExcessProperty: 'error' })(basis),
     ).toEqual(basis);
-    const answered = JSON.stringify(basis);
-    for (const hidden of [cartRef.resourceId, sellingLegalEntityId, id(6), id(7), 'selectionCount', 'entries']) {
-      expect(answered.includes(hidden)).toBe(false);
-    }
-  }),
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect('binds every page of the population, at the page size Catalog reads', () =>
+  Effect.gen(function* pages() {
+    const cursor = { cartId: id(5), position: 3 };
+    const asked: unknown[] = [];
+    const revisionToken = yield* impactBasisTokenOf((input) => {
+      asked.push(input);
+      return Effect.succeed(
+        Option.isNone(input.after) ? page('first', '7', Option.some(cursor)) : page('second', '7', Option.none()),
+      );
+    }, tenantId);
+    expect(revisionToken).toBe(`cart:v2:${tenantId}:7:${digestOfPages('first', 'second')}`);
+    expect(asked).toEqual([
+      { after: Option.none(), pageSize: Option.none(), tenantId },
+      { after: Option.some(cursor), pageSize: Option.none(), tenantId },
+    ]);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect('reads again when a Cart changes between two pages, and is unavailable when Carts keep changing', () =>
+  Effect.gen(function* changing() {
+    const settled = yield* impactBasisTokenOf(changesFor(3), tenantId);
+    expect(settled).toBe(`cart:v2:${tenantId}:3:${digestOfPages('same', 'same')}`);
+    const failure = yield* Effect.flip(impactBasisTokenOf(changesFor(1000), tenantId));
+    expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
 it.effect("refuses another Tenant's staff this Tenant's basis, and this Tenant's staff the other's", () =>

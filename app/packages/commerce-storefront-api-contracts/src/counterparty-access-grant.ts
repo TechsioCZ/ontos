@@ -25,6 +25,15 @@ export const StorefrontCounterpartyPermissionSchema = Schema.Literals([
 ]);
 
 /**
+ * What a signed-in person is told it holds. It is the catalog above and `counterparty.cart.read` (#1933), which the Cart owner
+ * reads from the Counterparty's own record: it is stated to its holder, but never granted, revoked or invited through #328.
+ */
+export const StorefrontHeldCounterpartyPermissionSchema = Schema.Union([
+  StorefrontCounterpartyPermissionSchema,
+  Schema.Literal('counterparty.cart.read'),
+]);
+
+/**
  * What a client may grant. The permissions of steps no owner has delivered stay out until their owners do (D29
  * purchasing, D32 approval, D43 history and hierarchy; #1423 ACT-14 activates none of them). Such a grant can still be
  * read and revoked, so the full catalog above stays the vocabulary of every answer.

@@ -22,7 +22,7 @@ import type {
 import type {
   InventoryBackendConfigurationCurrentRequest,
   InventoryBackendConfigurationCurrentResponse,
-} from '@app/inventory/api/inventory-backend-configuration-current';
+} from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { StockSharingEligibilityResolutionRequestSchema } from '@app/inventory/api/stock-sharing-eligibility-resolution';
 import type {
   StockSharingEligibilityAnswer,

@@ -92,7 +92,7 @@ export const inventoryRegistration = defineVerticalRuntimeRegistration({
       'current-stock-evidence-for-availability': () =>
         import('./src/api/current-stock-evidence-for-availability-client.ts'),
       'inventory-backend-configuration-current': () =>
-        import('./src/api/inventory-backend-configuration-current-client.ts'),
+        import('@app/inventory-contracts/inventory-backend-configuration-current/client'),
       'inventory-effect-outcome': () => import('./src/api/inventory-effect-outcome-client.ts'),
       'inventory-reconciliation-evidence': () => import('./src/api/inventory-reconciliation-evidence-client.ts'),
       'inventory-reservation-detail': () => import('./src/api/inventory-reservation-detail-client.ts'),

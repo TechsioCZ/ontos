@@ -27,10 +27,23 @@ export const reselectDisplayCurrency = ({
   source,
 }: {
   readonly policy: CurrencyPolicyDecision;
-  readonly source: Pick<PurchasingContextFacts, 'currencyCode' | 'explicitCurrency' | 'supportedCurrencies'>;
+  readonly source: Pick<
+    PurchasingContextFacts,
+    'currencyCode' | 'explicitCurrency' | 'supportUnvalidated' | 'supportedCurrencies'
+  >;
 }) =>
   selectPurchaseCurrency({
     explicitChoice: source.explicitCurrency === '1' ? source.currencyCode : undefined,
     policy,
-    pricing: { supportedCurrencies: source.supportedCurrencies?.split(',') ?? [] },
+    // A reference issued without asking Pricing seals no currency support: the policy alone decides, and the context stays marked.
+    pricing: {
+      supportedCurrencies:
+        source.supportUnvalidated === '1' ? policy.allowedCurrencies : (source.supportedCurrencies?.split(',') ?? []),
+    },
   });
+
+/** The mark a customer's context inherits from the storefront reference it is issued on: what was not validated stays so. */
+export const inheritedSupportMark = (
+  source: Pick<PurchasingContextFacts, 'supportUnvalidated' | 'supportedCurrencies'>,
+): Pick<PurchasingContextFacts, 'supportUnvalidated'> =>
+  source.supportUnvalidated === '1' ? { supportUnvalidated: '1' } : {};

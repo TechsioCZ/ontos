@@ -6,12 +6,12 @@ import {
   TaxExactRationalSchema,
   makeTaxExactRational,
   taxExactRationalFromDecimal,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import {
   publishedTaxAmountRoundedHalfUp,
   sumTaxMonetaryAmounts,
   taxMonetaryAmountMinorUnits,
-} from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
 import { exactDecimal } from './tax-domain-fixtures.ts';
 
 describe('Exact Tax values', () => {

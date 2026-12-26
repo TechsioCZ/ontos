@@ -9,6 +9,8 @@ import {
   TAX_TABLES,
   TAX_TABLE_INVENTORY,
   gatewayAssertionRedemptions,
+  taxPurchaseCandidateAdmissions,
+  taxPurchaseGrossBasisEvidence,
 } from '../src/database/schema.ts';
 
 class TaxVerificationError extends Schema.TaggedError<TaxVerificationError>()('TaxVerificationError', {
@@ -31,18 +33,29 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
 }
 
 const redemptionTable = getTableConfig(gatewayAssertionRedemptions).name;
+/** The short-lived, mutable admission receipt: Tenant and company scoped like the governance tables, but not append-only. */
+const admissionTable = getTableConfig(taxPurchaseCandidateAdmissions).name;
+/** The GROSS basis TAX issued: Tenant and company scoped and short-lived like the admission receipt. */
+const grossBasisEvidenceTable = getTableConfig(taxPurchaseGrossBasisEvidence).name;
 const expectedTables = EffectArray.sort(
-  [...TAX_TABLE_INVENTORY, redemptionTable].map((name) => `${TAX_SCHEMA_NAME}.${name}`),
+  [...TAX_TABLE_INVENTORY, redemptionTable, admissionTable, grossBasisEvidenceTable].map(
+    (name) => `${TAX_SCHEMA_NAME}.${name}`,
+  ),
   Order.String,
 );
 const expectedColumns = EffectArray.sort(
-  [...TAX_TABLES, gatewayAssertionRedemptions].flatMap((table) => {
-    const config = getTableConfig(table);
-    return config.columns.map((column) => `${config.name}.${column.name}`);
-  }),
+  [...TAX_TABLES, gatewayAssertionRedemptions, taxPurchaseCandidateAdmissions, taxPurchaseGrossBasisEvidence].flatMap(
+    (table) => {
+      const config = getTableConfig(table);
+      return config.columns.map((column) => `${config.name}.${column.name}`);
+    },
+  ),
   Order.String,
 );
-const expectedPolicyCount = TAX_TABLES.reduce((count, table) => count + getTableConfig(table).policies.length, 0);
+const expectedPolicyCount = [...TAX_TABLES, taxPurchaseCandidateAdmissions, taxPurchaseGrossBasisEvidence].reduce(
+  (count, table) => count + getTableConfig(table).policies.length,
+  0,
+);
 
 const sameList = (actual: readonly string[], expected: readonly string[]): boolean =>
   actual.length === expected.length && actual.every((value, index) => value === expected[index]);
@@ -81,6 +94,58 @@ const verifyGatewayRedemption = Effect.gen(function* verifyTaxGatewayRedemption(
   return yield* Effect.void;
 });
 
+const verifyAdmissionGrants = Effect.gen(function* verifyTaxAdmissionGrants() {
+  const database = yield* TaxDatabase;
+  const [admissions] = yield* database.executor
+    .execute<Readonly<Record<string, boolean>> & { readonly valid: boolean }>(
+      sql`select (
+        has_table_privilege('ontos_runtime', 'tax.purchase_candidate_admissions', 'SELECT')
+        and has_table_privilege('ontos_runtime', 'tax.purchase_candidate_admissions', 'INSERT')
+        and has_table_privilege('ontos_runtime', 'tax.purchase_candidate_admissions', 'UPDATE')
+        and has_table_privilege('ontos_runtime', 'tax.purchase_candidate_admissions', 'DELETE')
+        and not exists(select from pg_catalog.pg_class as relation,
+          lateral pg_catalog.aclexplode(coalesce(relation.relacl, pg_catalog.acldefault('r', relation.relowner))) as acl
+          where relation.oid = 'tax.purchase_candidate_admissions'::regclass
+            and (acl.grantee = 0 or
+              (acl.grantee = 'ontos_runtime'::regrole
+                and acl.privilege_type not in ('SELECT', 'INSERT', 'UPDATE', 'DELETE'))))
+      ) as valid`,
+      'objects',
+    )
+    .pipe(Effect.mapError(() => new TaxVerificationError({ reason: 'Unable to verify Tax admission grants' })));
+  if (admissions?.valid !== true) {
+    return yield* new TaxVerificationError({ reason: 'Tax purchase candidate admission grants mismatch' });
+  }
+  return yield* Effect.void;
+});
+
+const verifyGrossBasisEvidenceGrants = Effect.gen(function* verifyTaxGrossBasisEvidenceGrants() {
+  const database = yield* TaxDatabase;
+  const [evidence] = yield* database.executor
+    .execute<Readonly<Record<string, boolean>> & { readonly valid: boolean }>(
+      sql`select (
+        has_table_privilege('ontos_runtime', 'tax.purchase_gross_basis_evidence', 'SELECT')
+        and has_table_privilege('ontos_runtime', 'tax.purchase_gross_basis_evidence', 'INSERT')
+        and has_table_privilege('ontos_runtime', 'tax.purchase_gross_basis_evidence', 'UPDATE')
+        and has_table_privilege('ontos_runtime', 'tax.purchase_gross_basis_evidence', 'DELETE')
+        and not exists(select from pg_catalog.pg_class as relation,
+          lateral pg_catalog.aclexplode(coalesce(relation.relacl, pg_catalog.acldefault('r', relation.relowner))) as acl
+          where relation.oid = 'tax.purchase_gross_basis_evidence'::regclass
+            and (acl.grantee = 0 or
+              (acl.grantee = 'ontos_runtime'::regrole
+                and acl.privilege_type not in ('SELECT', 'INSERT', 'UPDATE', 'DELETE'))))
+      ) as valid`,
+      'objects',
+    )
+    .pipe(
+      Effect.mapError(() => new TaxVerificationError({ reason: 'Unable to verify Tax gross basis evidence grants' })),
+    );
+  if (evidence?.valid !== true) {
+    return yield* new TaxVerificationError({ reason: 'Tax gross basis evidence grants mismatch' });
+  }
+  return yield* Effect.void;
+});
+
 const verification = Effect.gen(function* verifyTaxDatabase() {
   const connections = yield* loadDatabaseConnectionPair();
   const database = yield* TaxDatabase;
@@ -113,6 +178,8 @@ const verification = Effect.gen(function* verifyTaxDatabase() {
   }
 
   yield* verifyGatewayRedemption;
+  yield* verifyAdmissionGrants;
+  yield* verifyGrossBasisEvidenceGrants;
 
   const [infrastructure] = yield* database.executor
     .execute<InfrastructureRow>(
@@ -123,7 +190,7 @@ const verification = Effect.gen(function* verifyTaxDatabase() {
   if (
     infrastructure === undefined ||
     infrastructure.table_count !== expectedTables.length ||
-    infrastructure.force_rls_count !== TAX_TABLES.length ||
+    infrastructure.force_rls_count !== TAX_TABLES.length + 2 ||
     infrastructure.policy_count !== expectedPolicyCount ||
     infrastructure.append_only_trigger_count !== TAX_TABLES.length ||
     infrastructure.journal_count !== 1 ||

@@ -10,7 +10,7 @@ import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/re
 import { catalogToStockBindingResolutionOperation } from '@app/inventory/api/catalog-to-stock-binding-resolution';
 import { currentRelevantStockPositionSetOperation } from '@app/inventory/api/current-relevant-stock-position-set';
 import { currentStockEvidenceForAvailabilityOperation } from '@app/inventory/api/current-stock-evidence-for-availability';
-import { inventoryBackendConfigurationCurrentOperation } from '@app/inventory/api/inventory-backend-configuration-current';
+import { inventoryBackendConfigurationCurrentOperation } from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { stockSharingEligibilityResolutionOperation } from '@app/inventory/api/stock-sharing-eligibility-resolution';
 import { Effect } from 'effect';
 

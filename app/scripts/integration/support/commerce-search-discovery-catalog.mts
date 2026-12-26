@@ -583,8 +583,10 @@ export const seedDiscoveryCatalog = Effect.fn('Discovery.seedCatalog')(function*
 });
 
 type PrivateDefinition = Effect.Success<ReturnType<typeof seedDiscoveryPrivateDefinition>>;
-// Cart hashes its canonical JSON selection array and rechecks the token at assignment.
-const emptyCartDigest = createHash('sha256').update('[]').digest('hex');
+const sha256Hex = (material: string) => createHash('sha256').update(material).digest('hex');
+// Cart hashes the digests of its population pages; an empty population is one page without entries. Catalog rechecks
+// the token at assignment.
+const emptyCartDigest = sha256Hex(sha256Hex('[]'));
 const sameAssignment = Schema.toEquivalence(SetProductTypeResultSchema);
 const sameApplicability = Schema.toEquivalence(GovernProductAttributeApplicabilityResultSchema);
 
@@ -622,7 +624,7 @@ const typeMug = Effect.fn('Discovery.typeMug')(function* typeMug(
     executeSetProductTypeWithAuthorization(
       {
         expectedProductRevision: revision,
-        impactBasis: `cart:v1:${productRef.tenantId}:${generation}:${emptyCartDigest}`,
+        impactBasis: `cart:v2:${productRef.tenantId}:${generation}:${emptyCartDigest}`,
         nextProductTypeRef: productTypeRef,
         productRef,
         reason,

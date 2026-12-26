@@ -468,3 +468,33 @@ it('binds later common Pricing time to original finite Catalog material and an a
     }),
   ).toBe(false);
 });
+
+it('binds later common Pricing time to a Catalog fact that states no boundary, while the owner observed it current then', () => {
+  // Another line of the same candidate fixes the common time after this line's own assessment: with no boundary stated
+  // by Catalog, nothing ends the fact between the two instants (#2000, #1906).
+  const decoded = Schema.decodeUnknownSync(PricingQuantityBasisAssessmentInputSchema)({
+    attempt,
+    ownerDecision: noConversion,
+  });
+  const pricingAt = '2026-09-27T10:00:00.500Z';
+  const unbounded = { ...decoded.attempt, effectiveAt: pricingAt };
+  const owner = Schema.decodeUnknownSync(PricingCatalogQuantityBasisDecisionSchema)(noConversion);
+  expect(pricingQuantityBasisTemporalBindingIsValid(unbounded, owner)).toBe(true);
+  // Not before the assessment, and not on an owner that observed the fact earlier than that common time.
+  expect(
+    pricingQuantityBasisTemporalBindingIsValid({ ...unbounded, effectiveAt: '2026-09-27T09:59:59.000Z' }, owner),
+  ).toBe(false);
+  if (!('selection' in owner)) {
+    throw new Error('Expected actual rich owner fixture');
+  }
+  expect(pricingQuantityBasisTemporalBindingIsValid(unbounded, { ...owner, observedAt })).toBe(false);
+  // A boundary the owner states that the handoff does not carry is not a fact without boundary.
+  const validUntil = '2026-09-27T10:05:00.000Z';
+  expect(
+    pricingQuantityBasisTemporalBindingIsValid(unbounded, {
+      ...owner,
+      completeness: { ...owner.completeness, nextApplicabilityBoundary: validUntil },
+      currentness: { ...owner.currentness, validUntil },
+    }),
+  ).toBe(false);
+});

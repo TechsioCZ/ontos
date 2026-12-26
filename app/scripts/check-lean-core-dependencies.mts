@@ -854,22 +854,16 @@ const allowedCompositionSeams: readonly AllowedCompositionSeam[] = [
     specifier: `${commercePackageSpecifierPrefix}/api/purchase-proposal-basis/client`,
   },
   {
-    importer: 'verticals/pricing/src/integrations/commerce-price-group-resolution.ts',
+    importer: 'verticals/pricing/src/integrations/purchase-price-group-resolution.ts',
     reason:
-      'Pricing composes the narrow Customer Context price-group resolution owner client at its explicit integration boundary.',
+      'Pricing composes the narrow Customer Context price-group resolution owner client at its one explicit integration boundary: its commerce assignment port, its external-owner evidence validation and its final owner-authority fence all ask through it.',
     specifier: `${commercePackageSpecifierPrefix}/api/customer-price-group-resolution/client`,
   },
   {
-    importer: 'verticals/pricing/src/integrations/current-pricing-decision-external-owner-evidence-live.ts',
+    importer: 'verticals/pricing/src/integrations/purchase-price-group-resolution.ts',
     reason:
-      'Pricing composes the narrow Customer Context price-group resolution owner client for external-owner evidence validation.',
-    specifier: `${commercePackageSpecifierPrefix}/api/customer-price-group-resolution/client`,
-  },
-  {
-    importer: 'verticals/pricing/src/integrations/current-pricing-decision-owner-final-fence.ts',
-    reason:
-      'Pricing composes the narrow Customer Context price-group resolution owner client for the final owner-authority fence.',
-    specifier: `${commercePackageSpecifierPrefix}/api/customer-price-group-resolution/client`,
+      'Pricing asks the narrow Customer Context purchase-purpose price-group Read, which verifies the context again and resolves the Price Group of its holder (E29 Q2, ADR-0041), at the same explicit integration boundary.',
+    specifier: `${commercePackageSpecifierPrefix}/api/purchase-price-group-resolution/client`,
   },
   {
     importer: 'verticals/pricing/src/integrations/current-pricing-decision-owner-final-fence.ts',

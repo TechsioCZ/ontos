@@ -19,8 +19,8 @@ import {
   CreateTaxRulePayloadSchema,
   CreateTaxRuleRevisionPayloadSchema,
   EndTaxRuleRevisionPayloadSchema,
-} from '../../shared/actions/tax-governance.ts';
-import { ApplicableTaxRuleSetRequestContractSchema } from '../../shared/domain/tax-governed-read-contracts.ts';
+} from '@app/tax-contracts/actions/tax-governance';
+import { ApplicableTaxRuleSetRequestContractSchema } from '@app/tax-contracts/domain/tax-governed-read-contracts';
 import {
   taxRelations,
   taxRuleCorrections,

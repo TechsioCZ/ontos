@@ -1,0 +1,31 @@
+{
+  "name": "@app/inventory-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Inventory-owned public contracts of the Current backend configuration of a Customer Configuration.",
+  "type": "module",
+  "exports": {
+    "./domain/inventory-backend-configuration": "./src/domain/inventory-backend-configuration.ts",
+    "./inventory-backend-configuration-current": "./src/apis/inventory-backend-configuration-current.ts",
+    "./inventory-backend-configuration-current/client": "./src/api/inventory-backend-configuration-current-client.ts"
+  },
+  "scripts": {
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
+  },
+  "dependencies": {
+    "@app/core-runtime": "workspace:*",
+    "@app/shared-contracts": "workspace:*",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6"
+  },
+  "ontosContractOwner": {
+    "appId": "inventory",
+    "moduleApis": [
+      "inventory-backend-configuration-current"
+    ],
+    "moduleId": "commerce.inventory",
+    "packageName": "@app/inventory"
+  }
+}

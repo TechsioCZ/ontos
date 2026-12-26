@@ -7,7 +7,6 @@ import {
 } from '@app/core-runtime';
 import type { OwnerAccessFacts, ReadLoadContext } from '@app/core-runtime';
 import { MarketRestrictionSubjectSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
-import type { MarketSubjectRestrictionsCurrentResponse } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
 import { DateTime, Duration, Effect, Option, Schema } from 'effect';
 
 import {
@@ -24,7 +23,7 @@ import { PurchaseCurrencySelectedSchema } from '../../shared/domain/purchase-cur
 import { purchaseCurrencyPolicyPortForRepository } from '../integrations/purchase-currency-policy.ts';
 import { customerCommercePolicyRepositoryForScope } from '../persistence/customer-commerce-policy-persistence.ts';
 import { profileServicesForVerifiedScope } from '../profile-service-factory.ts';
-import { reselectDisplayCurrency } from '../services/display-purchase-currency.service.ts';
+import { inheritedSupportMark, reselectDisplayCurrency } from '../services/display-purchase-currency.service.ts';
 import {
   openPurchasingContextReference,
   PURCHASING_CONTEXT_LIFETIME,
@@ -33,6 +32,7 @@ import {
   sealPurchasingContextReference,
 } from '../services/purchasing-context-reference.service.ts';
 import type { PurchasingContextFacts } from '../services/purchasing-context-reference.service.ts';
+import { restrictionsAdmitMarket } from '../services/market-subject-restrictions.service.ts';
 import {
   issuedPurchasingContext,
   purchasingContextRights,
@@ -57,27 +57,6 @@ const unavailable = (cause?: unknown) => {
 type CustomerPurchasingContextServices = PurchasingContextRightsServices & {
   readonly currencyPolicy: PurchaseCurrencyPolicyPortService;
   readonly restrictions: MarketSubjectRestrictionsCurrentServices;
-};
-
-/**
- * Whether this owner's Current Purchasing Subject restrictions positively admit the Market, Channel and company. An
- * answer that cannot be established admits nothing.
- */
-export const restrictionsAdmitMarket = (
-  restrictions: MarketSubjectRestrictionsCurrentResponse,
-  asked: { readonly channel: 'B2B' | 'B2C'; readonly legalEntityId: string; readonly marketId: string },
-): boolean => {
-  if (restrictions.outcome !== 'SUBJECT_RESTRICTIONS_CURRENT' || restrictions.decision !== 'ALLOWED') {
-    return false;
-  }
-  const { channelConstraint, marketConstraint, sellerConstraint } = restrictions;
-  const sellers = sellerConstraint.kind === 'FIXED_SELLER' ? [sellerConstraint.sellerRef] : sellerConstraint.sellerRefs;
-  return (
-    channelConstraint.allowedChannels.includes(asked.channel) &&
-    sellers.some(({ resourceId }) => resourceId === asked.legalEntityId) &&
-    (marketConstraint.kind === 'ANY_MARKET' ||
-      marketConstraint.marketRefs.some(({ resourceId }) => resourceId === asked.marketId))
-  );
 };
 
 const restrictionSubjectOf = (input: CustomerPurchasingContextRequest, tenantId: string, profileId: string) => {
@@ -171,6 +150,8 @@ const loadCustomerPurchasingContext = Effect.fn('CustomerPurchasingContextRead.l
     nonce: yield* purchasingContextNonce,
     principalId,
     profileId: rights.profileId,
+    // Whatever the storefront reference did not validate with Pricing is not validated for the customer either.
+    ...inheritedSupportMark(source.value),
   };
   // The storefront decided the currency for no customer: it is decided again for this Purchasing Subject.
   const policy = yield* context.services.currencyPolicy

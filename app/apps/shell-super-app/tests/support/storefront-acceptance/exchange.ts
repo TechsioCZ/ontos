@@ -72,6 +72,7 @@ const SENSITIVE_HEADERS = new Set([
   'authorization',
   'cookie',
   'ontos-customer-session',
+  'ontos-guest-session',
   'proxy-authorization',
   'set-cookie',
   'x-api-key',
@@ -86,6 +87,8 @@ const JSON_SECRET =
 const PRIVATE_ADDRESS = /\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2}\b/gu;
 /** The same of an overlay network, which numbers its machines in 100.64.0.0/10, and of a link-local address. */
 const OVERLAY_ADDRESS = /\b(?:169\.254|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))(?:\.\d{1,3}){2}\b/gu;
+/** A Guest reference of the Customer Context owner, whatever carries it: the uuid is the same secret in both kinds. */
+const GUEST_REFERENCE = /ccc:guest-(?:session|evidence):[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/giu;
 const EXCERPT_LIMIT = 8192;
 
 /** Removes the run's own secrets and anything shaped like a token from text. */
@@ -101,6 +104,7 @@ export const redactText = (text: string, secrets: readonly string[]): string => 
     .replaceAll(BEARER, '[credential]')
     .replaceAll(FORM_SECRET, '[form-secret]')
     .replaceAll(JSON_SECRET, '"[json-secret]"')
+    .replaceAll(GUEST_REFERENCE, '[guest-reference]')
     .replaceAll(PRIVATE_ADDRESS, '[private-address]')
     .replaceAll(OVERLAY_ADDRESS, '[private-address]');
 };

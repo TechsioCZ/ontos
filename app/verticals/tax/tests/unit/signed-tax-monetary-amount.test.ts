@@ -5,7 +5,7 @@ import {
   SignedTaxMonetaryAmountSchema,
   signedTaxMonetaryAmountFromMinorUnits,
   signedTaxMonetaryAmountMinorUnits,
-} from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
 
 const isSigned = Schema.is(SignedTaxMonetaryAmountSchema);
 

@@ -489,7 +489,21 @@ const customerAccess = `commerce.customer-context.counterparty-customer:${grantS
 const pricingAccess = `commerce.pricing.customer:${grantSource}`;
 const alternativesAccess = `commerce.pricing.customer-alternatives:${grantSource}`;
 const orderAccess = `commerce.order.buyer:${grantSource}`;
-const ordinaryGrants = [`grant:${customerAccess}`, `grant:${pricingAccess}`, `grant:${orderAccess}`];
+// The Cart's role and the admitting owners' roles (E29), in the order `CART_JOURNEY_OWNER_ROLES` states.
+const cartJourneyAccess = [
+  'commerce.cart.customer',
+  'commerce.assortment.purchase-admission',
+  'commerce.availability.purchase-admission',
+  'commerce.pricing.purchase-admission',
+  'commerce.tax.purchase-admission',
+  'commerce.promotion.purchase-admission',
+].map((role) => `${role}:${grantSource}`);
+const ordinaryGrants = [
+  `grant:${customerAccess}`,
+  `grant:${pricingAccess}`,
+  `grant:${orderAccess}`,
+  ...cartJourneyAccess.map((access) => `grant:${access}`),
+];
 const profileRead = 'counterparty.profile.read';
 
 it.effect('adds alternatives only for a newly applied profile read grant, never administration or replay', () =>
@@ -532,7 +546,12 @@ it.effect('keeps ordinary customer prices when alternatives are unreleased', () 
 
 it.effect('ends exactly the roles attributable to the revoked permission and grant source', () =>
   Effect.gen(function* revokePortalAccess() {
-    const ordinary = [`revoke:${orderAccess}`, `revoke:${pricingAccess}`, `revoke:${customerAccess}`];
+    const ordinary = [
+      ...cartJourneyAccess.toReversed().map((access) => `revoke:${access}`),
+      `revoke:${orderAccess}`,
+      `revoke:${pricingAccess}`,
+      `revoke:${customerAccess}`,
+    ];
     for (const [permission, outcome, expected] of [
       [profileRead, 'REVOKED', [`revoke:${alternativesAccess}`, ...ordinary]],
       [profileRead, 'ALREADY_REVOKED', [`revoke:${alternativesAccess}`, ...ordinary]],

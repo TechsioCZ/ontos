@@ -27,6 +27,8 @@ import { fileURLToPath } from 'node:url';
 const ORIGIN = 'http://storefront.harness.test';
 const SLOW = 'variant-1';
 const BROKEN = 'variant-3';
+/** What the price says before a Variant is chosen; the add to the Cart asks for the choice in its own words. */
+const CHOOSE_VARIANT = 'Vyberte variantu, aby se zobrazila její cena a dostupnost.';
 const require = createRequire(import.meta.url);
 
 /*
@@ -157,7 +159,7 @@ test('a hydrated page states each thing of its head once, the server copy droppe
 test('a page with no Variant named says so and shows no price', async ({ page }) => {
   await serve(page);
   await page.goto(`${ORIGIN}/`);
-  await expect(page.getByText('Vyberte variantu')).toBeVisible();
+  await expect(page.getByText(CHOOSE_VARIANT)).toBeVisible();
   await expect(page.locator('[aria-current="true"]')).toHaveCount(0);
 });
 
@@ -291,7 +293,7 @@ test('options are chosen one at a time in place, and a value no listed Variant h
   expect(await page.evaluate(() => document.body.dataset['marker'])).toBe('kept');
   // Picking the chosen colour again opens the choice: nothing is priced, and 10 cm can be chosen again.
   await blue.click();
-  await expect(page.getByText('Vyberte variantu')).toBeVisible();
+  await expect(page.getByText(CHOOSE_VARIANT)).toBeVisible();
   await variant(page, '10 cm').click();
   await expect(variant(page, 'Modrá')).toHaveAttribute('aria-disabled', 'true');
   releaseSlowAnswer();
@@ -349,5 +351,5 @@ test('with no script, an option is chosen by following its link to the listed Va
   // The chosen value's link names no Variant: the choice is open again.
   await variant(page, '10 cm').click();
   await expect(page.locator('[aria-current="true"]')).toHaveCount(0);
-  await expect(page.getByText('Vyberte variantu')).toBeVisible();
+  await expect(page.getByText(CHOOSE_VARIANT)).toBeVisible();
 });

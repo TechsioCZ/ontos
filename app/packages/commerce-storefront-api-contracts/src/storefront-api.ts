@@ -1,5 +1,7 @@
 import { HttpApi } from 'effect/http-api';
 
+import { CartChangesChannelApi } from './cart-changes.ts';
+import { CartsChannelApi } from './carts.ts';
 import { ContextChannelApi } from './context.ts';
 import { CustomerEnrollmentDetailChannelApi } from './customer-enrollment-detail.ts';
 import { CustomerEnrollmentsChannelApi } from './customer-enrollments.ts';
@@ -25,11 +27,43 @@ import { RetailConsentsChannelApi } from './retail-consents.ts';
 import { RetailPaymentTermPreferenceChannelApi } from './retail-payment-term-preference.ts';
 import { SearchChannelApi } from './search.ts';
 
+type GroupsOf<Api> = Api extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
+
+// Named explicitly: the inferred type of the whole definition is too long for the compiler to write out.
+type StorefrontApiGroups = GroupsOf<
+  | typeof ContextChannelApi
+  | typeof CounterpartyAccessChangeChannelApi
+  | typeof CounterpartyAccessChannelApi
+  | typeof CounterpartyAddressBookChannelApi
+  | typeof CounterpartyPaymentTermsChannelApi
+  | typeof CounterpartyProfileChannelApi
+  | typeof MeChannelApi
+  | typeof ProductsChannelApi
+  | typeof RetailAddressBookChannelApi
+  | typeof RetailPaymentTermsChannelApi
+  | typeof RetailProductPriceChannelApi
+  | typeof RetailProfileChannelApi
+  | typeof ContentsChannelApi
+  | typeof CounterpartyInvitationChannelApi
+  | typeof CounterpartyInvitationDetailChannelApi
+  | typeof InvitationAcceptanceChannelApi
+  | typeof RetailPaymentTermPreferenceChannelApi
+  | typeof RetailConsentsChannelApi
+  | typeof RetailConsentChangeChannelApi
+  | typeof SearchChannelApi
+  | typeof MarketsChannelApi
+  | typeof CustomerEnrollmentsChannelApi
+  | typeof CustomerEnrollmentDetailChannelApi
+  | typeof InvoicesChannelApi
+  | typeof CartsChannelApi
+  | typeof CartChangesChannelApi
+>;
+
 /**
  * The whole Storefront API v1: every group the edge mounts, as one HttpApi. The edge composes the same groups beside
  * its readiness route; its tests hold the two equal.
  */
-export const StorefrontApi = HttpApi.make('StorefrontApi')
+export const StorefrontApi: HttpApi.HttpApi<'StorefrontApi', StorefrontApiGroups> = HttpApi.make('StorefrontApi')
   .addHttpApi(ContextChannelApi)
   .addHttpApi(CounterpartyAccessChangeChannelApi)
   .addHttpApi(CounterpartyAccessChannelApi)
@@ -53,4 +87,6 @@ export const StorefrontApi = HttpApi.make('StorefrontApi')
   .addHttpApi(MarketsChannelApi)
   .addHttpApi(CustomerEnrollmentsChannelApi)
   .addHttpApi(CustomerEnrollmentDetailChannelApi)
-  .addHttpApi(InvoicesChannelApi);
+  .addHttpApi(InvoicesChannelApi)
+  .addHttpApi(CartsChannelApi)
+  .addHttpApi(CartChangesChannelApi);

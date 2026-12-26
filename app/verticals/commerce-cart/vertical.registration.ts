@@ -5,34 +5,71 @@ import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { commerceCartManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
 import { cartDeliveryBasisRead } from './src/api/cart-delivery-basis.read.ts';
+import { addCartItemAction } from './src/actions/add-cart-item.action.ts';
+import { cartDiagnosticsRead } from './src/api/cart-diagnostics.read.ts';
+import { changeCartChoiceAction } from './src/actions/change-cart-choice.action.ts';
+import { changeCartItemAction } from './src/actions/change-cart-item.action.ts';
+import { cartChangeCommitRead } from './src/api/cart-change-commit.read.ts';
+import { checkoutEntryRead } from './src/api/checkout-entry.read.ts';
 import { closeCartDraftAction } from './src/actions/close-cart-draft.action.ts';
+import { confirmCartPriceTermsAction } from './src/actions/confirm-cart-price-terms.action.ts';
 import { createCartDraftAction } from './src/actions/create-cart-draft.action.ts';
+import { currentCartRead } from './src/api/current-cart.read.ts';
+import { deliveryOfferSourceRead } from './src/api/delivery-offer-source.read.ts';
+import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
+import { finalCandidateOutputRead } from './src/api/final-candidate-output.read.ts';
 import { finalizeCartCandidateAction } from './src/actions/finalize-cart-candidate.action.ts';
 import { initializePopulationAuthorityAction } from './src/actions/initialize-population-authority.action.ts';
 import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
 import { openSelectionImpactBasisRead } from './src/api/open-selection-impact-basis.read.ts';
+import { openSelectionPopulationV2Read } from './src/api/open-selection-population-v2.read.ts';
+import { orderCommitmentContextRead } from './src/api/order-commitment-context.read.ts';
+import { removeCartItemAction } from './src/actions/remove-cart-item.action.ts';
+import { repeatOrderIntoCartAction } from './src/actions/repeat-order-into-cart.action.ts';
+import { restoreCartRead } from './src/api/restore-cart.read.ts';
 import { reviseCartDraftAction } from './src/actions/revise-cart-draft.action.ts';
+import { sweepInactiveCartsAction } from './src/actions/sweep-inactive-carts.action.ts';
+import { transferGuestCartAction } from './src/actions/transfer-guest-cart.action.ts';
+import { verifyPurchaseCandidateRead } from './src/api/verify-purchase-candidate.read.ts';
 // </generated-module-registration-imports>
 
 export const commerceCartRegistration = defineVerticalRuntimeRegistration({
   actions: [
     // <generated-module-registration-actions>
+    addCartItemAction,
+    changeCartChoiceAction,
+    changeCartItemAction,
     closeCartDraftAction,
+    confirmCartPriceTermsAction,
     createCartDraftAction,
     finalizeCartCandidateAction,
     initializePopulationAuthorityAction,
+    removeCartItemAction,
+    repeatOrderIntoCartAction,
     reviseCartDraftAction,
+    sweepInactiveCartsAction,
+    transferGuestCartAction,
     // </generated-module-registration-actions>
   ],
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'cart-change-commit': () => import('@app/commerce-cart-contracts/cart-change-commit/client'),
       'cart-delivery-basis': () => import('@app/commerce-cart-contracts/cart-delivery-basis/client'),
+      'cart-diagnostics': () => import('./src/api/cart-diagnostics-client.ts'),
+      'checkout-entry': () => import('@app/commerce-cart-contracts/checkout-entry/client'),
+      'current-cart': () => import('@app/commerce-cart-contracts/current-cart/client'),
+      'delivery-offer-source': () => import('@app/commerce-cart-contracts/delivery-offer-source/client'),
+      'final-candidate-output': () => import('@app/commerce-cart-contracts/final-candidate-output/client'),
       'final-cart-candidate': () => import('@app/commerce-cart-finalization-contracts/final-cart-candidate/client'),
       'market-affected-use': () => import('@app/commerce-cart-finalization-contracts/market-affected-use/client'),
       'open-selection-impact-basis': () => import('./src/api/open-selection-impact-basis-client.ts'),
       'open-selection-population': () => import('@app/commerce-cart-contracts/open-selection-population/client'),
+      'open-selection-population-v2': () => import('@app/commerce-cart-contracts/open-selection-population-v2/client'),
+      'order-commitment-context': () => import('@app/commerce-cart-contracts/order-commitment-context/client'),
       'preapproval-cart-observation': () => import('@app/commerce-cart-contracts/preapproval-cart-observation/client'),
+      'restore-cart': () => import('@app/commerce-cart-contracts/restore-cart/client'),
+      'verify-purchase-candidate': () => import('@app/commerce-cart-contracts/verify-purchase-candidate/client'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -55,6 +92,7 @@ export const commerceCartRegistration = defineVerticalRuntimeRegistration({
   manifest: commerceCartManifest,
   outboxWorkers: [
     // <generated-module-registration-workers>
+    executePrivacyMeasureWorker,
     // </generated-module-registration-workers>
   ],
   reads: [
@@ -62,6 +100,16 @@ export const commerceCartRegistration = defineVerticalRuntimeRegistration({
     cartDeliveryBasisRead,
     marketAffectedUseRead,
     openSelectionImpactBasisRead,
+    cartChangeCommitRead,
+    cartDiagnosticsRead,
+    checkoutEntryRead,
+    currentCartRead,
+    deliveryOfferSourceRead,
+    finalCandidateOutputRead,
+    openSelectionPopulationV2Read,
+    orderCommitmentContextRead,
+    restoreCartRead,
+    verifyPurchaseCandidateRead,
     // </generated-module-registration-reads>
   ],
 });

@@ -167,7 +167,8 @@ const invalid = (
   reason: AssortmentSetPurchaseCompositionIndeterminate['reason'],
 ): AssortmentSetPurchaseCompositionResolution => ({ kind: 'INDETERMINATE', reason });
 
-const constituentsFrom = (
+/** The constituents of one pinned Set in the owner's deterministic evaluation order (root and required components). */
+export const constituentsFrom = (
   request: AssortmentPurchaseRequest,
   composition: AssortmentSetCompositionResolution,
 ): readonly AssortmentPurchaseConstituent[] =>

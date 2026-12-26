@@ -87,6 +87,16 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
   const acceptance = { claimProof: 'refused-claim-proof-0000', proofReference: 'refused-proof-reference' };
   // A Search question (ADR-0037, decision 8, proposed) is the whole question as its body.
   const question = { locale: 'cs-CZ', query: 'refused question' };
+  // The Cart of the caller (#1974): what each change declares, naming nothing the caller holds.
+  const quantity = { amount: '1', unitId: id };
+  const cartChanges: readonly (readonly [string, Schema.JsonObject])[] = [
+    ['cart-changes.add', { additions: [{ productId: id, quantity, variantId: id }] }],
+    ['cart-changes.change', { quantity }],
+    ['cart-changes.confirm-price', { termsRef: 'refused-terms-reference' }],
+    ['cart-changes.repeat-order', { orderId: id, profileId: id }],
+    ['cart-changes.set-choice', { kind: 'CLEAR_CART_VOUCHER' }],
+    ['cart-changes.transfer', {}],
+  ];
   // The Guest preview question carries a receipt no staff member was issued; Search refuses it.
   const preview = {
     ...question,
@@ -95,6 +105,7 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
     revisionId: id,
   };
   return new Map<string, Schema.JsonObject>([
+    ...cartChanges,
     ['counterparty-access-change.grant', access],
     ['search.full', question],
     ['search.list', question],
@@ -112,6 +123,8 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets, lapse
 };
 
 const isSigned = (route: Route) => route.signed;
+/** The Cart of a Guest or a customer: it needs no session, but never downgrades a presented one to a Guest. */
+const isCart = (route: Route) => route.path.startsWith('/storefront/v1/carts');
 /** A public read is never a change: a Search question is a `POST` that changes nothing and takes no key. */
 const isChange = (route: Route) => route.errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED');
 /** A question's correlation id is always the edge's own, never the one the request sends. */
@@ -151,12 +164,15 @@ const pathOf = (route: Route, targets: Targets) => {
     .replace(':counterpartyId', targets.counterpartyId)
     .replace(':grantId', targets.grantId)
     .replace(':invitationId', targets.id)
+    .replace(':lineId', targets.id)
     .replace(':productId', targets.id)
     .replace(':variantId', targets.id)
     .replace(':useKey', 'about-us');
   const queries: readonly (readonly [matches: boolean, query: string])[] = [
     // The exact purchase, stated together, of a price or availability no customer holds anything on.
     [/\/(?:price|availability)$/u.test(route.path), `locale=en&quantity=2&unitId=${targets.id}`],
+    // Every Cart route states the Market its Cart is held in.
+    [isCart(route), `marketId=${targets.id}`],
     [route.path.endsWith('/content-changes'), 'after=0'],
     [route.path.endsWith('/contents'), ''],
     [route.path.includes('/contents/'), 'language=cs'],
@@ -263,10 +279,10 @@ const refusesAtTheBoundary = Effect.fn(function* refusesAtTheBoundary(caller: Ca
   if (isSigned(route)) {
     const missing = isChange(route) ? 'ACTION_AUTHENTICATION_REQUIRED' : 'CUSTOMER_SESSION_REQUIRED';
     yield* refused(caller, route, { code: missing, status: 401 }, { cookie: null });
-    yield* refused(caller, route, { code: 'CUSTOMER_SESSION_INVALID', status: 401 }, { cookie: 'session=forged' });
-  } else {
-    yield* ignoresThePresentedSession(caller, route);
   }
+  yield* isSigned(route) || isCart(route)
+    ? refused(caller, route, { code: 'CUSTOMER_SESSION_INVALID', status: 401 }, { cookie: 'session=forged' })
+    : ignoresThePresentedSession(caller, route);
   if (isChange(route)) {
     const expected = { code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED', status: 428 };
     yield* refused(caller, route, expected, { idempotencyKey: null });
@@ -432,6 +448,16 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
       'contents.changes',
       // The signed-in buyer's own invoices: the route names no subject.
       'invoices.list',
+      // The Cart of the caller: a Guest or a customer, and the route names no subject but the caller's own.
+      'carts.read',
+      'carts.checkout-entry',
+      'cart-changes.add',
+      'cart-changes.change',
+      'cart-changes.confirm-price',
+      'cart-changes.remove',
+      'cart-changes.repeat-order',
+      'cart-changes.set-choice',
+      'cart-changes.transfer',
       'search.list',
       'search.full',
       'search.preview',

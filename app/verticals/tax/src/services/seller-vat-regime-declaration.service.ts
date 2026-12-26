@@ -14,12 +14,12 @@ import {
   SellerVatRegimeDeclarationProvenanceSchema,
   SellerVatRegimeEffectiveFromOriginSchema,
   SellerVatRegimeSchema,
-} from '../../shared/domain/tax-kernel/seller-vat-regime.ts';
+} from '@app/tax-contracts/domain/tax-kernel/seller-vat-regime';
 import type {
   SellerVatRegimeAtInstantRequestContract,
   SellerVatRegimeAtInstantResponseContract,
   SellerVatRegimeHistoryResponseContract,
-} from '../../shared/domain/seller-vat-regime-contracts.ts';
+} from '@app/tax-contracts/domain/seller-vat-regime-contracts';
 import { taxSellerVatRegimeDeclarations } from '../database/schema.ts';
 import {
   evaluateSellerVatRegimeDeclaration,

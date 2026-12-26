@@ -5,30 +5,30 @@ import {
   TaxMaterialChangeConclusionSchema,
   TaxMaterialityUnverifiableSchema,
   TaxNonMaterialAttestationSchema,
-} from '../../shared/domain/tax-evaluation-contracts.ts';
+} from '@app/tax-contracts/domain/tax-evaluation-contracts';
 import type {
   TaxEvidenceDifference,
   TaxMaterialChange,
   TaxMaterialityConclusion,
-} from '../../shared/domain/tax-evaluation-contracts.ts';
+} from '@app/tax-contracts/domain/tax-evaluation-contracts';
 
 import {
   isSameExactTaxPurchaseBinding,
   isSameShippingSourceRef,
-} from '../../shared/domain/tax-kernel/purchase-binding.ts';
-import type { TaxPurchaseBinding } from '../../shared/domain/tax-kernel/purchase-binding.ts';
-import { ShippingAllocationBasisSchema } from '../../shared/domain/tax-kernel/shipping-allocation.ts';
-import type { ShippingAllocationBasis } from '../../shared/domain/tax-kernel/shipping-allocation.ts';
-import { TaxableDecisionUnitSchema } from '../../shared/domain/tax-kernel/tax-decision.ts';
-import type { TaxDecisionUnit } from '../../shared/domain/tax-kernel/tax-decision.ts';
+} from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
+import type { TaxPurchaseBinding } from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
+import { ShippingAllocationBasisSchema } from '@app/tax-contracts/domain/tax-kernel/shipping-allocation';
+import type { ShippingAllocationBasis } from '@app/tax-contracts/domain/tax-kernel/shipping-allocation';
+import { TaxableDecisionUnitSchema } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
+import type { TaxDecisionUnit } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
 import { taxDecisionIdFor } from './tax-evaluation.ts';
 import type { TaxMeaningFingerprint } from './tax-evaluation.ts';
-import { taxExactFractionOfPercent } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { TaxExactRational } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+import { taxExactFractionOfPercent } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { TaxExactRational } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import { TaxOutcomeSuccessSchema } from './tax-outcome.ts';
 import type { TaxOutcome, TaxOutcomeSuccess } from './tax-outcome.ts';
-import { TaxOutcomeSuccessSchema as BoundTaxOutcomeSuccessSchema } from '../../shared/domain/tax-kernel/tax-outcome.ts';
-import { LineCommercialValueBasisSchema } from '../../shared/domain/tax-kernel/taxable-basis.ts';
+import { TaxOutcomeSuccessSchema as BoundTaxOutcomeSuccessSchema } from '@app/tax-contracts/domain/tax-kernel/tax-outcome';
+import { LineCommercialValueBasisSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
 
 type LineCommercialValueBasis = typeof LineCommercialValueBasisSchema.Type;
 
@@ -36,8 +36,8 @@ export {
   TaxMaterialChangeConclusionSchema,
   TaxMaterialityUnverifiableSchema,
   TaxNonMaterialAttestationSchema,
-} from '../../shared/domain/tax-evaluation-contracts.ts';
-export type { TaxMaterialityConclusion } from '../../shared/domain/tax-evaluation-contracts.ts';
+} from '@app/tax-contracts/domain/tax-evaluation-contracts';
+export type { TaxMaterialityConclusion } from '@app/tax-contracts/domain/tax-evaluation-contracts';
 
 /**
  * Same exact purchase/use for a Tax materiality comparison: Tenant, Selling Legal Entity, Purchasing Subject,

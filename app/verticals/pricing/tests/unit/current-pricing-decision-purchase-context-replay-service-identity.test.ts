@@ -10,7 +10,7 @@ import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makePricingCurrentDecisionCustomerContextOwnerFinalFenceGateway } from '../../src/integrations/current-pricing-decision-owner-final-fence.ts';
-import type { PricingOwnerMaterialEvidenceFenceGatewayUnavailable } from '../../src/integrations/material-evidence-owner-final-fence.ts';
+import type { PricingOwnerMaterialEvidenceFenceGatewayFailure } from '../../src/integrations/material-evidence-owner-final-fence.ts';
 import { OwnerGatewayConnectionError } from '../../src/integrations/owner-gateway-connection.ts';
 import type { OwnerGatewayConnectionInput } from '../../src/integrations/owner-gateway-connection.ts';
 import { verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
@@ -194,7 +194,7 @@ const replay = (gateway: ReturnType<typeof makeGateway>['gateway']) =>
     verificationContext,
   });
 
-const expectFailsClosed = (failure: PricingOwnerMaterialEvidenceFenceGatewayUnavailable, reason: RegExp) => {
+const expectFailsClosed = (failure: PricingOwnerMaterialEvidenceFenceGatewayFailure, reason: RegExp) => {
   expect(failure).toMatchObject({ ownerModuleId: 'commerce.customer-context', retryable: true });
   expect(failure.reason).toMatch(reason);
 };

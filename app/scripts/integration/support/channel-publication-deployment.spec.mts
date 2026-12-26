@@ -186,7 +186,7 @@ import { guestVisibilityFixture } from '../../../verticals/assortment/tests/supp
 import { inventoryRegistration } from '../../../verticals/inventory/vertical.registration.ts';
 import { seedStorefrontStock } from '../../../verticals/inventory/tests/support/storefront-stock.fixture.ts';
 import { inventoryBackendConfigurationCurrentRead } from '../../../verticals/inventory/src/api/inventory-backend-configuration-current.read.ts';
-import { InventoryBackendConfigurationCurrentResponseSchema } from '../../../verticals/inventory/shared/apis/inventory-backend-configuration-current.ts';
+import { InventoryBackendConfigurationCurrentResponseSchema } from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { catalogToStockBindingResolutionRead } from '../../../verticals/inventory/src/api/catalog-to-stock-binding-resolution.read.ts';
 import { CatalogToStockBindingResolutionResponseSchema } from '../../../verticals/inventory/shared/apis/catalog-to-stock-binding-resolution.ts';
 import { currentRelevantStockPositionSetRead } from '../../../verticals/inventory/src/api/current-relevant-stock-position-set.read.ts';

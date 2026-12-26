@@ -7,11 +7,11 @@ import type { TaxCaseUnsupported } from './tax-non-success-outcome.ts';
 import { requireLaunchActivatedTaxTreatment } from './tax-treatment.ts';
 import { mapTaxableSupplyUnits } from './taxable-supply-unit.ts';
 import type { TaxableSupplyUnit } from './taxable-supply-unit.ts';
-import type { LaunchTaxCoverageInput, RequiredTaxRegime } from '../../shared/domain/tax-kernel/launch-coverage.ts';
-import type { SellerVatRegimeSelection } from '../../shared/domain/tax-kernel/seller-vat-regime.ts';
+import type { LaunchTaxCoverageInput, RequiredTaxRegime } from '@app/tax-contracts/domain/tax-kernel/launch-coverage';
+import type { SellerVatRegimeSelection } from '@app/tax-contracts/domain/tax-kernel/seller-vat-regime';
 
-export { LaunchTaxCoverageInputSchema } from '../../shared/domain/tax-kernel/launch-coverage.ts';
-export type { LaunchTaxCoverageInput } from '../../shared/domain/tax-kernel/launch-coverage.ts';
+export { LaunchTaxCoverageInputSchema } from '@app/tax-contracts/domain/tax-kernel/launch-coverage';
+export type { LaunchTaxCoverageInput } from '@app/tax-contracts/domain/tax-kernel/launch-coverage';
 
 /** The seller's state at the relevant instant has no declared VAT Regime (Unit 10 A3). */
 export const SellerVatRegimeNotDeclaredSchema = Schema.TaggedStruct('TAX_STATE_INDETERMINATE', {

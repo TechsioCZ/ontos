@@ -126,6 +126,8 @@ for (const [importer, suffixes] of [
 
 const customerPriceGroupClientImport =
   "import { execute } from '@app/commerce-customer-context/api/customer-price-group-resolution/client';\n";
+const purchasePriceGroupClientImport =
+  "import { execute as read } from '@app/commerce-customer-context/api/purchase-price-group-resolution/client';\n";
 
 it.live('admits the pinned native crypto entry without admitting neighboring Effect specifiers', () =>
   Effect.gen(function* nativeCryptoSpecifier() {
@@ -243,13 +245,13 @@ it.live(
         // The narrow subject-restrictions owner client has no documented composition seam.
         'verticals/party-registry/api/uses-subject-restrictions-client.ts':
           "import { execute } from '@app/commerce-customer-context/api/market-subject-restrictions-current/client';\n",
-        // Pricing: only these four exact importer/client pairs are documented composition seams.
-        'verticals/pricing/src/integrations/commerce-price-group-resolution.ts': customerPriceGroupClientImport,
+        // Pricing: only these exact importer/client pairs are documented composition seams.
         'verticals/pricing/src/integrations/current-pricing-decision-external-owner-evidence-live.ts': `${customerPriceGroupClientImport}import { verify } from '@app/commerce-customer-context/api/pricing-purchase-context-verification/client';\n`,
         'verticals/pricing/src/integrations/current-pricing-decision-owner-final-fence.ts':
-          customerPriceGroupClientImport,
+          "import { verify } from '@app/commerce-customer-context/api/pricing-purchase-context-verification/client';\n",
         'verticals/pricing/src/integrations/customer-context-subject-authority.ts':
           "import { verify } from '@app/commerce-customer-context/api/pricing-purchase-context-verification/client';\n",
+        'verticals/pricing/src/integrations/purchase-price-group-resolution.ts': `${customerPriceGroupClientImport}${purchasePriceGroupClientImport}`,
         // An adjacent Pricing importer is not admitted merely because it uses the same narrow client.
         'verticals/pricing/src/integrations/unauthorized-price-group-resolution.ts': customerPriceGroupClientImport,
       } as const;
@@ -277,6 +279,7 @@ it.live(
         'packages/core-runtime/src/auth/unpinned.ts:1: Core runtime source imports a dependency outside the pinned external specifier set: "zod"',
         'verticals/party-registry/api/uses-commerce-api.ts:1: Non-Commerce unit takes a mandatory runtime import of Commerce\'s private implementation "../../commerce-customer-context/api/owner-transition.ts" (only published shared/ contracts and documented composition seams are allowed)',
         'verticals/party-registry/api/uses-subject-restrictions-client.ts:1: Non-Commerce unit takes a mandatory runtime import of Commerce\'s private implementation "@app/commerce-customer-context/api/market-subject-restrictions-current/client" (only published shared/ contracts and documented composition seams are allowed)',
+        'verticals/pricing/src/integrations/current-pricing-decision-external-owner-evidence-live.ts:1: Non-Commerce unit takes a mandatory runtime import of Commerce\'s private implementation "@app/commerce-customer-context/api/customer-price-group-resolution/client" (only published shared/ contracts and documented composition seams are allowed)',
         'verticals/pricing/src/integrations/current-pricing-decision-external-owner-evidence-live.ts:2: Non-Commerce unit takes a mandatory runtime import of Commerce\'s private implementation "@app/commerce-customer-context/api/pricing-purchase-context-verification/client" (only published shared/ contracts and documented composition seams are allowed)',
         'verticals/pricing/src/integrations/unauthorized-price-group-resolution.ts:1: Non-Commerce unit takes a mandatory runtime import of Commerce\'s private implementation "@app/commerce-customer-context/api/customer-price-group-resolution/client" (only published shared/ contracts and documented composition seams are allowed)',
       ]);

@@ -24,6 +24,9 @@
   ],
   "references": [
     {
+      "path": "../../packages/core-runtime"
+    },
+    {
       "path": "../../packages/storefront-url-contracts"
     },
     {

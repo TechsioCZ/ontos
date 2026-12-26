@@ -10,6 +10,8 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { ownerReadProblems } from './owner-problems.ts';
 
 const reference = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed());
+/** A sealed reference of this owner, as the display pattern (ADR-0036) states it. */
+export const PurchasingContextReferenceSchema = reference;
 // Branded identifiers, published as the plain strings the consumer view is read and written with.
 const uuidText = Schema.String.check(Schema.isUUID());
 const tenantId = Schema.toEncoded(uuidText.pipe(Schema.brand('TenantId')));
@@ -21,6 +23,12 @@ const principalId = Schema.toEncoded(reference.pipe(Schema.brand('PrincipalId'))
 const profileResourceId = Schema.toEncoded(reference.pipe(Schema.brand('ProfileResourceId')));
 const counterpartyResourceId = Schema.toEncoded(reference.pipe(Schema.brand('CounterpartyResourceId')));
 const channel = Schema.Literals(['B2C', 'B2B']);
+/**
+ * Whether the caller will price anything on what it is issued. Absent is `REQUIRED`. `NOT_NEEDED` is stated only for the
+ * removal of a Cart line, which prices nothing: the owner then asks Pricing nothing and seals that Pricing's supported
+ * currencies were NOT validated, and whoever prices, adds or changes refuses such a reference.
+ */
+export const PurchasingContextPricingSchema = Schema.Literals(['REQUIRED', 'NOT_NEEDED']);
 const currencyCode = Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/u));
 const instant = Schema.toEncoded(Schema.DateTimeUtcFromString);
 
@@ -91,6 +99,8 @@ export const StorefrontPurchasingContextViewRequestSchema = Schema.Struct({
   guestSessionRef: Schema.optionalKey(reference),
   /** Explicit Market selection. Absent: the sole eligible or the policy default Market. */
   marketId: Schema.optionalKey(marketId),
+  /** Absent: `REQUIRED`, Pricing's support is validated. See `PurchasingContextPricingSchema`. */
+  pricing: Schema.optionalKey(PurchasingContextPricingSchema),
 });
 export type StorefrontPurchasingContextViewRequest = typeof StorefrontPurchasingContextViewRequestSchema.Type;
 

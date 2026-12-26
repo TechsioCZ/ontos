@@ -11,7 +11,12 @@
     "./publication-availability": "./src/apis/publication-availability.ts",
     "./publication-availability/client": "./src/api/publication-availability-client.ts",
     "./current-availability-set": "./src/apis/current-availability-set.ts",
-    "./current-availability-set/client": "./src/api/current-availability-set-client.ts"
+    "./current-availability-set/client": "./src/api/current-availability-set-client.ts",
+    "./admit-purchase-candidate": "./src/apis/admit-purchase-candidate.ts",
+    "./admit-purchase-candidate/client": "./src/api/admit-purchase-candidate-client.ts",
+    "./portal-roles": "./src/portal-roles.ts",
+    "./verify-cart-availability-evidence": "./src/apis/verify-cart-availability-evidence.ts",
+    "./verify-cart-availability-evidence/client": "./src/api/verify-cart-availability-evidence-client.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
@@ -19,6 +24,7 @@
   },
   "dependencies": {
     "@app/catalog-selection-contracts": "workspace:*",
+    "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "effect": "4.2.1"
@@ -33,7 +39,9 @@
     "moduleApis": [
       "current-availability",
       "publication-availability",
-      "current-availability-set"
+      "current-availability-set",
+      "admit-purchase-candidate",
+      "verify-cart-availability-evidence"
     ],
     "moduleId": "commerce.availability",
     "packageName": "@app/availability"

@@ -90,6 +90,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'gtin-history': () => import('./src/api/gtin-history-client.ts'),
       'guest-product-classification': () =>
         import('@app/catalog-selection-contracts/guest-product-classification/client'),
+      'historical-selection-equivalence': () => import('./src/api/historical-selection-equivalence-client.ts'),
       'import-source-assertion-recovery': () => import('./src/api/import-source-assertion-recovery-client.ts'),
       'list-product-categories': () => import('./src/api/list-product-categories-client.ts'),
       'list-products': () => import('./src/api/list-products-client.ts'),

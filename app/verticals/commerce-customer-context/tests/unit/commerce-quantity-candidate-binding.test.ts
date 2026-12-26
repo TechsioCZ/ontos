@@ -1,0 +1,199 @@
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { ConfigProvider, Effect, Layer, Option, Schema } from 'effect';
+import { Base64 } from 'effect/encoding';
+import { TestClock } from 'effect/testing';
+import { expect, it } from 'effect-rstest';
+
+import { CommerceQuantityResolutionRequestSchema } from '../../shared/apis/commerce-quantity-resolution.ts';
+import { handleCommerceQuantityResolution } from '../../src/api/commerce-quantity-resolution.read.ts';
+import { purchaseCandidatePort } from '../../src/services/purchase-candidate-binding.ts';
+import {
+  PurchasePurposeOwnerUnavailable,
+  purchasePurposeContextAuthority,
+} from '../../src/services/purchase-purpose-context.service.ts';
+import type { PurchasePurposeRights } from '../../src/services/purchase-purpose-context.service.ts';
+
+const labelOf = (outcome: { readonly _tag: string }): string =>
+  'reason' in outcome ? [outcome._tag, String(outcome.reason)].join(':') : outcome._tag;
+const NOW = 1_800_000_000_000;
+const tenantId = '10000000-0000-4000-8000-000000000001';
+const sellingLegalEntityId = '20000000-0000-4000-8000-000000000001';
+const storefrontId = '40000000-0000-4000-8000-000000000001';
+const marketId = '50000000-0000-4000-8000-000000000001';
+const principalId = '30000000-0000-4000-8000-000000000001';
+const sessionId = '70000000-0000-4000-8000-000000000001';
+const digest = 'e'.repeat(64);
+const platform = Layer.mergeAll(
+  ConfigProvider.layer(
+    ConfigProvider.fromUnknown({
+      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 5)),
+    }),
+  ),
+  nodeCryptoLayer,
+);
+const selection = {
+  productRef: {
+    moduleId: 'commerce.catalog' as const,
+    resourceId: '50000000-0000-4000-8000-000000000011',
+    resourceType: 'commerce.catalog.product' as const,
+    tenantId,
+  },
+  variantRef: {
+    moduleId: 'commerce.catalog' as const,
+    resourceId: '50000000-0000-4000-8000-000000000012',
+    resourceType: 'commerce.catalog.variant' as const,
+    tenantId,
+  },
+};
+const continuity = {
+  guestEvidenceRef: `ccc:guest-evidence:${sessionId}`,
+  guestSessionRef: `ccc:guest-session:${sessionId}`,
+};
+type CandidateInput = NonNullable<(typeof CommerceQuantityResolutionRequestSchema)['Encoded']['candidate']>;
+const decodeRequest = (extra: { readonly candidate?: CandidateInput }) =>
+  Schema.decodeUnknownSync(CommerceQuantityResolutionRequestSchema)({
+    at: '2026-12-21T09:00:00.000Z',
+    ...extra,
+    lines: [{ lineId: 'line-1', requestedQuantity: '7', selection }],
+    purchasingContext: { channelId: 'B2C', commerceMarketId: marketId, sellingLegalEntityId, storefrontId, tenantId },
+    subject: { kind: 'GUEST' },
+  });
+const requestOf = (input: { candidateDigest: string; contextRef: string; withContinuity: boolean }) =>
+  decodeRequest({
+    candidate: input.withContinuity
+      ? { candidateDigest: input.candidateDigest, contextRef: input.contextRef, continuity }
+      : { candidateDigest: input.candidateDigest, contextRef: input.contextRef },
+  });
+const requestWithoutCandidate = () => decodeRequest({});
+const scope = {
+  authMethod: 'system' as const,
+  correlationId: 'quantity-candidate-test',
+  legalEntityId: sellingLegalEntityId,
+  principalId,
+  tenantId,
+  trustedStorefrontId: storefrontId,
+};
+const missing = {
+  _tag: 'MISSING_COMMERCE_QUANTITY_POLICY' as const,
+  equivalentSelectionKey: 'selection-1',
+  lineIds: ['line-1'],
+};
+
+const guestRights = (current: boolean): PurchasePurposeRights => ({
+  counterparty: () => Effect.succeed('PERMISSION_NOT_HELD'),
+  guestSession: () =>
+    Effect.succeed(Option.some({ expiresAt: NOW + 3_600_000, issuedAt: NOW - 1000, revision: 1, revoked: !current })),
+  retail: () => Effect.succeed('PERMISSION_NOT_HELD'),
+});
+const authorityFor = (rights: PurchasePurposeRights, market: 'ELIGIBLE' | 'UNAVAILABLE' = 'ELIGIBLE') =>
+  purchasePurposeContextAuthority(
+    {
+      market: {
+        verify: () =>
+          market === 'ELIGIBLE'
+            ? Effect.succeed('ELIGIBLE')
+            : Effect.fail(new PurchasePurposeOwnerUnavailable({ reason: 'MARKET_UNVERIFIABLE' })),
+      },
+      rights,
+    },
+    { legalEntityId: sellingLegalEntityId, principalId, relayedShopCustomer: false, storefrontId, tenantId },
+  );
+
+const issued = Effect.fn('issued')(function* issued(authority: ReturnType<typeof authorityFor>) {
+  const outcome = yield* authority.issue({
+    candidateDigest: digest,
+    operation: 'PREPARE',
+    purpose: 'PURCHASE',
+    scope: {
+      channelId: 'B2C',
+      holder: { continuity, kind: 'GUEST' },
+      marketId,
+      sellingLegalEntityId,
+      storefrontId,
+      tenantId,
+    },
+  });
+  return 'contextRef' in outcome ? outcome.contextRef : '';
+});
+
+const handle = (authority: ReturnType<typeof authorityFor>, request: ReturnType<typeof requestOf>) => {
+  let resolved = 0;
+  const result = handleCommerceQuantityResolution(request, {
+    readKey: 'commerce.customer-context.api.commerce-quantity-resolution',
+    scope,
+    services: {
+      candidates: purchaseCandidatePort(authority, principalId),
+      resolve: () => {
+        resolved += 1;
+        return Effect.succeed(missing);
+      },
+    },
+  });
+  return { resolvedCount: () => resolved, result };
+};
+
+it.effect('resolves for a candidate only after its purchase-purpose context is verified', () =>
+  Effect.gen(function* verified() {
+    yield* TestClock.setTime(NOW);
+    const authority = authorityFor(guestRights(true));
+    const contextRef = yield* issued(authority);
+    expect(contextRef).not.toBe('');
+    const { resolvedCount, result } = handle(
+      authority,
+      requestOf({ candidateDigest: digest, contextRef, withContinuity: true }),
+    );
+    expect(labelOf((yield* result).result)).toBe('MISSING_COMMERCE_QUANTITY_POLICY');
+    expect(resolvedCount()).toBe(1);
+  }).pipe(Effect.provide(platform)),
+);
+
+it.effect(
+  'refuses with a typed outcome and resolves nothing for another candidate, a missing holder or a ended Guest',
+  () =>
+    Effect.gen(function* refused() {
+      yield* TestClock.setTime(NOW);
+      const live = authorityFor(guestRights(true));
+      const contextRef = yield* issued(live);
+      const outcomes = [
+        handle(live, requestOf({ candidateDigest: 'f'.repeat(64), contextRef, withContinuity: true })),
+        handle(live, requestOf({ candidateDigest: digest, contextRef, withContinuity: false })),
+        handle(
+          authorityFor(guestRights(false)),
+          requestOf({ candidateDigest: digest, contextRef, withContinuity: true }),
+        ),
+      ];
+      const reasons: string[] = [];
+      for (const { resolvedCount, result } of outcomes) {
+        const { result: answer } = yield* result;
+        reasons.push(JSON.stringify(answer));
+        expect(resolvedCount()).toBe(0);
+      }
+      expect(reasons).toStrictEqual([
+        '{"_tag":"COMMERCE_QUANTITY_CONTEXT_REFUSED","reason":"CONTEXT_MISMATCH"}',
+        '{"_tag":"COMMERCE_QUANTITY_CONTEXT_REFUSED","reason":"CONTEXT_MISMATCH"}',
+        '{"_tag":"COMMERCE_QUANTITY_CONTEXT_REFUSED","reason":"CONTEXT_NOT_AUTHORIZED"}',
+      ]);
+    }).pipe(Effect.provide(platform)),
+);
+
+it.effect('is unavailable, never verified, while the Market of the candidate cannot be verified', () =>
+  Effect.gen(function* unavailable() {
+    yield* TestClock.setTime(NOW);
+    const contextRef = yield* issued(authorityFor(guestRights(true)));
+    const { resolvedCount, result } = handle(
+      authorityFor(guestRights(true), 'UNAVAILABLE'),
+      requestOf({ candidateDigest: digest, contextRef, withContinuity: true }),
+    );
+    const failure = yield* result.pipe(Effect.flip);
+    expect(failure).toMatchObject({ code: 'read_handler_unavailable' });
+    expect(resolvedCount()).toBe(0);
+  }).pipe(Effect.provide(platform)),
+);
+
+it.effect('leaves a request that names no candidate to the unchanged resolution', () =>
+  Effect.gen(function* noCandidate() {
+    const { resolvedCount, result } = handle(authorityFor(guestRights(false)), requestWithoutCandidate());
+    expect(labelOf((yield* result).result)).toBe('MISSING_COMMERCE_QUANTITY_POLICY');
+    expect(resolvedCount()).toBe(1);
+  }),
+);

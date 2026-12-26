@@ -4,7 +4,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import {
   TaxEvaluationRequestSchema as TaxEvaluationRequestContractSchema,
   TaxEvaluationResponseContractSchema,
-} from '../domain/tax-evaluation-contracts.ts';
+} from '@app/tax-contracts/domain/tax-evaluation-contracts';
 
 export const TaxEvaluationRequestSchema = TaxEvaluationRequestContractSchema;
 export type TaxEvaluationRequest = typeof TaxEvaluationRequestContractSchema.Type;

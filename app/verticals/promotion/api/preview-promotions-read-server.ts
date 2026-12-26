@@ -75,6 +75,7 @@ export const mapPreviewPromotionsDomainError = (
         Match.value(failure.code).pipe(
           Match.when('UNAVAILABLE', () => domainProblems.unavailable(failure.code)),
           Match.when('UNVERIFIABLE', () => domainProblems.unavailable(failure.code)),
+          Match.when('BASIS_MISSING', () => domainProblems.unavailable(failure.code)),
           Match.when('CONFIGURATION_CONFLICT', () => domainProblems.conflict(failure.code)),
           Match.when('INVALID_CONTEXT', () => domainProblems.ineligible(failure.code)),
           Match.exhaustive,
