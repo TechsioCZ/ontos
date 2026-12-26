@@ -8,7 +8,8 @@ import { hasRenderLifetime, renderOperation } from "./render-operation";
 import "server-only";
 import { cache } from "react";
 import type { CatalogCategory, CatalogProduct } from "@/ontos/catalog-types";
-import { getActiveMarket, marketReadsFor } from "./active-market";
+import { marketOfferOf } from "./market";
+import { getActiveMarket, getActiveMarketEntry, marketReadsFor } from "./active-market";
 import { createCatalog } from "./catalog-model";
 import { getConfig } from "./config";
 import { storefrontRead } from "./gateway";
@@ -242,12 +243,8 @@ const loadProducts = (key: string, operation: Operation) => async () => {
   return projectProducts(await readCatalog(marketId, query, operation), locale);
 };
 
-/**
- * `charged`: the read prices what a cart quote or an order charges (see `withCustomerPrices`). `shared`: the shared
- * answer only, for a caller that lays the customer's prices over it itself (`withCustomerPrices`).
- */
 type ProductReadOptions = OperationOptions & {
-  charged?: boolean;
+  /** Return only shared facts when a caller applies the customer prices itself. */
   shared?: boolean;
   warehouses?: boolean;
 };
@@ -261,7 +258,7 @@ export const readProducts = async (
   query: CatalogQuery,
   fields: CatalogFields,
   fresh = false,
-  { charged = false, shared = false, warehouses = false, ...options }: ProductReadOptions = {},
+  { shared = false, warehouses = false, ...options }: ProductReadOptions = {},
 ): Promise<ProductPage> =>
   await catalogWork(options, async (operation) => {
     // A fresh read needs no revision: it is the owner's current state.
@@ -286,23 +283,32 @@ export const readProducts = async (
         ? { ...result, warehouseDisplay: "hidden" as const }
         : result;
     const stocked = warehouses ? await withWarehouseStock(page, operation) : page;
-    return shared ? stocked : await withCustomerPrices(stocked, operation, charged);
+    return shared ? stocked : await withCustomerPrices(stocked, operation);
   });
 
-/** Fresh full records of the cart's products, each carrying only the cart's variants (cart quote). */
-export const readCartProducts = async (
-  lines: readonly { productId: string; variantId?: string }[],
-  options: ProductReadOptions = {},
-): Promise<ProductPage> => {
+type CartSelection = readonly { productId: string; variantId?: string }[];
+const cartQuery = (lines: CartSelection) => {
   const productIds = [...new Set(lines.map((line) => line.productId))];
   const variantIds = [...new Set(lines.flatMap((line) => line.variantId ?? []))];
-  return await readProducts(
-    { pageSize: productIds.length, productIds, variantIds },
-    "full",
-    true,
-    options,
-  );
+  return { pageSize: productIds.length, productIds, variantIds };
 };
+
+export const readCartProducts = async (lines: CartSelection, options: ProductReadOptions = {}) =>
+  await readProducts(cartQuery(lines), "full", true, options);
+
+/** A quote needs the offer on its fresh lines, not a second, independently cached currency lookup. */
+export const readChargedCartProducts = async (lines: CartSelection, options: OperationOptions) =>
+  await catalogWork(options, async (operation) => {
+    const entry = await getActiveMarketEntry(marketReadsFor(operation));
+    const key = productKey(entry, cartQuery(lines), "full");
+    const page = await loadProducts(key, operation)();
+    const { currency } = marketOfferOf(page, entry.marketId);
+    return {
+      marketId: entry.marketId,
+      money: { currency, locale: entry.formatLocale },
+      snapshot: await withCustomerPrices(page, operation, true),
+    };
+  });
 
 const loadRootTree =
   ({ locale, marketId }: Awaited<ReturnType<typeof marketOf>>, operation: Operation) =>

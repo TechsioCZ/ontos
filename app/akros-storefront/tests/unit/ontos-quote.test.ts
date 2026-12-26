@@ -111,6 +111,7 @@ interface QuoteOwnerFixture {
     >[];
   };
 }
+let returnedMarketId: string | null = null;
 let catalog: QuoteCatalogFixture;
 let ownerAnswer: QuoteOwnerFixture;
 let network: Awaited<ReturnType<typeof serveHttp>>;
@@ -170,7 +171,7 @@ beforeAll(async () => {
     return Response.json(
       {
         ...(query.mode === "categories" ? { products: [] } : catalog),
-        market: { configured: true, currency: "CZK", marketId: query.marketId },
+        market: { configured: true, currency: "CZK", marketId: returnedMarketId ?? query.marketId },
       },
       { headers },
     );
@@ -209,6 +210,7 @@ beforeEach(async () => {
   clearSharedReads();
   network.requests.length = 0;
   actionSent.length = 0;
+  returnedMarketId = null;
   catalog = { products: [product({})], revision: 3 };
   ownerAnswer = {
     storefrontOrder: { issues: [], outcome: "VALID", totalMinor: 54_500, totalVatMinor: 9459 },
@@ -345,7 +347,7 @@ describe("server cart quote", () => {
       expect(actionRequests()).toHaveLength(0);
     },
   );
-  it("resolves one directory and selected offer for the entire quote", async () => {
+  it("takes the selected offer from the one fresh product read after resolving the directory", async () => {
     const quote = await quoteInRequest(cart(5, 121));
     expect(quote.canCheckout).toBe(true);
     const relayedReads = await relayedCalls(
@@ -360,9 +362,26 @@ describe("server cart quote", () => {
     expect(reads.filter((read) => read.audience === "commerce-market-catalog")).toHaveLength(1);
     expect(
       reads
-        .filter((read) => read.query?.view?.storefrontCatalog?.mode === "categories")
+        .filter((read) => read.audience === "merchandise")
         .map((read) => read.query.view.storefrontCatalog),
-    ).toEqual([{ includeCategories: false, marketId: testMarket.marketId, mode: "categories" }]);
+    ).toEqual([
+      {
+        fields: "full",
+        includeCategories: false,
+        marketId: testMarket.marketId,
+        pageSize: 1,
+        productIds: ["p"],
+        storefrontAppId: "akros-storefront",
+        variantIds: ["v"],
+      },
+    ]);
+  });
+  it("refuses another market's product snapshot before quoting or making any dry run", async () => {
+    returnedMarketId = "0b3d6c1e-2f4a-4c5b-8d6e-7f8091a2b3c1";
+    await expect(quoteInRequest(cart(5, 121))).rejects.toMatchObject({
+      code: "market_offer_malformed",
+    });
+    expect(actionRequests()).toHaveLength(0);
   });
   it("quotes an unpackaged variant without inheriting its parent's package constraint", async () => {
     catalog = {

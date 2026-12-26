@@ -17,6 +17,7 @@ import type {
   MarketReadOperation,
   MarketResolution,
   MarketSelection,
+  StorefrontMarketEntry,
 } from "./market";
 import type { ClientMarket } from "./market-context";
 import { localizeHref, MARKET_LOCALE_HEADER, STORE_PATH_HEADER } from "./market-locale";
@@ -66,12 +67,14 @@ export const getActiveMarket = async (
   return requireActiveMarket(resolution, locale);
 };
 
-/** Drafts are scoped by the live Market Catalog association, not by an offer or its prices. */
-export const getActiveMarketId = async (operation: MarketReadOperation): Promise<string> => {
+/** The live directory association, before any Merchandise offer is read. */
+export const getActiveMarketEntry = async (
+  operation: MarketReadOperation,
+): Promise<StorefrontMarketEntry> => {
   const requestHeaders = await headers();
   const locale = requestHeaders.get(MARKET_LOCALE_HEADER);
   const selection = selectMarketEntry(locale ?? "", await operation.directory());
-  return requireActiveMarket(selection, locale).marketId;
+  return requireActiveMarket(selection, locale);
 };
 
 /** Currency and locale of the request market's prices (server components). */

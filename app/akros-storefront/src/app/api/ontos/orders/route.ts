@@ -15,7 +15,7 @@ import {
   requestOrigin,
 } from "@/ontos/http";
 import { assertCart } from "@/ontos/quote";
-import { readCartProducts, readProducts } from "@/ontos/catalog-server";
+import { readCartProducts, readChargedCartProducts, readProducts } from "@/ontos/catalog-server";
 import { createCatalog } from "@/ontos/catalog-model";
 import { storefrontAction } from "@/ontos/gateway";
 import { portalCookie, readAccount } from "@/ontos/account";
@@ -168,10 +168,9 @@ export const POST = async (request: Request) => {
       await parseOrderBody(request, t, lifetime, options, market.countries);
     // One fresh owner read: for a signed-in customer the cart's products with the customer's own group prices, read by
     // this server from Pricing for this order (never from the cart); for a guest only the aggregate revision.
-    const snapshot = account
-      ? await readCartProducts(cart.lines, { charged: true, ...reads })
-      : await readProducts({ pageSize: 1 }, "card", true, reads);
-    const priced = account ? snapshot : undefined;
+    const charged = account ? await readChargedCartProducts(cart.lines, reads) : undefined;
+    const priced = charged?.snapshot;
+    const snapshot = priced ?? (await readProducts({ pageSize: 1 }, "card", true, reads));
     const command = {
       _tag: "PlaceStorefrontOrder",
       clientRequestId,

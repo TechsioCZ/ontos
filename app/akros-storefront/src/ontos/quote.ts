@@ -20,8 +20,7 @@ import { RequestError } from "./http";
 import { purchaseConstraints } from "./purchase-constraints";
 import type { CartState, CartLine } from "@/features/cart/cart-state";
 import { createCatalog } from "./catalog-model";
-import { readCartProducts } from "./catalog-server";
-import { getActiveMarket, marketReadsFor } from "./active-market";
+import { readChargedCartProducts } from "./catalog-server";
 import { hasRenderLifetime, renderOperation } from "./render-operation";
 import { storefrontAction } from "./gateway";
 import { ownerIssueText } from "./owner-issues";
@@ -655,11 +654,8 @@ export const quoteCart = async <DeliveryId>(
     : base;
   const lifetime = { operation };
   try {
-    const market = await getActiveMarket(marketReadsFor(operation));
-    // Only products offered in this market are returned, priced in its currency (including customer group prices).
-    const snapshot = await readCartProducts(cart.lines, { ...lifetime, charged: true });
+    const { marketId, money, snapshot } = await readChargedCartProducts(cart.lines, lifetime);
     const model = createCatalog(snapshot, { categories: [] });
-    const money = { currency: market.currency, locale: market.formatLocale };
     const quoted = cart.lines.map((line) => quoteLine(line, model, t, money));
     const lineIssues = quoted.flatMap((line) => line.issues);
     const lines = quoted.map((line) => line.line);
@@ -675,7 +671,7 @@ export const quoteCart = async <DeliveryId>(
         snapshot,
         method,
         paymentMethod,
-        market.marketId,
+        marketId,
         lifetime,
       );
       for (const issue of order.issues ?? []) {
