@@ -203,7 +203,7 @@ const offerTextWith = (ask: ContentReadsAsk): (typeof OfferTextPort)['Service'] 
     }
     const now = yield* DateTime.now;
     return yield* ask.published(request.success).pipe(
-      Effect.map((response) => translateOfferText({ language, now, response, variantId: selection.variantId })),
+      Effect.map((response) => translateOfferText({ now, request: request.success, response })),
       Effect.catch((error) => Effect.succeed(translatePublishedContentFailure({ now, status: statusOf(error) }))),
     );
   }),

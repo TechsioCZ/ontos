@@ -160,6 +160,7 @@ describe('Unverifiable facts stop the output, confirmed absence withholds one of
   it.effect('stops the whole output for one unverifiable mandatory fact: no partial document', () =>
     Effect.gen(function* stops() {
       const patches: readonly Partial<WorldOffer>[] = [
+        { approvedText: OUTAGE },
         { price: OUTAGE },
         { availability: 'INDETERMINATE' },
         { minimum: OUTAGE },

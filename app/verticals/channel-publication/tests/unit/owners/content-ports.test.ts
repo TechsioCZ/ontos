@@ -3,7 +3,7 @@ import { PublishedContentResponseSchema } from '@app/content-contracts/published
 import type { PublishedContentResponse } from '@app/content-contracts/published-content';
 import { PublishedContentSetResponseSchema } from '@app/content-contracts/published-content-set';
 import { GatewayDelegationSourceError } from '@app/shared-contracts/gateway-context-server';
-import { Effect, Option, Predicate, Schema } from 'effect';
+import { Effect, Layer, Option, Predicate, Result, Schema, Struct } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -13,6 +13,7 @@ import { OwnerReadAuthority } from '../../../src/owners/authority.ts';
 import { contentAskWith } from '../../../src/owners/clients.ts';
 import type { OwnerCallAcquirer } from '../../../src/owners/clients.ts';
 import { contentChangesSinceWith, contentOwnerPortsWith } from '../../../src/owners/content/ports.ts';
+import { readDescriptiveFacts } from '../../../src/offers/descriptive.ts';
 import type { ChangeRead } from '../../../src/ports/change-signals.ts';
 import { ContentSelectionPort } from '../../../src/ports/content-selection.ts';
 import { OfferTextPort } from '../../../src/ports/offer-text.ts';
@@ -28,8 +29,17 @@ import {
   unpublishedUse,
   id as contentId,
 } from '../../support/content-owner.fixture.ts';
+import {
+  configurationOf,
+  digestLayer,
+  feedWorld,
+  offer,
+  outcomeLabel,
+  selectionOf,
+  uuid,
+} from '../../support/feed-world.fixture.ts';
 import { expectTagged } from '../../support/tagged.ts';
-import { feedContext } from '../domain/fixtures.ts';
+import { feedContext, otherApplication } from '../domain/fixtures.ts';
 
 /*
  * The Content ports over the production calls (#1722, #2230), with a test Shell and a test Content: what is asked, under
@@ -346,6 +356,216 @@ describe('The approved feed description of a Variant (#1730)', () => {
         expectTagged(yield* textFrom(response), 'Unverifiable');
       }
       expectTagged(yield* textFrom(unpublishedUse('NOT_FOUND')), 'OwnerRefused');
+    }),
+  );
+});
+
+const feedVariant = uuid(11);
+const variantReference = {
+  moduleId: 'commerce.catalog',
+  resourceId: feedVariant,
+  resourceType: 'commerce.catalog.variant',
+  tenantId,
+};
+const heading = (text: string) => [block(1, { level: 2, text, type: 'heading' })];
+
+const CATALOG = { brandName: 'Acme', description: 'Catalog text.', gtin: '4006381333931', name: 'Desk' };
+
+/** The descriptive facts of one offer in one application: test Catalog and media, Content over the production adapter. */
+const describedIn = (
+  owners: World,
+  storefrontApplication: typeof application | typeof otherApplication,
+  selection = selectionOf(),
+  language = 'cs',
+) =>
+  readDescriptiveFacts(
+    { scope: sellingScopeOf(feedContext({ application: storefrontApplication })), selection },
+    LanguageTagSchema.make(language),
+    { descriptionRequired: true, imageRequired: false },
+  ).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        feedWorld([offer(selection, { description: CATALOG })]),
+        // The production ports come last, so they replace the test text of the feed world.
+        contentOwnerPortsWith(contentAskWith(owners.acquire)),
+        digestLayer,
+      ),
+    ),
+    Effect.provideService(OwnerReadAuthority, forDelivery),
+    Effect.provideService(FetchHttpClient.Fetch, owners.fetch),
+    Effect.result,
+  );
+
+const askedOf = (shop: typeof application | typeof otherApplication, language = 'cs') => ({
+  context: { channel, storefrontAppId: shop.storefrontAppId },
+  language,
+  publication: { channel, ...shop },
+  use: { subject: variantReference, useKey: 'product-feed-description' },
+});
+
+const feedText = OfferTextPort.pipe(
+  Effect.flatMap((port) =>
+    port.approvedText({ scope: sellingScopeOf(feedContext()), selection: selectionOf() }, LanguageTagSchema.make('cs')),
+  ),
+);
+
+const expectCatalog = (described: Effect.Success<ReturnType<typeof describedIn>>) => {
+  const { evidence, facts } = Result.getOrThrow(described);
+  expect(facts).toMatchObject({
+    brand: CATALOG.brandName,
+    description: CATALOG.description,
+    gtin: CATALOG.gtin,
+    name: CATALOG.name,
+  });
+  expect(evidence.map(({ owner }) => owner)).not.toContain('CONTENT');
+};
+
+describe('One Variant in the feeds of two applications (#2368)', () => {
+  const first = publishedFeedText(feedVariant, heading('First shop.'), storefront);
+  const secondTarget = { channel, storefrontAppId: otherApplication.storefrontAppId };
+  const second = publishedFeedText(feedVariant, heading('Second shop.'), secondTarget, 'cs', 8);
+  const german = publishedFeedText(feedVariant, heading('Zweiter Shop.'), secondTarget, 'de', 9);
+
+  it.effect(
+    'maps the wording and evidence of each exact Storefront and language, including a return to the first',
+    () =>
+      Effect.gen(function* twoApplications() {
+        const owners = world(...[first, second, first, german, first].map((answer) => ({ body: published(answer) })));
+        for (const [shop, language, description, position] of [
+          [application, 'cs', 'First shop.', 7],
+          [otherApplication, 'cs', 'Second shop.', 8],
+          [application, 'cs', 'First shop.', 7],
+          [otherApplication, 'de', 'Zweiter Shop.', 9],
+          [application, 'cs', 'First shop.', 7],
+        ] as const) {
+          const { evidence, facts } = Result.getOrThrow(yield* describedIn(owners, shop, selectionOf(), language));
+          expect(facts).toMatchObject({
+            brand: CATALOG.brandName,
+            description,
+            gtin: CATALOG.gtin,
+            name: CATALOG.name,
+          });
+          expect(evidence.filter(({ owner }) => owner === 'CONTENT').map(({ reference }) => reference)).toEqual([
+            `commerce.content.api.published-content@${String(position)}`,
+          ]);
+        }
+        expect(owners.asked).toEqual([
+          askedOf(application),
+          askedOf(otherApplication),
+          askedOf(application),
+          askedOf(otherApplication, 'de'),
+          askedOf(application),
+        ]);
+      }),
+  );
+
+  it.effect('keeps the Catalog text on confirmed absence in the second shop, without reusing the first answer', () =>
+    Effect.gen(function* absent() {
+      for (const answer of [
+        'NO_SELECTION',
+        'LANGUAGE_MISSING',
+        'SELECTED_NOT_PUBLISHED',
+        'SELECTED_WITHDRAWN',
+      ] as const) {
+        const owners = world({ body: published(first) }, { body: published(unpublishedUse(answer)) });
+        expect(Result.getOrThrow(yield* describedIn(owners, application)).facts.description).toBe('First shop.');
+        expectCatalog(yield* describedIn(owners, otherApplication));
+        expect(owners.asked).toEqual([askedOf(application), askedOf(otherApplication)]);
+      }
+    }),
+  );
+
+  it.effect(
+    'asks Content nothing for a pack, a set or a configuration of the Variant and keeps their Catalog text',
+    () =>
+      Effect.gen(function* composed() {
+        const owners = world({ body: published(first) });
+        for (const selection of [
+          selectionOf({ packageOptionRevisionId: uuid(40) }),
+          selectionOf({ setCompositionRevisionId: uuid(41) }),
+          selectionOf(configurationOf(42)),
+        ]) {
+          expectCatalog(yield* describedIn(owners, application, selection));
+        }
+        expect(owners.asked).toEqual([]);
+        expect(owners.delegated).toEqual([]);
+      }),
+  );
+
+  it.effect('refuses inconsistent published answers even when the echoed Variant ID is right', () =>
+    Effect.gen(function* conflict() {
+      const product = { ...variantReference, resourceType: 'commerce.catalog.product' };
+      const foreign = contentId(901);
+      const decode = Schema.decodeUnknownSync(PublishedContentResponseSchema);
+      for (const response of [
+        second,
+        { ...first, matchedTarget: second.matchedTarget },
+        { ...first, matchedTarget: { kind: 'TENANT' } },
+        { ...first, matchedTarget: { ...storefront, channel: 'B2B', kind: 'STOREFRONT' } },
+        { ...first, scope: second.scope },
+        { ...first, scope: { channel: 'B2B', kind: 'CHANNEL' } },
+        { ...first, language: 'de' },
+        publishedFeedText(uuid(12), heading('Another Variant.'), storefront),
+        { ...first, subject: { ...variantReference, resourceId: uuid(12) } },
+        { ...first, subject: product },
+        Struct.omit(first, ['subject']),
+        { ...first, use: { ...first.use, subject: { ...variantReference, tenantId: foreign } } },
+        { ...first, subject: { ...variantReference, tenantId: foreign } },
+        { ...first, use: { ...first.use, subject: product } },
+        { ...first, use: { ...first.use, useKey: 'product-detail' } },
+        { ...first, use: { useKey: first.use.useKey } },
+        { ...first, contentRef: { ...first.contentRef, tenantId: foreign } },
+        { ...first, revisionRef: { ...first.revisionRef, tenantId: foreign } },
+        { ...first, variantRef: { ...first.variantRef, tenantId: foreign } },
+        unpublishedUse('CONFIGURATION_CONFLICT'),
+      ]) {
+        const owners = world({ body: published(decode(response)) });
+        expectTagged(yield* provided(owners, feedText), 'Unverifiable', { reason: 'OWNER_CONFLICT' });
+        expect(outcomeLabel(yield* describedIn(owners, application))).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
+        expect(owners.asked).toEqual([askedOf(application), askedOf(application)]);
+      }
+    }),
+  );
+
+  it.effect('accepts a covering authored scope only with an exact Storefront selection', () =>
+    Effect.gen(function* scope() {
+      for (const authored of [{ kind: 'TENANT' }, { channel, kind: 'CHANNEL' }] as const) {
+        const owners = world({ body: published({ ...first, scope: authored }) });
+        expect(Result.getOrThrow(yield* describedIn(owners, application)).facts.description).toBe('First shop.');
+      }
+    }),
+  );
+
+  it.effect('stops without a fallback on an outage or an unreadable answer and never asks without a delivery', () =>
+    Effect.gen(function* unverified() {
+      const unavailable = {
+        body: {
+          _tag: 'PublishedContentUnavailableProblem',
+          detail: 'unavailable',
+          retryable: true,
+          status: 503,
+          title: 'unavailable',
+          type: 'about:blank',
+        },
+        status: 503,
+      };
+      for (const answer of [unavailable, { body: {}, status: 503 }, { body: {} }]) {
+        const owners = world(answer);
+        expectTagged(yield* provided(owners, feedText), 'Unverifiable', { reason: 'OWNER_UNAVAILABLE' });
+        expect(outcomeLabel(yield* describedIn(owners, application))).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
+      }
+      for (const [status, name, tag, reason] of [
+        [401, 'PublishedContentAuthenticationProblem', 'Unverifiable', 'NOT_ADMITTED'],
+        [403, 'PublishedContentForbiddenProblem', 'OwnerRefused', 'NOT_PERMITTED'],
+        [404, 'PublishedContentNotFoundProblem', 'OwnerRefused', 'SCOPE_MISMATCH'],
+        [422, 'PublishedContentPolicyProblem', 'Unverifiable', 'INDETERMINATE'],
+      ] as const) {
+        expectTagged(yield* provided(world(problem(name, status)), feedText), tag, { reason });
+      }
+      const owners = world({ body: published(first) });
+      expectTagged(yield* provided(owners, feedText, Option.none()), 'Unverifiable', { reason: 'NOT_ADMITTED' });
+      expect(owners.asked).toEqual([]);
+      expect(owners.delegated).toEqual([]);
     }),
   );
 });

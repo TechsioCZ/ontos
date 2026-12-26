@@ -11,6 +11,7 @@ import { testEvidence } from '../../support/owner-ports.fixture.ts';
 import {
   ABSENT,
   OUTAGE,
+  configurationOf,
   contextOf,
   digestLayer,
   feedWorld,
@@ -228,7 +229,7 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
   it.effect('takes the application’s approved description in place of the Catalog’s, and no fact from it', () =>
     Effect.gen(function* approved() {
       const catalog = { brandName: 'Acme', description: 'Width 80 cm.', gtin: '4006381333931', name: 'Desk' };
-      // Two applications, one Variant and one language: each is answered with its own wording.
+      // Two text-port answers for one Variant. The two Storefront requests are checked in content-ports.test.ts.
       for (const approvedText of ['Wording of the first shop.', 'Wording of the second shop.']) {
         const world = offer(selectionOf(), { approvedText, description: catalog });
         const { facts } = Result.getOrThrow(yield* read(world, { descriptionRequired: true, imageRequired: false }));
@@ -244,15 +245,23 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
     }),
   );
 
-  it.effect('takes no Variant wording for a pack, and stops where the approval cannot be read', () =>
-    Effect.gen(function* narrow() {
-      const pack = offer(selectionOf({ packageOptionRevisionId: uuid(40) }), {
-        approvedText: 'About one piece.',
-        description: { description: 'A pack of six.', name: 'Pack' },
-      });
-      expect(Result.getOrThrow(yield* read(pack)).facts.description).toBe('A pack of six.');
-      const down = yield* read(offer(selectionOf(), { approvedText: OUTAGE }));
-      expect(outcomeLabel(down)).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
-    }),
+  it.effect(
+    'takes no Variant wording for a pack, a set or a configuration, and stops where the approval cannot be read',
+    () =>
+      Effect.gen(function* narrow() {
+        for (const composed of [
+          { packageOptionRevisionId: uuid(40) },
+          { setCompositionRevisionId: uuid(41) },
+          configurationOf(42),
+        ]) {
+          const world = offer(selectionOf(composed), {
+            approvedText: 'About one piece.',
+            description: { description: 'About the whole.', name: 'Composed' },
+          });
+          expect(Result.getOrThrow(yield* read(world)).facts.description).toBe('About the whole.');
+        }
+        const down = yield* read(offer(selectionOf(), { approvedText: OUTAGE }));
+        expect(outcomeLabel(down)).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
+      }),
   );
 });
