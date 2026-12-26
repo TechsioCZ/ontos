@@ -1,6 +1,6 @@
 // Staff edits go to the owners before the merchandise row is saved. Pricing revises the current base price under
 // the staff source authority; Inventory either accepts a staff assertion or records a receipt/issue of the difference.
-import { catalogApi } from '@app/catalog/api';
+import { executeProductPage } from '@app/catalog/api/product-page-client';
 import { executeCatalogVariantOnHandPage } from '@app/inventory/api/catalog-variant-on-hand-page-client';
 import { GrantStaffStockSourceAuthorityPayloadSchema } from '@app/inventory/api/grant-staff-stock-source-authority';
 import { executeGrantStaffStockSourceAuthority } from '@app/inventory/api/grant-staff-stock-source-authority-action-client';
@@ -135,13 +135,11 @@ const stepFailure = (label: string) => (problem: OwnerFailure) => {
   return `${label} se nepodařil (${reason})`;
 };
 
-// These three reads are published in the owners' aggregate APIs, not as standalone package clients.
+// These two reads are published in the owners' aggregate APIs, not as standalone package clients.
 // Use their declared endpoint groups unchanged, including the exact success and Problem Details schemas.
 const scopeApi = HttpApi.make('StaffPriceScopes').add(pricingApi.groups.externalPriceSourceScopes);
 const sourceApi = HttpApi.make('StaffStockSources').add(symmyIntegrationApi.groups.symmyCompanyStockSource);
-const pageApi = HttpApi.make('StaffProductPage').add(catalogApi.groups.productPage);
 const pricingGateway = makeOperationGateway('pricing');
-const catalogGateway = makeOperationGateway('catalog');
 // A shop operator can read the stock source without access to Integrace. Ask Shell directly; Symmy authorizes the read.
 const symmyGateway = makeOperationGateway('symmy-integration', (payload, options) =>
   issueGatewayContext(payload, options),
@@ -195,17 +193,9 @@ const pageSize = 100;
 const readPage = (offset: number) =>
   uuid.pipe(
     Effect.flatMap((requestCorrelation) =>
-      catalogGateway.invoke((credential, { apiBaseUrl, compositionRevision }) =>
-        makeGovernedEffectBffClient(
-          { api: pageApi, credential: Redacted.make(credential), defaultApiPrefix: '/catalog-api', requestCorrelation },
-          { baseUrl: apiBaseUrl, compositionRevision },
-        ).pipe(
-          Effect.flatMap((client) =>
-            client.productPage.execute({
-              payload: { lifecycles: ['DRAFT', 'ACTIVE', 'RETIRED'], limit: pageSize, locale: 'cs', offset },
-            }),
-          ),
-        ),
+      executeProductPage(
+        { lifecycles: ['DRAFT', 'ACTIVE', 'RETIRED'], limit: pageSize, locale: 'cs', offset },
+        requestCorrelation,
       ),
     ),
     Effect.mapError(stepFailure('Čtení produktu z ERP')),

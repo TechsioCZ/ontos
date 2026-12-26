@@ -1,5 +1,5 @@
 // @rstest-environment happy-dom
-import { catalogApi } from '@app/catalog/api';
+import { ProductPageApi } from '@app/catalog/api/product-page';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { inventoryApi } from '@app/inventory/api';
 import { GrantStaffStockSourceAuthorityPayloadSchema } from '@app/inventory/api/grant-staff-stock-source-authority';
@@ -47,7 +47,7 @@ const bases = {
   pricing: '/pricing-api',
   'symmy-integration': '/symmy-integration-api',
 } as const;
-const catalog = catalogApi.groups.productPage.endpoints.execute.prefix(bases.catalog);
+const catalog = ProductPageApi.groups.productPage.endpoints.execute.prefix(bases.catalog);
 const symmy = symmyIntegrationApi.groups.symmyCompanyStockSource.endpoints.execute.prefix(bases['symmy-integration']);
 const prices = pricingApi.prefix(bases.pricing).groups;
 const inventory = inventoryApi.prefix(bases.inventory).groups;

@@ -78,6 +78,8 @@
     "./api/pricing-purpose-equivalence-client": "./src/api/pricing-purpose-equivalence-client.ts",
     "./api/product-import-state": "./shared/apis/product-import-state.ts",
     "./api/product-import-state-client": "./src/api/product-import-state-client.ts",
+    "./api/product-page": "./shared/apis/product-page.ts",
+    "./api/product-page-client": "./src/api/product-page-client.ts",
     "./api/product-units-by-code": "./shared/apis/product-units-by-code.ts",
     "./api/product-units-by-code-client": "./src/api/product-units-by-code-client.ts",
     "./api/quantity-basis-compatibility": "./shared/apis/quantity-basis-compatibility.ts",
