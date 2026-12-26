@@ -76,21 +76,22 @@ const sameLocale = (text: typeof localized.Type, locale: string) =>
 export const includePaths = (
   categories: ReadonlyMap<string, StorefrontProductFacts['categories'][number]>,
   ids: readonly string[],
-  include: Set<string>,
+  include: Map<string, 'visiting' | 'complete'>,
 ) => {
   for (const id of ids) {
     let parent: string | undefined = id;
-    const path = new Set<string>();
-    while (parent !== undefined && !include.has(parent)) {
+    const path: string[] = [];
+    while (parent !== undefined && include.get(parent) !== 'complete') {
       const node = categories.get(parent);
-      if (node === undefined || path.has(parent)) {
+      if (node === undefined || include.has(parent)) {
         return false;
       }
-      path.add(parent);
+      include.set(parent, 'visiting');
+      path.push(parent);
       parent = node.parentId;
     }
     for (const visited of path) {
-      include.add(visited);
+      include.set(visited, 'complete');
     }
   }
   return true;
@@ -98,7 +99,6 @@ export const includePaths = (
 
 const projectVariants = Effect.fnUntraced(function* projectVariants(
   row: typeof pageItem.Type,
-  seen: Set<string>,
   locale: string,
   channel: StorefrontChannelRequestContext,
 ) {
@@ -109,10 +109,9 @@ const projectVariants = Effect.fnUntraced(function* projectVariants(
       continue;
     }
     const variantId = variant.variantRef.resourceId;
-    if (seen.has(variantId) || variant.variantRef.tenantId !== tenantId || !sameLocale(variant.localized, locale)) {
+    if (variant.variantRef.tenantId !== tenantId || !sameLocale(variant.localized, locale)) {
       return yield* channel.refuse(unavailable);
     }
-    seen.add(variantId);
     const projected: ProjectedProduct['variants'][number] = { variantId };
     if (variant.localized.kind === 'PRESENT') {
       Object.assign(projected, { name: variant.localized.name });
@@ -140,9 +139,8 @@ const projectPage = Effect.fnUntraced(function* projectPage(
   locale: string,
 ) {
   const categories = new Map(branches.map((node) => [node.categoryId, node]));
-  const include = new Set<string>();
+  const include = new Map<string, 'visiting' | 'complete'>();
   const pending = new Set(ids);
-  const seen = new Set<string>();
   const products = new Map<string, ProjectedProduct>();
   const { tenantId } = channel;
   if (count !== items.length || categories.size !== branches.length) {
@@ -176,7 +174,7 @@ const projectPage = Effect.fnUntraced(function* projectPage(
           ? [resourceRef.resourceId]
           : [],
       );
-      const variants = yield* projectVariants(row, seen, locale, channel);
+      const variants = yield* projectVariants(row, locale, channel);
       const { description, name } = row.localized;
       products.set(productId, {
         categoryIds,
@@ -190,6 +188,10 @@ const projectPage = Effect.fnUntraced(function* projectPage(
     }),
     { concurrency: 1, discard: true },
   );
+  const variantIds = [...products.values()].flatMap(({ variants }) => variants.map(({ variantId }) => variantId));
+  if (new Set(variantIds).size !== variantIds.length) {
+    return yield* channel.refuse(unavailable);
+  }
   return {
     categories: branches.filter((node) => include.has(node.categoryId)),
     items: ids.flatMap((id) => {

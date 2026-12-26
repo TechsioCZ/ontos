@@ -214,6 +214,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Import a catalog source assertion',
       },
     },
+    'manage-listing-group': OntosMcpHidden,
     'mark-gtin-unresolved': {
       title: {
         cs: 'Označit identifikátor GTIN jako nevyřešený',
@@ -707,6 +708,9 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Recorded variants',
       },
     },
+    'listing-group-state': OntosMcpHidden,
+    'listing-groups': OntosMcpHidden,
+    'manage-listing-group-recovery': OntosMcpHidden,
     'manufacturer-relation-current': {
       title: {
         cs: 'Aktuální vazby na výrobce',

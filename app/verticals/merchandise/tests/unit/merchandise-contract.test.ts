@@ -263,7 +263,8 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
             return Effect.succeed([
               [
                 { homepageFeaturedProductIds: ['featured-id'], revision: 7 },
-                // Twelve nullable product columns, the company's tax rates, then the total, in native SQL row order.
+                // Thirteen nullable product columns including the search leaves, then company tax rates and total.
+                null,
                 null,
                 null,
                 null,

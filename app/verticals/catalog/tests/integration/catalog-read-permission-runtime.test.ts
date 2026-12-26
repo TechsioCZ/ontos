@@ -134,7 +134,7 @@ const nativeInputs = (
       questions: [{ anchorSelection: selection, effectiveAt, members: [{ handoff, occurrenceId: 'single-member' }] }],
     },
     media: { target: productRef },
-    preparation: { amount: '2', purpose: 'PRICING', selection },
+    preparation: { items: [{ amount: '2', purpose: 'PRICING', selection }] },
   };
 };
 
@@ -165,7 +165,7 @@ const singleRecordReadCases = [
         transport: { correlationId: 'catalog-native-targets' },
       })
       .pipe(
-        Effect.tap((result) => Effect.sync(() => expect(result.status).toBe('INVALID'))),
+        Effect.tap((result) => Effect.sync(() => expect(result.items.map((item) => item.status)).toEqual(['INVALID']))),
         Effect.asVoid,
       ),
   (runtime: ReadRuntimeService, principal: TrustedPrincipalContext, inputs: NativeReadInputs) =>

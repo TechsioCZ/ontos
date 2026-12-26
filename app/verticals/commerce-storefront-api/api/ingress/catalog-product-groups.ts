@@ -245,7 +245,7 @@ export const readCatalogProductGroups = Effect.fn('StorefrontCatalog.productGrou
     return yield* channel.refuse(changed);
   }
   const byId = new Map(source.branches.map((node) => [node.categoryId, node]));
-  const include = new Set<string>();
+  const include = new Map<string, 'visiting' | 'complete'>();
   if (
     byId.size !== source.branches.length ||
     !includePaths(

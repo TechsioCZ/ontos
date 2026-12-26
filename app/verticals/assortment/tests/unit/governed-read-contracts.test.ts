@@ -41,6 +41,7 @@ import { verifyCounterpartyDiscoveryCoverageRead } from '../../src/api/verify-co
 import { verifyGuestDiscoveryCoverageRead } from '../../src/api/verify-guest-discovery-coverage.read.ts';
 import { sealCounterpartyDiscoveryCoverageRead } from '../../src/api/seal-counterparty-discovery-coverage.read.ts';
 import { sealGuestDiscoveryCoverageRead } from '../../src/api/seal-guest-discovery-coverage.read.ts';
+import { storefrontDefaultsRead } from '../../src/api/storefront-defaults.read.ts';
 import { storefrontProductListingRead } from '../../src/api/storefront-product-listing.read.ts';
 import { storefrontProductVisibilityRead } from '../../src/api/storefront-product-visibility.read.ts';
 import { assortmentDecisionExplanationReadService } from '../../src/services/decision-explanation-read.service.ts';
@@ -173,6 +174,7 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
     sealCounterpartyDiscoveryCoverageRead,
     sealGuestDiscoveryCoverageRead,
     stableRuleDetailRead,
+    storefrontDefaultsRead,
     storefrontProductListingRead,
     storefrontProductVisibilityRead,
     storefrontPurchaseEligibilityRead,
@@ -196,6 +198,7 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
       'commerce.assortment.api.seal-counterparty-discovery-coverage',
       'commerce.assortment.api.seal-guest-discovery-coverage',
       'commerce.assortment.api.stable-rule-detail',
+      'commerce.assortment.api.storefront-defaults',
       'commerce.assortment.api.storefront-product-listing',
       'commerce.assortment.api.storefront-product-visibility',
       'commerce.assortment.api.storefront-purchase-eligibility',
@@ -226,6 +229,7 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
     'seal-guest-discovery-coverage',
     'set-source-product-visibility-action',
     'stable-rule-detail',
+    'storefront-defaults',
     'storefront-product-listing',
     'storefront-product-visibility',
     'storefront-purchase-eligibility',
@@ -244,6 +248,7 @@ it('publishes exactly the governed Assortment reads, seller-scoped except the pu
     ['seal-counterparty-discovery-coverage', sealCounterpartyDiscoveryCoverageRead],
     ['seal-guest-discovery-coverage', sealGuestDiscoveryCoverageRead],
     ['stable-rule-detail', stableRuleDetailRead],
+    ['storefront-defaults', storefrontDefaultsRead],
     ['set-source-product-visibility-action', setSourceProductVisibilityAction],
     ['storefront-product-listing', storefrontProductListingRead],
     ['storefront-product-visibility', storefrontProductVisibilityRead],
