@@ -396,6 +396,9 @@ describe('machine reads of one Channel and one Storefront over the production HT
         const target = storefrontScope(FIRST);
         const context = inStorefront(FIRST);
         const page = yield* chosen('Earlier', target);
+        yield* select(page, { target, useKey: 'second-use' });
+        const started = yield* set({ context, limit: 1 }, first);
+        expect(started.nextCursor).toBeDefined();
 
         yield* registerStorefront(FIRST, 'ACTIVE', undefined, LATER_APPLICATION);
         // The client of the earlier registration, and one that names none, reads neither context any more.
@@ -413,11 +416,16 @@ describe('machine reads of one Channel and one Storefront over the production HT
         }
 
         const later = clientOf(FIRST, LATER_APPLICATION);
-        const selectionsOf = (feed: Effect.Success<ReturnType<typeof changes>>) =>
-          feed.changes.filter(({ kind }) => kind === 'SELECTION_CHANGED');
+        expect((yield* askSet({ context, cursor: started.nextCursor }, later)).status).toBe(422);
         expect(yield* published(asked(context), later)).toMatchObject({ outcome: 'NO_SELECTION' });
         expect((yield* set({ context }, later)).entries).toEqual([]);
-        expect(selectionsOf(yield* changes({ after: 0, context }, later))).toEqual([]);
+        // R13: the registration hides both earlier selections, but the variant's publication still names its IDs.
+        const publication = { ...page, changePosition: 1, kind: 'PUBLICATION_CHANGED' };
+        expect(yield* changes({ after: 0, context }, later)).toStrictEqual({
+          changes: [publication],
+          complete: true,
+          nextPosition: 3,
+        });
 
         // Choosing the same variant again determines it for the registration that is Current now.
         expect(yield* select(page, { expectedVersion: 1, target })).toBe(2);
@@ -425,10 +433,12 @@ describe('machine reads of one Channel and one Storefront over the production HT
           outcome: 'PUBLISHED',
           revisionRef: { resourceId: page.revisionId },
         });
-        const told = selectionsOf(yield* changes({ after: 0, context }, later));
-        expect(told).toMatchObject([{ variantId: page.variantId }]);
-        // What was determined for the earlier registration is not named as the previous variant.
-        expect(told[0]).not.toHaveProperty('previousVariantId');
+        const told = yield* changes({ after: 0, context }, later);
+        expect(told.changes).toMatchObject([
+          publication,
+          { changePosition: 4, kind: 'SELECTION_CHANGED', target, variantId: page.variantId },
+        ]);
+        expect(told.changes[1]).not.toHaveProperty('previousVariantId');
         expect((yield* askPublished(asked(context), first)).status).toBe(403);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
