@@ -1,6 +1,7 @@
 import { Schema } from 'effect';
 import type { Path } from 'effect';
-import { parseSync, Visitor } from 'oxc-parser';
+import { Visitor } from 'oxc-parser';
+import { parsedModule } from './parsed-module.mts';
 import type {
   ArrowFunctionExpression,
   AssignmentExpression,
@@ -176,8 +177,8 @@ const addParents = (model: Model, parent: Span, children: readonly (Span | null 
     }
   }
 };
-const parseModel = (file: string, source: string): Model | undefined => {
-  const parsed = parseSync(file, source, { sourceType: 'module' });
+const parseModel = (sources: ReadonlyMap<string, string>, file: string, source: string): Model | undefined => {
+  const parsed = parsedModule(sources, file, source, { sourceType: 'module' });
   if (parsed.errors.length !== 0) {
     return undefined;
   }
@@ -542,7 +543,7 @@ class FactProof {
   model(file: string): Model | undefined {
     if (!this.models.has(file)) {
       const source = this.sources.get(file);
-      this.models.set(file, source === undefined ? undefined : parseModel(file, source));
+      this.models.set(file, source === undefined ? undefined : parseModel(this.sources, file, source));
     }
     return this.models.get(file);
   }

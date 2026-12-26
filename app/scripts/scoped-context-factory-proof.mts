@@ -5,7 +5,8 @@ import { Reactivity as NativeReactivity } from 'effect/reactivity';
 import { FetchHttpClient as NativeFetchHttpClient, HttpClient as NativeHttpClient } from 'effect/http';
 import { PgClient as NativePgClient } from '@effect/sql-pg';
 import type { Path } from 'effect';
-import { parseSync, Visitor } from 'oxc-parser';
+import { Visitor } from 'oxc-parser';
+import { parsedModule } from './parsed-module.mts';
 import type {
   ArrowFunctionExpression,
   BindingIdentifier,
@@ -431,8 +432,8 @@ const functionValue = (input: Expression): Implementation | undefined => {
   const node = unwrap(input);
   return node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression' ? node : undefined;
 };
-const parseModule = (file: string, source: string): Module | undefined => {
-  const parsed = parseSync(file, source, { sourceType: 'module' });
+const parseModule = (sources: ReadonlyMap<string, string>, file: string, source: string): Module | undefined => {
+  const parsed = parsedModule(sources, file, source, { sourceType: 'module' });
   if (parsed.errors.length !== 0) {
     return undefined;
   }
@@ -1219,7 +1220,7 @@ class FactoryResolver {
     if (source === undefined || isTestSourcePath(file)) {
       return undefined;
     }
-    const parsed = parseModule(file, source);
+    const parsed = parseModule(this.sources, file, source);
     if (parsed !== undefined) {
       this.modules.set(file, parsed);
       this.moduleMutationRevision += 1;
@@ -1271,7 +1272,7 @@ class FactoryResolver {
       return active;
     }
     const source = this.sources.get(file);
-    const parsed = source === undefined ? undefined : parseModule(file, source);
+    const parsed = source === undefined ? undefined : parseModule(this.sources, file, source);
     if (parsed !== undefined) {
       this.parsedCandidates.set(file, parsed);
       this.moduleMutationRevision += 1;
