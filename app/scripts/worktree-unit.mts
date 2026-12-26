@@ -55,7 +55,7 @@ export const worktreeConfig = (workspace: readonly CiWorkspacePackage[], remote 
   ],
   globalEnv: [
     'ONTOS_UNIT_RUNTIME',
-    'PNPM_CONFIG_VIRTUAL_STORE_TYPE',
+    'PNPM_CONFIG_PACKAGE_IMPORT_METHOD',
     'NODE_ENV',
     'NODE_OPTIONS',
     'TZ',

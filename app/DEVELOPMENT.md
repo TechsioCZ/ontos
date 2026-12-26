@@ -27,11 +27,12 @@ mise -E worktree exec -- pnpm worktree:unit --filter @app/payment --dry-run
 mise -E worktree exec -- pnpm check:local --scope scripts
 ```
 
-The profile opts into pnpm's [global virtual store](https://pnpm.io/global-virtual-store).
-Each checkout has its own workspace links. Treat installed dependencies as shared and read-only.
-Use the normal profile for CI, releases, deployment proofs and any tools that require a
-self-contained installation. Switching profiles on an installed tree can cause pnpm to
-reject the changed layout. Prefer a fresh checkout for a different profile.
+The profile uses pnpm's [automatic package import method](https://pnpm.io/settings#packageimportmethod).
+Each checkout keeps its own local virtual store and workspace links. On filesystems without
+copy-on-write support, pnpm can hardlink package files from its content-addressed store.
+Treat installed dependencies as read-only. In-place edits can affect other worktrees.
+Use the normal profile for CI, releases, deployment proofs and tools that edit installed
+files. The normal profile keeps the repository's clone-or-copy policy.
 
 `worktree:unit` also works with a normal local install. Omit the filter to warm package
 unit tests. Turbo shares successful results and logs under `ontos-turbo` in the common Git
