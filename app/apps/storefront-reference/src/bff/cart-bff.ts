@@ -5,6 +5,7 @@ import { StorefrontSelectorSchema } from '@app/commerce-storefront-api-contracts
 import {
   applySafeHeaders,
   CUSTOMER_SESSION_COOKIE,
+  endedSessionUntold,
   guardStateChange,
   guestSessionOfCookie,
   hostOfRequest,
@@ -13,6 +14,7 @@ import {
   sessionOfCookie,
   withGuestSession,
   withoutCustomerSession,
+  withoutEndedSessionMark,
   withMarketChoiceCookie,
 } from '@app/storefront-foundation/bff';
 import { CartRelay } from '@app/storefront-foundation/d24';
@@ -283,7 +285,7 @@ export const selectionOf = (
 /**
  * Whether the request may reach the API at all: from an approved origin and with its anti-forgery token if it changes
  * anything, without a Market the script chose, for a Market the visitor chose, and with a customer session that is
- * usable if one was presented (it is never served as a Guest).
+ * usable if one was presented (it is never served as a Guest, nor is one that ended without the visitor being told).
  */
 const admit = Effect.fn('CartBff.admit')(function* admitRequest(
   request: Request,
@@ -307,6 +309,10 @@ const admit = Effect.fn('CartBff.admit')(function* admitRequest(
   const customer = sessionOfCookie(cookies);
   if (Option.isNone(customer) && holdsCookieNamed(cookies, CUSTOMER_SESSION_COOKIE)) {
     return { kind: 'REFUSED', refusal: { code: 'CUSTOMER_SESSION_INVALID' } } satisfies Admission;
+  }
+  // Another part of the page (the search account) found the session over and forgot it: said here, never a Guest's Cart.
+  if (Option.isNone(customer) && endedSessionUntold(cookies)) {
+    return { kind: 'REFUSED', refusal: { code: 'CUSTOMER_SESSION_EXPIRED' } } satisfies Admission;
   }
   return {
     admitted: { customer, guest: guestSessionOfCookie(cookies), selection },
@@ -400,7 +406,9 @@ export const answerCartBff = Effect.fn('CartBff.answer')(function* answerCart(re
   if (admission.kind === 'REFUSED') {
     const refused = yield* causeResponse(admission.refusal, correlation, base);
     return Option.some(
-      admission.refusal.code === 'CUSTOMER_SESSION_INVALID' ? yield* withoutCustomerSession(refused) : refused,
+      SESSION_ENDED.has(admission.refusal.code)
+        ? yield* withoutEndedSessionMark(yield* withoutCustomerSession(refused), request.headers.get('cookie'))
+        : refused,
     );
   }
   // A transfer moves a Guest Cart into a signed-in customer's: with only one of the two sessions there is nothing to

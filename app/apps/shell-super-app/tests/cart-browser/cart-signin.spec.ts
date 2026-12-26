@@ -231,8 +231,15 @@ const pressAdd = async (page: Page) => {
 
 const openProduct = async (page: Page) => {
   const response = await page.goto(`${ORIGIN}${PRODUCT}`);
-  await page.getByRole('button', { name: ADD_REGION }).waitFor(SETTLE);
-  return String(response?.status() ?? 0);
+  const status = response?.status() ?? 0;
+  try {
+    await page.getByRole('button', { name: ADD_REGION }).waitFor(SETTLE);
+  } catch (error) {
+    throw new Error(`the product page (${String(status)}) offered no add; it says: ${await screenText(page)}`, {
+      cause: error,
+    });
+  }
+  return String(status);
 };
 
 /** Signs in through the page, the way a person does, and lands on `returnTo`. */

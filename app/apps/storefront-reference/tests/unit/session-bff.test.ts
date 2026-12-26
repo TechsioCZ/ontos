@@ -116,6 +116,16 @@ it.effect(
   },
 );
 
+it.effect('a new sign-in leaves nothing to tell of the session that ended before it', () => {
+  const world = worldOf(portalAnswer(200, created));
+  return Effect.gen(function* signedInAgain() {
+    const ended = '__Host-ontos-session-ended=1';
+    const response = yield* answerFor(send('POST', yield* tokenOf(ended), credentials, ended));
+    expect(response.status).toBe(200);
+    expect(setCookies(response).join('\n')).toContain('__Host-ontos-session-ended=; Max-Age=0');
+  }).pipe(Effect.provide(world.layer));
+});
+
 for (const [name, answer, status, reason] of [
   ['wrong credentials', json(401, { code: 'authentication_failed', status: 401 }), 401, 'AUTHENTICATION_FAILED'],
   ['a disabled account', json(403, { code: 'account_disabled', status: 403 }), 403, 'ACCOUNT_DISABLED'],

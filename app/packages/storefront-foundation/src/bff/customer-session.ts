@@ -1,7 +1,7 @@
 import '../d24/server-only.ts';
 import { Context, DateTime, Duration, Effect, Layer, Option, Redacted } from 'effect';
 
-import { CUSTOMER_SESSION_COOKIE } from './cookie-names.ts';
+import { CUSTOMER_SESSION_COOKIE, CUSTOMER_SESSION_ENDED_COOKIE } from './cookie-names.ts';
 import { cookieAttributes, readCookie, withCookie } from './cookies.ts';
 
 /**
@@ -39,6 +39,34 @@ export const sessionOfCookie = (header: string | null): Option.Option<Redacted.R
 
 /** The longest the customer's session cookie is kept, whatever expiry the portal states. */
 const LONGEST_KEPT = Duration.days(30);
+
+/**
+ * Whether the browser forgot a session that ended without the visitor having been told: whoever acts next for them must
+ * say so, and must not serve them as a Guest who never signed in.
+ */
+export const endedSessionUntold = (header: string | null): boolean =>
+  readCookie(header, CUSTOMER_SESSION_ENDED_COOKIE).outcome !== 'ABSENT';
+
+/** The response that keeps the end of a session until the visitor is told: written where a session is forgotten silently. */
+export const withEndedSessionMark = Effect.fn('StorefrontBff.withEndedSessionMark')(function* mark(response: Response) {
+  const marked = yield* withCookie(response, CUSTOMER_SESSION_ENDED_COOKIE, '1', cookieAttributes);
+  return Option.getOrElse(marked, () => response);
+});
+
+/** The response after which nothing is left to tell, if the request held the mark: the visitor was told, or signed in again. */
+export const withoutEndedSessionMark = Effect.fn('StorefrontBff.withoutEndedSessionMark')(function* unmark(
+  response: Response,
+  header: string | null,
+) {
+  if (!endedSessionUntold(header)) {
+    return response;
+  }
+  const cleared = yield* withCookie(response, CUSTOMER_SESSION_ENDED_COOKIE, '', {
+    ...cookieAttributes,
+    maxAge: Duration.zero,
+  });
+  return Option.getOrElse(cleared, () => response);
+});
 
 /**
  * The response with the customer's session, which the portal just issued, kept in an `HttpOnly` cookie, so no script of the
