@@ -13,6 +13,7 @@ import {
 } from './channel-gateway.ts';
 import { STOREFRONT_OWNER_CAPABILITIES } from '@app/commerce-storefront-api-contracts/provenance';
 import type { StorefrontPriceProvenance } from '@app/commerce-storefront-api-contracts/provenance';
+import { beginOwnerWork } from './overlapped-owner-work.ts';
 import { readStandalonePrice } from './product-price.ts';
 import type { ExactPurchase } from './product-price.ts';
 import { askStorefrontPurchasingContext, issuedPriceContext, retailContextCall } from './purchasing-context.ts';
@@ -62,13 +63,9 @@ const answerRead = Effect.fn('RetailProductPriceIngress.read')(function* readRet
   const { detail, marketId } = yield* discloseProduct(channel, { ...query, productId });
   // The guest Market depends on disclosure, not on the detail. Keep the Variant refusal first, and do not
   // ask for the customer's context before both are established. Its issuance must precede the handoff.
-  const { market, product } = yield* Effect.all(
-    {
-      market: Effect.result(callStorefrontOwner(channel, askStorefrontPurchasingContext(channel, marketId))),
-      product: detail,
-    },
-    { concurrency: 2 },
-  );
+  // Keep the concurrent delegations' failure and Retry-After evidence separate until needed.
+  const market = yield* beginOwnerWork(callStorefrontOwner(channel, askStorefrontPurchasingContext(channel, marketId)));
+  const product = yield* detail;
   if (!product.variants.some((variant) => variant.variantId === variantId)) {
     return yield* channel.refuse({ code: 'REQUEST_INVALID' });
   }
@@ -76,7 +73,7 @@ const answerRead = Effect.fn('RetailProductPriceIngress.read')(function* readRet
     Effect.catchTag('ConfigError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
   );
   const purchase: ExactPurchase = { productId, quantity, unitId, variantId };
-  const issued = yield* Effect.fromResult(market);
+  const issued = yield* market.answer;
   if (
     issued.outcome !== 'ISSUED' ||
     issued.marketId !== marketId ||
@@ -106,7 +103,7 @@ const answerRead = Effect.fn('RetailProductPriceIngress.read')(function* readRet
     provenance,
     visibilityContext: 'PUBLIC' as const,
   };
-});
+}, Effect.scoped);
 
 export const retailProductPriceChannelIngressLive = HttpApiBuilder.group(
   commerceStorefrontApiApi,

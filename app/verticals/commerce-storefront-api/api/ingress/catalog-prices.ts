@@ -25,6 +25,7 @@ import { Effect, Schema } from 'effect';
 import type { HttpServerRequest } from 'effect/http';
 
 import { callStorefrontOwner } from './channel-gateway.ts';
+import { beginOwnerWork } from './overlapped-owner-work.ts';
 import { answerWithCookies, callRealm, realmAnswer } from './portal-realm.ts';
 import { asked, prepareQuantities } from './product-price.ts';
 import { askCategories, askPublicPrices, askGrossPrices, sameAmount } from './product-price-tax.ts';
@@ -296,22 +297,21 @@ const publicPage = Effect.fnUntraced(function* publicPage(
   if (ready.length === 0) {
     return answers;
   }
-  const { categories, nets } = yield* Effect.all(
-    {
-      categories: callStorefrontOwner(
-        channel,
-        askCategories(
-          channel,
-          ready.map(({ purchase }) => purchase),
-        ),
-      ),
-      nets: callStorefrontOwner(
-        channel,
-        askPublicPrices(channel, ready, { channelId: channel.channel, marketId }, currencyCode),
-      ),
-    },
-    { concurrency: 2 },
+  // Catalog and Pricing can overlap, but neither may be blamed for the other's refusal.
+  const pricing = yield* beginOwnerWork(
+    callStorefrontOwner(
+      channel,
+      askPublicPrices(channel, ready, { channelId: channel.channel, marketId }, currencyCode),
+    ),
   );
+  const categories = yield* callStorefrontOwner(
+    channel,
+    askCategories(
+      channel,
+      ready.map(({ purchase }) => purchase),
+    ),
+  );
+  const nets = yield* pricing.answer;
   const taxable = ready.flatMap(({ index, purchase }, position) => {
     const category = categories[position];
     const net = nets[position];
@@ -342,7 +342,7 @@ const publicPage = Effect.fnUntraced(function* publicPage(
     }
   }
   return answers;
-});
+}, Effect.scoped);
 
 export const readCatalogPrices = Effect.fn('StorefrontCatalog.prices')(function* readPrices(
   {
