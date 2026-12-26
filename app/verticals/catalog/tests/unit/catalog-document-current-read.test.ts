@@ -363,6 +363,15 @@ describe('Catalog document Current bound to Core Media', () => {
     }),
   );
 
+  it.effect('is unavailable when an assignment was removed meanwhile, although the answer covers the one left', () =>
+    Effect.gen(function* removedMeanwhile() {
+      const fixture = harness({ core: allAvailable, snapshots: [twoAssets, { assignments: [A], revision: 2 }] });
+      expect(Predicate.isTagged(yield* Effect.flip(fixture.run()), 'ReadHandlerUnavailable')).toBe(true);
+      // Nothing in the second projection asks for a refusal: only the changed set revision does.
+      expect(fixture.projections.at(-1)).toEqual(['AVAILABLE']);
+    }),
+  );
+
   it.effect('makes no owner call for a foreign tenant, an empty set or an absent target', () =>
     Effect.gen(function* noCall() {
       const foreign = harness({ core: allAvailable, snapshots: [{ assignments: [A], revision: 1 }] });
