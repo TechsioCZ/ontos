@@ -1299,7 +1299,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
       HttpApiEndpoint.post('downloadDocumentAsset', '/core/media/document-downloads', {
         error: mediaActionErrors,
         headers: Schema.Struct({ 'x-api-key': Schema.optionalKey(Schema.String) }),
-        // `statOnly` answers as HEAD does: the whole decision and the stored object's facts, and no byte.
+        // `statOnly` requires the confirmed object identity as well as the download decision and sends no bytes.
         payload: Schema.Struct({
           documentRef: LinkedDocumentRefSchema,
           mediaAssetRef: MediaAssetRefSchema,

@@ -6,7 +6,7 @@ import { TenantMediaAssetKeySchema } from '../../src/media/identity.ts';
 import { ObjectStorage, ObjectStorageNetworkError, unconfiguredObjectStorage } from '../../src/media/object-storage.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
 import { verifyStoredMediaObject } from '../../src/media/verification.ts';
-import { statReadyMediaAsset, verifyReadyMediaAsset } from '../../src/media/verified-read.ts';
+import { statCurrentMediaAsset, verifyReadyMediaAsset } from '../../src/media/verified-read.ts';
 import type { MediaVerifiableAsset } from '../../src/media/verified-read.ts';
 import { makeInMemoryObjectStorage } from '../../src/testing/media-object-storage.ts';
 
@@ -73,7 +73,7 @@ it.effect('answers a Current stat, a full verification and an upload verificatio
   Effect.gen(function* unavailable() {
     // The row names the provider that stored it, here the unconfigured one: the port is reached and fails.
     const asset = readyAssetOn('core-media-unconfigured');
-    const stat = yield* unconfigured(statReadyMediaAsset(asset));
+    const stat = yield* unconfigured(statCurrentMediaAsset(asset));
     expect(stat).toEqual({
       outcome: 'unavailable',
       providerFailure: 'object_storage_network_error',
@@ -109,7 +109,7 @@ it.effect(
   () =>
     Effect.gen(function* otherProvider() {
       const asset = readyAssetOn('in-memory-test-double');
-      expect(yield* unconfigured(statReadyMediaAsset(asset))).toMatchObject({
+      expect(yield* unconfigured(statCurrentMediaAsset(asset))).toMatchObject({
         outcome: 'unavailable',
         reason: 'provider_mismatch',
       });

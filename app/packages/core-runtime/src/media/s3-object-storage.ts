@@ -43,12 +43,8 @@ import type { MediaStorageKey } from './storage-key.ts';
  *   exists only when the deployment configures one (recovery is the caller's, through the Action identity);
  * - ask the provider to verify a whole-object SHA-256: it is not part of the supported request set, so a
  *   request for it fails with `ObjectStorageChecksumUnsupported` and read-back verification decides;
- * - report an ETag as a version or a revision. `versionRef` is the provider's `x-amz-version-id`; only where the
- *   provider has none (an unversioned bucket, Cloudflare R2, MinIO) it is the technical pin `etag:<ETag>`, so a
- *   stat can tell that the stored object is no longer the one whose digest was verified. The pin is integrity
- *   evidence, never a revision, and it is as strong as the provider's ETag: a content hash (MD5, or the MD5 of
- *   the part MD5s) gives a different pin for different bytes of any length; an ETag that is not derived from the
- *   content (some encrypted or compatible stores) gives no such guarantee.
+ * - treat an arbitrary ETag as proof. Keep raw pins for read-back and restore comparisons. Only a qualified
+ *   store's content ETags can stand in for version ids when answering from a HEAD alone.
  *
  * Bytes are sent in parts of one bounded size. An object that fits one part is one `PutObject`, anything larger
  * is a multipart upload, so memory is bounded by about three parts (the one being sent, the next one and the
@@ -124,7 +120,7 @@ const versionRefOf = (response: HttpClientResponse.HttpClientResponse): string |
   if (version !== undefined && version !== 'null' && SAFE_VERSION.test(version)) {
     return version;
   }
-  // No version id: the ETag is the only thing that changes when the object under the key is written again.
+  // Preserve the fallback pin even when it cannot prove identity by itself.
   const etag = headerOf(response, 'etag');
   return etag !== undefined && SAFE_VERSION.test(etag) ? `etag:${etag}` : undefined;
 };
@@ -132,13 +128,29 @@ const versionRefOf = (response: HttpClientResponse.HttpClientResponse): string |
 const statOf = (byteSize: number, versionRef: string | undefined): ObjectStat =>
   versionRef === undefined ? { byteSize } : { byteSize, versionRef };
 
-/** Only the standard HeadObject algorithm is evidence, never user metadata, a key id or an unknown value. */
-const headStatOf = (byteSize: number, response: HttpClientResponse.HttpClientResponse): ObjectStat => {
+// A quoted single-part or multipart content ETag. Its shape alone says nothing about a compatible store.
+const CONTENT_ETAG = /^"[0-9a-f]{32}(?:-(?:[1-9]\d{0,3}|10000))?"$/u;
+
+const headStatOf = (
+  byteSize: number,
+  response: HttpClientResponse.HttpClientResponse,
+  config: S3ObjectStorageConfigValue,
+): ObjectStat => {
   const stat = statOf(byteSize, versionRefOf(response));
+  if (response.status !== 200) {
+    return stat;
+  }
+  const version = headerOf(response, 'x-amz-version-id');
+  // Historical pins have no separate kind. A raw version id in the fallback namespace is ambiguous.
+  const identifiesContent =
+    version === undefined || version === 'null'
+      ? config.contentEtags === true && CONTENT_ETAG.test(headerOf(response, 'etag') ?? '')
+      : stat.versionRef === version && !version.startsWith('etag:');
   const algorithm = headerOf(response, 'x-amz-server-side-encryption');
-  return response.status === 200 && (algorithm === 'AES256' || algorithm === 'aws:kms' || algorithm === 'aws:kms:dsse')
-    ? { ...stat, advertisesAtRestEncryption: true }
-    : stat;
+  const evidence: ObjectStat = identifiesContent ? { ...stat, identifiesContent: true } : stat;
+  return algorithm === 'AES256' || algorithm === 'aws:kms' || algorithm === 'aws:kms:dsse'
+    ? { ...evidence, advertisesAtRestEncryption: true }
+    : evidence;
 };
 
 const parseLength = (value: string | undefined): number | undefined =>
@@ -384,7 +396,7 @@ const stat = Effect.fn('S3ObjectStorage.stat')(function* stat(wiring: Wiring, ke
         const length = parseLength(headerOf(ok, 'content-length'));
         return length === undefined
           ? Effect.fail(serverError('head: the provider answered without a length'))
-          : Effect.succeed(headStatOf(length, ok));
+          : Effect.succeed(headStatOf(length, ok, wiring.config));
       }),
     ),
   );

@@ -20,6 +20,7 @@ type MediaRecoveryOperation = typeof MediaRecoveryOperationSchema.Type;
 
 const MediaRecoveryCategorySchema = Schema.Literals([
   'completed',
+  'already_committed',
   'closed_failed',
   'unresolved',
   'verified',

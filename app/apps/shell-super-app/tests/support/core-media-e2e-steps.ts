@@ -135,6 +135,16 @@ export const rowsOf = (world: MediaE2eWorld) =>
 export const rowOf = (world: MediaE2eWorld, mediaAssetId: string) =>
   rowsOf(world).pipe(Effect.map((rows) => rows.find((row) => row.media_asset_id === mediaAssetId)));
 
+/** Controlled fixture change for a legacy row or a copy whose original pin differs from the emulator's. */
+export const simulateRecordedPin = (world: MediaE2eWorld, id: string, pin: string | null) =>
+  world.admin
+    .unsafe(
+      `update core.media_assets set storage_object_version_ref = $3
+       where tenant_id = $1 and media_asset_id = $2 returning media_asset_id`,
+      [world.tenantId, id, pin],
+    )
+    .pipe(Effect.orDie);
+
 /** The fault relays, or the scenario is skipped: without them the run cannot say what a fault does. */
 export const requireFaultInjection = (ctx: { readonly skip: (note?: string) => void }, world: MediaE2eWorld) =>
   Option.match(world.faultInjection, {

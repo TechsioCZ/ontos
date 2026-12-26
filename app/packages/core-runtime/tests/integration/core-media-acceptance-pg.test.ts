@@ -931,7 +931,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
       "keeps one ref's provider outage its own answer: not available, not absent, and no other ref is changed",
       () =>
         Effect.gen(function* oneOutage() {
-          const harness = yield* openHarness();
+          const harness = yield* openHarness({ versionRefs: true });
           const world = yield* makeWorld(harness.admin, harness.database.executor);
           const outage = yield* uploadFlow(harness, world, world.human, bytesOf('first of two'), { key: 'cur-a' });
           const healthy = yield* uploadFlow(harness, world, world.human, bytesOf('second of two'), { key: 'cur-b' });
@@ -1085,7 +1085,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
       'withholds download, byte source and Current of a held tenant without a row, an offer or a provider call, and leaves another tenant alone',
       () =>
         Effect.gen(function* heldTenant() {
-          const harness = yield* openHarness();
+          const harness = yield* openHarness({ versionRefs: true });
           const held = yield* makeWorld(harness.admin, harness.database.executor);
           const other = yield* makeWorld(harness.admin, harness.database.executor);
           const heldUpload = yield* uploadFlow(harness, held, held.human, bytesOf('held tenant bytes'), { key: 'h-a' });
@@ -1149,7 +1149,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
 
     suite.effect('serves a tenant again once its hold is lifted with a reconciliation reference', () =>
       Effect.gen(function* lifted() {
-        const harness = yield* openHarness();
+        const harness = yield* openHarness({ versionRefs: true });
         const world = yield* makeWorld(harness.admin, harness.database.executor);
         const upload = yield* uploadFlow(harness, world, world.human, bytesOf('lifted hold'), { key: 'h-l' });
         const document = jsonText([

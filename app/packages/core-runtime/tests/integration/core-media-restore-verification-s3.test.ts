@@ -51,6 +51,9 @@ const freshIdentity = Effect.gen(function* identityEffect() {
   return { ...identity, key };
 });
 
+const putObject = (storage: ObjectStorageService, key: Effect.Success<typeof freshIdentity>['key'], body: Uint8Array) =>
+  storage.put({ body: Stream.make(body), byteSize: body.byteLength, contentType: 'application/octet-stream', key });
+
 const rowOf = (
   storage: ObjectStorageService,
   identity: Effect.Success<typeof freshIdentity>,
@@ -87,13 +90,7 @@ for (const provider of s3Providers) {
             });
             const identity = yield* freshIdentity;
             const bytes = patterned(11 * MIB, 7);
-            const put = (storage: ObjectStorageService, body: Uint8Array) =>
-              storage.put({
-                body: Stream.make(body),
-                byteSize: body.byteLength,
-                contentType: 'application/octet-stream',
-                key: identity.key,
-              });
+            const put = (storage: ObjectStorageService, body: Uint8Array) => putObject(storage, identity.key, body);
             yield* put(original, bytes);
             // The confirm step pins the object it read back: its stat is the pin the row would hold.
             const sealed = yield* original.stat(identity.key);
@@ -146,6 +143,41 @@ for (const provider of s3Providers) {
             const kept = yield* original.get(identity.key);
             const keptBytes = Buffer.concat(yield* Stream.runCollect(kept.body));
             observeContent(ctx, `substitute left in place, ${on}`, substitute, keptBytes);
+          }).pipe(Effect.scoped),
+      );
+
+      suite.effect(
+        'verifies a row confirmed without a pin as not_recorded by its bytes, and reports a same-length substitute of it',
+        (ctx) =>
+          Effect.gen(function* withoutPin() {
+            const base = yield* s3ProviderConfig(ctx);
+            const on = yield* s3EvidenceName;
+            const storage = yield* makeS3ObjectStorage({ ...base, conditionalCreate: 'unsupported' });
+            const identity = yield* freshIdentity;
+            const bytes = patterned(4099, 7);
+            yield* putObject(storage, identity.key, bytes);
+            const row = rowOf(storage, identity, { bytes, versionRef: null });
+            const verify = verifyRestoredMediaAsset(row).pipe(Effect.provideService(ObjectStorage, storage));
+
+            const healthy = yield* verify;
+            observeOutcome(ctx, `row without a pin, status, ${on}`, 'verified', healthy.status);
+            observeOutcome(ctx, `row without a pin, pin, ${on}`, 'not_recorded', healthy.pin);
+
+            yield* spaceSameKeyWrites;
+            yield* putObject(storage, identity.key, patterned(4099, 13));
+            const substituted = yield* verify;
+            observeOutcome(
+              ctx,
+              `row without a pin, same length substitute, status, ${on}`,
+              'integrity_failed',
+              substituted.status,
+            );
+            observeOutcome(
+              ctx,
+              `row without a pin, same length substitute, pin, ${on}`,
+              'not_recorded',
+              substituted.pin,
+            );
           }).pipe(Effect.scoped),
       );
 

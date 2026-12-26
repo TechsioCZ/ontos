@@ -13,7 +13,7 @@ import { MediaRestoreHold } from '../media/restore-hold.ts';
 import type { ObjectStorage } from '../media/object-storage.ts';
 import type { MediaAssetRecord } from '../media/repository.ts';
 import type { MediaAssetRef } from '../resources/media-asset.ts';
-import { statReadyMediaAsset } from '../media/verified-read.ts';
+import { statCurrentMediaAsset } from '../media/verified-read.ts';
 import type { MediaStatOutcome } from '../media/verified-read.ts';
 import { defineSystemModuleEntrypoint } from '../modules/module-entrypoint.ts';
 import { defineRead } from '../reads/definition.ts';
@@ -32,8 +32,8 @@ export { AssetCurrentRequestSchema, AssetCurrentResponseSchema } from '../media/
  *   reports FORBIDDEN) and a filtered-out row can never be mistaken for an absent one. It grants neither metadata
  *   nor bytes, and neither of those grants Current (#1436).
  * - AVAILABLE is never derived from the row alone: every ref of a ready, sealed asset is confirmed by the provider's
- *   stat in THIS call (size and recorded version pin). No byte is read, so the full hash stays in download and
- *   recovery; nothing is cached or stored, so a stale answer cannot be replayed.
+ *   stat in THIS call (size and recorded version pin; a row without a pin is not confirmed). No byte is read, so the
+ *   full hash stays in download and recovery; nothing is cached or stored, so a stale answer cannot be replayed.
  * - The Read changes nothing: it records no integrity verdict, writes no link, picks no other asset and keeps no
  *   Current pointer or version row.
  * - The provider is asked outside any Core transaction, one stat at a time: no concurrency number is invented, and
@@ -56,7 +56,7 @@ type FoundAsset = MediaAssetRecord | 'absent';
 
 /** What one row is judged as: no row is absent, a row is the provider's stat of its stored object. */
 const judgementOf = (found: FoundAsset): Effect.Effect<Judgement, never, ObjectStorage> =>
-  found === 'absent' ? Effect.succeed('absent') : statReadyMediaAsset(found);
+  found === 'absent' ? Effect.succeed('absent') : statCurrentMediaAsset(found);
 
 export const assetCurrentRead = defineRead<
   typeof AssetCurrentRequestSchema,
