@@ -648,6 +648,7 @@ const identifierAddress = Effect.fn('Storefront.identifierAddress')(function* id
     readonly locale?: string;
     readonly marketId?: string;
     readonly operationKey?: 'contents.product-read';
+    readonly refused?: RefusedContentContexts;
     readonly resource: string;
     readonly verifiedContent?: StorefrontContent;
     readonly verifiedProduct?: NonNullable<StorefrontAddressQuery['verifiedProduct']>;
@@ -740,9 +741,11 @@ export const withArticleMetadata = Effect.fn('Storefront.articleMetadata')(funct
   if (Option.isNone(target)) {
     return yield* channel.refuse(unavailable);
   }
+  const refused: RefusedContentContexts = new Map();
   const selection = {
     kind: 'CONTENT' as const,
     language: query.language,
+    refused,
     resource: encodeTargetReference(target.value),
     verifiedContent: content,
   };
@@ -751,6 +754,10 @@ export const withArticleMetadata = Effect.fn('Storefront.articleMetadata')(funct
   const metadata = Option.getOrUndefined(
     yield* identifierAddress(withField(operation, 'marketId', query.marketId), channel),
   );
+  // Content refused this text's own context while its alternatives were read, so the text is no longer permitted.
+  if (refused.has(contentScope)) {
+    return yield* channel.refuse({ code: 'STOREFRONT_NOT_PERMITTED' });
+  }
   const linked = yield* withProductLinks(content, channel, metadata?.alternates.revision);
   return metadata === undefined ? linked : { ...linked, ...metadata };
 });

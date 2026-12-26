@@ -1888,6 +1888,29 @@ describe('identifier reads include their own verified public destinations', () =
     }),
   );
 
+  it.live('withholds a flat text once Content refuses its context for an alternative, and only then', () =>
+    Effect.gen(function* refusedAlternative() {
+      for (const index of [1, 2]) {
+        for (const refused of [true, false]) {
+          const normal = ownersFor(index);
+          const alternative = refused ? refusedNote.forbidden : refusedNote.offline;
+          const owners: Owners = (request) =>
+            request.pathname.endsWith('/reads/published-content') &&
+            Predicate.hasProperty(request.body, 'language') &&
+            request.body.language === 'sk'
+              ? alternative()
+              : normal(request);
+          const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+          const response = yield* wire.send({ ...readHome, path: paths[index] ?? paths[1] });
+          expect(response.status, response.text).toBe(refused ? 403 : 200);
+          expect(decodeJson(response.text)).toMatchObject(
+            refused ? { code: 'STOREFRONT_NOT_PERMITTED' } : { alternates: { status: 'UNAVAILABLE' }, title: 'Page' },
+          );
+        }
+      }
+    }),
+  );
+
   it.live('never gives scoped nonarticle texts self links or a new routing dependency', () =>
     Effect.gen(function* scopedTexts() {
       for (const [index, path] of paths.entries()) {
