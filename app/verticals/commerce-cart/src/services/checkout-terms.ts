@@ -6,7 +6,7 @@
  * own source basis (#921): the Pricing Result before Tax (#898, #901, with every Promotion effect Pricing already
  * applied, #2131), the merchandise Tax and the customer display mode TAX verified for exactly those terms (#1958, #2284),
  * and the Delivery price with its own source basis and TAX’s whole-purchase total. The shared payable rule uses
- * exact NET contributions, never the rounded merchandise preview or a rate inferred from the display mode.
+ * separately rounded shipping VAT and preserves the published merchandise VAT independently of delivery.
  *
  * Terms that the owners' statements do not prove are not composed: no amount, a display mode or Tax TAX did not verify,
  * a Delivery price in another mode (#2397 forbids a second switch), another currency, or a line set that is not the
@@ -35,6 +35,7 @@ export interface CheckoutShippingPrice {
   readonly purchaseTaxTotal?: string | undefined;
   /** Delivery's original charge, before display conversion. */
   readonly sourceAmount: string;
+  readonly shippingTax?: string;
 }
 
 const NON_NEGATIVE_DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d+)?$/u;
@@ -100,28 +101,43 @@ const displayAmount = (minor: bigint, preserveFraction: boolean) => {
 };
 
 /** Display is a projection of the payable. It must reconcile with the source charge in the mode TAX verified. */
-const totalsOf = (goodsNet: string, lineCount: number, shipping: CheckoutShippingPrice): Option.Option<Totals> => {
+const totalsOf = (
+  goodsNet: string,
+  lineCount: number,
+  merchandiseTax: string | undefined,
+  shipping: CheckoutShippingPrice,
+): Option.Option<Totals> => {
   const { amount, amountBasis, displayMode, purchaseTaxTotal: tax, sourceAmount } = shipping;
-  if ((displayMode === 'NO_TAX_ADDED') !== (tax === undefined)) {
+  if (
+    (displayMode === 'NO_TAX_ADDED') !== (tax === undefined) ||
+    (shipping.shippingTax === undefined) !== (tax === undefined)
+  ) {
     return Option.none();
   }
   const amounts = Option.all({
     goodsNetMinor: minorOf(goodsNet),
+    goodsVat: minorOf(merchandiseTax ?? '0'),
     shippingMinor: minorOf(sourceAmount),
+    shippingVat: minorOf(shipping.shippingTax ?? '0'),
     shown: minorOf(amount),
     vat: minorOf(tax ?? '0'),
   });
   if (Option.isNone(amounts)) {
     return Option.none();
   }
-  const { goodsNetMinor, shippingMinor, shown, vat } = amounts.value;
+  const { goodsNetMinor, goodsVat, shippingMinor, shippingVat, shown, vat } = amounts.value;
+  if (goodsVat + shippingVat !== vat) {
+    return Option.none();
+  }
   const total = purchasePayable({
     amountBasis,
     checkoutNetTax: shipping.checkoutNetTax ?? [],
     goodsNetMinor,
     lineCount,
     purchaseTaxMinor: tax === undefined ? undefined : vat,
+    roundingRevision: 2,
     shippingMinor,
+    shippingTaxMinor: tax === undefined ? undefined : shippingVat,
   });
   if (Option.isNone(total)) {
     return Option.none();
@@ -136,8 +152,8 @@ const totalsOf = (goodsNet: string, lineCount: number, shipping: CheckoutShippin
   }
   const goodsMinor = payableMinor - shown;
   if (
-    (amountBasis === 'GROSS' || shippingMinor === 0n ? shown !== shippingMinor : shown < shippingMinor) ||
-    goodsMinor < goodsNetMinor ||
+    shown !== (amountBasis === 'GROSS' ? shippingMinor : shippingMinor + shippingVat) ||
+    goodsMinor !== goodsNetMinor + goodsVat ||
     tax === undefined
   ) {
     return Option.none();
@@ -167,7 +183,8 @@ const termsOf = (cart: OpenCartRead, shipping: CheckoutShippingPrice): Option.Op
       if (!balanced) {
         return Option.none();
       }
-      return totalsOf(amounts.total, lines.length, shipping).pipe(
+      const merchandiseTax = amounts.tax?.kind === 'TAX_AMOUNT' ? amounts.tax.amount : undefined;
+      return totalsOf(amounts.total, lines.length, merchandiseTax, shipping).pipe(
         Option.map((totals): CheckoutTerms => ({
           currencyCode: amounts.currencyCode,
           displayMode,

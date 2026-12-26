@@ -27,10 +27,10 @@ export const CZK_MINOR_UNITS_PER_MAJOR_UNIT = 100n;
 const MINOR_UNIT_DIGITS = 2;
 
 /**
- * Published Tax amount of a non-negative count of exact CZK minor units. Module-private: its only sources are
- * HALF_UP of a non-negative exact value and sums of published amounts, so the count is never negative.
+ * Published Tax amount of a non-negative count of exact CZK minor units. Sources include HALF_UP, sums of published amounts
+ * and non-negative allocations of a rounded shipping VAT amount.
  */
-const taxMonetaryAmountFromNonNegativeMinorUnits = (minorUnits: bigint): TaxMonetaryAmount => {
+export const taxMonetaryAmountFromNonNegativeMinorUnits = (minorUnits: bigint): TaxMonetaryAmount => {
   const major = minorUnits / CZK_MINOR_UNITS_PER_MAJOR_UNIT;
   const minor = (minorUnits % CZK_MINOR_UNITS_PER_MAJOR_UNIT).toString().padStart(MINOR_UNIT_DIGITS, '0');
   return { amount: `${major}.${minor}`, currency: 'CZK' };

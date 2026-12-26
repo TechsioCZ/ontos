@@ -1094,12 +1094,13 @@ components not already included there, such as Delivery's customer-charged Shipp
 It adds only the VAT attributable to NET-basis amounts; VAT already included in a GROSS amount is
 never added again. Source amounts and their bases, derived taxable bases, exact Tax components,
 published Purchase Tax Total and final payable are distinct values with retained owner provenance.
-TAX owns the Tax calculation and exact components; Checkout owns payable composition and its final
-cent rounding under [ADR-0029](../../adr/0029-tax-launch-seller-regime-and-shipping-basis.md).
-When no amount is GROSS, add the published Purchase Tax Total. When a GROSS amount is present, use
-exact VAT components for NET-basis amounts and apply the accepted Checkout rounding boundary. TAX
-rounds line and Shipping VAT together per Taxable Supply Unit; it publishes no separate rounded line
-VAT to add or subtract as a shortcut.
+Under [ADR-0029](../../adr/0029-tax-launch-seller-regime-and-shipping-basis.md) revision 2,
+TAX rounds goods VAT per Taxable Supply Unit and Shipping VAT separately per rate, HALF_UP to
+0.01 CZK. Checkout composes the payable and Order checks it using the same published amounts.
+For NET Shipping add the Purchase Tax Total. For GROSS Shipping deduct the published Shipping
+VAT from that total before adding it. Exact contributions remain evidence for verification.
+The displayed basis never changes the source calculation. Free Shipping leaves merchandise VAT
+unchanged. Retained orders preserve the calculation in force at acceptance.
 
 The accepted examples use two NET lines, 100.00 @ 21% and 100.00 @ 12%: Shipping 99.00 NET gives
 `200.00 + 99.00 + 49.51 = 348.51`, using published Tax rather than exact `49.507…`; Shipping 99.00

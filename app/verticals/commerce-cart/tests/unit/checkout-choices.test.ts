@@ -115,6 +115,7 @@ const evidenceFor = (choices: CheckoutChoices, overrides: Loose<CheckoutChoiceEv
         displayMode: 'GROSS',
         evidenceRef: 'tax-1',
         purchaseTaxTotal: '227.18',
+        shippingTax: '17.18',
       },
       selection: { _tag: 'VERIFIED', chargeRef: 'charge-1', offer: offer() },
       ...overrides,
@@ -156,6 +157,7 @@ describe('verifyCheckoutChoices', () => {
         currencyCode: 'CZK',
         displayMode: 'GROSS',
         purchaseTaxTotal: '227.18',
+        shippingTax: '17.18',
         sourceAmount: '99.00',
       });
       expect(result.evidence).toContain('delivery-offer:offer-home@r1');
@@ -177,6 +179,7 @@ describe('verifyCheckoutChoices', () => {
             displayMode: 'GROSS',
             evidenceRef: 'tax-1',
             purchaseTaxTotal: '231.00',
+            shippingTax: '21.00',
           },
           selection: { _tag: 'VERIFIED', chargeRef: 'charge-1', offer: net },
         }),
@@ -191,6 +194,7 @@ describe('verifyCheckoutChoices', () => {
         currencyCode: 'CZK',
         displayMode: 'GROSS',
         purchaseTaxTotal: '231.00',
+        shippingTax: '21.00',
         sourceAmount: '100.00',
       });
     }),
@@ -362,6 +366,7 @@ it.effect('does not present a GROSS payable without TAX proof of the selected ch
           displayMode: 'GROSS',
           evidenceRef: 'other-charge-tax',
           purchaseTaxTotal: '210.00',
+          shippingTax: '0.00',
         },
         selection: { _tag: 'VERIFIED', chargeRef: 'free', offer: free },
       }),

@@ -1107,3 +1107,28 @@ describe('Tax Correction Delta', () => {
     ).toBe(false);
   });
 });
+
+it('keeps the original 17.18 VAT when only goods are returned and reverses exactly those hellers for delivery', () => {
+  const terms = acceptedTaxTerms([{ lineValue: '100.02', occurrenceId: 'o-1', quantity: '1', shipping: '99' }]);
+  const goods = deltaOf(correct(terms, [unitRequest('o-1', quantity('-1'))]));
+  expect(goods.correctionTaxDelta.amount).toBe('-21.00');
+  expect(goods.units[0].proposedNext.remainingPublishedTax.amount).toBe('17.18');
+  const shipping = deltaOf(
+    correct(terms, [unitRequest('o-1', fullReversal(exactDecimal('99')), acceptedAs(goods, 'goods-return'))]),
+  );
+  expect(shipping.correctionTaxDelta.amount).toBe('-17.18');
+  expect(shipping.units[0].proposedNext.remainingPublishedTax.amount).toBe('0.00');
+});
+
+it('keeps the assigned shipping heller on a half reversal and clears it on the final reversal', () => {
+  const terms = acceptedTaxTerms([
+    { lineValue: '100', occurrenceId: 'o-1', quantity: '1', shipping: '0.03' },
+    { lineValue: '100', occurrenceId: 'o-2', quantity: '1', shipping: '0.03' },
+  ]);
+  const half = fullReversal(exactDecimal('0.015'));
+  const partial = deltaOf(correct(terms, [unitRequest('o-1', half)]));
+  expect(partial.units[0].proposedNext.remainingPublishedTax.amount).toBe('21.01');
+  const end = deltaOf(correct(terms, [unitRequest('o-1', half, acceptedAs(partial, 'half-return'))]));
+  expect(end.correctionTaxDelta.amount).toBe('-0.01');
+  expect(end.units[0].proposedNext.remainingPublishedTax.amount).toBe('21.00');
+});

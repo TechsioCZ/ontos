@@ -2,6 +2,7 @@ import { Schema } from 'effect';
 
 import { TaxDecisionSchema } from './tax-decision.ts';
 import { TaxNonSuccessOutcomeSchema } from './tax-non-success-outcome.ts';
+import { allocateShippingVat } from './tax-rounding.ts';
 import { TaxResultSchema } from './tax-result.ts';
 import type { TaxResult } from './tax-result.ts';
 import type { TaxDecision } from './tax-decision.ts';
@@ -12,12 +13,33 @@ import type { TaxDecision } from './tax-decision.ts';
  * calculation that only TAX performs (`taxResultFollowsFromDecision`), so it is not part of the published contract.
  */
 const taxResultBindsToDecision = (decision: TaxDecision, result: TaxResult): boolean => {
-  const unitIds = new Set<string>(decision.units.map(({ taxableSupplyUnit }) => taxableSupplyUnit.unitId));
-  return (
-    result.taxDecisionId === decision.decisionId &&
-    result.currency === decision.purchaseBinding.currency &&
-    result.units.length === unitIds.size &&
-    result.units.every(({ taxableSupplyUnitId }) => unitIds.has(taxableSupplyUnitId))
+  const units = new Map(decision.units.map((unit) => [unit.taxableSupplyUnit.unitId, unit]));
+  if (
+    result.taxDecisionId !== decision.decisionId ||
+    result.currency !== decision.purchaseBinding.currency ||
+    result.units.length !== units.size ||
+    !result.units.every((item) => units.has(item.taxableSupplyUnitId))
+  ) {
+    return false;
+  }
+  if (result.taxRoundingPolicy.revision === 1) {
+    return true;
+  }
+  // Check the allocation of stated VAT without recalculating the taxable basis or deciding a rate.
+  const shipped = new Set(decision.shippingAllocation?.unitAllocations.map((item) => item.taxableSupplyUnitId));
+  const contributions = result.units.flatMap(({ taxableSupplyUnitId: id, shippingTax }) => {
+    const treatment = units.get(id)?.treatment;
+    return shippingTax !== undefined && shipped.has(id) && treatment?._tag === 'TAXABLE'
+      ? [{ exact: shippingTax.exact, id, ratePercent: treatment.ratePercent }]
+      : [];
+  });
+  if (contributions.length !== shipped.size) {
+    return false;
+  }
+  const allocations = allocateShippingVat(contributions);
+  return result.units.every(
+    ({ taxableSupplyUnitId: id, shippingTax }) =>
+      shippingTax?.published.amount === allocations.get(id)?.published.amount,
   );
 };
 

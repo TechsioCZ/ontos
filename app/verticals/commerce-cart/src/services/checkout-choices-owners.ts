@@ -111,6 +111,10 @@ const PurchaseTaxSchema = Schema.Struct({
   displayMode: Schema.Literals(['GROSS', 'NET', 'NO_TAX_ADDED']),
   evidenceRef: ref,
   purchaseTaxTotal: Schema.optionalKey(taxAmount),
+  /** TAX revision 2: sum of separately rounded shipping VAT per rate, including an explicit 0.00 for free freight. */
+  shippingTax: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)\.\d{2}$/u), Schema.isMaxLength(80)),
+  ),
 });
 export type CheckoutPurchaseTax = typeof PurchaseTaxSchema.Type;
 

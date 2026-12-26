@@ -111,7 +111,9 @@ const zeroShipping = (cart: OpenCartRead): CheckoutShipping | null => {
     displayMode: amounts.displayMode,
     sourceAmount: '0',
   };
-  return amounts.tax?.kind === 'TAX_AMOUNT' ? { ...price, purchaseTaxTotal: amounts.tax.amount } : price;
+  return amounts.tax?.kind === 'TAX_AMOUNT'
+    ? { ...price, purchaseTaxTotal: amounts.tax.amount, shippingTax: '0.00' }
+    : price;
 };
 
 const verifiedShipping = (cart: OpenCartRead, offer: CheckoutDeliveryOffer): CheckoutShipping | null => {
@@ -193,7 +195,7 @@ const selectionOutcome = (
       const shipping = verified
         ? {
             ...price,
-            ...Struct.pick(tax, ['checkoutNetTax', 'purchaseTaxTotal']),
+            ...Struct.pick(tax, ['checkoutNetTax', 'purchaseTaxTotal', 'shippingTax']),
           }
         : null;
       return {

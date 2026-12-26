@@ -111,16 +111,12 @@ the line basis.
 composes it (roadmap #253 step 33). Payable = every owner-issued amount once, in its own basis
 (Line Commercial Values and the Shipping charge), + the VAT of the NET-basis amounts only; a GROSS
 amount already holds its VAT. Launch Pricing is NET (#921), so the lines are the NET instance of
-this rule. Two exact regimes follow. When no owner-issued amount is GROSS, the VAT added is the
-published Purchase Tax Total (lines 100 @ 21 % and 100 @ 12 %, Shipping 99 NET: 200 + 99 + 49.51
-= 348.51; the exact unrounded VAT, 49.507…, is not the amount added). When a GROSS amount is
-present, Checkout adds the exact VAT of the NET-basis amounts and rounds it (same basket, Shipping
-99 GROSS: 200 + 99 + 33.00 = 332.00, never 200 + 99 + 47.02 = 346.02, which counts the 14.02
-inside the GROSS charge twice). TAX publishes no separate rounded line VAT: each unit's line VAT
-and Shipping VAT are rounded together, so TAX publishes the exact Taxable Basis components and the
-rate, and the cent rounding of a payable with a GROSS amount belongs to Checkout. For a
-`NON_PAYER` seller the Tax is `0.00` and the charge is still added once in either basis
-(1 000 + 99 = 1 099).
+this rule. TAX publishes Shipping VAT rounded separately for each rate. Checkout and Order
+use these whole hellers. For NET Shipping, add the published Purchase Tax Total. For GROSS Shipping,
+subtract the published Shipping VAT from the Purchase Tax Total before adding the difference.
+With NET lines of 100 at 21 % and 100 at 12 %, Shipping of 99 NET gives 200 + 99 + 49.51 = 348.51.
+Shipping of 99 GROSS gives 200 + 99 + 47.02 − 14.02 = 332.00. A `NON_PAYER` adds the charge
+once at zero Tax in either basis (1 000 + 99 = 1 099).
 _Avoid_: "Pricing + Shipping + Tax" composed regardless of basis, adding VAT on top of a GROSS
 charge, a TAX-owned payable, Pricing computing Tax.
 
@@ -247,15 +243,15 @@ regime, one-treatment Set as a separate term.
 ## Monetary boundaries
 
 **Tax Rounding** — Tax-owned rounding meaning for tax amounts, separate from Pricing's final line
-rounding and Pricing Line Rounding Adjustment. For Launch CZ, TAX calculates the exact tax
-contribution for each Taxable Supply Unit, then publishes that unit's Tax amount at `0.01 CZK` using
-`ROUND_HALF_UP`; the purchase Tax total is the exact sum of those published unit Tax amounts and is
-not rounded again. The exact pre-round contribution and resulting rounding difference remain
-explainable as Tax Evidence. This Launch policy is an OntOS product decision, not a claim that Czech
-VAT law universally mandates `ROUND_HALF_UP per line`. The Tax rounding policy is versioned;
-Accepted Tax Terms retain the revision actually used. Per unit, `Tax rounding adjustment = published
-Tax − exact Tax contribution` is Tax-owned evidence, not a Discount, Fee, Shipping or Pricing Line
-Rounding Adjustment, and the exact contribution may carry more precision than a Monetary Amount.
+rounding and Pricing Line Rounding Adjustment. Under [ADR-0029](../../adr/0029-tax-launch-seller-regime-and-shipping-basis.md)
+revision 2, TAX rounds goods VAT per Taxable Supply Unit and Shipping VAT once per VAT rate,
+both `ROUND_HALF_UP` at `0.01 CZK`. Exact Shipping shares are grouped by rate before rounding.
+Only the rounded VAT enters monetary totals. TAX assigns whole hellers by largest remainder,
+breaking ties by ascending unit identity. Purchase Tax Total sums published units. Exact fractions
+and each unit's adjustment (published minus exact) remain Tax Evidence. A goods-only correction
+preserves the assigned Shipping VAT. A Shipping correction uses the remaining proportion of that
+assignment, with a full reversal removing exactly the original VAT. Accepted Tax Terms retain
+their policy revision, including revision 1 combined rounding. This is an OntOS product decision.
 _Legal_: [ZDPH § 36](https://www.zakonyprolidi.cz/cs/2004-235#p36),
 [§ 37](https://www.zakonyprolidi.cz/cs/2004-235#p37), and
 [Finanční správa — Výpočet DPH a zaokrouhlování od 1. 10. 2019](https://financnisprava.gov.cz/cs/financni-sprava/novinky/novinky-2019/vypocet-dph-a-zaokrouhlovani-od-1-10-2019).

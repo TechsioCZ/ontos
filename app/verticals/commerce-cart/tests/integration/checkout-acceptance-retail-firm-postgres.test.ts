@@ -193,7 +193,7 @@ it.live(
       // TAX's whole-purchase total: 210.00 inside the goods and 21.00 inside the delivery.
       const owners = everyOwnerAnswers({
         minor: 12_100,
-        purchaseTax: grossPurchaseTax('tax:fixture:total', '210', '231.00'),
+        purchaseTax: grossPurchaseTax('tax:fixture:total', '210', '231.00', '21.00'),
       });
       const review = yield* sendable(w, buyer, firm, cart, owners);
       expect(review).toMatchObject({
@@ -238,10 +238,10 @@ it.live(
       const companyA = w.firmScope(buyer, 'counterparty-a');
       const colleague = w.firmScope(secondBuyer, 'counterparty-a');
       const companyB = w.firmScope(buyer, 'counterparty-b');
-      // TAX rounds 4 338.8436 + 99 × 21/121 jointly to 4 356.03. Rounding each part first would lose a cent.
+      // TAX adds 4 338.84 merchandise VAT and 17.18 delivery VAT. Joint rounding would add a spurious cent.
       const largeOwners = everyOwnerAnswers({
         minor: 9900,
-        purchaseTax: grossPurchaseTax('tax:fixture:large', '4338.8436', '4356.03'),
+        purchaseTax: grossPurchaseTax('tax:fixture:large', '4338.8436', '4356.02', '17.18'),
       });
       const large: PricePlan = {
         id: 'gross-25000',
@@ -271,7 +271,7 @@ it.live(
       // Company A: 25 000 CZK goods + 99 CZK delivery, submitted directly; the Cart has no limit or approval step.
       expect(reviewA).toMatchObject({
         canSubmit: true,
-        terms: { goods: '25000.00', payable: '25099.00', tax: '4356.03' },
+        terms: { goods: '25000.00', payable: '25099.00', tax: '4356.02' },
       });
       expect(yield* submit(w, buyer, companyA, cartA, reviewA.reviewId, { owners: largeOwners, price: large })).toEqual(
         {
@@ -299,7 +299,12 @@ it.live(
       const owners = everyOwnerAnswers({
         basis: 'NET',
         minor: 10_000,
-        purchaseTax: { displayMode: 'NET', evidenceRef: 'tax:fixture:net', purchaseTaxTotal: '231.00' },
+        purchaseTax: {
+          displayMode: 'NET',
+          evidenceRef: 'tax:fixture:net',
+          purchaseTaxTotal: '231.00',
+          shippingTax: '21.00',
+        },
       });
       const review = yield* sendable(w, buyer, firm, cart, owners, net);
       expect(review).toMatchObject({

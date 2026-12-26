@@ -72,7 +72,10 @@ export const TAX_ACTIVATION_ITEMS = {
     'Catalog publishes the #926 Tax-purpose evidence contract; until then TAX labels Catalog facts CALLER_SUPPLIED_UNVERIFIED',
   ),
   DEACTIVATION_PLAN: operations('#964 F110-F117', 'Deactivation keeps one authority and Accepted history unchanged'),
-  LEGAL_D3A: legal(4, 'VAT per Taxable Supply Unit under § 37 písm. b), rounded once HALF_UP, totals as sums'),
+  LEGAL_D3A: legal(
+    4,
+    'HALF_UP to 0.01 CZK for goods per Taxable Supply Unit and Shipping VAT per rate, totals as sums (ADR-0029)',
+  ),
   LEGAL_L1A: legal(1, 'A non-payer’s taxable domestic sale is a § 50(1) exempt supply'),
   LEGAL_L1B: legal(2, 'The non-payer invoice statement and whether DIČ is omitted by default'),
   LEGAL_L2: legal(
