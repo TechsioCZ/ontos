@@ -43,6 +43,7 @@ import {
   acceptanceServices,
   buildersOver,
   createSitemap,
+  documentPath,
   heldBuild,
   lastFailureReason,
   locationsOf,
@@ -276,10 +277,10 @@ const prepare = Effect.fn('Sitemap.prepare')(function* prepare(accessCase: Acces
     builders,
     caller,
     disable,
+    download,
     grantAgain,
     inventory,
     issue,
-    listed,
     owners,
     productId,
     profile,
@@ -333,6 +334,7 @@ const heldAcrossDisable = Effect.fn('Sitemap.heldAcrossDisable')(function* heldA
   audience,
   builders,
   disable,
+  download,
   inventory,
   issue,
   owners,
@@ -343,6 +345,10 @@ const heldAcrossDisable = Effect.fn('Sitemap.heldAcrossDisable')(function* heldA
 }: Fixture) {
   yield* translate('de-DE');
   expect(yield* issue).toEqual([urlOf('cs'), urlOf('de')]);
+  const path = documentPath(target);
+  const issued = yield* download(path);
+  const conditional = { 'if-none-match': issued.headers['etag'] ?? '' };
+  expect([issued.status, (yield* download(path, conditional)).status]).toEqual([200, 304]);
   const reserved = yield* inventory;
   expect(yield* profile).toMatchObject({ profileRevision: 2, revision: 2 });
   expect(Predicate.isTagged(yield* audience, 'Usable')).toBe(true);
@@ -354,7 +360,14 @@ const heldAcrossDisable = Effect.fn('Sitemap.heldAcrossDisable')(function* heldA
   // No address moved: the address revision and the inventory are the ones the build read.
   expect(yield* profile).toMatchObject({ ...germanDisabled, profileRevision: 3 });
   expect(yield* inventory).toEqual(reserved);
-  return held;
+  return Effect.gen(function* releaseAndCheckServing() {
+    const result = yield* held.release;
+    for (const response of [yield* download(path), yield* download(path, conditional)]) {
+      expect([response.status, response.headers['cache-control']]).toEqual([503, 'no-store']);
+      expect(response.text).not.toContain('<sitemapindex');
+    }
+    return result;
+  });
 });
 
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '300 seconds' })(
@@ -428,10 +441,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '300 secon
       () =>
         scenario((fixture) =>
           Effect.gen(function* disableLanguage() {
-            const held = yield* heldAcrossDisable(fixture);
+            const release = yield* heldAcrossDisable(fixture);
             // The site is still public, so only the changed profile can keep the build from being switched.
             expect(Predicate.isTagged(yield* fixture.audience, 'Usable')).toBe(true);
-            const { outcome } = yield* held.release;
+            const { outcome } = yield* release;
             expect(['CANDIDATE_KEPT', 'NOT_STAGED']).toContain(outcome);
             expect(yield* issuedCount(fixture)).toBe(1);
           }),
@@ -444,19 +457,18 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '300 secon
       () =>
         scenario((fixture) =>
           Effect.gen(function* disableLanguageOnly() {
-            const { audience, grantAgain, inventory, issue, listed, profile } = fixture;
+            const { audience, grantAgain, inventory, issue, profile } = fixture;
             const reserved = yield* inventory;
-            const held = yield* heldAcrossDisable(fixture);
+            const release = yield* heldAcrossDisable(fixture);
             yield* grantAgain;
             expect(yield* profile).toMatchObject({ ...germanDisabled, profileRevision: 4 });
             expect(yield* inventory).toEqual(reserved);
             expect(Predicate.isTagged(yield* audience, 'Usable')).toBe(true);
-            const { outcome } = yield* held.release;
-            const issued = yield* issuedCount(fixture);
-            const switchedTo = outcome === 'ISSUED' ? yield* listed : [];
+            const { outcome } = yield* release;
+            expect(['CANDIDATE_KEPT', 'NOT_STAGED']).toContain(outcome);
+            expect(yield* issuedCount(fixture)).toBe(1);
             // Control: a build that starts now is issued and leaves German out.
             expect(yield* issue).toEqual([urlOf('cs')]);
-            expect({ issued, switchedTo }).toEqual({ issued: 1, switchedTo: [] });
           }),
         ),
       600_000,
@@ -467,22 +479,18 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '300 secon
       () =>
         scenario((fixture) =>
           Effect.gen(function* keepGrant() {
-            const { audience, builders, disable, grantAgain, issue, owners, publication, target, translate } = fixture;
+            const { audience, disable, grantAgain, issue, translate } = fixture;
             yield* translate('de-DE');
             expect(yield* issue).toEqual([urlOf('cs'), urlOf('de')]);
             const changed = yield* disable;
             expect(changed.status, changed.text).toBe(200);
-            const stated = yield* audience;
-            yield* requestRefresh(publication, target);
-            const result = yield* workerRun(publication, target, builders, { owners });
+            expect(yield* audience).toMatchObject({ value: { verifiedValue: 'PUBLIC' } });
+            // Read the XML of the language Action's issue before a second revision can replace it.
+            expect(yield* issue).toEqual([urlOf('cs')]);
             // Control: the grant alone, stated again, is enough to issue the Czech sitemap.
             yield* grantAgain;
             expect(Predicate.isTagged(yield* audience, 'Usable')).toBe(true);
             expect(yield* issue).toEqual([urlOf('cs')]);
-            expect({ audience: stated, result }).toMatchObject({
-              audience: { value: { verifiedValue: 'PUBLIC' } },
-              result: { outcome: 'ISSUED' },
-            });
           }),
         ),
       600_000,
