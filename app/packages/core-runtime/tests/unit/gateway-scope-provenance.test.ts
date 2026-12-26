@@ -7,6 +7,7 @@ import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import {
+  freezeRegisteredGatewayWorkload,
   isTrustedSystemPrincipalContext,
   isVerifiedGatewayPrincipalContext,
   preserveSystemPrincipalContextTrust,
@@ -70,6 +71,23 @@ it('carries a sealed invitation handoff only for the current claim of a company-
   expect(sealed).toEqual(invitationHandoff);
   expect(Object.isFrozen(sealed)).toBe(true);
   expect(readVerifiedGatewayWorkload({ ...trusted })).toBeUndefined();
+});
+
+it('seals every nested restriction of one workload, not only the first', () => {
+  const base = readVerifiedGatewayWorkload(organizationProcessingReadPrincipal('c'.repeat(64)));
+  const invitationHandoff = {
+    intentId: '70000000-0000-4000-8000-000000000001',
+    issueActionInvocationId: '70000000-0000-4000-8000-000000000002',
+    proofReference: 'fictional-proof-reference',
+  };
+  const decoded = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({ ...base, invitationHandoff });
+  const mutable = { ...decoded, invitationHandoff };
+  const sealed = freezeRegisteredGatewayWorkload(mutable);
+  invitationHandoff.proofReference = 'changed-after-sealing';
+  expect(sealed.invitationHandoff?.proofReference).toBe('fictional-proof-reference');
+  expect(Object.isFrozen(sealed.invitationHandoff)).toBe(true);
+  expect(sealed.organizationProcessingRead).toBeDefined();
+  expect(Object.isFrozen(sealed.organizationProcessingRead)).toBe(true);
 });
 
 it('carries the redeemed assertion only inside the module-private provenance store', () => {

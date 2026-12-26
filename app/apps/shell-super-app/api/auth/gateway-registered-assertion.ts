@@ -3,7 +3,10 @@ import { recoverSqlTransactionError } from '@app/core-runtime';
 import type { ModuleEntrypointAccess } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
-import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
+import {
+  freezeRegisteredGatewayWorkload,
+  RegisteredGatewayWorkloadSchema,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { RegisteredGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { sql } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
@@ -20,7 +23,7 @@ import type {
   GatewayRegisteredWorkloadRule,
 } from './gateway-delegation-policy.ts';
 import type { GatewayDelegationRequestPayload } from './gateway-delegation-issuer.ts';
-import { readVerifiedGatewayAssertion, snapshotRegisteredGatewayWorkload } from './gateway-assertion-evidence.ts';
+import { readVerifiedGatewayAssertion } from './gateway-assertion-evidence.ts';
 import type { VerifiedGatewayAssertion } from './gateway-assertion-evidence.ts';
 import { GatewayDelegationError, delegationForbidden, delegationUnavailable } from './gateway-delegation-errors.ts';
 
@@ -45,7 +48,7 @@ class AdmittedOrganizationProcessingReadValue {
             ...evidence,
             principal: Object.freeze({ ...evidence.principal }),
             sourceValidity: Object.freeze({ ...evidence.sourceValidity }),
-            workload: snapshotRegisteredGatewayWorkload(evidence.workload),
+            workload: freezeRegisteredGatewayWorkload(evidence.workload),
           })
         : undefined;
     Object.freeze(this);
@@ -161,7 +164,7 @@ const finishRegisteredAssertion = Effect.fn('GatewayDelegation.finishRegisteredA
       sourceValidity: sourceEvidence.sourceValidity,
       workload: processingWorkload,
     }),
-    workload: snapshotRegisteredGatewayWorkload(processingWorkload),
+    workload: freezeRegisteredGatewayWorkload(processingWorkload),
   };
 });
 

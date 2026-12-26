@@ -419,20 +419,19 @@ const routeScopeMatchesPrincipal = (
   context.tenantId === routeScope.tenantId &&
   context.legalEntityId === routeScope.legalEntityId;
 
-const freezeRegisteredGatewayWorkload = (workload: RegisteredGatewayWorkload): RegisteredGatewayWorkload => {
+/** Copies and freezes a workload with every nested restriction it carries, so no caller keeps a mutable part of it. */
+export const freezeRegisteredGatewayWorkload = (workload: RegisteredGatewayWorkload): RegisteredGatewayWorkload => {
+  const snapshot = { ...workload };
+  if (workload.invitationHandoff !== undefined) {
+    snapshot.invitationHandoff = Object.freeze({ ...workload.invitationHandoff });
+  }
   if (workload.organizationProcessingRead !== undefined) {
-    return Object.freeze({
-      ...workload,
-      organizationProcessingRead: Object.freeze({ ...workload.organizationProcessingRead }),
-    });
+    snapshot.organizationProcessingRead = Object.freeze({ ...workload.organizationProcessingRead });
   }
   if (workload.recovery !== undefined) {
-    return Object.freeze({ ...workload, recovery: Object.freeze({ ...workload.recovery }) });
+    snapshot.recovery = Object.freeze({ ...workload.recovery });
   }
-  if (workload.invitationHandoff !== undefined) {
-    return Object.freeze({ ...workload, invitationHandoff: Object.freeze({ ...workload.invitationHandoff }) });
-  }
-  return Object.freeze({ ...workload });
+  return Object.freeze(snapshot);
 };
 
 /** The worker a dispatch names is exactly the one its derived authority approves for its source mode. */

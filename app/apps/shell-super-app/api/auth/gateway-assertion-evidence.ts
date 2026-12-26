@@ -1,5 +1,8 @@
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
-import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import {
+  freezeRegisteredGatewayWorkload,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { RegisteredGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import {
   STOREFRONT_ACCESS_TOKEN_USE,
@@ -19,21 +22,6 @@ import { bindingAttestsSource } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { GatewayDelegationVerification } from './gateway-delegation-verification.ts';
 import { optionalStorefrontClientAdmission } from './storefront-client/admission.ts';
-
-/** Only scalar facts and the finite nested restrictions cross this private evidence boundary. */
-export const snapshotRegisteredGatewayWorkload = (workload: RegisteredGatewayWorkload): RegisteredGatewayWorkload => {
-  const snapshot = { ...workload };
-  if (workload.invitationHandoff !== undefined) {
-    snapshot.invitationHandoff = Object.freeze({ ...workload.invitationHandoff });
-  }
-  if (workload.organizationProcessingRead !== undefined) {
-    snapshot.organizationProcessingRead = Object.freeze({ ...workload.organizationProcessingRead });
-  }
-  if (workload.recovery !== undefined) {
-    snapshot.recovery = Object.freeze({ ...workload.recovery });
-  }
-  return Object.freeze(snapshot);
-};
 
 interface VerifiedAssertionEvidence {
   readonly compositionRevision: string;
@@ -55,8 +43,7 @@ class VerifiedGatewayAssertionValue {
             ...evidence,
             principal: Object.freeze({ ...evidence.principal }),
             sourceValidity: Object.freeze({ ...evidence.sourceValidity }),
-            workload:
-              evidence.workload === undefined ? undefined : snapshotRegisteredGatewayWorkload(evidence.workload),
+            workload: evidence.workload === undefined ? undefined : freezeRegisteredGatewayWorkload(evidence.workload),
           })
         : undefined;
     Object.freeze(this);
@@ -196,7 +183,7 @@ export const admitAssertionSubject = Effect.fn('GatewayDelegation.admitAssertion
     sourceBuildMarker: source.targetBuildMarker,
     sourceKey: source.jti,
     sourceValidity: Object.freeze({ expiresAt: source.exp, issuedAt: source.iat }),
-    workload: source.ver === 4 ? snapshotRegisteredGatewayWorkload(source.workload) : undefined,
+    workload: source.ver === 4 ? freezeRegisteredGatewayWorkload(source.workload) : undefined,
   };
   return {
     ...evidence,
