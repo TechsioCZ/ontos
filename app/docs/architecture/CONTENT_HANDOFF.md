@@ -231,9 +231,9 @@ Search uses [Content's SQL routines](search/COMMERCE_OWNER_INPUTS.md) for the Te
 
 **F4/F5** in `scripts/integration/commerce-search-discovery.test.mts` follows Registry links through D24 for Tenant, Channel and Storefront articles. It compares host, address, scope, language, Content, use, variant, revision and title, refuses another shop's link and returns no article at a withdrawn link. The suite passed in R2 and R3 (5 of 5).
 
-The [#1704] evidence (`docs/evidence/1648/1704-content-links.md` at `82aff46959`) adds a **local** F4/F5 pass against `99656a3056`. East's next search follows the Tenant article's new address while West keeps its own. After a different, East-only article is withdrawn, a repeat East search omits it. The extended steps await CI. Wrong language, missing scope and Registry failure use prepared answers in unit tests.
+The [local #1704 evidence](../evidence/1648/1704-content-links.md) at `37e4f9c116` follows the same East-only article through a move and withdrawal. The new canonical link and the permanent alias opened the same revision and paragraph. After withdrawal the first East search returned only the two shared articles while the index still covered the previous position. Both saved links returned `UNKNOWN`. West retained its own shared links. These extended steps await CI. Wrong language, missing scope and Registry failure use prepared answers in unit tests.
 
-**Deployed click-through remains `NOT_RUN`.** D26 needs a DEV deployment, service accounts, the Search reader grant and a deployed Storefront for #1704. The sitemap comparison belongs to #2244 and #1747. Neither blocks Content read acceptance. Registry still [refuses a return to a reserved path](../evidence/1562/2244-verification.md) pending a Registry and PO decision. Ordinary links do not depend on that decision.
+**Deployed click-through remains `NOT_RUN`.** D26 needs a DEV deployment, service accounts, the Search reader grant and a deployed Storefront for #1704. The sitemap comparison belongs to #2244 and #1747. Neither blocks Content read acceptance. Registry still [refuses a return to a reserved path](../evidence/1562/2244-verification.md) pending a Registry and PO decision on #1571. Ordinary links do not depend on that decision.
 
 ## D27 Channel Publication
 

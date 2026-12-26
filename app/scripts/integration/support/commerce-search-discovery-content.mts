@@ -168,6 +168,7 @@ const publicationActions = (access: DiscoveryContentAccess, target: ContentScope
     ) {
       yield* unexpected('withdraw-publication');
     }
+    return receipt;
   });
   const publishSelected = Effect.fnUntraced(function* publishSelected(
     kind: 'PAGE' | 'ARTICLE',
@@ -204,7 +205,7 @@ export const startDiscoveryPublication = Effect.fn('Discovery.startPublication')
     select: Effect.gen(function* selectPublication() {
       const position = yield* select(published, useKey);
       const draftRevisionId = yield* saveDraft(published.unit, draftTitle);
-      return { draftRevisionId, withdraw: withdraw(published.unit, position) };
+      return { draftRevisionId, withdraw: Effect.asVoid(withdraw(published.unit, position)) };
     }),
     useKey,
   } satisfies DiscoveryPublication;

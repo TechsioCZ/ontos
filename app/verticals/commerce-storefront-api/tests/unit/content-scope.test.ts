@@ -256,6 +256,8 @@ const decodePage = Schema.decodeUnknownSync(
   Schema.Struct({ changePosition: Schema.Number, nextCursor: Schema.optionalKey(Schema.String) }),
 );
 const decodeFeed = Schema.decodeUnknownSync(Schema.Struct({ nextPosition: Schema.Number }));
+const decodeBody = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json));
+const decodeObject = (text: string) => decodeBody(decodeJson(text));
 const pageOf = (text: string) => decodePage(decodeJson(text));
 const cursorOf = (page: { readonly nextCursor?: string }) => encodeURIComponent(page.nextCursor ?? 'missing');
 
@@ -308,6 +310,29 @@ describe('Scoped Content lists and change feeds (#2231)', () => {
       expect(yield* answeredWith(`limit=10&cursor=${cursorOf(tenant)}&contentScope=STOREFRONT`)).toBe(400);
       expect(yield* answeredWith(`limit=10&cursor=${cursorOf(tenant)}&contentScope=TENANT`)).toBe(200);
       expect(yield* answeredWith(`limit=10&cursor=${cursorOf(tenant)}`)).toBe(200);
+    }),
+  );
+
+  it.live('answers the list and the change feed of the explicit Tenant exactly as those without a scope (#2365)', () =>
+    Effect.gen(function* tenantDefault() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, contentOwners);
+      for (const [request, read] of [
+        [listOf('limit=10'), '/reads/published-content-set'],
+        [changesOf('after=42'), '/reads/content-changes'],
+      ] as const) {
+        const absent = yield* wire.send(request);
+        const explicit = yield* wire.send({ ...request, path: `${request.path}&contentScope=TENANT` });
+        expect([read, absent.status, explicit.status]).toStrictEqual([read, 200, 200]);
+        const { nextCursor: _absentCursor, ...absentBody } = decodeObject(absent.text);
+        const { nextCursor: _explicitCursor, ...explicitBody } = decodeObject(explicit.text);
+        // A cursor is sealed anew for every answer; the case above continues the list of one form with the other.
+        expect(explicitBody).toStrictEqual(absentBody);
+        // The owner is asked the same question, in the Tenant context.
+        const [first, second] = bodiesAsked(wire.calls, read);
+        expect(first).toMatchObject({ context: {} });
+        expect(second).toStrictEqual(first);
+      }
+      expect(contentDelegations(wire.delegations)).toStrictEqual(['tenant', 'tenant', 'tenant', 'tenant']);
     }),
   );
 
