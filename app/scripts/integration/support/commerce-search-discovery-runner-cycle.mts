@@ -268,6 +268,11 @@ export const observeDiscoveryRebuildRetry = <E, R>(
       : null,
   ).pipe(Effect.asVoid);
 
+const checkCatalogBasis = (input: DiscoveryDeliveryInput) =>
+  input.expectedCatalogBasis.tenantId === input.tenantId && input.expectedCatalogBasis.locale === input.languageTag
+    ? Effect.void
+    : Effect.fail(new Error('Discovery runner Catalog basis does not belong to this tenant and language'));
+
 /** The host has committed the governed request. Only a fresh, settled continuation proves the runner got idle. */
 const runCycle = Effect.fn('DiscoveryRunner.runCycle')(function* runCycle<A, E, R>(
   input: DiscoveryRunnerInput,
@@ -277,12 +282,7 @@ const runCycle = Effect.fn('DiscoveryRunner.runCycle')(function* runCycle<A, E, 
   if (!Number.isSafeInteger(waitMs) || waitMs <= 0) {
     return yield* Effect.fail(new Error('Discovery runner wait must be a positive number of milliseconds'));
   }
-  if (
-    input.expectedCatalogBasis.tenantId !== input.tenantId ||
-    input.expectedCatalogBasis.locale !== input.languageTag
-  ) {
-    return yield* Effect.fail(new Error('Discovery runner Catalog basis does not belong to this tenant and language'));
-  }
+  yield* checkCatalogBasis(input);
   const { child, diagnostic, watermark } = yield* startDiscoveryWorker(input);
   // The runner logs its own turns; owners never see its Core routine reads. Its output names why it did not settle.
   return yield* waitForDiscoveryWorker(child, observe(watermark, waitMs)).pipe(
@@ -294,6 +294,23 @@ const runCycle = Effect.fn('DiscoveryRunner.runCycle')(function* runCycle<A, E, 
 
 export const runDiscoveryRunnerCycle = (input: DiscoveryRunnerInput) =>
   runCycle(input, (watermark, waitMs) => observeDiscoveryIdle(readDelivery(input, watermark), waitMs));
+
+/** One worker drains both seed requests. Each lane still needs its own settled request and serving revision. */
+export const runDiscoveryEnrollmentPair = Effect.fnUntraced(function* runEnrollmentPair(
+  first: DiscoveryRunnerInput,
+  second: DiscoveryDeliveryInput,
+) {
+  yield* checkCatalogBasis(second);
+  return yield* runCycle(first, (watermark, waitMs) =>
+    Effect.all(
+      [
+        observeDiscoveryIdle(readDelivery(first, watermark), waitMs),
+        observeDiscoveryIdle(readDelivery(second, watermark), waitMs),
+      ],
+      { concurrency: 2 },
+    ),
+  );
+});
 
 interface NoticeObservation {
   readonly awaited: number;
