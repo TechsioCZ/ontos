@@ -844,8 +844,15 @@ jobs:
               while IFS= read -r -d '' file; do
                 tracked+=("$file")
               done <"$files"
-              start=$(( ${#tracked[@]} * (LINT_ROW - 1) / LINT_ROWS ))
-              end=$(( ${#tracked[@]} * LINT_ROW / LINT_ROWS ))
+              # Divide files in proportion to hook workers. Row 1 shares its runner with
+              # the compiler, generators and rule checks, so it gets two workers and the
+              # first third of the list. The dedicated lint runner uses all four cores.
+              workers=$(( LINT_ROW == 1 ? 2 : 4 ))
+              total=$(( 2 + 4 * (LINT_ROWS - 1) ))
+              through=$(( 2 + 4 * (LINT_ROW - 1) ))
+              start=$(( ${#tracked[@]} * (through - workers) / total ))
+              end=$(( ${#tracked[@]} * through / total ))
+              batches=(-n 2000 -P "$workers")
               : >"$files"
               if (( end > start )); then
                 printf '%s\0' "${tracked[@]:start:end-start}" >"$files"
@@ -856,6 +863,7 @@ jobs:
                 echo "::error title=Empty changed-path list::ci-plan selected a changed-file lint with an empty list, so it would prove nothing."
                 exit 1
               fi
+              batches=(-n 1000 -P 2)
               # A path the diff deleted, or that this commit does not track, has nothing to check.
               xargs -0 git ls-files -z -- <"$changed" >"$files"
               ;;
@@ -864,15 +872,15 @@ jobs:
               exit 1
               ;;
           esac
-          # JS plugins are serial within Oxlint. Run two read-only batches per row so neither
-          # rewrites imports used by the other. Keep paths NUL-delimited, including literal newlines.
+          # Larger batches amortize type program setup. JS plugins run serially inside each
+          # Oxlint process. Keep parallel batches read-only and paths NUL-delimited.
           export ONTOS_FORMAT_MODE=--check ONTOS_LINT_MODE=--deny-warnings ONTOS_HOOK_THREADS=4
           if [[ "$LINT_SWEEP" == all && ! -s "$files" ]]; then
             echo '::error::A full lint sweep selected no tracked files.'
             exit 1
           fi
           # Normalize failures: an exit of 255 would stop xargs before it checked the remaining files.
-          mise exec --cd app -- xargs -0 -r -n 1000 -P 2 bash -o pipefail -c '
+          mise exec --cd app -- xargs -0 -r "${batches[@]}" bash -o pipefail -c '
             cd .. || exit 1
             printf "%s\0" "$@" | app/node_modules/.bin/lefthook run pre-commit --files-from-stdin --no-auto-install --no-stage-fixed || exit 1
           ' lint-batch <"$files"
