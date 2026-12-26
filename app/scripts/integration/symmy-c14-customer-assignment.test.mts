@@ -1,3 +1,4 @@
+import { bindFixtureRoutes } from './support/symmy-c14-route-identities.mts';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { PgClient } from '@effect/sql-pg';
@@ -181,6 +182,11 @@ const enrollInternalPlanCarrier = Effect.fn('SymmyC14Assignment.carrier')(functi
     sourceRouteId,
   });
   const policy = { policyId: 'INTERNAL_C14_ASSIGNMENT_CARRIER_RETENTION', revision: '1' };
+  yield* bindFixtureRoutes(
+    fixture,
+    [{ configuration, internalCarrier: true, routeKey: 'customerGroupCustomersBatch' }],
+    'assignment',
+  );
   yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_code,route_revision,lifecycle_policy)
     values(${routeId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* Schema.encodeEffect(Schema.fromJsonString(SymmyRouteExecutionConfigurationSchema))(configuration)}::jsonb,${internalCustomerSource.mappingVersion},'customerGroupCustomersBatch',${carrierCode},${internalCustomerSource.routeRevision},${yield* json(policy)}::jsonb)`;
   const existing = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.Json)))(

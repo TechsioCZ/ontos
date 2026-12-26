@@ -1,4 +1,3 @@
-import { SymmyInternalExecutionPlanSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { DateTime, Schema } from 'effect';
 
 export const internalCustomerSource = {
@@ -130,7 +129,3 @@ export const symmyC14CustomerPlanData = (input: InternalCustomerPlanInput) => {
     ],
   };
 };
-
-/** The same plan decoded through the plan schema. */
-export const makeSymmyC14CustomerPlan = (input: InternalCustomerPlanInput) =>
-  Schema.decodeUnknownEffect(SymmyInternalExecutionPlanSchema)(symmyC14CustomerPlanData(input));

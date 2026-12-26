@@ -1,3 +1,4 @@
+import { bindFixtureRoutes, validateFixtureRoute } from './support/symmy-c14-route-identities.mts';
 import { ApplyCustomerGroupMembershipSourcePayloadSchema } from '@app/commerce-customer-context/api/apply-customer-group-membership-source-action';
 import {
   CustomerGroupMembershipSourceReceiptNotFoundProblemSchema,
@@ -48,6 +49,7 @@ import {
 import { customerFixtureUuid as uuid } from './support/symmy-c14-customer-native-authority.mts';
 import { groupMembershipOccurrenceId, groupMembershipRecordId } from './support/symmy-c14-customer-public.mts';
 import { customerWorkerKey, customerIntakeContext } from './support/symmy-c14-customer-rules.mts';
+import { copyCustomersToForeignTenant } from './support/symmy-c14-foreign-tenant.mts';
 import { nameGroupDefinitionRouteReader } from './support/symmy-c14-group-definition-reader.mts';
 import { makeInternalMembershipPlan } from './support/symmy-c14-membership-plan.mts';
 import { prepareManualMembershipNativeFixture } from './support/symmy-c14-membership-manual.mts';
@@ -174,13 +176,6 @@ it.live(
               ),
             ),
           recordId: 'symmy-customer:INTERNAL_C14_NAMED_PERSON',
-          // Publication checks the complete declared customer-profile read graph, not just this PERSON branch.
-          // The fixture binds these to the authenticated integration and its one enrolled system executor.
-          workloads: [
-            'privacy.core.organization-business-check',
-            'commerce.customer-context.organization-ico-facts.read',
-            'integration.symmy.source-organization-facts.read',
-          ],
         });
         const { admin, integration, isolated, legalEntityId, shell, systemId, tenantId } = fixture;
         const sourceRouteId = yield* uuid;
@@ -270,6 +265,19 @@ it.live(
         });
         const groupPolicy = { policyId: 'INTERNAL_C14_MEMBERSHIP_GROUP_RETENTION', revision: '1' };
         const memberPolicy = { policyId: 'INTERNAL_C14_MEMBERSHIP_ASSIGN_RETENTION', revision: '1' };
+        yield* bindFixtureRoutes(fixture, [
+          yield* validateFixtureRoute({
+            configuration: groupConfiguration,
+            legalEntityId,
+            lifecyclePolicy: groupPolicy,
+            mappingVersion: internalSyncSource.mappingVersion,
+            principalId: integration.principalId,
+            routeId: groupRouteId,
+            routeKey: 'customerGroupsBatch',
+            routeRevision: internalSyncSource.routeRevision,
+            tenantId,
+          }),
+        ]);
         yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
     values(${groupRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* planJson(groupConfiguration)}::jsonb,${internalSyncSource.mappingVersion},'customerGroupsBatch',${internalSyncSource.routeRevision},${yield* json(groupPolicy)}::jsonb)`;
         const existingPolicies = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.Json)))(
@@ -439,6 +447,20 @@ it.live(
           selector,
           sourceRouteId,
         });
+        yield* bindFixtureRoutes(fixture, [
+          yield* validateFixtureRoute({
+            configuration: memberConfiguration,
+            legalEntityId,
+            lifecyclePolicy: memberPolicy,
+            mappingVersion: internalSyncSource.mappingVersion,
+            principalId: integration.principalId,
+            routeCode: selectedRouteCode,
+            routeId: memberRouteId,
+            routeKey: 'customerGroupCustomersBatch',
+            routeRevision: internalSyncSource.routeRevision,
+            tenantId,
+          }),
+        ]);
         yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_code,route_revision,lifecycle_policy)
     values(${memberRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['ERP_MEMBERSHIP_V1'],${yield* planJson(memberConfiguration)}::jsonb,${internalSyncSource.mappingVersion},'customerGroupCustomersBatch',${selectedRouteCode},${internalSyncSource.routeRevision},${yield* json(memberPolicy)}::jsonb)`;
         const selectorScope = {
@@ -547,6 +569,91 @@ it.live(
             body,
             headers: { ...headers, 'idempotency-key': idempotencyKey },
           });
+        // Another Tenant whose owners hold the same external ids: the same source, group, customer and route codes, each
+        // under its own resource ids.
+        const foreignTenantId = yield* uuid;
+        const foreignSlug = `internal-c14-foreign-${foreignTenantId}`;
+        const foreignLegalEntityId = yield* uuid;
+        const foreignPrincipalId = yield* uuid;
+        // Another company of this Tenant, which enrolls nothing of the source.
+        const foreignCompanyId = yield* uuid;
+        yield* admin`insert into core.tenants(tenant_id,name,slug,status,default_locale)
+          values(${foreignTenantId},'INTERNAL_C14 foreign tenant',${foreignSlug},'active','en')`;
+        yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
+          values(${foreignLegalEntityId},${foreignTenantId},'INTERNAL_C14 foreign tenant company','CZ','INTERNAL_C14_FOREIGN','active'),
+          (${foreignCompanyId},${tenantId},'INTERNAL_C14 foreign company','CZ','INTERNAL_C14_OTHER','active')`;
+        yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
+          values(${foreignPrincipalId},${foreignTenantId},'integration','active','INTERNAL_C14 foreign integration')`;
+        const foreignIdOf = yield* copyCustomersToForeignTenant(admin, {
+          ids: new Map([
+            [tenantId, foreignTenantId],
+            [legalEntityId, foreignLegalEntityId],
+            [integration.principalId, foreignPrincipalId],
+            // Both Tenants name the source's route by the same id.
+            [sourceRouteId, sourceRouteId],
+            [fixture.proofTransport.request.route.id, fixture.proofTransport.request.route.id],
+          ]),
+          tenantId,
+        });
+        const foreignProfileId = foreignIdOf(fixture.profileReceipt.profileRef.resourceId);
+        const foreignGroupId = foreignIdOf(group.value.groupRef.resourceId);
+        const foreignOwnerRows = admin`select
+          (select jsonb_agg(to_jsonb(b) order by to_jsonb(b)) from commerce_customer_context.customer_profile_source_bindings b where b.tenant_id=${foreignTenantId}) as bindings,
+          (select jsonb_agg(to_jsonb(g) order by to_jsonb(g)) from commerce_customer_context.customer_groups g where g.tenant_id=${foreignTenantId}) as groups,
+          (select jsonb_agg(to_jsonb(p) order by to_jsonb(p)) from party.parties p where p.tenant_id=${foreignTenantId}) as parties,
+          (select jsonb_agg(to_jsonb(c) order by to_jsonb(c)) from commerce_customer_context.customer_profiles c where c.tenant_id=${foreignTenantId}) as profiles,
+          (select jsonb_agg(to_jsonb(r) order by to_jsonb(r)) from commerce_customer_context.customer_profile_source_receipts r where r.tenant_id=${foreignTenantId}) as profile_receipts,
+          (select jsonb_agg(to_jsonb(r) order by to_jsonb(r)) from commerce_customer_context.customer_group_membership_source_receipts r where r.tenant_id=${foreignTenantId}) as membership_receipts,
+          (select jsonb_agg(to_jsonb(m) order by to_jsonb(m)) from commerce_customer_context.customer_group_memberships m where m.tenant_id=${foreignTenantId}) as memberships`;
+        const beforeForeignRows = yield* foreignOwnerRows;
+        // The customer id and the group code of this Tenant name a customer and a group there too.
+        expect(
+          yield* admin`select customer_profile_id::text as profile from commerce_customer_context.customer_profile_source_bindings
+            where tenant_id=${foreignTenantId} and issuer=${fixture.sourceIdentity.issuer}
+              and namespace=${fixture.sourceIdentity.namespace} and record_id=${fixture.recordId}`,
+        ).toEqual([{ profile: foreignProfileId }]);
+        expect(
+          yield* admin`select customer_group_id::text as group_id from commerce_customer_context.customer_groups
+            where tenant_id=${foreignTenantId} and customer_group_id=${foreignGroupId}`,
+        ).toEqual([{ group_id: foreignGroupId }]);
+        expect(
+          yield* admin`select route_key from symmy_integration.job_routes where tenant_id=${foreignTenantId} order by route_key`,
+        ).toEqual([
+          { route_key: 'customerGroupCustomersBatch' },
+          { route_key: 'customerGroupsBatch' },
+          { route_key: 'customersBatch' },
+        ]);
+        const companyScopeId = yield* uuid;
+        yield* admin`insert into core.access_scopes(scope_id,tenant_id,legal_entity_id) values(${companyScopeId},${tenantId},${foreignCompanyId})`;
+        yield* admin`insert into core.access_scope_fences(scope_id,tenant_id,state,revision) values(${companyScopeId},${tenantId},'Ready',1)`;
+        const membershipRows = admin`select
+          (select count(*)::integer from symmy_integration.import_jobs where tenant_id in (${tenantId},${foreignTenantId})) as jobs,
+          (select count(*)::integer from symmy_integration.membership_source_orders where tenant_id in (${tenantId},${foreignTenantId})) as orders,
+          (select count(*)::integer from privacy.source_processing_admissions where tenant_id in (${tenantId},${foreignTenantId})) as admissions`;
+        const beforeForeign = yield* membershipRows;
+        // The answers name no customer and no group of either Tenant.
+        const expectNoIds = (problem: string) => {
+          for (const id of [
+            fixture.recordId,
+            groupRecordId,
+            fixture.profileReceipt.profileRef.resourceId,
+            group.value.groupRef.resourceId,
+            foreignProfileId,
+            foreignGroupId,
+          ]) {
+            expect(problem).not.toContain(id);
+          }
+        };
+        for (const [scope, targetId] of [
+          [{ ...selectorScope, tenantId: foreignTenantId }, foreignGroupId],
+          [{ ...selectorScope, tenantId: foreignTenantId }, group.value.groupRef.resourceId],
+          [selectorScope, foreignGroupId],
+        ] as const) {
+          const rejected = yield* submit(encodeSymmySourceSelector(scope, groupRecordId, targetId), yield* uuid);
+          const problem = yield* rejected.text;
+          expect(rejected.status, problem).toBe(403);
+          expectNoIds(problem);
+        }
         for (const wrongScope of [
           { ...selectorScope, issuerId: 'INTERNAL_C14_FOREIGN_ISSUER' },
           { ...selectorScope, sourceNamespace: 'INTERNAL_C14_FOREIGN_NAMESPACE' },
@@ -554,6 +661,7 @@ it.live(
         ]) {
           const rejected = yield* submit(
             encodeSymmySourceSelector(wrongScope, groupRecordId, group.value.groupRef.resourceId),
+            yield* uuid,
           );
           if (rejected.status !== 403) {
             const symmyDiagnostic = fixture.ownerDiagnostics.get(symmyAppId);
@@ -562,6 +670,24 @@ it.live(
             );
           }
         }
+        // The key's routes moved to the other company reach no customer of the source there. Alone, the membership route
+        // has no customers route beside it; with that one beside it, the owner of the customers refuses the company.
+        const moveRoutes = (from: string, to: string, routeIds: readonly string[]) =>
+          admin`update symmy_integration.job_routes set legal_entity_id=${to}
+            where tenant_id=${tenantId} and legal_entity_id=${from} and ${admin.in('route_id', routeIds)}`;
+        for (const [routeIds, status] of [
+          [[memberRouteId], 503],
+          [[memberRouteId, fixture.routeId], 403],
+        ] as const) {
+          yield* moveRoutes(legalEntityId, foreignCompanyId, routeIds);
+          const rejected = yield* submit(selectedCode, `INTERNAL_C14_FOREIGN_COMPANY_${status}`);
+          const problem = yield* rejected.text;
+          expect(rejected.status, problem).toBe(status);
+          expectNoIds(problem);
+          yield* moveRoutes(foreignCompanyId, legalEntityId, routeIds);
+        }
+        expect(yield* membershipRows).toEqual(beforeForeign);
+        expect(yield* foreignOwnerRows).toEqual(beforeForeignRows);
         // The route is an ERP membership route: it enrolls that contract alone, for the reserved membership source,
         // and the database refuses it any other contract beside it.
         const mixed =
@@ -649,6 +775,8 @@ it.live(
         const [effect] = settled;
         assert.isDefined(effect);
         assert.isTrue(Option.isSome(effect.invocationId));
+        // The same customer id and group code resolved in this Tenant alone.
+        expect(yield* foreignOwnerRows).toEqual(beforeForeignRows);
         const originalInvocation = Effect.fn('SymmyC14Membership.originalInvocation')(function* originalInvocation(
           effectId: string,
         ) {
@@ -946,7 +1074,16 @@ it.live(
         yield* deniedWorker.child.kill();
         yield* deniedWorker.child.exitCode;
         expect((yield* manual.read).memberships).toEqual(currentMemberships.memberships);
-        // Restore the customer grant and prove fresh intake before independently retiring membership authority.
+        // Independent later scenarios explicitly seed another grant. An ended authorization stays ended.
+        const endedCustomerGrants = admin`select authorization_id,revision,ended_at from privacy.source_processing_authorizations
+          where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and source_issuer=${fixture.sourceIdentity.issuer}
+          and source_namespace=${fixture.sourceIdentity.namespace} and source_route_ref=${fixture.sourceRouteId} and lifecycle='ENDED'
+          order by authorization_id`;
+        const history = yield* endedCustomerGrants;
+        expect(history.length).toBeGreaterThan(0);
+        const endedProbe = yield* submit(selectedCode, 'ERP_CUSTOMER_GRANT_STILL_ENDED');
+        expect(endedProbe.status).toBe(403);
+        expect((yield* manual.read).memberships).toEqual(currentMemberships.memberships);
         const runtimeClient = yield* PgClient.make({
           url: Redacted.make(isolated.connections.runtime.connectionString),
         });
@@ -995,6 +1132,7 @@ it.live(
           expect(answer.output).toContain('deactivated');
         });
         const pinOnlyGrant = yield* enrollCustomerGrant();
+        expect(yield* endedCustomerGrants).toEqual(history);
         const pinModes = [
           'customer_grant',
           'group_route',
@@ -1173,7 +1311,10 @@ it.live(
           yield* recoveringPin.child.kill();
           yield* recoveringPin.child.exitCode;
           if (mode === 'customer_grant') {
+            const prior = yield* endedCustomerGrants;
+            expect(prior).toHaveLength(history.length + 1);
             yield* enrollCustomerGrant();
+            expect(yield* endedCustomerGrants).toEqual(prior);
           } else if (!releaseCase) {
             expect(yield* setRouteActive(true)).toHaveLength(1);
           }

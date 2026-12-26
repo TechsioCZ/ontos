@@ -31,7 +31,7 @@ import {
   isSymmyErpMembershipNamespace,
 } from '../../shared/domain/symmy-customer-group-batch.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
-import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
+import { SymmyJobIdSchema, isSymmyCustomerIntakeRoute } from '../../shared/domain/symmy-job-identities.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
 import {
   SymmyJobLifecyclePolicyRefSchema,
@@ -426,7 +426,6 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
     'customerGroupCustomersBatch',
     {
       admission: 'job',
-      admissionOperations: customerIntakeOperations,
       companyRequired: true,
       family: 'customerGroups',
       operations: [
@@ -458,7 +457,6 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
     'customersBatch',
     {
       admission: 'job',
-      admissionOperations: customerIntakeOperations,
       companyRequired: true,
       completePlans: [
         [createPartyOperation, updatePartyOperation, replaceIdentifierOperation, retailProfileOperation],
@@ -626,11 +624,23 @@ const sameOperation = (left: SymmyOwnerOperation, right: SymmyOwnerOperation) =>
 export const symmyOperationName = ({ entrypointKey, schemaVersion }: SymmyRouteCallRef) =>
   `${entrypointKey}@${schemaVersion}`;
 
-/** The inventory of the route, or the typed reason it cannot be enrolled. */
+/**
+ * The inventory of the route, or the typed reason it cannot be enrolled. A route the runtime admits through the
+ * customer intake check (`isSymmyCustomerIntakeRoute`) needs that check's operations besides its own.
+ */
 export const symmyRouteInventoryOf = (
   routeKey: SymmyEnrollmentRouteKey,
 ): Option.Option<SymmyRouteInventory> | SymmyRouteEnrollmentRefusal =>
-  Option.fromUndefinedOr(symmyRouteInventories.get(routeKey));
+  Option.fromUndefinedOr(symmyRouteInventories.get(routeKey)).pipe(
+    Option.map((inventory) =>
+      isSymmyCustomerIntakeRoute(routeKey)
+        ? {
+            ...inventory,
+            admissionOperations: [...(inventory.admissionOperations ?? []), ...customerIntakeOperations],
+          }
+        : inventory,
+    ),
+  );
 
 /** The operations a configuration enrolls, with the entity kind of the item naming each. */
 const enrolledOperations = (configuration: SymmyFixtureExecutionPlan) =>

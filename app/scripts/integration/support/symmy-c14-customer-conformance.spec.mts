@@ -1,3 +1,4 @@
+import { GatewayForbiddenProblemSchema } from '@app/shared-contracts';
 import {
   EnsureRetailCustomerProfileActionAuthenticationProblemSchema,
   EnsureRetailCustomerProfileActionForbiddenProblemSchema,
@@ -16,14 +17,11 @@ import { seedSourceProcessingNativeFixture } from '@app/privacy/testing/source-p
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
 import { SymmyEffectIdSchema } from '@app/shared-contracts/symmy';
 import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
-import {
-  SymmyInternalExecutionPlanSchema,
-  SymmyRouteExecutionConfigurationSchema,
-} from '@app/symmy-integration/symmy-internal-contracts';
+import { SymmyRouteExecutionConfigurationSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { assert, expect } from 'effect-rstest';
-import { Clock, Config, DateTime, Duration, Effect, FileSystem, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Clock, Config, Duration, Effect, FileSystem, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
@@ -34,20 +32,33 @@ import {
   customerFixtureUuid as uuid,
   seedCustomerFixtureProviderPrincipal as seedPrincipal,
 } from './symmy-c14-customer-native-authority.mts';
-import { internalCustomerSource, makeSymmyC14CustomerPlan } from './symmy-c14-customer-plan.mts';
+import { internalCustomerSource } from './symmy-c14-customer-plan.mts';
 import {
   CustomerNativeProfileInvocationSchema,
   issueCustomerProfileFixtureRecovery,
 } from './symmy-c14-customer-recovery.mts';
 import { measurePartyReceiptCorrelation, verifySourceLedgerPlans } from './symmy-c14-privacy-ledger-plans.mts';
-import { customerItemSource, customerOccurrenceId, customersBody } from './symmy-c14-customer-public.mts';
 import {
-  customerFixtureWorkloads,
+  customerItemSource,
+  customerOccurrenceId,
+  customersBody,
+  reportedPerson,
+  reportedOrganization,
+} from './symmy-c14-customer-public.mts';
+import {
   customerIntakeContext,
-  customerRouteOperations,
+  customerRouteConfiguration,
+  organizationOperations,
   customerStandingGrants,
   customerWorkerKey,
 } from './symmy-c14-customer-rules.mts';
+import {
+  activeWorkloads,
+  bindFixtureRoutes,
+  bindFixtureWorkloads,
+  symmyRouteIdentityWorkloads,
+  validateFixtureRoute,
+} from './symmy-c14-route-identities.mts';
 import {
   SymmyC14ProductFixtureUnavailable,
   buildProductOwner,
@@ -367,7 +378,7 @@ interface SearchInput {
 type CustomerReadback = typeof customerReadbackSchema.Type;
 
 const readCustomerPage = Effect.fn('SymmyC14Customer.readCustomerPage')(function* readCustomerPage(
-  input: SearchInput,
+  input: Pick<SearchInput, 'client' | 'headers' | 'shell'>,
   query: string,
 ) {
   const response = yield* input.client.get(`${input.shell.baseUrl}/api/symmy/v1/admin/customers${query}`, {
@@ -382,6 +393,245 @@ const readCustomerPage = Effect.fn('SymmyC14Customer.readCustomerPage')(function
     Effect.flatMap(Schema.decodeUnknownEffect(customerReadbackSchema)),
   );
   return body;
+});
+
+interface PublicCustomersInput {
+  readonly admin: PgClient.PgClient;
+  readonly client: HttpClient.HttpClient;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly principalId: string;
+  readonly shell: Effect.Success<ReturnType<typeof makeApiKeyGatewayNativeFixture>>;
+  readonly symmyDiagnostic: Effect.Effect<string>;
+  readonly tenantId: string;
+}
+
+const postCustomers = (
+  input: Pick<PublicCustomersInput, 'client' | 'shell' | 'headers'>,
+  idempotencyKey: string,
+  body: ReturnType<typeof customersBody>,
+) =>
+  HttpBody.json(body).pipe(
+    Effect.flatMap((encoded) =>
+      input.client.post(`${input.shell.baseUrl}/api/symmy/v1/customers/batch`, {
+        body: encoded,
+        headers: { ...input.headers, 'idempotency-key': idempotencyKey },
+      }),
+    ),
+  );
+
+/** Counts of durable jobs, messages, admissions, parties and profiles in this isolated Tenant. */
+const customerImportRows = ({ admin, tenantId }: PublicCustomersInput) =>
+  admin<{
+    admissions: number;
+    jobs: number;
+    messages: number;
+    parties: number;
+    profiles: number;
+  }>`select
+    (select count(*)::integer from symmy_integration.import_jobs where tenant_id=${tenantId}) as jobs,
+    (select count(*)::integer from core.outbox_messages where tenant_id=${tenantId}) as messages,
+    (select count(*)::integer from privacy.source_processing_admissions where tenant_id=${tenantId}) as admissions,
+    (select count(*)::integer from party.parties where tenant_id=${tenantId}) as parties,
+    (select count(*)::integer from commerce_customer_context.customer_profiles where tenant_id=${tenantId}) as profiles`;
+
+/** The refusals the Symmy job admission itself logged: an import refused before it reached that step adds none. */
+const admissionRefusals = (diagnostic: string) =>
+  diagnostic.split('\n').filter((line) => line.includes("boundary: 'symmy-job-admission', code: 'route_denied'"))
+    .length;
+
+// Count only the finite markers emitted by the actual owner transports. Never print their transcript.
+const commerceApp = 'commerce-customer-context';
+const customerCalls = (owners: ReadonlyMap<string, OwnerRuntime>) => {
+  const count = (owner: string, type: string) =>
+    (owners.get(owner)?.receiver.transcript ?? Effect.succeed('')).pipe(
+      Effect.map((text) => text.split('\n').filter((line) => line === JSON.stringify({ type })).length),
+    );
+  return Effect.all({
+    absent: count(commerceApp, 'ABSENT'),
+    admission: count(symmyAppId, 'customer-admission'),
+    checks: count('privacy', 'customer-eligibility'),
+    denied: count(commerceApp, 'CustomerProfileSourceForbiddenProblem'),
+    subjects: count('privacy', 'subject-admission'),
+  });
+};
+
+const verifyMissingProfileReader = Effect.fn('SymmyC14Customer.verifyMissingProfileReader')(function* missingReader(
+  input: PublicCustomersInput,
+  owners: ReadonlyMap<string, OwnerRuntime>,
+) {
+  const before = yield* customerImportRows(input);
+  for (const [index, customer] of [reportedPerson, reportedOrganization].entries()) {
+    const response = yield* postCustomers(input, `INTERNAL_C14_WRITER_ONLY_${customer.kind}`, customersBody(customer));
+    expect(response.status).toBe(403);
+    expect(yield* response.json).toEqual(
+      GatewayForbiddenProblemSchema.make({
+        detail:
+          'The current principal cannot use this integration operation. This call wrote nothing, but an earlier call with the same Idempotency-Key may already have been committed. Once access is restored, resend the same request with the same Idempotency-Key and body to learn its outcome.',
+        status: 403,
+        title: 'Gateway context forbidden',
+        type: 'https://ontos.dev/problems/gateway-forbidden',
+      }),
+    );
+    const denied = index + 1;
+    const calls = yield* observeUntil(customerCalls(owners), (counts) => counts.denied >= denied, 40);
+    expect(calls).toEqual({ absent: 0, admission: 0, checks: 0, denied, subjects: 0 });
+    expect(yield* customerImportRows(input)).toEqual(before);
+  }
+});
+
+/**
+ * A key enrolled for the customers GET alone reads an existing customer and imports nothing: it holds the derived
+ * plan of that route, with the poll workload where the route context accepts either. The bindings that only the owners
+ * use while they serve the read are needed as well: without any one of them the same GET fails.
+ */
+const verifyReadOnlyKey = Effect.fn('SymmyC14Customer.verifyReadOnlyKey')(function* verifyReadOnlyKey(
+  input: PublicCustomersInput & { readonly workloads: readonly string[] },
+) {
+  const { admin, client, headers, principalId, shell, symmyDiagnostic, tenantId } = input;
+  const read = client.get(`${shell.baseUrl}/api/symmy/v1/admin/customers?limit=1`, { headers });
+  const before = yield* read;
+  expect(before.status).toBe(200);
+  const exported = yield* before.json;
+  const revoke = (workloads: readonly string[]) =>
+    admin<{
+      binding_id: string;
+      incarnation: string;
+    }>`update core.access_workload_bindings set status='revoked',revoked_at=clock_timestamp()
+      where tenant_id=${tenantId} and principal_id=${principalId} and status='active' and ${admin.in('workload_key', workloads)}
+      returning binding_id,incarnation`;
+  const readOnly = new Set(input.workloads);
+  expect([...readOnly].toSorted()).toEqual(
+    [
+      'integration.symmy-poll',
+      'commerce.customer-context.source-read',
+      'commerce.customer-context.source-profile-proof',
+      'commerce.customer-context.organization-ico-facts.read',
+      'party.registry.source-read',
+      'privacy.core.source-processing-check',
+      'privacy.core.organization-business-check',
+    ].toSorted(),
+  );
+  const held = yield* activeWorkloads(admin, tenantId, principalId);
+  const importOnly = held.filter((workload) => !readOnly.has(workload));
+  expect(importOnly).toEqual(
+    expect.arrayContaining([
+      'integration.symmy-admit',
+      'party.registry.source-write',
+      'commerce.customer-context.source-write',
+    ]),
+  );
+  const revoked = [...(yield* revoke(importOnly))];
+  const expectReadOnly = activeWorkloads(admin, tenantId, principalId).pipe(
+    Effect.map((keys) => expect(keys).toEqual([...readOnly].toSorted())),
+  );
+  yield* expectReadOnly;
+  const readBack = yield* read;
+  expect(readBack.status).toBe(200);
+  expect(yield* readBack.json).toEqual(exported);
+
+  const stored = yield* customerImportRows(input);
+  const refusedBefore = admissionRefusals(yield* symmyDiagnostic);
+  for (const [name, customer] of [
+    ['PERSON', reportedPerson],
+    ['ORGANIZATION', reportedOrganization],
+  ] as const) {
+    const refused = yield* postCustomers(input, `INTERNAL_C14_READ_ONLY_${name}`, customersBody(customer));
+    expect(refused.status, name).toBe(403);
+    expect(yield* refused.json, name).toMatchObject({
+      detail: 'The authenticated principal cannot use the requested gateway context.',
+    });
+    // The Shell's route context refuses both kinds first, so neither reaches the Symmy job admission.
+    expect(admissionRefusals(yield* symmyDiagnostic), name).toBe(refusedBefore);
+  }
+  expect(yield* customerImportRows(input)).toEqual(stored);
+
+  // A historical revocation beside the active enrollment must stay final through every omission.
+  const historical = 'party.registry.source-read';
+  revoked.push(...(yield* revoke([historical])));
+  yield* bindFixtureWorkloads(admin, { principalId, tenantId, workloads: [historical] });
+  for (const workload of [
+    historical,
+    'privacy.core.source-processing-check',
+    'commerce.customer-context.source-profile-proof',
+  ]) {
+    expect(readOnly.has(workload), workload).toBe(true);
+    const removed = yield* revoke([workload]);
+    expect(removed).toHaveLength(1);
+    revoked.push(...removed);
+    expect((yield* read).status, workload).toBe(503);
+    yield* bindFixtureWorkloads(admin, { principalId, tenantId, workloads: [workload] });
+    yield* expectReadOnly;
+  }
+  expect((yield* read).status).toBe(200);
+  expect(revoked).toHaveLength(importOnly.length + 4);
+  const history = yield* admin`select binding_id,incarnation from core.access_workload_bindings
+    where tenant_id=${tenantId} and principal_id=${principalId} and status='revoked' and revoked_at is not null`;
+  expect(history).toEqual(expect.arrayContaining(revoked));
+});
+
+/**
+ * The two reported bodies on the standing customers route, with nothing prepared for either customer. The route
+ * enrolls the PERSON plan alone, so the organization is refused while its plan is built, after the CURRENT read and before
+ * Privacy preparation or owner writes. The person is imported.
+ */
+const verifyReportedImports = Effect.fn('SymmyC14Customer.verifyReportedImports')(function* verifyReportedImports(
+  input: PublicCustomersInput & {
+    readonly environment: Readonly<Record<string, string>>;
+    readonly owners: ReadonlyMap<string, OwnerRuntime>;
+    readonly workerArtifact: Parameters<typeof startProductWorker>[0];
+  },
+) {
+  const { client, environment, headers, shell, symmyDiagnostic } = input;
+  const stored = yield* customerImportRows(input);
+  const prior = yield* customerCalls(input.owners);
+  const refusedBefore = admissionRefusals(yield* symmyDiagnostic);
+  const organizationKey = 'INTERNAL_C14_REPORTED_ORGANIZATION';
+  const organizationBody = customersBody(reportedOrganization);
+  const refused = yield* postCustomers(input, organizationKey, organizationBody);
+  expect(refused.status).toBe(403);
+  expect(admissionRefusals(yield* symmyDiagnostic)).toBe(refusedBefore + 1);
+  const insufficient = yield* observeUntil(customerCalls(input.owners), ({ absent }) => absent > prior.absent, 40);
+  expect(insufficient).toEqual({ ...prior, absent: prior.absent + 1, admission: prior.admission + 1 });
+  expect(yield* customerImportRows(input)).toEqual(stored);
+
+  const personKey = 'INTERNAL_C14_REPORTED_PERSON';
+  const accepted = yield* postCustomers(input, personKey, customersBody(reportedPerson));
+  expect(accepted.status).toBe(202);
+  const receipt = yield* accepted.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema)));
+  const person = yield* observeUntil(customerCalls(input.owners), ({ checks }) => checks > insufficient.checks, 40);
+  expect(person.absent).toBe(insufficient.absent + 1);
+  expect(person.subjects).toBeGreaterThan(insufficient.subjects);
+  const worker = yield* startProductWorker(input.workerArtifact, {
+    ...environment,
+    ONTOS_C14_WORKER_CLAIM_OWNER: personKey,
+  });
+  const jobStatus = (jobId: string) =>
+    client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${jobId}`, { headers }).pipe(
+      Effect.flatMap((response) => response.json),
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({ status: Schema.String }))),
+    );
+  yield* observeUntil(jobStatus(receipt.jobId), ({ status }) => status === 'completed_all').pipe(
+    Effect.tapError(() => worker.diagnostic.pipe(Effect.flatMap(Effect.logError))),
+  );
+  const imported = yield* customerImportRows(input);
+  expect(imported).toMatchObject([{ jobs: (stored[0]?.jobs ?? 0) + 1, parties: 2, profiles: 2 }]);
+  const replayed = yield* postCustomers(input, personKey, customersBody(reportedPerson));
+  expect(replayed.status).toBe(202);
+  expect(yield* replayed.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema)))).toEqual(receipt);
+  expect(yield* customerImportRows(input)).toEqual(imported);
+  const readBack = yield* readCustomerPage({ client, headers, shell }, '?q=testova');
+  expect(readBack).toMatchObject({
+    count: 1,
+    customers: [
+      {
+        party: { firstName: reportedPerson.firstName, lastName: reportedPerson.lastName },
+        sourceRecordId: reportedPerson.customerId,
+      },
+    ],
+  });
+
+  yield* worker.child.kill();
+  yield* worker.child.exitCode;
 });
 
 const logCustomerPageFailure = Effect.fn('SymmyC14Customer.logPageFailure')(function* logPageFailure({
@@ -481,7 +731,7 @@ const searchTwoCustomers = Effect.fn('SymmyC14Customer.searchTwoCustomers')(func
 
 export const runCustomerConformance = Effect.fn('runCustomerConformance')(
   function* actualCustomerConformance(scenario: 'readback' | 'roundtrip') {
-    const ownerAppIds = ['party-registry', 'commerce-customer-context', 'privacy'] as const;
+    const ownerAppIds = ['party-registry', commerceApp, 'privacy'] as const;
     const appIds = [...ownerAppIds, symmyAppId] as const;
     const ports = yield* nativePorts(appIds);
     const { contracts, snapshot } = yield* productComposition(
@@ -534,14 +784,6 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     const companyScope = yield* uuid;
     yield* admin`insert into core.access_scopes(scope_id,tenant_id,legal_entity_id) values(${companyScope},${tenantId},${legalEntityId})`;
     yield* admin`insert into core.access_scope_fences(scope_id,tenant_id,state,revision) values(${companyScope},${tenantId},'Ready',1)`;
-    for (const principalId of [integration.principalId, systemId]) {
-      for (const workload of [...customerFixtureWorkloads, customerWorkerKey]) {
-        const bindingId = yield* uuid;
-        const incarnation = yield* uuid;
-        yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
-              values(${bindingId},${incarnation},${tenantId},${principalId},${workload},'active')`;
-      }
-    }
     const key = yield* shell.issueFixtureProviderKey(integration);
     yield* bindProviderKey(admin, integration, key.providerKeyId);
     yield* key.acknowledgeBinding;
@@ -565,15 +807,6 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     // The one route grant covers subsequent customers and occurrences; do not create any subjects here.
     const occurrenceId = customerOccurrenceId('INTERNAL_C14_CUSTOMER_JOB', customerItemKey);
     const recordId = 'INTERNAL_C14_NAMED_PERSON';
-    const observedAt = yield* DateTime.now;
-    const plan = yield* makeSymmyC14CustomerPlan({
-      legalEntityId,
-      observedAt,
-      occurrenceId,
-      recordId,
-      sourceRouteId,
-      tenantId,
-    });
     const sourceIdentity = {
       issuer: internalCustomerSource.issuerId,
       namespace: internalCustomerSource.namespace,
@@ -626,96 +859,10 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         'Explicit internal fixture authorizes named source Party creation, evidence read, and Retail profile creation separately',
       tenantId,
     });
-    yield* admin`insert into commerce_customer_context.customer_profile_source_routes(tenant_id,legal_entity_id,route_id,route_revision,principal_id,issuer,namespace,record_type,mapping_revision,active)
-          values(${tenantId},${legalEntityId},${sourceRouteId},${internalCustomerSource.routeRevision},${systemId},${sourceIdentity.issuer},${sourceIdentity.namespace},${sourceIdentity.recordType},${internalCustomerSource.mappingVersion},true)`;
-    // The Shell compares the saved addresses of an existing customer through the source's saved address route.
-    yield* admin`insert into commerce_customer_context.saved_address_source_routes
-          (tenant_id,legal_entity_id,route_ref,route_revision,principal_id,issuer,namespace,record_type,mapping_revision,active)
-          values(${tenantId},${legalEntityId},${sourceRouteId},${internalCustomerSource.routeRevision},${systemId},
-          ${sourceIdentity.issuer},${sourceIdentity.namespace},${sourceIdentity.recordType},${internalCustomerSource.mappingVersion},true)`;
-    const readerEnrollment = {
-      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
-      authority: {
-        issuer: sourceIdentity.issuer,
-        mappingRevision: internalCustomerSource.mappingVersion,
-        namespace: sourceIdentity.namespace,
-        recordType: sourceIdentity.recordType,
-        route: { id: sourceRouteId, revision: internalCustomerSource.routeRevision },
-      },
-      legalEntityId,
-      operatorPrincipalId: integration.issuerPrincipalId,
-      operatorProviderUserId: shell.providerUserId,
-      ownedDatabase: isolated,
-      readerPrincipalId: integration.principalId,
-      tenantId,
-    } satisfies Parameters<typeof enrollCustomerProfileSourceReaderNativeFixture>[0];
-    const enrolledReader = yield* enrollCustomerProfileSourceReaderNativeFixture(readerEnrollment);
-    expect(yield* enrollCustomerProfileSourceReaderNativeFixture(readerEnrollment)).toEqual(enrolledReader);
-    yield* Effect.forEach(
-      [
-        { ...readerEnrollment, ownedDatabase: { ...isolated } },
-        { ...readerEnrollment, readerPrincipalId: systemId },
-        {
-          ...readerEnrollment,
-          authority: { ...readerEnrollment.authority, issuer: 'INTERNAL_C14_UNENROLLED_ISSUER' },
-        },
-        {
-          ...readerEnrollment,
-          authority: { ...readerEnrollment.authority, namespace: 'INTERNAL_C14_UNENROLLED_NAMESPACE' },
-        },
-        {
-          ...readerEnrollment,
-          authority: {
-            ...readerEnrollment.authority,
-            route: { ...readerEnrollment.authority.route, revision: 'INTERNAL_C14_UNENROLLED_ROUTE_REVISION' },
-          },
-        },
-      ],
-      (invalidEnrollment) =>
-        enrollCustomerProfileSourceReaderNativeFixture(invalidEnrollment).pipe(
-          Effect.flip,
-          Effect.tap((failure) =>
-            Effect.sync(() =>
-              expect(
-                Schema.is(Schema.Struct({ _tag: Schema.Literal('CustomerContextOwnedFixtureUnavailable') }))(failure),
-              ).toBe(true),
-            ),
-          ),
-        ),
-      { discard: true },
-    );
-    const sourceEnrollment =
-      yield* admin`select principal_id,source_reader_principal_ids from commerce_customer_context.customer_profile_source_routes
-          where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and route_id=${sourceRouteId}`;
-    expect(sourceEnrollment).toEqual([
-      { principal_id: systemId, source_reader_principal_ids: [integration.principalId] },
-    ]);
-    const encodedPlan = yield* Schema.encodeEffect(SymmyInternalExecutionPlanSchema)(plan);
-    const configuredPlan = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
-      ...encodedPlan,
-      items: encodedPlan.items.map((item) => ({
-        ...item,
-        effects: [
-          ...item.effects,
-          {
-            effectKey: 'permitted-contact',
-            operation: {
-              entrypointKey: 'party.registry.add-contact-point',
-              moduleId: partyModuleId,
-              schemaVersion: '1',
-            },
-          },
-          ...customerRouteOperations.map((operation, position) => ({
-            effectKey: `permitted-${position}`,
-            operation,
-          })),
-        ],
-      })),
-      sourceRouteId,
-    });
+    const contact = { entrypointKey: 'party.registry.add-contact-point', moduleId: partyModuleId, schemaVersion: '1' };
+    const configuredPlan = yield* customerRouteConfiguration(sourceIdentity, recordId, [contact]);
+    const dual = yield* customerRouteConfiguration(sourceIdentity, recordId, [contact, ...organizationOperations]);
     const lifecyclePolicy = { policyId: 'INTERNAL_C14_CUSTOMER_RETENTION', revision: 'v1' };
-    yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
-          values(${routeId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* Schema.encodeEffect(Schema.fromJsonString(SymmyRouteExecutionConfigurationSchema))(configuredPlan)}::jsonb,${internalCustomerSource.mappingVersion},'customersBatch',${internalCustomerSource.routeRevision},${yield* json(lifecyclePolicy)}::jsonb)`;
     const readRoute = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
       items: [
         {
@@ -765,6 +912,53 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       sourceRouteId,
     });
     const readRouteId = yield* uuid;
+    const reference = {
+      legalEntityId,
+      mappingVersion: internalCustomerSource.mappingVersion,
+      principalId: integration.principalId,
+      routeRevision: internalCustomerSource.routeRevision,
+      tenantId,
+    };
+    const write = { ...reference, lifecyclePolicy, routeId, routeKey: 'customersBatch' };
+    const both = yield* validateFixtureRoute({ ...write, configuration: dual });
+    const person = yield* validateFixtureRoute({ ...write, configuration: configuredPlan });
+    const pageRoute = yield* validateFixtureRoute({
+      ...reference,
+      configuration: readRoute,
+      routeId: readRouteId,
+      routeKey: 'adminCustomers',
+    });
+    const fixture = { admin, contracts, integration, systemId, tenantId };
+    yield* bindFixtureRoutes(fixture, [both, pageRoute]);
+    // The operation omission below leaves the holders unchanged.
+    expect(yield* symmyRouteIdentityWorkloads(contracts, [person, pageRoute])).toEqual(
+      yield* symmyRouteIdentityWorkloads(contracts, [both, pageRoute]),
+    );
+    yield* admin`insert into commerce_customer_context.customer_profile_source_routes(tenant_id,legal_entity_id,route_id,route_revision,principal_id,issuer,namespace,record_type,mapping_revision,active)
+          values(${tenantId},${legalEntityId},${sourceRouteId},${internalCustomerSource.routeRevision},${systemId},${sourceIdentity.issuer},${sourceIdentity.namespace},${sourceIdentity.recordType},${internalCustomerSource.mappingVersion},true)`;
+    // The Shell compares the saved addresses of an existing customer through the source's saved address route.
+    yield* admin`insert into commerce_customer_context.saved_address_source_routes
+          (tenant_id,legal_entity_id,route_ref,route_revision,principal_id,issuer,namespace,record_type,mapping_revision,active)
+          values(${tenantId},${legalEntityId},${sourceRouteId},${internalCustomerSource.routeRevision},${systemId},
+          ${sourceIdentity.issuer},${sourceIdentity.namespace},${sourceIdentity.recordType},${internalCustomerSource.mappingVersion},true)`;
+    const readerEnrollment = {
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+      authority: {
+        issuer: sourceIdentity.issuer,
+        mappingRevision: internalCustomerSource.mappingVersion,
+        namespace: sourceIdentity.namespace,
+        recordType: sourceIdentity.recordType,
+        route: { id: sourceRouteId, revision: internalCustomerSource.routeRevision },
+      },
+      legalEntityId,
+      operatorPrincipalId: integration.issuerPrincipalId,
+      operatorProviderUserId: shell.providerUserId,
+      ownedDatabase: isolated,
+      readerPrincipalId: integration.principalId,
+      tenantId,
+    } satisfies Parameters<typeof enrollCustomerProfileSourceReaderNativeFixture>[0];
+    yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
+          values(${routeId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* Schema.encodeEffect(Schema.fromJsonString(SymmyRouteExecutionConfigurationSchema))(dual)}::jsonb,${internalCustomerSource.mappingVersion},'customersBatch',${internalCustomerSource.routeRevision},${yield* json(lifecyclePolicy)}::jsonb)`;
     yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision)
           values(${readRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* Schema.encodeEffect(Schema.fromJsonString(SymmyRouteExecutionConfigurationSchema))(readRoute)}::jsonb,${internalCustomerSource.mappingVersion},'adminCustomers',${internalCustomerSource.routeRevision})`;
     const partyUrl = new URL(Redacted.value(yield* Config.Redacted('PARTY_REGISTRY_DATABASE_URL')));
@@ -802,7 +996,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       PARTY_REGISTRY_WORKER_DATABASE_URL: partyWorkerUrl.href,
     };
     const prefixes = {
-      'commerce-customer-context': '/commerce-customer-context-api',
+      [commerceApp]: '/commerce-customer-context-api',
       'party-registry': '/party-registry-api',
       privacy: privacyApiPrefix,
       'symmy-integration': '/symmy-integration-api',
@@ -851,6 +1045,64 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     const client = yield* HttpClient.HttpClient;
     yield* Effect.logInfo({ phase: 'customer-fixture-ready' });
     const headers = { 'idempotency-key': 'INTERNAL_C14_CUSTOMER_JOB', 'x-api-key': Redacted.value(key.secret) };
+    const publicInput = {
+      admin,
+      client,
+      headers,
+      principalId: integration.principalId,
+      shell,
+      symmyDiagnostic: ownerDiagnostics.get(symmyAppId) ?? Effect.succeed(''),
+      tenantId,
+    };
+    expect(
+      yield* admin`select principal_id,source_reader_principal_ids from commerce_customer_context.customer_profile_source_routes
+        where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and route_id=${sourceRouteId} and active`,
+    ).toEqual([{ principal_id: systemId, source_reader_principal_ids: [] }]);
+    yield* verifyMissingProfileReader(publicInput, ownerRuntimes);
+    const enrolledReader = yield* enrollCustomerProfileSourceReaderNativeFixture(readerEnrollment);
+    expect(yield* enrollCustomerProfileSourceReaderNativeFixture(readerEnrollment)).toEqual(enrolledReader);
+    yield* Effect.forEach(
+      [
+        { ...readerEnrollment, ownedDatabase: { ...isolated } },
+        { ...readerEnrollment, readerPrincipalId: systemId },
+        {
+          ...readerEnrollment,
+          authority: { ...readerEnrollment.authority, issuer: 'INTERNAL_C14_UNENROLLED_ISSUER' },
+        },
+        {
+          ...readerEnrollment,
+          authority: { ...readerEnrollment.authority, namespace: 'INTERNAL_C14_UNENROLLED_NAMESPACE' },
+        },
+        {
+          ...readerEnrollment,
+          authority: {
+            ...readerEnrollment.authority,
+            route: { ...readerEnrollment.authority.route, revision: 'INTERNAL_C14_UNENROLLED_ROUTE_REVISION' },
+          },
+        },
+      ],
+      (invalidEnrollment) =>
+        enrollCustomerProfileSourceReaderNativeFixture(invalidEnrollment).pipe(
+          Effect.flip,
+          Effect.tap((failure) =>
+            Effect.sync(() =>
+              expect(
+                Schema.is(Schema.Struct({ _tag: Schema.Literal('CustomerContextOwnedFixtureUnavailable') }))(failure),
+              ).toBe(true),
+            ),
+          ),
+        ),
+      { discard: true },
+    );
+    const sourceEnrollment =
+      yield* admin`select principal_id,source_reader_principal_ids from commerce_customer_context.customer_profile_source_routes
+          where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and route_id=${sourceRouteId}`;
+    expect(sourceEnrollment).toEqual([
+      { principal_id: systemId, source_reader_principal_ids: [integration.principalId] },
+    ]);
+    // Keep an independent insufficient-plan control after the reader is enrolled.
+    yield* admin`update symmy_integration.job_routes set fixture_plan=${yield* Schema.encodeEffect(Schema.fromJsonString(SymmyRouteExecutionConfigurationSchema))(configuredPlan)}::jsonb
+      where tenant_id=${tenantId} and route_id=${routeId}`;
     const customerBody = customersBody({
       customerId: recordId,
       firstName: 'Internal',
@@ -859,10 +1111,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     });
     const submitFor = (idempotencyKey: string, body: ReturnType<typeof customersBody> = customerBody) =>
       Effect.gen(function* submitCustomer() {
-        const response = yield* client.post(`${shell.baseUrl}/api/symmy/v1/customers/batch`, {
-          body: yield* HttpBody.json(body),
-          headers: { ...headers, 'idempotency-key': idempotencyKey },
-        });
+        const response = yield* postCustomers(publicInput, idempotencyKey, body);
         if (response.status !== 202) {
           yield* logOwnerDiagnostics(shell.gatewayDiagnostics(), ownerDiagnostics);
           return yield* unavailable(`Actual customer admission returned ${response.status}: ${yield* response.text}`);
@@ -871,6 +1120,12 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       });
     const submit = submitFor('INTERNAL_C14_CUSTOMER_JOB');
     const accepted = yield* submit;
+    const afterEnrollment = yield* observeUntil(
+      customerCalls(ownerRuntimes),
+      ({ absent, admission, checks, subjects }) => absent === 1 && admission === 1 && subjects > 0 && checks > 0,
+      40,
+    );
+    expect(afterEnrollment.denied).toBe(2);
     expect(yield* submit).toEqual(accepted);
     // Admission replay is checked before dispatch; the worker stops before owners at scope exit.
     const worker = yield* startProductWorker(workerArtifact, {
@@ -1113,10 +1368,20 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       // The refused reads and wrong-route controls above created nothing and ran no further owner action.
       expect((yield* tenantRows)[0]).toEqual({ parties: 1, profiles: 1 });
       expect((yield* ownerWrites)[0]).toEqual({ party: 1, profile: 1 });
+      const readerIdentities = yield* symmyRouteIdentityWorkloads(contracts, [
+        { configuration: readRoute, routeKey: 'adminCustomers' },
+      ]);
+      expect(readerIdentities.executor).toEqual([]);
+      yield* verifyReportedImports({
+        ...publicInput,
+        environment: { ...environment, ONTOS_GATEWAY_MODULE_API_KEY: moduleKey },
+        owners: ownerRuntimes,
+        workerArtifact,
+      });
       // Fill one normal partner page through the actual governed intake and owners, without inserting profiles,
       // Party receipts or Privacy subjects. Its export measures the complete runtime-role proof path, not an admin
-      // lookup on copies of indexes. The fixed limit keeps page cost comparable in CI (the first customer is above).
-      const pageCustomers = Array.from({ length: 49 }, (_, index) => ({
+      // lookup on copies of indexes. The fixed limit keeps page cost comparable in CI (two customers are above).
+      const pageCustomers = Array.from({ length: 48 }, (_, index) => ({
         customerId: `INTERNAL_C14_PAGE_${String(index).padStart(2, '0')}`,
         firstName: `PagePerson${index}`,
         kind: 'PERSON' as const,
@@ -1124,7 +1389,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       }));
       const pageKey = 'INTERNAL_C14_FULL_PAGE';
       const pageJobs = yield* Effect.forEach(
-        [0, 16, 32, 48],
+        [0, 16, 32],
         (offset) => {
           const customers = pageCustomers.slice(offset, offset + 16);
           return submitFor(`${pageKey}_${offset}`, customersBody(...customers)).pipe(
@@ -1170,7 +1435,9 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         const page = yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(customerReadbackSchema)));
         expect(page).toMatchObject({ count: 50, limit: 50, offset: 0 });
         expect(page.customers).toHaveLength(50);
-        expect(new Set(page.customers.map(({ sourceRecordId }) => sourceRecordId)).size).toBe(50);
+        expect(page.customers.map(({ sourceRecordId }) => sourceRecordId).toSorted()).toEqual(
+          [recordId, reportedPerson.customerId, ...pageCustomers.map(({ customerId }) => customerId)].toSorted(),
+        );
         expect(page.customers.every(({ party }) => party !== undefined)).toBe(true);
         yield* Effect.logInfo({
           elapsedSeconds: Number((yield* Clock.monotonicTimeNanos) - started) / 1e9,
@@ -1180,6 +1447,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         });
       }
       yield* measurePartyReceiptCorrelation(admin, tenantId, legalEntityId, recordId, sourceIdentity);
+      yield* verifyReadOnlyKey({ ...publicInput, workloads: readerIdentities.integration });
       return yield* Effect.void;
     }
     const sourceBinding = admin`select source_occurrence_id,source_order
