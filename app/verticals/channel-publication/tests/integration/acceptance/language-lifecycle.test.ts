@@ -14,6 +14,7 @@ import {
   deactivate,
   documentPath,
   feedPayloadOf,
+  heldBuild,
   lastFailureReason,
   locationsOf,
   makeAcceptanceWorld,
@@ -22,6 +23,7 @@ import {
   ownerInputs,
   page,
   refresh,
+  requestRefresh,
   serve,
   siteOf,
   sitemapOf,
@@ -412,6 +414,60 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
         { timeout: 180_000 },
       );
     }
+
+    suite.effect(
+      'a feed whose storefront profile changed during its build stops, though its language is still served, until the next build',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* profileChangedDuringTheBuild() {
+            const world = yield* makeAcceptanceWorld;
+            // As the Registry adapter confirms a language: the reference names both revisions, and no bound is stated.
+            const profileRevision = yield* Ref.make(1);
+            const owners = operatorOwnersOver((_application, language) =>
+              Ref.get(profileRevision).pipe(
+                Effect.map((revision) => ({
+                  _tag: 'Usable' as const,
+                  evidence: {
+                    ...testEvidence('STOREFRONT_ADDRESSES'),
+                    reference: `profile:${revision}:addresses:1`,
+                  },
+                  value: { dimension: 'LANGUAGE' as const, verifiedValue: language },
+                })),
+              ),
+            );
+            const feed = yield* activeFeed(world, {
+              account: yield* uuid,
+              application: yield* newApplication,
+              language: 'de',
+              output: 'GOOGLE_MERCHANT',
+              sellingLegalEntityId: yield* uuid,
+              tenantId: yield* uuid,
+            });
+            expect((yield* refresh(world, feed, priced('120.00'), { owners })).outcome).toBe('ISSUED');
+            const { download } = yield* serve(world);
+            expect((yield* download(documentPath(feed))).status).toBe(200);
+            const issued = yield* standingOf(world, feed);
+
+            yield* requestRefresh(world, feed);
+            const held = yield* heldBuild(world, feed, buildersOver(world, ownerInputs(priced('125.00'))), { owners });
+            expect((yield* download(documentPath(feed))).status).toBe(200);
+            yield* Ref.set(profileRevision, 2);
+            expect(yield* held.release).toMatchObject({ outcome: 'NOT_STAGED', reason: 'CONTEXT_NOT_VERIFIED' });
+            expect(yield* lastFailureReason(world, feed)).toContain('context_changed_during_build');
+            // The issued revision rests on a confirmation without an owner bound, so it is not continued.
+            const stopped = yield* download(documentPath(feed));
+            expect([stopped.status, stopped.headers['cache-control']]).toEqual([503, 'no-store']);
+            expect(yield* standingOf(world, feed)).toEqual(issued);
+
+            // Recovery: the next build under the changed profile, with no new activation.
+            expect((yield* refresh(world, feed, priced('125.00'), { owners })).outcome).toBe('ISSUED');
+            const back = yield* download(documentPath(feed));
+            expect(back.status).toBe(200);
+            expect(back.text).toContain('<g:price>125.00 CZK</g:price>');
+          }),
+        ),
+      { timeout: 120_000 },
+    );
 
     suite.effect(
       'a manually withdrawn feed stays withdrawn when its language is disabled and enabled again, and serves only after a new authorized activation',

@@ -332,6 +332,50 @@ describe('Storefront Registry administration Actions', () => {
     }).pipe(withUnrecordedStaffWrites),
   );
 
+  it.effect('passes on the public publication channels a revision states, and none for a silent one', () =>
+    Effect.gen(function* passPublicGrant() {
+      for (const stated of [{ publicPublicationChannels: ['B2B'] as const }, {}]) {
+        const collector = createActionCollector(
+          reviseStorefrontApplicationAction.descriptor.domainEvents,
+          'commerce.storefront-registry',
+          reviseStorefrontApplicationAction.descriptor.accessEvidencePolicy,
+          reviseStorefrontApplicationAction.descriptor.auditEvidenceSchema,
+        );
+        yield* getActionHandler(reviseStorefrontApplicationAction)(
+          { ...revisePayload, ...stated },
+          {
+            actionInvocationId,
+            addDomainEvent: collector.addDomainEvent,
+            addOutboxMessage: collector.addOutboxMessage,
+            compositionRevision: 'test-composition-revision',
+            recordAuditEvidence: collector.recordAuditEvidence,
+            recordDataAccess: collector.recordDataAccess,
+            scope,
+            services: {
+              ...unavailableServices,
+              revise: (command) => {
+                expect('publicPublicationChannels' in command ? command.publicPublicationChannels : undefined).toEqual(
+                  stated.publicPublicationChannels,
+                );
+                return Effect.succeed({
+                  _tag: 'revised',
+                  changed: true,
+                  generation: 2,
+                  previousRevision: 1,
+                  revision: 2,
+                  storefrontApplicationId: applicationRef.resourceId,
+                });
+              },
+            },
+          },
+        );
+        expect(collector.snapshot().auditEvidence).toMatchObject({
+          publicPublicationChannels: stated.publicPublicationChannels ?? [],
+        });
+      }
+    }).pipe(withUnrecordedStaffWrites),
+  );
+
   it.effect('keeps the routine failure as the cause and out of the contract error', () =>
     Effect.gen(function* persistenceFailureBoundary() {
       const driverError = new ScopedRoutineInvocationError({

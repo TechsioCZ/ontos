@@ -292,7 +292,32 @@ const askAddresses = <A>(
     Effect.provideService(FetchHttpClient.Fetch, world.fetch),
   );
 
+/** The one reference both confirmations of a build compare: a sitemap's site scope and a feed's language. */
+const referenceAt = (profileRevision: number, revision: number) =>
+  askAddresses(owners(addressProfile({ profileRevision, revision })), (port) =>
+    Effect.all([
+      port.siteScopes(application, channel),
+      port.confirmLanguage(application, feedContext().language, channel),
+    ]),
+  ).pipe(
+    Effect.map((answers) => {
+      const stated = answers.map((answer) =>
+        Predicate.isTagged(answer, 'Usable') ? answer.evidence.reference : answer._tag,
+      );
+      expect(new Set(stated).size).toBe(1);
+      return stated.join(' ');
+    }),
+  );
+
 describe('Registry address adapter', () => {
+  it.effect('states another arrangement of addresses when only the profile changed', () =>
+    Effect.gen(function* registryAdapterCase() {
+      const first = yield* referenceAt(1, 1);
+      expect(yield* referenceAt(1, 1)).toBe(first);
+      expect(yield* referenceAt(2, 1)).not.toBe(first);
+      expect(yield* referenceAt(1, 2)).not.toBe(first);
+    }),
+  );
   it.effect('confirms only configured languages and site scopes', () =>
     Effect.gen(function* registryAdapterCase() {
       const confirmed = yield* askAddresses(owners(addressProfile()), (port) =>

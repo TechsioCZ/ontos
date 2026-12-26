@@ -85,9 +85,30 @@ Nothing in this runbook has been rehearsed against a deployed environment. The D
    services. The reference is not judged; it must exist and it is logged at boot.
 6. The scheduler resumes on its next tick (30 seconds) and finds every active target due. A request left open is
    announced again (after 5 minutes at first, then after a doubling wait). An attempt that the hold stopped is a worker
-   that is gone: it is taken over when its lease lapses. Nothing is replayed from the event stream, and **nothing
-   issued before the restore is served as current**: each document answers again only after a build from what the
-   owners answer now.
+   that is gone: it is taken over when its lease lapses. Nothing is replayed from the event stream.
+
+   **The lift itself puts restored revisions back on air.** An active target whose restored revision no reapplied
+   change stopped answers with that revision (200, and 304 to an old validator) from the lift until its next issue, or
+   until it is withdrawn, invalidated or past its `valid_until`. The next build is made from what the owners answer now,
+   but the bytes served before it can still list what an owner has removed since the backup. A target withdrawn or
+   deactivated in step 3 answers 404, and one with an exclusion applied again answers 503 until its next issue.
+
+### Open decision: what an active target serves between the lift and its next issue
+
+Not decided. Owner: product owner, with platform operations (#2376 asks that only a freshly built authorized revision
+is issued after the restart). The behaviour above is what the code does today, not an accepted outcome.
+
+- **Hold back the restored revision.** After a lift, a document answers 503 until its target has issued a revision after
+  the lift. The lift then has to state a point in time that the restored database cannot roll back. Every document of
+  the Tenant stays unavailable until its first build succeeds, and the acceptance test that expects 200 straight after a
+  lift changes.
+- **Leave the serving rule and stop each target by procedure.** Before step 5 the operator makes sure that no active
+  target still has a servable restored revision. For a feed, deactivating it and activating it again does this today. For
+  a sitemap no operator Action does: it has no operator withdrawal, and `record-invalidation` admits only the module's
+  own signal intake. Without that procedure this option accepts that restored bytes are served until the next issue.
+
+Until it is decided, keep a Tenant held when its restored revisions must not be seen, and tell whoever approves the lift
+that they will be.
 
 ## Verify
 
