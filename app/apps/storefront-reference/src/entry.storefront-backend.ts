@@ -30,7 +30,7 @@ import { normalizeHost, isApprovedHost } from '@app/storefront-foundation/host';
 import { categoryPageUnavailable, isQuantity } from '@app/storefront-foundation/render';
 import type { OwnerFactsError } from '@app/storefront-foundation/resolution';
 import { registryPageLayer, resolutionOfOwnerFailure } from '@app/storefront-foundation/resolution';
-import { Effect, Layer, Option, Predicate, Result, Schema } from 'effect';
+import { Clock, Context, Duration, Effect, Layer, Option, Predicate, Result, Schema } from 'effect';
 import { Digest, Kdf, Mac, SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { storefrontMediaDelivery } from './bff/core-media-public.ts';
@@ -145,6 +145,7 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
   context: GuardContext,
   next: Parameters<typeof guardStorefrontRequest>[1],
 ) {
+  const started = yield* Clock.monotonicTimeNanos;
   const { credentials, profile } = yield* StorefrontConnection;
   const monitors = context.get('monitors');
   if (monitors !== undefined) {
@@ -195,12 +196,16 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
       const services = yield* Layer.build(
         pageServices.pipe(Layer.provideMerge(Layer.succeed(StorefrontDeployment, deployment))),
       );
+      // The disclosure read can take longer for a hidden Product. Give the gate only the remaining
+      // part of this request's 404 floor. It accounts for its own work and delays only a 404.
+      const elapsed = Duration.nanos((yield* Clock.monotonicTimeNanos) - started);
+      const notFoundFloor = Duration.subtract(security.notFoundFloor ?? Duration.zero, elapsed);
       return yield* checkStorefrontStartup.pipe(
         Effect.andThen(indexable ? answerSitemapRelay(context.req.raw) : Effect.succeed(Option.none<Response>())),
         Effect.flatMap((relay) =>
           Option.isSome(relay) ? Effect.succeed(relay) : guardStorefrontRequest(context, next),
         ),
-        Effect.provideContext(services),
+        Effect.provideContext(Context.add(services, StorefrontSecurity, { ...security, notFoundFloor })),
       );
     }),
   ).pipe(Effect.orElseSucceed(() => refuse(503)));

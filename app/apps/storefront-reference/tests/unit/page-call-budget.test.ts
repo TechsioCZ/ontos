@@ -1,12 +1,14 @@
 import { CUSTOMER_SESSION_COOKIE } from '@app/storefront-foundation/bff';
 import { PURCHASE_MEDIA_TYPE, PURCHASE_QUANTITY_HEADER } from '../../src/storefront/purchase-media-type.ts';
 import { MAXIMUM_CHECKED_LINKS } from '@app/storefront-foundation/render';
+import type { RenderProduct } from '@app/storefront-foundation/render/view';
 import { Effect, FiberSet, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Hono } from 'hono';
 
 import { answerPurchase } from '../../src/bff/purchase-response.ts';
 import { FrameworkScripts } from '../../src/bff/framework-scripts.ts';
+import { releasedPageOf } from '../../src/bff/page-handoff.ts';
 import { serveStorefrontRequest } from '../../src/entry.storefront-backend.ts';
 
 import {
@@ -21,7 +23,7 @@ import {
 } from '../../src/bff/page-call-budget.ts';
 import { checkStorefrontStartup } from '../../src/bff/startup-checks.ts';
 import { decideWithin } from '../../src/bff/storefront-guard.ts';
-import { productWorld, variantId } from '../support/product-page-world.ts';
+import { productWorld, unconfirmedVariantId, variantId } from '../support/product-page-world.ts';
 import type { ProductWorldOptions } from '../support/product-page-world.ts';
 
 const UNBOUNDED = 10_000;
@@ -331,21 +333,90 @@ it.effect('serves framework assets without spending shared API calls', () => {
   }).pipe(Effect.provide(world.layer), Effect.provide(FrameworkScripts.layer));
 });
 
-it.effect('refuses a plain product response to a localized request without retrying discovery', () => {
-  const world = productWorld({ plainProduct: true });
-  return Effect.gen(function* missingContext() {
+/** One request through the server's own entry, and what the Storefront API was asked for it. */
+const serveOnce = (options: ProductWorldOptions, query: string, path?: string) => {
+  const world = productWorld(options);
+  return Effect.gen(function* serve() {
     const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>();
     const app = new Hono();
     app.use('*', async (context, next) => Option.getOrUndefined(await run(serveStorefrontRequest(context, next))));
-    app.all('*', () => new Response('rendered'));
+    let product: RenderProduct | undefined;
+    app.all('*', async (context) => {
+      product = Option.getOrUndefined(await run(releasedPageOf(context)))?.product;
+      return new Response('rendered');
+    });
     const response = yield* Effect.promise(
       async () =>
-        await app.request(`https://shop.example.test${world.productPath}`, { headers: { host: 'shop.example.test' } }),
+        await app.request(`https://shop.example.test${path ?? world.productPath}${query}`, {
+          headers: { host: 'shop.example.test' },
+        }),
     );
-    expect(response.status).toBe(503);
-    expect(world.reads()).toHaveLength(1);
+    return { location: response.headers.get('location'), product, reads: world.reads(), status: response.status };
   }).pipe(Effect.provide(world.server), Effect.provide(FrameworkScripts.layer));
-});
+};
+
+it.effect('refuses a plain product response to a localized request without retrying discovery', () =>
+  Effect.gen(function* missingContext() {
+    const response = yield* serveOnce({ plainProduct: true }, '');
+    expect(response).toMatchObject({ location: null, status: 503 });
+    expect(response.reads).toHaveLength(1);
+  }),
+);
+
+// #2372: what a link says wrong of a Variant is told only once the API disclosed the Product, for the same one read
+it.effect.each([
+  { name: 'an empty Variant', query: '?variant=' },
+  { name: 'a repeated Variant', query: `?${DEEP_LINK}&${DEEP_LINK}` },
+  { name: 'a value that is no identifier', query: '?variant=nope' },
+])('refuses $name after the one read of the Product, which it does not ask about the Variant', ({ query }) =>
+  Effect.gen(function* invalid() {
+    for (const path of [undefined, '/cs/cs-p/old']) {
+      // The API sees no selection and returns FOUND. Only the storefront can refuse the link.
+      const refused = yield* serveOnce({}, query, path);
+      expect(refused).toMatchObject({ location: null, status: 404 });
+      expect(refused.reads).toHaveLength(1);
+      expect(refused.reads[0]?.url.searchParams.has('variantId')).toBe(false);
+      expect(yield* serveOnce({ addressOutage: true }, query, path)).toMatchObject({ location: null, status: 503 });
+    }
+  }),
+);
+
+it.effect('refuses an answer that does not confirm the exact Variant it was asked for', () =>
+  Effect.gen(function* unconfirmed() {
+    for (const path of [undefined, '/cs/cs-p/old']) {
+      const answered = yield* serveOnce({}, `?variant=${unconfirmedVariantId}`, path);
+      expect(answered).toMatchObject({ location: null, status: 503 });
+      expect(answered.reads).toHaveLength(1);
+      expect(answered.reads[0]?.url.searchParams.get('variantId')).toBe(unconfirmedVariantId);
+    }
+  }),
+);
+
+it.effect.each(['APPLIED', 'NOT_APPLIED'] as const)('serves the Product for a navigation hint that was %s', (hint) =>
+  Effect.gen(function* hinted() {
+    const answer = yield* serveOnce({ navigationHint: hint }, '');
+    expect(answer.status).toBe(200);
+    expect(answer.product).toBeDefined();
+    expect(answer.product?.preselectedVariantId).toBeUndefined();
+    expect(answer.product?.purchase).toBeUndefined();
+    expect(answer.reads).toHaveLength(1);
+  }),
+);
+
+it.effect('selects only by the configured Variant parameter confirmed by the Registry', () =>
+  Effect.gen(function* configured() {
+    const options = { variantParameter: 'varianta' };
+    const plain = yield* serveOnce(options, `?${DEEP_LINK}`);
+    expect(plain.status).toBe(200);
+    expect(plain.product?.variantParameter).toBe('varianta');
+    expect(plain.product?.preselectedVariantId).toBeUndefined();
+    expect(plain.product?.purchase).toBeUndefined();
+    expect(plain.reads[0]?.url.searchParams.has('variantId')).toBe(false);
+    const selected = yield* serveOnce(options, `?varianta=${variantId}`);
+    expect(selected.product?.preselectedVariantId).toBe(variantId);
+    expect(yield* serveOnce(options, '?varianta=nope')).toMatchObject({ location: null, status: 404 });
+  }),
+);
 
 for (const [kind, query, visitor, quantity] of [
   ['product', '', 'guest', null],
