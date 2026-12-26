@@ -2,14 +2,20 @@ import { TenantIdSchema } from '@app/core-runtime/access/ids';
 import { Config, DateTime, Effect, Schema } from 'effect';
 
 import { BuyerVatStatusSourceSchema } from '../../shared/actions/buyer-vat-status-declaration.ts';
-import type { BuyerVatStatusSourceHandover } from '../domain/buyer-vat-status-timeline.ts';
+import { SourceIdentifier } from '../../shared/actions/buyer-vat-status-import.ts';
 import { unavailable } from './tax-governance-persistence.ts';
 import type { PersistenceUnavailable } from './tax-governance-persistence.ts';
 
 /** The tenant configuration that names the single source of the buyer VAT status (#2395). */
 export const BUYER_VAT_STATUS_SOURCES_CONFIG_KEY = 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES';
 
-const HandoverSchema = Schema.Struct({ since: Schema.DateTimeUtcFromString, source: BuyerVatStatusSourceSchema });
+const HandoverSchema = Schema.Struct({
+  issuerId: Schema.optionalKey(SourceIdentifier),
+  routeId: Schema.optionalKey(SourceIdentifier),
+  since: Schema.DateTimeUtcFromString,
+  source: BuyerVatStatusSourceSchema,
+  sourceNamespace: Schema.optionalKey(SourceIdentifier),
+});
 
 /**
  * The handovers of one tenant in time order. Manual administration holds before the first one, so every
@@ -52,7 +58,7 @@ const configuredSources = Config.schema(
  */
 export const buyerVatStatusSourceHandovers = (
   tenantId: string,
-): Effect.Effect<readonly BuyerVatStatusSourceHandover[], PersistenceUnavailable> =>
+): Effect.Effect<readonly (typeof HandoverSchema.Type)[], PersistenceUnavailable> =>
   configuredSources.pipe(
     Effect.map((entries) => entries.find((entry) => entry.tenantId === tenantId)?.handovers ?? []),
     Effect.mapError(unavailable),

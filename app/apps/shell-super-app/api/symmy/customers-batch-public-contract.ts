@@ -18,9 +18,11 @@ const mapCustomer = (customer: Customer): CustomerRow => {
     })),
   };
   const stated = customer.note === undefined ? shared : { ...shared, note: customer.note };
-  return customer.kind === 'PERSON'
-    ? { ...stated, firstName: customer.firstName, kind: customer.kind, lastName: customer.lastName }
-    : { ...stated, businessName: customer.businessName, kind: customer.kind };
+  if (customer.kind === 'PERSON') {
+    return { ...stated, firstName: customer.firstName, kind: customer.kind, lastName: customer.lastName };
+  }
+  const organization = { ...stated, businessName: customer.businessName, kind: customer.kind } as const;
+  return customer.vatPayer === undefined ? organization : { ...organization, vatPayer: customer.vatPayer };
 };
 
 /**

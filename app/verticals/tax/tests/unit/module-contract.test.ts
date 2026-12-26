@@ -14,6 +14,7 @@ import { createTaxRuleRevisionAction } from '../../src/actions/create-tax-rule-r
 import { declareSellerVatRegimeAction } from '../../src/actions/declare-seller-vat-regime.action.ts';
 import { endTaxRuleRevisionAction } from '../../src/actions/end-tax-rule-revision.action.ts';
 import { finalizeOrderTaxAction } from '../../src/actions/finalize-order-tax.action.ts';
+import { importBuyerVatStatusAction } from '../../src/actions/import-buyer-vat-status.action.ts';
 import { importSellerVatRegimeDeclarationsAction } from '../../src/actions/import-seller-vat-regime-declarations.action.ts';
 import { applicableTaxRuleSetRead } from '../../src/api/applicable-tax-rule-set.read.ts';
 import { finalOrderTaxRead } from '../../src/api/final-order-tax.read.ts';
@@ -34,6 +35,7 @@ const taxActionRegistrations = [
   declareSellerVatRegimeAction,
   endTaxRuleRevisionAction,
   finalizeOrderTaxAction,
+  importBuyerVatStatusAction,
   importSellerVatRegimeDeclarationsAction,
 ];
 
@@ -51,6 +53,7 @@ const governanceActionKeys = [
   'commerce.tax.declare-seller-vat-regime',
   'commerce.tax.end-tax-rule-revision',
   'commerce.tax.finalize-order-tax',
+  'commerce.tax.import-buyer-vat-status',
   'commerce.tax.import-seller-vat-regime-declarations',
 ];
 
@@ -111,6 +114,7 @@ describe('Tax module contract', () => {
       'admit-purchase-candidate',
       'applicable-tax-rule-set',
       'final-order-tax',
+      'import-buyer-vat-status-action',
       'import-seller-vat-regime-declarations-action',
       'list-tax-rules',
       'public-gross-price',
@@ -156,7 +160,7 @@ describe('Tax module contract', () => {
     }
   });
 
-  it('#2284 D-D the buyer VAT status is a TAX-owned administrator declaration: one Action, no read, no derivation from a party fact', () => {
+  it('#2284 D-D the buyer VAT status is a TAX-owned manual or worker declaration, no read, no derivation from a party fact', () => {
     const surface = [
       ...taxManifest.publicSurface.actions.map(({ descriptor }) => descriptor.actionKey),
       ...Object.keys(taxManifest.publicSurface.api),
@@ -164,6 +168,8 @@ describe('Tax module contract', () => {
     // Superseded #923 #924 #925 F3-F6 F29 ("no buyer Action"): the product owner moved the buyer's status into TAX (D-D).
     expect(surface.filter((key) => /buyer|customer|counterparty|b2b|b2c/u.test(key))).toEqual([
       'commerce.tax.declare-buyer-vat-status',
+      'commerce.tax.import-buyer-vat-status',
+      'import-buyer-vat-status-action',
     ]);
     const buyerAction = taxManifest.publicSurface.actions.find(
       ({ descriptor }) => descriptor.actionKey === 'commerce.tax.declare-buyer-vat-status',
@@ -252,6 +258,11 @@ describe('Tax module contract', () => {
         apiKey: 'admit-purchase-candidate',
         operationKey: 'admitPurchaseCandidate.execute',
         registration: admitPurchaseCandidateRead,
+      },
+      {
+        apiKey: 'import-buyer-vat-status-action',
+        operationKey: 'importBuyerVatStatusAction.execute',
+        registration: importBuyerVatStatusAction,
       },
       {
         apiKey: 'import-seller-vat-regime-declarations-action',

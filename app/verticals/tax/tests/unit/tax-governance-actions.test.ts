@@ -1,5 +1,5 @@
 import type { DomainEventReference, OperationalScope } from '@app/core-runtime';
-import { Effect, Match, Schema } from 'effect';
+import { Effect, Match, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -24,6 +24,8 @@ import { handleCreateTaxRuleRevision } from '../../src/actions/create-tax-rule-r
 import { handleCreateTaxRule } from '../../src/actions/create-tax-rule.action.ts';
 import { handleDeclareSellerVatRegime } from '../../src/actions/declare-seller-vat-regime.action.ts';
 import { handleEndTaxRuleRevision } from '../../src/actions/end-tax-rule-revision.action.ts';
+import { ImportBuyerVatStatusPayloadSchema } from '../../shared/actions/import-buyer-vat-status.ts';
+import { handleImportBuyerVatStatus } from '../../src/actions/import-buyer-vat-status.action.ts';
 import { handleImportSellerVatRegimeDeclarations } from '../../src/actions/import-seller-vat-regime-declarations.action.ts';
 import type { TaxRuleGovernancePersistence } from '../../src/services/tax-rule-governance.service.ts';
 import type {
@@ -420,6 +422,26 @@ it.effect('a selected machine workload needs verified worker provenance before T
       Effect.flip,
     );
     expect(Schema.is(TaxSymmyFixtureAccessDenied)(denial)).toBe(true);
+    expect(prepared.audit).toEqual([]);
+  }),
+);
+
+it.effect('a session with a valid buyer receipt cannot impersonate the verified Symmy worker', () =>
+  Effect.gen(function* manualBuyerImport() {
+    const prepared = context({ declare: unused, history: unused, importStatus: unused, statusAt: unused });
+    const receipt = yield* Schema.decodeUnknownEffect(ImportBuyerVatStatusPayloadSchema)({
+      counterpartyRef: 'counterparty-1',
+      issuerId: 'issuer',
+      observedAt: '2026-03-01T00:00:00Z',
+      routeId: 'customers',
+      sourceEffectId: '80000000-0000-4000-8000-000000000001',
+      sourceNamespace: 'abra',
+      sourceRecordId: 'customer',
+      sourceRevision: 'revision',
+      vatPayer: false,
+    });
+    const denial = yield* handleImportBuyerVatStatus(receipt, prepared.value).pipe(Effect.flip);
+    expect(Predicate.isTagged(denial, 'TaxBuyerVatImportAccessDenied')).toBe(true);
     expect(prepared.audit).toEqual([]);
   }),
 );

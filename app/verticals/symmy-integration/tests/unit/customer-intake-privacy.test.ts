@@ -179,6 +179,65 @@ const admissionItem = (
   itemKey,
 });
 
+const vatPlan = (sourceRecordId: string) => {
+  const item = admissionItem(1, 'customer-0', recordId);
+  const [effect] = item.effects;
+  assert.isOk(effect !== undefined);
+  return Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)({
+    items: [
+      {
+        ...item,
+        effects: [
+          {
+            ...effect,
+            effectKey: 'buyer-vat-status',
+            intent: {
+              _tag: 'ImportBuyerVatStatusFromCounterparty',
+              fromCounterpartyEffect: { effectKey: 'counterparty-onboard', itemKey: item.itemKey },
+              payload: {
+                issuerId: source.issuer,
+                observedAt,
+                routeId: routeRef,
+                sourceNamespace: source.namespace,
+                sourceRecordId,
+                sourceRevision: 'symmy-customer-revision-1',
+                vatPayer: false,
+              },
+            },
+            ref: {
+              effectId: effect.ref.effectId,
+              mappingVersion: effect.ref.mappingVersion,
+              occurrence: effect.ref.occurrence,
+              operation: {
+                entrypointKey: 'commerce.tax.import-buyer-vat-status',
+                moduleId: 'commerce.tax',
+                schemaVersion: '1',
+              },
+              routeRevision: effect.ref.routeRevision,
+            },
+          },
+        ],
+      },
+    ],
+  });
+};
+
+it.effect('checks the VAT source against the pinned customer without disclosing VAT status', () =>
+  Effect.gen(function* verifyVatIntake() {
+    const requests = yield* projectSymmyCustomerIntakeRequests(scope, yield* vatPlan(recordId));
+    expect(requests).toEqual([
+      {
+        consumerModuleId: 'integration.symmy',
+        operation: 'CUSTOMER_SOURCE_INTAKE',
+        source: { ...source, occurrenceId: '10000000-0000-4000-8000-000000000301', recordId },
+        target: null,
+      },
+    ]);
+    const rejected = yield* projectSymmyCustomerIntakeRequests(scope, yield* vatPlan('foreign')).pipe(Effect.flip);
+    expect(rejected).toMatchObject({ code: 'route_denied' });
+  }),
+);
+
 const sourceRecord = (sourceRecordId: string) => ({ ...source, recordId: sourceRecordId });
 
 it.effect('admits one subject per customer and keeps each contact on the customer it builds on', () =>

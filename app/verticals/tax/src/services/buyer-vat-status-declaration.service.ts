@@ -2,7 +2,11 @@ import type { OperationalScope } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Match, Schema } from 'effect';
 
-import { BuyerVatStatusSchema } from '../../shared/actions/buyer-vat-status-declaration.ts';
+import type {
+  ImportBuyerVatStatusPayload,
+  ImportBuyerVatStatusResult,
+} from '../../shared/actions/buyer-vat-status-import.ts';
+import { BuyerVatStatusSchema, BuyerVatStatusSourceSchema } from '../../shared/actions/buyer-vat-status-declaration.ts';
 import type {
   BuyerVatStatusSource,
   DeclareBuyerVatStatusPayload,
@@ -74,6 +78,14 @@ export interface BuyerVatStatusDeclarations {
   readonly history: (
     counterpartyRef: string,
   ) => Effect.Effect<readonly BuyerVatStatusHistoryRow[], PersistenceUnavailable>;
+  readonly importStatus: (
+    payload: ImportBuyerVatStatusPayload,
+    input: GovernedInvocation,
+  ) => Effect.Effect<
+    | { readonly audit: BuyerVatStatusDeclarationOutcome['audit']; readonly result: ImportBuyerVatStatusResult }
+    | GovernanceConflict,
+    PersistenceUnavailable
+  >;
   /**
    * The Counterparty's declared VAT status at an instant, for the Selling Legal Entity in scope only, from the single
    * source the tenant configuration names for that instant (#2395).
@@ -89,20 +101,17 @@ const decodeStatus = Schema.decodeUnknownEffect(BuyerVatStatusSchema);
 const instantOf = (value: Date | null): DateTime.Utc | undefined =>
   value === null ? undefined : DateTime.makeUnsafe(value);
 
-/**
- * Every stored row is a manual administration statement: the only writer of the table is the `declare-buyer-vat-status`
- * Action of an authorized OntOS administrator. No ERP statement reaches TAX yet, because the Symmy customer contract
- * carries no buyer VAT status (#2396, `app/docs/evidence/2091/symmy.md`).
- */
-const STORED_SOURCE: BuyerVatStatusSource = 'ONTOS_MANUAL';
-
 /** The row's `status` is DB-check-constrained to the vocabulary; decoded, never cast. A row outside the vocabulary
  * is an unavailable read, never a guessed value. */
 const toRevision = (row: DeclarationRow): Effect.Effect<BuyerVatStatusRevision, PersistenceUnavailable> => {
+  if (!Schema.is(BuyerVatStatusSourceSchema)(row.source)) {
+    return Effect.fail(unavailable());
+  }
+  const { source } = row;
   const validFrom = instantOf(row.validFrom);
   const recordedAt = DateTime.makeUnsafe(row.recordedAt);
   if (row.kind === 'WITHDRAWN') {
-    return Effect.succeed({ kind: 'WITHDRAWN', recordedAt, revision: row.revision, source: STORED_SOURCE });
+    return Effect.succeed({ kind: 'WITHDRAWN', recordedAt, revision: row.revision, source });
   }
   if (row.kind !== 'DECLARED' || validFrom === undefined) {
     return Effect.fail(unavailable());
@@ -112,7 +121,7 @@ const toRevision = (row: DeclarationRow): Effect.Effect<BuyerVatStatusRevision, 
       kind: 'DECLARED',
       recordedAt,
       revision: row.revision,
-      source: STORED_SOURCE,
+      source,
       status,
       validFrom,
       validTo: instantOf(row.validTo),
@@ -203,6 +212,27 @@ const rejected = (
     resourceType: DECLARATION_RESOURCE_TYPE,
   },
   result: { _tag: 'DECLARATION_REJECTED', reason },
+});
+
+const buyerVatImportRefusal = Effect.fn('Tax.buyerVatImportRefusal')(function* checkSource(
+  payload: ImportBuyerVatStatusPayload,
+  input: GovernedInvocation,
+) {
+  const handovers = yield* buyerVatStatusSourceHandovers(input.tenantId);
+  const now = DateTime.makeUnsafe(input.operationTime);
+  const active = handovers.findLast(({ since }) => DateTime.isLessThanOrEqualTo(since, now));
+  if (
+    active?.source !== 'ERP_VIA_SYMMY' ||
+    active.issuerId !== payload.issuerId ||
+    active.sourceNamespace !== payload.sourceNamespace ||
+    active.routeId !== payload.routeId
+  ) {
+    return 'SOURCE_NOT_AUTHORITATIVE';
+  }
+  if (DateTime.isLessThan(payload.observedAt, active.since) || DateTime.isGreaterThan(payload.observedAt, now)) {
+    return 'OUTSIDE_SOURCE_PERIOD';
+  }
+  return null;
 });
 
 export const buyerVatStatusDeclarationsForScope = (
@@ -318,6 +348,117 @@ export const buyerVatStatusDeclarationsForScope = (
     },
   );
 
+  const importStatus: BuyerVatStatusDeclarations['importStatus'] = Effect.fn('buyerVatStatusDeclaration.importStatus')(
+    function* importStatusEffect(payload, input) {
+      if (!trustedInvocation(scope, input, []) || input.actorPrincipalId !== scope.principalId) {
+        return yield* unavailable();
+      }
+      const {
+        counterpartyRef,
+        issuerId,
+        observedAt,
+        routeId,
+        sourceEffectId,
+        sourceNamespace,
+        sourceRecordId,
+        sourceRevision,
+        vatPayer,
+      } = payload;
+      const meaningFingerprint = taxMeaningFingerprint({ ...payload, observedAt: DateTime.formatIso(observedAt) });
+      const refuse = (reason: string) => ({
+        audit: {
+          changed: false,
+          meaningFingerprint,
+          resourceId: input.legalEntityId,
+          resourceType: DECLARATION_RESOURCE_TYPE,
+        },
+        result: { _tag: 'DECLARATION_REJECTED' as const, reason },
+      });
+      const success = (row: DeclarationRow, created: boolean) => ({
+        audit: recorded(row, created).audit,
+        result: {
+          _tag: 'RECORDED' as const,
+          created,
+          revision: row.revision,
+          sourceEffectSettlement: { changed: created, key: sourceEffectId },
+        },
+      });
+      yield* lockTaxScopeKey(transaction, input, `BUYER_VAT_STATUS_DECLARATION:${counterpartyRef}`, 'exclusive');
+      const [existing] = yield* byInvocation(input);
+      if (existing !== undefined) {
+        return existing.source === 'ERP_VIA_SYMMY' &&
+          existing.legalEntityId === input.legalEntityId &&
+          existing.actorPrincipalId === input.actorPrincipalId &&
+          existing.intentFingerprint === meaningFingerprint
+          ? success(existing, false)
+          : conflict('IDEMPOTENCY_REUSED');
+      }
+      const rejection = yield* buyerVatImportRefusal(payload, input);
+      if (rejection !== null) {
+        return refuse(rejection);
+      }
+      const rows = yield* revisionsOf(counterpartyRef);
+      if (
+        rows.some(
+          (row) =>
+            row.source === 'ERP_VIA_SYMMY' &&
+            (row.evidenceNoteRef === sourceEffectId ||
+              (row.issuerId === issuerId &&
+                row.sourceNamespace === sourceNamespace &&
+                row.routeId === routeId &&
+                row.sourceRecordId === sourceRecordId &&
+                row.sourceRevision === sourceRevision)),
+        )
+      ) {
+        return refuse('DUPLICATE_RECEIPT');
+      }
+      if (
+        rows.some(
+          (row) =>
+            row.source === 'ERP_VIA_SYMMY' &&
+            row.validFrom !== null &&
+            row.validFrom.getTime() >= DateTime.toEpochMillis(observedAt),
+        )
+      ) {
+        return refuse('STALE_RECEIPT');
+      }
+      if (!rows.toSorted((a, b) => a.revision - b.revision).every((row, index) => row.revision === index + 1)) {
+        return refuse('CONFLICTING');
+      }
+      const inserted = yield* mutation(
+        transaction
+          .insert(taxBuyerVatStatusDeclarations)
+          .values({
+            actionInvocationId: input.actionInvocationId,
+            actorPrincipalId: input.actorPrincipalId,
+            counterpartyRef,
+            evidenceNoteRef: sourceEffectId,
+            idempotencyKey: input.actionInvocationId,
+            intentFingerprint: meaningFingerprint,
+            issuerId,
+            kind: 'DECLARED',
+            legalEntityId,
+            recordedAt: input.operationTime,
+            revision: rows.length + 1,
+            routeId,
+            source: 'ERP_VIA_SYMMY',
+            sourceNamespace,
+            sourceRecordId,
+            sourceRevision,
+            status: vatPayer ? 'VAT_PAYER' : 'NON_PAYER',
+            tenantId,
+            validFrom: DateTime.toDateUtc(observedAt),
+          })
+          .returning(),
+      );
+      if ('kind' in inserted) {
+        return inserted;
+      }
+      const [row] = inserted;
+      return row === undefined ? yield* unavailable() : success(row, true);
+    },
+  );
+
   const statusAt: BuyerVatStatusDeclarations['statusAt'] = Effect.fn('buyerVatStatusDeclaration.statusAt')(
     function* statusAtEffect(counterpartyRef, instant) {
       const { handovers, revisions } = yield* Effect.all(
@@ -344,7 +485,7 @@ export const buyerVatStatusDeclarationsForScope = (
     },
   );
 
-  return Object.freeze({ declare, history, statusAt });
+  return Object.freeze({ declare, history, importStatus, statusAt });
 };
 
 export const buyerVatStatusDeclarationServiceFactory = (transaction: ScopedTransaction, scope: OperationalScope) =>

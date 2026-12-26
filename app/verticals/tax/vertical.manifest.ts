@@ -22,7 +22,9 @@ import { declareSellerVatRegimeAction } from './src/actions/declare-seller-vat-r
 import { endTaxRuleRevisionAction } from './src/actions/end-tax-rule-revision.action.ts';
 import { finalizeOrderTaxAction } from './src/actions/finalize-order-tax.action.ts';
 import { FinalOrderTaxApi } from './shared/apis/final-order-tax.ts';
+import { importBuyerVatStatusAction } from './src/actions/import-buyer-vat-status.action.ts';
 import { importSellerVatRegimeDeclarationsAction } from './src/actions/import-seller-vat-regime-declarations.action.ts';
+import { ImportBuyerVatStatusActionApi } from './shared/apis/import-buyer-vat-status-action.ts';
 import { ImportSellerVatRegimeDeclarationsActionApi } from './shared/apis/import-seller-vat-regime-declarations-action.ts';
 import { ListTaxRulesApi } from './shared/apis/list-tax-rules.ts';
 import { listTaxRulesRead } from './src/api/list-tax-rules.read.ts';
@@ -95,6 +97,7 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
       declareSellerVatRegimeAction,
       endTaxRuleRevisionAction,
       finalizeOrderTaxAction,
+      importBuyerVatStatusAction,
       importSellerVatRegimeDeclarationsAction,
       // </generated-module-manifest-actions>
     ],
@@ -103,6 +106,7 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
       'admit-purchase-candidate': AdmitPurchaseCandidateApi,
       'applicable-tax-rule-set': ApplicableTaxRuleSetApi,
       'final-order-tax': FinalOrderTaxApi,
+      'import-buyer-vat-status-action': ImportBuyerVatStatusActionApi,
       'import-seller-vat-regime-declarations-action': ImportSellerVatRegimeDeclarationsActionApi,
       'list-tax-rules': ListTaxRulesApi,
       'public-gross-price': PublicGrossPriceApi,
@@ -137,6 +141,11 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
         apiKey: 'admit-purchase-candidate',
         operationKey: 'admitPurchaseCandidate.execute',
         registration: admitPurchaseCandidateRead,
+      },
+      {
+        apiKey: 'import-buyer-vat-status-action',
+        operationKey: 'importBuyerVatStatusAction.execute',
+        registration: importBuyerVatStatusAction,
       },
       {
         apiKey: 'import-seller-vat-regime-declarations-action',

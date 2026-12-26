@@ -12,6 +12,7 @@ import { declareBuyerVatStatusAction } from './src/actions/declare-buyer-vat-sta
 import { declareSellerVatRegimeAction } from './src/actions/declare-seller-vat-regime.action.ts';
 import { endTaxRuleRevisionAction } from './src/actions/end-tax-rule-revision.action.ts';
 import { finalizeOrderTaxAction } from './src/actions/finalize-order-tax.action.ts';
+import { importBuyerVatStatusAction } from './src/actions/import-buyer-vat-status.action.ts';
 import { importSellerVatRegimeDeclarationsAction } from './src/actions/import-seller-vat-regime-declarations.action.ts';
 import { listTaxRulesRead } from './src/api/list-tax-rules.read.ts';
 import { publicGrossPriceRead } from './src/api/public-gross-price.read.ts';
@@ -30,6 +31,7 @@ export const taxRegistration = defineVerticalRuntimeRegistration({
     declareSellerVatRegimeAction,
     endTaxRuleRevisionAction,
     finalizeOrderTaxAction,
+    importBuyerVatStatusAction,
     importSellerVatRegimeDeclarationsAction,
     // </generated-module-registration-actions>
   ],

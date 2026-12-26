@@ -44,6 +44,7 @@ import type { symmyJobRoutes } from '../db/schema.ts';
 import {
   addAddressOperation,
   addContactOperation,
+  buyerVatOperation,
   counterpartyProfileOperation,
   createPartyOperation,
   onboardOperation,
@@ -485,6 +486,7 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
         executor(updateAddressOperation),
         executor(removeAddressOperation),
         executor(setCustomerNoteOperation),
+        executor(buyerVatOperation),
         executor(organizationIcoOperation, {
           reads: [read(customerProfileSourceRead), read(organizationIcoRead)],
         }),
@@ -1419,8 +1421,9 @@ export const SymmyRuntimePrerequisiteSchema = Schema.Struct({
     'ONTOS_SYMMY_JOB_RETENTION_POLICIES',
     'ONTOS_SYMMY_PRICE_READ_SOURCES',
     'ONTOS_SYMMY_REGIONS_PROJECTION',
+    'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES',
   ]),
-  runtime: Schema.Literals(['shell', 'symmy-integration']),
+  runtime: Schema.Literals(['shell', 'symmy-integration', 'tax']),
   whenMissing: Schema.String,
 });
 type SymmyRuntimePrerequisite = typeof SymmyRuntimePrerequisiteSchema.Type;
@@ -1432,6 +1435,16 @@ type SymmyRuntimePrerequisite = typeof SymmyRuntimePrerequisiteSchema.Type;
 export const symmyRuntimePrerequisites = (
   request: SymmyRouteEnrollmentRequest,
 ): readonly SymmyRuntimePrerequisite[] => [
+  ...(request.routeKey === 'customersBatch' && enrolls(request.configuration, buyerVatOperation)
+    ? [
+        {
+          checked: 'not_checked',
+          configuration: 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES',
+          runtime: 'tax',
+          whenMissing: 'TAX refuses buyer VAT imports without an ERP_VIA_SYMMY handover for this source and route',
+        } as const,
+      ]
+    : []),
   ...(request.routeKey === 'adminRegions'
     ? [
         {

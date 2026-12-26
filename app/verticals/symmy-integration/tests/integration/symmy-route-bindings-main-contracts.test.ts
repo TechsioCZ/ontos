@@ -167,6 +167,17 @@ it.effect(
       expect(requiredOnly('customersBatch', contracts, enrolling(...personPlan, contact, address))).toEqual([]);
       const organization = requiredOnlyPlan('customersBatch', contracts, enrolling(...organizationPlan));
       expect(organization.refusals).toEqual([]);
+      const vatWorkload = 'commerce.tax.symmy-buyer-vat-status';
+      expect(organization.bindings.some(({ workloads }) => workloads.includes(vatWorkload))).toBe(false);
+      const withVat = requiredOnlyPlan(
+        'customersBatch',
+        contracts,
+        enrolling(...organizationPlan, 'commerce.tax.import-buyer-vat-status'),
+      );
+      expect(withVat.refusals).toEqual([]);
+      for (const identity of ['executor', 'integration']) {
+        expect(withVat.bindings).toContainEqual(expect.objectContaining({ identity, workloads: [vatWorkload] }));
+      }
       for (const identity of ['executor', 'integration']) {
         expect(organization.bindings).toContainEqual(
           expect.objectContaining({ identity, workloads: ['integration.symmy.source-organization-facts.read'] }),

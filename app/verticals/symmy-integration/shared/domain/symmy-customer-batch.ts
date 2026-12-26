@@ -112,8 +112,14 @@ export const SymmyCustomerRowSchema = Schema.Union([
     firstName: personName,
     kind: Schema.Literal('PERSON'),
     lastName: candidate.lastName.schema,
+    vatPayer: Schema.optionalKey(Schema.Never),
   }),
-  Schema.Struct({ ...shared, businessName: candidate.businessName.schema, kind: Schema.Literal('ORGANIZATION') }),
+  Schema.Struct({
+    ...shared,
+    businessName: candidate.businessName.schema,
+    kind: Schema.Literal('ORGANIZATION'),
+    vatPayer: Schema.optionalKey(Schema.Boolean),
+  }),
 ]);
 export type SymmyCustomerRow = typeof SymmyCustomerRowSchema.Type;
 
@@ -121,6 +127,7 @@ interface SizedCustomer {
   readonly addresses?: readonly unknown[] | undefined;
   readonly contacts?: readonly unknown[] | undefined;
   readonly kind: 'PERSON' | 'ORGANIZATION';
+  readonly vatPayer?: boolean;
 }
 
 /**
@@ -129,12 +136,12 @@ interface SizedCustomer {
  * one source record to one address of a profile, so each contact and each address is an item of its own with a
  * source record derived from the customer and the contact or the address.
  */
-export const symmyCustomerPlanSize = ({ addresses, contacts, kind }: SizedCustomer) => {
+export const symmyCustomerPlanSize = ({ addresses, contacts, kind, vatPayer }: SizedCustomer) => {
   const addressCount = addresses?.length ?? 0;
   return {
     // At most: the Party, its name update and DIC change, its profile and note and, for an organization, its
-    // counterparty role and company ICO.
-    effects: (kind === 'PERSON' ? 5 : 7) + (contacts?.length ?? 0) + addressCount,
+    // counterparty role, company ICO and any stated VAT status.
+    effects: (kind === 'PERSON' ? 5 : 7) + (vatPayer === undefined ? 0 : 1) + (contacts?.length ?? 0) + addressCount,
     items: 1 + (contacts?.length ?? 0) + addressCount,
   };
 };
@@ -159,6 +166,7 @@ export const SymmyCustomerPlanSizeSchema = Schema.Array(
     addresses: Schema.Unknown.pipe(Schema.Array, Schema.optionalKey),
     contacts: Schema.Unknown.pipe(Schema.Array, Schema.optionalKey),
     kind: Schema.Literals(['PERSON', 'ORGANIZATION']),
+    vatPayer: Schema.optionalKey(Schema.Boolean),
   }),
 ).check(Schema.makeFilter((customers) => symmyCustomerBatchLimit(customers)));
 

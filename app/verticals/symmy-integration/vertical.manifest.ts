@@ -39,7 +39,10 @@ const personalCustomerSourceIntake = {
 const ownerOperationProviders = [
   {
     moduleId: 'commerce.tax',
-    requiredOperations: [{ entrypointKey: 'commerce.tax.import-seller-vat-regime-declarations', schemaVersion: '1' }],
+    requiredOperations: [
+      { entrypointKey: 'commerce.tax.import-buyer-vat-status', schemaVersion: '1' },
+      { entrypointKey: 'commerce.tax.import-seller-vat-regime-declarations', schemaVersion: '1' },
+    ],
   },
   {
     moduleId: 'commerce.assortment',

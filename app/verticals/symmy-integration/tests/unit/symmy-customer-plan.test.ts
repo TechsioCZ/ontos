@@ -34,6 +34,7 @@ const operations = {
     entrypointKey: 'commerce.customer-context.update-saved-address',
     moduleId: 'commerce.customer-context',
   },
+  buyerVat: { entrypointKey: 'commerce.tax.import-buyer-vat-status', moduleId: 'commerce.tax' },
   contact: { entrypointKey: 'party.registry.add-contact-point', moduleId: 'party.registry' },
   contactEnd: { entrypointKey: 'party.registry.end-contact-point', moduleId: 'party.registry' },
   contactUpdate: { entrypointKey: 'party.registry.update-contact-point', moduleId: 'party.registry' },
@@ -341,6 +342,52 @@ describe('Symmy customer plan from the public rows', () => {
       });
     }),
   );
+
+  it.effect('imports explicit VAT status after onboarding and profile resolution, including existing buyers', () =>
+    Effect.gen(function* planVat() {
+      const profile = {
+        counterpartyRef: { ...partyRef, resourceId: uuidOf(1), resourceType: 'party.registry.counterparty' },
+        kind: 'COUNTERPARTY',
+        profileRef: { ...profileRef, resourceType: 'commerce.customer-context.counterparty-purchasing-profile' },
+      };
+      const existing = Schema.decodeUnknownSync(SymmyCustomerFactsSchema)({
+        customers: [{ addresses: [], contacts: [], partyRef, profile, recordId: 'company-1' }],
+      });
+      const template = templateWith(...Object.values(operations).filter((op) => op !== operations.buyerVat));
+      for (const vatPayer of [true, false]) {
+        const rows = rowsOf({ ...organization(), vatPayer });
+        expect(Option.isNone(yield* build(rows, { template }))).toBe(true);
+        for (const facts of [{ customers: [] }, existing]) {
+          const plan = Option.getOrThrow(yield* build(rows, { facts }));
+          expect(plan.items[0]?.effects.find(({ effectKey }) => effectKey === 'buyer-vat-status')).toMatchObject({
+            dependsOn: ['counterparty-onboard', 'counterparty-profile'],
+            intent: {
+              _tag: 'ImportBuyerVatStatusFromCounterparty',
+              fromCounterpartyEffect: { effectKey: 'counterparty-onboard', itemKey: 'customer-0' },
+              payload: {
+                issuerId: 'route-issuer',
+                observedAt: DateTime.formatIso(receivedAt),
+                routeId,
+                sourceNamespace: 'route-namespace',
+                sourceRecordId: 'company-1',
+                sourceRevision: `symmy-customer-revision-${sha('customer-revision\u0000customer-key-1')}`,
+                vatPayer,
+              },
+            },
+            operation: { ...operations.buyerVat, schemaVersion: '1' },
+          });
+        }
+      }
+      const omitted = Option.getOrThrow(yield* build(rowsOf(organization()), { facts: existing, template }));
+      expect(omitted.items[0]?.effects.map(({ effectKey }) => effectKey)).not.toContain('buyer-vat-status');
+    }),
+  );
+
+  it('rejects VAT status on people and non-boolean organization values', () => {
+    const decode = Schema.decodeUnknownOption(SymmyCustomerRowsSchema);
+    expect(Option.isNone(decode([{ ...person(), vatPayer: false }]))).toBe(true);
+    expect(Option.isNone(decode([{ ...organization(), vatPayer: 'true' }]))).toBe(true);
+  });
 
   it.effect('adds each contact in an item of its own, after the Party effect of the customer', () =>
     Effect.gen(function* plansContacts() {
@@ -947,10 +994,6 @@ describe('Symmy customer rows', () => {
   });
 });
 
-/**
- * #2396: the Symmy customer contract carries no buyer VAT status (app/docs/evidence/2091/symmy.md). These are internal
- * proofs of what the import does without one; no real Symmy payload was run.
- */
 describe('Symmy customer import without a buyer VAT status (#2396)', () => {
   const taxDeclare = { entrypointKey: 'commerce.tax.declare-buyer-vat-status', moduleId: 'commerce.tax' } as const;
   const identified = organization({
@@ -977,12 +1020,12 @@ describe('Symmy customer import without a buyer VAT status (#2396)', () => {
         expect(effects.map(({ effectKey }) => effectKey)).toContain('counterparty-profile');
         expect(effects.some(({ operation }) => operation.moduleId === 'commerce.tax')).toBe(false);
         const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(effects);
-        expect(encoded).not.toMatch(/VAT_PAYER|NON_PAYER|vatStatus|buyerVat/u);
+        expect(encoded).not.toMatch(/VAT_PAYER|NON_PAYER|vatStatus|buyerVat|vatPayer/u);
       }
     }),
   );
 
-  it('the customer row has no member for a VAT status: a stated one is not part of the contract', () => {
+  it('rejects alternate VAT status fields', () => {
     const strict = Schema.decodeUnknownResult(SymmyCustomerRowsSchema, { onExcessProperty: 'error' });
     expect(Result.isSuccess(strict([identified]))).toBe(true);
     for (const stated of [{ vatStatus: 'VAT_PAYER' }, { buyerVatStatus: 'NON_PAYER' }, { vat_payer: true }]) {
