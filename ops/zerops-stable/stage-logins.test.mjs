@@ -28,7 +28,7 @@ function fixture(inspection = {}) {
     explicitRoles: [...keys.keys()],
     roleSecrets: new Map(keys),
     inspect: () => ({
-      database: 'db', user: 'db18', marker: null, schemas: ['core'], roles: [...logins.keys()], ...inspection,
+      database: 'db', user: 'db18', marker: null, schemas: ['core'], roles: [...logins.keys()], invoiceCutoverAttempts: 0, ...inspection,
     }),
     store: {
       async list(serviceId) {
@@ -78,6 +78,18 @@ test('legacy STABLE without a marker creates only missing logins and authenticat
   for (const value of ['synthetic-admin-password', ...secrets.values()]) {
     assert.ok(!visible.includes(value), 'credential exposed in result');
   }
+});
+
+test('keeps the serving invoice writer when a last claim is possible or the inventory is unverified', async () => {
+  for (const invoiceCutoverAttempts of [99, 100, -1, null, undefined, '0']) {
+    const state = fixture({ invoiceCutoverAttempts });
+    state.input.store.list = () => assert.fail('must stop before accessing app secrets');
+    await assert.rejects(ensureStageLogins(state.input), /invoice delivery/u);
+    assert.deepEqual(state.writes, []);
+  }
+  const { input, verified } = fixture({ invoiceCutoverAttempts: 98 });
+  await ensureStageLogins(input);
+  assert.deepEqual(verified.at(-1), [...keys.keys()].sort());
 });
 
 test('a secret published before an interruption is reused, not replaced', async () => {

@@ -56,6 +56,18 @@ may list a tenant whose owner signs in with a demo fixture login (the preserved 
 the reconcile only signs in to existing accounts, while the first install (`before-app`, `after-app`) still refuses
 such a login, because it would create an account with a published password.
 
+## Preserved STABLE: Finance ledger cutover
+
+Before the first install of `billing-rows`, the database login step checks unresolved won-opportunity invoice
+work across all tenants. If a delivery has reached 99 of 100 attempts, stop and resolve its cause while the old
+writer still serves. Do not release unfinished work or force a pending retry during the install. This check is a
+snapshot; the host still checks for dead deliveries before migration and again at publication.
+
+Once `finance_billing.ledger_revisions` exists, **recover forward only**. The migration verifies every reconstructed
+ledger before commit and leaves `finance_states` as a read-only copy. The old release can no longer write invoices;
+its reads are frozen until publication. If publication stalls, repair the refusal and finish the new release. Never
+restore write grants on the copy or run the historical VAT rollback rehearsal against it.
+
 ## Preserved STABLE: dead Outbox deliveries (emergency mode)
 
 Use it when STABLE's boot is held by dead Outbox deliveries (the app log says "Dead Outbox deliveries block this

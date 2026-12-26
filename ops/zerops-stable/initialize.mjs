@@ -171,7 +171,7 @@ export const classifyDatabase = (inspection, { admin, explicitRoles, marker }) =
 
 /**
  * Runs in the app workspace (its node_modules), importing the repository's own role manifest and login-role writer.
- * stdin: `{ mode: 'roles' | 'inspect' | 'apply' | 'create-missing' | 'verify', adminUrl?, database?, marker?, passwords? }`; stdout: one JSON line without
+ * stdin: `{ mode: 'roles' | 'inspect' | 'inspect-stage' | 'apply' | 'create-missing' | 'verify', adminUrl?, database?, marker?, passwords? }`; stdout: one JSON line without
  * secrets. Driver errors are replaced by a fixed message: they may echo password-bearing SQL.
  */
 export const DATABASE_LAUNCHER = `
@@ -207,6 +207,17 @@ const program = Effect.gen(function* () {
   const client = yield* PgClient.makeClient({ url: Redacted.make(input.adminUrl) });
   const before = yield* inspect(client);
   if (input.mode === 'inspect') return before;
+  if (input.mode === 'inspect-stage') {
+    // Only the preserved installation has Core already. Read no invoice, message or error details.
+    const [queue] = yield* client.unsafe(\`
+      select coalesce(max(attempts_count), 0) as attempts
+      from core.outbox_deliveries
+      where worker_key = 'finance.billing.draft-invoice-from-won-opportunity'
+        and status in ('pending', 'processing', 'dead')
+        and to_regclass('finance_billing.ledger_revisions') is null
+    \`);
+    return { ...before, invoiceCutoverAttempts: queue.attempts };
+  }
   const extend = input.mode === 'create-missing';
   const verify = input.mode === 'verify';
   if (extend || verify) {

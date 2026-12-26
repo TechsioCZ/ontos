@@ -108,11 +108,20 @@ export const ensureStageLogins = async ({ adminUrl, store, explicitRoles, roleSe
   // Every login password read or made below joins the admin credentials in every cause this prints.
   const passwords = [];
   const redact = redactor(adminUrl, passwords);
-  const { database, marker, roles, schemas, user } = await checked('Unable to inspect STABLE db18', inspect, redact);
+  const { database, invoiceCutoverAttempts, marker, roles, schemas, user } = await checked('Unable to inspect STABLE db18', inspect, redact);
   if (database !== admin.database || user !== admin.user) refuse('Unexpected db18 administrative session');
   if (marker !== null && marker !== projectMarker({ projectId })) refuse('Foreign database marker');
   if (!schemas.includes('core') || !legacyRoles.every((role) => roles.includes(role) && explicitRoles.includes(role))) {
     refuse('Expected the installed STABLE core schema and all legacy logins');
+  }
+
+  // The cutover retires the old ledger writer before the new worker serves. At attempt 99 the next
+  // claim can exhaust the 100-attempt policy; earlier failures at this end of the schedule back off a day.
+  if (!Number.isSafeInteger(invoiceCutoverAttempts) || invoiceCutoverAttempts < 0) {
+    refuse('Unable to verify the STABLE invoice delivery budget');
+  }
+  if (invoiceCutoverAttempts >= 99) {
+    refuse('Finance cutover blocked: settle the final-attempt won-opportunity invoice delivery on the serving release first');
   }
 
   const keys = new Set();
@@ -169,7 +178,7 @@ const main = async () => {
     store: createSecretStore({ token }),
     explicitRoles,
     roleSecrets: roleSecretsOf(readFileSync(path.join(APP_ROOT, 'zerops.yaml'), 'utf8')),
-    inspect: () => runDatabaseLauncher({ mode: 'inspect', adminUrl }),
+    inspect: () => runDatabaseLauncher({ mode: 'inspect-stage', adminUrl }),
     createMissing: ({ database, passwords }) =>
       runDatabaseLauncher({ mode: 'create-missing', adminUrl, database, passwords, marker: projectMarker({ projectId }) }),
     verify: ({ database, passwords }) => {
