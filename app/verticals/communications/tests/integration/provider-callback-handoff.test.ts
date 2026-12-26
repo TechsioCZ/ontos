@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -20,6 +21,7 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from 'effect/http';
+import { ChildProcess } from 'effect/process';
 import { NetAddress } from 'effect/net';
 import { Reactivity } from 'effect/reactivity';
 
@@ -30,8 +32,9 @@ import { unavailableMessageHandoffLayer } from '../../src/domain/handoff/message
 import type { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
 import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
+import { reconcileAndEvaluate } from '../../src/recovery/reconcile-provider-evidence.ts';
 import { diagnostics, leaksIn, rendered } from '../support/diagnostics.ts';
-import { decideOne, scopedIn } from '../support/history-world.ts';
+import { decideOne, intentHistoryOf, scopedIn } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { intakeWorld } from '../support/intake-world.ts';
 import { messagingAdapterOperator } from '../support/messaging-adapter-enrolment.spec.ts';
@@ -42,9 +45,18 @@ import {
   conflictsOf,
   observationsOf,
   recoverableType,
+  retryLinksOf,
+  ELAPSED_CALL_LEASE_MS,
   runnerFailingAt,
 } from '../support/recovery-world.ts';
-import { providerAnswering, resendAdapter, senderOf, sentText, variablesOf } from '../support/resend-adapter-world.ts';
+import {
+  providerAnswering,
+  resendAdapter,
+  senderOf,
+  sentText,
+  TagsSchema,
+  variablesOf,
+} from '../support/resend-adapter-world.ts';
 import type { ProviderSide } from '../support/resend-adapter-world.ts';
 import {
   callbackBody,
@@ -54,6 +66,13 @@ import {
   webhookVariables,
 } from '../support/resend-callback-world.ts';
 import type { CallbackCase } from '../support/resend-callback-world.ts';
+import {
+  begunAttempt,
+  bindingsOf,
+  fixtureBinding,
+  permitsOf,
+  routinesOf,
+} from '../support/call-boundary-world.spec.ts';
 
 /**
  * [#1651, #1652, #1653, #1655, #1622] A submission of the REAL Messaging Adapter and its signed callbacks, sent over
@@ -66,8 +85,10 @@ import type { CallbackCase } from '../support/resend-callback-world.ts';
 
 const WEBHOOK_PATH = '/communications/provider-notifications/resend';
 const ADAPTER_WORKLOAD = 'communications.core.messaging-adapter';
-const TagsSchema = Schema.fromJsonString(
-  Schema.Struct({ tags: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String })) }),
+const eventId = () => `msg_${randomUUID().replaceAll('-', '')}`;
+const observeSpans = Effect.acquireRelease(
+  Effect.sync(() => rs.spyOn(Tracer.NativeSpan.prototype, 'end')),
+  (spy) => Effect.sync(() => spy.mockRestore()),
 );
 const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer);
 
@@ -203,26 +224,28 @@ const harness = Effect.fnUntraced(function* harness() {
     types: [recoverableType()],
   });
   /** The self-outbox messages the ingest Action queued for this Tenant's own reconciliation worker. */
-  const reconciliations = core
-    .transaction((transaction) =>
+  const queuedFor = (tenantId: string) =>
+    core.transaction((transaction) =>
       transaction.execute(
-        sql`select outbox_message_id from core.outbox_messages
-             where tenant_id = ${tenant.tenantId}::uuid
+        sql`select payload_json from core.outbox_messages
+             where tenant_id = ${tenantId}::uuid
                and topic = 'communications.core.provider-observation-recorded.v1'`,
         'objects',
       ),
-    )
-    .pipe(Effect.map((rows) => rows.length));
+    );
+  const queued = queuedFor(tenant.tenantId);
   /** The Core invocations of the ingest Action in this Tenant: none while nothing was ever admitted. */
-  const invocations = core
-    .transaction((transaction) =>
-      transaction.execute(
-        sql`select principal_id from core.action_invocations
+  const invocations = core.transaction((transaction) =>
+    transaction.execute<{
+      readonly action_invocation_id: string;
+      readonly principal_id: string;
+      readonly status: string;
+    }>(
+      sql`select action_invocation_id, principal_id, status from core.action_invocations
              where tenant_id = ${tenant.tenantId}::uuid and action_key = 'communications.core.ingest-provider-observation'`,
-        'objects',
-      ),
-    )
-    .pipe(Effect.map((rows) => rows.length));
+      'objects',
+    ),
+  );
   const moduleState = (state: 'active' | 'suspended') =>
     core.transaction((transaction) =>
       transaction.execute(
@@ -241,8 +264,9 @@ const harness = Effect.fnUntraced(function* harness() {
     moduleState,
     operator,
     otherAccount,
+    queued,
+    queuedFor,
     reassemble,
-    reconciliations,
     route,
     sandbox,
     tenantId: tenant.tenantId,
@@ -266,14 +290,42 @@ const callbackOf = (
   const { tags } = Schema.decodeUnknownSync(TagsSchema)(request === undefined ? '{"tags":[]}' : sentText(request));
   return {
     emailId,
-    eventId: `msg_${randomUUID().replaceAll('-', '')}`,
+    eventId: eventId(),
     tags: Object.fromEntries(tags.map(({ name, value }) => [name, value])),
     ...event,
   } satisfies CallbackCase;
 };
 
-const stepOver = (world: World, handoff: Layer.Layer<MessageHandoff>, intentId: typeof MessageIntentIdSchema.Type) =>
-  processIntentHandoff({ intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
+// One fresh OS process per handoff. Count provider requests outside both workers, including the one killed mid-call.
+const workerStep = Effect.fnUntraced(function* workerStep(tenantId: string, intentId: string) {
+  const child = yield* ChildProcess.make(
+    process.execPath,
+    [fileURLToPath(new URL('../support/provider-handoff-worker.spec.ts', import.meta.url))],
+    {
+      env: { HANDOFF_TEST_INTENT: intentId, HANDOFF_TEST_TENANT: tenantId },
+      extendEnv: true,
+      stderr: 'inherit',
+      stdin: 'ignore',
+      stdout: 'pipe',
+    },
+  );
+  const lines = yield* child.stdout.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.filter((line) => line.startsWith('request=') || line.startsWith('result=')),
+    Stream.tap((line) => (line.startsWith('request=') ? child.kill({ killSignal: 'SIGKILL' }) : Effect.void)),
+    Stream.runCollect,
+  );
+  return { exit: yield* Effect.exit(child.exitCode), lines };
+});
+
+const stepOver = (
+  world: World,
+  handoff: Layer.Layer<MessageHandoff>,
+  intentId: typeof MessageIntentIdSchema.Type,
+  callLeaseMs?: number,
+) =>
+  processIntentHandoff({ callLeaseMs, intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
     Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff, NodeCrypto.layer)),
   );
 
@@ -281,12 +333,12 @@ const stepOver = (world: World, handoff: Layer.Layer<MessageHandoff>, intentId: 
 const submitted = Effect.fnUntraced(function* submitted({ route, world }: Harness) {
   const emailId = randomUUID();
   const adapter = resendAdapter(providerAnswering(200, { id: emailId }));
-  const { intentId } = yield* decideOne(world, 'customer-1', 'occurrence-1');
+  const { intentId, requestId } = yield* decideOne(world, 'customer-1', 'occurrence-1');
   yield* stepOver(world, adapter.deployed(variablesOf(senderOf(world.tenantId))), intentId);
   const event = (details: Partial<CallbackCase> & Pick<CallbackCase, 'type'>) =>
     callbackOf(adapter.requests[0], emailId, details);
   const request = (details: CallbackCase, body?: string) => deliveryTo(route, details, body);
-  return { adapter, emailId, event, intentId, request };
+  return { adapter, emailId, event, intentId, request, requestId };
 });
 
 const kindsOf = ({ world }: Harness, intentId: string) =>
@@ -295,6 +347,33 @@ const kindsOf = ({ world }: Harness, intentId: string) =>
       rows
         .map(({ kind, providerKey }) => [kind, providerKey])
         .toSorted((left, right) => left.join('|').localeCompare(right.join('|'))),
+    ),
+  );
+
+// Stopping before the binding and permit recreates an old PREPARED row without provider authority.
+const unboundDelivery = Effect.fnUntraced(function* unboundDelivery({
+  deliverSaying,
+  route,
+  tenantId,
+  world,
+}: Harness) {
+  const attempt = yield* begunAttempt(world);
+  const event = {
+    emailId: randomUUID(),
+    eventId: eventId(),
+    tags: { ontos_attempt: attempt.attemptId, ontos_intent: attempt.intentId, ontos_tenant: tenantId },
+    type: 'email.delivered',
+  };
+  const replay = deliveryTo(route, event).pipe(Effect.flatMap(deliverSaying));
+  return { ...attempt, event, replay };
+});
+
+const lostResponse = () =>
+  resendAdapter((request) =>
+    Effect.fail(
+      new HttpClientError.HttpClientError({
+        reason: new HttpClientError.TransportError({ cause: 'connection reset', request }),
+      }),
     ),
   );
 
@@ -313,10 +392,17 @@ describe('a signed callback over HTTP reaches the history through the protected 
           const sent = yield* submitted(context);
           const delivered = sent.event({ type: 'email.delivered' });
 
-          expect(yield* context.deliver(yield* sent.request(delivered))).toBe(200);
+          const signed = yield* sent.request(delivered);
+          expect(yield* Effect.all([context.deliver(signed), context.deliver(signed)], { concurrency: 2 })).toEqual([
+            200, 200,
+          ]);
+          yield* context.reassemble;
           // the same evidence again, as after an answer the provider never received: acknowledged, one effect
           expect(yield* context.deliver(yield* sent.request(delivered))).toBe(200);
-          expect(yield* context.invocations).toBe(1);
+          expect(yield* context.invocations).toMatchObject([{ status: 'succeeded' }]);
+          expect(yield* context.queued).toEqual([
+            { payload_json: { attemptId: delivered.tags['ontos_attempt'], intentId: sent.intentId } },
+          ]);
           expect(
             yield* context.deliver(
               yield* sent.request(
@@ -329,6 +415,9 @@ describe('a signed callback over HTTP reaches the history through the protected 
             ['DELIVERY_FAILED', ACCOUNT],
             ['DELIVERY_PROVEN', ACCOUNT],
           ]);
+          // A final acceptance is not a new conclusive delivery result.
+          expect(yield* context.deliver(yield* sent.request(sent.event({ type: 'email.sent' })))).toBe(200);
+          expect((yield* intentHistoryOf(context.world, sent.requestId)).history.summary.status).toBe('FAILED');
           // the acceptance stays beside the failure, and neither started an attempt or a request
           expect((yield* attemptsOf(context.world, sent.intentId)).map(({ state }) => state)).toStrictEqual([
             'ACCEPTED',
@@ -400,7 +489,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
             leaksIn(['delivered@resend.dev', 'Sending this example', 'whsec_', genuine.headers.id], [unsigned.body]),
           ).toStrictEqual([]);
           // the ingest Action was never asked and the history is untouched
-          expect(yield* context.invocations).toBe(0);
+          expect(yield* context.invocations).toHaveLength(0);
           expect(yield* observationsOf(context.world, sent.intentId)).toStrictEqual([]);
           expect(yield* conflictsOf(context.world, sent.intentId)).toStrictEqual([]);
           expect((yield* attemptsOf(context.world, sent.intentId)).map(({ state }) => state)).toStrictEqual([
@@ -476,7 +565,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
             ),
           );
           expect(batched.body).toContain('"status":405');
-          expect(yield* context.invocations).toBe(0);
+          expect(yield* context.invocations).toHaveLength(0);
           expect(yield* observationsOf(context.world, sent.intentId)).toStrictEqual([]);
 
           expect(yield* context.deliver(yield* sized(RESEND_CALLBACK_MAXIMUM_BYTES))).toBe(200);
@@ -498,14 +587,25 @@ describe('a signed callback over HTTP reaches the history through the protected 
 
           const refused = Effect.fnUntraced(function* refused(signed: Signed, outcome: string) {
             const { said, status } = yield* context.deliverSaying(signed);
-            expect([outcome, status]).toStrictEqual([outcome, 200]);
+            expect(status).toBe(200);
             expect(said).toContain('PROVIDER_EVIDENCE_NOT_RECORDED');
             expect(said).toContain(outcome);
           });
 
           // the same provider event with other content is not swallowed by Core's replay: the owner keeps the conflict
-          yield* refused(yield* sent.request({ ...delivered, stamp: '2026-11-30T10:00:05.000Z' }), 'CONFLICT');
-          expect(yield* conflictsOf(context.world, sent.intentId)).toHaveLength(1);
+          const original = yield* observationsOf(context.world, sent.intentId);
+          const changed = yield* sent.request({ ...delivered, stamp: '2026-11-30T10:00:05.000Z' });
+          yield* refused(changed, 'CONFLICT');
+          expect(yield* context.deliver(changed)).toBe(200);
+          expect(yield* context.invocations).toHaveLength(2);
+          expect(yield* context.queued).toHaveLength(1);
+          expect(yield* observationsOf(context.world, sent.intentId)).toStrictEqual(original);
+          expect(yield* conflictsOf(context.world, sent.intentId)).toMatchObject([
+            { observationId: original[0]?.observationId },
+          ]);
+          expect((yield* intentHistoryOf(context.world, sent.requestId)).history.summary.needsReconciliation).toBe(
+            true,
+          );
           // another e-mail id than the accepted submission's is not this attempt's reference
           yield* refused(
             yield* sent.request(sent.event({ emailId: randomUUID(), type: 'email.delivered' })),
@@ -528,7 +628,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
           yield* refused(
             yield* sent.request({
               ...delivered,
-              eventId: `msg_${randomUUID().replaceAll('-', '')}`,
+              eventId: eventId(),
               tags: { ...delivered.tags, ontos_attempt: skipped?.attemptId ?? '', ontos_intent: never.intentId },
             }),
             'NOT_SUBMITTED',
@@ -585,33 +685,309 @@ describe('a signed callback over HTTP reaches the history through the protected 
         Effect.gen(function* lostAnswer() {
           const context = yield* enrolled();
           const { tenantId, world } = context;
-          const adapter = resendAdapter((request) =>
-            Effect.fail(
-              new HttpClientError.HttpClientError({
-                reason: new HttpClientError.TransportError({ cause: 'connection reset', request }),
-              }),
-            ),
-          );
+          const adapter = lostResponse();
           const deployed = () => adapter.deployed(variablesOf(senderOf(tenantId)));
-          const { intentId } = yield* decideOne(world, 'customer-1', 'occurrence-1');
+          const { intentId, requestId } = yield* decideOne(world, 'customer-1', 'occurrence-1');
+          const read = intentHistoryOf(world, requestId);
           yield* stepOver(world, deployed(), intentId);
-          expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['INDETERMINATE']);
+          const original = yield* attemptsOf(world, intentId);
+          expect(original).toMatchObject([{ state: 'INDETERMINATE' }]);
+          expect(yield* stepOver(world, deployed(), intentId)).toMatchObject({
+            kind: 'SKIPPED',
+            reason: 'RECONCILIATION_REQUIRED',
+          });
+          expect(adapter.requests).toHaveLength(1);
+          expect((yield* read).history.summary.status).toBe('INDETERMINATE');
 
           yield* context.reassemble;
           const accepted = callbackOf(adapter.requests[0], randomUUID(), { type: 'email.sent' });
           expect(yield* context.deliver(yield* deliveryTo(context.route, accepted))).toBe(200);
           expect(yield* kindsOf(context, intentId)).toStrictEqual([['ACCEPTANCE_PROVEN', ACCOUNT]]);
-          expect(yield* context.reconciliations).toBe(1);
+          expect(yield* context.queued).toHaveLength(1);
 
           // the provider repeats it to a handler built again, and the handoff delivery comes again: still one of each
           yield* context.reassemble;
           expect(yield* context.deliver(yield* deliveryTo(context.route, accepted))).toBe(200);
           yield* stepOver(world, deployed(), intentId);
           expect(yield* kindsOf(context, intentId)).toStrictEqual([['ACCEPTANCE_PROVEN', ACCOUNT]]);
-          expect(yield* context.reconciliations).toBe(1);
+          expect(yield* context.queued).toHaveLength(1);
           // the attempt keeps the unknown answer the lost response left; the later evidence is a fact beside it
           expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['INDETERMINATE']);
           expect(adapter.requests).toHaveLength(1);
+          // acceptance by the provider is not delivery to the recipient's server
+          expect((yield* read).history.summary.status).toBe('PROVIDER_ACCEPTED');
+
+          // the delivery comes later still: a second fact of the same attempt, beside the acceptance
+          yield* context.reassemble;
+          const delivered = {
+            ...accepted,
+            eventId: eventId(),
+            type: 'email.delivered',
+          };
+          // Re-evaluate the stored facts as the reconciliation worker does on each delivery.
+          const reconcile = reconcileAndEvaluate(
+            { evidence: [], handOverContinuation: true, intentId, tenantId },
+            scopedIn(world),
+          ).pipe(Effect.provide(Layer.mergeAll(world.portsFor(world.types), deployed(), NodeCrypto.layer)));
+          for (const assemble of [Effect.void, context.reassemble]) {
+            yield* assemble;
+            expect(yield* context.deliver(yield* deliveryTo(context.route, delivered))).toBe(200);
+            expect((yield* reconcile).processing).toMatchObject({ kind: 'SKIPPED', reason: 'ALREADY_FINISHED' });
+          }
+          expect(yield* context.queued).toHaveLength(2);
+          yield* stepOver(world, deployed(), intentId);
+          expect(yield* kindsOf(context, intentId)).toStrictEqual([
+            ['ACCEPTANCE_PROVEN', ACCOUNT],
+            ['DELIVERY_PROVEN', ACCOUNT],
+          ]);
+          expect((yield* observationsOf(world, intentId)).map(({ attemptId }) => attemptId)).toEqual([
+            original[0]?.attemptId,
+            original[0]?.attemptId,
+          ]);
+          expect(yield* retryLinksOf(world, intentId)).toEqual([]);
+          expect((yield* read).history.summary.status).toBe('DELIVERED');
+          expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['INDETERMINATE']);
+          expect(adapter.requests).toHaveLength(1);
+        }),
+      ),
+    240_000,
+  );
+
+  it.live(
+    'delay and unproven failures leave a lost answer open, while a daily quota drop proves acceptance only (#2381)',
+    () =>
+      scenario(
+        Effect.gen(function* diagnosticsAfterLoss() {
+          const context = yield* enrolled();
+          const { tenantId, world } = context;
+          const adapter = lostResponse();
+          const deployed = adapter.deployed(variablesOf(senderOf(tenantId)));
+          const { intentId, requestId } = yield* decideOne(world);
+          yield* stepOver(world, deployed, intentId);
+          const read = intentHistoryOf(world, requestId);
+          const emailId = randomUUID();
+          for (const event of [
+            { type: 'email.delivery_delayed' },
+            { type: 'email.failed' },
+            { data: { failed: { reason: 'something_new' } }, type: 'email.failed' },
+          ] as const) {
+            const response = yield* context.deliverSaying(
+              yield* deliveryTo(context.route, callbackOf(adapter.requests[0], emailId, event)),
+            );
+            expect(response.status).toBe(200);
+            expect(response.said).toContain('PROVIDER_EVIDENCE_UNQUALIFIED');
+          }
+          expect(yield* context.invocations).toHaveLength(0);
+          expect(yield* observationsOf(world, intentId)).toEqual([]);
+          expect((yield* read).history.summary.status).toBe('INDETERMINATE');
+          const drop = callbackOf(adapter.requests[0], emailId, {
+            data: { failed: { reason: 'reached_daily_quota' } },
+            type: 'email.failed',
+          });
+          expect(yield* context.deliver(yield* deliveryTo(context.route, drop))).toBe(200);
+          expect(yield* observationsOf(world, intentId)).toMatchObject([
+            { evidence: { failureClass: 'DROPPED_BY_PROVIDER', kind: 'DELIVERY_FAILED' } },
+          ]);
+          expect((yield* read).history.summary).toMatchObject({
+            deliveryProven: false,
+            providerAccepted: true,
+            status: 'FAILED',
+          });
+          yield* stepOver(world, deployed, intentId);
+          expect(adapter.requests).toHaveLength(1);
+        }),
+      ),
+    240_000,
+  );
+
+  it.live(
+    'after a worker dies mid-call another process redelivers before late signed delivery and acceptance (#2381)',
+    () =>
+      scenario(
+        Effect.gen(function* afterRestart() {
+          const context = yield* enrolled();
+          const { tenantId, world } = context;
+          const { intentId, requestId } = yield* decideOne(world);
+          const killed = yield* workerStep(tenantId, intentId);
+          expect(killed.lines).toEqual([expect.stringMatching(/^request=/u)]);
+          expect(Exit.isFailure(killed.exit)).toBe(true);
+          const { tags } = Schema.decodeUnknownSync(TagsSchema)(killed.lines[0]?.slice('request='.length));
+          const original = yield* attemptsOf(world, intentId);
+          const attempt = Option.getOrThrow(Option.fromUndefinedOr(original[0]));
+          const { attemptId } = attempt;
+          expect(original).toMatchObject([{ state: 'PREPARED' }]);
+          expect(yield* permitsOf(world, intentId)).toMatchObject([{ attemptId }]);
+          expect(yield* bindingsOf(world, intentId)).toMatchObject([{ attemptId, providerKey: ACCOUNT }]);
+          const redelivery = yield* workerStep(tenantId, intentId);
+          expect(redelivery.lines).toEqual(['result=PREPARED_CALL_UNRESOLVED']);
+          expect(Exit.isSuccess(redelivery.exit) && Number(redelivery.exit.value) === 0).toBe(true);
+          const read = intentHistoryOf(world, requestId);
+          expect((yield* read).history.summary.status).toBe('PROVIDER_SUBMITTED');
+          expect(yield* observationsOf(world, intentId)).toEqual([]);
+
+          const stamp = (offset: number) => new Date(attempt.preparedAt.getTime() + offset).toISOString();
+          const delivered = {
+            emailId: randomUUID(),
+            eventId: eventId(),
+            stamp: stamp(4000),
+            tags: Object.fromEntries(tags.map(({ name, value }) => [name, value])),
+            type: 'email.delivered',
+          };
+          expect(delivered.tags).toMatchObject({
+            ontos_attempt: attemptId,
+            ontos_intent: intentId,
+            ontos_tenant: tenantId,
+          });
+          const post = (event: CallbackCase) => deliveryTo(context.route, event).pipe(Effect.flatMap(context.deliver));
+          expect(yield* post(delivered)).toBe(200);
+          yield* context.reassemble;
+          expect(yield* post(delivered)).toBe(200);
+          expect(yield* context.queued).toEqual([{ payload_json: { attemptId, intentId } }]);
+          expect((yield* read).history.summary.status).toBe('DELIVERED');
+          // The older acceptance arrives last. It cannot replace the conclusive delivery in the headline.
+          expect(
+            yield* post({
+              ...delivered,
+              eventId: eventId(),
+              stamp: stamp(2000),
+              type: 'email.sent',
+            }),
+          ).toBe(200);
+          const observations = (yield* observationsOf(world, intentId)).toSorted(
+            (a, b) => a.recordedSeq - b.recordedSeq,
+          );
+          expect(observations).toMatchObject([
+            { attemptId, kind: 'DELIVERY_PROVEN', providerKey: ACCOUNT },
+            { attemptId, kind: 'ACCEPTANCE_PROVEN', providerKey: ACCOUNT },
+          ]);
+          const { history } = yield* read;
+          expect(history.entries.filter(({ kind }) => kind === 'PROVIDER_OBSERVED')).toMatchObject([
+            { attemptNumber: 1, observationKind: 'ACCEPTANCE_PROVEN', outOfOrder: true },
+            { attemptNumber: 1, observationKind: 'DELIVERY_PROVEN', outOfOrder: false },
+          ]);
+          expect(history.summary.status).toBe('DELIVERED');
+          expect(yield* context.invocations).toHaveLength(2);
+          expect(yield* context.queued).toHaveLength(2);
+          expect(yield* attemptsOf(world, intentId)).toEqual(original);
+          expect(yield* retryLinksOf(world, intentId)).toEqual([]);
+        }),
+      ),
+    240_000,
+  );
+
+  it.live(
+    'an event that was UNBOUND is acknowledged again when it is replayed, and records nothing: only the original attempt tells (#1654, #2381)',
+    () =>
+      scenario(
+        Effect.gen(function* unboundReplay() {
+          const context = yield* enrolled();
+          const { tenantId, world } = context;
+          const { attemptId, intentId, replay, requestId } = yield* unboundDelivery(context);
+          const original = Effect.all([attemptsOf(world, intentId), intentHistoryOf(world, requestId)]);
+          const before = yield* original;
+          expect(before[0]).toMatchObject([{ attemptId, state: 'PREPARED' }]);
+
+          const first = yield* replay;
+          expect(first.status).toBe(200);
+          expect(first.said).toContain('PROVIDER_EVIDENCE_NOT_RECORDED');
+          expect(first.said).toContain('UNBOUND');
+          expect(yield* context.invocations).toHaveLength(1);
+
+          // the identical event again, also to an API handler built again: Core knows the invocation, the owner is not
+          // asked, and neither the answer nor the log says that nothing was recorded
+          for (const rebuild of [Effect.void, context.reassemble]) {
+            yield* rebuild;
+            const again = yield* replay;
+            expect(again.status).toBe(200);
+            expect(again.said).not.toContain('PROVIDER_EVIDENCE_NOT_RECORDED');
+            expect(yield* context.invocations).toHaveLength(1);
+          }
+
+          // another enrolled Principal is another invocation: the owner is asked again and refuses again
+          yield* context.operator.end;
+          yield* context.operator.enrol;
+          const asAnother = yield* replay;
+          expect(asAnother.status).toBe(200);
+          expect(asAnother.said).toContain('UNBOUND');
+          expect(yield* context.invocations).toHaveLength(2);
+
+          // the original attempt is what shows it: no fact, no conflict, nothing queued, the same open attempt
+          expect(yield* observationsOf(world, intentId)).toStrictEqual([]);
+          expect(yield* conflictsOf(world, intentId)).toStrictEqual([]);
+          expect(yield* context.queued).toHaveLength(0);
+          expect(yield* original).toStrictEqual(before);
+          expect(before[1].history.summary).toMatchObject({ providerAccepted: false, status: 'PROVIDER_SUBMITTED' });
+
+          // and the uncertainty sends nothing: the next delivery of the handoff leaves the attempt as it is
+          const adapter = resendAdapter(providerAnswering(200, { id: randomUUID() }));
+          const next = yield* stepOver(
+            world,
+            adapter.deployed(variablesOf(senderOf(tenantId))),
+            intentId,
+            ELAPSED_CALL_LEASE_MS,
+          );
+          expect(next).toMatchObject({ intentId, kind: 'PREPARED_WITHOUT_PERMIT' });
+          expect(yield* bindingsOf(world, intentId)).toEqual([]);
+          expect(yield* permitsOf(world, intentId)).toEqual([]);
+          expect(adapter.requests).toHaveLength(0);
+          expect(yield* original).toStrictEqual(before);
+        }),
+      ),
+    240_000,
+  );
+
+  it.live(
+    'a committed UNBOUND stays committed even if the same attempt has a matching binding at replay (#2381)',
+    () =>
+      scenario(
+        Effect.gen(function* boundLater() {
+          const context = yield* enrolled();
+          const { world } = context;
+          const { attemptId, event, intentId, replay } = yield* unboundDelivery(context);
+          const original = yield* attemptsOf(world, intentId);
+          const first = yield* replay;
+          expect(first.status).toBe(200);
+          expect(first.said).toContain('UNBOUND');
+          const committed = yield* context.invocations;
+          expect(committed).toMatchObject([{ status: 'succeeded' }]);
+
+          // Fictional change to only the precondition. Never repair bindings or manufacture events in operation.
+          const binding = {
+            ...fixtureBinding,
+            accountRef: context.route.accountRef,
+            environment: context.route.environment,
+            providerKey: ACCOUNT,
+          };
+          expect((yield* routinesOf(world, { attemptId, intentId }).bind(binding)).outcome).toBe('BOUND');
+          yield* context.reassemble;
+          const ended = yield* observeSpans;
+          const again = yield* replay;
+          expect(again.status).toBe(200);
+          expect(again.said).not.toContain('PROVIDER_EVIDENCE_NOT_RECORDED');
+          const receipts = ended.mock.contexts.flatMap((span, index) => {
+            const [, exit] = ended.mock.calls[index] ?? [];
+            return isNativeSpan(span) &&
+              span.name === 'ProviderEvidenceIngest.ingest' &&
+              exit !== undefined &&
+              Exit.isSuccess(exit)
+              ? [exit.value]
+              : [];
+          });
+          expect(receipts).toEqual([{ kind: 'ALREADY_COMMITTED' }]);
+          expect(yield* context.invocations).toEqual(committed);
+          expect(yield* attemptsOf(world, intentId)).toEqual(original);
+          expect(yield* observationsOf(world, intentId)).toEqual([]);
+          expect(yield* conflictsOf(world, intentId)).toEqual([]);
+          expect(yield* context.queued).toEqual([]);
+
+          const control = { ...event, eventId: eventId() };
+          expect(yield* context.deliver(yield* deliveryTo(context.route, control))).toBe(200);
+          expect(yield* context.invocations).toHaveLength(2);
+          expect(yield* observationsOf(world, intentId)).toMatchObject([
+            { attemptId, kind: 'DELIVERY_PROVEN', providerKey: ACCOUNT },
+          ]);
+          expect(yield* context.queued).toEqual([{ payload_json: { attemptId, intentId } }]);
+          expect(yield* permitsOf(world, intentId)).toEqual([]);
         }),
       ),
     240_000,
@@ -673,7 +1049,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
           const unenrolled = yield* context.deliverSaying(yield* sent.request(delivered));
           expect(unenrolled.status).toBe(503);
           expect(unenrolled.said).toContain('PROVIDER_EVIDENCE_NOT_TAKEN_OVER');
-          expect(yield* context.invocations).toBe(0);
+          expect(yield* context.invocations).toHaveLength(0);
 
           const answer = yield* context.operator.enrol;
           const holder = 'held' in answer ? answer : undefined;
@@ -694,15 +1070,22 @@ describe('a signed callback over HTTP reaches the history through the protected 
 
           // an ended enrolment takes nothing over; the next one is another Principal, whose repeat is a duplicate
           yield* context.operator.end;
+          expect(yield* context.deliver(yield* sent.request(delivered))).toBe(503);
+          expect(yield* context.invocations).toHaveLength(1);
           const bounced = sent.event({
             data: { bounce: { subType: 'General', type: 'Permanent' } },
             type: 'email.bounced',
           });
           expect(yield* context.deliver(yield* sent.request(bounced))).toBe(503);
-          yield* context.operator.enrol;
+          const replacement = yield* context.operator.enrol;
           const again = yield* context.deliverSaying(yield* sent.request(delivered));
           expect(again.status).toBe(200);
           expect(again.said).not.toContain('PROVIDER_EVIDENCE_NOT_RECORDED');
+          const principals = new Set((yield* context.invocations).map((row) => row.principal_id));
+          expect(principals.size).toBe(2);
+          expect(principals).toEqual(
+            new Set([holder?.principalId, 'held' in replacement ? replacement.principalId : undefined]),
+          );
           expect(yield* context.deliver(yield* sent.request(bounced))).toBe(200);
           expect(yield* kindsOf(context, sent.intentId)).toStrictEqual([
             ['DELIVERY_FAILED', ACCOUNT],
@@ -811,6 +1194,16 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect((yield* context.deliverSaying(yield* sent.request(claimed))).said).toContain('UNBOUND');
           expect(yield* observationsOf(other, intentId)).toStrictEqual([]);
           expect(yield* kindsOf(context, sent.intentId)).toStrictEqual([]);
+          expect(yield* context.queued).toEqual([]);
+          expect(yield* context.queuedFor(other.tenantId)).toEqual([]);
+          const ours = sent.event({ type: 'email.delivered' });
+          expect(yield* context.deliver(yield* sent.request(ours))).toBe(200);
+          expect(yield* kindsOf(context, sent.intentId)).toEqual([['DELIVERY_PROVEN', ACCOUNT]]);
+          expect(yield* context.queued).toEqual([
+            { payload_json: { attemptId: ours.tags['ontos_attempt'], intentId: sent.intentId } },
+          ]);
+          expect(yield* context.queuedFor(other.tenantId)).toEqual([]);
+          expect(yield* observationsOf(other, intentId)).toEqual([]);
         }),
       ),
     240_000,
@@ -834,10 +1227,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
           );
 
           // the assembly's own tracer makes native spans: every one it ends is read as an exporter could keep it
-          const ended = yield* Effect.acquireRelease(
-            Effect.sync(() => rs.spyOn(Tracer.NativeSpan.prototype, 'end')),
-            (spy) => Effect.sync(() => spy.mockRestore()),
-          );
+          const ended = yield* observeSpans;
 
           const sink = diagnostics();
           const statuses = yield* sink.capture(
