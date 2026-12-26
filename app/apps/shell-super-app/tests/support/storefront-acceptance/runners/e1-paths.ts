@@ -1,6 +1,7 @@
-import { Effect } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 
 import { during } from '../../commerce-storefront-world.ts';
+import type { ShellInterceptor } from '../../commerce-storefront-world.ts';
 import type { PublishedPage } from '../addresses.ts';
 import type { StartedDeployment } from '../deployments.ts';
 import { answeringOwner } from '../faults.ts';
@@ -13,6 +14,7 @@ import type { Artifact, Check } from '../scenario.ts';
 import type { AcceptanceRunner, RunContext } from './context.ts';
 import { deploymentOfRun, exchange } from './e1-deployment.ts';
 import { ownerName, productsOf, visit } from './e1-pages.ts';
+import { pageAnswer } from './page-answer.ts';
 import { publishedPage } from './published.ts';
 
 /*
@@ -244,6 +246,65 @@ const sameGate: AcceptanceRunner = {
   }),
 };
 
+const homepageAnswer = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      address: Schema.Struct({ target: Schema.Struct({ kind: Schema.Literal('HOMEPAGE') }) }),
+    }),
+  ),
+);
+
+const stalledHomepage = Effect.fn('E1.stalledHomepage')(function* stalledHomepage(
+  context: RunContext,
+  deployment: StartedDeployment,
+  shown: PublishedPage,
+  query: '' | '?variant=',
+) {
+  let delayed = false;
+  const stall: ShellInterceptor = ({ pathname }, forward) =>
+    pathname.endsWith('/reads/storefront-application-hosts')
+      ? forward.pipe(
+          Effect.tap(
+            Effect.fnUntraced(function* delayHome(response) {
+              const text = yield* Effect.promise(async () => await response.clone().text());
+              if (Option.isSome(homepageAnswer(text))) {
+                delayed = true;
+                yield* Effect.sleep('12 seconds');
+              }
+            }),
+          ),
+        )
+      : forward;
+  const mark = context.ownerCalls().length;
+  const label = `Product ${query || 'without selection'} while the homepage lookup stalls`;
+  const { artifact, response } = yield* during(
+    context.acceptance.world,
+    stall,
+    visit(context, GUEST_STATUSES, deployment, { ...shown, path: shown.path + query }, label, {
+      fault: 'hold the homepage address past the Product deadline',
+      point: 'the Registry response to the optional homepage lookup',
+    }),
+  );
+  const calls = context.ownerCalls().slice(mark);
+  const answer = pageAnswer(calls[0]);
+  return {
+    artifact,
+    checks: [
+      statusIs(label, query === '' ? 200 : 404, response),
+      check(
+        `${label} gets one verified Product without a homepage link or redirect`,
+        delayed &&
+          calls.length === 1 &&
+          answer?.page.product?.productId === shown.productId &&
+          answer.page.homepage === undefined &&
+          headerValues(response, 'location').length === 0,
+        'homepage delayed, one product, no link or redirect',
+        `delayed ${delayed}, ${calls.length} calls, HTTP ${response.status}`,
+      ),
+    ],
+  };
+});
+
 const guestStatuses: AcceptanceRunner = {
   id: GUEST_STATUSES,
   run: Effect.fn(`E1.${GUEST_STATUSES}`)(function* truthfulStatus(context) {
@@ -271,6 +332,11 @@ const guestStatuses: AcceptanceRunner = {
       checks.push(
         check(`${label} answers ${expected}`, response.status === expected, String(expected), String(response.status)),
       );
+    }
+    for (const query of ['', '?variant='] as const) {
+      const stalled = yield* stalledHomepage(context, deployment, shown, query);
+      artifacts.push(stalled.artifact);
+      checks.push(...stalled.checks);
     }
     const failing = yield* during(
       context.acceptance.world,

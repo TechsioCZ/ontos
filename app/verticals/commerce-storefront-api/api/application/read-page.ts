@@ -587,7 +587,7 @@ const readProductTexts = Effect.fn('Storefront.productTexts')(function* productT
   channel: StorefrontChannelRequestContext,
   finishBy: number | undefined,
 ) {
-  if (page.target.kind !== 'PRODUCT' || page.product === undefined || finishBy === undefined) {
+  if (page.target.kind !== 'PRODUCT' || page.product === undefined || uses.length === 0 || finishBy === undefined) {
     return page;
   }
   const product = {
@@ -860,8 +860,13 @@ const optionalHomepage = Effect.fn('Storefront.optionalHomepage')(function* opti
   requested: StorefrontPageQuery['includeHomepage'],
   query: Pick<Parameters<typeof resolveAddress>[0], 'bindingSnapshot' | 'host' | 'marketId' | 'refused' | 'uses'>,
   channel: StorefrontChannelRequestContext,
+  finishBy: number | undefined,
 ) {
-  if (requested !== 'true' || primary.target.kind === 'HOMEPAGE') {
+  if (requested !== 'true' || finishBy === undefined) {
+    return null;
+  }
+  const remaining = yield* remainingUntil(finishBy);
+  if (remaining === 0) {
     return null;
   }
   const services = yield* ResourceServices;
@@ -870,7 +875,10 @@ const optionalHomepage = Effect.fn('Storefront.optionalHomepage')(function* opti
       { ...query, kind: 'HOMEPAGE', language: primary.language, primaryOnly: true, resource: 'homepage' },
       channel,
     )
-    .pipe(Effect.orElseSucceed(() => unknownAddress));
+    .pipe(
+      Effect.timeout(remaining),
+      Effect.orElseSucceed(() => unknownAddress),
+    );
   return Predicate.isTagged(home, 'FOUND') &&
     home.target.kind === 'HOMEPAGE' &&
     home.disposition === 'CANONICAL' &&
@@ -930,14 +938,14 @@ const readResource = Effect.fn('Storefront.readResource')(function* readResource
     return { ...scope, page: resolved };
   }
   const primary = yield* withPurchase(resolved, context.market.marketId, query.quantity, channel);
-  const homepage = yield* optionalHomepage(primary, query.includeHomepage, pageContext, channel);
+  const finishBy =
+    primary.target.kind === 'HOMEPAGE'
+      ? undefined
+      : yield* finishByOf(operations[kind], channel.startedAtMillis).pipe(Effect.orElseSucceed(() => 0));
+  const homepage = yield* optionalHomepage(primary, query.includeHomepage, pageContext, channel, finishBy);
   if (requiredTextRefused(primary, refused)) {
     return yield* channel.refuse({ code: 'STOREFRONT_NOT_PERMITTED' });
   }
-  const finishBy =
-    primary.product !== undefined && uses.product.length > 0
-      ? yield* finishByOf(operations[kind], channel.startedAtMillis).pipe(Effect.orElseSucceed(() => 0))
-      : undefined;
   const noted: Found = yield* services.readProductTexts(
     primary,
     uses.product,
