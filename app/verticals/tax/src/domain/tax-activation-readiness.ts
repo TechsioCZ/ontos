@@ -11,7 +11,7 @@ import type {
   TaxActivationReadiness,
   TaxActivationResolution,
 } from '../../shared/domain/tax-activation-contracts.ts';
-import type { SellerVatRegimeAtInstantSelection } from '../../shared/domain/seller-vat-regime-contracts.ts';
+import type { SellerVatRegimeAtInstantSelection } from '@app/tax-contracts/domain/seller-vat-regime-contracts';
 import { sellerVatRegimeAt } from './seller-vat-regime-timeline.ts';
 
 /** One #964 activation item: who resolves it, for which scope, and the rule it comes from. */

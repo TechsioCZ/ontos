@@ -18,9 +18,11 @@ import { recoverRetailPortalProfileBindingAction } from '../../src/actions/recov
 import { revokeRetailPortalProfileBindingAction } from '../../src/actions/revoke-retail-portal-profile-binding.action.ts';
 import { RetailPortalProfileBindingMutationPayloadSchema } from '../../shared/actions/retail-portal-profile-binding-mutation.ts';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import type { PurchasePurposeContextRequest } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
 import { sql } from 'drizzle-orm';
 import {
   Array as EffectArray,
+  ConfigProvider,
   Context,
   Deferred,
   Effect,
@@ -79,6 +81,10 @@ import {
   makeCommerceCustomerContextOwnerAuthorizationOverlay,
 } from '../../src/persistence/owner-authorization-overlay.ts';
 import { profilePersistenceServicesForTransaction } from '../../src/persistence/profile-persistence.ts';
+import { purchaseCurrencyPortForCandidates } from '../../src/services/purchase-currency-purchase-purpose-context.ts';
+import { purchasePurposeAuthorityForTransaction } from '../../src/services/purchase-purpose-context-production.ts';
+import { PurchaseCurrencyResolutionRequestSchema } from '../../shared/domain/purchase-currency-resolution.ts';
+import { unavailablePurchaseCurrencyDependency } from '../../shared/domain/purchase-currency-dependency.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 
 /*
@@ -212,6 +218,10 @@ const freshOwnerTransaction = Effect.fnUntraced(function* freshOwnerTransaction<
 
 const sorted = (values: readonly string[]) => EffectArray.sort(values, Order.String);
 const EFFECTIVE_AT = '2026-11-27T10:00:00.000Z';
+const PURCHASE_STOREFRONT = '40000000-0000-4000-8000-000000000001';
+const PURCHASE_MARKET = '50000000-0000-4000-8000-000000000001';
+const labelOf = (outcome: { readonly _tag: string }): string =>
+  'reason' in outcome ? [outcome._tag, String(outcome.reason)].join(':') : outcome._tag;
 const HISTORY = 'retail.history.read';
 const PROFILE = 'retail.profile.read';
 
@@ -586,6 +596,150 @@ it.live(
         });
         expect(yield* allows(first, HISTORY)).toBe(false);
         expect(yield* allows(first, PROFILE)).toBe(true);
+        // #1932: the two Cart codes are atomic grants of catalog revision v2, enrolled with the Binding and independent
+        // of each other, of the profile code and of the Repeat Order code. Revoking one leaves every other grant.
+        const cartRead = 'retail.cart.read';
+        const cartPrepare = 'retail.cart.prepare';
+        expect(baseline).toStrictEqual(expect.arrayContaining([cartRead, cartPrepare]));
+        expect(yield* allows(first, cartRead)).toBe(true);
+        expect(yield* allows(first, cartPrepare)).toBe(true);
+        // The purchase-purpose context of #1930 reads these same grants again at every use, from real persistence.
+        const purchaseScope = {
+          authMethod: 'system' as const,
+          correlationId: 'retail-cart-authority',
+          legalEntityId,
+          principalId: customer.principalId,
+          tenantId,
+          trustedStorefrontId: PURCHASE_STOREFRONT,
+        };
+        const claimFor = (operation: 'PREPARE' | 'READ'): PurchasePurposeContextRequest => ({
+          candidateDigest: 'a'.repeat(64),
+          operation,
+          purpose: 'PURCHASE',
+          scope: {
+            channelId: 'B2C',
+            holder: {
+              kind: 'PRINCIPAL',
+              principalId: customer.principalId,
+              purchasingSubject: { kind: 'RETAIL_PROFILE', profileResourceId: first.profileRef.resourceId },
+            },
+            marketId: PURCHASE_MARKET,
+            sellingLegalEntityId: legalEntityId,
+            storefrontId: PURCHASE_STOREFRONT,
+            tenantId,
+          },
+        });
+        const withAuthority = <Value, Failure>(
+          work: (authority: ReturnType<typeof purchasePurposeAuthorityForTransaction>) => Effect.Effect<Value, Failure>,
+        ) =>
+          owner((invoker) =>
+            work(
+              purchasePurposeAuthorityForTransaction(
+                invoker,
+                purchaseScope,
+                { legalEntityId, storefrontId: PURCHASE_STOREFRONT },
+                { verify: () => Effect.succeed('ELIGIBLE') },
+              ),
+            ),
+          );
+        const purchaseKey = ConfigProvider.layer(
+          ConfigProvider.fromUnknown({
+            ONTOS_PURCHASING_CONTEXT_KEY: Buffer.alloc(32, 6).toString('base64'),
+          }),
+        );
+        const issueContext = (operation: 'PREPARE' | 'READ') =>
+          withAuthority((authority) =>
+            authority.issue(claimFor(operation)).pipe(Effect.provide(NodeCrypto.layer)),
+          ).pipe(
+            Effect.provide(purchaseKey),
+            Effect.map((issued) => ('contextRef' in issued ? issued.contextRef : labelOf(issued))),
+          );
+        const verifyContext = (operation: 'PREPARE' | 'READ', contextRef: string) =>
+          withAuthority((authority) => authority.verify({ contextRef, request: claimFor(operation) })).pipe(
+            Effect.provide(purchaseKey),
+            Effect.map(labelOf),
+          );
+        const prepareContext = yield* issueContext('PREPARE');
+        const readContext = yield* issueContext('READ');
+        expect(prepareContext.startsWith('ccc:purchase:')).toBe(true);
+        expect(readContext.startsWith('ccc:purchase:')).toBe(true);
+        expect(yield* verifyContext('PREPARE', prepareContext)).toBe('PURCHASE_CONTEXT_VERIFIED');
+        // #1959: the Purchase Currency context of a candidate is this same verification, against the persisted grants.
+        const currencyContext = (contextRef: string) =>
+          withAuthority((authority) => {
+            const request = Schema.decodeUnknownSync(PurchaseCurrencyResolutionRequestSchema)({
+              contextRevision: contextRef,
+              purchasingContext: {
+                candidateDigest: 'a'.repeat(64),
+                channelId: 'B2C',
+                marketId: PURCHASE_MARKET,
+                sellingLegalEntityId: legalEntityId,
+                storefrontId: PURCHASE_STOREFRONT,
+                tenantId,
+              },
+              requestedAt: EFFECTIVE_AT,
+              subject: {
+                authorizationSubject: { kind: 'RETAIL' },
+                kind: 'PROFILE',
+                profileRef: first.profileRef,
+              },
+            });
+            return purchaseCurrencyPortForCandidates(authority, {
+              resolveCurrent: () =>
+                Effect.fail(unavailablePurchaseCurrencyDependency('purchasing_context_unavailable', 'cart')),
+            })
+              .resolveCurrent({
+                claimedContext: request.purchasingContext,
+                claimedContextRevision: request.contextRevision,
+                claimedSubject: request.subject,
+                observedAt: EFFECTIVE_AT,
+                scope: {
+                  legalEntityId,
+                  principalId: customer.principalId,
+                  storefrontId: PURCHASE_STOREFRONT,
+                  tenantId,
+                },
+              })
+              .pipe(
+                Effect.map(({ contextRevision }) => contextRevision),
+                Effect.catchTag('INCONSISTENT_CURRENCY_POLICY', () => Effect.succeed('REFUSED')),
+              );
+          }).pipe(Effect.provide(purchaseKey));
+        expect(yield* currencyContext(prepareContext)).toBe(prepareContext);
+        expect(yield* mutate('revoke', first, cartPrepare, { grantRevision: 1 })).toMatchObject({
+          outcome: 'PERMISSION_REVOKED',
+          permissionCode: cartPrepare,
+        });
+        expect(yield* allows(first, cartPrepare)).toBe(false);
+        expect(yield* allows(first, cartRead)).toBe(true);
+        expect(yield* allows(first, 'retail.repeat_order')).toBe(true);
+        // Revocation ends the issued context at its next use: refused against the persisted grants, never "verified".
+        expect(yield* verifyContext('PREPARE', prepareContext)).toBe(
+          'PURCHASE_CONTEXT_NOT_AUTHORIZED:PERMISSION_NOT_HELD',
+        );
+        expect(yield* currencyContext(prepareContext)).toBe('REFUSED');
+        expect(yield* verifyContext('READ', readContext)).toBe('PURCHASE_CONTEXT_VERIFIED');
+        expect(yield* allows(second, cartPrepare)).toBe(true);
+        expect(yield* mutate('revoke', first, cartRead, { grantRevision: 1 })).toMatchObject({
+          outcome: 'PERMISSION_REVOKED',
+          permissionCode: cartRead,
+        });
+        expect(yield* allows(first, cartRead)).toBe(false);
+        expect(yield* allows(first, cartPrepare)).toBe(false);
+        expect(yield* verifyContext('READ', readContext)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:PERMISSION_NOT_HELD');
+        // A grant returns only the code named, never its sibling.
+        expect(yield* mutate('grant', first, cartRead, { grantRevision: 2 })).toMatchObject({
+          outcome: 'PERMISSION_GRANTED',
+          permissionCode: cartRead,
+        });
+        expect(yield* allows(first, cartRead)).toBe(true);
+        expect(yield* allows(first, cartPrepare)).toBe(false);
+        expect(yield* mutate('grant', first, cartPrepare, { grantRevision: 2 })).toMatchObject({
+          outcome: 'PERMISSION_GRANTED',
+          permissionCode: cartPrepare,
+        });
+        // The re-granted prepare grant verifies the PREPARE context again, from the persisted grant.
+        expect(yield* verifyContext('PREPARE', prepareContext)).toBe('PURCHASE_CONTEXT_VERIFIED');
         // The Active binding alone opens no history (#1794).
         expect(yield* Effect.flip(historyRead(first))).toMatchObject({ code: 'read_permission_denied' });
         expect(yield* Effect.flip(historyRead(second))).toMatchObject({ code: 'read_handler_unavailable' });

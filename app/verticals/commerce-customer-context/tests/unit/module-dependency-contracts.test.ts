@@ -82,7 +82,7 @@ describe('Customer Context owner-authored dependency contracts', () => {
   it('declares four PriceGroup mutation calls and keeps Current resolution and empty definition batches conditional', () => {
     const requirements = commerceCustomerContextManifest.requirements?.operations;
     const priceGroup = requirements?.filter(({ provider }) => provider.moduleId === 'pricing.price-group-catalog');
-    expect(priceGroup).toHaveLength(5);
+    expect(priceGroup).toHaveLength(6);
     const current = priceGroup?.find(
       ({ key }) => key === 'commerce.customer-context.requirement.price-group-single-assignment',
     );
@@ -109,7 +109,17 @@ describe('Customer Context owner-authored dependency contracts', () => {
       });
     }
     expect(priceGroup?.some(({ entrypointKey }) => entrypointKey.includes('remove-'))).toBe(false);
-    expect(requirements?.some(({ provider }) => provider.moduleId === 'commerce.inventory')).toBe(false);
+    // The one approved Inventory edge (#1935, #1996): Current backend configuration, for the Inventory-qualified context only.
+    expect(
+      requirements
+        ?.filter(({ provider }) => provider.moduleId === 'commerce.inventory')
+        .map(({ entrypointKey, provider }) => [entrypointKey, provider.entrypointKey]),
+    ).toEqual([
+      [
+        'commerce.customer-context.api.inventory-qualified-context',
+        'commerce.inventory.api.inventory-backend-configuration-current',
+      ],
+    ]);
   });
 
   it('binds the two actual mounted reservation Actions and original reservation recovery without fabricating a provider', () => {

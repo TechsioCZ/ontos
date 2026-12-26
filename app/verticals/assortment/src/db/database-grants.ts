@@ -20,6 +20,7 @@ const ordinaryWriteTables = [
   // Ending and replacing a Binding append its End fact.
   'assortment_applicability_binding_end_facts',
   'assortment_decision_evidence',
+  'assortment_purchase_evidence_bindings',
   'assortment_rule_revisions',
 ] as const;
 
@@ -86,6 +87,13 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
       reason: 'Reads and governed mutations use immutable owner facts under sealed RLS.',
       table: `assortment.${table}`,
     })),
+    {
+      columns: { update: ['expires_at'] },
+      privileges: ['select', 'insert', 'update'],
+      reason:
+        "The customer's own admission of a Cart candidate is recorded once per key and its expiry moved on asking again, under sealed RLS.",
+      table: 'assortment.assortment_purchase_admissions',
+    },
     ...guestCoverageTables.map(({ reason, table }) => ({
       privileges: ['select', 'insert'] as const,
       reason,

@@ -36,6 +36,7 @@ export {
   defineReadResourcePermission,
 } from '../reads/definition.ts';
 export { OperationContextUnavailable } from '../operations/operation-context-unavailable.ts';
+export { OperationContextDenied } from '../operations/operation-context-denied.ts';
 export { defineVerticalRuntimeRegistration } from '../modules/runtime-registration.ts';
 export {
   ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,

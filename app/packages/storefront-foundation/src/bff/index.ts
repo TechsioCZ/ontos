@@ -7,11 +7,18 @@ export {
   readCookies,
   setCookie,
   setScriptReadableCookie,
+  withCookie,
 } from './cookies.ts';
 export type { CookieRead } from './cookies.ts';
 export { CSRF_TOKEN_LIFETIME, CsrfTokens } from './csrf-token.ts';
 export type { CsrfBinding, CsrfTokensService } from './csrf-token.ts';
-export { CustomerSessionPort, isSessionReference, sessionOfCookie } from './customer-session.ts';
+export {
+  CustomerSessionPort,
+  isSessionReference,
+  sessionOfCookie,
+  withCustomerSession,
+  withoutCustomerSession,
+} from './customer-session.ts';
 export type { CustomerSessionService } from './customer-session.ts';
 export {
   chooseMarket,
@@ -51,7 +58,8 @@ export type { GateDecision, GateRequest, MandatoryReadFailure, ReleaseGateOption
 export { buildRequestContext, hostOfRequest } from './request-context.ts';
 export type { RequestContextInput, ResolvedAddress } from './request-context.ts';
 export { RequestContextRefusedError } from './request-context-refused-error.ts';
-export { CSRF_COOKIE, CUSTOMER_SESSION_COOKIE } from './cookie-names.ts';
+export { CSRF_COOKIE, CUSTOMER_SESSION_COOKIE, GUEST_SESSION_COOKIE } from './cookie-names.ts';
+export { guestSessionOfCookie, withGuestSession } from './guest-session.ts';
 export { CSRF_HEADER, csrfBindingOf, GuardRefusalSchema, guardStateChange } from './request-guard.ts';
 export type { GuardRefusal, GuardVerdict } from './request-guard.ts';
 export {

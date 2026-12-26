@@ -18,6 +18,7 @@
     "test:unit": "rstest --project unit"
   },
   "dependencies": {
+    "@app/assortment-contracts": "workspace:*",
     "@app/assortment-storefront-contracts": "workspace:*",
     "@app/availability-contracts": "workspace:*",
     "@app/catalog-customer-product-contracts": "workspace:*",
@@ -32,6 +33,7 @@
     "@app/payment-term-catalog-contracts": "workspace:*",
     "@app/pricing-contracts": "workspace:*",
     "@app/privacy-contracts": "workspace:*",
+    "@app/promotion-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@app/storefront-registry-contracts": "workspace:*",
     "@app/storefront-url-contracts": "workspace:*",
@@ -43,7 +45,8 @@
     "@modern-js/plugin-bff-extensions": "catalog:ultramodern",
     "@module-federation/runtime": "npm:@bleedingdev/mf-runtime@2.9.5",
     "effect": "4.2.1",
-    "@app/tax-contracts": "workspace:*"
+    "@app/tax-contracts": "workspace:*",
+    "@app/commerce-cart-contracts": "workspace:*"
   },
   "devDependencies": {
     "@modern-js/app-tools": "catalog:ultramodern",

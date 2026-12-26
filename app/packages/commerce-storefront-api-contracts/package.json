@@ -46,6 +46,8 @@
     "./counterparty-invitation-detail": "./src/counterparty-invitation-detail.ts",
     "./invitation-acceptance": "./src/invitation-acceptance.ts",
     "./invoices": "./src/invoices.ts",
+    "./carts": "./src/carts.ts",
+    "./cart-changes": "./src/cart-changes.ts",
     "./product-content": "./src/product-content.ts",
     "./retail-consent-change": "./src/retail-consent-change.ts",
     "./retail-consents": "./src/retail-consents.ts",

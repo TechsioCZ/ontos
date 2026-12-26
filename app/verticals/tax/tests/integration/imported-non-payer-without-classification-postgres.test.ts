@@ -47,9 +47,9 @@ import {
   TaxEvaluationResponseSchema,
   TaxEvaluationUnavailableProblemSchema,
 } from '../../shared/apis/tax-evaluation.ts';
-import { TaxEvaluationEvidenceSchema } from '../../shared/domain/tax-evaluation-contracts.ts';
-import { SellerNotVatPayerTreatmentSchema } from '../../shared/domain/tax-kernel/tax-treatment.ts';
-import { TaxOutcomeSuccessSchema } from '../../shared/domain/tax-kernel/tax-outcome.ts';
+import { TaxEvaluationEvidenceSchema } from '@app/tax-contracts/domain/tax-evaluation-contracts';
+import { SellerNotVatPayerTreatmentSchema } from '@app/tax-contracts/domain/tax-kernel/tax-treatment';
+import { TaxOutcomeSuccessSchema } from '@app/tax-contracts/domain/tax-kernel/tax-outcome';
 import { handleFinalizeOrderTax } from '../../src/actions/finalize-order-tax.action.ts';
 import { handleImportSellerVatRegimeDeclarations } from '../../src/actions/import-seller-vat-regime-declarations.action.ts';
 import { executeTaxEvaluationWithAuthorization } from '../../src/api/tax-evaluation-client.ts';

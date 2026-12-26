@@ -5,7 +5,7 @@ import type {
   TaxDecision,
   TaxDecisionUnit,
   TaxableBasisInterpretation,
-} from '../../shared/domain/tax-kernel/tax-decision.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-decision';
 import {
   NonNegativeTaxExactRationalSchema,
   ONE_TAX_EXACT_RATIONAL,
@@ -16,16 +16,16 @@ import {
   subtractTaxExactRationals,
   sumTaxExactRationals,
   taxExactFractionOfPercent,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import type {
   NonNegativeTaxExactRational,
   TaxExactRational,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { TaxAmountBasis } from '../../shared/domain/tax-kernel/taxable-basis.ts';
-import { publishedTaxAmountRoundedHalfUp } from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { TaxAmountBasis } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
+import { publishedTaxAmountRoundedHalfUp } from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
 import type { TaxDecisionTreatment } from './tax-treatment.ts';
-import { exactValueOf } from '../../shared/domain/tax-kernel/tax-rounding.ts';
-import type { TaxRoundingPolicy, TaxUnitRoundingEvidence } from '../../shared/domain/tax-kernel/tax-rounding.ts';
+import { exactValueOf } from '@app/tax-contracts/domain/tax-kernel/tax-rounding';
+import type { TaxRoundingPolicy, TaxUnitRoundingEvidence } from '@app/tax-contracts/domain/tax-kernel/tax-rounding';
 
 /**
  * Exact § 37 písm. b) VAT of one amount at the given rate, respecting its explicit amount basis (PO decision D3 on
@@ -102,8 +102,11 @@ export const amountInBasis = (
     Match.exhaustive,
   );
 
-export { TaxRoundingPolicySchema, TaxUnitRoundingEvidenceSchema } from '../../shared/domain/tax-kernel/tax-rounding.ts';
-export type { TaxRoundingPolicy, TaxUnitRoundingEvidence } from '../../shared/domain/tax-kernel/tax-rounding.ts';
+export {
+  TaxRoundingPolicySchema,
+  TaxUnitRoundingEvidenceSchema,
+} from '@app/tax-contracts/domain/tax-kernel/tax-rounding';
+export type { TaxRoundingPolicy, TaxUnitRoundingEvidence } from '@app/tax-contracts/domain/tax-kernel/tax-rounding';
 
 /** Launch CZ Tax Rounding policy revision 1: 0.01 CZK, ROUND_HALF_UP, once per Taxable Supply Unit (#935 F20-F24). */
 export const LAUNCH_CZK_TAX_ROUNDING_POLICY: TaxRoundingPolicy = {

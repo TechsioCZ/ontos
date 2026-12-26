@@ -853,7 +853,7 @@ export const renderActionHttpClient = (
 ${payloadDiscriminator.values
   .toSorted((left, right) => left.localeCompare(right))
   .map((discriminatorValue) => {
-    const payloadBinding = `${toCamelCase(discriminatorValue.toLowerCase())}Payload`;
+    const payloadBinding = `${toCamelCase(discriminatorValue.toLowerCase().replaceAll('_', '-'))}Payload`;
     return `      Match.when({ ${payloadDiscriminator.key}: '${discriminatorValue}' }, (${payloadBinding}) =>
         client.${value}Action.execute({ payload: ${payloadBinding} }),
       ),`;

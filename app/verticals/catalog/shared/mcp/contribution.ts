@@ -687,6 +687,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
       },
     },
     'guest-product-classification': 'hidden',
+    'historical-selection-equivalence': 'hidden',
     'import-source-assertion-recovery': 'hidden',
     'list-product-categories': {
       title: {

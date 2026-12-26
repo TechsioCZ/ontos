@@ -33,7 +33,7 @@ import {
 } from '../../shared/actions/order-tax-finalization.ts';
 import { FinalOrderTaxRequestSchema, FinalOrderTaxResponseSchema } from '../../shared/apis/final-order-tax.ts';
 import { TaxGovernanceAuditEvidenceSchema, TaxGovernanceConflict } from '../../shared/domain/tax-governance-errors.ts';
-import { SellerNotVatPayerTreatmentSchema } from '../../shared/domain/tax-kernel/tax-treatment.ts';
+import { SellerNotVatPayerTreatmentSchema } from '@app/tax-contracts/domain/tax-kernel/tax-treatment';
 import { handleFinalizeOrderTax } from '../../src/actions/finalize-order-tax.action.ts';
 import { readFinalOrderTax } from '../../src/api/final-order-tax.read.ts';
 import type { FinalizeOrderTaxResult } from '../../shared/actions/order-tax-finalization.ts';
@@ -44,13 +44,13 @@ import {
 import {
   CorrectTaxRuleRevisionPayloadSchema,
   CreateTaxRulePayloadSchema,
-} from '../../shared/actions/tax-governance.ts';
+} from '@app/tax-contracts/actions/tax-governance';
 import {
   TaxRuleMissingSchema,
   TaxCaseUnsupportedSchema,
   TaxNonSuccessOutcomeSchema,
   TaxStateIndeterminateSchema,
-} from '../../shared/domain/tax-kernel/tax-non-success-outcome.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-non-success-outcome';
 import {
   taxOrderTaxFinalizations,
   taxRelations,

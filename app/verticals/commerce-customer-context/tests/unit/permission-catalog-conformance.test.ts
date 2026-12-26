@@ -94,6 +94,8 @@ describe('Retail Portal Permission catalog conformance (#332)', () => {
         ['retail.address_book.manage', 'commerce.customer-context.address-book', 'sensitive'],
         ['retail.history.read', 'commerce.customer-context.history', 'sensitive'],
         ['retail.repeat_order', 'commerce.cart', 'standard'],
+        ['retail.cart.read', 'commerce.cart', 'sensitive'],
+        ['retail.cart.prepare', 'commerce.cart', 'standard'],
         ['retail.aftercare.read', 'commerce.claims', 'sensitive'],
         ['retail.claim.create', 'commerce.claims', 'sensitive'],
         ['retail.consent.manage', 'privacy.core', 'critical'],
@@ -107,6 +109,12 @@ describe('Retail Portal Permission catalog conformance (#332)', () => {
       RETAIL_PORTAL_PERMISSION_CATALOG.flatMap(({ code, protectedEntrypoints }) =>
         protectedEntrypoints.length === 0 ? [code] : [],
       ).toSorted(),
-    ).toEqual(['retail.aftercare.read', 'retail.claim.create', 'retail.notifications.manage']);
+    ).toEqual([
+      'retail.aftercare.read',
+      'retail.cart.prepare',
+      'retail.cart.read',
+      'retail.claim.create',
+      'retail.notifications.manage',
+    ]);
   });
 });

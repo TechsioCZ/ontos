@@ -2,7 +2,7 @@ import { DateTime, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { FrozenOrderCandidateSchema } from '../../shared/actions/order-tax-finalization.ts';
-import { OrderCommitmentTimeSchema } from '../../shared/domain/tax-kernel/tax-time.ts';
+import { OrderCommitmentTimeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 import { finalEvaluationRequest, orderTaxIntentFingerprint } from '../../src/domain/order-tax-finalization.ts';
 import { taxMeaningFingerprint } from '../../src/services/tax-governance-fingerprint.ts';
 import { occurrenceInput, purchaseBindingInput } from './tax-domain-fixtures.ts';

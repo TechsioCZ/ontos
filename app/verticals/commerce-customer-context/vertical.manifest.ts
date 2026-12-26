@@ -154,11 +154,15 @@ import { GuestPaymentTermsResolutionApi } from './shared/apis/guest-payment-term
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
 import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-discovery-context.read.ts';
+import { InventoryQualifiedContextApi } from '@app/commerce-customer-context-contracts/inventory-qualified-context';
+import { inventoryQualifiedContextRead } from './src/api/inventory-qualified-context.read.ts';
 import { InvoiceRecipientResolutionApi } from './shared/apis/invoice-recipient-resolution.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { issueGuestSessionAction } from './src/actions/issue-guest-session.action.ts';
 import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
 import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
+import { IssuePurchasePurposeContextApi } from '@app/commerce-customer-context-contracts/issue-purchase-purpose-context';
+import { issuePurchasePurposeContextRead } from './src/api/issue-purchase-purpose-context.read.ts';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { MarketBootstrapPolicyCurrentApi } from './shared/apis/market-bootstrap-policy-current.ts';
@@ -209,12 +213,18 @@ import { PurchaseCurrencyPolicyCurrentApi } from './shared/apis/purchase-currenc
 import { purchaseCurrencyPolicyResourceDescriptor } from './shared/resources/purchase-currency-policy.ts';
 import { PurchaseCurrencyResolutionApi } from './shared/apis/purchase-currency-resolution.ts';
 import { purchaseCurrencyResolutionRead } from './src/api/purchase-currency-resolution.read.ts';
+import { PurchaseCustomerGroupMembershipSetApi } from './shared/apis/purchase-customer-group-membership-set.ts';
+import { purchaseCustomerGroupMembershipSetRead } from './src/api/purchase-customer-group-membership-set.read.ts';
 import { PurchaseLimitEvaluationApi } from './shared/apis/purchase-limit-evaluation.ts';
 import { PurchaseLimitPolicyReadApi } from './shared/apis/purchase-limit-policy-read.ts';
 import { purchaseLimitPolicyResourceDescriptor } from './shared/resources/purchase-limit-policy.ts';
+import { PurchasePriceGroupResolutionApi } from './shared/apis/purchase-price-group-resolution.ts';
+import { purchasePriceGroupResolutionRead } from './src/api/purchase-price-group-resolution.read.ts';
 import { PurchaseProposalBasisApi } from './shared/apis/purchase-proposal-basis.ts';
 import { purchaseProposalBasisResourceDescriptor } from './shared/resources/purchase-proposal-basis.ts';
 import { purchaseProposalRevisionResourceDescriptor } from './shared/resources/purchase-proposal-revision.ts';
+import { PurchasePurposePurchasingContextApi } from './shared/apis/purchase-purpose-purchasing-context.ts';
+import { purchasePurposePurchasingContextRead } from './src/api/purchase-purpose-purchasing-context.read.ts';
 import { PurchasingContextResolutionApi } from '@app/commerce-customer-context-contracts/purchasing-context-resolution';
 import { purchasingContextResolutionRead } from './src/api/purchasing-context-resolution.read.ts';
 import { reactivateCustomerGroupAction } from './src/actions/reactivate-customer-group.action.ts';
@@ -267,8 +277,8 @@ import { SavedAddressSourceBindingsApi } from '@app/commerce-customer-context-co
 import { savedAddressSourceBindingsRead } from './src/api/saved-address-source-bindings.read.ts';
 import { SavedAddressSourceReceiptApi } from './shared/apis/saved-address-source-receipt.ts';
 import { savedAddressSourceReceiptRead } from './src/api/saved-address-source-receipt.read.ts';
-import { SetCustomerProfileNoteActionApi } from './shared/apis/set-customer-profile-note-action.ts';
 import { setCustomerProfileNoteAction } from './src/actions/set-customer-profile-note.action.ts';
+import { SetCustomerProfileNoteActionApi } from './shared/apis/set-customer-profile-note-action.ts';
 import { setDefaultBillingAddressAction } from './src/actions/set-default-billing-address.action.ts';
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
 import { SignedInStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
@@ -284,8 +294,16 @@ import { terminatePortalEnrollmentAction } from './src/actions/terminate-portal-
 import { triggerPurchaseApprovalAction } from './src/actions/trigger-purchase-approval.action.ts';
 import { updateCustomerGroupAction } from './src/actions/update-customer-group.action.ts';
 import { updateSavedAddressAction } from './src/actions/update-saved-address.action.ts';
+import { VerifyCurrencyEvidenceApi } from '@app/commerce-customer-context-contracts/verify-currency-evidence';
+import { verifyCurrencyEvidenceRead } from './src/api/verify-currency-evidence.read.ts';
 import { VerifyEffectiveCustomerGroupMembershipSetV1Api } from './shared/apis/verify-effective-customer-group-membership-set-v1.ts';
 import { verifyEffectiveCustomerGroupMembershipSetV1Read } from './src/api/verify-effective-customer-group-membership-set-v1.read.ts';
+import { VerifyPaymentTermsEvidenceApi } from '@app/commerce-customer-context-contracts/verify-payment-terms-evidence';
+import { verifyPaymentTermsEvidenceRead } from './src/api/verify-payment-terms-evidence.read.ts';
+import { VerifyPurchasePurposeContextApi } from '@app/commerce-customer-context-contracts/verify-purchase-purpose-context';
+import { verifyPurchasePurposeContextRead } from './src/api/verify-purchase-purpose-context.read.ts';
+import { VerifyQuantityEvidenceApi } from '@app/commerce-customer-context-contracts/verify-quantity-evidence';
+import { verifyQuantityEvidenceRead } from './src/api/verify-quantity-evidence.read.ts';
 import { VerifyRetailPurchasingSubjectCurrentV1Api } from './shared/apis/verify-retail-purchasing-subject-current-v1.ts';
 // </generated-module-manifest-imports>
 import {
@@ -350,6 +368,15 @@ const guestDiscoveryCondition = 'commerce.customer-context.condition.guest-store
 const signedInDiscoveryCondition = 'commerce.customer-context.condition.signed-in-storefront-discovery';
 const marketEligibleTuplesEntrypoint = 'commerce.market-catalog.api.eligible-market-tuples';
 const marketResolveEntrypoint = 'commerce.market-catalog.api.resolve-commerce-market';
+const inventoryQualifiedContextConfigurationCondition =
+  'commerce.customer-context.condition.inventory-qualified-context-customer-configuration';
+const purchasePurposeMarketCondition = 'commerce.customer-context.condition.purchase-purpose-market-eligible';
+/** A signed-in holder's context is issued on the sealed Market reference of the same request: only a Guest asks Market. */
+const issuePurchasePurposeGuestMarketCondition =
+  'commerce.customer-context.condition.issue-purchase-purpose-market-guest-only';
+const marketSelectionCurrentEvidence = 'commerce.customer-context.evidence.market.selection-current';
+const marketTrustedStorefrontEvidence = 'commerce.customer-context.evidence.market.trusted-storefront';
+const purchasePurposeMarketEvidence = [marketSelectionCurrentEvidence, marketTrustedStorefrontEvidence];
 const storefrontContextMarketCondition = 'commerce.customer-context.condition.storefront-purchasing-context-market';
 const partyAddressCurrentEvidence = 'commerce.customer-context.evidence.address.party-origin-current';
 const partyAddressSourceIdentityEvidence = 'commerce.customer-context.evidence.address.source-identity-and-revision';
@@ -541,7 +568,9 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'guest-discovery-slice-basis': GuestDiscoverySliceBasisApi,
       'guest-payment-terms-resolution': GuestPaymentTermsResolutionApi,
       'guest-storefront-discovery-context': GuestStorefrontDiscoveryContextApi,
+      'inventory-qualified-context': InventoryQualifiedContextApi,
       'invoice-recipient-resolution': InvoiceRecipientResolutionApi,
+      'issue-purchase-purpose-context': IssuePurchasePurposeContextApi,
       'issue-storefront-discovery-proof': IssueStorefrontDiscoveryProofApi,
       'market-affected-use-assessment': MarketAffectedUseAssessmentApi,
       'market-bootstrap-policy-current': MarketBootstrapPolicyCurrentApi,
@@ -568,9 +597,12 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'public-minimum-quantity': PublicMinimumQuantityApi,
       'purchase-currency-policy-current': PurchaseCurrencyPolicyCurrentApi,
       'purchase-currency-resolution': PurchaseCurrencyResolutionApi,
+      'purchase-customer-group-membership-set': PurchaseCustomerGroupMembershipSetApi,
       'purchase-limit-evaluation': PurchaseLimitEvaluationApi,
       'purchase-limit-policy-read': PurchaseLimitPolicyReadApi,
+      'purchase-price-group-resolution': PurchasePriceGroupResolutionApi,
       'purchase-proposal-basis': PurchaseProposalBasisApi,
+      'purchase-purpose-purchasing-context': PurchasePurposePurchasingContextApi,
       'purchasing-context-resolution': PurchasingContextResolutionApi,
       'remove-saved-address-action': RemoveSavedAddressActionApi,
       'repeat-order-preparation': RepeatOrderPreparationApi,
@@ -595,7 +627,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'storefront-purchasing-context': StorefrontPurchasingContextApi,
       'update-customer-group-action': UpdateCustomerGroupActionApi,
       'update-saved-address-action': UpdateSavedAddressActionApi,
+      'verify-currency-evidence': VerifyCurrencyEvidenceApi,
       'verify-effective-customer-group-membership-set-v1': VerifyEffectiveCustomerGroupMembershipSetV1Api,
+      'verify-payment-terms-evidence': VerifyPaymentTermsEvidenceApi,
+      'verify-purchase-purpose-context': VerifyPurchasePurposeContextApi,
+      'verify-quantity-evidence': VerifyQuantityEvidenceApi,
       'verify-retail-purchasing-subject-current-v1': VerifyRetailPurchasingSubjectCurrentV1Api,
       // </generated-module-manifest-apis>
     },
@@ -650,11 +686,6 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'change-customer-profile-ico-action',
         operationKey: 'changeCustomerProfileIcoAction.execute',
         registration: changeCustomerProfileIcoAction,
-      },
-      {
-        apiKey: 'set-customer-profile-note-action',
-        operationKey: 'setCustomerProfileNoteAction.execute',
-        registration: setCustomerProfileNoteAction,
       },
       {
         apiKey: 'change-organization-customer-profile-ico-action',
@@ -792,6 +823,16 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: issueStorefrontDiscoveryProofRead,
       },
       {
+        apiKey: 'inventory-qualified-context',
+        operationKey: 'inventoryQualifiedContext.execute',
+        registration: inventoryQualifiedContextRead,
+      },
+      {
+        apiKey: 'issue-purchase-purpose-context',
+        operationKey: 'issuePurchasePurposeContext.execute',
+        registration: issuePurchasePurposeContextRead,
+      },
+      {
         apiKey: 'market-affected-use-assessment',
         operationKey: 'marketAffectedUseAssessment.execute',
         registration: marketAffectedUseAssessmentRead,
@@ -872,6 +913,21 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: publicMinimumQuantityRead,
       },
       {
+        apiKey: 'purchase-customer-group-membership-set',
+        operationKey: 'purchaseCustomerGroupMembershipSet.execute',
+        registration: purchaseCustomerGroupMembershipSetRead,
+      },
+      {
+        apiKey: 'purchase-price-group-resolution',
+        operationKey: 'purchasePriceGroupResolution.execute',
+        registration: purchasePriceGroupResolutionRead,
+      },
+      {
+        apiKey: 'purchase-purpose-purchasing-context',
+        operationKey: 'purchasePurposePurchasingContext.execute',
+        registration: purchasePurposePurchasingContextRead,
+      },
+      {
         apiKey: 'purchasing-context-resolution',
         operationKey: 'purchasingContextResolution.execute',
         registration: purchasingContextResolutionRead,
@@ -917,6 +973,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: signedInStorefrontDiscoveryContextRead,
       },
       {
+        apiKey: 'set-customer-profile-note-action',
+        operationKey: 'setCustomerProfileNoteAction.execute',
+        registration: setCustomerProfileNoteAction,
+      },
+      {
         apiKey: 'source-profile-subject',
         operationKey: 'sourceProfileSubject.execute',
         registration: sourceProfileSubjectRead,
@@ -937,9 +998,29 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: updateSavedAddressAction,
       },
       {
+        apiKey: 'verify-currency-evidence',
+        operationKey: 'verifyCurrencyEvidence.execute',
+        registration: verifyCurrencyEvidenceRead,
+      },
+      {
         apiKey: 'verify-effective-customer-group-membership-set-v1',
         operationKey: 'verifyEffectiveCustomerGroupMembershipSetV1.execute',
         registration: verifyEffectiveCustomerGroupMembershipSetV1Read,
+      },
+      {
+        apiKey: 'verify-payment-terms-evidence',
+        operationKey: 'verifyPaymentTermsEvidence.execute',
+        registration: verifyPaymentTermsEvidenceRead,
+      },
+      {
+        apiKey: 'verify-purchase-purpose-context',
+        operationKey: 'verifyPurchasePurposeContext.execute',
+        registration: verifyPurchasePurposeContextRead,
+      },
+      {
+        apiKey: 'verify-quantity-evidence',
+        operationKey: 'verifyQuantityEvidence.execute',
+        registration: verifyQuantityEvidenceRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -1814,7 +1895,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         entrypointKey: marketBootstrapResolutionRead.descriptor.entrypoint.entrypointKey,
         evidence: [
           'commerce.customer-context.evidence.market.eligible-tuples-current',
-          'commerce.customer-context.evidence.market.trusted-storefront',
+          marketTrustedStorefrontEvidence,
         ],
         key: 'commerce.customer-context.requirement.bootstrap-eligible',
         provider: {
@@ -1830,7 +1911,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         condition: 'commerce.customer-context.condition.bootstrap-owner-resolution-required',
         entrypointKey: marketBootstrapResolutionRead.descriptor.entrypoint.entrypointKey,
         evidence: [
-          'commerce.customer-context.evidence.market.selection-current',
+          marketSelectionCurrentEvidence,
           'commerce.customer-context.evidence.market.bootstrap-policy-current',
         ],
         key: 'commerce.customer-context.requirement.bootstrap-resolve',
@@ -1959,13 +2040,46 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         },
       },
       {
+        condition: purchasePurposeMarketCondition,
+        entrypointKey: purchaseCurrencyResolutionRead.descriptor.entrypoint.entrypointKey,
+        evidence: purchasePurposeMarketEvidence,
+        key: 'commerce.customer-context.requirement.purchase-currency-purchase-purpose-market',
+        provider: {
+          entrypointKey: marketResolveEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: 'commerce.customer-context.condition.quantity-resolution-requires-catalog-preparation',
+        entrypointKey: 'commerce.customer-context.api.commerce-quantity-resolution',
+        evidence: ['commerce.customer-context.evidence.quantity.catalog-selection-current'],
+        key: 'commerce.customer-context.requirement.commerce-quantity-resolution-catalog',
+        provider: {
+          entrypointKey: 'commerce.catalog.api.quantity-preparation',
+          moduleId: 'commerce.catalog',
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: purchasePurposeMarketCondition,
+        entrypointKey: 'commerce.customer-context.api.commerce-quantity-resolution',
+        evidence: purchasePurposeMarketEvidence,
+        key: 'commerce.customer-context.requirement.commerce-quantity-resolution-purchase-purpose-market',
+        provider: {
+          entrypointKey: marketResolveEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
         // The storefront workload is relayed as itself with its company, as the Market bootstrap relays it.
         callers: [{ kind: 'person', legalEntityScope: 'subject' }],
         condition: storefrontContextMarketCondition,
         entrypointKey: storefrontPurchasingContextRead.descriptor.entrypoint.entrypointKey,
         evidence: [
           'commerce.customer-context.evidence.market.eligible-tuples-current',
-          'commerce.customer-context.evidence.market.trusted-storefront',
+          marketTrustedStorefrontEvidence,
         ],
         key: 'commerce.customer-context.requirement.storefront-context-eligible',
         provider: {
@@ -1979,10 +2093,152 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         condition: storefrontContextMarketCondition,
         entrypointKey: storefrontPurchasingContextRead.descriptor.entrypoint.entrypointKey,
         evidence: [
-          'commerce.customer-context.evidence.market.selection-current',
+          marketSelectionCurrentEvidence,
           'commerce.customer-context.evidence.market.bootstrap-policy-current',
         ],
         key: 'commerce.customer-context.requirement.storefront-context-resolve',
+        provider: {
+          entrypointKey: marketResolveEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: purchasePurposeMarketCondition,
+        entrypointKey: paymentTermsResolutionRead.descriptor.entrypoint.entrypointKey,
+        evidence: purchasePurposeMarketEvidence,
+        key: 'commerce.customer-context.requirement.payment-terms-resolution-purchase-purpose-market',
+        provider: {
+          entrypointKey: marketResolveEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: purchasePurposeMarketCondition,
+        entrypointKey: guestPaymentTermsResolutionRead.descriptor.entrypoint.entrypointKey,
+        evidence: purchasePurposeMarketEvidence,
+        key: 'commerce.customer-context.requirement.guest-payment-terms-resolution-purchase-purpose-market',
+        provider: {
+          entrypointKey: marketResolveEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: purchasePurposeMarketCondition,
+        entrypointKey: inventoryQualifiedContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: purchasePurposeMarketEvidence,
+        key: 'commerce.customer-context.requirement.inventory-qualified-context-market',
+        provider: {
+          entrypointKey: marketResolveEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        // The Customer Configuration of the Tenant is Inventory's Current backend configuration; Tenant-wide, no company.
+        callers: [{ kind: 'person', legalEntityScope: 'tenant' }],
+        condition: inventoryQualifiedContextConfigurationCondition,
+        entrypointKey: inventoryQualifiedContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.inventory.backend-configuration.read'],
+        key: 'commerce.customer-context.requirement.inventory-qualified-context-backend-configuration',
+        provider: {
+          entrypointKey: 'commerce.inventory.api.inventory-backend-configuration-current',
+          moduleId: 'commerce.inventory',
+          schemaVersion: '1',
+        },
+      },
+      {
+        // The requester is relayed as itself, as the display context relays it: the Market owner decides under the
+        // rights of the customer (or the Storefront workload for a Guest) the context is issued to.
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: issuePurchasePurposeGuestMarketCondition,
+        entrypointKey: issuePurchasePurposeContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: purchasePurposeMarketEvidence,
+        key: 'commerce.customer-context.requirement.issue-purchase-purpose-market',
+        provider: {
+          entrypointKey: marketResolveEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        // The requester (Assortment, for the storefront client) is relayed as itself: the Market owner decides under the
+        // rights of the holder the verified context names (E29 Q2).
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: purchasePurposeMarketCondition,
+        entrypointKey: purchaseCustomerGroupMembershipSetRead.descriptor.entrypoint.entrypointKey,
+        evidence: purchasePurposeMarketEvidence,
+        key: 'commerce.customer-context.requirement.purchase-customer-group-membership-set-market',
+        provider: {
+          entrypointKey: marketResolveEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        // The requester (Pricing, for the storefront client) is relayed as itself, as for the verification Read.
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: purchasePurposeMarketCondition,
+        entrypointKey: purchasePriceGroupResolutionRead.descriptor.entrypoint.entrypointKey,
+        evidence: purchasePurposeMarketEvidence,
+        key: 'commerce.customer-context.requirement.purchase-price-group-market',
+        provider: {
+          entrypointKey: marketResolveEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        // As the staff resolution: a person or a system requester is relayed as itself; a verified workload calls as
+        // this module under the Catalog's compatibility declaration. Both carry a tenant-only credential.
+        callers: [
+          { kind: 'person', legalEntityScope: 'tenant' },
+          {
+            declarationKey: 'pricing.price-group-catalog.price-group.read.compatibility',
+            kind: 'registered',
+            legalEntityScope: 'tenant',
+            pinPrincipal: false,
+          },
+        ],
+        condition: 'commerce.customer-context.condition.complete-current-single-price-group-assignment',
+        entrypointKey: purchasePriceGroupResolutionRead.descriptor.entrypoint.entrypointKey,
+        evidence: [
+          'commerce.customer-context.evidence.price-group.complete-current-assignment-set',
+          'commerce.customer-context.evidence.price-group.exact-single-catalog-definition',
+        ],
+        key: 'commerce.customer-context.requirement.purchase-price-group-single-assignment',
+        provider: {
+          entrypointKey: priceGroupCompatibilityEntrypoint,
+          moduleId: priceGroupCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        // The requester is relayed as itself, as the display context relays it: the Market owner decides under the
+        // rights of the customer (or the Storefront workload for a Guest) the context is issued to.
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: purchasePurposeMarketCondition,
+        entrypointKey: verifyPurchasePurposeContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: purchasePurposeMarketEvidence,
+        key: 'commerce.customer-context.requirement.verify-purchase-purpose-market',
+        provider: {
+          entrypointKey: marketResolveEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        // The requester is relayed as itself, as for the verification Read this one repeats for its own answer.
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: purchasePurposeMarketCondition,
+        entrypointKey: purchasePurposePurchasingContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: purchasePurposeMarketEvidence,
+        key: 'commerce.customer-context.requirement.purchase-purpose-purchasing-context-market',
         provider: {
           entrypointKey: marketResolveEntrypoint,
           moduleId: marketCatalogModuleId,

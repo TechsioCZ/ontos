@@ -166,6 +166,7 @@ import { gtinCurrentReadApiLive } from './gtin-current-read-server.ts';
 import { gtinHistoryReadApiLive } from './gtin-history-read-server.ts';
 import { counterpartyClassificationFenceReadApiLive } from './counterparty-classification-fence-read-server.ts';
 import { guestProductClassificationReadApiLive } from './guest-product-classification-read-server.ts';
+import { historicalSelectionEquivalenceReadApiLive } from './historical-selection-equivalence-read-server.ts';
 import { importSourceAssertionActionApiLive } from './import-source-assertion-action-server.ts';
 import { importSourceAssertionRecoveryReadApiLive } from './import-source-assertion-recovery-read-server.ts';
 import { listProductCategoriesReadApiLive } from './list-product-categories-read-server.ts';
@@ -597,6 +598,7 @@ export const makeCatalogApiRuntime = (
     gtinHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     counterpartyClassificationFenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestProductClassificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    historicalSelectionEquivalenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     importSourceAssertionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     importSourceAssertionRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     listProductCategoriesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

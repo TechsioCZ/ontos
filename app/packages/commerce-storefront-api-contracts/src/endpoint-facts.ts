@@ -118,6 +118,8 @@ const accessChangeCodes = [
 ] as const satisfies readonly StorefrontProblemCode[];
 
 export const CUSTOMER_CONTEXT = 'commerce.customer-context';
+export const COMMERCE_CART = 'commerce.cart';
+export const PROMOTION = 'commerce.promotion';
 const CURRENT_APPLICATION = 'commerce.storefront-registry.api.current-storefront-application';
 export const PRODUCT_LISTING = 'commerce.assortment.api.storefront-product-listing';
 export const CATALOG_PRODUCT_PAGE = 'commerce.catalog.api.customer-product-page';
@@ -129,6 +131,22 @@ export const CUSTOMER_PURCHASING_CONTEXT = 'commerce.customer-context.api.custom
 export const QUANTITY_PREPARATION = 'commerce.catalog.api.quantity-preparation';
 export const PRICING_ALTERNATIVES = 'commerce.pricing.api.current-pricing-alternatives';
 export const PRICING_DECISION = 'commerce.pricing.api.current-pricing-decision';
+/** The first-hop owner operations of one Cart candidate (ADR-0041): each owner issues evidence bound to the candidate digest. */
+export const ASSORTMENT_ISSUE_PURCHASE = 'commerce.assortment.api.issue-purchase-eligibility';
+export const PRICING_PURCHASE = 'commerce.pricing.api.purchase-purpose-pricing';
+/** The customer's own entry at each owner that decides for the signed-in customer (E29 Q2): one admission Read per owner. */
+export const PURCHASE_ADMISSIONS = [
+  'commerce.assortment.api.admit-purchase-candidate',
+  'commerce.availability.api.admit-purchase-candidate',
+  'commerce.pricing.api.admit-purchase-candidate',
+  'commerce.tax.api.admit-purchase-candidate',
+] as const;
+/** Promotion's own entry of a signed-in customer's Voucher choice, and the workload's confirmation of it (E29, #1957). */
+export const VOUCHER_CHOICE_ADMISSION = 'commerce.promotion.api.admit-purchase-candidate';
+export const VOUCHER_CHOICE_CONFIRMATION = 'commerce.promotion.api.confirm-voucher-choices';
+/** TAX's GROSS basis of the goods of a candidate that holds a Voucher choice, asked between its two Pricing hops (E29, #1957). */
+export const TAX_GROSS_BASIS = 'commerce.tax.api.purchase-purpose-gross-basis';
+export const CART_VERIFY_CANDIDATE = 'commerce.cart.api.verify-purchase-candidate';
 export const CATALOG_TAX_CATEGORY = 'commerce.catalog.api.catalog-tax-category';
 export const PUBLIC_OFFER_PRICE = 'commerce.pricing.api.public-offer-price';
 export const PUBLIC_GROSS_PRICE = 'commerce.tax.api.public-gross-price';
@@ -379,3 +397,83 @@ export const waitingProductComponents = {
 } as const satisfies Record<StorefrontWaitingComponent['component'], StorefrontWaitingComponent>;
 
 export const STOREFRONT_APPLICATION_HOSTS = 'commerce.storefront-registry.api.storefront-application-hosts';
+
+/*
+ * The Guest-or-customer form (ADR-0037, amendment of 19 December 2026): a route a signed-in customer and an anonymous
+ * visitor both call. A presented customer session is proven and never downgraded to a Guest; without one the visitor is
+ * served as a Guest of its Guest session, which the first change issues inside the request.
+ */
+export const guestOrCustomer = {
+  actors: ['guest', 'retail', 'b2b'],
+  channels: ['B2C', 'B2B'],
+} as const satisfies StorefrontAudienceFacts;
+
+/** The open owner issues the Cart operations wait on: Cart's customer operations, then each owner a candidate asks. */
+export const CART_READ_ISSUES = [1971] as const;
+export const CART_ADD_ISSUES = [1931, 1971, 1972] as const;
+export const CART_CHANGE_ISSUES = [1972, 1973] as const;
+export const CART_REMOVE_ISSUES = [1972] as const;
+export const CART_RECONFIRM_ISSUES = [898, 1972] as const;
+export const CART_CHOICE_ISSUES = [1957, 1960, 1972] as const;
+export const CART_CHECKOUT_ENTRY_ISSUES = [1956, 1995] as const;
+export const CART_TRANSFER_ISSUES = [1934, 1974] as const;
+export const CART_REPEAT_ISSUES = [295, 1976, 1974] as const;
+
+const cartBoundaryCodes = [
+  ...customerBoundaryCodes,
+  'CUSTOMER_DATA_NOT_FOUND',
+  'CUSTOMER_DATA_UNAVAILABLE',
+  'MARKET_UNAVAILABLE_FOR_SELECTION',
+  'OWNER_SERVICE_TIMEOUT',
+  'PROFILE_RECONCILIATION_REQUIRED',
+  'SELECTION_REQUIRED',
+] as const satisfies readonly StorefrontProblemCode[];
+
+const cartChangeCodes = [
+  ...cartBoundaryCodes,
+  'ACTION_ALREADY_COMMITTED',
+  'ACTION_AUTHENTICATION_REQUIRED',
+  'ACTION_COMMIT_UNCONFIRMED',
+  'ACTION_IDEMPOTENCY_CONFLICT',
+  'ACTION_IDEMPOTENCY_KEY_REQUIRED',
+  'ACTION_INVALID_INPUT',
+  'ACTION_PERMISSION_DENIED',
+  'ACTION_RATE_LIMITED',
+  'ACTION_REVISION_CONFLICT',
+  'ACTION_SERVICE_UNAVAILABLE',
+] as const satisfies readonly StorefrontProblemCode[];
+
+const cartTests = [edgeTest('carts', 'RD-08', 'ACT-01', 'ACT-04', 'ACT-05')];
+
+/** One read of the caller's own Cart, as a signed-in customer or as a Guest. */
+export const cartRead = (entry: {
+  readonly ownerIssues: readonly number[];
+  readonly ownerOperations: readonly string[];
+  readonly purpose: string;
+}): StorefrontEndpointFacts => ({
+  acceptance: { negative: refusals(true), positive: cartTests },
+  audience: guestOrCustomer,
+  errorCodes: cartBoundaryCodes,
+  ownerIssues: entry.ownerIssues,
+  ownerOperations: [CURRENT_APPLICATION, ...entry.ownerOperations],
+  permission: `${COMMERCE_CART}: the Cart of the caller's own purchasing context; a signed-in customer needs the Cart read permission of its profile or Counterparty, a Guest is held by Customer Context's own Guest session`,
+  purpose: entry.purpose,
+  waitingComponents: [],
+});
+
+/** One change of the caller's own Cart: one request, with the purchase-purpose context issued inside it. */
+export const cartChange = (entry: {
+  readonly ownerIssues: readonly number[];
+  readonly ownerOperations: readonly string[];
+  readonly purpose: string;
+  readonly versioned: boolean;
+}): StorefrontEndpointFacts => ({
+  acceptance: { negative: refusals(true), positive: cartTests },
+  audience: guestOrCustomer,
+  errorCodes: entry.versioned ? [...cartChangeCodes, 'ACTION_REVISION_REQUIRED'] : cartChangeCodes,
+  ownerIssues: entry.ownerIssues,
+  ownerOperations: [CURRENT_APPLICATION, ...entry.ownerOperations],
+  permission: `${COMMERCE_CART}: the Cart change permission of the customer's profile or Counterparty, or the Guest continuity Customer Context issues in the first change; Cart verifies the purchase-purpose context again at the change`,
+  purpose: entry.purpose,
+  waitingComponents: [],
+});

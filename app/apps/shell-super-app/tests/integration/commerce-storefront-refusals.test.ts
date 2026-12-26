@@ -432,6 +432,15 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
       'contents.changes',
       // The signed-in buyer's own invoices: the route names no subject.
       'invoices.list',
+      // The Cart of the caller: a Guest or a customer, and the route names no subject but the caller's own.
+      'carts.read',
+      'carts.checkout-entry',
+      'cart-changes.add',
+      'cart-changes.change',
+      'cart-changes.confirm-price',
+      'cart-changes.remove',
+      'cart-changes.set-choice',
+      'cart-changes.transfer',
       'search.list',
       'search.full',
       'search.preview',

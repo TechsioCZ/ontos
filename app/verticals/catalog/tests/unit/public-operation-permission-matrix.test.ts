@@ -141,6 +141,7 @@ import { productRelationshipCurrentRead } from '../../src/api/product-relationsh
 import { productRelationshipHistoryRead } from '../../src/api/product-relationship-history.read.ts';
 import { pricingPurposeEquivalenceRead } from '../../src/api/pricing-purpose-equivalence.read.ts';
 import { quantityBasisCompatibilityRead } from '../../src/api/quantity-basis-compatibility.read.ts';
+import { historicalSelectionEquivalenceRead } from '../../src/api/historical-selection-equivalence.read.ts';
 import { quantityPreparationRead } from '../../src/api/quantity-preparation.read.ts';
 import { skuLookupRead } from '../../src/api/sku-lookup.read.ts';
 import { removeProductManufacturerRecoveryRead } from '../../src/api/remove-product-manufacturer-recovery.read.ts';
@@ -301,6 +302,7 @@ const reads = [
   pricingPurposeEquivalenceRead,
   quantityBasisCompatibilityRead,
   quantityPreparationRead,
+  historicalSelectionEquivalenceRead,
   skuLookupRead,
   removeProductManufacturerRecoveryRead,
   removeProductRelationshipRecoveryRead,

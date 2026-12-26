@@ -14,7 +14,8 @@ import { Reactivity } from 'effect/reactivity';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { guestSessionPersistenceForTransaction } from '../../src/persistence/guest-session-persistence.ts';
-import { currentGuestSession } from '../../src/services/guest-session.service.ts';
+import { currentGuestSession, verifyPresentedGuestSession } from '../../src/services/guest-session.service.ts';
+import { guestSessionRefOf } from '../../shared/domain/guest-session.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 
 const platform = NodeChildProcessSpawner.layer.pipe(
@@ -103,8 +104,21 @@ it.live(
         const current = (guestSessionId: string, storefrontAppId = 'guest-shop') =>
           inStore((store) => currentGuestSession(store.read({ guestSessionId, storefrontAppId })));
 
+        const present = (presentedGuestSessionRef: string, storefrontAppId = 'guest-shop') =>
+          inStore((store) =>
+            verifyPresentedGuestSession({ presentedGuestSessionRef, read: store.read, storefrontAppId }),
+          );
         const first = Option.getOrThrow(yield* issue);
         expect(first.revision).toBe(1);
+        // #1931: a presented session is verified against the persisted record, for its own Storefront only.
+        expect(yield* present(guestSessionRefOf(first.guestSessionId))).toMatchObject({
+          guestSessionId: first.guestSessionId,
+          outcome: 'CURRENT',
+        });
+        expect(yield* present(guestSessionRefOf(first.guestSessionId), 'other-shop')).toStrictEqual({
+          outcome: 'NOT_CURRENT',
+        });
+        expect(yield* present(guestSessionRefOf(randomUUID()))).toStrictEqual({ outcome: 'NOT_CURRENT' });
         const record = Option.getOrThrow(yield* current(first.guestSessionId));
         expect(record).toMatchObject({ revision: 1, revoked: false });
         expect(record.expiresAt - record.issuedAt).toBe(3_600_000);
@@ -114,6 +128,8 @@ it.live(
         const second = Option.getOrThrow(yield* issue);
         expect(Option.getOrThrow(yield* revoke(first.guestSessionId))).toEqual({ outcome: 'REVOKED', revision: 2 });
         expect(Option.isNone(yield* current(first.guestSessionId))).toBe(true);
+        // The revoked session is no continuity: a presented reference is replaced, never revived.
+        expect(yield* present(guestSessionRefOf(first.guestSessionId))).toStrictEqual({ outcome: 'NOT_CURRENT' });
         expect(Option.getOrThrow(yield* revoke(first.guestSessionId))).toEqual({
           outcome: 'ALREADY_REVOKED',
           revision: 2,

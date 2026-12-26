@@ -15,6 +15,7 @@ import {
 import type { TaxPrivacyOwnerScopePart, TaxPrivacyScopeObservation } from '../../shared/tax-privacy-owner-contract.ts';
 import {
   TAX_TABLE_INVENTORY,
+  taxBuyerVatStatusDeclarations,
   taxOrderTaxFinalizations,
   taxRuleCorrections,
   taxRuleRevisionEndFacts,
@@ -29,6 +30,7 @@ import type { PersistenceUnavailable, ScopedTransaction } from './tax-governance
 type TaxTableName = (typeof TAX_TABLE_INVENTORY)[number];
 
 type CoverageTableSource =
+  | typeof taxBuyerVatStatusDeclarations
   | typeof taxOrderTaxFinalizations
   | typeof taxRuleCorrections
   | typeof taxRuleRevisionEndFacts
@@ -44,6 +46,11 @@ const coverageTable = (table: CoverageTableSource, id: AnyPgColumn, contentKind:
 });
 
 const coverageTables = {
+  tax_buyer_vat_status_declarations: coverageTable(
+    taxBuyerVatStatusDeclarations,
+    taxBuyerVatStatusDeclarations.taxBuyerVatStatusDeclarationId,
+    'buyer-vat-status-declaration',
+  ),
   tax_order_tax_finalizations: coverageTable(
     taxOrderTaxFinalizations,
     taxOrderTaxFinalizations.taxOrderTaxFinalizationId,

@@ -10,7 +10,7 @@ import {
   subtractTaxExactRationals,
   sumTaxExactRationals,
   taxExactRationalsEqual,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import { exactDecimal } from './tax-domain-fixtures.ts';
 
 const nonNegative = (value: string) => NonNegativeTaxExactRationalSchema.make(exactDecimal(value));

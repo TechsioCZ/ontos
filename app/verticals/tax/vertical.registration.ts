@@ -4,15 +4,21 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { taxManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { admitPurchaseCandidateRead } from './src/api/admit-purchase-candidate.read.ts';
 import { correctTaxRuleRevisionAction } from './src/actions/correct-tax-rule-revision.action.ts';
 import { createTaxRuleAction } from './src/actions/create-tax-rule.action.ts';
 import { createTaxRuleRevisionAction } from './src/actions/create-tax-rule-revision.action.ts';
+import { declareBuyerVatStatusAction } from './src/actions/declare-buyer-vat-status.action.ts';
 import { declareSellerVatRegimeAction } from './src/actions/declare-seller-vat-regime.action.ts';
 import { endTaxRuleRevisionAction } from './src/actions/end-tax-rule-revision.action.ts';
 import { finalizeOrderTaxAction } from './src/actions/finalize-order-tax.action.ts';
 import { importSellerVatRegimeDeclarationsAction } from './src/actions/import-seller-vat-regime-declarations.action.ts';
 import { listTaxRulesRead } from './src/api/list-tax-rules.read.ts';
 import { publicGrossPriceRead } from './src/api/public-gross-price.read.ts';
+import { purchasePurposeGrossBasisRead } from './src/api/purchase-purpose-gross-basis.read.ts';
+import { purchasePurposeGrossBasisVerificationRead } from './src/api/purchase-purpose-gross-basis-verification.read.ts';
+import { purchasePurposeTaxRead } from './src/api/purchase-purpose-tax.read.ts';
+import { purchasePurposeTaxVerificationRead } from './src/api/purchase-purpose-tax-verification.read.ts';
 // </generated-module-registration-imports>
 export const taxRegistration = defineVerticalRuntimeRegistration({
   actions: [
@@ -20,6 +26,7 @@ export const taxRegistration = defineVerticalRuntimeRegistration({
     correctTaxRuleRevisionAction,
     createTaxRuleAction,
     createTaxRuleRevisionAction,
+    declareBuyerVatStatusAction,
     declareSellerVatRegimeAction,
     endTaxRuleRevisionAction,
     finalizeOrderTaxAction,
@@ -29,10 +36,16 @@ export const taxRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'admit-purchase-candidate': () => import('@app/tax-contracts/admit-purchase-candidate/client'),
       'applicable-tax-rule-set': () => import('./src/api/applicable-tax-rule-set-client.ts'),
       'final-order-tax': () => import('./src/api/final-order-tax-client.ts'),
       'list-tax-rules': () => import('./src/api/list-tax-rules-client.ts'),
       'public-gross-price': () => import('@app/tax-contracts/public-gross-price/client'),
+      'purchase-purpose-gross-basis': () => import('@app/tax-contracts/purchase-purpose-gross-basis/client'),
+      'purchase-purpose-gross-basis-verification': () =>
+        import('@app/tax-contracts/purchase-purpose-gross-basis-verification/client'),
+      'purchase-purpose-tax': () => import('@app/tax-contracts/purchase-purpose-tax/client'),
+      'purchase-purpose-tax-verification': () => import('@app/tax-contracts/purchase-purpose-tax-verification/client'),
       'seller-vat-regime-at-instant': () => import('./src/api/seller-vat-regime-at-instant-client.ts'),
       'seller-vat-regime-history': () => import('./src/api/seller-vat-regime-history-client.ts'),
       'tax-correction-preview': () => import('./src/api/tax-correction-preview-client.ts'),
@@ -66,8 +79,13 @@ export const taxRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    admitPurchaseCandidateRead,
     listTaxRulesRead,
     publicGrossPriceRead,
+    purchasePurposeGrossBasisRead,
+    purchasePurposeGrossBasisVerificationRead,
+    purchasePurposeTaxRead,
+    purchasePurposeTaxVerificationRead,
     // </generated-module-registration-reads>
   ],
 });

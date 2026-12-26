@@ -527,6 +527,7 @@ it.effect('resolves exactly the Outbox Worker mode setup definitions', () =>
       CUSTOMER_CONTEXT_WORKER,
       'inventory-worker',
       'privacy-worker',
+      'commerce-cart-worker',
       'commerce-order-worker',
       'payment-worker',
       'symmy-integration-worker',

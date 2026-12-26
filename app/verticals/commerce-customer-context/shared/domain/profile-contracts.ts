@@ -182,6 +182,10 @@ export const ProfileReadProvenanceSchema = Schema.Struct({
   sourceResourceRef: Schema.optionalKey(ProfileBoundedKeySchema),
 });
 
+const CART_OWNING_CAPABILITY = 'commerce.cart' as const;
+const RETAIL_CART_READ = 'retail.cart.read' as const;
+const RETAIL_CART_PREPARE = 'retail.cart.prepare' as const;
+
 export const RETAIL_PORTAL_PERMISSION_CODES = [
   'retail.profile.read',
   'retail.settings.payment_term_preference.manage',
@@ -189,6 +193,8 @@ export const RETAIL_PORTAL_PERMISSION_CODES = [
   'retail.address_book.manage',
   'retail.history.read',
   'retail.repeat_order',
+  RETAIL_CART_READ,
+  RETAIL_CART_PREPARE,
   'retail.aftercare.read',
   'retail.claim.create',
   'retail.consent.manage',
@@ -282,11 +288,30 @@ export const RETAIL_PORTAL_PERMISSION_CATALOG = [
     launchBaseline: true,
     meaning: 'Prepare a new Cart from an eligible visible historical Order.',
     optionalCapability: null,
-    owningCapability: 'commerce.cart',
+    owningCapability: CART_OWNING_CAPABILITY,
     protectedEntrypoints: [
       'commerce.customer-context.api.repeat-order-preparation',
       'commerce.customer-context.repeat-retail-order',
     ],
+  },
+  {
+    code: RETAIL_CART_READ,
+    evidenceSensitivity: 'sensitive',
+    launchBaseline: true,
+    meaning: 'Read and restore the bound profile’s own OPEN Cart in the exact Cart Scope.',
+    optionalCapability: null,
+    owningCapability: CART_OWNING_CAPABILITY,
+    protectedEntrypoints: [],
+  },
+  {
+    code: RETAIL_CART_PREPARE,
+    evidenceSensitivity: 'standard',
+    launchBaseline: true,
+    meaning:
+      'Create and change the bound profile’s own purchase intent in an OPEN Cart; grants no read of its content.',
+    optionalCapability: null,
+    owningCapability: CART_OWNING_CAPABILITY,
+    protectedEntrypoints: [],
   },
   {
     code: 'retail.aftercare.read',
@@ -344,7 +369,15 @@ export const RETAIL_PORTAL_SELF_SERVICE_BASELINE = RETAIL_PORTAL_PERMISSION_CATA
  * needs a new revision and a migration: the owner database expands the enrollment bootstrap from the same set, and
  * no catalog edit changes a grant that already exists.
  */
-export const RETAIL_PORTAL_PERMISSION_CATALOG_REVISION = 'retail-portal-permission-catalog.v1';
+export const RETAIL_PORTAL_PERMISSION_CATALOG_REVISION = 'retail-portal-permission-catalog.v2';
+
+/**
+ * The Self-Service set of the previous catalog revision, `retail-portal-permission-catalog.v1`. Bindings activated
+ * before `v2` hold exactly this set and nothing more: the two Cart codes of `v2` are held only by a Binding the
+ * enrollment bootstrap created after it, or that an administrator granted them (#1932). Never regranted.
+ */
+export const RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1: readonly RetailPortalPermissionCode[] =
+  RETAIL_PORTAL_SELF_SERVICE_BASELINE.filter((code) => code !== RETAIL_CART_READ && code !== RETAIL_CART_PREPARE);
 
 // oxlint-disable-next-line eslint/no-unused-vars -- Reserved private schema retained as part of the generated profile contract structure.
 const RetailPortalAuthorityGroupSchema = Schema.Struct({

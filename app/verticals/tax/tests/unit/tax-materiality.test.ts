@@ -3,9 +3,9 @@ import { Array as Arr, DateTime, Effect, Option, Schema, pipe } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { readTaxMaterialityComparison } from '../../src/api/tax-materiality-comparison.read.ts';
-import { TaxDecisionIdSchema } from '../../shared/domain/tax-kernel/tax-decision.ts';
-import { NonNegativeTaxExactRationalSchema } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import { TaxOutcomeSuccessSchema as BoundTaxOutcomeSuccessSchema } from '../../shared/domain/tax-kernel/tax-outcome.ts';
+import { TaxDecisionIdSchema } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
+import { NonNegativeTaxExactRationalSchema } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import { TaxOutcomeSuccessSchema as BoundTaxOutcomeSuccessSchema } from '@app/tax-contracts/domain/tax-kernel/tax-outcome';
 import {
   TaxMaterialChangeConclusionSchema,
   TaxMaterialityUnverifiableSchema,
@@ -18,7 +18,7 @@ import type { TaxMaterialityConclusion } from '../../src/domain/tax-materiality.
 import { TaxRuleMissingSchema } from '../../src/domain/tax-non-success-outcome.ts';
 import { TaxOutcomeSuccessSchema } from '../../src/domain/tax-outcome.ts';
 import type { TaxOutcome, TaxOutcomeSuccess } from '../../src/domain/tax-outcome.ts';
-import { TaxEvaluationTimeSchema } from '../../shared/domain/tax-kernel/tax-time.ts';
+import { TaxEvaluationTimeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 import { taxMeaningFingerprint } from '../../src/services/tax-governance-fingerprint.ts';
 import { decodePurchaseBinding, exactDecimal, occurrenceInput, purchaseBindingInput } from './tax-domain-fixtures.ts';
 import {

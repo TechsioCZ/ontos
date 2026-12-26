@@ -14,7 +14,7 @@ import type { IssueGuestSessionPayload, IssueGuestSessionResult } from '../../sh
 import { guestSessionRefOf } from '../../shared/domain/guest-session.ts';
 import { guestSessionActionServicesForTransaction } from '../persistence/guest-session-persistence.ts';
 import type { GuestSessionPersistence } from '../persistence/guest-session-persistence.ts';
-import { guestSessionLifetime } from '../services/guest-session.service.ts';
+import { guestSessionLifetime, verifyPresentedGuestSession } from '../services/guest-session.service.ts';
 
 const moduleKey = 'commerce.customer-context' as const;
 const domainEvents = {} as const;
@@ -33,7 +33,7 @@ const unavailable = (cause?: unknown) => {
 };
 
 const handleIssueGuestSession = Effect.fn('IssueGuestSessionAction.handle')(function* handleIssue(
-  _payload: IssueGuestSessionPayload,
+  payload: IssueGuestSessionPayload,
   context: ActionHandlerContext<typeof domainEvents, IssueGuestSessionServices>,
 ) {
   const { principalId, trustedStorefrontId } = context.scope;
@@ -43,6 +43,21 @@ const handleIssueGuestSession = Effect.fn('IssueGuestSessionAction.handle')(func
       reason: 'A Guest session needs a trusted Storefront',
       retryable: false,
     });
+  }
+  const presented = yield* verifyPresentedGuestSession({
+    presentedGuestSessionRef: payload.presentedGuestSessionRef,
+    read: context.services.sessions.read,
+    storefrontAppId: trustedStorefrontId,
+  }).pipe(Effect.mapError(unavailable));
+  if (presented.outcome === 'CURRENT') {
+    // The presented continuity is Current: nothing is issued, so a retry or a second visit cannot multiply sessions.
+    return {
+      continuity: 'VERIFIED',
+      expiresAt: DateTime.formatIso(DateTime.makeUnsafe(presented.record.expiresAt)),
+      guestSessionRef: guestSessionRefOf(presented.guestSessionId),
+      issuedAt: DateTime.formatIso(DateTime.makeUnsafe(presented.record.issuedAt)),
+      revision: presented.record.revision,
+    } satisfies IssueGuestSessionResult;
   }
   const lifetime = yield* guestSessionLifetime.pipe(Effect.mapError(unavailable));
   const issuedAt = yield* DateTime.now;
@@ -60,6 +75,7 @@ const handleIssueGuestSession = Effect.fn('IssueGuestSessionAction.handle')(func
   }
   const session = recorded.value;
   return {
+    continuity: presented.outcome === 'NOT_CURRENT' ? 'REPLACED_NOT_CURRENT' : 'ISSUED',
     expiresAt: DateTime.formatIso(DateTime.makeUnsafe(session.expiresAt)),
     guestSessionRef: guestSessionRefOf(session.guestSessionId),
     issuedAt: DateTime.formatIso(DateTime.makeUnsafe(session.issuedAt)),

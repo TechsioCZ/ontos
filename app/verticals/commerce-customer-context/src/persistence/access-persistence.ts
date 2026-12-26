@@ -56,7 +56,11 @@ import {
   PRICING_CUSTOMER_PORTAL_ROLE,
 } from '@app/pricing-contracts/portal-roles';
 import { COUNTERPARTY_CUSTOMER_PORTAL_ROLE, COUNTERPARTY_INVITEE_PORTAL_ROLE } from '../portal-access/portal-roles.ts';
-import { grantOwnerRole } from '../portal-access/retail-binding-portal-access.ts';
+import {
+  grantCartJourneyRoles,
+  grantOwnerRole,
+  revokeCartJourneyRoles,
+} from '../portal-access/retail-binding-portal-access.ts';
 import {
   counterpartyAccessGrantSource,
   counterpartyInvitationRedemptionSource,
@@ -804,8 +808,9 @@ const counterpartyGrantAccess = (
 });
 
 /**
- * The grantee holds the Counterparty portal role, and Pricing's customer roles and Order's buyer role where released (ADR-0036),
- * while this grant row is ACTIVE (one source per row).
+ * The grantee holds the Counterparty portal role, and where a release carries them Pricing's customer roles and Order's
+ * buyer role (ADR-0036), and the Cart's and the four admitting owners' roles (`CART_JOURNEY_OWNER_ROLES`), while this
+ * grant row is ACTIVE (one source per row).
  */
 const followActiveGrant = Effect.fn('CounterpartyAccess.followActiveGrant')(function* followActiveGrant(
   dependencies: CounterpartyAccessPersistenceContext,
@@ -816,27 +821,27 @@ const followActiveGrant = Effect.fn('CounterpartyAccess.followActiveGrant')(func
   yield* portalAccess.grant(access(COUNTERPARTY_CUSTOMER_PORTAL_ROLE));
   yield* grantOwnerRole(portalAccess, access(PRICING_CUSTOMER_PORTAL_ROLE));
   yield* grantOwnerRole(portalAccess, access(ORDER_BUYER_PORTAL_ROLE));
+  yield* grantCartJourneyRoles(portalAccess, access);
   if (row.operation_outcome === 'APPLIED' && row.permission_code === 'counterparty.profile.read') {
     yield* grantOwnerRole(portalAccess, access(PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE));
   }
 }, Effect.mapError(portalAccessUnavailable));
 
 /** A REVOKED grant row ends exactly the portal assignments it stood for. */
-const followRevokedGrant = (dependencies: CounterpartyAccessPersistenceContext, row: AccessGrantRow) => {
-  const roles: AccessPortalGrantInput['role'][] = [
-    ORDER_BUYER_PORTAL_ROLE,
-    PRICING_CUSTOMER_PORTAL_ROLE,
-    COUNTERPARTY_CUSTOMER_PORTAL_ROLE,
-  ];
+const followRevokedGrant = Effect.fn('CounterpartyAccess.followRevokedGrant')(function* followRevokedGrant(
+  dependencies: CounterpartyAccessPersistenceContext,
+  row: AccessGrantRow,
+) {
+  const access = (role: AccessPortalGrantInput['role']) => counterpartyGrantAccess(dependencies, row, role);
+  const { portalAccess } = dependencies;
   if (row.permission_code === 'counterparty.profile.read') {
-    roles.unshift(PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE);
+    yield* portalAccess.revoke(access(PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE));
   }
-  return Effect.forEach(
-    roles,
-    (role) => dependencies.portalAccess.revoke(counterpartyGrantAccess(dependencies, row, role)),
-    { concurrency: 1, discard: true },
-  ).pipe(Effect.mapError(portalAccessUnavailable));
-};
+  yield* revokeCartJourneyRoles(portalAccess, access);
+  yield* portalAccess.revoke(access(ORDER_BUYER_PORTAL_ROLE));
+  yield* portalAccess.revoke(access(PRICING_CUSTOMER_PORTAL_ROLE));
+  yield* portalAccess.revoke(access(COUNTERPARTY_CUSTOMER_PORTAL_ROLE));
+}, Effect.mapError(portalAccessUnavailable));
 
 const grantAccess = (
   dependencies: CounterpartyAccessPersistenceContext,

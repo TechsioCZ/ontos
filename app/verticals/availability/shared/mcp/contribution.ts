@@ -12,10 +12,13 @@ export const availabilityMcpContribution = defineOntosMcpContribution({
     cs: 'Dostupnost zboží',
     en: 'Product availability',
   },
-  // The requests carry references only a consuming application or publication can issue, so none is an agent tool.
+  // The requests carry references only a consuming application, publication or the Cart can issue, so none is an agent tool.
   reads: {
+    // The customer's own admission of one Cart candidate, called by the Storefront API edge; never an agent tool.
+    'admit-purchase-candidate': OntosMcpHidden,
     'current-availability': OntosMcpHidden,
     'current-availability-set': OntosMcpHidden,
     'publication-availability': OntosMcpHidden,
+    'verify-cart-availability-evidence': OntosMcpHidden,
   },
 });

@@ -8,7 +8,10 @@ import { accessWorkloadBindings, principals, tenants } from '../db/schema.ts';
 import type { CoreDatabaseExecutor } from '../db/types.ts';
 import { SystemPrincipalContextDeniedError } from './system-principal-context-denied-error.ts';
 import { SystemPrincipalContextInvalidError } from './system-principal-context-invalid-error.ts';
-import { trustResolvedSystemPrincipalContext } from './system-principal-context-provenance.ts';
+import {
+  bindSystemPrincipalContextToLegalEntity,
+  trustResolvedSystemPrincipalContext,
+} from './system-principal-context-provenance.ts';
 import { SystemPrincipalContextUnavailableError } from './system-principal-context-unavailable-error.ts';
 import { isRegisteredSystemWorkload, systemWorkloadPart } from './system-workload-registration.ts';
 import type { SystemWorkloadRegistration } from './system-workload-registration.ts';
@@ -218,7 +221,13 @@ export const systemPrincipalContextResolverFromRepository = <Result extends Syst
     },
   );
   return {
+    /**
+     * The enrollment stays Tenant-wide. A caller that must act for one Legal Entity of the Tenant names it, and the
+     * returned system Principal carries it with its system trust; whether that company is active in this Tenant is
+     * decided by Core's persisted-scope validation of the operation it is then used for, never here.
+     */
     resolveEnrolled: Effect.fn('SystemPrincipalContextResolver.resolveEnrolled')(function* resolveEnrolled(input: {
+      readonly legalEntityId?: string;
       readonly registration: SystemWorkloadRegistration;
       readonly runReference: string;
       readonly tenantId: string;
@@ -226,7 +235,8 @@ export const systemPrincipalContextResolverFromRepository = <Result extends Syst
       if (
         !isRegisteredSystemWorkload(input.registration) ||
         !systemWorkloadPart.test(input.runReference) ||
-        !Schema.is(Schema.String.check(Schema.isUUID()))(input.tenantId)
+        !Schema.is(Schema.String.check(Schema.isUUID()))(input.tenantId) ||
+        (input.legalEntityId !== undefined && !Schema.is(Schema.String.check(Schema.isUUID()))(input.legalEntityId))
       ) {
         return yield* new SystemPrincipalContextInvalidError({
           code: 'system_principal_context_invalid',
@@ -248,7 +258,15 @@ export const systemPrincipalContextResolverFromRepository = <Result extends Syst
           reason: 'The tenant workload must have exactly one eligible enrolled system principal',
         });
       }
-      return yield* resolve({ ...input, principalId: principal.principalId });
+      const context = yield* resolve({
+        principalId: principal.principalId,
+        registration: input.registration,
+        runReference: input.runReference,
+        tenantId: input.tenantId,
+      });
+      return input.legalEntityId === undefined
+        ? context
+        : bindSystemPrincipalContextToLegalEntity(context, input.legalEntityId);
     }),
   };
 };

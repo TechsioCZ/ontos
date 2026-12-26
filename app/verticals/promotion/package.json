@@ -28,11 +28,13 @@
     "db:test": "node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && rstest --project integration tests/integration/persistence.test.ts"
   },
   "dependencies": {
+    "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/pricing-contracts": "workspace:*",
     "@app/promotion-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
+    "@app/tax-contracts": "workspace:*",
     "@effect/opentelemetry": "4.2.1",
     "@effect/platform-node": "4.2.1",
     "@effect/sql-pg": "4.2.1",

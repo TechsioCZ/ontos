@@ -255,13 +255,13 @@ const verificationRequestOf = (
     tenantId: scope.tenantId,
   });
 
-type ProfileSubject = Extract<PricingPurchaseContextVerificationRequest['subject'], { kind: 'PROFILE' }>;
+export type ProfileSubject = Extract<PricingPurchaseContextVerificationRequest['subject'], { kind: 'PROFILE' }>;
 
 /**
  * The signed-in subject as the owner's Current profile record states it. `none` unless that exact profile is ACTIVE,
  * outside reconciliation and, for a representative, the profile of the named Counterparty.
  */
-const profileSubjectAuthority = (
+export const profileSubjectAuthority = (
   services: PurchasingContextRightsServices,
   actorPrincipalId: string,
   subject: ProfileSubject,
@@ -411,7 +411,8 @@ export const storefrontPurchasingContextAuthority = (
       tenantId: scope.tenantId,
     };
     const opened = yield* openPurchasingContextReference(key, binding, contextRef);
-    if (Option.isNone(opened) || opened.value.audience === 'MARKET') {
+    // A reference issued without asking Pricing (the removal of a Cart line, #2002) is no context anything prices on.
+    if (Option.isNone(opened) || opened.value.audience === 'MARKET' || opened.value.supportUnvalidated === '1') {
       return Option.none();
     }
     const facts = opened.value;

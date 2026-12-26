@@ -7,11 +7,11 @@
 import '../d24/server-only.ts';
 import type { StorefrontMarketSelection } from '@app/storefront-url-contracts';
 import { Effect, Option, Redacted } from 'effect';
-import { HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { HttpServerRequest } from 'effect/http';
 
 import type { StorefrontDeploymentProfile } from '../host/profile.ts';
 import { CSRF_COOKIE } from './cookie-names.ts';
-import { cookieAttributes } from './cookies.ts';
+import { cookieAttributes, readCookie, withCookie } from './cookies.ts';
 import { CsrfTokens } from './csrf-token.ts';
 import { MARKET_SELECTION_COOKIE, marketCookieValue, selectionOfValue } from './market-selection.ts';
 import { answer } from './release-gate.ts';
@@ -35,28 +35,27 @@ const FORM_TYPE = 'application/x-www-form-urlencoded';
 const MOST_BYTES = 2048;
 const BODY_TIMEOUT = '5 seconds';
 
-/** The token a choice form holds; none for a request of no approved host. */
+/**
+ * The token a page holds; none for a request of no approved host. A visitor who already holds a token that is still good
+ * for this host and session is given that one again: a new token overwrites the one cookie every tab shares, so a tab
+ * that asked earlier would be refused on its first change (#2002). The token stays bound to host and session and the
+ * cookie is still compared with the header, so nothing a sibling host plants, or another session holds, is carried over.
+ */
 export const marketChoiceToken = Effect.fn('StorefrontBff.marketChoiceToken')(function* token(
   profile: StorefrontDeploymentProfile,
   headers: Headers,
 ) {
   const binding = csrfBindingOf(profile, headers);
-  return binding === undefined
-    ? Option.none<Redacted.Redacted>()
-    : Option.some(yield* (yield* CsrfTokens).mint(binding));
+  if (binding === undefined) {
+    return Option.none<Redacted.Redacted>();
+  }
+  const tokens = yield* CsrfTokens;
+  const held = readCookie(headers.get('cookie'), CSRF_COOKIE);
+  if (held.outcome === 'PRESENT' && (yield* tokens.verify(Redacted.value(held.value), binding))) {
+    return Option.some(held.value);
+  }
+  return Option.some(yield* tokens.mint(binding));
 });
-
-/** A response with one more cookie, serialized where every cookie is; as it is where the cookie cannot be written. */
-const withCookie = (
-  response: Response,
-  name: string,
-  value: string,
-  options: Omit<typeof cookieAttributes, 'httpOnly'> & { readonly httpOnly: boolean },
-): Effect.Effect<Option.Option<Response>> =>
-  HttpServerResponse.setCookie(HttpServerResponse.fromWeb(response), name, value, options).pipe(
-    Effect.map((written) => written.pipe(HttpServerResponse.toWeb, Option.some)),
-    Effect.orElseSucceed(() => Option.none<Response>()),
-  );
 
 /**
  * The choice page with the cookie its token is compared with. A script of the storefront reads that cookie to send it

@@ -24,7 +24,7 @@ const decodeActorOperation = Schema.decodeUnknownOption(
   }),
 );
 
-const admittedFor = (caller: 'pricing' | 'privacy') =>
+const admittedFor = (caller: 'pricing' | 'privacy' | 'promotion') =>
   [
     ...getVerticalRuntimeActions(commerceCustomerContextRegistration),
     ...getVerticalRuntimeReads(commerceCustomerContextRegistration),
@@ -49,8 +49,22 @@ const admittedFor = (caller: 'pricing' | 'privacy') =>
  */
 it('admits delegated Pricing calls to exactly the reviewed operations', () => {
   expect(admittedFor('pricing')).toStrictEqual([
-    'identity commerce.customer-context.api.customer-price-group-resolution',
+    'identity commerce.customer-context.api.customer-price-group-resolution commerce.storefront-client',
     'identity commerce.customer-context.api.pricing-purchase-context-verification commerce.storefront-client',
+    // The Price Group of the holder of a verified purchase-purpose context, for the storefront workload only (E29 Q2): the
+    // staff resolution above stays closed to a workload, and this Read refuses a customer's own relayed assertion.
+    'identity commerce.customer-context.api.purchase-price-group-resolution commerce.storefront-client',
+    'identity commerce.customer-context.api.verify-purchase-purpose-context commerce.storefront-client',
+  ]);
+});
+
+/*
+ * Promotion verifies the purchase-purpose context it was handed (the voucher code resolution), as the other first-hop
+ * owners do, and reaches no other operation of this registration.
+ */
+it('admits delegated Promotion calls to the purchase-purpose context verification only', () => {
+  expect(admittedFor('promotion')).toStrictEqual([
+    'identity commerce.customer-context.api.verify-purchase-purpose-context commerce.storefront-client',
   ]);
 });
 

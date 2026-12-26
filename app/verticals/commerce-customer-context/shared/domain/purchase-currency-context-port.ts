@@ -2,12 +2,15 @@ import { Context, Effect } from 'effect';
 import { unavailablePurchaseCurrencyDependency } from './purchase-currency-dependency.ts';
 import type { PurchaseCurrencyDependencyUnavailable } from './purchase-currency-dependency.ts';
 import type {
+  InconsistentPurchaseCurrencyPolicy,
   PurchaseCurrencyCurrentFacts,
   PurchaseCurrencyResolutionRequest,
 } from './purchase-currency-resolution.ts';
 
 export interface PurchaseCurrencyTrustedScope {
   readonly legalEntityId: string;
+  /** The verified acting Principal of the operation; the Guest's workload for a Guest. Absent where none is known. */
+  readonly principalId?: string;
   readonly storefrontId: string;
   readonly tenantId: string;
 }
@@ -21,7 +24,8 @@ export interface PurchaseCurrencyPurchasingContextPortService {
     readonly scope: PurchaseCurrencyTrustedScope;
   }) => Effect.Effect<
     Pick<PurchaseCurrencyCurrentFacts, 'contextRevision' | 'purchasingContext' | 'subject'>,
-    PurchaseCurrencyDependencyUnavailable
+    /** A claimed context the owner refuses is a typed `INCONSISTENT_CURRENCY_POLICY`, never a comparable revision. */
+    PurchaseCurrencyDependencyUnavailable | typeof InconsistentPurchaseCurrencyPolicy.Type
   >;
 }
 

@@ -14,6 +14,7 @@ import { RouteAnswerSchema } from '../../src/execution/module-call-route.ts';
 import { assetPublicUseRead } from '../../src/generated-reads/asset-public-use.ts';
 import { deliveryStateRead } from '../../src/generated-reads/delivery-state.ts';
 import { legalEntityDetailRead } from '../../src/generated-reads/legal-entity-detail.ts';
+import { legalEntityRegistrationCountryRead } from '../../src/generated-reads/legal-entity-registration-country.ts';
 import { coreOperationRegistrations, isGenuineCoreOperation } from '../../src/modules/module-operation-execution.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
 import { governedReadRegistration } from '../../src/reads/definition.ts';
@@ -161,6 +162,10 @@ it('pairs each Core operation with the genuine Core read that answers it, by the
     { operation: coreOperations.assetPublicUse, registration: assetPublicUseRead },
     { operation: coreOperations.legalEntityDetail, registration: legalEntityDetailRead },
     {
+      operation: coreOperations.legalEntityRegistrationCountry,
+      registration: legalEntityRegistrationCountryRead,
+    },
+    {
       bindsCaller: true,
       operation: coreOperations.outboxDeliveryState,
       registration: deliveryStateRead,
@@ -169,6 +174,7 @@ it('pairs each Core operation with the genuine Core read that answers it, by the
   expect(isGenuineCoreOperation(assetPublicUseRead)).toBe(true);
   expect(isGenuineCoreOperation(deliveryStateRead)).toBe(true);
   expect(isGenuineCoreOperation(legalEntityDetailRead)).toBe(true);
+  expect(isGenuineCoreOperation(legalEntityRegistrationCountryRead)).toBe(true);
   const { descriptor } = legalEntityDetailRead;
   expect({
     entrypointKey: descriptor.entrypoint.entrypointKey,

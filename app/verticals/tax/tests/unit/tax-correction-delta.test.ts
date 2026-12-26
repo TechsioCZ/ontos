@@ -27,13 +27,13 @@ import { DeclaredTaxPurposeOutcomeSchema } from '../../shared/domain/tax-kernel/
 import { TaxNonSuccessOutcomeSchema } from '../../src/domain/tax-non-success-outcome.ts';
 import { SellerNotVatPayerTreatmentSchema, TaxableTreatmentSchema } from '../../src/domain/tax-treatment.ts';
 import { allocateShippingTaxableBasis, grossLineValueWeight } from '../../src/domain/shipping-allocation.ts';
-import { ShippingAllocationInputSchema } from '../../shared/domain/tax-kernel/shipping-allocation.ts';
-import { LineCommercialValueBasisSchema } from '../../shared/domain/tax-kernel/taxable-basis.ts';
+import { ShippingAllocationInputSchema } from '@app/tax-contracts/domain/tax-kernel/shipping-allocation';
+import { LineCommercialValueBasisSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
 import {
   ZERO_TAX_EXACT_RATIONAL,
   subtractTaxExactRationals,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { TaxExactRational } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { TaxExactRational } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import { acceptedTaxTerms, acceptedTaxTermsInput, unitIdOf } from './tax-correction-fixtures.ts';
 import type { OriginalUnitInput } from './tax-correction-fixtures.ts';
 import { exactDecimal, shippingSourceRefInput } from './tax-domain-fixtures.ts';

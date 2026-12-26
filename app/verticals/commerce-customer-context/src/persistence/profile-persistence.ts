@@ -110,7 +110,7 @@ import {
   CommerceCustomerProfileSubjectSchema,
   ReconciliationOwnerSchema,
   ReconciliationOwnerOutcomeSchema,
-  RETAIL_PORTAL_SELF_SERVICE_BASELINE,
+  RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1,
   RetailPortalBindingAuthorizationOperationSchema,
   RetailPortalBindingStateSchema,
   RetailPortalPermissionCodeSchema,
@@ -1245,9 +1245,11 @@ export const retailEnrollmentBindingIsCurrentForPrincipal = Effect.fn('ProfilePe
     ) {
       return false;
     }
-    // A partly granted bootstrap is never reported as complete portal access (#325).
+    // A partly granted bootstrap is never reported as complete portal access (#325). The Cart codes of catalog
+    // revision v2 are not part of that completeness: a Binding enrolled before them is complete without them, and
+    // holds one only by an explicit grant (#1932).
     const granted = new Set(binding.grantedPermissions);
-    return RETAIL_PORTAL_SELF_SERVICE_BASELINE.every((permission) => granted.has(permission));
+    return RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1.every((permission) => granted.has(permission));
   },
 );
 

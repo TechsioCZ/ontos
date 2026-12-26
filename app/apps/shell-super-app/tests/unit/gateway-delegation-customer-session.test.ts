@@ -191,7 +191,7 @@ interface CustomerCase {
   readonly audience?: string;
   readonly authorityAbsent?: boolean;
   /** The calling module: the one whose module key presents the request and whose audience the assertion carries. */
-  readonly caller?: 'catalog' | 'commerce-customer-context' | 'pricing' | 'privacy';
+  readonly caller?: 'assortment' | 'availability' | 'catalog' | 'commerce-customer-context' | 'pricing' | 'privacy';
   /** What the Commerce owner answers about the session. */
   readonly commerce?: 'mismatch' | 'rejected' | 'transport' | 'unavailable';
   readonly customerBinding?: 'revoked' | 'unavailable';
@@ -246,6 +246,8 @@ const principalResolver = (input: CustomerCase, subjectReads: string[]): Princip
     authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
     resolveBetterAuthApiKey: (keyId) => {
       const moduleKeys = [
+        'assortment-module-key',
+        'availability-module-key',
         'privacy-module-key',
         'commerce-customer-context-module-key',
         'catalog-module-key',
@@ -256,6 +258,9 @@ const principalResolver = (input: CustomerCase, subjectReads: string[]): Princip
       }
       if (input.verifier?.keyUnreadable === true) {
         return Effect.fail(new PrincipalResolverUnavailableError({ reason: 'Controlled resolver outage' }));
+      }
+      if (keyId === 'storefront-key') {
+        return Effect.succeed(identity(storefrontPrincipalId, storefrontBindingId));
       }
       return keyId === 'revalidation-key'
         ? Effect.succeed(identity(verifierPrincipalId, verifierBindingId))
@@ -396,6 +401,8 @@ const modules = [
   ['commerce-market-catalog', 'commerce.market-catalog'],
   ['pricing', 'commerce.pricing'],
   ['promotion', 'commerce.promotion'],
+  ['assortment', 'commerce.assortment'],
+  ['availability', 'commerce.availability'],
 ] as const;
 
 const presentClaims = (claims: Readonly<Record<string, string | null>>) =>
@@ -455,8 +462,12 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
 
   // The one Auth row a customer delegation reads is the revalidation key; Shell holds no session of the customer.
   const staffPath = principal['authenticationNamespaceId'] !== COMMERCE_AUTHENTICATION_NAMESPACE_ID;
+  // The storefront client's own key is read as the staff key it is (E29 D2); a customer session reads the revalidation key.
+  const storefrontClientKey = staffPath && principal['authMethod'] === 'api_key';
   const controlled = controlledAuthConnection(
-    staffPath || principal['authMethod'] !== 'session' ? [[]] : [[[input.verifier?.disabledKey !== true, null]]],
+    storefrontClientKey || (!staffPath && principal['authMethod'] === 'session')
+      ? [[[input.verifier?.disabledKey !== true, null]]]
+      : [[]],
   );
   const sql = yield* SqlClient.make({
     acquirer: Effect.succeed(controlled.connection),
@@ -505,6 +516,8 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
     ONTOS_GATEWAY_ISSUER: issuer,
     ONTOS_GATEWAY_MODULE_BINDINGS: JSON.stringify(
       [
+        ['assortment-module-key', 'assortment'],
+        ['availability-module-key', 'availability'],
         ['privacy-module-key', 'privacy'],
         ['commerce-customer-context-module-key', customerContext],
         ['catalog-module-key', 'catalog'],
@@ -545,7 +558,14 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
     }),
   );
   const staffRegistry = makeAuthenticationNamespaceRegistry([
-    yield* staffAuthenticationNamespaceRegistration(['privacy', 'catalog', 'pricing', customerContext]),
+    yield* staffAuthenticationNamespaceRegistration([
+      'privacy',
+      'catalog',
+      'pricing',
+      customerContext,
+      'assortment',
+      'availability',
+    ]),
   ]);
   const moduleStates = modules.map(([, moduleId]) =>
     Schema.decodeUnknownSync(TenantModuleStateRecordSchema)({
@@ -1175,5 +1195,107 @@ it.effect('asks nothing for a release that moved on, and only a granted customer
     yield* expectRefusals({ 'without a grant': { grants: [storefrontGrant], releaseMoved: true } }, 'forbidden', {
       commerceAsked: false,
     });
+  }),
+);
+
+/**
+ * The managed storefront client's own assertion (an API key of the staff namespace), as the Storefront API's workload
+ * presents it for a signed-in customer's purchase (E29 D2): relayed by an owner to another owner as itself.
+ */
+const storefrontClient = {
+  authBindingId: storefrontBindingId,
+  authContextRef: 'better-auth-api-key:storefront-key',
+  authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+  authMethod: 'api_key',
+  principalId: storefrontPrincipalId,
+} as const;
+
+it.effect('relays the storefront client from an owner to Customer Context as itself, with no pair and no grant', () =>
+  Effect.gen(function* storefrontClientRelay() {
+    for (const caller of ['assortment', 'availability', 'pricing'] as const) {
+      const outcome = yield* customerCase({
+        audience: customerContext,
+        caller,
+        grants: [],
+        principal: storefrontClient,
+      });
+      expect({ caller, code: failureCode(outcome) }).toStrictEqual({ caller, code: 'issued' });
+      const { result } = outcome;
+      if (!Exit.isSuccess(result)) {
+        return;
+      }
+      const verified = yield* Effect.promise(() =>
+        jwtVerify(result.value.token, outcome.publicKey, {
+          audience: customerContext,
+          currentDate: DateTime.toDateUtc(DateTime.makeUnsafe(delegationUnitNow * 1000)),
+          issuer,
+        }),
+      );
+      expect(verified.payload['principal']).toMatchObject({
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'api_key',
+        principalId: storefrontPrincipalId,
+      });
+      expect(verified.payload['act']).toStrictEqual({
+        appId: caller,
+        buildMarker: `${caller}-build`,
+        principalId: modulePrincipalId,
+      });
+      // No Commerce session is asked about, no opt-in is consulted and no external-session delegation is attempted.
+      expect(outcome.commerceCalls).toStrictEqual([]);
+      expect(outcome.subjectReads).toStrictEqual([]);
+    }
+  }),
+);
+
+it.effect('refuses a signed-in customer on the pair the storefront client is relayed over without a grant', () =>
+  Effect.gen(function* customerOnTheSamePair() {
+    yield* expectRefusals(
+      {
+        'Assortment to Customer Context': { audience: customerContext, caller: 'assortment', grants: operatorGrants },
+        'Assortment to Customer Context, with every opt-in': {
+          audience: customerContext,
+          caller: 'assortment',
+          grants: formerGrants,
+        },
+        'Availability to Customer Context': {
+          audience: customerContext,
+          caller: 'availability',
+          grants: operatorGrants,
+        },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
+  }),
+);
+
+it.effect('relays the storefront client a second time while a delegated customer assertion is refused', () =>
+  Effect.gen(function* secondHop() {
+    // Customer Context to the Market owner, on an assertion that was itself a delegation.
+    const hop = { audience: 'commerce-market-catalog', caller: customerContext, sourceAct: true } as const;
+    const relayed = yield* customerCase({ ...hop, grants: [], principal: storefrontClient });
+    expect(failureCode(relayed)).toBe('issued');
+    expect(relayed.commerceCalls).toStrictEqual([]);
+    yield* expectRefusals(
+      { 'a delegated customer assertion relayed again': { ...hop, grants: customerContextGrants } },
+      'forbidden',
+      { commerceAsked: false },
+    );
+  }),
+);
+
+it.effect('refuses the storefront client the moment its own key is disabled, before any relay', () =>
+  Effect.gen(function* disabledKey() {
+    const outcome = yield* customerCase({
+      audience: customerContext,
+      caller: 'assortment',
+      grants: [],
+      principal: storefrontClient,
+      verifier: { disabledKey: true },
+    });
+    expect(failureCode(outcome)).toBe('forbidden');
+    expect(outcome.ledgerClaims).toBe(0);
+    expect(outcome.commerceCalls).toStrictEqual([]);
   }),
 );

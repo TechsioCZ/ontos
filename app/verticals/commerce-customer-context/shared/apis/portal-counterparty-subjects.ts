@@ -4,7 +4,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { CounterpartyRefSchema } from '../domain/access-contract.ts';
-import { CounterpartyPermissionCodeSchema } from '../domain/permission-catalog.ts';
+import { CounterpartyPortalPermissionCodeSchema } from '../domain/permission-catalog.ts';
 import { CommerceCustomerProfileStateSchema } from '../domain/profile-contracts.ts';
 import { CounterpartyPurchasingProfileRefSchema } from '../resources/counterparty-purchasing-profile.ts';
 
@@ -23,7 +23,7 @@ export const PortalCounterpartySubjectsResponseSchema = Schema.Union([
     counterparties: Schema.Array(
       Schema.Struct({
         counterpartyRef: CounterpartyRefSchema,
-        permissions: Schema.Array(CounterpartyPermissionCodeSchema),
+        permissions: Schema.Array(CounterpartyPortalPermissionCodeSchema),
         profileRef: CounterpartyPurchasingProfileRefSchema,
         state: Schema.optionalKey(CommerceCustomerProfileStateSchema),
       }),

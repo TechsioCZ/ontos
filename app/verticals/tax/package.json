@@ -11,10 +11,8 @@
     "./permissions/tax.governed.read": "./shared/permissions/tax-governed-read.ts",
     "./permissions/tax.rule.manage": "./shared/permissions/tax-rule-manage.ts",
     "./privacy-owner-contract": "./shared/tax-privacy-owner-contract.ts",
-    "./resources/order-tax-finalization": "./shared/resources/order-tax-finalization.ts",
-    "./resources/seller-vat-regime-declaration": "./shared/resources/seller-vat-regime-declaration.ts",
-    "./resources/tax-rule": "./shared/resources/tax-rule.ts",
-    "./resources/tax-rule-revision": "./shared/resources/tax-rule-revision.ts"
+    "./resources/buyer-vat-status-declaration": "./shared/resources/buyer-vat-status-declaration.ts",
+    "./resources/order-tax-finalization": "./shared/resources/order-tax-finalization.ts"
   },
   "scripts": {
     "build": "modern build --deploy-target node && node ../../scripts/generate-ontos-module-contract.mts --vertical tax --target dist && ultramodern-create ultramodern public-surface --app tax --target dist && modern deploy --skip-build --deploy-target node",
@@ -33,8 +31,11 @@
     "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
+    "@app/catalog-selection-contracts": "workspace:*",
+    "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
+    "@app/pricing-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@app/tax-contracts": "workspace:*",
     "@effect/platform-node": "4.2.1",

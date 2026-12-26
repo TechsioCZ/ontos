@@ -167,6 +167,8 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     { privileges: ['select', 'insert'], table: 'promotion.voucher_disable_facts' },
     { privileges: ['select', 'insert'], table: 'promotion.issued_proofs' },
     { privileges: ['select', 'insert', 'delete'], table: 'promotion.gateway_assertion_redemptions' },
+    { privileges: ['select', 'insert', 'update', 'delete'], table: 'promotion.purchase_candidate_admissions' },
+    { privileges: ['select', 'insert', 'update', 'delete'], table: 'promotion.voucher_choice_confirmations' },
     {
       privileges: ['select', 'insert', 'update'],
       table: 'commerce_market_catalog.market_retirement_admissions',
@@ -395,6 +397,8 @@ it('enrolls Assortment without giving the shared login owner data or giving the 
     'assortment.assortment_applicability_binding_end_facts',
     'assortment.assortment_applicability_bindings',
     'assortment.assortment_decision_evidence',
+    'assortment.assortment_purchase_admissions',
+    'assortment.assortment_purchase_evidence_bindings',
     'assortment.assortment_rule_revisions',
     'assortment.assortment_stable_rules',
   ]);
@@ -404,6 +408,7 @@ it('enrolls Assortment without giving the shared login owner data or giving the 
       .filter(({ privileges }) => privileges.includes('update'))
       .map(({ columns, table }) => ({ columns, table })),
   ).toEqual([
+    { columns: { update: ['expires_at'] }, table: 'assortment.assortment_purchase_admissions' },
     { columns: { update: ['applicability_binding_id'] }, table: 'assortment.assortment_applicability_bindings' },
     { columns: { update: ['stable_rule_id'] }, table: 'assortment.assortment_stable_rules' },
   ]);

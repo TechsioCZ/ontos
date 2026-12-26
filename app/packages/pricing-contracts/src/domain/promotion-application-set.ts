@@ -7,6 +7,7 @@
  */
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import { Schema } from 'effect';
+import type { DateTime } from 'effect';
 
 import {
   PricingExactDecimalSchema,
@@ -34,12 +35,14 @@ export const PromotionBasisSourceSchema = Schema.Struct({
 });
 
 /**
- * Pricing's own pre-Promotion line values, which Promotion accepts only from the Pricing module.
- * Pricing publishes NET only, so no GROSS value can be expressed here and none may be derived.
- * A line keeps its signed value: an unrelated non-positive line stays part of the complete purchase.
+ * The window every pre-Promotion basis states for its presentation: a non-empty interval.
  */
-export const PricingPromotionSourceBasisSchema = Schema.Struct({
-  amountBasis: Schema.Literal('NET_TAX_EXCLUSIVE'),
+const basisWindowIsNonEmpty = Schema.makeFilter(
+  ({ observedAt, validUntil }: { readonly observedAt: DateTime.Utc; readonly validUntil: DateTime.Utc }) =>
+    observedAt.epochMilliseconds < validUntil.epochMilliseconds ? undefined : 'Pricing basis validity must be nonempty',
+);
+
+const sourceBasisFields = {
   currencyCode,
   lines: Schema.Array(
     Schema.Struct({ amount: PricingExactDecimalSchema, occurrenceId: PricingPurchaseDemandOccurrenceIdSchema }),
@@ -55,11 +58,73 @@ export const PricingPromotionSourceBasisSchema = Schema.Struct({
   pricingCompositionRevision: reference,
   purchaseRef: reference,
   validUntil: instant,
-}).check(
-  Schema.makeFilter(({ observedAt, validUntil }) =>
-    observedAt.epochMilliseconds < validUntil.epochMilliseconds ? undefined : 'Pricing basis validity must be nonempty',
+} as const;
+
+/**
+ * Pricing's own pre-Promotion line values, which Promotion accepts only from the Pricing module.
+ * Pricing publishes NET only, so its own values are never relabelled GROSS and none may be derived.
+ * A line keeps its signed value: an unrelated non-positive line stays part of the complete purchase.
+ */
+export const PricingPromotionNetSourceBasisSchema = Schema.Struct({
+  amountBasis: Schema.Literal('NET_TAX_EXCLUSIVE'),
+  ...sourceBasisFields,
+}).check(basisWindowIsNonEmpty);
+
+/** `tax:gross-basis:` and the digest TAX stated: opaque to Pricing, which only checks it names the same candidate. */
+export const TAX_GROSS_BASIS_EVIDENCE_REF_PATTERN = /^tax:gross-basis:[0-9a-f]{64}$/u;
+
+/**
+ * The GROSS basis TAX stated for one candidate before any discount, as the D24 composition hands it on (PO decision
+ * H4, #1957, #894, #1808): TAX's own evidence reference with the candidate and validity it was issued for, and TAX's
+ * own GROSS lines. Pricing derives nothing from it and Promotion trusts none of it until TAX verified the reference.
+ */
+export const PricingGrossBasisEvidenceSchema = Schema.Struct({
+  candidateDigest: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
+  evidenceRef: Schema.String.check(Schema.isPattern(TAX_GROSS_BASIS_EVIDENCE_REF_PATTERN)),
+  /**
+   * TAX's three numbers of every line: the published NET, the Tax TAX decided for it and their exact sum, the GROSS.
+   * Pricing converts a GROSS benefit to NET from these only (w81) and never from a rate or an amount of its own.
+   */
+  lines: Schema.Array(
+    Schema.Struct({
+      amount: PricingExactDecimalSchema,
+      netAmount: PricingExactNonNegativeDecimalSchema,
+      occurrenceId: PricingPurchaseDemandOccurrenceIdSchema,
+      taxAmount: PricingExactNonNegativeDecimalSchema,
+    }).check(
+      Schema.makeFilter(({ amount, netAmount, taxAmount }) =>
+        decimalSumEquals(amount, [netAmount, taxAmount]) ? undefined : 'A GROSS line is its NET plus its Tax, exactly',
+      ),
+    ),
+  ).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(500),
+    Schema.makeFilter((lines) =>
+      distinct(lines.map((line) => line.occurrenceId)) ? undefined : 'Pricing basis occurrences must be distinct',
+    ),
   ),
-);
+  validUntil: instant,
+});
+export type PricingGrossBasisEvidence = typeof PricingGrossBasisEvidenceSchema.Type;
+
+/**
+ * A GROSS tax-inclusive basis. It exists only as an additive variant beside the NET basis: it carries the evidence
+ * reference TAX issued and Promotion verifies it with TAX before it takes any amount of it as a basis.
+ */
+export const PricingPromotionGrossSourceBasisSchema = Schema.Struct({
+  amountBasis: Schema.Literal('GROSS'),
+  grossEvidence: Schema.Struct({
+    candidateDigest: PricingGrossBasisEvidenceSchema.fields.candidateDigest,
+    evidenceRef: PricingGrossBasisEvidenceSchema.fields.evidenceRef,
+    validUntil: instant,
+  }),
+  ...sourceBasisFields,
+}).check(basisWindowIsNonEmpty);
+
+export const PricingPromotionSourceBasisSchema = Schema.Union([
+  PricingPromotionNetSourceBasisSchema,
+  PricingPromotionGrossSourceBasisSchema,
+]);
 export type PricingPromotionSourceBasis = typeof PricingPromotionSourceBasisSchema.Type;
 
 const ownerRef = <const ResourceType extends string>(resourceType: ResourceType) =>
@@ -105,7 +170,9 @@ const notApplicableSchema = Schema.Struct({
   layer: PromotionSetApplicationSchema.fields.layer,
   occurrenceId: Schema.optionalKey(PricingPurchaseDemandOccurrenceIdSchema),
   promotionRef: ownerRef('commerce.promotion.promotion'),
-  reason: Schema.Literals(['NO_POSITIVE_ELIGIBLE_BASIS', 'ZERO_BENEFIT']),
+  reason: Schema.Literals(['NO_POSITIVE_ELIGIBLE_BASIS', 'ZERO_BENEFIT', 'LOST_ON_PRIORITY']),
+  /** The Voucher a cart non-benefit belongs to, when it was chosen by a Voucher. */
+  voucherRef: Schema.optionalKey(ownerRef('commerce.promotion.voucher')),
 });
 
 const setLine = Schema.Struct({

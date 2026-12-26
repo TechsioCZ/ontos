@@ -1,8 +1,8 @@
 import { Array as Arr, Match, Option, Result, pipe } from 'effect';
 import type { NonEmptyReadonlyArray } from 'effect/Array';
 
-import type { ShippingSourceRef } from '../../shared/domain/tax-kernel/purchase-binding.ts';
-import { SHIPPING_ALLOCATION_KEY } from '../../shared/domain/tax-kernel/shipping-allocation.ts';
+import type { ShippingSourceRef } from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
+import { SHIPPING_ALLOCATION_KEY } from '@app/tax-contracts/domain/tax-kernel/shipping-allocation';
 import {
   ONE_TAX_EXACT_RATIONAL,
   NonNegativeTaxExactRationalSchema,
@@ -13,10 +13,10 @@ import {
   sumTaxExactRationals,
   taxExactFractionOfPercent,
   taxExactRationalsEqual,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { NonNegativeTaxExactRational } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { LineCommercialValueBasis, TaxAmountBasis } from '../../shared/domain/tax-kernel/taxable-basis.ts';
-import type { TaxableSupplyUnitId } from '../../shared/domain/tax-kernel/taxable-supply-unit.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { NonNegativeTaxExactRational } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { LineCommercialValueBasis, TaxAmountBasis } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
+import type { TaxableSupplyUnitId } from '@app/tax-contracts/domain/tax-kernel/taxable-supply-unit';
 import { taxNotEstablishedOutcome } from './tax-non-success-outcome.ts';
 import type { TaxCaseUnsupported, TaxNotEstablishedOutcome, TaxStateIndeterminate } from './tax-non-success-outcome.ts';
 import type {
@@ -25,18 +25,18 @@ import type {
   ShippingAllocationInput,
   ShippingSourceObservation,
   UnitShippingAllocation,
-} from '../../shared/domain/tax-kernel/shipping-allocation.ts';
+} from '@app/tax-contracts/domain/tax-kernel/shipping-allocation';
 
 export {
   SHIPPING_ALLOCATION_KEY,
   ShippingAllocationBasisSchema,
   ShippingAllocationInputSchema,
   ShippingAllocationSchema,
-} from '../../shared/domain/tax-kernel/shipping-allocation.ts';
+} from '@app/tax-contracts/domain/tax-kernel/shipping-allocation';
 export type {
   ShippingAllocation,
   ShippingAllocationInput,
-} from '../../shared/domain/tax-kernel/shipping-allocation.ts';
+} from '@app/tax-contracts/domain/tax-kernel/shipping-allocation';
 
 export type ShippingAllocationFailure = TaxCaseUnsupported | TaxNotEstablishedOutcome;
 

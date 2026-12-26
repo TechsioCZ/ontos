@@ -32,6 +32,8 @@ it('keeps the permission catalog exact and the launch baseline explicit', () => 
     'retail.address_book.manage',
     'retail.address_book.use',
     'retail.aftercare.read',
+    'retail.cart.prepare',
+    'retail.cart.read',
     'retail.claim.create',
     'retail.consent.manage',
     'retail.history.read',

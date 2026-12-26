@@ -1,14 +1,14 @@
 import { Array as Arr, pipe } from 'effect';
 
-import type { TaxDecision } from '../../shared/domain/tax-kernel/tax-decision.ts';
-import { taxExactRationalsEqual } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import { sumTaxMonetaryAmounts } from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
+import type { TaxDecision } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
+import { taxExactRationalsEqual } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import { sumTaxMonetaryAmounts } from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
 import { finalizeTaxDecisionUnits } from './tax-rounding.ts';
 import type { TaxRoundingPolicy, TaxUnitRoundingEvidence } from './tax-rounding.ts';
-import type { TaxResult } from '../../shared/domain/tax-kernel/tax-result.ts';
+import type { TaxResult } from '@app/tax-contracts/domain/tax-kernel/tax-result';
 
-export { TaxResultSchema } from '../../shared/domain/tax-kernel/tax-result.ts';
-export type { TaxResult } from '../../shared/domain/tax-kernel/tax-result.ts';
+export { TaxResultSchema } from '@app/tax-contracts/domain/tax-kernel/tax-result';
+export type { TaxResult } from '@app/tax-contracts/domain/tax-kernel/tax-result';
 
 /**
  * Composes the Tax Result for exactly the Decision's units from their Tax Rounding evidence under one policy

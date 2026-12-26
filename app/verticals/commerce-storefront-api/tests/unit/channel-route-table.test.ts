@@ -3,7 +3,13 @@ import { StorefrontApi } from '@app/commerce-storefront-api-contracts/storefront
 import { Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { customerAction, customerRead, publicRead } from '../../api/ingress/channel-gateway.ts';
+import {
+  customerAction,
+  customerRead,
+  guestOrCustomerAction,
+  guestOrCustomerRead,
+  publicRead,
+} from '../../api/ingress/channel-gateway.ts';
 import {
   requestOwnerAttempts,
   CONTENT_VISIBILITY_BATCH_BUDGET,
@@ -13,6 +19,7 @@ import {
   channelRouteKeys,
   channelRouteOwnerAttempts,
   channelRoutes,
+  formOf,
 } from '../../api/ingress/channel-routes.ts';
 
 /*
@@ -47,7 +54,7 @@ describe('the route table the edge reads from the definition', () => {
   });
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(59);
+    expect(endpoints).toHaveLength(68);
     expect([...channelRouteKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
@@ -85,7 +92,7 @@ describe('the route table the edge reads from the definition', () => {
     for (const { method, operationId } of endpoints) {
       const { body, form } = routeOf(operationId);
       expect(method === 'GET' || body === 'question', operationId).toBe(
-        form !== 'customerAction' && form !== 'publicAction',
+        form !== 'customerAction' && form !== 'publicAction' && form !== 'guestOrCustomerAction',
       );
       expect(body === 'question', operationId).toBe(method === 'POST' && form === 'publicRead');
     }
@@ -93,6 +100,17 @@ describe('the route table the edge reads from the definition', () => {
     expect(keysOfForm('publicAction')).toStrictEqual(['customer-enrollments.start']);
     expect(keysOfForm('customerAction')).toHaveLength(23);
     expect(keysOfForm('customerRead')).toHaveLength(16);
+    // The Cart: a signed-in customer or a visitor, one request each (ADR-0037, amendment of 19 December 2026).
+    expect(keysOfForm('guestOrCustomerRead')).toStrictEqual(['carts.checkout-entry', 'carts.read']);
+    expect(keysOfForm('guestOrCustomerAction')).toStrictEqual([
+      'cart-changes.add',
+      'cart-changes.change',
+      'cart-changes.confirm-price',
+      'cart-changes.remove',
+      'cart-changes.repeat-order',
+      'cart-changes.set-choice',
+      'cart-changes.transfer',
+    ]);
   });
 
   it('keeps the owner attempt budgets it states: one per owner call, except the routes that ask an owner again', () => {
@@ -107,6 +125,20 @@ describe('the route table the edge reads from the definition', () => {
     const stockOnly = 'commerce.availability.api.current-availability-set';
     expect(listingCalls).toContain(stockOnly);
     const budgeted = new Map<string, number>([
+      // A Cart route asks Catalog, Assortment and Availability once for each of at most 20 occurrences of its candidate, and a signed-in customer enters once at each of four owners, and at Promotion for a Voucher choice (with the workload's confirmation). A candidate that holds a Voucher choice is priced twice, TAX stating the GROSS basis between the two hops, which is one more owner and one more attempt of Pricing.
+      ['cart-changes.add', 26 + 3 * 19 + 2],
+      // A versioned change also asks the Cart whether it already recorded the very request (#1973).
+      ['cart-changes.change', 27 + 3 * 19 + 2],
+      ['cart-changes.confirm-price', 27 + 3 * 19 + 2],
+      ['cart-changes.remove', 27 + 3 * 19 + 2],
+      // A choice also asks Promotion which Voucher a typed code identifies, and the visitor's context is issued for it; a signed-in customer's typed code enters Promotion for the read candidate, then for the changed one.
+      ['cart-changes.set-choice', 28 + 3 * 19 + 4],
+      // A repeat reads the Order, resolves its lines with the Cart, collects the owner evidence and records the Cart's answer.
+      ['cart-changes.repeat-order', 23 + 3 * 19 + 3],
+      // A transfer reads both Carts as the first read does and issues a context for each side.
+      ['cart-changes.transfer', 26 + 3 * 19 + 5],
+      ['carts.checkout-entry', 24 + 3 * 19 + 2],
+      ['carts.read', 24 + 3 * 19 + 2],
       ['contents.changes', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['contents.list', 11],
       ['contents.product-read', 11],
@@ -136,12 +168,15 @@ describe('the handlers of a route', () => {
     expect(() => publicRead({ channels: ['B2C', 'B2B'], routeKey: 'products.list' }, load)).toThrow();
     expect(() => customerRead({ channels: ['B2C'], routeKey: 'me.read' }, load)).toThrow();
     expect(() => customerAction({ channels: ['B2B'], routeKey: 'retail-address-book.add' }, load)).toThrow();
+    expect(() => guestOrCustomerRead({ channels: ['B2C'], routeKey: 'carts.read' }, load)).toThrow();
   });
 
   it('are made for the form the definition gives their route', () => {
     expect(() => publicRead({ channels: ['B2C'], routeKey: 'products.list' }, load)).not.toThrow();
     expect(() => customerRead({ channels: ['B2C', 'B2B'], routeKey: 'me.read' }, load)).not.toThrow();
     expect(() => customerAction({ channels: ['B2C'], routeKey: 'retail-address-book.add' }, load)).not.toThrow();
+    expect(() => guestOrCustomerRead({ channels: ['B2C', 'B2B'], routeKey: 'carts.read' }, load)).not.toThrow();
+    expect(() => guestOrCustomerAction({ channels: ['B2C', 'B2B'], routeKey: 'cart-changes.add' }, load)).not.toThrow();
   });
 
   it('are refused, as the handlers are built, for a route of another form', () => {
@@ -151,6 +186,11 @@ describe('the handlers of a route', () => {
     // A `POST` may be a question, so the compiler admits it to a public read; only a question's own route is one.
     expect(() => publicRead({ channels: ['B2C'], routeKey: 'retail-address-book.add' }, load)).toThrow();
     expect(() => publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.list' }, load)).not.toThrow();
+    // The Cart takes neither the customer's nor the visitor's form alone.
+    expect(() => customerRead({ channels: ['B2C', 'B2B'], routeKey: 'carts.read' }, load)).toThrow();
+    expect(() => customerAction({ channels: ['B2C', 'B2B'], routeKey: 'cart-changes.add' }, load)).toThrow();
+    // @ts-expect-error A read route is not a change.
+    expect(() => guestOrCustomerAction({ channels: ['B2C', 'B2B'], routeKey: 'carts.read' }, load)).toThrow();
   });
 
   it('are not made for a change by a read wrapper, nor for a read by the change wrapper (compile time)', () => {
@@ -158,5 +198,35 @@ describe('the handlers of a route', () => {
     expect(() => publicRead({ channels: ['B2C'], routeKey: 'retail-address-book.update' }, load)).toThrow();
     // @ts-expect-error A read route is not a change.
     expect(() => customerAction({ channels: ['B2C', 'B2B'], routeKey: 'me.read' }, load)).toThrow();
+  });
+});
+
+describe('the form of a route by its actors', () => {
+  const guestRead = Object.values(endpoints).find(
+    ({ annotations, method }) => method === 'GET' && annotations.audience.actors.every((actor) => actor === 'guest'),
+  );
+  const asActors = (actors: readonly ('b2b' | 'guest' | 'retail')[]) => {
+    if (guestRead === undefined) {
+      throw new Error('The definition has no guest read');
+    }
+    return {
+      ...guestRead,
+      annotations: { ...guestRead.annotations, audience: { ...guestRead.annotations.audience, actors } },
+    };
+  };
+
+  it('serves a route for guests alone with the storefront credential', () => {
+    expect(formOf(asActors(['guest']))).toBe('publicRead');
+  });
+
+  it('serves a route for a customer alone with a proven session', () => {
+    expect(formOf(asActors(['retail', 'b2b']))).toBe('customerRead');
+  });
+
+  it('serves a route that names a guest beside a customer in the Guest-or-customer form, never the customer form alone', () => {
+    expect(formOf(asActors(['guest', 'retail']))).toBe('guestOrCustomerRead');
+    expect(formOf(asActors(['guest', 'b2b', 'retail']))).toBe('guestOrCustomerRead');
+    expect(formOf({ ...asActors(['guest', 'retail']), method: 'POST' })).toBe('guestOrCustomerAction');
+    expect(formOf({ ...asActors(['guest', 'retail']), method: 'DELETE' })).toBe('guestOrCustomerAction');
   });
 });

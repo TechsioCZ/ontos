@@ -98,7 +98,7 @@ describe('Promotion application set consumed by Pricing', () => {
     expect(decodes({ ...set, basisSource: { kind: 'B2C_LAUNCH', reference: 'basis:1' } })).toBe(true);
   });
 
-  it('cannot express a GROSS Pricing basis or repeat an occurrence', () => {
+  it('never relabels NET as GROSS and repeats no occurrence', () => {
     const basis = {
       amountBasis: 'NET_TAX_EXCLUSIVE',
       currencyCode: 'CZK',
@@ -114,5 +114,38 @@ describe('Promotion application set consumed by Pricing', () => {
     expect(reads({ ...basis, currencyCode: 'EUR' })).toBe(false);
     expect(reads({ ...basis, lines: [...basis.lines, ...basis.lines] })).toBe(false);
     expect(reads({ ...basis, validUntil: basis.observedAt })).toBe(false);
+  });
+
+  it('expresses a GROSS basis only as TAX evidence beside the NET basis, never as a relabelled NET (H4)', () => {
+    const gross = {
+      amountBasis: 'GROSS',
+      currencyCode: 'CZK',
+      grossEvidence: {
+        candidateDigest: 'a'.repeat(64),
+        evidenceRef: `tax:gross-basis:${'b'.repeat(64)}`,
+        validUntil: '2026-12-01T10:05:00.000Z',
+      },
+      lines: [{ amount: '1.27', occurrenceId: 'a' }],
+      observedAt: '2026-12-01T10:00:00.000Z',
+      pricingCompositionRef: 'composition:1',
+      pricingCompositionRevision: '1',
+      purchaseRef: 'purchase:1',
+      validUntil: '2026-12-01T11:00:00.000Z',
+    };
+    expect(reads(gross)).toBe(true);
+    // without TAX's reference, or with a reference that is not TAX's, there is no GROSS basis
+    expect(reads(Object.fromEntries(Object.entries(gross).filter(([key]) => key !== 'grossEvidence')))).toBe(false);
+    expect(reads({ ...gross, grossEvidence: { ...gross.grossEvidence, evidenceRef: 'tax:merchandise:x' } })).toBe(
+      false,
+    );
+    expect(reads({ ...gross, grossEvidence: { ...gross.grossEvidence, candidateDigest: 'short' } })).toBe(false);
+    // the old GROSS literal of the resolved mode is not a basis literal, and a NET basis stays NET whatever it carries
+    expect(reads({ ...gross, amountBasis: 'GROSS_TAX_INCLUSIVE' })).toBe(false);
+    expect(
+      Option.map(
+        Schema.decodeUnknownOption(PricingPromotionSourceBasisSchema)({ ...gross, amountBasis: 'NET_TAX_EXCLUSIVE' }),
+        (basis) => basis.amountBasis,
+      ),
+    ).toStrictEqual(Option.some('NET_TAX_EXCLUSIVE'));
   });
 });

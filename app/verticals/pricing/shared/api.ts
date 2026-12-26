@@ -8,6 +8,7 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 
 // <generated-governed-http-api-imports>
+import { AdmitPurchaseCandidateApi } from '@app/pricing-contracts/admit-purchase-candidate';
 import { CommercialFeeDefinitionApi } from './apis/commercial-fee-definition.ts';
 import { CommercialFeeResultLookupApi } from './apis/commercial-fee-result-lookup.ts';
 import { CommercialFeeScheduleApi } from './apis/commercial-fee-schedule.ts';
@@ -37,6 +38,8 @@ import { PriceResultLookupApi } from './apis/price-result-lookup.ts';
 import { PriceScheduleApi } from './apis/price-schedule.ts';
 import { PriceSourceResultLookupApi } from './apis/price-source-result-lookup.ts';
 import { PublicOfferPriceApi } from '@app/pricing-contracts/public-offer-price';
+import { PurchasePurposePricingApi } from '@app/pricing-contracts/purchase-purpose-pricing';
+import { PurchasePurposePricingVerificationApi } from '@app/pricing-contracts/purchase-purpose-pricing-verification';
 import { QuantityTierResultLookupApi } from './apis/quantity-tier-result-lookup.ts';
 import { QuotationResultLookupApi } from './apis/quotation-result-lookup.ts';
 import { QuotationVerificationApi } from '@app/pricing-contracts/quotation-verification';
@@ -72,6 +75,7 @@ export const pricingFoundationApi = HttpApi.make('PricingApiFoundation').add(
 type GroupsOf<Api> = Api extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
 
 type PricingApiGroups = GroupsOf<
+  | typeof AdmitPurchaseCandidateApi
   | typeof pricingFoundationApi
   | typeof CommercialFeeDefinitionApi
   | typeof CommercialFeeResultLookupApi
@@ -102,6 +106,8 @@ type PricingApiGroups = GroupsOf<
   | typeof PriceScheduleApi
   | typeof PriceSourceResultLookupApi
   | typeof PublicOfferPriceApi
+  | typeof PurchasePurposePricingApi
+  | typeof PurchasePurposePricingVerificationApi
   | typeof QuantityTierResultLookupApi
   | typeof QuotationResultLookupApi
   | typeof QuotationVerificationApi
@@ -117,6 +123,7 @@ export const pricingApi: PricingApi = HttpApi.make('PricingApi')
   .addHttpApi(pricingFoundationApi)
   .annotate(HttpApi.HeadersParseOptions, { onExcessProperty: 'ignore' })
   // <generated-governed-http-api-additions>
+  .addHttpApi(AdmitPurchaseCandidateApi)
   .addHttpApi(CommercialFeeDefinitionApi)
   .addHttpApi(CommercialFeeResultLookupApi)
   .addHttpApi(CommercialFeeScheduleApi)
@@ -146,6 +153,8 @@ export const pricingApi: PricingApi = HttpApi.make('PricingApi')
   .addHttpApi(PriceScheduleApi)
   .addHttpApi(PriceSourceResultLookupApi)
   .addHttpApi(PublicOfferPriceApi)
+  .addHttpApi(PurchasePurposePricingApi)
+  .addHttpApi(PurchasePurposePricingVerificationApi)
   .addHttpApi(QuantityTierResultLookupApi)
   .addHttpApi(QuotationResultLookupApi)
   .addHttpApi(QuotationVerificationApi)

@@ -450,6 +450,18 @@ it('forwards each discriminated Action payload to the typed endpoint', () => {
   }
 });
 
+it('names the payload binding of an upper-snake discriminator in camel case', () => {
+  const payloadSchema = Schema.Union([
+    Schema.TaggedStruct('CREATE_REVISION', { reason: Schema.String }),
+    Schema.TaggedStruct('RETIRE_REVISION', { note: Schema.String }),
+  ]);
+  const client = renderActionHttpClient(vertical, 'reserve-market-retirement', true, payloadSchema);
+
+  expect(client).toContain('(createRevisionPayload) =>');
+  expect(client).toContain('(retireRevisionPayload) =>');
+  expect(client).not.toContain('_revisionPayload');
+});
+
 it.live(
   'accepts Action registrations with real Effect domain error Schemas',
   Effect.fn(function* acceptsRealDomainErrorSchema() {

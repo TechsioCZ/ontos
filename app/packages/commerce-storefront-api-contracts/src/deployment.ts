@@ -2,6 +2,7 @@ import { Option, Schema, Struct } from 'effect';
 import type { HttpApi, HttpApiGroup } from 'effect/http-api';
 
 import { readStorefrontEndpoints } from './annotations.ts';
+import { CART_COMPOSITION_OCCURRENCES } from './carts.ts';
 import type { StorefrontEndpoint } from './annotations.ts';
 import { MAXIMUM_ADDRESS_ALTERNATES } from './host-bindings.ts';
 import { StorefrontApi } from './storefront-api.ts';
@@ -61,6 +62,16 @@ export const routingOwnerAttempts = (alternates: boolean) =>
  * A Content read asks Assortment, for the Products it names, as often as its listings need: one call is the Content
  * read itself and the rest are the declared owner calls but one.
  */
+/**
+ * A Cart route asks Catalog, Assortment and Availability once for each occurrence of its candidate, so beside the declared
+ * owner calls (one each) it makes two more of each for every occurrence after the first. The first read of the Cart, which
+ * learns its revision, is verified by the Cart as the storefront workload before it is read, which is one more call; a
+ * transfer reads both Carts that way and issues a context for each side. A candidate that holds a Voucher choice is priced
+ * twice, the second Pricing hop being one more attempt of the same declared operation.
+ */
+const cartOwnerAttempts = (ownerCalls: number, further = 2) =>
+  ownerCalls + 3 * (CART_COMPOSITION_OCCURRENCES - 1) + further;
+
 const contentOwnerAttempts = (ownerCalls: number) => ownerCalls - 1 + CONTENT_VISIBILITY_BATCH_BUDGET;
 
 /** The most Markets one Market list answers: Customer Context decides the display currency of each in its own call. */
@@ -71,6 +82,16 @@ export const STOREFRONT_MARKETS_BUDGET = 10;
  * not a fact of the definition, so it stays here; a route without an entry makes one attempt per declared owner call.
  */
 const ownerAttemptsOf = {
+  'cart-changes.add': cartOwnerAttempts,
+  'cart-changes.change': cartOwnerAttempts,
+  'cart-changes.confirm-price': cartOwnerAttempts,
+  'cart-changes.remove': cartOwnerAttempts,
+  'cart-changes.repeat-order': (ownerCalls) => cartOwnerAttempts(ownerCalls, 3),
+  // A signed-in typed Voucher Code asks Promotion's admission twice: for the candidate it is read against, then for the changed one.
+  'cart-changes.set-choice': (ownerCalls) => cartOwnerAttempts(ownerCalls, 4),
+  'cart-changes.transfer': (ownerCalls) => cartOwnerAttempts(ownerCalls, 5),
+  'carts.checkout-entry': cartOwnerAttempts,
+  'carts.read': cartOwnerAttempts,
   'contents.changes': contentOwnerAttempts,
   'contents.list': () => routingOwnerAttempts(false),
   'contents.product-read': () => routingOwnerAttempts(false),
@@ -102,6 +123,15 @@ const declared = (key: ChannelRouteKey) => Option.getOrThrow(Option.fromNullishO
 export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoint>> = Option.getOrThrow(
   Option.liftPredicate(
     {
+      'cart-changes.add': declared('cart-changes.add'),
+      'cart-changes.change': declared('cart-changes.change'),
+      'cart-changes.confirm-price': declared('cart-changes.confirm-price'),
+      'cart-changes.remove': declared('cart-changes.remove'),
+      'cart-changes.repeat-order': declared('cart-changes.repeat-order'),
+      'cart-changes.set-choice': declared('cart-changes.set-choice'),
+      'cart-changes.transfer': declared('cart-changes.transfer'),
+      'carts.checkout-entry': declared('carts.checkout-entry'),
+      'carts.read': declared('carts.read'),
       'contents.changes': declared('contents.changes'),
       'contents.list': declared('contents.list'),
       'contents.product-read': declared('contents.product-read'),

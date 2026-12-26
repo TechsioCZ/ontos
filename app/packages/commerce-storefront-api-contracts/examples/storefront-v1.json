@@ -5208,6 +5208,389 @@
           }
         }
       ]
+    },
+    "carts.read": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "The Cart owner's customer operations are published, but a deployment answers them only once the owners behind them are wired: the Market eligibility of Customer Context and the Cart's checks with Assortment, Availability, Pricing and Tax. Until then the request is refused as unavailable and nothing is changed or shown as an empty Cart.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/carts/current",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Vaše údaje teď nelze načíst. Zkuste to prosím později.",
+              "status": 503,
+              "title": "customer data unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-unavailable",
+              "retryable": true,
+              "code": "CUSTOMER_DATA_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.dataUnavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "cart-changes.add": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "The Cart owner's customer operations are published, but a deployment answers them only once the owners behind them are wired: the Market eligibility of Customer Context and the Cart's checks with Assortment, Availability, Pricing and Tax. Until then the request is refused as unavailable and nothing is changed or shown as an empty Cart.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/carts/current/lines",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "additions": [
+                {
+                  "productId": "11111111-1111-4111-8111-111111111111",
+                  "quantity": {
+                    "amount": "2",
+                    "unitId": "33333333-3333-4333-8333-333333333333"
+                  },
+                  "variantId": "22222222-2222-4222-8222-222222222222"
+                }
+              ]
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Změnu teď nelze zpracovat. Zkuste to prosím později.",
+              "status": 503,
+              "title": "action service unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-service-unavailable",
+              "retryable": true,
+              "code": "ACTION_SERVICE_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.unavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "cart-changes.change": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "The Cart owner's customer operations are published, but a deployment answers them only once the owners behind them are wired: the Market eligibility of Customer Context and the Cart's checks with Assortment, Availability, Pricing and Tax. Until then the request is refused as unavailable and nothing is changed or shown as an empty Cart.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PATCH",
+            "path": "/storefront/v1/carts/current/lines/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
+            },
+            "body": {
+              "quantity": {
+                "amount": "3",
+                "unitId": "33333333-3333-4333-8333-333333333333"
+              }
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Změnu teď nelze zpracovat. Zkuste to prosím později.",
+              "status": 503,
+              "title": "action service unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-service-unavailable",
+              "retryable": true,
+              "code": "ACTION_SERVICE_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.unavailable",
+              "severity": "error"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PATCH",
+            "path": "/storefront/v1/carts/current/lines/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "quantity": {
+                "amount": "3",
+                "unitId": "33333333-3333-4333-8333-333333333333"
+              }
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 428,
+            "body": {
+              "_tag": "StorefrontPreconditionProblem",
+              "detail": "Změna musí uvádět verzi údajů, kterou mění. Načtěte aktuální údaje a zkuste to znovu.",
+              "status": 428,
+              "title": "action revision required",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-revision-required",
+              "code": "ACTION_REVISION_REQUIRED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.revisionRequired",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "cart-changes.remove": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "The Cart owner's customer operations are published, but a deployment answers them only once the owners behind them are wired: the Market eligibility of Customer Context and the Cart's checks with Assortment, Availability, Pricing and Tax. Until then the request is refused as unavailable and nothing is changed or shown as an empty Cart.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "DELETE",
+            "path": "/storefront/v1/carts/current/lines/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Změnu teď nelze zpracovat. Zkuste to prosím později.",
+              "status": 503,
+              "title": "action service unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-service-unavailable",
+              "retryable": true,
+              "code": "ACTION_SERVICE_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.unavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "cart-changes.confirm-price": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "The Cart owner's customer operations are published, but a deployment answers them only once the owners behind them are wired: the Market eligibility of Customer Context and the Cart's checks with Assortment, Availability, Pricing and Tax. Until then the request is refused as unavailable and nothing is changed or shown as an empty Cart.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/carts/current/price-confirmation",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
+            },
+            "body": {
+              "termsRef": "example-terms-1"
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Změnu teď nelze zpracovat. Zkuste to prosím později.",
+              "status": 503,
+              "title": "action service unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-service-unavailable",
+              "retryable": true,
+              "code": "ACTION_SERVICE_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.unavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "cart-changes.repeat-order": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "The Cart owner's customer operations are published, but a deployment answers them only once the owners behind them are wired: the Market eligibility of Customer Context and the Cart's checks with Assortment, Availability, Pricing and Tax. Until then the request is refused as unavailable and nothing is changed or shown as an empty Cart.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/carts/current/repeat-order",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "orderId": "order-1",
+              "profileId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Změnu teď nelze zpracovat. Zkuste to prosím později.",
+              "status": 503,
+              "title": "action service unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-service-unavailable",
+              "retryable": true,
+              "code": "ACTION_SERVICE_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.unavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "cart-changes.set-choice": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "The Cart owner's customer operations are published, but a deployment answers them only once the owners behind them are wired: the Market eligibility of Customer Context and the Cart's checks with Assortment, Availability, Pricing and Tax. Until then the request is refused as unavailable and nothing is changed or shown as an empty Cart.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/carts/current/choices",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1",
+              "if-match": "\"1\""
+            },
+            "body": {
+              "kind": "SET_CART_VOUCHER",
+              "voucherId": "44444444-4444-4444-8444-444444444444"
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Změnu teď nelze zpracovat. Zkuste to prosím později.",
+              "status": 503,
+              "title": "action service unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-service-unavailable",
+              "retryable": true,
+              "code": "ACTION_SERVICE_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.unavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "cart-changes.transfer": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "The Cart owner's customer operations are published, but a deployment answers them only once the owners behind them are wired: the Market eligibility of Customer Context and the Cart's checks with Assortment, Availability, Pricing and Tax. Until then the request is refused as unavailable and nothing is changed or shown as an empty Cart.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/carts/current/transfer",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "choice": "USE_GUEST"
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Změnu teď nelze zpracovat. Zkuste to prosím později.",
+              "status": 503,
+              "title": "action service unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-service-unavailable",
+              "retryable": true,
+              "code": "ACTION_SERVICE_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.unavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "carts.checkout-entry": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "The Cart owner's customer operations are published, but a deployment answers them only once the owners behind them are wired: the Market eligibility of Customer Context and the Cart's checks with Assortment, Availability, Pricing and Tax. Until then the request is refused as unavailable and nothing is changed or shown as an empty Cart.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/carts/current/checkout-entry",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "marketId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Vaše údaje teď nelze načíst. Zkuste to prosím později.",
+              "status": 503,
+              "title": "customer data unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-unavailable",
+              "retryable": true,
+              "code": "CUSTOMER_DATA_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.dataUnavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
     }
   }
 }

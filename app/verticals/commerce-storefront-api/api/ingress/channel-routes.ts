@@ -33,7 +33,14 @@ export type {
  * What every route of the edge is handled with: the adapter form, the mandatory Channels and the owner capabilities one
  * request may call. The HttpApi definition states all three once (ADR-0037, decision 1); the table below is read from it.
  */
-const ChannelRouteFormSchema = Schema.Literals(['customerAction', 'customerRead', 'publicAction', 'publicRead']);
+const ChannelRouteFormSchema = Schema.Literals([
+  'customerAction',
+  'customerRead',
+  'guestOrCustomerAction',
+  'guestOrCustomerRead',
+  'publicAction',
+  'publicRead',
+]);
 export type ChannelRouteForm = typeof ChannelRouteFormSchema.Type;
 
 export class AdmittedRouteDeadline extends Context.Service<
@@ -60,12 +67,30 @@ export const PRODUCT_SUMMARY_BATCH_SIZE = 25;
 export const CONTENT_VISIBILITY_BATCH_SIZE = 50;
 
 /**
- * The form of a route follows from who calls it and its method: a guest reads or, with any other method than `GET`,
- * changes with the storefront's own credential; a customer reads or changes with a proven session.
+ * The questions of Search, which a signed-in asker may put too: they stay public reads of the storefront's own
+ * credential, and a signed-in asker's own discovery proof is asked for by the discovery path of the boundary.
  */
-const formOf = ({ annotations, method }: StorefrontEndpoint): ChannelRouteForm => {
-  if (annotations.audience.actors.includes('guest')) {
+const DISCOVERY_QUESTIONS: ReadonlySet<string> = new Set([
+  'search.full',
+  'search.list',
+  'search.preview',
+  'search.suggestions',
+]);
+
+/**
+ * The form of a route follows from who calls it and its method: a route for guests alone reads or, with any other method
+ * than `GET`, changes with the storefront's own credential; a customer reads or changes with a proven session. A
+ * declaration that names a guest beside a customer actor has the Guest-or-customer form (ADR-0037, amendment of
+ * 19 December 2026): a presented customer session is proven and refused when unusable, never served as a Guest, and a
+ * request without one is the visitor's own, served under its Guest session.
+ */
+export const formOf = ({ annotations, method, operationId }: StorefrontEndpoint): ChannelRouteForm => {
+  const { actors } = annotations.audience;
+  if (actors.every((actor) => actor === 'guest') || DISCOVERY_QUESTIONS.has(operationId)) {
     return annotations.errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED') ? 'publicAction' : 'publicRead';
+  }
+  if (actors.includes('guest')) {
+    return method === 'GET' ? 'guestOrCustomerRead' : 'guestOrCustomerAction';
   }
   return method === 'GET' ? 'customerRead' : 'customerAction';
 };
@@ -77,7 +102,12 @@ const formOf = ({ annotations, method }: StorefrontEndpoint): ChannelRouteForm =
 const bodyOf = (endpoint: StorefrontEndpoint, form: ChannelRouteForm) =>
   form === 'publicRead' && endpoint.method === 'POST' ? { body: 'question' as const } : {};
 /** Whether a route of this form changes something: it states an Idempotency-Key and is forwarded once. */
-export const isChangeForm = (form: ChannelRouteForm): boolean => form === 'customerAction' || form === 'publicAction';
+export const isChangeForm = (form: ChannelRouteForm): boolean =>
+  form === 'customerAction' || form === 'guestOrCustomerAction' || form === 'publicAction';
+
+/** Whether a route of this form may be called with no customer session, as the visitor's own request. */
+export const isGuestOrCustomerForm = (form: ChannelRouteForm): boolean =>
+  form === 'guestOrCustomerAction' || form === 'guestOrCustomerRead';
 
 const declarationOf = (endpoint: StorefrontEndpoint): ChannelRouteDeclaration => {
   const { audience, ownerOperations } = endpoint.annotations;

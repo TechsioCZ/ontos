@@ -4,18 +4,18 @@ import {
   NonNegativeTaxExactRationalSchema,
   ZERO_TAX_EXACT_RATIONAL,
   taxExactRationalFromDecimal,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import type {
   NonNegativeTaxExactRational,
   TaxExactRational,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { TaxMonetaryAmount } from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { TaxMonetaryAmount } from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
 import type { TaxRoundingPolicy } from './tax-rounding.ts';
 import type { TaxableSupplyUnitId } from './taxable-supply-unit.ts';
 import type { TaxDecisionTreatment } from './tax-treatment.ts';
-import { ShippingAllocationBasisSchema } from '../../shared/domain/tax-kernel/shipping-allocation.ts';
-import { LineCommercialValueBasisSchema } from '../../shared/domain/tax-kernel/taxable-basis.ts';
-import type { TaxAmountBasis } from '../../shared/domain/tax-kernel/taxable-basis.ts';
+import { ShippingAllocationBasisSchema } from '@app/tax-contracts/domain/tax-kernel/shipping-allocation';
+import { LineCommercialValueBasisSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
+import type { TaxAmountBasis } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
 import type { AcceptedTaxTerms } from '../../shared/domain/tax-kernel/accepted-tax-terms.ts';
 
 export {

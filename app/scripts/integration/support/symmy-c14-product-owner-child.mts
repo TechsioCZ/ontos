@@ -144,6 +144,7 @@ const receiver = Layer.effectDiscard(
         '/commerce-cart-api',
         '/commerce-search-api',
         '/commerce-order-api',
+        '/commerce-cart-api',
         '/symmy-integration-api',
         '/pricing-api',
         '/party-registry-api',

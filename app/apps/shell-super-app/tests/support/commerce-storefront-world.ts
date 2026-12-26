@@ -77,6 +77,7 @@ import type { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
 import type { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
 import { AuthenticationService } from '../../api/auth/service.ts';
+import type { makeAuthenticationService } from '../../api/auth/service.ts';
 import type { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
 import type { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import { shellAuthenticationApiContract } from '../../shared/browser-api.ts';
@@ -92,13 +93,25 @@ import {
   grantCustomerRuntimePrivileges,
   portalRealmEnvironment,
   seedPortalCustomer,
+  seedPortalIdentity,
   seedRetailProfile,
   sqlOf,
 } from '../support/commerce-storefront-customer.ts';
+import { activateRetailBinding, ensureAccessInstallation } from '../support/commerce-storefront-real-roles.ts';
 import { openPgPool, replacedDatabase } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
+import { withAdditionalStorefrontClients } from './commerce-storefront-additional-clients.ts';
+import {
+  enrollmentEnvironment,
+  provisionCoreIdentityClient,
+  verificationWorkloadsOf,
+  withCoreIdentityGrants,
+} from './commerce-storefront-enrollment-world.ts';
+import type { EnrollmentOption } from './commerce-storefront-enrollment-world.ts';
 import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
 import { startNativeHttpServer } from '../support/native-http-server.ts';
+import { worldFactsOf } from './owner-seeds.ts';
+import { worldAuthentication } from './owner-staff-session.ts';
 
 /*
  * The composed world of the Commerce Storefront API proofs: the production Shell API, the real edge and owner
@@ -109,6 +122,8 @@ import { startNativeHttpServer } from '../support/native-http-server.ts';
 /** What a suite, as the composition root of its world, supplies: the constructors only a test file may import. */
 export interface WorldComposition {
   readonly makeAuthDatabase: typeof makeAuthDatabase;
+  /** Only a suite whose world seeds by the owners' Actions supplies it: the staff signs in through the real service. */
+  readonly makeAuthenticationService?: typeof makeAuthenticationService;
   readonly makeAuthenticationServiceDouble: typeof makeAuthenticationServiceDouble;
   readonly makeCommerceExternalIdentityDeployment: typeof makeCommerceExternalIdentityDeployment;
   readonly makeCompositionSnapshot: typeof makeCompositionSnapshot;
@@ -131,20 +146,25 @@ export const promotion = 'promotion';
 export const content = 'content';
 export const partyRegistry = 'party-registry';
 export const privacy = 'privacy';
+export const cart = 'commerce-cart';
+export const tax = 'tax';
 export const owners = [registry, customerContext, marketCatalog, catalog, assortment, edge] as const;
 export type Unit =
   | (typeof owners)[number]
   | typeof availability
+  | typeof cart
   | typeof inventory
   | typeof content
   | typeof partyRegistry
   | typeof paymentTermCatalog
   | typeof pricing
   | typeof privacy
-  | typeof promotion;
+  | typeof promotion
+  | typeof tax;
 const prefixes = {
   [assortment]: '/assortment-api',
   [availability]: '/availability-api',
+  [cart]: '/commerce-cart-api',
   [catalog]: '/catalog-api',
   [content]: '/content-api',
   [customerContext]: '/commerce-customer-context-api',
@@ -157,6 +177,7 @@ const prefixes = {
   [privacy]: '/privacy-api',
   [promotion]: '/promotion-api',
   [registry]: '/storefront-registry-api',
+  [tax]: '/tax-api',
 } as const;
 const moduleKeys = [
   'commerce.assortment',
@@ -172,6 +193,8 @@ export const storefrontCorrelationId = 'd24-composed';
 const authSecret = 'commerce-storefront-api-context-integration-secret';
 const { apiPrefix } = shellAuthenticationApiContract;
 const storefrontAppId = 'shop-cz';
+/** The Cart states a Storefront by a UUID, so a Cart world registers its Storefront application under one. */
+const cartStorefrontAppId = '0b9d7a40-5d1c-4e56-8a3f-2c7e91f6b1d4';
 const foreignAppId = 'shop-sk';
 const storefrontBase = '/commerce-storefront-api-api/storefront/v1';
 const contextPath = `${storefrontBase}/context`;
@@ -321,6 +344,15 @@ export interface PricingOption {
   readonly relay: boolean;
 }
 
+/**
+ * Commerce Cart as a real process, with every owner its verification Read declares (E29, ADR-0041): a Cart deployment
+ * is meant to refuse to start without them, so the world installs them with it or fails the fixture. `tax: false` leaves
+ * TAX out: the proof run found that the Cart process still starts then (see the Cart world suite).
+ */
+export interface CartOption {
+  readonly tax: boolean;
+}
+
 export interface WorldOptions {
   /**
    * Further storefront Principals of Tenant A the Shell is configured for, with the application each is bound to and
@@ -328,8 +360,17 @@ export interface WorldOptions {
    */
   readonly additionalStorefronts?: readonly ConfiguredStorefront[];
   readonly availability?: AvailabilityOption;
+  /** Requires `availability`, `pricing` and `paymentTerms`: the owners the Cart verifies a candidate with. */
+  readonly cart?: CartOption;
   /** Content as a real process, which the edge asks as the storefront workload for the Tenant context. */
   readonly content?: boolean;
+  /**
+   * The Retail customer's account is made by the owners' own public enrollment (`POST /customer-enrollments`), E29 #1998:
+   * Customer Context reaches Core's identity API with a service credential of its own (`COMMERCE_CORE_IDENTITY_*`) and its
+   * realm's mail goes to the suite's capture of the mail transport (`RESEND_API_URL`). Requires `invitations`, which
+   * installs Party Registry.
+   */
+  readonly enrollment?: EnrollmentOption;
   /**
    * Party Registry as a real process, and the operator's opt-in that lets the Shell relay a signed-in customer from
    * Customer Context to it (ADR-0035, amendment of 8 December 2026): the contact check of an invitation.
@@ -346,8 +387,19 @@ export interface WorldOptions {
    * relay that customer from Privacy to Customer Context by name.
    */
   readonly privacy?: boolean;
+  /**
+   * The signed-in customer holds its portal roles as production assigns them: Customer Context's own binding of its
+   * Retail profile runs over Core's real portal writes, and no role access is granted to the customer by the test (E29,
+   * #1906). Without it the customer holds the Retail route capabilities by the test role access and a SQL-written binding.
+   */
+  readonly realPortalRoles?: boolean;
   /** The deadline of every route, for a suite whose proof is not about time and must hold on a loaded machine. */
   readonly routeDeadlineMillis?: number;
+  /**
+   * The world's own storefront application, its client binding and its Market are written by the owners' own Actions
+   * (`owner-actions.ts`) as the Tenant's staff, once the owners run, instead of by SQL before they start (E29, #1906).
+   */
+  readonly seedByActions?: boolean;
   /** A suite's own fault or limit setting of one process, applied over the environment the world gives it. */
   readonly unitEnvironment?: (
     unit: Unit,
@@ -369,6 +421,9 @@ interface ShellTraffic {
 }
 
 const storefrontContext = 'gateway-context';
+
+/** The Cart's own candidate receipt key of the world: 32 bytes in base64. */
+const cartCandidateReceiptKey = 'ZTI5LWNvbXBvc2VkLWNhcnQtcmVjZWlwdC1rZXktMzI=';
 
 /** What one process is given: the world's environment, with the suite's own settings applied over it. */
 const processEnvironment = (options: WorldOptions, unit: Unit, environment: Readonly<Record<string, string>>) =>
@@ -469,6 +524,106 @@ const invitationSealOf = (options: WorldOptions): Readonly<Record<string, string
     ? { COMMERCE_INVITATION_PROOF_SEAL_KEY: `composed-seal-${globalThis.crypto.randomUUID()}` }
     : {};
 
+const adding = <Entry extends string>(list: readonly Entry[], ...entries: readonly Entry[]): readonly Entry[] => [
+  ...list,
+  ...entries.filter((entry) => !list.includes(entry)),
+];
+
+/** The owners the Cart relays the caller to, in its verification of a purchase candidate. */
+const taxRelaying = (
+  withTax: boolean,
+  key: { readonly providerKeyId: string },
+): readonly { readonly appId: Unit; readonly key: { readonly providerKeyId: string } }[] =>
+  withTax ? [{ appId: tax, key }] : [];
+
+const taxUnits = (withTax: boolean): readonly Unit[] => (withTax ? [tax] : []);
+
+const cartCalls = (cartOption: CartOption): readonly Unit[] => [
+  customerContext,
+  catalog,
+  assortment,
+  availability,
+  pricing,
+  ...taxUnits(cartOption.tax),
+];
+
+/**
+ * Cart (and TAX, which the Cart requires) installed with their module keys, the storefront's customer context for each,
+ * and the customer relays of the Cart to every owner it calls and of TAX to Pricing, each naming its source module.
+ */
+const withCart = (
+  setup: ReturnType<typeof withPaymentTerms>,
+  options: WorldOptions,
+  input: {
+    readonly cartModule: { readonly providerKeyId: string };
+    readonly revalidator: { readonly principalId: string; readonly tenantId: string };
+    readonly storefrontPrincipalId: string;
+    readonly taxModule: { readonly providerKeyId: string };
+  },
+): ReturnType<typeof withPaymentTerms> => {
+  if (options.cart === undefined) {
+    return setup;
+  }
+  const { principalId, tenantId } = input.revalidator;
+  const withTax = options.cart.tax;
+  const relay = (source: Unit, destination: Unit) => ({
+    ...externalIdentityGrant(revalidation, principalId, tenantId, destination),
+    sourceAudience: source,
+  });
+  return {
+    ...setup,
+    grants: [
+      ...setup.grants,
+      // The storefront's own credential for the Cart and TAX, and the customer's first hop (E29 Q2) at each owner that
+      // admits a candidate: Assortment, Availability, Pricing and TAX. No `delegation-revalidate` grant belongs to it.
+      ...[cart, assortment, availability, pricing, ...(withTax ? [tax] : [])]
+        .filter(
+          (audience) =>
+            !setup.grants.some(
+              (grant) =>
+                grant.operation === storefrontContext && 'targetAudience' in grant && grant.targetAudience === audience,
+            ),
+        )
+        .map((audience) => externalIdentityGrant(storefrontContext, input.storefrontPrincipalId, tenantId, audience)),
+      ...cartCalls(options.cart).map((destination) => relay(cart, destination)),
+      // Customer Context asks Pricing which currencies are supported when it issues a purchasing context.
+      relay(customerContext, pricing),
+      ...(withTax ? [relay(tax, pricing), relay(tax, catalog)] : []),
+    ],
+    installedApps: adding(setup.installedApps, cart, ...taxUnits(withTax)),
+    moduleKeys: adding(setup.moduleKeys, 'commerce.cart', ...(withTax ? ['commerce.tax'] : [])),
+    relayingModules: [
+      ...setup.relayingModules,
+      { appId: cart, key: input.cartModule },
+      ...taxRelaying(withTax, input.taxModule),
+    ],
+    units: [...setup.units, cart, ...taxUnits(withTax)],
+    verifiers: [...setup.verifiers.filter((verifier) => verifier.principalId !== principalId), input.revalidator],
+  };
+};
+
+/** Cart's and TAX's own migrations and the runtime role's grants on both schemas. */
+const prepareCart = Effect.fn(function* prepareCart(
+  { accessCase, applyMigrations }: OwnerMigrations,
+  options: WorldOptions,
+) {
+  if (options.cart === undefined) {
+    return yield* Effect.void;
+  }
+  const sql = sqlOf(accessCase);
+  for (const [vertical, schema] of [
+    [cart, 'commerce_cart'],
+    ...(options.cart.tax ? [[tax, 'tax'] as const] : []),
+  ] as const) {
+    yield* applyMigrations(`${c14AppRoot}/verticals/${vertical}/drizzle`);
+    yield* sql(`grant usage on schema ${schema} to ontos_runtime`);
+    yield* sql(`grant select, insert, update, delete on all tables in schema ${schema} to ontos_runtime`);
+    yield* sql(`grant usage, select on all sequences in schema ${schema} to ontos_runtime`);
+    yield* sql(`grant execute on all functions in schema ${schema} to ontos_runtime`);
+  }
+  return yield* Effect.void;
+});
+
 /** Pricing calls other owners, so a world that runs it binds its module credential. */
 const pricingCallers = <Key>(options: WorldOptions, key: Key): readonly Key[] =>
   options.pricing === undefined ? [] : [key];
@@ -476,11 +631,23 @@ const pricingCallers = <Key>(options: WorldOptions, key: Key): readonly Key[] =>
 const purchasingContextKeyOf = ({ availability: stock, pricing: prices }: WorldOptions) =>
   prices?.purchasingContextKey ?? stock?.purchasingContextKey ?? '';
 
+/** The relaying modules with Promotion's own, when the world installs it and so gave it a module key. */
+const promotionRelaying = (
+  relaying: DelegationSetup['relayingModules'],
+  promoted: boolean,
+  key: { readonly providerKeyId: string },
+): DelegationSetup['relayingModules'] => {
+  const appId: Unit = promotion;
+  return promoted ? [...relaying, { appId, key }] : relaying;
+};
+
 /** Pricing installed, the storefront's customer context for it, and the destinations its relay would reach. */
 const withPricing = (
   setup: ReturnType<typeof withPaymentTerms>,
   options: WorldOptions,
   input: {
+    /** The module key Promotion calls the Shell with, when the world installs it: it asks Customer Context itself (#1957). */
+    readonly promotionModule: { readonly providerKeyId: string };
     readonly revalidator: { readonly principalId: string; readonly tenantId: string };
     readonly storefrontPrincipalId: string;
   },
@@ -502,19 +669,23 @@ const withPricing = (
         ...externalIdentityGrant(revalidation, principalId, tenantId, destination),
         ...named,
       })),
+      // The edge asks Promotion itself, as the storefront workload, which Voucher a typed code identifies (#1957), and
+      // Promotion verifies the purchase-purpose context with Customer Context acting for that client: both are grants
+      // an operator makes; without them a Guest's code is answered 403 by the Shell before Promotion is asked.
+      ...promotionUnits.flatMap(() => [
+        externalIdentityGrant(storefrontContext, input.storefrontPrincipalId, tenantId, promotion),
+        { ...externalIdentityGrant(revalidation, principalId, tenantId, customerContext), sourceAudience: promotion },
+      ]),
     ],
     installedApps: [...setup.installedApps, pricing, ...(promoted ? [promotion] : [])],
     moduleKeys: [...setup.moduleKeys, 'commerce.pricing', ...(promoted ? ['commerce.promotion'] : [])],
+    relayingModules: promotionRelaying(setup.relayingModules, promoted, input.promotionModule),
     units,
     verifiers: [input.revalidator],
   };
 };
 
 /** A list with the given entries appended once, so that worlds which each install a module may be combined. */
-const adding = (list: readonly string[], ...entries: readonly string[]): readonly string[] => [
-  ...list,
-  ...entries.filter((entry) => !list.includes(entry)),
-];
 
 /**
  * Party Registry installed, with the opt-in for the one pair that reaches it: Customer Context asks it, as the inviting
@@ -1021,12 +1192,105 @@ export const withRouteDeadline = (limits: string, routeKeys: readonly string[], 
   return Schema.encodeSync(RouteLimitsSchema)(replaced);
 };
 
+const storefrontAppIdOf = (options: WorldOptions) =>
+  options.cart === undefined ? storefrontAppId : cartStorefrontAppId;
+
+/** The world fails the fixture when it hosts the Cart without the owners the Cart's verification Read declares. */
+const requireCartOwners = Effect.fn(function* requireCartOwners(options: WorldOptions) {
+  if (
+    options.cart !== undefined &&
+    (options.pricing === undefined || options.availability === undefined || options.paymentTerms !== true)
+  ) {
+    return yield* new ComposedFixtureFailure({
+      reason: 'A world with the Cart also needs Pricing, Availability and Payment Term Catalog: its owners',
+    });
+  }
+  return yield* Effect.void;
+});
+
+/** The world's signed-in customer: by the test role access, or (`realPortalRoles`) with the roles Core assigns at the binding. */
+const seedWorldCustomer = Effect.fn(function* seedWorldCustomer(
+  accessCase: AccessAdminCase,
+  worldOptions: WorldOptions,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+) {
+  if (worldOptions.realPortalRoles !== true) {
+    return yield* seedPortalCustomer(accessCase, scope);
+  }
+  const account = yield* seedPortalIdentity(accessCase, scope);
+  const [first = scope.legalEntityId, ...others] = accessCase.companies;
+  yield* ensureAccessInstallation(accessCase, {
+    companies: [first, ...others],
+    principalId: (yield* accessCase.scopeFor('member')).principalId,
+    tenantId: scope.tenantId,
+  });
+  const profile = yield* seedRetailProfile(accessCase, scope, account.principalId);
+  const bound = yield* activateRetailBinding(accessCase, scope, profile.profileId, account);
+  return { ...account, bindingId: bound.bindingRef.resourceId, partyId: profile.partyId, profileId: profile.profileId };
+});
+
+/** SUBSTITUTED unless the world seeds by Actions: the world's Storefront application and client binding, written by SQL. */
+const seedWorldStorefrontBySql = (
+  accessCase: AccessAdminCase,
+  options: WorldOptions,
+  input: {
+    readonly appId: string;
+    readonly clientPrincipalId: string;
+    readonly companyA: string;
+    readonly tenantA: string;
+  },
+) =>
+  options.seedByActions === true
+    ? Effect.succeed('')
+    : seedStorefront(accessCase, {
+        allowedChannels: '["B2C"]',
+        appId: input.appId,
+        client: { principalId: input.clientPrincipalId, sellingLegalEntityIds: [input.companyA] },
+        tenantId: input.tenantA,
+      });
+
+/** SUBSTITUTED unless the world seeds by Actions: the world's Market and its Storefront association, written by SQL. */
+const seedWorldMarketBySql = (
+  accessCase: AccessAdminCase,
+  options: WorldOptions,
+  input: { readonly appId: string; readonly companyA: string; readonly tenantA: string },
+) =>
+  options.seedByActions === true
+    ? Effect.succeed('')
+    : seedMarket(accessCase, {
+        appId: input.appId,
+        sellingLegalEntityId: input.companyA,
+        tenantId: input.tenantA,
+      });
+
+/**
+ * The Market Catalog's Actions act for the requester toward Registry, and Catalog reads the Cart's open-selection
+ * population for the Actions that change a Product Type, so a world that seeds by Actions gives each a module credential
+ * of its own.
+ */
+const actionModulesOf = <Key, Failure, Requirements>(
+  options: WorldOptions,
+  moduleKey: () => Effect.Effect<Key, Failure, Requirements>,
+) =>
+  options.seedByActions === true
+    ? Effect.all([moduleKey(), moduleKey()]).pipe(
+        Effect.map(
+          ([marketCatalogKey, catalogKey]) =>
+            [
+              [marketCatalog, marketCatalogKey],
+              [catalog, catalogKey],
+            ] as const,
+        ),
+      )
+    : Effect.succeed([]);
+
 export const makeWorld = Effect.fn(function* makeWorld(
   accessCase: AccessAdminCase,
   composed: WorldComposition,
   worldOptions: WorldOptions = {},
 ) {
   const sql = sqlOf(accessCase);
+  yield* requireCartOwners(worldOptions);
   const migrations = yield* startOwnerMigrations(accessCase);
   yield* migrateOwners(migrations);
   yield* grantDedicatedIdentities(accessCase);
@@ -1050,29 +1314,51 @@ export const makeWorld = Effect.fn(function* makeWorld(
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
   const revalidator = yield* principal(tenantA, 'module');
   const pricingModule = yield* principal(tenantA, 'module');
+  const promotionModule = yield* principal(tenantA, 'module');
   const privacyModule = yield* principal(tenantA, 'module');
   const contentModule = yield* principal(tenantA, 'module');
-  const delegation = withInvitations(
-    withPricing(
-      withPrivacy(
-        withContent(withPaymentTerms(delegationSetupOf(), worldOptions, revalidator), worldOptions, contentModule),
+  const cartModule = yield* principal(tenantA, 'module');
+  const taxModule = yield* principal(tenantA, 'module');
+  const coreIdentityClient =
+    worldOptions.enrollment === undefined
+      ? undefined
+      : yield* provisionCoreIdentityClient(accessCase, principal, tenantA);
+  // The Market Catalog's Actions act for the requester toward Registry, so a world that seeds by Actions gives it a module
+  // credential of its own.
+  const actionModules = yield* actionModulesOf(worldOptions, () => principal(tenantA, 'module'));
+  const cartDelegation = withCart(
+    withInvitations(
+      withPricing(
+        withPrivacy(
+          withContent(withPaymentTerms(delegationSetupOf(), worldOptions, revalidator), worldOptions, contentModule),
+          worldOptions,
+          {
+            privacyModule,
+            revalidator,
+            storefrontPrincipalId: storefront.principalId,
+          },
+        ),
         worldOptions,
         {
-          privacyModule,
+          promotionModule,
           revalidator,
           storefrontPrincipalId: storefront.principalId,
         },
       ),
       worldOptions,
-      {
-        revalidator,
-        storefrontPrincipalId: storefront.principalId,
-      },
+      revalidator,
     ),
     worldOptions,
-    revalidator,
+    { cartModule, revalidator, storefrontPrincipalId: storefront.principalId, taxModule },
   );
+  const clientsDelegation = withAdditionalStorefrontClients(
+    cartDelegation,
+    storefront.principalId,
+    additionalStorefronts,
+  );
+  const delegation = withCoreIdentityGrants(clientsDelegation, coreIdentityClient);
   yield* preparePricing(migrations, worldOptions);
+  yield* prepareCart(migrations, worldOptions);
   yield* preparePromotion(migrations, worldOptions);
   const partyDatabase = yield* preparePartyRegistry(migrations, worldOptions);
   yield* preparePrivacy(migrations, worldOptions);
@@ -1089,11 +1375,13 @@ export const makeWorld = Effect.fn(function* makeWorld(
     }
   }
 
-  const applicationId = yield* seedStorefront(accessCase, {
-    allowedChannels: '["B2C"]',
-    appId: storefrontAppId,
-    client: { principalId: storefront.principalId, sellingLegalEntityIds: [companyA] },
-    tenantId: tenantA,
+  const worldStorefrontAppId = storefrontAppIdOf(worldOptions);
+  // SUBSTITUTED unless `seedByActions`: the world's application, client binding and Market written by SQL.
+  const sqlApplicationId = yield* seedWorldStorefrontBySql(accessCase, worldOptions, {
+    appId: worldStorefrontAppId,
+    clientPrincipalId: storefront.principalId,
+    companyA,
+    tenantA,
   });
   // Registry binds a client only to an application it holds, so these two are held but never Current: a Draft.
   yield* seedStorefront(accessCase, {
@@ -1105,12 +1393,16 @@ export const makeWorld = Effect.fn(function* makeWorld(
   });
   yield* seedStorefront(accessCase, {
     allowedChannels: '["B2C"]',
-    appId: storefrontAppId,
+    appId: worldStorefrontAppId,
     client: { principalId: foreignStorefront.principalId, sellingLegalEntityIds: [companyB] },
     lifecycle: 'DRAFT',
     tenantId: tenantB,
   });
-  const marketId = yield* seedMarket(accessCase, { sellingLegalEntityId: companyA, tenantId: tenantA });
+  const sqlMarketId = yield* seedWorldMarketBySql(accessCase, worldOptions, {
+    appId: worldStorefrontAppId,
+    companyA,
+    tenantA,
+  });
   // A second Tenant with its own Current storefront: the customer of Tenant A has no Principal there.
   const foreignShop = yield* principal(tenantB, 'storefront');
   yield* seedStorefront(accessCase, {
@@ -1119,7 +1411,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     client: { principalId: foreignShop.principalId, sellingLegalEntityIds: [companyB] },
     tenantId: tenantB,
   });
-  const customer = yield* seedPortalCustomer(accessCase, { legalEntityId: companyA, tenantId: tenantA });
+  const customer = yield* seedWorldCustomer(accessCase, worldOptions, { legalEntityId: companyA, tenantId: tenantA });
   const otherProfile = yield* seedRetailProfile(
     accessCase,
     { legalEntityId: companyA, tenantId: tenantA },
@@ -1156,7 +1448,10 @@ export const makeWorld = Effect.fn(function* makeWorld(
     ...delegation.installedApps,
     ...stock.installedApps,
   ]);
-  const verificationWorkloads = [...customerWorkloads, ...delegation.verifiers];
+  const verificationWorkloads = verificationWorkloadsOf(
+    [...customerWorkloads, ...delegation.verifiers],
+    coreIdentityClient,
+  );
   yield* publish(accessCase, snapshot);
   yield* provisionStaffSearch(accessCase, snapshot, [storefront, foreignStorefront]);
   const { revision } = snapshot.composition;
@@ -1189,6 +1484,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
       ...stock.relayingModules.map((key) => moduleBinding(key, availability)),
       ...pricingCallers(worldOptions, pricingModule).map((key) => moduleBinding(key, pricing)),
       ...delegation.relayingModules.map(({ appId, key }) => moduleBinding(key, appId)),
+      ...actionModules.map(([unit, key]) => moduleBinding(key, unit)),
     ]),
     ONTOS_GATEWAY_PUBLIC_JWKS: publicJwks,
     ONTOS_STOREFRONT_TOKEN_LIMITS: JSON.stringify({
@@ -1244,8 +1540,14 @@ export const makeWorld = Effect.fn(function* makeWorld(
       workloads: customerWorkloads,
     }),
   );
+  // A world that seeds by the owners' Actions serves the production authentication service, so its staff can sign in.
+  const staffAuthentication = yield* worldAuthentication(accessCase, composed, {
+    baseUrl: gatewayIssuer,
+    secret: authSecret,
+    seedByActions: worldOptions.seedByActions === true,
+  });
   const runtime = composed.makeShellAuthenticationApiRuntime(
-    Layer.succeed(AuthenticationService, composed.makeAuthenticationServiceDouble()),
+    Layer.succeed(AuthenticationService, staffAuthentication.authentication),
     issuerLayer,
     undefined,
     Effect.succeed(installed),
@@ -1386,23 +1688,43 @@ export const makeWorld = Effect.fn(function* makeWorld(
     if (unit === pricing) {
       return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: pricingModule.secret };
     }
+    if (unit === promotion) {
+      return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: promotionModule.secret };
+    }
     if (unit === partyRegistry) {
       return { ...ownerEnvironment, ...partyDatabase };
     }
     if (unit === privacy) {
       return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: privacyModule.secret };
     }
+    if (unit === cart) {
+      return {
+        ...ownerEnvironment,
+        // The Cart seals and opens the receipt of a verified candidate with its own key: 32 bytes in base64.
+        ONTOS_CART_CANDIDATE_RECEIPT_KEY: cartCandidateReceiptKey,
+        ONTOS_GATEWAY_MODULE_API_KEY: cartModule.secret,
+      };
+    }
+    if (unit === tax) {
+      return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: taxModule.secret };
+    }
     if (unit === content) {
       return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: contentModule.secret };
+    }
+    const actionModule = actionModules.find(([actionUnit]) => actionUnit === unit)?.[1];
+    if (actionModule !== undefined) {
+      return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: actionModule.secret };
     }
     return unit === customerContext
       ? {
           ...ownerEnvironment,
           ...portalRealmEnvironment({
             databaseUrl: accessCase.databases.runtime.connectionString,
+            mailEndpoint: worldOptions.enrollment?.mailEndpoint,
             origin: customerContextOrigin,
             workloads: verificationWorkloads,
           }),
+          ...enrollmentEnvironment(worldOptions.enrollment, coreIdentityClient, `${shell.origin}${apiPrefix}`),
           ONTOS_GATEWAY_MODULE_API_KEY: customerModule.secret,
           ONTOS_GUEST_SESSION_LIFETIME: '24 hours',
           ONTOS_PURCHASING_CONTEXT_KEY: purchasingContextKeyOf(worldOptions),
@@ -1421,7 +1743,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const originOf = (unit: Unit) => processes.get(unit)?.origin ?? '';
   const startedEnvironmentOf = (unit: Unit) =>
     processEnvironment(worldOptions, unit, unit === availability ? stockEnvironment() : environmentOf(unit));
-  for (const unit of [...delegation.units, ...stock.units]) {
+  const ownerScope = yield* Effect.scope;
+  /** Starts the real process of one owner on the port the composition places it at. */
+  const startOwner = Effect.fn(function* startOwner(unit: Unit) {
     const contract = contracts.find(({ deployment }) => deployment.appId === unit);
     const port = ports.get(unit);
     if (contract === undefined || port === undefined) {
@@ -1438,7 +1762,36 @@ export const makeWorld = Effect.fn(function* makeWorld(
         prefix: prefixes[unit],
       }),
     );
+    return yield* Effect.void;
+  });
+  for (const unit of [...delegation.units, ...stock.units]) {
+    yield* startOwner(unit);
   }
+  /**
+   * A real fault of an owner: its process is killed (SIGKILL) and has exited when this returns, so the placement's front
+   * meets a refused connection exactly as it would with a crashed release. Nothing is answered for it by the Shell.
+   */
+  const killOwner = Effect.fn(function* killOwner(unit: Unit) {
+    const started = processes.get(unit);
+    if (started !== undefined) {
+      yield* started.child.kill({ killSignal: 'SIGKILL' }).pipe(Effect.ignore);
+      yield* started.child.exitCode.pipe(Effect.ignore);
+    }
+  });
+  /** The owner's process started again on its own port, ready when this returns; the world's scope ends it. */
+  const restartOwner = (unit: Unit) => startOwner(unit).pipe(Scope.provide(ownerScope), Effect.orDie);
+
+  const { applicationId, marketId, staff } = yield* worldFactsOf(accessCase, bindKey, {
+    appId: worldStorefrontAppId,
+    clientPrincipalId: storefront.principalId,
+    companies: [companyA, siblingCompany],
+    compositionRevision: revision,
+    seedByActions: worldOptions.seedByActions === true,
+    session: staffAuthentication.session,
+    shellOrigin: shell.origin,
+    sql: { applicationId: sqlApplicationId, marketId: sqlMarketId },
+    tenantId: tenantA,
+  });
 
   /** `legalEntityId` names the company of a client that is configured for more than one. */
   const accessToken = Effect.fn(function* accessToken(
@@ -1508,6 +1861,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
     /** The revision a change of a versioned resource applies to: the `ETag` of the storefront's last read of it. */
     readonly ifMatch?: string | undefined;
     readonly method?: string;
+    /** The Origin of a shopper's browser, which a change made from one (the enrollment start) must present. */
+    readonly origin?: string;
     readonly path: string;
     readonly traceparent?: string;
   }) => {
@@ -1518,6 +1873,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     });
     if (call.traceparent !== undefined) {
       headers.set('traceparent', call.traceparent);
+    }
+    if (call.origin !== undefined) {
+      headers.set('origin', call.origin);
     }
     if (call.cookie !== undefined) {
       headers.set('ontos-customer-session', call.cookie);
@@ -1556,6 +1914,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     accessToken,
     additionalStorefronts,
     applicationId,
+    assortmentModule,
     availabilityOrigin: originOf(availability),
     bindKey,
     companyA,
@@ -1570,22 +1929,28 @@ export const makeWorld = Effect.fn(function* makeWorld(
     foreignStorefront,
     intercept,
     issuerLayer,
+    killOwner,
     markerOf,
     marketId,
     otherCompanyProfile,
     otherProfile,
     portal,
+    /** The Commerce Portal Auth base of Customer Context, as a storefront backend reaches it. */
+    portalAuthBase: `http://localhost:${ports.get(customerContext) ?? 0}${prefixes[customerContext]}/api/portal-auth`,
     processes,
+    restartOwner,
     revalidator,
     shellOrigin: shell.origin,
     shellOutage,
     siblingCompany,
     signed,
+    /** The Tenant's staff credential and the Shell it calls, for the owners' own Actions (`owner-actions.ts`). */
+    staff,
     /** The approved Application Composition the world runs in, for a suite that asks an owner in process. */
     snapshot,
     sql,
     storefront,
-    storefrontAppId,
+    storefrontAppId: worldStorefrontAppId,
     storefrontCall,
     tenantA,
     unregistered,

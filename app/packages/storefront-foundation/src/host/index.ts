@@ -20,3 +20,5 @@ export { StorefrontProfileInvalidError } from './profile-invalid-error.ts';
 export { mismatchedMembers } from './mismatched-members.ts';
 export { StorefrontDeploymentProfileSchema } from './profile.ts';
 export type { StorefrontDeploymentProfile } from './profile.ts';
+export { B2B_PRODUCT_PREFIX, b2bProductRouteOf } from './b2b-product-route.ts';
+export type { B2bProductRoute } from './b2b-product-route.ts';

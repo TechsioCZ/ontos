@@ -2,7 +2,7 @@
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-import { TaxRuleMeaningKindSchema } from '../actions/tax-governance.ts';
+import { TaxRuleMeaningKindSchema } from '@app/tax-contracts/actions/tax-governance';
 
 /** The most Tax Rules one page lists. */
 export const LIST_TAX_RULES_PAGE_LIMIT = 200;

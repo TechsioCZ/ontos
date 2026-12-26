@@ -19,6 +19,7 @@ import type {
   ActionTrustedContextValidationError,
 } from './errors.ts';
 import { ActionRepository, computeActionRequestHash } from './repository.ts';
+import { requestIdentityOf } from './request-identity.ts';
 import type { ActionInvocationScopeExecutor } from './repository.ts';
 import {
   commitStateOf,
@@ -143,7 +144,7 @@ export const actionCommitLookup = Effect.gen(function* makeActionCommitLookup() 
         try: () =>
           computeActionRequestHash({
             actionKey: action.actionKey,
-            normalizedPayload,
+            normalizedPayload: requestIdentityOf(action.payloadSchema, normalizedPayload),
             owningModuleKey: action.owningModuleKey,
             principal: trusted,
             schemaVersion: action.schemaVersion,

@@ -450,6 +450,9 @@ describe('Idempotent-Replayed when a recorded change is forwarded and ends in a 
           }
         }
       }).pipe(Effect.scoped),
+    // It runs a whole edge for each of the refusals and recorded states, which outlasts the package's 2.5 s default when
+    // the recursive `pnpm test:unit` runs every project at once.
+    30_000,
   );
 
   it.live('marks a 504 the edge answers before it forwards, once the lookup found the change recorded', () =>

@@ -3,7 +3,8 @@ import { DateTime, Effect, Match, Option } from 'effect';
 
 import type { ApplicableTaxRuleSetResponse } from '../../shared/apis/applicable-tax-rule-set.ts';
 import type { TaxEvaluationResponse } from '../../shared/apis/tax-evaluation.ts';
-import type { SellerVatRegimeAtInstantResponseContract } from '../../shared/domain/seller-vat-regime-contracts.ts';
+import type { SellerVatRegimeAtInstantResponseContract } from '@app/tax-contracts/domain/seller-vat-regime-contracts';
+import type { TaxForeignEvidenceOrigin } from '@app/tax-contracts/domain/tax-evaluation-contracts';
 import { projectCustomerSafeTax } from '../domain/customer-safe-tax-projection.ts';
 import { evaluateWithBoundedRetry } from '../domain/tax-evaluation-attempt.ts';
 import type { TaxEvaluationStateTokens } from '../domain/tax-evaluation-attempt.ts';
@@ -13,8 +14,8 @@ import { evaluateProspectiveLaunchTax, requiredTaxClassificationCodes } from '..
 import type { TaxEvaluationOwnState, TaxEvaluationVerdict } from '../domain/tax-evaluation.ts';
 import { TaxStateIndeterminateSchema } from '../domain/tax-non-success-outcome.ts';
 import type { TaxOutcome } from '../domain/tax-outcome.ts';
-import { TaxEvaluationTimeSchema } from '../../shared/domain/tax-kernel/tax-time.ts';
-import type { TaxEvaluationTime } from '../../shared/domain/tax-kernel/tax-time.ts';
+import { TaxEvaluationTimeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-time';
+import type { TaxEvaluationTime } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 import { sellerVatRegimeDeclarationsForScope } from './seller-vat-regime-declaration.service.ts';
 import type { SellerVatRegimeDeclarations } from './seller-vat-regime-declaration.service.ts';
 import { taxGovernedReadsForScope } from './tax-governed-read.service.ts';
@@ -24,17 +25,19 @@ import { unavailable } from './tax-governance-persistence.ts';
 import type { PersistenceUnavailable, ScopedTransaction } from './tax-governance-persistence.ts';
 
 /**
- * Origin of the foreign owner facts of every evaluation. Before #892 TAX has no owner fetch, so Pricing, Catalog,
- * Shipping and place facts are caller-supplied owner evidence, checked only for permission and structural binding
- * (human decision A on #907). Owner verification, once #892 lands, joins the structural binding check.
+ * Origin of the foreign owner facts of an evaluation. By default Pricing, Catalog, Shipping and place facts are
+ * caller-supplied owner evidence, checked only for permission and structural binding (human decision A on #907). Only the
+ * prospective merchandise Tax of a purchase candidate states `OWNER_VERIFIED` (#892, #1958), and only when TAX itself
+ * verified or fetched every input with its owner; the generic evaluation Read and the final Order Tax never pass it.
  */
-const TAX_FOREIGN_EVIDENCE_ORIGIN = 'CALLER_SUPPLIED_UNVERIFIED' as const;
+const DEFAULT_FOREIGN_EVIDENCE_ORIGIN = 'CALLER_SUPPLIED_UNVERIFIED' as const;
 
 /** Prospective TAX evaluation bound to one scoped transaction. */
 export interface TaxEvaluations {
   /** None when the purchase is not visible in the trusted Tenant and Selling Legal Entity scope. */
   readonly evaluate: (
     request: TaxEvaluationRequest,
+    foreignEvidenceOrigin?: TaxForeignEvidenceOrigin,
   ) => Effect.Effect<Option.Option<TaxEvaluationResponse>, PersistenceUnavailable>;
 }
 
@@ -92,12 +95,17 @@ const tokensOf = ({ ruleSets, seller }: ObservedTaxState): TaxEvaluationStateTok
   seller: { headRevision: seller.headRevision, setFingerprint: seller.completeness.setFingerprint },
 });
 
-const evidenceOf = (state: ObservedTaxState, request: TaxEvaluationRequest, taxEvaluationTime: TaxEvaluationTime) => ({
+const evidenceOf = (
+  state: ObservedTaxState,
+  request: TaxEvaluationRequest,
+  taxEvaluationTime: TaxEvaluationTime,
+  foreignEvidenceOrigin: TaxForeignEvidenceOrigin,
+) => ({
   eligibility: {
-    foreignEvidenceOrigin: TAX_FOREIGN_EVIDENCE_ORIGIN,
+    foreignEvidenceOrigin,
     observation: request.eligibility ?? { _tag: 'NOT_ESTABLISHED' as const },
   },
-  foreignEvidenceOrigin: TAX_FOREIGN_EVIDENCE_ORIGIN,
+  foreignEvidenceOrigin,
   ruleSets: [...state.ruleSets].map(([taxClassificationCode, { completeness, outcome }]) => ({
     outcome,
     predicateFingerprint: completeness.predicateFingerprint,
@@ -150,7 +158,10 @@ export const taxEvaluationFromReads = (
       })
       .pipe(Effect.map((ruleSet) => [taxClassificationCode, ruleSet] as const));
 
-  const evaluate: TaxEvaluations['evaluate'] = Effect.fn('taxEvaluations.evaluate')(function* evaluateEffect(request) {
+  const evaluate: TaxEvaluations['evaluate'] = Effect.fn('taxEvaluations.evaluate')(function* evaluateEffect(
+    request,
+    foreignEvidenceOrigin = DEFAULT_FOREIGN_EVIDENCE_ORIGIN,
+  ) {
     if (!visibleInScope(scope, request)) {
       return Option.none();
     }
@@ -196,13 +207,13 @@ export const taxEvaluationFromReads = (
         // Exhausted: the approved indeterminate outcome, never the last candidate (#942 F19).
         onNone: () =>
           evaluated(TaxStateIndeterminateSchema.make({}), request, {
-            ...evidenceOf(run.lastObserved, request, taxEvaluationTime),
+            ...evidenceOf(run.lastObserved, request, taxEvaluationTime, foreignEvidenceOrigin),
             ...attempts,
             exhausted: 'EVALUATION_RACE_UNRESOLVED' as const,
           }),
         onSome: ({ output, state }) =>
           evaluated(output.outcome, request, {
-            ...evidenceOf(state, request, taxEvaluationTime),
+            ...evidenceOf(state, request, taxEvaluationTime, foreignEvidenceOrigin),
             ...attempts,
             ...Option.match(output.notDeterminedBecause, {
               onNone: () => ({}),

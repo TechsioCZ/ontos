@@ -65,6 +65,7 @@ type PlainProblemCode = Exclude<
   | 'ACTION_RATE_LIMITED'
   | 'ACTION_REVISION_CONFLICT'
   | 'ACTION_SERVICE_UNAVAILABLE'
+  | 'SELECTION_REQUIRED'
 >;
 
 const problem = (code: PlainProblemCode, status: number, headers: Record<string, string> = {}) =>

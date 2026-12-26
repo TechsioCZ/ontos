@@ -3,20 +3,43 @@
 // @ontos-module-id commerce.cart
 import {
   defineOntosModuleManifest,
+  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
   ShellPublicComponentContributionSchema,
   ShellReportContributionSchema,
   ShellSearchContributionSchema,
 } from '@app/core-runtime';
+import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
+import {
+  orderCommitmentContextOperationRequirements,
+  verifyPurchaseCandidateOperationRequirements,
+} from './src/integrations/cart-owner-operations.ts';
+import { commerceCartSystemWorkloads } from './src/sweep/system-workloads.ts';
 import { commerceCartReadOpenSelectionPopulationPermission } from './shared/permissions/commerce-cart-read-open-selection-population.ts';
 // <generated-module-manifest-imports>
 import { CartDeliveryBasisApi } from '@app/commerce-cart-contracts/cart-delivery-basis';
 import { cartDeliveryBasisRead } from './src/api/cart-delivery-basis.read.ts';
+import { addCartItemAction } from './src/actions/add-cart-item.action.ts';
+import { CartDiagnosticsApi } from './shared/apis/cart-diagnostics.ts';
+import { cartDiagnosticsRead } from './src/api/cart-diagnostics.read.ts';
 import { cartResourceDescriptor } from './shared/resources/cart.ts';
+import { changeCartChoiceAction } from './src/actions/change-cart-choice.action.ts';
+import { changeCartItemAction } from './src/actions/change-cart-item.action.ts';
+import { CartChangeCommitApi } from '@app/commerce-cart-contracts/cart-change-commit';
+import { cartChangeCommitRead } from './src/api/cart-change-commit.read.ts';
+import { CheckoutEntryApi } from '@app/commerce-cart-contracts/checkout-entry';
+import { checkoutEntryRead } from './src/api/checkout-entry.read.ts';
 import { closeCartDraftAction } from './src/actions/close-cart-draft.action.ts';
+import { confirmCartPriceTermsAction } from './src/actions/confirm-cart-price-terms.action.ts';
 import { createCartDraftAction } from './src/actions/create-cart-draft.action.ts';
+import { CurrentCartApi } from '@app/commerce-cart-contracts/current-cart';
+import { currentCartRead } from './src/api/current-cart.read.ts';
+import { DeliveryOfferSourceApi } from '@app/commerce-cart-contracts/delivery-offer-source';
+import { deliveryOfferSourceRead } from './src/api/delivery-offer-source.read.ts';
+import { FinalCandidateOutputApi } from '@app/commerce-cart-contracts/final-candidate-output';
+import { finalCandidateOutputRead } from './src/api/final-candidate-output.read.ts';
 import { FinalCartCandidateApi } from '@app/commerce-cart-finalization-contracts/final-cart-candidate';
 import { finalCartCandidateResourceDescriptor } from './shared/resources/final-cart-candidate.ts';
 import { finalizeCartCandidateAction } from './src/actions/finalize-cart-candidate.action.ts';
@@ -26,8 +49,20 @@ import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
 import { OpenSelectionImpactBasisApi } from './shared/apis/open-selection-impact-basis.ts';
 import { openSelectionImpactBasisRead } from './src/api/open-selection-impact-basis.read.ts';
 import { OpenSelectionPopulationApi } from '@app/commerce-cart-contracts/open-selection-population';
+import { OpenSelectionPopulationV2Api } from '@app/commerce-cart-contracts/open-selection-population-v2';
+import { openSelectionPopulationV2Read } from './src/api/open-selection-population-v2.read.ts';
+import { OrderCommitmentContextApi } from '@app/commerce-cart-contracts/order-commitment-context';
+import { orderCommitmentContextRead } from './src/api/order-commitment-context.read.ts';
 import { PreapprovalCartObservationApi } from '@app/commerce-cart-contracts/preapproval-cart-observation';
+import { removeCartItemAction } from './src/actions/remove-cart-item.action.ts';
+import { repeatOrderIntoCartAction } from './src/actions/repeat-order-into-cart.action.ts';
+import { RestoreCartApi } from '@app/commerce-cart-contracts/restore-cart';
+import { restoreCartRead } from './src/api/restore-cart.read.ts';
 import { reviseCartDraftAction } from './src/actions/revise-cart-draft.action.ts';
+import { sweepInactiveCartsAction } from './src/actions/sweep-inactive-carts.action.ts';
+import { transferGuestCartAction } from './src/actions/transfer-guest-cart.action.ts';
+import { VerifyPurchaseCandidateApi } from '@app/commerce-cart-contracts/verify-purchase-candidate';
+import { verifyPurchaseCandidateRead } from './src/api/verify-purchase-candidate.read.ts';
 // </generated-module-manifest-imports>
 
 type NavigationContributionInput = typeof ShellNavigationContributionSchema.Encoded;
@@ -47,7 +82,7 @@ const _reportContribution = (value: ReportContributionInput) =>
 const _searchContribution = (value: SearchContributionInput) =>
   Result.getOrThrow(Schema.decodeUnknownResult(ShellSearchContributionSchema)(value));
 
-export const commerceCartManifest = defineOntosModuleManifest({
+export const commerceCartManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
     preservesHistoryWhenInactive: true,
@@ -64,21 +99,39 @@ export const commerceCartManifest = defineOntosModuleManifest({
   publicSurface: {
     actions: [
       // <generated-module-manifest-actions>
+      addCartItemAction,
+      changeCartChoiceAction,
+      changeCartItemAction,
       closeCartDraftAction,
+      confirmCartPriceTermsAction,
       createCartDraftAction,
       finalizeCartCandidateAction,
       initializePopulationAuthorityAction,
+      removeCartItemAction,
+      repeatOrderIntoCartAction,
       reviseCartDraftAction,
+      sweepInactiveCartsAction,
+      transferGuestCartAction,
       // </generated-module-manifest-actions>
     ],
     api: {
       // <generated-module-manifest-apis>
+      'cart-change-commit': CartChangeCommitApi,
       'cart-delivery-basis': CartDeliveryBasisApi,
+      'cart-diagnostics': CartDiagnosticsApi,
+      'checkout-entry': CheckoutEntryApi,
+      'current-cart': CurrentCartApi,
+      'delivery-offer-source': DeliveryOfferSourceApi,
+      'final-candidate-output': FinalCandidateOutputApi,
       'final-cart-candidate': FinalCartCandidateApi,
       'market-affected-use': MarketAffectedUseApi,
       'open-selection-impact-basis': OpenSelectionImpactBasisApi,
       'open-selection-population': OpenSelectionPopulationApi,
+      'open-selection-population-v2': OpenSelectionPopulationV2Api,
+      'order-commitment-context': OrderCommitmentContextApi,
       'preapproval-cart-observation': PreapprovalCartObservationApi,
+      'restore-cart': RestoreCartApi,
+      'verify-purchase-candidate': VerifyPurchaseCandidateApi,
       // </generated-module-manifest-apis>
     },
     businessPermissions: [
@@ -99,6 +152,36 @@ export const commerceCartManifest = defineOntosModuleManifest({
         apiKey: 'open-selection-impact-basis',
         operationKey: 'openSelectionImpactBasis.execute',
         registration: openSelectionImpactBasisRead,
+      },
+      { apiKey: 'cart-change-commit', operationKey: 'cartChangeCommit.execute', registration: cartChangeCommitRead },
+      { apiKey: 'cart-diagnostics', operationKey: 'cartDiagnostics.execute', registration: cartDiagnosticsRead },
+      { apiKey: 'checkout-entry', operationKey: 'checkoutEntry.execute', registration: checkoutEntryRead },
+      { apiKey: 'current-cart', operationKey: 'currentCart.execute', registration: currentCartRead },
+      {
+        apiKey: 'delivery-offer-source',
+        operationKey: 'deliveryOfferSource.execute',
+        registration: deliveryOfferSourceRead,
+      },
+      {
+        apiKey: 'final-candidate-output',
+        operationKey: 'finalCandidateOutput.execute',
+        registration: finalCandidateOutputRead,
+      },
+      {
+        apiKey: 'open-selection-population-v2',
+        operationKey: 'openSelectionPopulationV2.execute',
+        registration: openSelectionPopulationV2Read,
+      },
+      {
+        apiKey: 'order-commitment-context',
+        operationKey: 'orderCommitmentContext.execute',
+        registration: orderCommitmentContextRead,
+      },
+      { apiKey: 'restore-cart', operationKey: 'restoreCart.execute', registration: restoreCartRead },
+      {
+        apiKey: 'verify-purchase-candidate',
+        operationKey: 'verifyPurchaseCandidate.execute',
+        registration: verifyPurchaseCandidateRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -177,4 +260,11 @@ export const commerceCartManifest = defineOntosModuleManifest({
       },
     ],
   },
+  requirements: {
+    coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
+    intrinsic: [],
+    operations: [...verifyPurchaseCandidateOperationRequirements, ...orderCommitmentContextOperationRequirements],
+    schemaVersion: '1',
+  },
+  systemWorkloads: commerceCartSystemWorkloads,
 });

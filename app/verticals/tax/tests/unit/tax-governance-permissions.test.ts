@@ -8,11 +8,12 @@ import {
   CreateTaxRulePayloadSchema,
   CreateTaxRuleRevisionPayloadSchema,
   EndTaxRuleRevisionPayloadSchema,
-} from '../../shared/actions/tax-governance.ts';
+} from '@app/tax-contracts/actions/tax-governance';
 import { taxRuleManagePermission } from '../../shared/permissions/tax-rule-manage.ts';
 import { correctTaxRuleRevisionAction } from '../../src/actions/correct-tax-rule-revision.action.ts';
 import { createTaxRuleRevisionAction } from '../../src/actions/create-tax-rule-revision.action.ts';
 import { createTaxRuleAction } from '../../src/actions/create-tax-rule.action.ts';
+import { declareBuyerVatStatusAction } from '../../src/actions/declare-buyer-vat-status.action.ts';
 import { declareSellerVatRegimeAction } from '../../src/actions/declare-seller-vat-regime.action.ts';
 import { endTaxRuleRevisionAction } from '../../src/actions/end-tax-rule-revision.action.ts';
 import { importSellerVatRegimeDeclarationsAction } from '../../src/actions/import-seller-vat-regime-declarations.action.ts';
@@ -120,6 +121,18 @@ it('#907 Unit 10 declaring a Seller VAT Regime carries its own capability instea
   expect(declareSellerVatRegimeAction.descriptor.accessDeclaration).toMatchObject({
     key: 'commerce.tax.seller-vat-regime-declaration.declare',
     kind: 'action',
+    selectors: [],
+  });
+});
+
+it('#2284 D-D declaring a buyer VAT status carries its own critical capability bound to the selling company, no owner Permission target', () => {
+  expect(getActionOwnerPermissionTargetResolver(declareBuyerVatStatusAction)).toBeUndefined();
+  expect(declareBuyerVatStatusAction.descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });
+  expect(declareBuyerVatStatusAction.descriptor.legalEntityScope).toBe('required');
+  expect(declareBuyerVatStatusAction.descriptor.accessDeclaration).toMatchObject({
+    key: 'commerce.tax.buyer-vat-status.declare',
+    kind: 'action',
+    risk: 'critical',
     selectors: [],
   });
 });

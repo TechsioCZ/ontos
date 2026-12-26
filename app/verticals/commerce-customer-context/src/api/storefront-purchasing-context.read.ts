@@ -126,7 +126,7 @@ const decideMarket = Effect.fn('StorefrontPurchasingContextRead.decideMarket')(f
   return result.marketResolution;
 });
 
-const decideCurrency = Effect.fn('StorefrontPurchasingContextRead.decideCurrency')(function* decideCurrency(
+export const decideCurrency = Effect.fn('StorefrontPurchasingContextRead.decideCurrency')(function* decideCurrency(
   input: StorefrontPurchasingContextRequest,
   context: StorefrontPurchasingContextRunContext,
   market: { readonly legalEntityId: string; readonly marketId: string; readonly storefrontId: string },
@@ -153,6 +153,18 @@ const decideCurrency = Effect.fn('StorefrontPurchasingContextRead.decideCurrency
     .pipe(Effect.mapError(unavailable));
   if (Result.isFailure(policy)) {
     return yield* unavailable(policy.failure);
+  }
+  // The removal of a Cart line prices nothing, so it does not wait for Pricing (#2002): the currency is decided from the
+  // Market and the policy alone, and the reference says that Pricing's support was not validated.
+  if (input.pricing === 'NOT_NEEDED') {
+    return {
+      selection: selectPurchaseCurrency({
+        explicitChoice: input.currencyCode,
+        policy: policy.success,
+        pricing: { supportedCurrencies: policy.success.allowedCurrencies },
+      }),
+      supportedCurrencies: null,
+    };
   }
   const request = yield* Schema.decodeEffect(CurrentSupportedCurrenciesRequestSchema)({
     effectiveAt: observedAt,
@@ -259,7 +271,7 @@ const runStorefrontPurchasingContext = Effect.fn('StorefrontPurchasingContextRea
   if (!Schema.is(PurchaseCurrencySelectedSchema)(currency)) {
     return refused('CURRENCY_UNAVAILABLE');
   }
-  if (supportedCurrencies.length > MAX_SEALED_CURRENCIES) {
+  if (supportedCurrencies !== null && supportedCurrencies.length > MAX_SEALED_CURRENCIES) {
     return yield* unavailable();
   }
   const issuedAtMillis = DateTime.toEpochMillis(issuedAt);
@@ -277,7 +289,9 @@ const runStorefrontPurchasingContext = Effect.fn('StorefrontPurchasingContextRea
     marketId: marketRef.resourceId,
     nonce: yield* purchasingContextNonce,
     principalId,
-    supportedCurrencies: supportedCurrencies.join(','),
+    ...(supportedCurrencies === null
+      ? { supportUnvalidated: '1' as const }
+      : { supportedCurrencies: supportedCurrencies.join(',') }),
   };
   const chosen: PurchasingContextFacts =
     currency.source === 'EXPLICIT_CHOICE' ? { ...decided, explicitCurrency: '1' } : decided;

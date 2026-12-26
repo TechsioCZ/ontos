@@ -1,7 +1,7 @@
 import { Array as Arr, Option, Result, Schema, pipe } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { sumTaxExactRationals } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+import { sumTaxExactRationals } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import {
   SHIPPING_ALLOCATION_KEY,
   ShippingAllocationBasisSchema,
@@ -10,7 +10,7 @@ import {
   allocateShippingTaxableBasis,
   grossLineValueWeight,
 } from '../../src/domain/shipping-allocation.ts';
-import { LineCommercialValueBasisSchema } from '../../shared/domain/tax-kernel/taxable-basis.ts';
+import { LineCommercialValueBasisSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
 import { exactTaxContribution, finalizeTaxableSupplyUnitTax } from '../../src/domain/tax-rounding.ts';
 import {
   decisionUnitInput,

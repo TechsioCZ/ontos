@@ -406,8 +406,9 @@ it.layer(NodeFileSystem.layer)('the carrier workload keys', (suite) => {
         );
         expect(bindable.toSorted()).toStrictEqual([...STAGE_DECLARED_WORKLOAD_KEYS].toSorted());
       }),
-    // It reads every production source file of the carrier roots, which outlasts the default on CI.
-    30_000,
+    // It reads every production source file of every carrier root, which grows with each vertical and outlasts 30 s while
+    // the recursive `pnpm test:unit` runs many projects at once; the scan is I/O bound, not hung.
+    120_000,
   );
 });
 

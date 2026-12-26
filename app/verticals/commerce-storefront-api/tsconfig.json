@@ -30,6 +30,9 @@
       "path": "../../packages/catalog-selection-contracts"
     },
     {
+      "path": "../../packages/commerce-cart-contracts"
+    },
+    {
       "path": "../../packages/tax-contracts"
     },
     {
@@ -37,6 +40,9 @@
     },
     {
       "path": "../../packages/commerce-search-contracts"
+    },
+    {
+      "path": "../../packages/assortment-contracts"
     },
     {
       "path": "../../packages/assortment-storefront-contracts"
@@ -70,6 +76,9 @@
     },
     {
       "path": "../../packages/privacy-contracts"
+    },
+    {
+      "path": "../../packages/promotion-contracts"
     },
     {
       "path": "../../packages/shared-contracts"

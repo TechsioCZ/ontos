@@ -20,7 +20,7 @@ import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/t
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import type { ContextAccessService, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { CreateTaxRulePayloadSchema } from '../../shared/actions/tax-governance.ts';
+import { CreateTaxRulePayloadSchema } from '@app/tax-contracts/actions/tax-governance';
 import {
   DeclareSellerVatRegimePayloadSchema,
   ImportSellerVatRegimeDeclarationsPayloadSchema,
@@ -42,7 +42,7 @@ import type { TaxEvaluationResponse } from '../../shared/apis/tax-evaluation.ts'
 import { executeTaxEvaluationWithAuthorization } from '../../src/api/tax-evaluation-client.ts';
 import { readTaxEvaluation, taxEvaluationRead } from '../../src/api/tax-evaluation.read.ts';
 import { taxRegistration } from '../../vertical.registration.ts';
-import type { SellerVatRegimeAtInstantSelection } from '../../shared/domain/seller-vat-regime-contracts.ts';
+import type { SellerVatRegimeAtInstantSelection } from '@app/tax-contracts/domain/seller-vat-regime-contracts';
 import {
   taxRelations,
   taxRuleCorrections,
@@ -51,7 +51,7 @@ import {
   taxRules,
   taxSellerVatRegimeDeclarations,
 } from '../../src/database/schema.ts';
-import { LineCommercialValueBasisSchema } from '../../shared/domain/tax-kernel/taxable-basis.ts';
+import { LineCommercialValueBasisSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
 import { CustomerSafeSellerNotVatPayerSchema } from '../../src/domain/customer-safe-tax-projection.ts';
 import { TaxableTreatmentSchema } from '../../src/domain/tax-treatment.ts';
 import {

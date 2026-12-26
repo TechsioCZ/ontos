@@ -63,6 +63,18 @@ export const LegalEntityDetailResponseSchema = Schema.Struct({
 });
 
 /**
+ * The country a Legal Entity is registered in, as an ISO 3166-1 alpha-2 code (#1958, #907-Q12): the one fact TAX takes
+ * of the Selling Legal Entity as its tax place. It carries nothing else of the entity.
+ */
+export const LegalEntityRegistrationCountryRequestSchema = Schema.Struct({ legalEntityRef: LegalEntityRefSchema });
+export const LegalEntityRegistrationCountryResponseSchema = Schema.Struct({
+  legalEntityRef: LegalEntityRefSchema,
+  registrationCountry: Schema.String.check(Schema.isPattern(/^[A-Z]{2}$/u)),
+  /** Core's revision of the entity row the country was read from: the evidence reference of the place. */
+  revision: Schema.String.check(Schema.isMinLength(1)),
+});
+
+/**
  * What Core's Outbox is doing with one delivery, in the published vocabulary of the delivery-state Read:
  * - WAITING: due now and not yet claimed by its worker;
  * - DEFERRED: waiting for a later retry or for the wake its worker asked for (`nextAttemptAt`);
@@ -179,6 +191,15 @@ export const coreOperations = Object.freeze({
     provider: { entrypointKey: 'core.identity.api.legal-entity-detail', moduleId: 'core.identity', schemaVersion: '1' },
     request: LegalEntityDetailRequestSchema,
     response: LegalEntityDetailResponseSchema,
+  }),
+  legalEntityRegistrationCountry: coreOperation({
+    provider: {
+      entrypointKey: 'core.identity.api.legal-entity-registration-country',
+      moduleId: 'core.identity',
+      schemaVersion: '1',
+    },
+    request: LegalEntityRegistrationCountryRequestSchema,
+    response: LegalEntityRegistrationCountryResponseSchema,
   }),
   /**
    * The state of the calling module's own Outbox deliveries (#1660, #1672). Core answers it in-process only and binds

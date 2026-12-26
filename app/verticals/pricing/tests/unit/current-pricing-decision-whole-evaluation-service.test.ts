@@ -48,6 +48,7 @@ import {
   makeCurrentPricingDecisionWholeEvaluationService,
 } from '../../src/services/current-pricing-decision-whole-evaluation.service.ts';
 import { PricingPromotionUnavailable } from '../../src/services/pricing-promotion-unavailable.ts';
+import { PricingPromotionVoucherRejected } from '../../src/services/pricing-promotion-voucher-rejected.ts';
 import { selectQuantityTier } from '../../src/services/quantity-tier-selection.service.ts';
 import { sumQuantityTierNormalizedQuantities } from '@app/pricing-contracts/domain/quantity-tier-aggregation';
 import type { CurrentPricingDecisionSubjectAuthorityEvidence } from '../../src/services/current-pricing-decision-subject-authority.service.ts';
@@ -760,6 +761,37 @@ describe('Current Pricing Decision whole evaluation source', () => {
       expect(selectedResult.outcome).toMatchObject({
         outcome: 'PRICING_INDETERMINATE',
         reasonCode: 'OWNER_STATE_UNAVAILABLE',
+      });
+      // An outage is not a known refusal: it retains no rejection.
+      expect(selectedResult).not.toHaveProperty('promotionRejection');
+
+      // A known Voucher rejection keeps the frozen indeterminate outcome but is retained non-retryable, with its code.
+      const rejectedService = makeCurrentPricingDecisionWholeEvaluationService({
+        ...dependencies,
+        composition: {
+          ...dependencies.composition,
+          resolvePromotionRequirement: () =>
+            Effect.succeed({
+              evaluate: Effect.fail(
+                new PricingPromotionVoucherRejected({
+                  reason: 'Promotion rejected a Voucher choice held by this purchase',
+                  reasonCode: 'INELIGIBLE_CHOICE',
+                  retryable: false,
+                }),
+              ),
+              kind: 'PROMOTION_SELECTED',
+            }),
+        },
+      });
+      const rejectedResult = yield* rejectedService.loadFresh(request, trustedScopeFor(request), 1);
+      expect(rejectedResult.promotionRejection).toEqual({ reasonCode: 'INELIGIBLE_CHOICE', retryable: false });
+      expect(rejectedResult.outcome).toMatchObject({
+        outcome: 'PRICING_INDETERMINATE',
+        reasonCode: 'CURRENTNESS_UNVERIFIABLE',
+      });
+      expect(rejectedResult.attempt).toMatchObject({
+        kind: 'INDETERMINATE_OR_UNVERIFIABLE',
+        reason: expect.stringContaining('INELIGIBLE_CHOICE'),
       });
     }),
   );

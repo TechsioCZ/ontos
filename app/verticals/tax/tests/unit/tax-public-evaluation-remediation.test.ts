@@ -1,20 +1,21 @@
 import { ReadHandlerNotFound } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { DateTime, Effect, Result, Schema } from 'effect';
+import { DateTime, Effect, Match, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ApplicableTaxRuleSetResponseSchema } from '../../shared/apis/applicable-tax-rule-set.ts';
 import { TaxEvaluationRequestSchema, TaxEvaluationResponseSchema } from '../../shared/apis/tax-evaluation.ts';
 import type { TaxEvaluationResponse } from '../../shared/apis/tax-evaluation.ts';
-import { SellerVatRegimeAtInstantResponseContractSchema } from '../../shared/domain/seller-vat-regime-contracts.ts';
+import { taxEvaluationIsOwnerVerified } from '@app/tax-contracts/domain/tax-evaluation-contracts';
+import { SellerVatRegimeAtInstantResponseContractSchema } from '@app/tax-contracts/domain/seller-vat-regime-contracts';
 import {
   CustomerSafeSellerNotVatPayerSchema,
   CustomerSafeTaxAmountSchema,
   CustomerSafeTaxNotDeterminedSchema,
-} from '../../shared/domain/tax-kernel/customer-safe-tax-projection.ts';
-import { TaxOutcomeSuccessSchema } from '../../shared/domain/tax-kernel/tax-outcome.ts';
-import { SellerNotVatPayerTreatmentSchema } from '../../shared/domain/tax-kernel/tax-treatment.ts';
+} from '@app/tax-contracts/domain/tax-kernel/customer-safe-tax-projection';
+import { TaxOutcomeSuccessSchema } from '@app/tax-contracts/domain/tax-kernel/tax-outcome';
+import { SellerNotVatPayerTreatmentSchema } from '@app/tax-contracts/domain/tax-kernel/tax-treatment';
 import { readTaxEvaluation, taxEvaluationRead } from '../../src/api/tax-evaluation.read.ts';
 import type { TaxOutcome } from '../../src/domain/tax-outcome.ts';
 import { taxEvaluationFromReads } from '../../src/services/tax-evaluation.service.ts';
@@ -210,6 +211,34 @@ describe('TAX #907 public receiving-contract regressions', () => {
       expect(Schema.is(CustomerSafeTaxAmountSchema)(response.customerSafe)).toBe(true);
       expect(outcome.result.purchaseTaxTotal).toEqual({ amount: '210.00', currency: 'CZK' });
       expect(response.evidence.foreignEvidenceOrigin).toBe('CALLER_SUPPLIED_UNVERIFIED');
+    }),
+  );
+
+  it.effect('does not present a determined Tax from caller-supplied facts as verified merchandise Tax (#1958)', () =>
+    Effect.gen(function* callerSuppliedIsNotVerified() {
+      const wire = supportedWire();
+      const determined = evaluatedResponse(yield* readPublic(wire, observedReads().reads));
+      expect(
+        Match.value(determined.outcome).pipe(
+          Match.tag('TAX_DETERMINED', () => true),
+          Match.orElse(() => false),
+        ),
+      ).toBe(true);
+      // The amount, EVALUATED and a determined outcome are all present, yet TAX has verified no owner fact.
+      expect(determined.evidence.foreignEvidenceOrigin).toBe('CALLER_SUPPLIED_UNVERIFIED');
+      expect(taxEvaluationIsOwnerVerified(determined)).toBe(false);
+      // The eligibility observation states its own origin, and it is unverified as well.
+      expect(determined.evidence.eligibility?.foreignEvidenceOrigin).toBe('CALLER_SUPPLIED_UNVERIFIED');
+
+      const eligibility = { ...wire.eligibility, requiredTaxRegimes: ['OSS'] as const };
+      const unsupported = yield* readPublic({ ...wire, eligibility }, observedReads().reads);
+      expect(taxEvaluationIsOwnerVerified(unsupported)).toBe(false);
+      expect(
+        taxEvaluationIsOwnerVerified({
+          _tag: 'TAX_EVALUATION_REQUEST_REJECTED',
+          reasons: ['FUTURE_TAX_RELEVANT_TIME'],
+        }),
+      ).toBe(false);
     }),
   );
 

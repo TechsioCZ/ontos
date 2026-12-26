@@ -17,6 +17,7 @@ import {
   GUEST_COVERAGE_VERIFICATION_TABLES,
   c14RuleFixturePermits,
   gatewayAssertionRedemptions,
+  purchaseAdmissions,
 } from '../src/database/schema.ts';
 
 class AssortmentVerificationError extends Schema.TaggedError<AssortmentVerificationError>()(
@@ -83,6 +84,7 @@ const expectedPolicyCount =
 
 const redemptionTable = getTableConfig(gatewayAssertionRedemptions).name;
 const permitsTable = getTableConfig(c14RuleFixturePermits).name;
+const admissionsTable = getTableConfig(purchaseAdmissions).name;
 const permitUsingExpression =
   'SESSION_USER = CURRENT_USER OR tenant_id = (( SELECT trust.current_tenant_id() AS current_tenant_id)) AND legal_entity_id = (( SELECT trust.current_legal_entity_id() AS current_legal_entity_id))';
 const permitDiagnosticTokens = new Set([
@@ -117,24 +119,32 @@ const describePermitPolicy = (expression: string | null | undefined): string => 
     .slice(0, 512);
 };
 const expectedTables = EffectArray.sort(
-  [...ASSORTMENT_TABLE_INVENTORY, ...GUEST_COVERAGE_TABLE_INVENTORY, redemptionTable, permitsTable].map(
-    (name) => `${ASSORTMENT_SCHEMA_NAME}.${name}`,
-  ),
+  [
+    ...ASSORTMENT_TABLE_INVENTORY,
+    ...GUEST_COVERAGE_TABLE_INVENTORY,
+    redemptionTable,
+    permitsTable,
+    admissionsTable,
+  ].map((name) => `${ASSORTMENT_SCHEMA_NAME}.${name}`),
   Order.String,
 );
 const expectedColumns = EffectArray.sort(
-  [...ASSORTMENT_TABLES, ...GUEST_COVERAGE_TABLES, gatewayAssertionRedemptions, c14RuleFixturePermits].flatMap(
-    (table) => {
-      const config = getTableConfig(table);
-      return config.columns.map((column) => `${config.name}.${column.name}`);
-    },
-  ),
+  [
+    ...ASSORTMENT_TABLES,
+    ...GUEST_COVERAGE_TABLES,
+    gatewayAssertionRedemptions,
+    c14RuleFixturePermits,
+    purchaseAdmissions,
+  ].flatMap((table) => {
+    const config = getTableConfig(table);
+    return config.columns.map((column) => `${config.name}.${column.name}`);
+  }),
   Order.String,
 );
 
 /** Tables with their own contract below; the policy catalog counts cover only the immutable policy tables. */
 const separatelyVerifiedTables = sql.join(
-  [redemptionTable, permitsTable, ...GUEST_COVERAGE_TABLE_INVENTORY].map((name) => sql`${name}`),
+  [redemptionTable, permitsTable, admissionsTable, ...GUEST_COVERAGE_TABLE_INVENTORY].map((name) => sql`${name}`),
   sql`, `,
 );
 const coverageTables = sql.join(
@@ -294,6 +304,36 @@ const verifyFixtureInfrastructure = Effect.gen(function* verifyAssortmentFixture
   );
   if (redemption?.valid !== true) {
     return yield* new AssortmentVerificationError({ reason: 'Assortment gateway replay evidence or grants mismatch' });
+  }
+  const [admissions] = yield* database.executor.execute<
+    Readonly<Record<string, boolean>> & { readonly valid: boolean }
+  >(
+    sql`select (
+      (select count(*) = 1
+        from pg_catalog.pg_class as relation
+        join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+        where namespace.nspname = ${ASSORTMENT_SCHEMA_NAME} and relation.relname = ${admissionsTable}
+          and relation.relrowsecurity and relation.relforcerowsecurity)
+      and (select count(*) = 3 from pg_catalog.pg_policies
+        where schemaname = ${ASSORTMENT_SCHEMA_NAME} and tablename = ${admissionsTable} and roles = '{assortment_runtime}')
+      and not has_table_privilege('ontos_runtime', 'assortment.assortment_purchase_admissions', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+      and has_table_privilege('assortment_runtime', 'assortment.assortment_purchase_admissions', 'SELECT')
+      and has_table_privilege('assortment_runtime', 'assortment.assortment_purchase_admissions', 'INSERT')
+      and has_column_privilege('assortment_runtime', 'assortment.assortment_purchase_admissions', 'expires_at', 'UPDATE')
+      and not has_column_privilege('assortment_runtime', 'assortment.assortment_purchase_admissions', 'principal_id', 'UPDATE')
+      and not has_column_privilege('assortment_runtime', 'assortment.assortment_purchase_admissions', 'candidate_digest', 'UPDATE')
+      and not has_table_privilege('assortment_runtime', 'assortment.assortment_purchase_admissions', 'DELETE')
+      and not has_table_privilege('assortment_runtime', 'assortment.assortment_purchase_admissions', 'TRUNCATE')
+      and not exists(select from pg_catalog.pg_class as relation,
+        lateral pg_catalog.aclexplode(coalesce(relation.relacl, pg_catalog.acldefault('r', relation.relowner))) as acl
+        where relation.oid = 'assortment.assortment_purchase_admissions'::regclass and acl.grantee = 0)
+    ) as valid`,
+    'objects',
+  );
+  if (admissions?.valid !== true) {
+    return yield* new AssortmentVerificationError({
+      reason: 'Assortment purchase admission row security or grants mismatch',
+    });
   }
   const [fixturePermits] = yield* database.executor.execute<
     Readonly<Record<string, boolean | string | null>> & {

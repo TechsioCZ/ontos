@@ -89,6 +89,8 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
         en: 'Closed assortment boundary details',
       },
     },
+    // The customer's own admission of one Cart candidate, called by the Storefront API edge; never an agent tool.
+    'admit-purchase-candidate': OntosMcpHidden,
     configuration: {
       title: {
         cs: 'Nastavení sortimentu',
@@ -102,6 +104,8 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
       },
     },
     'discovery-disclosure': OntosMcpHidden,
+    // First-hop read of the Storefront API edge for one verified purchasing context; never an agent tool.
+    'issue-purchase-eligibility': OntosMcpHidden,
     // Owner-to-owner read of Channel Publication's public feeds and sitemaps; never an agent tool.
     'publication-disclosure': OntosMcpHidden,
     purchase: {
@@ -134,6 +138,8 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
     'verify-guest-discovery-coverage': OntosMcpHidden,
     // Search's live Guest policy decision for a page of a resealing lane; never an agent tool.
     'decide-guest-discovery-now': OntosMcpHidden,
+    // Verification of an issued PURCHASE evidence by the Cart and Availability workloads; never an agent tool.
+    'verify-purchase-evidence': OntosMcpHidden,
     visibility: {
       title: {
         cs: 'Posouzení viditelnosti sortimentu',

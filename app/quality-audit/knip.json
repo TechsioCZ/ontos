@@ -129,7 +129,9 @@
         "!**/routeTree.gen.*",
         "!**/.env",
         "!**/.env.*",
-        "tests/support/privacy-completion-shell.ts"
+        "tests/support/privacy-completion-shell.ts",
+        "tests/support/storefront-acceptance/cart/cart-acceptance.mts",
+        "tests/support/storefront-acceptance/cart/e29-final-proof.mts"
       ],
       "drizzle": {
         "config": []

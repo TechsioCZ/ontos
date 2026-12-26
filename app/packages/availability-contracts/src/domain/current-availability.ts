@@ -1,6 +1,14 @@
 import { CATALOG_SEARCH_PRICING_TARGET_LIMIT } from '@app/catalog-selection-contracts/catalog-search-pricing';
 import { CatalogSelectionWithQuantitySchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
+import {
+  PurchaseCandidateDigestSchema,
+  PurchaseGuestEvidenceRefSchema,
+  PurchasePrincipalIdSchema,
+  PurchasePurposeContextRefSchema,
+  PurchasePurposeContextRequestSchema,
+  PurchasePurposeOperationSchema,
+} from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
 import { DateTime, Option, Schema, SchemaGetter } from 'effect';
 
 /*
@@ -99,7 +107,7 @@ export const AvailabilityDeliveryBoundarySchema = Schema.Struct({
 
 /** Requested use remains explicit; no recent evaluation is implicitly authority for a later use. */
 export const AvailabilityUseBoundarySchema = Schema.Struct({
-  kind: Schema.Literals(['INFORMATIONAL', 'CHECKOUT_SUBMISSION', 'ORDER_COMMITMENT']),
+  kind: Schema.Literals(['INFORMATIONAL', 'CART_PREPARATION', 'CHECKOUT_SUBMISSION', 'ORDER_COMMITMENT']),
   requiredAt: AvailabilityInstantSchema,
 });
 
@@ -107,6 +115,99 @@ export const AvailabilityRequestedQuantitySchema = Schema.Struct({
   ...CatalogSelectionWithQuantitySchema.fields.quantity.fields,
   unitRef: ProductUnitRefSchema,
 });
+
+/**
+ * One independent Purchase Demand Occurrence of a Cart for the exact Selection a request names. Cart keeps its identity;
+ * Availability only sums what the occurrences ask for together.
+ */
+export const AvailabilityPurchaseDemandOccurrenceSchema = Schema.Struct({
+  occurrenceRef: reference,
+  quantity: AvailabilityRequestedQuantitySchema.check(positiveDecimal),
+});
+export type AvailabilityPurchaseDemandOccurrence = typeof AvailabilityPurchaseDemandOccurrenceSchema.Type;
+
+/** The most occurrences one preparation request may carry; a Cart far beyond it is not a purchase proposal. */
+export const AVAILABILITY_PURCHASE_DEMAND_MAX_OCCURRENCES = 100;
+
+const sameUnit = (left: typeof ProductUnitRefSchema.Type, right: typeof ProductUnitRefSchema.Type): boolean =>
+  left.moduleId === right.moduleId &&
+  left.resourceId === right.resourceId &&
+  left.resourceType === right.resourceType &&
+  left.tenantId === right.tenantId;
+
+const DECIMAL_AMOUNT = /^(?:0|[1-9]\d*)(?:\.\d+)?$/u;
+
+/** An exact decimal as an integer over a power of ten; `undefined` for anything that is not a plain decimal. */
+const parseDecimalAmount = (text: string): { readonly digits: bigint; readonly scale: number } | undefined => {
+  if (!DECIMAL_AMOUNT.test(text)) {
+    return undefined;
+  }
+  const [whole = '0', fraction = ''] = text.split('.');
+  return { digits: BigInt(whole + fraction), scale: fraction.length };
+};
+
+const alignDecimalAmounts = (left: string, right: string) => {
+  const parsedLeft = parseDecimalAmount(left);
+  const parsedRight = parseDecimalAmount(right);
+  if (parsedLeft === undefined || parsedRight === undefined) {
+    return Option.none();
+  }
+  const scale = Math.max(parsedLeft.scale, parsedRight.scale);
+  const scaled = ({ digits, scale: own }: typeof parsedLeft) => digits * 10n ** BigInt(scale - own);
+  return Option.some({ left: scaled(parsedLeft), right: scaled(parsedRight), scale });
+};
+
+/** Two decimal amounts are the same exact value, whatever their trailing zeros; an invalid amount equals nothing. */
+export const sameDecimalAmount = (left: string, right: string): boolean => {
+  const aligned = alignDecimalAmounts(left, right);
+  return Option.isSome(aligned) && aligned.value.left === aligned.value.right;
+};
+
+/** The same exact decimal value in the same Unit. */
+export const sameAvailabilityQuantity = (
+  left: AvailabilityPurchaseDemandOccurrence['quantity'],
+  right: AvailabilityPurchaseDemandOccurrence['quantity'],
+): boolean => sameUnit(left.unitRef, right.unitRef) && sameDecimalAmount(left.amount, right.amount);
+
+/** Adds two decimal amounts exactly; no trailing fractional zeros and no binary floating point; `undefined` if invalid. */
+const addDecimalAmounts = (left: string, right: string): string | undefined => {
+  const alignedOption = alignDecimalAmounts(left, right);
+  if (Option.isNone(alignedOption)) {
+    return undefined;
+  }
+  const aligned = alignedOption.value;
+  const { scale } = aligned;
+  const sum = (aligned.left + aligned.right).toString().padStart(scale + 1, '0');
+  const whole = sum.slice(0, sum.length - scale);
+  let fraction = sum.slice(sum.length - scale);
+  while (fraction.endsWith('0')) {
+    fraction = fraction.slice(0, -1);
+  }
+  return fraction === '' ? whole : `${whole}.${fraction}`;
+};
+
+/**
+ * The whole quantity the occurrences of one exact Selection ask for together, in their one Unit. `None` when there is
+ * no occurrence, an occurrence repeats, or the Units differ: quantities of other Units or bases are never pooled.
+ */
+export const totalAvailabilityDemand = (
+  occurrences: readonly AvailabilityPurchaseDemandOccurrence[],
+): Option.Option<AvailabilityPurchaseDemandOccurrence['quantity']> => {
+  const [first, ...rest] = occurrences;
+  if (
+    first === undefined ||
+    new Set(occurrences.map(({ occurrenceRef }) => occurrenceRef)).size !== occurrences.length ||
+    rest.some(({ quantity }) => !sameUnit(quantity.unitRef, first.quantity.unitRef))
+  ) {
+    return Option.none();
+  }
+  let amount: string | undefined =
+    parseDecimalAmount(first.quantity.amount) === undefined ? undefined : first.quantity.amount;
+  for (const { quantity } of rest) {
+    amount = amount === undefined ? undefined : addDecimalAmounts(amount, quantity.amount);
+  }
+  return amount === undefined ? Option.none() : Option.some({ amount, unitRef: first.quantity.unitRef });
+};
 
 const channelReference = reference.pipe(Schema.brand('AvailabilityChannelId'), Schema.decodeTo(Schema.String));
 const legalEntityReference = reference.pipe(Schema.brand('AvailabilityLegalEntityId'), Schema.decodeTo(Schema.String));
@@ -136,15 +237,141 @@ export const AvailabilityDecisionContextSchema = Schema.Struct({
   verificationRef: reference,
 });
 
-/** Identifiers request owner resolution; no client proof, context scope or timestamp is trusted. */
+/**
+ * Identifiers request owner resolution; no client proof, context scope or timestamp is trusted.
+ *
+ * OWNER SIGN-OFF REQUIRED (#1954, E29): `CART_PREPARATION`, `demand`, `assortmentEvidenceRef`, `purchaseContext`, the
+ * 100-occurrence cap, the answer's `cartEvidence` and the `verify-cart-availability-evidence` operation widen the public
+ * Availability contract that Commerce Storefront API (D24) and the Cart are admitted to. The product owner ordered them
+ * built; #1954 still requires Availability-owner review of the contract and forbids claiming production readiness
+ * without it, so the marker stays. The read answers AVAILABLE for a Cart preparation only when Assortment verifies the
+ * PURCHASE evidence of exactly this candidate and Customer Context verifies its purchase-purpose context; the holder that
+ * context names, not a display context, is the purchasing subject.
+ */
+/**
+ * The purchase-purpose context of one Cart candidate: what the verified-context claim states and the sealed reference
+ * Customer Context issued for it. Availability verifies it and binds the stock evidence it issues to its candidate digest.
+ */
+export const AvailabilityPurchaseContextSchema = Schema.Struct({
+  claim: PurchasePurposeContextRequestSchema,
+  contextRef: PurchasePurposeContextRefSchema,
+});
+export type AvailabilityPurchaseContext = typeof AvailabilityPurchaseContextSchema.Type;
+
+const UUID_TEXT = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+export const AVAILABILITY_CART_EVIDENCE_REF_PREFIX = 'availability:cart:';
+
+/** Opaque to every consumer; Availability reads its own binding by the identifier it carries. */
+export const AvailabilityCartEvidenceRefSchema = Schema.String.check(
+  Schema.isPattern(new RegExp(`^${AVAILABILITY_CART_EVIDENCE_REF_PREFIX}${UUID_TEXT}$`, 'u')),
+);
+
+/**
+ * The candidate-bound evidence Availability issues with a Cart preparation answer (E29 #1954, ADR-0041): the stock
+ * decision of one exact Selection and summed demand, bound to the digest of the whole Cart candidate. It states no
+ * reservation. The Cart verifies it with the Availability verification Read; it never trusts it on sight.
+ */
+export const AvailabilityCartEvidenceSchema = Schema.Struct({
+  candidateDigest: PurchaseCandidateDigestSchema,
+  evidenceRef: AvailabilityCartEvidenceRefSchema,
+  validUntil: AvailabilityInstantSchema,
+});
+export type AvailabilityCartEvidence = typeof AvailabilityCartEvidenceSchema.Type;
+
+/** Whom the evidence was issued to: the verified holder of the purchase-purpose context, by references only. */
+export const AvailabilityCartEvidenceIssuedToSchema = Schema.Union([
+  Schema.Struct({ guestEvidenceRef: PurchaseGuestEvidenceRefSchema, kind: Schema.Literal('GUEST') }),
+  Schema.Struct({
+    kind: Schema.Literal('RETAIL_PROFILE'),
+    principalId: PurchasePrincipalIdSchema,
+    profileRef: reference,
+  }),
+  Schema.Struct({
+    counterpartyRef: reference,
+    kind: Schema.Literal('COUNTERPARTY'),
+    principalId: PurchasePrincipalIdSchema,
+  }),
+]);
+export type AvailabilityCartEvidenceIssuedTo = typeof AvailabilityCartEvidenceIssuedToSchema.Type;
+
+/** What a registered workload states and asks: the reference, the candidate and the context it acts for. */
+export const AvailabilityCartEvidenceVerifyRequestSchema = Schema.Struct({
+  candidateDigest: PurchaseCandidateDigestSchema,
+  evidenceRef: AvailabilityCartEvidenceRefSchema,
+  purchaseContext: AvailabilityPurchaseContextSchema,
+});
+export type AvailabilityCartEvidenceVerifyRequest = typeof AvailabilityCartEvidenceVerifyRequestSchema.Type;
+
+/**
+ * `CURRENT` only when the reference was issued for exactly this candidate, operation and holder, is within its
+ * validity, and the stock proof it rests on holds now. Customer Context and Assortment are not asked again: the Cart
+ * verifies each of those owners' references itself. `STALE` is evidence whose proofs changed or whose
+ * validity ended. `MISMATCH` is a reference of another candidate, context, operation or holder. Anything Availability
+ * could not ask or verify is `UNAVAILABLE`; it is never stated CURRENT.
+ */
+export const AvailabilityCartEvidenceVerifyResponseSchema = Schema.Union([
+  Schema.Struct({
+    candidateDigest: PurchaseCandidateDigestSchema,
+    evidenceRef: AvailabilityCartEvidenceRefSchema,
+    issuedTo: AvailabilityCartEvidenceIssuedToSchema,
+    operation: PurchasePurposeOperationSchema,
+    outcome: Schema.Literals(['AVAILABLE', 'UNAVAILABLE']),
+    quantity: AvailabilityRequestedQuantitySchema,
+    selection: CatalogSelectionWithQuantitySchema.fields.selection,
+    status: Schema.Literal('CURRENT'),
+    validUntil: AvailabilityInstantSchema,
+  }),
+  Schema.Struct({ status: Schema.Literal('STALE') }),
+  Schema.Struct({
+    reason: Schema.Literals(['CANDIDATE', 'CONTEXT', 'OPERATION', 'SUBJECT']),
+    status: Schema.Literal('MISMATCH'),
+  }),
+  Schema.Struct({ status: Schema.Literal('UNAVAILABLE') }),
+]);
+export type AvailabilityCartEvidenceVerifyResponse = typeof AvailabilityCartEvidenceVerifyResponseSchema.Type;
+
 export const AvailabilityConsumerRequestSchema = Schema.Struct({
+  /** Cart preparation only: the owner-issued Assortment PURCHASE evidence reference for this exact Selection and context. */
+  assortmentEvidenceRef: Schema.optionalKey(reference),
   contextResolutionRef: reference,
+  /** Cart preparation only: the independent occurrences of this exact Selection; `quantity` is their exact sum. */
+  demand: Schema.optionalKey(
+    Schema.Array(AvailabilityPurchaseDemandOccurrenceSchema).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(AVAILABILITY_PURCHASE_DEMAND_MAX_OCCURRENCES),
+    ),
+  ),
   previousResultRef: Schema.optionalKey(reference),
+  /** Cart preparation only: the purchase-purpose context of the candidate, as D24 holds it, and its claim. */
+  purchaseContext: Schema.optionalKey(AvailabilityPurchaseContextSchema),
   quantity: AvailabilityRequestedQuantitySchema.check(positiveDecimal),
   representedInBundle: Schema.Boolean,
   requestedUse: AvailabilityUseBoundarySchema.fields.kind,
   selection: CatalogSelectionWithQuantitySchema.fields.selection,
-});
+}).check(
+  Schema.makeFilter((request) => {
+    if (request.requestedUse !== 'CART_PREPARATION') {
+      return request.demand === undefined &&
+        request.assortmentEvidenceRef === undefined &&
+        request.purchaseContext === undefined
+        ? undefined
+        : 'Purchase demand, Assortment evidence and a purchase context belong only to Cart preparation';
+    }
+    if (
+      request.demand === undefined ||
+      request.assortmentEvidenceRef === undefined ||
+      request.purchaseContext === undefined
+    ) {
+      return 'Cart preparation names its occurrences, the purchase context and the Assortment PURCHASE evidence it rests on';
+    }
+    const total = totalAvailabilityDemand(request.demand);
+    return Option.isSome(total) &&
+      sameAvailabilityQuantity(total.value, request.quantity) &&
+      request.demand.every(({ quantity }) => quantity.unitRef.tenantId === request.selection.productRef.tenantId)
+      ? undefined
+      : 'The requested quantity must equal the exact sum of the occurrences of one Unit';
+  }),
+);
 export type AvailabilityConsumerRequest = typeof AvailabilityConsumerRequestSchema.Type;
 
 export const AvailabilityConsumerDecisionSchema = Schema.Struct({
@@ -163,6 +390,8 @@ export const AvailabilityConsumerDecisionSchema = Schema.Struct({
 });
 export const AvailabilityConsumerResponseSchema = Schema.Struct({
   bundleDisposition: Schema.Literals(['NOT_REPRESENTED', 'UNCHANGED', 'REPLACEMENT_REQUIRED']),
+  /** Cart preparation only: present when a known outcome of the exact use was bound to the candidate. */
+  cartEvidence: Schema.optionalKey(AvailabilityCartEvidenceSchema),
   currentDecision: AvailabilityConsumerDecisionSchema,
   originalDecision: Schema.optional(AvailabilityConsumerDecisionSchema),
 });
@@ -200,12 +429,6 @@ const stockAmount = Schema.Struct({
   unitRef: ProductUnitRefSchema,
 });
 
-const sameUnitRef = (left: typeof ProductUnitRefSchema.Type, right: typeof ProductUnitRefSchema.Type): boolean =>
-  left.moduleId === right.moduleId &&
-  left.resourceId === right.resourceId &&
-  left.resourceType === right.resourceType &&
-  left.tenantId === right.tenantId;
-
 export const AvailabilitySetItemSchema = Schema.Struct({
   ...setQuestion.fields,
   available: Schema.optionalKey(stockAmount),
@@ -214,7 +437,7 @@ export const AvailabilitySetItemSchema = Schema.Struct({
   Schema.makeFilter(
     ({ available, state, unitRef }) =>
       ((state === 'UNKNOWN') === (available === undefined) &&
-        (available === undefined || sameUnitRef(available.unitRef, unitRef))) ||
+        (available === undefined || sameUnit(available.unitRef, unitRef))) ||
       'Unknown state carries no available amount, and a proven state carries it in the requested Unit',
   ),
 );

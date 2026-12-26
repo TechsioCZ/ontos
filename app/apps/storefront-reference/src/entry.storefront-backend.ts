@@ -2,18 +2,14 @@ import { answerAccount } from './bff/search-account.ts';
 import { accountPath } from './search/account-wire.ts';
 import type { ConnectionValue, StorefrontDeploymentValue } from '@app/storefront-foundation/host/deployment';
 import { normalizeRequestPath } from '@app/storefront-foundation/address';
-import {
-  answer,
-  CsrfTokens,
-  selectionOfCookie,
-  sessionOfCookie,
-  visitorSelection,
-} from '@app/storefront-foundation/bff';
+import { answer, CsrfTokens, hostOfRequest, sessionOfCookie } from '@app/storefront-foundation/bff';
 import {
   CallLimits,
+  CartRelay,
   D24DisclosureGate,
   D24HostAdmission,
   D24Reader,
+  PortalSessionRelay,
   RetailPriceReads,
   readLocalizedResource,
   resourceOperation,
@@ -26,13 +22,19 @@ import {
   StorefrontConnection,
   StorefrontDeployment,
 } from '@app/storefront-foundation/host/deployment';
-import { normalizeHost, isApprovedHost } from '@app/storefront-foundation/host';
+import { b2bProductRouteOf, isApprovedHost, normalizeHost } from '@app/storefront-foundation/host';
 import { categoryPageUnavailable, isQuantity } from '@app/storefront-foundation/render';
 import type { OwnerFactsError } from '@app/storefront-foundation/resolution';
 import { registryPageLayer, resolutionOfOwnerFailure } from '@app/storefront-foundation/resolution';
 import { Clock, Context, Duration, Effect, Layer, Option, Predicate, Result, Schema } from 'effect';
 import { Digest, Kdf, Mac, SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
+import { answerB2bBff } from './bff/b2b-bff.ts';
+import { answerCartBff } from './bff/cart-bff.ts';
+import { notAvailableOnStorefront } from './bff/not-available-page.ts';
+import { pageMarketSelection } from './bff/page-market-selection.ts';
+import { portalAuthEndpointLayer } from './bff/portal-session-config.ts';
+import { answerSessionBff } from './bff/session-bff.ts';
 import { storefrontMediaDelivery } from './bff/core-media-public.ts';
 import { answerSitemapRelay, SitemapRelays } from './bff/sitemap-relay.ts';
 import { askedQuantityOf } from './bff/purchase-response.ts';
@@ -45,6 +47,10 @@ import type { GuardContext } from './bff/storefront-guard.ts';
 const local = (url: string) => ['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname);
 
 export const storefrontServerLayer = D24Reader.connectionLayer.pipe(
+  Layer.provideMerge(CartRelay.connectionLayer),
+  Layer.provideMerge(PortalSessionRelay.layer),
+  Layer.provideMerge(portalAuthEndpointLayer),
+  Layer.provideMerge(CsrfTokens.connectionLayer),
   Layer.provideMerge(CallLimits.layer),
   Layer.provideMerge(StorefrontTokenProvider.connectionLayer),
   Layer.provideMerge(
@@ -91,11 +97,7 @@ const pageQuery = (profile: ConnectionValue['profile'], request: Request) => {
   if (normalized.outcome !== 'NORMALIZED') {
     return 400;
   }
-  const visitor = selectionOfCookie(request.headers.get('cookie'));
-  const selection =
-    visitor?.sellingLegalEntityId === profile.d24.sellingLegalEntityId && visitor !== undefined
-      ? visitor
-      : visitorSelection(profile.d24);
+  const selection = pageMarketSelection(profile.d24, request.headers.get('cookie'));
   const base = { host: host.success, path: normalized.path, ...selection };
   const uses = profile.contentUses.homepage.map(({ scope, useKey }) => `${scope.kind}:${useKey}`);
   const query = uses.length === 0 ? base : { ...base, homepageUses: [...new Set(uses)].join(',') };
@@ -141,6 +143,45 @@ const isAsset = (profile: ConnectionValue['profile'], request: Request) =>
   (request.method === 'GET' || request.method === 'HEAD') &&
   exemptionOf(profile, new URL(request.url).pathname) === 'ASSET';
 
+/**
+ * A page of a B2B deployment. The B2C page pipeline reads routes the API publishes for the B2C Channel only, so none of it
+ * runs here: the application's own pages (the B2B product page, and the reserved paths such as the Cart and the sign-in
+ * page, which read only their own backend) are rendered by the framework for an approved host, never indexed, and any
+ * other address is the typed state of a storefront that does not have that page.
+ */
+const serveB2bDocument = Effect.fn('StorefrontServer.serveB2bDocument')(function* serveB2b(
+  context: GuardContext,
+  next: Parameters<typeof guardStorefrontRequest>[1],
+  deployment: Pick<StorefrontDeploymentValue, 'credentials' | 'profile'>,
+) {
+  const { profile } = deployment;
+  const request = context.req.raw;
+  const security = yield* StorefrontSecurity;
+  const host = hostOfRequest(profile, request.headers);
+  if (host === undefined || !profile.approvedHosts.some((approved) => approved.host === host)) {
+    return Option.some(answer(request.method, 404, {}, security));
+  }
+  if (exemptionOf(profile, new URL(request.url).pathname) !== 'RESERVED') {
+    return Option.some(notAvailableOnStorefront(profile, request.method, security));
+  }
+  const stated: StorefrontDeploymentValue = { ...deployment, profile: { ...profile, indexable: false } };
+  const response = yield* Effect.scoped(
+    Effect.gen(function* page() {
+      const services = yield* Layer.build(
+        pageServices.pipe(Layer.provideMerge(Layer.succeed(StorefrontDeployment, stated))),
+      );
+      return yield* checkStorefrontStartup.pipe(
+        Effect.andThen(guardStorefrontRequest(context, next)),
+        Effect.provideContext(services),
+      );
+    }),
+  ).pipe(Effect.orElseSucceed(() => Option.some(answer(request.method, 503, {}, security))));
+  if (Option.isNone(response)) {
+    context.res.headers.set('x-robots-tag', 'noindex');
+  }
+  return response;
+});
+
 export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(function* serve(
   context: GuardContext,
   next: Parameters<typeof guardStorefrontRequest>[1],
@@ -155,8 +196,31 @@ export const serveStorefrontRequest = Effect.fn('StorefrontServer.request')(func
   if (isAsset(profile, request)) {
     return yield* serveAsset(context, next);
   }
+  // The Cart routes of the backend are answered before any page is read: one browser request is one request of the API.
+  const cart = yield* answerCartBff(request);
+  if (Option.isSome(cart)) {
+    return cart;
+  }
+  // The customer's session routes likewise: one request of the portal, before any page is read.
+  const session = yield* answerSessionBff(request);
+  if (Option.isSome(session)) {
+    return session;
+  }
+  // The B2B product read of the backend is answered likewise, before any page is read.
+  const b2b = yield* answerB2bBff(request);
+  if (Option.isSome(b2b)) {
+    return b2b;
+  }
   const security = yield* StorefrontSecurity;
   const refuse = (status: number) => Option.some(answer(context.req.raw.method, status, {}, security));
+  const { pathname } = new URL(request.url);
+  const b2bProduct = b2bProductRouteOf(profile, pathname);
+  if (b2bProduct.kind === 'NOT_SERVED') {
+    return refuse(404);
+  }
+  if (profile.d24.channel === 'B2B') {
+    return yield* serveB2bDocument(context, next, { credentials, profile });
+  }
   const query = pageQuery(profile, request);
   if (Predicate.isNumber(query)) {
     return refuse(query);

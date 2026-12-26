@@ -91,7 +91,9 @@ const PAYMENT_UNIT = 'payment';
 const PAYMENT_TERM_CATALOG_UNIT = 'payment-term-catalog';
 const PARTY_REGISTRY_UNIT = 'party-registry';
 const PRIVACY_UNIT = 'privacy';
+const PROMOTION_UNIT = 'promotion';
 const SYMMY_INTEGRATION_UNIT = 'symmy-integration';
+const TAX_UNIT = 'tax';
 
 /** An owner API the Cloudflare Worker calls by URL on the owner's custom domain. */
 const byUrl = (unitId: string, variable: string): OwnerApiDependency => ({ edge: 'custom-domain', unitId, variable });
@@ -310,8 +312,11 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // verification route grants nobody.
     // ONTOS_GUEST_SESSION_LIFETIME is how long an issued Guest session stays Current, for example `24 hours`; there is no
     // default and without it no Guest session is issued.
+    // ONTOS_CUSTOMER_CONTEXT_CUSTOMER_CONFIGURATIONS names the one Inventory Customer Configuration of each Tenant the
+    // Inventory-qualified context asks Inventory about; a Tenant without it gets no positive slice.
     operatorValues: [
       reference('COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS'),
+      reference('ONTOS_CUSTOMER_CONTEXT_CUSTOMER_CONFIGURATIONS'),
       reference('ONTOS_GUEST_SESSION_LIFETIME'),
     ],
     unitId: CUSTOMER_CONTEXT_UNIT,
@@ -388,12 +393,30 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     unitId: PRIVACY_UNIT,
   },
   {
+    // Promotion verifies the purchase-purpose context and the gross basis it was handed (E29 #1957).
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    moduleCredentialHolders: SERVICE_AND_WORKER,
+    moduleCredentialVariable: moduleCredentialVariable(PROMOTION_UNIT),
+    operatorValues: [],
+    unitId: PROMOTION_UNIT,
+  },
+  {
     apiDependencies: [shellGateway],
     credentialVariables: [],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(SYMMY_INTEGRATION_UNIT),
     operatorValues: [],
     unitId: SYMMY_INTEGRATION_UNIT,
+  },
+  {
+    // TAX verifies the purchase-purpose context and states the gross basis of a candidate (E29 #898).
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    moduleCredentialHolders: SERVICE_AND_WORKER,
+    moduleCredentialVariable: moduleCredentialVariable(TAX_UNIT),
+    operatorValues: [],
+    unitId: TAX_UNIT,
   },
 ];
 

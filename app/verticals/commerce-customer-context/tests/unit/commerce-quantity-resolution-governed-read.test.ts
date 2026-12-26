@@ -1,5 +1,7 @@
+import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Schema } from 'effect';
 import { OperationContextUnavailable } from '@app/core-runtime';
+import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { expect, it } from 'effect-rstest';
 
 import { getReadServiceFactory } from '@app/core-runtime/testing/reads';
@@ -8,8 +10,8 @@ import {
   CommerceQuantityResolutionRequestSchema,
   CommerceQuantityResolutionResponseSchema,
 } from '../../shared/apis/commerce-quantity-resolution.ts';
+import { unavailableCommerceQuantityCatalogPort } from '../../shared/domain/commerce-quantity-catalog-port.ts';
 import {
-  commerceQuantityResolutionProductionServices,
   commerceQuantityResolutionRead,
   makeCommerceQuantityResolutionServices,
   handleCommerceQuantityResolution,
@@ -126,20 +128,25 @@ it.effect('rejects claimed purchasing scope before invoking dependencies', () =>
   }),
 );
 
-it.effect('the registered production factory fails closed without authoritative Cart context', () =>
-  Effect.gen(function* unavailableProductionContext() {
+it.effect('the registered production factory needs a trusted seller and Storefront before it asks any owner', () =>
+  Effect.gen(function* productionFactory() {
     expect(getReadServiceFactory(commerceQuantityResolutionRead)).toBe(makeCommerceQuantityResolutionServices);
-    const transaction = { invoke: () => Effect.die('Unconfigured purchase context must not access persistence') };
-    expect(makeCommerceQuantityResolutionServices(transaction, scope)).toBe(
-      commerceQuantityResolutionProductionServices,
-    );
-    const failure = yield* makeCommerceQuantityResolutionServices(transaction, scope).pipe(Effect.flip);
+    // The factory refuses a scope without a seller before it touches the transaction.
+    const transaction: ScopedTransactionExecutor = Object.create(null);
+    const { legalEntityId: _seller, ...withoutSeller } = scope;
+    const failure = yield* makeCommerceQuantityResolutionServices(
+      transaction,
+      withoutSeller,
+      'composition-revision-1',
+    ).pipe(Effect.flip);
     expect(Schema.is(OperationContextUnavailable)(failure)).toBe(true);
-    expect(failure).toMatchObject({
-      code: 'operation_context_unavailable',
-      reason: 'Authoritative Cart purchasing context is not configured for Commerce Quantity Resolution',
-    });
-  }),
+    // The fail-closed default of the Catalog port, used wherever no Catalog adapter is supplied.
+    const catalog = unavailableCommerceQuantityCatalogPort();
+    const unavailable = yield* catalog
+      .resolveCurrentSelections({ lines: [], observedAt: request.at, tenantId })
+      .pipe(Effect.flip);
+    expect(unavailable.code).toBe('catalog_selection_unavailable');
+  }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
 it('declares one scope-wide capability and keeps no per-record permission plan', () => {

@@ -35,7 +35,7 @@ describe('Availability set read registration', () => {
 
   it('publishes distinct requirement keys across the current reads and the publication read', () => {
     const keys = (availabilityManifest.requirements?.operations ?? []).map(({ key }) => key);
-    expect(keys.length).toBe(28);
-    expect(new Set(keys).size).toBe(28);
+    expect(keys.length).toBe(37);
+    expect(new Set(keys).size).toBe(37);
   });
 });

@@ -1,5 +1,10 @@
+import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope, OwnerAuthorizationInput } from '@app/core-runtime';
-import { DateTime } from 'effect';
+import {
+  preserveSystemPrincipalContextTrust,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import { DateTime, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { cartOwnerAuthorityPlan, cartTargetOwnerFacts } from '../../src/policies/cart-draft-authority.policy.ts';
 
@@ -84,10 +89,74 @@ it('keeps the population read tenant-wide and both candidate reads bound to a ve
   expect(cartOwnerAuthorityPlan(ownerInput('commerce.cart.api.open-selection-population', 'read'))).toStrictEqual({
     kind: 'denied',
   });
+  // The paged V2 population read is admitted exactly as V1 is: Tenant-wide only.
+  expect(
+    cartOwnerAuthorityPlan(
+      ownerInput('commerce.cart.api.open-selection-population-v2', 'read', { scope: tenantScope }),
+    ),
+  ).toStrictEqual({ kind: 'population' });
+  expect(cartOwnerAuthorityPlan(ownerInput('commerce.cart.api.open-selection-population-v2', 'read'))).toStrictEqual({
+    kind: 'denied',
+  });
   // A plain session context carries no redeemed gateway provenance, so a candidate read is refused
   // rather than served on a bare session.
   for (const readKey of ['commerce.cart.api.final-cart-candidate', 'commerce.cart.api.preapproval-cart-observation']) {
     expect(cartOwnerAuthorityPlan(ownerInput(readKey, 'read'))).toStrictEqual({ kind: 'denied' });
   }
   expect(cartOwnerAuthorityPlan(ownerInput('commerce.cart.api.unknown', 'read'))).toStrictEqual({ kind: 'denied' });
+});
+
+it('refuses the reads of the Storefront API edge on a plain session context, as the candidate reads', () => {
+  // The admitting case needs a redeemed gateway workload scope: the composed Cart journey proves it end to end.
+  for (const readKey of [
+    'commerce.cart.api.checkout-entry',
+    'commerce.cart.api.current-cart',
+    'commerce.cart.api.restore-cart',
+    'commerce.cart.api.verify-purchase-candidate',
+  ]) {
+    expect(cartOwnerAuthorityPlan(ownerInput(readKey, 'read'))).toStrictEqual({ kind: 'denied' });
+  }
+});
+
+it('admits every read of the Storefront API edge for the selected company of a verified gateway principal', () => {
+  const trusted = trustVerifiedGatewayPrincipalContext(
+    Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      ...scope,
+      authBindingId: '55555555-5555-4555-8555-555555555555',
+      authMethod: 'api_key',
+    }),
+    'c'.repeat(64),
+    undefined,
+    { appId: 'commerce-storefront-api', buildMarker: 'test-build', principalId },
+  );
+  const verified: OperationalScope = preserveSystemPrincipalContextTrust(trusted, {
+    ...trusted,
+    correlationId: scope.correlationId,
+  });
+  for (const readKey of [
+    'commerce.cart.api.checkout-entry',
+    'commerce.cart.api.current-cart',
+    'commerce.cart.api.delivery-offer-source',
+    'commerce.cart.api.final-candidate-output',
+    'commerce.cart.api.order-commitment-context',
+    'commerce.cart.api.restore-cart',
+    'commerce.cart.api.verify-purchase-candidate',
+  ]) {
+    expect(cartOwnerAuthorityPlan(ownerInput(readKey, 'read', { scope: verified })), readKey).toStrictEqual({
+      kind: 'allowed',
+    });
+    expect(cartOwnerAuthorityPlan(ownerInput(readKey, 'read')), `${readKey} on a plain session`).toStrictEqual({
+      kind: 'denied',
+    });
+  }
+});
+
+it('allows the transfer and the repeat Action only inside the selected Legal Entity', () => {
+  for (const operationKey of ['commerce.cart.transfer-guest-cart', 'commerce.cart.repeat-order-into-cart']) {
+    expect(cartOwnerAuthorityPlan(ownerInput(operationKey, 'action'))).toStrictEqual({ kind: 'allowed' });
+    // the customer's authority is the purchasing context verified inside the handler, never a scope-wide grant
+    expect(cartOwnerAuthorityPlan(ownerInput(operationKey, 'action', { scope: tenantScope }))).toStrictEqual({
+      kind: 'denied',
+    });
+  }
 });

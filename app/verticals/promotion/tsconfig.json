@@ -25,6 +25,9 @@
   ],
   "references": [
     {
+      "path": "../../packages/commerce-customer-context-contracts"
+    },
+    {
       "path": "../../packages/core-runtime"
     },
     {
@@ -35,6 +38,9 @@
     },
     {
       "path": "../../packages/shared-contracts"
+    },
+    {
+      "path": "../../packages/tax-contracts"
     },
     {
       "path": "../../packages/gateway-principal-verifier"

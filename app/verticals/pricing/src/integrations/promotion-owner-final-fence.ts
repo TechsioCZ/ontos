@@ -8,7 +8,7 @@ import type { ActiveApplicationCompositionLoad, ActiveApplicationCompositionSnap
 import { ActiveApplicationCompositionService, loadActiveApplicationComposition } from '@app/core-runtime';
 import type { PricingMaterialEvidenceFenceSource } from '@app/pricing-contracts/domain/material-evidence';
 import type { VerifiedPromotionApplicationSet } from '@app/pricing-contracts/domain/promotion-application-set';
-import { DateTime, Effect, Layer } from 'effect';
+import { DateTime, Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import type {
@@ -17,6 +17,7 @@ import type {
 } from '../services/material-evidence-final-validation.service.ts';
 import {
   PricingPromotionMaterialEvidenceFenceGateway,
+  PricingOwnerMaterialEvidenceFenceGatewayRejected,
   PricingOwnerMaterialEvidenceFenceGatewayUnavailable,
 } from './material-evidence-owner-final-fence.ts';
 import type {
@@ -26,6 +27,7 @@ import type {
 import { pricingPromotionOwnerFor } from './promotion-owner.ts';
 import type { PricingPromotionOwnerEnvironment } from './promotion-owner.ts';
 import { promotionOwnerMaterial } from './promotion-source-evidence.ts';
+import { PricingPromotionVoucherRejected } from '../services/pricing-promotion-voucher-rejected.ts';
 import {
   pricingPromotionAbsenceIsCurrent,
   pricingPromotionOwnerRequest,
@@ -44,6 +46,20 @@ const unavailable = (reason: string, cause?: unknown) => {
     ? failure
     : Object.defineProperty(failure, 'cause', { configurable: true, enumerable: false, value: cause });
 };
+
+/**
+ * A Promotion answer that knowingly refuses a held Voucher choice is a rejection, non-retryable and distinct from
+ * an outage (#1957). Every other failure of the owner question stays a retryable unavailability.
+ */
+const ownerAnswerFailure = (reason: string, cause: unknown) =>
+  Schema.is(PricingPromotionVoucherRejected)(cause)
+    ? new PricingOwnerMaterialEvidenceFenceGatewayRejected({
+        ownerModuleId: PROMOTION_MODULE_ID,
+        reason: cause.reason,
+        reasonCode: cause.reasonCode,
+        retryable: false,
+      })
+    : unavailable(reason, cause);
 
 const assertCompositionCurrentAt = (
   snapshot: ActiveApplicationCompositionSnapshot,
@@ -105,7 +121,7 @@ const confirmNoApplicableOffer = Effect.fn('PricingPromotionOwnerFinalFence.conf
     const answer = yield* pricingPromotionOwnerRequest(decision).pipe(
       Effect.flatMap(({ ownerRequest }) => ask({ ownerRequest }, decision)),
       Effect.mapError((cause) =>
-        unavailable('Promotion is installed and could not confirm that no offer reaches this purchase', cause),
+        ownerAnswerFailure('Promotion is installed and could not confirm that no offer reaches this purchase', cause),
       ),
     );
     if (answer.claim !== 'NO_APPLICABLE_OFFER' || !pricingPromotionAbsenceIsCurrent(answer, decision)) {
@@ -151,7 +167,7 @@ const replaySelected = (replayFor: PricingPromotionOwnerForRequest, input: Selec
       const { application, currentness } = source.verificationMaterial;
       const verificationContext = source.sourceEvidence.request;
       const verified = yield* ask(currentness.replay, decision).pipe(
-        Effect.mapError((cause) => unavailable('Promotion could not replay the retained proof', cause)),
+        Effect.mapError((cause) => ownerAnswerFailure('Promotion could not replay the retained proof', cause)),
       );
       if (verified.claim !== 'CURRENT') {
         return yield* unavailable('Promotion material changed after the price was calculated');

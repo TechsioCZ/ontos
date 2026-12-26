@@ -9,9 +9,9 @@ import {
   TaxCorrectionFactsSchema,
   OriginalRecordUnavailableSchema,
 } from './tax-correction-delta.ts';
-import { TaxDecisionIdSchema } from './tax-decision.ts';
-import { BoundedIdentifierSchema } from './tax-domain-primitives.ts';
-import { TaxDependencyUnavailableSchema } from './tax-non-success-outcome.ts';
+import { TaxDecisionIdSchema } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
+import { BoundedIdentifierSchema } from '@app/tax-contracts/domain/tax-kernel/tax-domain-primitives';
+import { TaxDependencyUnavailableSchema } from '@app/tax-contracts/domain/tax-kernel/tax-non-success-outcome';
 
 /**
  * Explicit declared use of Accepted Tax Terms after acceptance: a historical read, a supported return/correction, or

@@ -347,6 +347,8 @@ const attachPrincipalContextProvenance = <Context extends TrustedPrincipalContex
 const isProvenanceCarrier = Schema.is(PrincipalContextProvenanceCarrierSchema);
 const isTrustedPrincipalContext = Schema.is(TrustedPrincipalContextSchema);
 const isOperationalLegalEntityCarrier = Schema.is(OperationalLegalEntityCarrierSchema);
+const omitLegalEntity = (context: { readonly legalEntityId: string }) =>
+  Object.fromEntries(Object.entries(context).filter(([key]) => key !== 'legalEntityId'));
 
 const readPrincipalContextProvenance = <Context>(
   context: Context,
@@ -363,12 +365,19 @@ const readPrincipalContextProvenance = <Context>(
   if (!isTrustedPrincipalContext(context)) {
     // A derived operational scope carries the signed company separately from the tenant-local system Principal.
     const workload = provenance.redeemedGateway?.workload;
-    if (
-      workload?.legalEntityId === undefined ||
-      !isOperationalLegalEntityCarrier(context) ||
-      context.legalEntityId !== workload.legalEntityId ||
-      !isTrustedPrincipalContext(Object.fromEntries(Object.entries(context).filter(([key]) => key !== 'legalEntityId')))
-    ) {
+    // A resolved system Principal of an enrolled workload may be bound to one Legal Entity of its Tenant by the
+    // resolver alone (`resolveEnrolled` with a Legal Entity); the seal then carries system provenance, and the carrier
+    // is that Principal plus only the company.
+    const boundSystemPrincipal =
+      token === systemProvenance &&
+      isOperationalLegalEntityCarrier(context) &&
+      isTrustedPrincipalContext(omitLegalEntity(context));
+    const gatewayWorkloadScope =
+      workload?.legalEntityId !== undefined &&
+      isOperationalLegalEntityCarrier(context) &&
+      context.legalEntityId === workload.legalEntityId &&
+      isTrustedPrincipalContext(omitLegalEntity(context));
+    if (!(boundSystemPrincipal || gatewayWorkloadScope)) {
       return undefined;
     }
   }
@@ -739,6 +748,21 @@ export const preserveSystemPrincipalContextTrust = <Source, Context extends Trus
 };
 
 /**
+ * Binds a resolved, trusted system Principal to one Legal Entity of its Tenant, keeping its system trust. The company is
+ * only a claim here: Core's persisted-scope validation still has to find it active in the Tenant before any operation
+ * runs under it.
+ */
+export const bindSystemPrincipalContextToLegalEntity = (
+  context: TrustedPrincipalContext,
+  legalEntityId: string,
+): TrustedPrincipalContext => {
+  if (!hasSystemProvenance(context) || context.legalEntityId !== undefined) {
+    return failProvenanceInvariant('Only a Tenant-wide resolved system context can be bound to a Legal Entity');
+  }
+  return preserveSystemPrincipalContextTrust(context, Object.freeze({ ...context, legalEntityId }));
+};
+
+/**
  * The trust of a caller for a copy of it that has left its company, as a read that forbids a company runs it. A route scope
  * and what is derived from it (a Privacy dispatch, an organization governance read) attest the receiver scope of that
  * company, so none of them can be attached to a principal that no longer holds it: the copy keeps the verified
@@ -776,6 +800,14 @@ export const decodeTrustedPrincipalContext = <Input>(
   }
   if (Schema.is(VerifiedGatewayPrincipalContextSchema)(input)) {
     return Effect.succeed(input);
+  }
+  if (hasSystemProvenance(input) && Schema.is(OperationalLegalEntityCarrierSchema)(input)) {
+    // A resolver-bound system Principal: the rest of it decodes as the Tenant-wide system context it was resolved as.
+    const { legalEntityId } = input;
+    return Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(omitLegalEntity(input)).pipe(
+      Effect.mapError((cause) => new TrustedPrincipalContextDecodeError({ cause })),
+      Effect.map((context) => preserveSystemPrincipalContextTrust(input, { ...context, legalEntityId })),
+    );
   }
   return Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(input).pipe(
     Effect.mapError((cause) => new TrustedPrincipalContextDecodeError({ cause })),

@@ -353,9 +353,11 @@ export const startDeployment = Effect.fn('AcceptanceDeployments.start')(function
   outputs: { id: string; output: ChildOutput }[],
   environment: Readonly<Record<string, string>> = {},
   previousOutput?: ChildOutput,
+  /** The profile of the deployment when it is not the one the D25 fixtures state, e.g. a plain-http `localhost` origin. */
+  profileOf: typeof deploymentProfileOf = deploymentProfileOf,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const profile = JSON.stringify(deploymentProfileOf(fixture, identity, endpoints));
+  const profile = JSON.stringify(profileOf(fixture, identity, endpoints));
   const output = childOutputBuffer();
   if (previousOutput === undefined) {
     outputs.push({ id: fixture.id, output });
@@ -443,6 +445,7 @@ export const startDeployments = Effect.fn('AcceptanceDeployments.startAll')(func
   entries: readonly DeploymentEntry[],
   endpoints: DeploymentEndpoints,
   outputs: { id: string; output: ChildOutput }[],
+  profileOf: typeof deploymentProfileOf = deploymentProfileOf,
 ) {
   const ports = yield* allocatePorts(entries.length);
   const parent = yield* Effect.scope;
@@ -453,7 +456,7 @@ export const startDeployments = Effect.fn('AcceptanceDeployments.startAll')(func
     let scope = yield* Scope.fork(parent);
     const port = ports[index] ?? 0;
     const start = (previous?: ChildOutput) =>
-      startDeployment(fixture, client, identity, endpoints, port, outputs, environment, previous).pipe(
+      startDeployment(fixture, client, identity, endpoints, port, outputs, environment, previous, profileOf).pipe(
         Scope.provide(scope),
       );
     const deployment = yield* start();

@@ -7,6 +7,7 @@ describe('Pricing module contract', () => {
   it('publishes the headless governed Pricing management surface', () => {
     expect(pricingManifest.module.id).toBe('commerce.pricing');
     expect(Object.keys(pricingManifest.publicSurface.api)).toEqual([
+      'admit-purchase-candidate',
       'commercial-fee-definition',
       'commercial-fee-result-lookup',
       'commercial-fee-schedule',
@@ -26,6 +27,8 @@ describe('Pricing module contract', () => {
       'price-schedule',
       'price-source-result-lookup',
       'public-offer-price',
+      'purchase-purpose-pricing',
+      'purchase-purpose-pricing-verification',
       'quantity-tier-result-lookup',
       'quotation-result-lookup',
       'quotation-verification',

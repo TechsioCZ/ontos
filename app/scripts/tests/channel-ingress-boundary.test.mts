@@ -140,7 +140,9 @@ describe('channel ingress boundary', () => {
         source.replace(/\.handle\('(?<name>[^']+)', publicRead\(/u, ".handle('$<name>', ownRead("),
       ),
     ).toContainEqual(
-      expect.stringContaining('handlers must be publicRead, publicAction, customerRead or customerAction'),
+      expect.stringContaining(
+        'handlers must be publicRead, publicAction, customerRead, customerAction, guestOrCustomerRead or guestOrCustomerAction',
+      ),
     );
   });
 

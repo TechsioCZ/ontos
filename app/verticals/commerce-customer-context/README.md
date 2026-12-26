@@ -387,7 +387,12 @@ Retail permissions are explicit grants on one Retail Portal Profile Binding (#32
   recorded grants (authority `MIGRATED_BASELINE`). A `REVOKED` Binding gets none.
 - A new Binding gets that set from a database trigger, whichever release creates it. A recovered Binding and a
   retried bind get nothing; an administrator grants the intended codes one at a time.
-- A code added to the catalog or to the Self-Service set later is held by no existing Binding.
+- A code added to the catalog or to the Self-Service set later is held by no existing Binding. Catalog revision
+  `retail-portal-permission-catalog.v2` (`20261221090600_retail-cart-permission-codes`) adds `retail.cart.read` and
+  `retail.cart.prepare` (#1932): a Binding created after it gets both with its other Self-Service grants; a Binding
+  that existed before holds neither until an administrator grants it, one code at a time. The migration writes no
+  grant row. `counterparty.cart.read` (#1933) is a new code of the Counterparty catalog and is granted only explicitly
+  or by the reviewed Buyer group at the time of a grant; `counterparty.purchase.prepare` keeps its meaning.
 - While releases overlap, or after the application is rolled back, the older release reads authorization only for a
   Binding that holds exactly the Self-Service set. For any other Binding it is given none, so it refuses every
   permission-gated operation of that Binding rather than allowing a revoked code. It cannot grant or revoke.
@@ -435,3 +440,44 @@ ever made that call, so no basis could be completed outside the native test harn
 13 December 2026, "Order chain triggers", in the #1599 delivery plan). E33 (#2169) may revisit this when checkout is
 designed. The same ruling lets the buyer request the Quotation of its own final Cart from Pricing; Pricing still checks
 that the final candidate names that buyer and that the request equals Cart's immutable handoff.
+
+## Cart purchasing authority (E29 lane L2)
+
+- **Cart permissions** (#1932, #1933): `retail.cart.read`, `retail.cart.prepare` and `counterparty.cart.read` are separate
+  atomic permissions; `counterparty.purchase.prepare` keeps its meaning. Callers apply `decideCartAuthority`
+  (`@app/commerce-customer-context-contracts/domain/cart-authority`) to the permissions this module states as Current: a
+  prepare right alone never discloses Cart content through the answer to a write. `counterparty.cart.read` is not in the
+  Storefront API's closed Counterparty view vocabulary and is never in the portal subject answer; the purchase-purpose
+  context reads it from the owner record. No Buyer holds it through a customer path today.
+- **Portal roles for the Cart journey** (E29 W58): a Binding's activation (Retail) and each ACTIVE Counterparty Commerce Access
+  grant row (Buyer) also assign six owner-declared roles, so the customer needs no test-only grant: the Cart's
+  `commerce.cart.customer` (`current-cart.read`, `cart-item.add/change/withdraw`, `cart-choice.change`, `cart-price.confirm`,
+  `guest-cart.adopt`, `checkout-entry.read`, `order-into-cart.repeat`, `cart-change-commit.read`) and one `purchase-admission` role per admitting
+  owner (Assortment, Availability, Pricing, TAX, Promotion: `admit-purchase-candidate.read`). A role opens an operation; the owner rule
+  still decides every call on the customer's own Permission (`retail.cart.read`/`retail.cart.prepare`,
+  `counterparty.cart.read`/`counterparty.purchase.prepare`), so read stays apart from prepare and revoking one Permission
+  refuses only its operations. A release that carries no such owner assigns the customer without that role
+  (`UNRELEASED`). A Binding or grant row activated before this change holds none of them until it is activated again. The
+  roles are declared in each owner's `*-contracts/src/portal-roles.ts`; the module's own list is `CART_JOURNEY_OWNER_ROLES`.
+- **Guest continuity** (#1931): `commerce.customer-context.issue-guest-session` takes an optional
+  `presentedGuestSessionRef` and answers `ISSUED`, `VERIFIED` or `REPLACED_NOT_CURRENT`; an unreadable owner record fails
+  the operation instead of issuing.
+- **Purchase-purpose context** (#1930, #1959): `issue-purchase-purpose-context` and `verify-purchase-purpose-context`
+  issue and verify a context for one purpose, one operation (`READ`/`PREPARE`) and one pre-write candidate digest, from
+  owner facts read at every use. A reference is not single-use: it is verified again within its five minutes, and the
+  consumer's own idempotency makes a repeat harmless. Market eligibility has no production adapter (it needs a declared
+  requirement toward the Market Catalog, a new admission): production answers `MARKET_UNVERIFIABLE`, never a positive
+  result, so every issue and verify is `UNAVAILABLE` until that is admitted. Nothing calls these Reads yet: Cart reaching
+  them needs a Cart-to-Customer-Context admission that is not added here.
+- **Candidate binding** (#1959, #1950, #1960): a Purchase Currency, Commerce Quantity or Payment Terms request may name
+  a candidate and its context; it is verified again first. A refusal is a typed outcome of Commerce Quantity, a typed
+  `read_permission_denied` of the Payment Terms Reads (their published outcome union stays closed for its consumers) and
+  a typed `INCONSISTENT_CURRENCY_POLICY` of the Purchase Currency; an owner that cannot answer is unavailable. Commerce Quantity reads its policy from this module's own repository; its Catalog port stays
+  unavailable (a second hop to Catalog is a new admission).
+- **Inventory-qualified slice** (#1935): `@app/commerce-customer-context-contracts/domain/inventory-qualified-context`
+  is the public contract; the producer answers `UNAVAILABLE` because no Customer Configuration owner supplies a verified
+  Tenant-config binding. Customer Configuration is never derived from the Buyer or the client.
+- **Repeat Order** (#1976): the Cart owner port receives the trusted Storefront and the confirmed `replaceOpenCart`, and
+  answers the new `cartRevision`; the Cart the owner closed must be exactly the confirmed one; a `CHANGED` line needs
+  Quantity Normalization evidence (exact decimals, same Unit family; the evidence is the Cart owner's statement, since it
+  carries no Normalization reference).

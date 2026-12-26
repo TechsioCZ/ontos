@@ -8,3 +8,4 @@ import '../d24/server-only.ts';
 
 export const CSRF_COOKIE = '__Host-ontos-csrf';
 export const CUSTOMER_SESSION_COOKIE = '__Host-ontos-session';
+export const GUEST_SESSION_COOKIE = '__Host-ontos-guest';

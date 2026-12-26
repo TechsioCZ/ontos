@@ -86,6 +86,25 @@ const handleRecordDispositionDecision = Effect.fn('RecordDispositionDecisionActi
   },
 );
 
+/** The services of the Action: the authority bound in the composition and the repository over its own transaction. */
+export const recordDispositionDecisionServicesFor = (
+  transaction: Parameters<typeof privacyOperationRepositoryForScope>[0],
+  scope: Parameters<typeof privacyOperationRepositoryForScope>[1],
+) =>
+  Effect.all(
+    {
+      authority: RetentionDispositionAuthority,
+      repository: privacyOperationRepositoryForScope(transaction, scope),
+    },
+    { concurrency: 2 },
+  ).pipe(
+    Effect.map(({ authority, repository }) => ({
+      authority,
+      recordDispositionDecision: repository.recordDispositionDecision,
+      resolveRetentionEvaluation: repository.resolveRetentionEvaluation,
+    })),
+  );
+
 export const recordDispositionDecisionAction = defineAction(
   {
     accessDeclaration: {
@@ -121,20 +140,7 @@ export const recordDispositionDecisionAction = defineAction(
     schemaVersion: '1',
   },
   handleRecordDispositionDecision,
-  (transaction, scope) =>
-    Effect.all(
-      {
-        authority: RetentionDispositionAuthority,
-        repository: privacyOperationRepositoryForScope(transaction, scope),
-      },
-      { concurrency: 2 },
-    ).pipe(
-      Effect.map(({ authority, repository }) => ({
-        authority,
-        recordDispositionDecision: repository.recordDispositionDecision,
-        resolveRetentionEvaluation: repository.resolveRetentionEvaluation,
-      })),
-    ),
+  recordDispositionDecisionServicesFor,
 );
 
 // <generated-outbox-message-exports>

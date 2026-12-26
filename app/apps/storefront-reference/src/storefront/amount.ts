@@ -37,3 +37,23 @@ export const amountOf = (language: string, amount: string, currencyCode: string)
     return asWritten(amount, currencyCode);
   }
 };
+
+/**
+ * A quantity as the language writes a number, every digit the owner wrote and none added or taken (grouping off, so that a
+ * quantity is never read as a price): `1.5` is `1,5` in Czech. What is no decimal number, or a language the runtime cannot
+ * write, is shown as the owner wrote it.
+ */
+export const quantityOf = (language: string, quantity: string): string => {
+  if (!isDecimal(quantity)) {
+    return quantity;
+  }
+  const [, fraction = ''] = quantity.split('.');
+  const scale = fraction.length;
+  try {
+    return Intl.NumberFormat.supportedLocalesOf(language).length > 0 && keepsDigits(quantity, scale)
+      ? new Intl.NumberFormat(language, { ...fractionDigits(scale), useGrouping: false }).format(quantity)
+      : quantity;
+  } catch {
+    return quantity;
+  }
+};

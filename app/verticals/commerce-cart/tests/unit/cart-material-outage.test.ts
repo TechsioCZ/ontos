@@ -81,6 +81,7 @@ const fixture = (selectedCompany: string) =>
             cartId: null,
             createdBy: null,
             generation: '1',
+            guestSessionRef: null,
             legalEntity: null,
             origin: null,
             position: null,

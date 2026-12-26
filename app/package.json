@@ -152,6 +152,7 @@
   },
   "dependencies": {
     "@app/channel-publication": "workspace:*",
+    "@app/commerce-cart": "workspace:*",
     "@app/commerce-customer-context": "workspace:*",
     "@app/commerce-order": "workspace:*",
     "@app/commerce-search": "workspace:*",

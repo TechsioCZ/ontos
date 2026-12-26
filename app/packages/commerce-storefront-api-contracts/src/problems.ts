@@ -101,18 +101,34 @@ export const StorefrontNotFoundProblemSchema = problemSchema(
     'PRODUCT_NOT_FOUND_OR_VISIBLE',
   ]),
 );
-export const StorefrontConflictProblemSchema = problemSchema(
-  'StorefrontConflictProblem',
-  409,
-  extensions([
+/** Why a change was refused, as a class the owner decided; with `ACTION_INVALID_INPUT` (a product that cannot be bought) or `ACTION_REVISION_CONFLICT` (price
+ * terms the Cart no longer holds). No owner, id or rule is named. */
+export const StorefrontRefusalClassSchema = Schema.Literals([
+  'PRODUCT_NOT_PURCHASABLE',
+  'QUANTITY_NORMALIZATION_REQUIRED',
+  'QUANTITY_NOT_PERMITTED',
+  'VOUCHER_BASIS_MISSING',
+  'PRICE_TERMS_CHANGED',
+]);
+export type StorefrontRefusalClass = typeof StorefrontRefusalClassSchema.Type;
+/** The one class of a revision conflict (kept narrow: the whole Storefront API definition must stay serializable by the compiler, TS7056). */
+export const StorefrontPriceTermsRefusalSchema = Schema.Literal('PRICE_TERMS_CHANGED');
+/** Which request parameter names the choice a person holding several subjects must make. */
+export const StorefrontSelectionParameterSchema = Schema.Literal('subject');
+export type StorefrontSelectionParameter = typeof StorefrontSelectionParameterSchema.Type;
+export const StorefrontConflictProblemSchema = problemSchema('StorefrontConflictProblem', 409, {
+  ...extensions([
     'ACTION_IDEMPOTENCY_CONFLICT',
     'ACTION_REVISION_CONFLICT',
     'CONTENT_CHANGES_RESTART_REQUIRED',
     'MARKET_SELECTION_REQUIRED',
     'PROFILE_RECONCILIATION_REQUIRED',
     'SEARCH_RESTART_REQUIRED',
+    'SELECTION_REQUIRED',
   ]),
-);
+  /** Only with `SELECTION_REQUIRED`: the parameter the caller sends to choose. */
+  parameter: Schema.optionalKey(StorefrontSelectionParameterSchema),
+});
 export const StorefrontActionAlreadyCommittedProblemSchema = problemSchema(
   'StorefrontActionAlreadyCommittedProblem',
   409,
@@ -137,20 +153,18 @@ const ownProblemSchema = <
     .pipe(HttpApiSchema.asJson({ contentType: problemDetailsContentType }), HttpApiSchema.status(status))
     .annotate({ identifier: tag });
 /** The `If-Match` revision is no longer the owner's current one; nothing was changed. */
-export const StorefrontPreconditionFailedProblemSchema = ownProblemSchema(
-  'StorefrontPreconditionFailedProblem',
-  412,
-  extensions(['ACTION_REVISION_CONFLICT']),
-);
+export const StorefrontPreconditionFailedProblemSchema = ownProblemSchema('StorefrontPreconditionFailedProblem', 412, {
+  ...extensions(['ACTION_REVISION_CONFLICT']),
+  /** Only of a price confirmation whose named terms are not the Cart's now (additive). */
+  refusal: Schema.optionalKey(StorefrontPriceTermsRefusalSchema),
+});
 export const StorefrontRequestTooLargeProblemSchema = ownProblemSchema(
   'StorefrontRequestTooLargeProblem',
   413,
   extensions(['REQUEST_TOO_LARGE']),
 );
-export const StorefrontIneligibleProblemSchema = problemSchema(
-  'StorefrontIneligibleProblem',
-  422,
-  extensions([
+export const StorefrontIneligibleProblemSchema = problemSchema('StorefrontIneligibleProblem', 422, {
+  ...extensions([
     'ACTION_IDEMPOTENCY_CONFLICT',
     'ACTION_INVALID_INPUT',
     'CONSENT_NOTICE_INVALID',
@@ -159,7 +173,9 @@ export const StorefrontIneligibleProblemSchema = problemSchema(
     'MARKET_UNAVAILABLE_FOR_SELECTION',
     'SAVED_ADDRESS_RECONCILIATION_REQUIRED',
   ]),
-);
+  /** Only with `ACTION_INVALID_INPUT` of a Cart change the owner of purchase eligibility refused (additive, ADR-0037). */
+  refusal: Schema.optionalKey(StorefrontRefusalClassSchema),
+});
 export const StorefrontPreconditionProblemSchema = problemSchema(
   'StorefrontPreconditionProblem',
   428,
@@ -266,6 +282,7 @@ const VariableProblemCodeSchema = Schema.Literals([
   'ACTION_INVALID_INPUT',
   'ACTION_RATE_LIMITED',
   'ACTION_SERVICE_UNAVAILABLE',
+  'SELECTION_REQUIRED',
 ]);
 type VariableProblemCode = typeof VariableProblemCodeSchema.Type;
 
@@ -274,10 +291,13 @@ export type StorefrontProblemCause =
   | { readonly code: Exclude<StorefrontProblemCode, VariableProblemCode> }
   | { readonly code: 'ACTION_ALREADY_COMMITTED'; readonly invocationId: string }
   | { readonly code: 'ACTION_COMMIT_UNCONFIRMED'; readonly invocationId?: string }
+  /** The request parameter the caller must send to choose among several subjects. */
+  | { readonly code: 'SELECTION_REQUIRED'; readonly parameter: StorefrontSelectionParameter }
   /** The REST answers of a change; without `status` these codes keep their first (`409`) answer. */
   | { readonly code: 'ACTION_IDEMPOTENCY_CONFLICT'; readonly status: 409 | 422 }
-  | { readonly code: 'ACTION_REVISION_CONFLICT'; readonly status: 409 | 412 }
-  | { readonly code: 'ACTION_INVALID_INPUT'; readonly status: 400 | 422 }
+  | { readonly code: 'ACTION_REVISION_CONFLICT'; readonly refusal?: 'PRICE_TERMS_CHANGED'; readonly status: 412 }
+  | { readonly code: 'ACTION_REVISION_CONFLICT'; readonly status: 409 }
+  | { readonly code: 'ACTION_INVALID_INPUT'; readonly refusal?: StorefrontRefusalClass; readonly status: 400 | 422 }
   | { readonly code: 'ACTION_RATE_LIMITED'; readonly retryable: boolean }
   | { readonly code: 'ACTION_SERVICE_UNAVAILABLE'; readonly retryable: boolean; readonly status: 503 | 504 }
   /** The one code whose extra fact is optional, so it also stays among the codes answered from the code alone. */
@@ -346,6 +366,8 @@ export const makeStorefrontProblem = (
   const body = {
     ...actionRecovery(cause),
     ...('storefrontLifecycle' in cause ? { storefrontLifecycle: cause.storefrontLifecycle } : undefined),
+    ...('parameter' in cause ? { parameter: cause.parameter } : undefined),
+    ...('refusal' in cause && cause.refusal !== undefined ? { refusal: cause.refusal } : undefined),
     _tag: tagFor(code, status, retryable),
     code,
     correlationId,

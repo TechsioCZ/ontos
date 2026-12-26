@@ -50,6 +50,11 @@ const PurchasingContextFactsSchema = Schema.Struct({
   /** The Principal the context was issued to: the storefront workload, or the signed-in customer. */
   principalId: PrincipalIdSchema,
   profileId: Schema.optionalKey(ProfileIdSchema),
+  /**
+   * `1` when the storefront reference was issued without asking Pricing (the removal of a Cart line, #2002): Pricing's
+   * supported currencies were NOT validated and none is sealed. Anything that prices, adds or changes refuses it.
+   */
+  supportUnvalidated: Schema.optionalKey(Schema.Literal('1')),
   /** Comma-separated; set on the storefront reference a customer's context is issued from. */
   supportedCurrencies: Schema.optionalKey(SupportedCurrenciesSchema),
 });
@@ -101,6 +106,12 @@ const FIELDS = [
   'guestSessionId',
 ] as const;
 
+/**
+ * Fields that follow the base ones only when set, so a reference without them is sealed exactly as it always was.
+ * `supportUnvalidated` marks a storefront reference issued without asking Pricing (#2002).
+ */
+const OPTIONAL_TRAILING_FIELDS = ['supportUnvalidated'] as const;
+
 const authenticator = (key: PurchasingContextKey, binding: PurchasingContextBinding, body: string): Uint8Array =>
   hmac(
     sha256,
@@ -135,7 +146,8 @@ export const sealPurchasingContextReference = (
   Schema.encodeEffect(PurchasingContextFactsSchema)(facts).pipe(
     Effect.orDie,
     Effect.map((encoded) => {
-      const body = FIELDS.map((field) => encoded[field] ?? '').join('.');
+      const trailing = OPTIONAL_TRAILING_FIELDS.flatMap((field) => encoded[field] ?? []);
+      const body = [...FIELDS.map((field) => encoded[field] ?? ''), ...trailing].join('.');
       return `${PURCHASING_CONTEXT_REFERENCE_PREFIX}${body}.${Base64Url.encode(authenticator(key, binding, body))}`;
     }),
   );
@@ -159,7 +171,7 @@ export const openPurchasingContextReference = (
   const parts = body.split('.');
   return Schema.decodeUnknownEffect(PurchasingContextFactsSchema)(
     Object.fromEntries(
-      FIELDS.flatMap((field, index) => {
+      [...FIELDS, ...OPTIONAL_TRAILING_FIELDS].flatMap((field, index) => {
         const value = parts[index];
         return value === undefined || value === '' ? [] : [[field, value]];
       }),

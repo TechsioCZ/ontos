@@ -1,6 +1,7 @@
 import { makeEffectBffClientOptions } from '@app/shared-contracts/client-runtime';
 import { Effect, makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-client';
 import { Context, Layer } from 'effect';
+import type { HttpApi, HttpApiClient } from 'effect/http-api';
 import { commerceCartApiContract, commerceCartApi, commerceCartOperationContexts } from './api';
 
 export { Effect, runEffectRequest } from '@modern-js/bff-effect/effect-client';
@@ -26,16 +27,26 @@ export {
 } from '../src/api/revise-cart-draft-action-client.ts';
 export type { ReviseCartDraftActionClientOptions } from '../src/api/revise-cart-draft-action-client.ts';
 export * from '../src/api/finalize-cart-candidate-action-client.ts';
+export {
+  executeSweepInactiveCarts,
+  executeSweepInactiveCartsWithAuthorization,
+} from '../src/api/sweep-inactive-carts-action-client.ts';
+export type { SweepInactiveCartsActionClientOptions } from '../src/api/sweep-inactive-carts-action-client.ts';
 // </generated-action-http-client-exports>
 
-const foundationClient = Effect.gen(function* acquireCartFoundationClient() {
-  const clientOptions = yield* makeEffectBffClientOptions({
-    defaultApiPrefix: commerceCartApiContract.apiPrefix,
-    requestContext: { operationContext: commerceCartOperationContexts.readiness },
-  });
-  return yield* makeEffectHttpApiClient(commerceCartApi, clientOptions);
-});
-type FoundationClient = Effect.Success<typeof foundationClient>;
+type CartApiGroups = typeof commerceCartApi extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;
+/** Only the foundation group is reachable through this Service; the business groups have standalone clients. */
+type FoundationClient = Pick<HttpApiClient.Client<CartApiGroups>, 'foundation'>;
+type ClientOptionsEffect = ReturnType<typeof makeEffectBffClientOptions>;
+const foundationClient: Effect.Effect<FoundationClient, Effect.Error<ClientOptionsEffect>> = Effect.gen(
+  function* acquireCartFoundationClient() {
+    const clientOptions = yield* makeEffectBffClientOptions({
+      defaultApiPrefix: commerceCartApiContract.apiPrefix,
+      requestContext: { operationContext: commerceCartOperationContexts.readiness },
+    });
+    return yield* makeEffectHttpApiClient(commerceCartApi, clientOptions);
+  },
+);
 /** Readiness transport is acquired once per composed Layer lifetime. */
 export class CommerceCartFoundationClient extends Context.Service<CommerceCartFoundationClient, FoundationClient>()(
   '@app/commerce-cart/shared/commerce-cart-client/CommerceCartFoundationClient',

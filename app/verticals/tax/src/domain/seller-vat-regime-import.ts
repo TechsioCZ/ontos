@@ -4,8 +4,8 @@ import type { SellerVatRegimeImportEntry } from '../../shared/actions/seller-vat
 import {
   SellerVatRegimeEffectiveFromOriginSchema,
   SellerVatRegimeSchema,
-} from '../../shared/domain/tax-kernel/seller-vat-regime.ts';
-import { RevisionSchema } from '../../shared/domain/tax-kernel/tax-domain-primitives.ts';
+} from '@app/tax-contracts/domain/tax-kernel/seller-vat-regime';
+import { RevisionSchema } from '@app/tax-contracts/domain/tax-kernel/tax-domain-primitives';
 
 /** One revision an import stores, in revision order. */
 export const ImportedSellerVatRegimeRevisionSchema = Schema.Struct({

@@ -1,4 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect } from 'effect';
@@ -29,6 +30,8 @@ const admitted = (scope: OperationalScope) =>
     read: () => Effect.succeed({ outcome: 'NOT_STATED' as const }),
   }).pipe(Effect.match({ onFailure: ({ _tag }) => _tag, onSuccess: () => 'admitted' as const }));
 
+const storefrontWorkload = { ...apiKeyScope, authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID };
+
 it.effect('admits a person and the storefront edge, and neither another caller nor a machine key of its own', () =>
   Effect.gen(function* admission() {
     expect(yield* admitted({ ...apiKeyScope, authMethod: 'session' })).toBe('admitted');
@@ -36,5 +39,32 @@ it.effect('admits a person and the storefront edge, and neither another caller n
     for (const refused of [apiKeyScope, relayedBy('commerce-search')]) {
       expect(yield* admitted(refused)).toBe('ReadPermissionDenied');
     }
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect('admits TAX only acting for the storefront workload: not another namespace or another module', () =>
+  Effect.gen(function* taxAdmission() {
+    const taxFor = (scope: OperationalScope) =>
+      trustVerifiedGatewayPrincipalContext(scope, 'a'.repeat(64), undefined, {
+        appId: 'tax',
+        buildMarker: 'test-build',
+        principalId: uuid('e4000000'),
+      });
+    expect(yield* admitted(taxFor(storefrontWorkload))).toBe('admitted');
+    // A key outside the staff namespace is no storefront workload, whoever relays it.
+    expect(yield* admitted(taxFor(apiKeyScope))).toBe('ReadPermissionDenied');
+    expect(yield* admitted(taxFor({ ...storefrontWorkload, authenticationNamespaceId: 'other-namespace' }))).toBe(
+      'ReadPermissionDenied',
+    );
+    // The staff-namespace key of another module is not TAX.
+    expect(
+      yield* admitted(
+        trustVerifiedGatewayPrincipalContext(storefrontWorkload, 'a'.repeat(64), undefined, {
+          appId: 'commerce-cart',
+          buildMarker: 'test-build',
+          principalId: uuid('e4000000'),
+        }),
+      ),
+    ).toBe('ReadPermissionDenied');
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );

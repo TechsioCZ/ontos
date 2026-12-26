@@ -5,6 +5,8 @@
   "exports": {
     "./api": "./shared/api.ts",
     "./api/assortment-product-classification-batch-v1": "./shared/apis/assortment-product-classification-batch-v1.ts",
+    "./api/assortment-selection-assessment-v1": "./shared/apis/assortment-selection-assessment-v1.ts",
+    "./api/assortment-set-composition-v1": "./shared/apis/assortment-set-composition-v1.ts",
     "./api/client": "./src/api/catalog-client.ts",
     "./integrations/core-media-document-bytes": "./src/integrations/core-media-document-bytes.ts",
     "./api/create-brand-action": "./shared/apis/create-brand-action.ts",

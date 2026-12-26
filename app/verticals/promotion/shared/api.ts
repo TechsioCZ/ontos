@@ -8,6 +8,8 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 import { identity } from 'effect';
 
 // <generated-governed-http-api-imports>
+import { AdmitPurchaseCandidateApi } from '@app/promotion-contracts/admit-purchase-candidate';
+import { ConfirmVoucherChoicesApi } from '@app/promotion-contracts/confirm-voucher-choices';
 import { CreatePromotionDraftActionApi } from './apis/create-promotion-draft-action.ts';
 import { CreatePromotionSuccessorActionApi } from './apis/create-promotion-successor-action.ts';
 import { DisablePromotionActionApi } from './apis/disable-promotion-action.ts';
@@ -22,6 +24,7 @@ import { PublishPromotionActionApi } from './apis/publish-promotion-action.ts';
 import { ReadPromotionPoliciesApi } from './apis/read-promotion-policies.ts';
 import { ReadPromotionsApi } from './apis/read-promotions.ts';
 import { ReadVouchersApi } from './apis/read-vouchers.ts';
+import { ResolveVoucherCodeApi } from '@app/promotion-contracts/resolve-voucher-code';
 import { RetirePromotionActionApi } from './apis/retire-promotion-action.ts';
 import { SetBasisPolicyActionApi } from './apis/set-basis-policy-action.ts';
 import { SetCartRankingActionApi } from './apis/set-cart-ranking-action.ts';
@@ -50,6 +53,8 @@ export const promotionFoundationApi = HttpApi.make('PromotionApiFoundation').add
 export const promotionApi = HttpApi.make('PromotionApi')
   .addHttpApi(promotionFoundationApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(AdmitPurchaseCandidateApi)
+  .addHttpApi(ConfirmVoucherChoicesApi)
   .addHttpApi(CreatePromotionDraftActionApi)
   .addHttpApi(CreatePromotionSuccessorActionApi)
   .addHttpApi(DisablePromotionActionApi)
@@ -64,6 +69,7 @@ export const promotionApi = HttpApi.make('PromotionApi')
   .addHttpApi(ReadPromotionPoliciesApi)
   .addHttpApi(ReadPromotionsApi)
   .addHttpApi(ReadVouchersApi)
+  .addHttpApi(ResolveVoucherCodeApi)
   .addHttpApi(RetirePromotionActionApi)
   .addHttpApi(SetBasisPolicyActionApi)
   .addHttpApi(SetCartRankingActionApi)

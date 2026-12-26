@@ -8,10 +8,12 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 
 // <generated-governed-http-api-imports>
+import { AdmitPurchaseCandidateApi } from '@app/tax-contracts/admit-purchase-candidate';
 import { ApplicableTaxRuleSetApi } from './apis/applicable-tax-rule-set.ts';
 import { CorrectTaxRuleRevisionActionApi } from './apis/correct-tax-rule-revision-action.ts';
 import { CreateTaxRuleActionApi } from './apis/create-tax-rule-action.ts';
 import { CreateTaxRuleRevisionActionApi } from './apis/create-tax-rule-revision-action.ts';
+import { DeclareBuyerVatStatusActionApi } from './apis/declare-buyer-vat-status-action.ts';
 import { DeclareSellerVatRegimeActionApi } from './apis/declare-seller-vat-regime-action.ts';
 import { EndTaxRuleRevisionActionApi } from './apis/end-tax-rule-revision-action.ts';
 import { FinalizeOrderTaxActionApi } from './apis/finalize-order-tax-action.ts';
@@ -19,6 +21,10 @@ import { FinalOrderTaxApi } from './apis/final-order-tax.ts';
 import { ImportSellerVatRegimeDeclarationsActionApi } from './apis/import-seller-vat-regime-declarations-action.ts';
 import { ListTaxRulesApi } from './apis/list-tax-rules.ts';
 import { PublicGrossPriceApi } from '@app/tax-contracts/public-gross-price';
+import { PurchasePurposeGrossBasisApi } from '@app/tax-contracts/purchase-purpose-gross-basis';
+import { PurchasePurposeGrossBasisVerificationApi } from '@app/tax-contracts/purchase-purpose-gross-basis-verification';
+import { PurchasePurposeTaxApi } from '@app/tax-contracts/purchase-purpose-tax';
+import { PurchasePurposeTaxVerificationApi } from '@app/tax-contracts/purchase-purpose-tax-verification';
 import { SellerVatRegimeAtInstantApi } from './apis/seller-vat-regime-at-instant.ts';
 import { SellerVatRegimeHistoryApi } from './apis/seller-vat-regime-history.ts';
 import { TaxCorrectionPreviewApi } from './apis/tax-correction-preview.ts';
@@ -91,10 +97,12 @@ export const taxFoundationApi = HttpApi.make('TaxApiFoundation').add(
 export const taxApi = HttpApi.make('TaxApi')
   .addHttpApi(taxFoundationApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(AdmitPurchaseCandidateApi)
   .addHttpApi(ApplicableTaxRuleSetApi)
   .addHttpApi(CorrectTaxRuleRevisionActionApi)
   .addHttpApi(CreateTaxRuleActionApi)
   .addHttpApi(CreateTaxRuleRevisionActionApi)
+  .addHttpApi(DeclareBuyerVatStatusActionApi)
   .addHttpApi(DeclareSellerVatRegimeActionApi)
   .addHttpApi(EndTaxRuleRevisionActionApi)
   .addHttpApi(FinalizeOrderTaxActionApi)
@@ -102,6 +110,10 @@ export const taxApi = HttpApi.make('TaxApi')
   .addHttpApi(ImportSellerVatRegimeDeclarationsActionApi)
   .addHttpApi(ListTaxRulesApi)
   .addHttpApi(PublicGrossPriceApi)
+  .addHttpApi(PurchasePurposeGrossBasisApi)
+  .addHttpApi(PurchasePurposeGrossBasisVerificationApi)
+  .addHttpApi(PurchasePurposeTaxApi)
+  .addHttpApi(PurchasePurposeTaxVerificationApi)
   .addHttpApi(SellerVatRegimeAtInstantApi)
   .addHttpApi(SellerVatRegimeHistoryApi)
   .addHttpApi(TaxCorrectionPreviewApi)

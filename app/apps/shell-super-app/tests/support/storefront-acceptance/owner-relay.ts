@@ -19,8 +19,18 @@ export interface RelayedCall {
 }
 
 export interface OwnerRelay {
+  /**
+   * Arms the loss of one reply: the next call whose method and path match is served by the edge as usual and recorded, but
+   * the reply never reaches the caller, whose connection ends mid-answer.
+   */
+  /** Runs `action` just before the next call that matches is forwarded: a fault that must start in the middle of a visit. */
+  readonly beforeNext: (
+    matches: (call: { readonly method: string; readonly path: string }) => boolean,
+    action: Effect.Effect<void>,
+  ) => void;
   /** Every call relayed so far, oldest first. */
   readonly calls: () => readonly RelayedCall[];
+  readonly loseNextReply: (matches: (call: { readonly method: string; readonly path: string }) => boolean) => void;
   /** The base a deployment is given instead of the edge's own origin. */
   readonly origin: string;
 }
@@ -37,14 +47,23 @@ const forwarded = (headers: Headers): Headers => {
 };
 
 interface Forwarding {
+  /** The action armed to run before the next matching call is forwarded, if any. */
+  readonly before: {
+    armed: {
+      readonly action: Effect.Effect<void>;
+      readonly matches: (call: { readonly method: string; readonly path: string }) => boolean;
+    } | null;
+  };
   readonly calls: RelayedCall[];
   readonly edgeOrigin: string;
+  /** The armed loss of a reply, if any. */
+  readonly losing: { matches: ((call: { readonly method: string; readonly path: string }) => boolean) | null };
   /** Told every bearer token a deployment sends, so the run's leak scan looks for the tokens really in use. */
   readonly onToken: (token: string) => void;
 }
 
 const relayed = Effect.fn('StorefrontAcceptance.relayOwnerCall')(function* relay(
-  { calls, edgeOrigin, onToken }: Forwarding,
+  { before, calls, edgeOrigin, losing, onToken }: Forwarding,
   request: Request,
 ) {
   const at = yield* Clock.currentTimeMillis;
@@ -52,6 +71,11 @@ const relayed = Effect.fn('StorefrontAcceptance.relayOwnerCall')(function* relay
   const token = /^Bearer (?<token>\S+)$/u.exec(request.headers.get('authorization') ?? '')?.groups?.['token'];
   if (token !== undefined) {
     onToken(token);
+  }
+  const { armed } = before;
+  if (armed?.matches({ method: request.method, path: `${url.pathname}${url.search}` }) === true) {
+    before.armed = null;
+    yield* armed.action;
   }
   const sent = request.body === null ? undefined : yield* Effect.promise(async () => await request.text());
   const answer = yield* Effect.promise(
@@ -88,6 +112,20 @@ const relayed = Effect.fn('StorefrontAcceptance.relayOwnerCall')(function* relay
       statusText: answer.statusText,
     },
   });
+  if (losing.matches?.({ method: request.method, path: `${url.pathname}${url.search}` }) === true) {
+    losing.matches = null;
+    // The status line goes out and the body fails: the caller's connection ends before the answer is whole.
+    return HttpServerResponse.fromWeb(
+      new Response(
+        new ReadableStream({
+          start: (controller) => {
+            controller.error(new Error('reply lost'));
+          },
+        }),
+        { headers, status: answer.status },
+      ),
+    );
+  }
   return HttpServerResponse.fromWeb(
     new Response(bytes.length === 0 ? null : bytes, { headers, status: answer.status }),
   );
@@ -103,9 +141,20 @@ export const openOwnerRelay = Effect.fn('StorefrontAcceptance.openOwnerRelay')(f
   onToken: (token: string) => void,
 ) {
   const calls: RelayedCall[] = [];
-  const forwarding = { calls, edgeOrigin, onToken };
+  const losing: Forwarding['losing'] = { matches: null };
+  const before: Forwarding['before'] = { armed: null };
+  const forwarding = { before, calls, edgeOrigin, losing, onToken };
   const server = yield* startNativeHttpServer(
     async (request) => await HttpEffect.toWebHandler(relayed(forwarding, request))(new Request(request.url)),
   ).pipe(Effect.mapError((failure) => new OwnerRelayFailure({ reason: failure.message })));
-  return { calls: () => calls, origin: server.origin } satisfies OwnerRelay;
+  return {
+    beforeNext: (matches, action) => {
+      before.armed = { action, matches };
+    },
+    calls: () => calls,
+    loseNextReply: (matches) => {
+      losing.matches = matches;
+    },
+    origin: server.origin,
+  } satisfies OwnerRelay;
 });

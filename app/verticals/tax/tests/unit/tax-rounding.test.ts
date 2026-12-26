@@ -4,8 +4,8 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   NonNegativeTaxExactRationalSchema,
   sumTaxExactRationals,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import { sumTaxMonetaryAmounts } from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import { sumTaxMonetaryAmounts } from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
 import {
   TaxRoundingPolicySchema,
   TaxUnitRoundingEvidenceSchema,

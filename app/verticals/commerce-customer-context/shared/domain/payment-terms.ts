@@ -1,3 +1,4 @@
+import { PaymentTermsEvidenceSchema } from '@app/commerce-customer-context-contracts/domain/purchase-candidate-evidence';
 import { Match, Predicate, Schema } from 'effect';
 import type { CustomerPaymentTermEntitlementRef } from '../resources/customer-payment-term-entitlement.ts';
 import {
@@ -588,6 +589,8 @@ export const removeCustomerPaymentTerm = (input: RemoveCustomerPaymentTermInput)
 };
 
 const ResolvedPaymentTermSchema = Schema.Struct({
+  /** Candidate-bound evidence of this answer, present only for a candidate-bound resolution (#1960). */
+  candidateEvidence: Schema.optionalKey(PaymentTermsEvidenceSchema),
   // Guest resolution has no customer-settings aggregate, represented explicitly as JSON null.
   customerPaymentTermsRevision: Schema.Union([
     Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1)),

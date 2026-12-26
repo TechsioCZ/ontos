@@ -277,6 +277,33 @@ const portFromEnvironment = (
     }),
   );
 
+/** The handoff as Catalog states it for a meaning with no scheduled end: no boundary of its own. */
+const withoutBoundary = (value: typeof currentHandoff) => {
+  const evidence = { ...value.evidence };
+  const completeness = { ...value.completeness };
+  Reflect.deleteProperty(evidence, 'validUntil');
+  Reflect.deleteProperty(completeness, 'nextApplicabilityBoundary');
+  return { ...value, completeness, evidence };
+};
+
+/** Catalog's confirmed answer for lines that state no boundary, ending at the lease it states. */
+const leasedResponse = (lease: string) => ({
+  ...confirmedResponse,
+  assessments: [
+    { handoff: withoutBoundary(currentHandoff), role: 'ANCHOR' as const },
+    { handoff: withoutBoundary(currentHandoff), occurrenceId, role: 'MEMBER' as const },
+  ],
+  currentness: { ...confirmedResponse.currentness, validThrough: lease },
+  currentnessEvidence: { ...confirmedResponse.currentnessEvidence, validThrough: lease },
+  evidence: { ...confirmedResponse.evidence, validThrough: lease },
+});
+
+const answeringWithLease = (lease: string) =>
+  portFromEnvironment(
+    { compositionRevision, legalEntityId, requestCorrelation: 'pricing-purpose-equivalence', tenantId },
+    () => Effect.succeed({ answers: [leasedResponse(lease)] }),
+  );
+
 describe('Pricing Catalog Pricing-purpose equivalence adapter', () => {
   it.effect('uses the generated owner client and preserves effective and later observation times', () =>
     Effect.gen(function* ownerConfirmed() {
@@ -442,6 +469,23 @@ describe('Pricing Catalog Pricing-purpose equivalence adapter', () => {
         code: 'pricing_catalog_selection_unavailable',
         retryable: true,
       });
+    }),
+  );
+
+  it.effect('accepts the short lease Catalog states for selections that state no boundary of their own', () =>
+    Effect.gen(function* acceptsLease() {
+      // Catalog's lease of a meaning with no scheduled end: the next 5 minute grid line after the next one (#2000, #1906).
+      expect(yield* (yield* answeringWithLease('2026-09-27T10:10:00.000Z')).resolve(attempt)).toMatchObject({
+        evidence: { validThrough: '2026-09-27T10:10:00.000Z' },
+        outcome: 'CATALOG_EQUIVALENCE_CONFIRMED',
+      });
+      // Never a lease that is not short, and never one that is already over.
+      for (const refused of ['2026-09-27T11:00:00.000Z', '2026-09-27T10:00:01.000Z']) {
+        expect(yield* (yield* answeringWithLease(refused)).resolve(attempt).pipe(Effect.flip)).toMatchObject({
+          code: 'pricing_catalog_selection_unavailable',
+          retryable: true,
+        });
+      }
     }),
   );
 

@@ -35,6 +35,7 @@ export const ASSORTMENT_TABLE_INVENTORY = [
   'assortment_collection_revisions',
   'assortment_decision_set_fences',
   'assortment_decision_evidence',
+  'assortment_purchase_evidence_bindings',
   'assortment_commitment_confirmations',
   'assortment_guest_browse_contexts',
 ] as const;
@@ -678,6 +679,112 @@ export const decisionEvidence = assortmentSchema.table.withRLS(
   ],
 );
 
+/**
+ * One issuance of a stored PURCHASE decision to one exact Cart candidate (E29 #1952). The decision evidence is shared by
+ * equal facts; this row is what a consumer holds: its opaque id is the evidence reference, bound to the candidate digest
+ * and to the verified purchase-purpose context it was issued on. Immutable; the context reference itself is never kept,
+ * only its digest.
+ */
+export const purchaseEvidenceBindings = assortmentSchema.table.withRLS(
+  'assortment_purchase_evidence_bindings',
+  {
+    purchaseEvidenceBindingId: uuid('purchase_evidence_binding_id').defaultRandom().primaryKey(),
+    ...scopeColumns(),
+    /** The top-level constituent's stored decision; a Set's required components are named in `componentEvidenceIds`. */
+    decisionEvidenceId: uuid('decision_evidence_id').notNull(),
+    componentEvidenceIds: jsonb('component_evidence_ids').$type<Schema.Json>().notNull(),
+    /** The exact Selection the evidence was issued for, as Assortment states it: a Set whose own decision is undecided has no top-level decision to name it. */
+    selection: jsonb('selection').$type<Schema.Json>().notNull(),
+    /** The outcome issued: for a Set the conjunction of its constituents, which no single stored decision states. */
+    outcome: text('outcome').notNull(),
+    candidateDigest: text('candidate_digest').notNull(),
+    contextDigest: text('context_digest').notNull(),
+    operation: text('operation').notNull(),
+    subjectKind: text('subject_kind').notNull(),
+    subjectRef: text('subject_ref').notNull(),
+    /** Whom the evidence was issued to: the Principal of the first hop, or the Guest's continuity evidence. */
+    issuedToKind: text('issued_to_kind').notNull(),
+    issuedToRef: text('issued_to_ref').notNull(),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull(),
+    validUntil: timestamp('valid_until', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    scopeIdentity('assortment_purchase_evidence_bindings_scope_id_uk', table, table.purchaseEvidenceBindingId),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.decisionEvidenceId],
+      foreignColumns: [decisionEvidence.tenantId, decisionEvidence.legalEntityId, decisionEvidence.decisionEvidenceId],
+      name: 'assortment_purchase_evidence_bindings_decision_fk',
+    }).onDelete('restrict'),
+    check('assortment_purchase_evidence_bindings_candidate_ck', sql`${table.candidateDigest} ~ '^[0-9a-f]{64}$'`),
+    check('assortment_purchase_evidence_bindings_context_ck', sql`${table.contextDigest} ~ '^[0-9a-f]{64}$'`),
+    check('assortment_purchase_evidence_bindings_outcome_ck', sql`${table.outcome} in ('ELIGIBLE', 'INELIGIBLE')`),
+    check(
+      'assortment_purchase_evidence_bindings_components_ck',
+      sql`jsonb_typeof(${table.componentEvidenceIds}) = 'array'`,
+    ),
+    check('assortment_purchase_evidence_bindings_selection_ck', sql`jsonb_typeof(${table.selection}) = 'object'`),
+    check('assortment_purchase_evidence_bindings_operation_ck', sql`${table.operation} in ('READ', 'PREPARE')`),
+    check(
+      'assortment_purchase_evidence_bindings_subject_ck',
+      sql`${table.subjectKind} in ('GUEST', 'RETAIL_PROFILE', 'COUNTERPARTY')`,
+    ),
+    check('assortment_purchase_evidence_bindings_issued_to_ck', sql`${table.issuedToKind} in ('PRINCIPAL', 'GUEST')`),
+    check('assortment_purchase_evidence_bindings_period_ck', sql`${table.validUntil} > ${table.issuedAt}`),
+    ...scopedPolicies('assortment_purchase_evidence_bindings_scope', table),
+  ],
+);
+
+/**
+ * A signed-in customer's own admission of one Cart candidate (E29 Q2, ADR-0041): who asked, for which Tenant, company and
+ * Storefront, for which candidate digest and context reference (its hash only). One row per key; asking again moves the
+ * expiry. It is not a decision and carries no purchasing data. Like the replay ledger it is mutable by design, so it is
+ * verified on its own and is not one of the immutable policy tables.
+ */
+export const purchaseAdmissions = assortmentSchema.table.withRLS(
+  'assortment_purchase_admissions',
+  {
+    ...scopeColumns(),
+    storefrontId: text('storefront_id').notNull(),
+    principalId: uuid('principal_id').notNull(),
+    candidateDigest: text('candidate_digest').notNull(),
+    contextRefHash: text('context_ref_hash').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [
+        table.tenantId,
+        table.legalEntityId,
+        table.storefrontId,
+        table.principalId,
+        table.candidateDigest,
+        table.contextRefHash,
+      ],
+      name: 'assortment_purchase_admissions_pk',
+    }),
+    index('assortment_purchase_admissions_expiry_idx').on(table.expiresAt),
+    check('assortment_purchase_admissions_candidate_ck', sql`${table.candidateDigest} ~ '^[0-9a-f]{64}$'`),
+    check('assortment_purchase_admissions_context_ck', sql`${table.contextRefHash} ~ '^[0-9a-f]{64}$'`),
+    check('assortment_purchase_admissions_storefront_ck', sql`length(${table.storefrontId}) between 1 and 200`),
+    pgPolicy('assortment_purchase_admissions_request_select', {
+      for: 'select',
+      to: ASSORTMENT_REQUEST_IDENTITY.role,
+      using: trustedSeller(table),
+    }),
+    pgPolicy('assortment_purchase_admissions_request_insert', {
+      for: 'insert',
+      to: ASSORTMENT_REQUEST_IDENTITY.role,
+      withCheck: trustedSeller(table),
+    }),
+    pgPolicy('assortment_purchase_admissions_request_update', {
+      for: 'update',
+      to: ASSORTMENT_REQUEST_IDENTITY.role,
+      using: trustedSeller(table),
+      withCheck: trustedSeller(table),
+    }),
+  ],
+);
+
 /** Immutable Attempt-bound Assortment proof; expiry is terminal and rows are never updated. */
 export const commitmentConfirmations = assortmentSchema.table.withRLS(
   'assortment_commitment_confirmations',
@@ -1047,6 +1154,8 @@ const databaseSchema = {
   guestCoverageMembers,
   guestCoveragePages,
   guestCoverageSeals,
+  purchaseAdmissions,
+  purchaseEvidenceBindings,
   ruleRetirementFacts,
   ruleRevisions,
   stableRules,
@@ -1065,6 +1174,7 @@ export const ASSORTMENT_TABLES = [
   collectionRevisions,
   decisionSetFences,
   decisionEvidence,
+  purchaseEvidenceBindings,
   commitmentConfirmations,
   guestBrowseContexts,
 ] as const;

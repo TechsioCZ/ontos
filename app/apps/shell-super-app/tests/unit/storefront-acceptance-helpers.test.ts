@@ -4,7 +4,7 @@ import { assert, expect, it } from 'effect-rstest';
 
 import { startNativeHttpServer } from '../support/native-http-server.ts';
 import { atBarrier, partitionWinners } from '../support/storefront-acceptance/concurrency.ts';
-import { redactText } from '../support/storefront-acceptance/exchange.ts';
+import { redactHeaders, redactText } from '../support/storefront-acceptance/exchange.ts';
 import { deliveredSignals } from '../support/storefront-acceptance/faults.ts';
 import { readPage } from '../support/storefront-acceptance/html.ts';
 import { headerValue, rawRequest } from '../support/storefront-acceptance/raw-http.ts';
@@ -205,6 +205,30 @@ it.effect('redaction removes the private network address of the machine and keep
     );
     // Neighbouring public addresses stay as they are.
     expect(redactText('100.63.0.1 100.128.0.1 169.253.1.1', [])).toBe('100.63.0.1 100.128.0.1 169.253.1.1');
+  }),
+);
+
+it.effect('the recorder withholds the Guest session header and every Guest reference by name and by shape', () =>
+  Effect.sync(() => {
+    const session = 'ccc:guest-session:0b9f1c2e-5d4a-4e8b-9a37-1f2e3d4c5b6a';
+    const evidence = 'ccc:guest-evidence:0b9f1c2e-5d4a-4e8b-9a37-1f2e3d4c5b6a';
+    expect(
+      redactHeaders(
+        [
+          ['ontos-guest-session', session],
+          ['x-other', `kept ${evidence}`],
+          ['if-match', '"7"'],
+        ],
+        [],
+      ),
+    ).toEqual([
+      ['ontos-guest-session', '[redacted]'],
+      ['x-other', 'kept [guest-reference]'],
+      ['if-match', '"7"'],
+    ]);
+    expect(redactText(`{"guestEvidenceRef":"${evidence}","guestSessionRef":"${session}"}`, [])).toBe(
+      '{"guestEvidenceRef":"[guest-reference]","guestSessionRef":"[guest-reference]"}',
+    );
   }),
 );
 

@@ -281,6 +281,8 @@ export interface RenderProduct {
   readonly name: string;
   /** The Variant a valid deep link named, shown selected in the first HTML; never one the visitor did not name. */
   readonly preselectedVariantId?: string | undefined;
+  /** The Product's own public id, which an addition to the Cart names with its Variant; it grants nothing. */
+  readonly productId?: string | undefined;
   readonly purchase?: RenderPurchaseFacts | undefined;
   /** The scope every answer for this page is read for: the audience and the Market of the request that made it. */
   readonly purchaseScope: string;
