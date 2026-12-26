@@ -290,6 +290,7 @@
         "root:scripts/integration/symmy-c14-product-owner-conformance.test.mts",
         "whole:customer-roundtrip",
         "root:scripts/integration/invitation-communications-transport.test.mts",
+        "root:scripts/integration/communications-relay-cli.test.mts",
         "root:scripts/integration/organization-profile-ico-owner-conformance.test.mts",
         "root:scripts/integration/organization-name-export-real-grant.test.mts",
         "root:scripts/integration/projects-owner-candidates-field-grant.test.mts",
@@ -316,6 +317,7 @@
         "root:scripts/integration/access-approvals-owner-runner.test.mts",
         "root:scripts/integration/access-approvals-canonical-owner.test.mts",
         "root:scripts/integration/communications-worker-host.test.mts",
+        "root:scripts/integration/auth-email-through-relays.test.mts",
         "root:scripts/integration/auth-communications-privacy-blocked.test.mts",
         "root:scripts/integration/auth-communications-production-ports.test.mts",
         "root:scripts/integration/trusted-gateway-scope.test.mts"

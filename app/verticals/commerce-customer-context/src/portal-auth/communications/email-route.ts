@@ -4,7 +4,7 @@ import { withSafeCause } from '../../../api/portal-auth/provider/safe-failure.ts
 
 import { CommercePortalAuthCommunicationStore } from './communication-store.ts';
 import { PortalAuthEmailRouteUndetermined } from './email-route-undetermined.ts';
-import { relayCredential } from './relay-configuration.ts';
+import { namedRelayCredential } from './relay-configuration.ts';
 import { CommercePortalAuthTrustedScope } from './trusted-scope.ts';
 
 /**
@@ -36,7 +36,7 @@ export type PortalAuthEmailRouteDeclaration =
 
 const decodeRoute = Schema.decodeUnknownOption(PortalAuthEmailRouteSchema);
 
-const undeclared: Effect.Effect<PortalAuthEmailRouteDeclaration> = relayCredential.pipe(
+const undeclared: Effect.Effect<PortalAuthEmailRouteDeclaration> = namedRelayCredential.pipe(
   Effect.map((credential) => (Option.isSome(credential) ? 'ROUTE_NOT_DECLARED' : 'DIRECT_UNLESS_REQUESTED')),
 );
 

@@ -1,19 +1,28 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { PrincipalIdSchema, TenantIdSchema } from '../../src/access/ids.ts';
 import { makeDrizzleAccessWorkloadBindings } from '../../src/access/workloads/bindings.ts';
+import { revokeOperatorWorkloads } from '../../src/access/workloads/operator-enrollment-persistence.ts';
 import {
   StorefrontClientEnrollmentError,
+  changeCommunicationsHandoffRelayEnrollment,
   changeCoreMediaIngestEnrollment,
   changeCoreMediaOwnUploadMetadataEnrollment,
+  changeInvitationRelayEnrollment,
+  changePortalAuthRelayEnrollment,
   changeStorefrontClientEnrollment,
   changePublicationIntegrationEnrollment,
   previewStorefrontClientRegistration,
 } from '../../src/access/workloads/storefront-client-enrollment-store.ts';
+import {
+  communicationsHandoffRelayDecisions,
+  invitationRelayDecisions,
+  portalAuthRelayDecisions,
+} from '../../src/access/workloads/storefront-client-enrollment.ts';
 import type { StorefrontClientEnrollmentCommand } from '../../src/access/workloads/storefront-client-enrollment-store.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
@@ -101,12 +110,15 @@ const fixture = Effect.gen(function* storefrontClientFixture() {
   const rows = (principalId: string) =>
     admin
       .select({
+        bindingId: accessWorkloadBindings.bindingId,
         incarnation: accessWorkloadBindings.incarnation,
+        revokedAt: accessWorkloadBindings.revokedAt,
         status: accessWorkloadBindings.status,
         workloadKey: accessWorkloadBindings.workloadKey,
       })
       .from(accessWorkloadBindings)
-      .where(and(eq(accessWorkloadBindings.tenantId, tenantId), eq(accessWorkloadBindings.principalId, principalId)));
+      .where(and(eq(accessWorkloadBindings.tenantId, tenantId), eq(accessWorkloadBindings.principalId, principalId)))
+      .orderBy(accessWorkloadBindings.bindingId);
   const audited = (principalId: string) =>
     admin
       .select({ eventType: auditEvents.eventType, evidence: auditEvents.evidenceJson })
@@ -140,7 +152,7 @@ const fixture = Effect.gen(function* storefrontClientFixture() {
   type MachineCommand =
     | { readonly action: 'register'; readonly rebindRevoked: boolean; readonly tenantId?: string }
     | { readonly action: 'revoke'; readonly tenantId?: string };
-  const coreMedia = (change: typeof changeCoreMediaIngestEnrollment) => ({
+  const machine = (change: typeof changeCoreMediaIngestEnrollment) => ({
     register: (principalId: string, options: Partial<{ rebindRevoked: boolean; tenantId: string }> = {}) =>
       change(admin, {
         action: 'register',
@@ -160,12 +172,17 @@ const fixture = Effect.gen(function* storefrontClientFixture() {
     admitted,
     audited,
     foreignTenantId,
-    ingest: coreMedia(changeCoreMediaIngestEnrollment),
-    ownMetadata: coreMedia(changeCoreMediaOwnUploadMetadataEnrollment),
+    ingest: machine(changeCoreMediaIngestEnrollment),
+    ownMetadata: machine(changeCoreMediaOwnUploadMetadataEnrollment),
     preview,
     principal,
     publicationIntegration,
     register,
+    relays: {
+      handoff: machine(changeCommunicationsHandoffRelayEnrollment),
+      invitation: machine(changeInvitationRelayEnrollment),
+      portalAuth: machine(changePortalAuthRelayEnrollment),
+    },
     revoke,
     rows,
     tenantId,
@@ -484,6 +501,190 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('storefront client enr
       expect(yield* world.rows(other)).toHaveLength(1);
       expect(yield* world.rows(machine)).toHaveLength(1);
       expect(yield* world.audited(machine)).toHaveLength(1);
+    }),
+  );
+
+  suite.effect('binds, repeats, ends and binds again each Communications relay as one exact set, audited', () =>
+    Effect.gen(function* relayLifecycle() {
+      const world = yield* fixture;
+      for (const [relay, { workloadKeys }, subject] of [
+        [world.relays.handoff, communicationsHandoffRelayDecisions, 'communications-handoff-relay'],
+        [world.relays.portalAuth, portalAuthRelayDecisions, 'portal-auth-communication-relay'],
+        [world.relays.invitation, invitationRelayDecisions, 'invitation-communication-relay'],
+      ] as const) {
+        const principalId = yield* world.principal('integration');
+        const keys = workloadKeys.toSorted((left, right) => left.localeCompare(right));
+
+        expect((yield* relay.register(principalId)).changedWorkloads).toEqual(workloadKeys);
+        expect(yield* world.admitted(principalId)).toEqual(keys);
+        const first = yield* world.rows(principalId);
+        // a repeated run finds the relay as asked: no write and no audit event
+        expect((yield* relay.register(principalId)).changedWorkloads).toEqual([]);
+        expect(yield* world.rows(principalId)).toEqual(first);
+        expect(yield* world.audited(principalId)).toHaveLength(1);
+
+        const ended = yield* relay.revoke(principalId);
+        expect(ended.activeWorkloads).toEqual([]);
+        expect(ended.changedWorkloads.toSorted((left, right) => left.localeCompare(right))).toEqual(keys);
+        expect(yield* world.admitted(principalId)).toEqual([]);
+        const revoked = yield* world.rows(principalId);
+        expect((yield* relay.revoke(principalId)).changedWorkloads).toEqual([]);
+        expect(yield* world.rows(principalId)).toEqual(revoked);
+        expect(yield* refusalCodes(relay.register(principalId))).toEqual(['revoked_binding_not_confirmed']);
+        expect((yield* relay.register(principalId, { rebindRevoked: true })).changedWorkloads).toEqual(workloadKeys);
+        expect(yield* world.admitted(principalId)).toEqual(keys);
+
+        const events = yield* world.audited(principalId);
+        expect(events.map(({ eventType }) => eventType)).toEqual(
+          ['registered', 'revoked', 'registered'].map((verb) => `core.identity.${subject}-workloads.${verb}`),
+        );
+        const after = yield* world.rows(principalId);
+        expect(after.filter(({ status }) => status === 'revoked')).toEqual(revoked);
+        expect(new Set(after.map(({ incarnation }) => incarnation)).size).toBe(2 * keys.length);
+        const rebound = after.filter(({ status }) => status === 'active');
+        for (const [index, { evidence }] of events.entries()) {
+          const expected = (index === 2 ? rebound : first).map(({ bindingId, workloadKey }) => ({
+            bindingId,
+            workloadKey,
+          }));
+          expect(evidence).toMatchObject({ bindings: expect.arrayContaining(expected), operator, reason });
+          expect(evidence).toHaveProperty('databaseSessionUser');
+          expect(evidence).toHaveProperty('bindings.length', workloadKeys.length);
+        }
+      }
+    }),
+  );
+
+  suite.effect('serializes competing relays and rolls a binding change back with a failed audit', () =>
+    Effect.gen(function* relayTransactions() {
+      const world = yield* fixture;
+      const principalId = yield* world.principal('integration');
+      const attempts = yield* Effect.all(
+        [
+          Effect.option(world.relays.invitation.register(principalId)),
+          Effect.option(world.relays.portalAuth.register(principalId)),
+        ],
+        { concurrency: 2 },
+      );
+      expect(attempts.filter(Option.isSome)).toHaveLength(1);
+      const relay = Option.isSome(attempts[0]) ? world.relays.invitation : world.relays.portalAuth;
+      expect((yield* relay.register(principalId)).changedWorkloads).toEqual([]);
+      const before = yield* world.rows(principalId);
+      const events = yield* world.audited(principalId);
+      expect(events).toHaveLength(1);
+      // PostgreSQL jsonb refuses a zero byte in the audit reason, after the update.
+      const revoke = Option.isSome(attempts[0]) ? changeInvitationRelayEnrollment : changePortalAuthRelayEnrollment;
+      expect(
+        yield* refusalCodes(
+          revoke(world.admin, {
+            action: 'revoke',
+            operator,
+            principalId,
+            reason: 'invalid\u0000audit',
+            tenantId: world.tenantId,
+          }),
+        ),
+      ).toEqual([]);
+      expect(yield* world.rows(principalId)).toEqual(before);
+      expect(yield* world.audited(principalId)).toEqual(events);
+    }),
+  );
+
+  suite.effect('rolls back the entire revoke if another writer has ended one of the selected bindings', () =>
+    Effect.gen(function* staleSelection() {
+      const world = yield* fixture;
+      const principalId = yield* world.principal('integration');
+      const target = { principalId, tenantId: world.tenantId };
+      yield* world.relays.portalAuth.register(principalId);
+      const selected = yield* world.rows(principalId);
+      // Reproduce an independent write between the operator's read and UPDATE without scheduling a race.
+      yield* world.admin
+        .update(accessWorkloadBindings)
+        .set({ revokedAt: sql`now()`, status: 'revoked' })
+        .where(
+          and(
+            eq(accessWorkloadBindings.principalId, principalId),
+            eq(accessWorkloadBindings.workloadKey, 'communications.core.request-source'),
+          ),
+        );
+      const before = yield* world.rows(principalId);
+      expect(before.filter(({ status }) => status === 'revoked')).toHaveLength(1);
+      const result = yield* world.admin
+        .transaction((transaction) => revokeOperatorWorkloads(transaction, target, selected))
+        .pipe(Effect.match({ onFailure: (error) => error._tag, onSuccess: () => 'committed' }));
+      expect(result).toBe('EnrollmentBindingsChanged');
+      expect(yield* world.rows(principalId)).toEqual(before);
+    }),
+  );
+
+  suite.effect('preserves every binding and audit event on a stale or ambiguous relay revoke', () =>
+    Effect.gen(function* mixedRelayHistory() {
+      const world = yield* fixture;
+      for (const status of ['revoked', 'active'] as const) {
+        const principalId = yield* world.principal('integration');
+        yield* world.relays.invitation.register(principalId);
+        // Pre-existing primary from a different writer, beside the live invitation relay.
+        yield* world.admin.insert(accessWorkloadBindings).values({
+          bindingId: yield* nextUuid,
+          incarnation: yield* nextUuid,
+          principalId,
+          revokedAt: status === 'revoked' ? sql`now()` : null,
+          status,
+          tenantId: world.tenantId,
+          workloadKey: 'commerce.customer-context.portal-auth-communication-relay',
+        });
+        const before = yield* world.rows(principalId);
+        const events = yield* world.audited(principalId);
+        expect(yield* refusalCodes(world.relays.portalAuth.revoke(principalId))).toContain(
+          'principal_is_another_relay',
+        );
+        expect(yield* world.rows(principalId)).toEqual(before);
+        expect(yield* world.audited(principalId)).toEqual(events);
+      }
+    }),
+  );
+
+  suite.effect('changes no Communications relay for a wrong Principal, Tenant or profile', () =>
+    Effect.gen(function* relayRefusals() {
+      const world = yield* fixture;
+      const human = yield* world.principal('human');
+      const service = yield* world.principal();
+      const receipt = yield* world.principal('system');
+      const portalAuth = yield* world.principal('integration');
+      const fresh = yield* world.principal('integration');
+      yield* world.admin.insert(accessWorkloadBindings).values({
+        bindingId: yield* nextUuid,
+        incarnation: yield* nextUuid,
+        principalId: receipt,
+        status: 'active',
+        tenantId: world.tenantId,
+        workloadKey: 'communications.core.messaging-adapter',
+      });
+      yield* world.relays.portalAuth.register(portalAuth);
+      const stateOf = (principalId: string) => Effect.all([world.rows(principalId), world.audited(principalId)]);
+      const everyone = [human, service, receipt, portalAuth, fresh];
+      const before = yield* Effect.forEach(everyone, (principalId) => stateOf(principalId), { concurrency: 1 });
+
+      for (const relay of Object.values(world.relays)) {
+        for (const principalId of [human, service, receipt]) {
+          expect(yield* refusalCodes(relay.register(principalId))).toContain('principal_not_integration');
+          expect(yield* refusalCodes(relay.revoke(principalId))).toEqual(['principal_not_integration']);
+        }
+        const foreign = { tenantId: world.foreignTenantId };
+        expect(yield* refusalCodes(relay.register(fresh, foreign))).toEqual(['principal_unknown']);
+        expect(yield* refusalCodes(relay.revoke(portalAuth, foreign))).toEqual(['principal_unknown']);
+        expect(yield* refusalCodes(relay.revoke(fresh))).toEqual(['not_a_communications_relay']);
+      }
+      // the sets share keys, so a wrong profile must not touch another relay
+      for (const relay of [world.relays.handoff, world.relays.invitation]) {
+        expect(yield* refusalCodes(relay.register(portalAuth))).toContain('principal_is_another_relay');
+        expect(yield* refusalCodes(relay.revoke(portalAuth))).toEqual(['not_a_communications_relay']);
+      }
+
+      expect(yield* Effect.forEach(everyone, (principalId) => stateOf(principalId), { concurrency: 1 })).toEqual(
+        before,
+      );
+      expect(yield* world.admitted(portalAuth)).toHaveLength(portalAuthRelayDecisions.workloadKeys.length);
     }),
   );
 

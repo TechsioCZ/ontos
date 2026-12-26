@@ -90,6 +90,25 @@ const serviceBlock = (zeropsYaml: string, setup: string): string => {
   return zeropsYaml.slice(start, end === -1 ? undefined : end);
 };
 
+it('places the relay deployment references only on their declared holders (#2379)', () => {
+  const environments = serviceEnvironments();
+  for (const [variable, setups] of [
+    [
+      'COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID',
+      [commerceCustomerContextSetup, `${commerceCustomerContextSetup}-worker`, OUTBOX_WORKER_HOST.stageSetup],
+    ],
+    ['ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED', ['communications']],
+    ['ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS', ['privacy']],
+  ] as const) {
+    const references = [...environments].flatMap(([setup, environment]) =>
+      Object.entries(environment)
+        .filter(([key, value]) => key === variable || value.includes(variable))
+        .map(([key, value]) => [setup, key, value]),
+    );
+    expect(references).toEqual(setups.map((setup) => [setup, variable, `\${migrator_${variable}}`]));
+  }
+});
+
 it('binds generated PostgreSQL credentials into every database-using service', () => {
   const zeropsYaml = readFileSync(zeropsYamlPath, 'utf-8');
 

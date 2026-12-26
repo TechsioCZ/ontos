@@ -16,6 +16,7 @@ import type {
 import { OutboxPayloadSchema as PortalAuthCommunicationRequestedPayloadSchema } from '../../shared/outbox/commerce-customer-context-portal-auth-communication-requested-v1.ts';
 import { PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE } from '../../shared/portal-auth-communications.ts';
 import { createRelayPortalAuthCommunicationRequestCommerceCustomerContextPortalAuthCommunicationRequestedV1OutboxMessage as createRequestedOutboxMessage } from './relay-portal-auth-communication-request-commerce-customer-context-portal-auth-communication-requested-v1.outbox-message.ts';
+import { openRelaySourceExecutionFence } from './relay-source-execution-fence.ts';
 
 const MODULE_KEY = 'commerce.customer-context';
 const REQUESTED = 'commerce.customer-context.portal-auth-communication-requested.v1' as const;
@@ -104,6 +105,7 @@ export const relayPortalAuthCommunicationRequestAction = defineAction(
     schemaVersion: '1',
   },
   handleRelayPortalAuthCommunicationRequest,
+  openRelaySourceExecutionFence,
 );
 
 // <generated-outbox-message-exports>

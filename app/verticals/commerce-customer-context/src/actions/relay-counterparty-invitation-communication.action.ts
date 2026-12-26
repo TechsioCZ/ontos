@@ -17,6 +17,7 @@ import { OutboxPayloadSchema as CommunicationObservationRequestedPayloadSchema }
 import { OutboxPayloadSchema as CommunicationRequestedPayloadSchema } from '../../shared/outbox/commerce-customer-context-counterparty-invitation-communication-requested-v1.ts';
 import { createRelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationObservationRequestedV1OutboxMessage as createObservationRequestedOutboxMessage } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-observation-requested-v1.outbox-message.ts';
 import { createRelayCounterpartyInvitationCommunicationCommerceCustomerContextCounterpartyInvitationCommunicationRequestedV1OutboxMessage as createRequestedOutboxMessage } from './relay-counterparty-invitation-communication-commerce-customer-context-counterparty-invitation-communication-requested-v1.outbox-message.ts';
+import { openRelaySourceExecutionFence } from './relay-source-execution-fence.ts';
 
 const MODULE_KEY = 'commerce.customer-context';
 const REQUESTED = 'commerce.customer-context.counterparty-invitation-communication-requested.v1' as const;
@@ -114,6 +115,7 @@ export const relayCounterpartyInvitationCommunicationAction = defineAction(
     schemaVersion: '1',
   },
   handleRelayCounterpartyInvitationCommunication,
+  openRelaySourceExecutionFence,
 );
 
 // <generated-outbox-message-exports>

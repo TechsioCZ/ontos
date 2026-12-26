@@ -18,7 +18,7 @@ import {
   ShellOriginSchema,
   listed,
   lowercase,
-  operatorRegistryContext,
+  operatorGatewayContext,
   sayWhy,
 } from './storefront-operator.mts';
 
@@ -88,7 +88,7 @@ export const registerStorefrontClient = Effect.fn('StorefrontClientCommand.regis
     principalId: input.principalId,
     tenantId: input.tenantId,
   });
-  const context = yield* operatorRegistryContext({
+  const context = yield* operatorGatewayContext({
     ...input,
     activeCompositionRevision: core.activeCompositionRevision,
   });
@@ -132,7 +132,7 @@ export const revokeStorefrontClient = Effect.fn('StorefrontClientCommand.revoke'
   input: typeof RevokeArgumentsSchema.Type,
 ) {
   const core = yield* StorefrontClientCore;
-  const context = yield* operatorRegistryContext({
+  const context = yield* operatorGatewayContext({
     ...input,
     activeCompositionRevision: core.activeCompositionRevision,
   });

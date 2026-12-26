@@ -13,22 +13,8 @@ import {
 } from '@app/shared-contracts';
 import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { build } from 'esbuild';
-import {
-  ConfigProvider,
-  Context,
-  DateTime,
-  Effect,
-  Fiber,
-  FileSystem,
-  Layer,
-  Option,
-  Redacted,
-  Ref,
-  Schedule,
-  Schema,
-  Stream,
-} from 'effect';
+import { makeOwnerBundles, startOwnerProcess } from './support/owner-processes.spec.mts';
+import { ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted, Ref, Schedule, Schema } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -38,6 +24,7 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { JWTPayload } from 'jose';
 
 import { loadSpiceDbConfig } from '../../packages/core-runtime/src/permissions/config.ts';
+import { changeCommunicationsHandoffRelayEnrollment } from '../../packages/core-runtime/src/access/workloads/storefront-client-enrollment-store.ts';
 import { makeOutboxRepository } from '../../packages/core-runtime/src/outbox/repository.ts';
 import { makeOutboxRuntime } from '../../packages/core-runtime/src/outbox/runtime.ts';
 import { PortalAuthIssuanceSourceRequestSchema } from '../../packages/portal-auth-contracts/src/apis/portal-auth-issuance-source.ts';
@@ -60,7 +47,6 @@ import {
   publishComposition,
 } from '../../verticals/communications/tests/support/production-composition.fixture.ts';
 import {
-  bindWorkload,
   REQUEST_SOURCE,
   seedSourceWorkerDelivery,
   SOURCE_MODULE,
@@ -83,8 +69,9 @@ import { approvedDraft, domainFor } from '../../verticals/communications/tests/s
  *
  * LABELLED doubles and seeds, all on one loopback server: the Shell (it signs the assertion of the relay's key and answers
  * every delegated ask), Portal Auth's two Reads, Privacy's Read, and the provider's HTTP side (the bundle's `fetch` sends
- * `https://api.resend.com` there). SEEDED: the relay principal's workload binding, which has no supported production writer
- * (OD-6), and the source worker's claimed delivery. Keys, copy and references are FICTIONAL. Nothing here is Resend,
+ * `https://api.resend.com` there). SEEDED: the relay principal and its key, whose
+ * workload bindings the operator's enrollment operation writes, and the source worker's claimed delivery. Keys, copy and
+ * references are FICTIONAL. Nothing here is Resend,
  * delivery or production evidence.
  */
 
@@ -93,7 +80,6 @@ const API_ORIGIN = 'http://communications.worker-host.test';
 const KEY_ID = 'communications-worker-host';
 const SHELL_PREFIX = '/shell-super-app-api';
 const OWN_API_PREFIX = '/communications-api';
-const HANDOFF_RELAY_WORKLOAD = 'communications.core.handoff-relay';
 const ADDRESS = 'host-recipient@example.test';
 const LINK_SECRET = 'HOST-LINK-SECRET-CANARY';
 const LINK = `https://portal.invalid/verify-email?token=${LINK_SECRET}`;
@@ -107,22 +93,6 @@ const workspaceRoot = path.resolve(import.meta.dirname, '../..');
 const json = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const readJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer);
-
-/**
- * TEST-ONLY first lines of the bundled host: CommonJS `require` for bundled dependencies, and the provider double. Only the
- * provider's origin is redirected; every other request leaves as the host makes it.
- */
-const bundleBanner = (providerDouble: string) => `
-import { createRequire as __createRequire } from 'node:module';
-const require = __createRequire(import.meta.url);
-const __hostFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : input);
-  return url.origin === 'https://api.resend.com'
-    ? __hostFetch(new URL(url.pathname, ${json(providerDouble)}), init)
-    : __hostFetch(input, init);
-};
-`;
 
 /** The module contracts the composition is published from, derived as a release derives them. */
 const generateContracts = Effect.gen(function* contracts() {
@@ -235,7 +205,18 @@ describe('one Auth e-mail through the real Communications worker host and its HT
         const { tenantId } = fixture;
         yield* activateCommunications(core, tenantId);
         const worker = yield* seedSourceWorkerDelivery(core, tenantId, { bound: true });
-        // SEEDED (OD-6): the relay's integration principal, its key binding and its workload binding
+        // Only this synthetic source claim has no worker to settle it. Otherwise it blocks the next composition.
+        yield* Effect.addFinalizer(() =>
+          core
+            .execute(
+              sql`update core.outbox_deliveries set status = 'done', claimed_by = null, claimed_at = null, claim_expires_at = null
+              where outbox_delivery_id = ${worker.deliveryId}::uuid and outbox_message_id = ${worker.messageId}::uuid
+                and claimed_by = ${worker.claimId} and status = 'processing'`,
+              'objects',
+            )
+            .pipe(Effect.orDie),
+        );
+        // SEEDED: the relay's integration principal and its key; the operator's operation enrolls it (#2379)
         const relay = {
           authBindingId: randomUUID(),
           principalId: randomUUID(),
@@ -253,7 +234,14 @@ describe('one Auth e-mail through the real Communications worker host and its HT
                 ${STAFF_AUTHENTICATION_NAMESPACE_ID}, 'better_auth', 'api_key', ${relay.providerKeyId}, 'active')`,
           'objects',
         );
-        yield* core.execute(bindWorkload(tenantId, relay.principalId, HANDOFF_RELAY_WORKLOAD, randomUUID()), 'objects');
+        yield* changeCommunicationsHandoffRelayEnrollment(core, {
+          action: 'register',
+          operator: 'FICTIONAL operator',
+          principalId: relay.principalId,
+          reason: 'FICTIONAL enrollment of the worker host test',
+          rebindRevoked: false,
+          tenantId,
+        });
         yield* database.withPorts(tenantId, (templates) =>
           Effect.forEach(
             ['cs', 'en'] as const,
@@ -435,63 +423,58 @@ describe('one Auth e-mail through the real Communications worker host and its HT
             ),
         );
         const decision = yield* Effect.promise(async () => await submitted.text());
-        expect(submitted.status, decision).toBe(200);
-        expect(decision).toContain('PENDING_HANDOFF');
-        expect(yield* askedOf('/emails')).toHaveLength(0);
+        expect(submitted.status).toBe(200);
+        expect(decision.includes('PENDING_HANDOFF')).toBe(true);
+        expect((yield* askedOf('/emails')).length).toBe(0);
 
-        const files = yield* FileSystem.FileSystem;
-        const cache = path.join(workspaceRoot, 'node_modules/.cache');
-        yield* files.makeDirectory(cache, { recursive: true });
-        const directory = yield* files.makeTempDirectoryScoped({ directory: cache, prefix: 'communications-host-' });
-        const bundle = path.join(directory, 'main.mjs');
-        yield* Effect.promise(
-          async () =>
-            await build({
-              absWorkingDir: path.join(workspaceRoot, 'verticals/communications'),
-              banner: { js: bundleBanner(peer) },
-              bundle: true,
-              entryPoints: ['src/worker-host/main.ts'],
-              format: 'esm',
-              logLevel: 'error',
-              outfile: bundle,
-              platform: 'node',
-              target: 'node26',
-            }),
-        );
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        // the whole environment of the host: nothing of this test process is inherited
-        const host = yield* spawner.spawn(
-          ChildProcess.make(process.execPath, [bundle], {
-            env: {
-              APP_ENV_PATH: '/dev/null',
-              DATABASE_ADMIN_URL: connections.admin.connectionString,
-              DATABASE_URL: connections.runtime.connectionString,
-              ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: `${peer}/active`,
-              ONTOS_COMMUNICATIONS_API_BASE_URL: `${peer}${OWN_API_PREFIX}`,
-              ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY: json({ key: DIGEST_KEY, ref: 'digest-host' }),
-              ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS: json([{ apiKey: RELAY_KEY, tenantId }]),
-              ONTOS_COMMUNICATIONS_PROVIDER_SENDERS: json([
-                {
-                  accountRef: 'account-host',
-                  apiKey: PROVIDER_KEY,
-                  configurationRef: 'sender-host',
-                  environment: 'production',
-                  from: 'no-reply@host.example.test',
-                  tenantId,
-                },
-              ]),
-              ONTOS_GATEWAY_MODULE_API_KEY: MODULE_KEY,
-              ONTOS_SHELL_GATEWAY_BASE_URL: `${peer}${SHELL_PREFIX}`,
-              OUTBOX_WORKER_POLL_INTERVAL_MS: '100',
-            },
-            extendEnv: false,
-          }),
-        );
-        const output: string[] = [];
-        const drained = yield* host.all.pipe(
-          Stream.decodeText,
-          Stream.runForEach((chunk) => Effect.sync(() => output.push(chunk))),
-          Effect.forkScoped,
+        const bundles = yield* makeOwnerBundles(new Map([['https://api.resend.com', peer]]));
+        const bundle = yield* bundles.workerHost('communications');
+        const leaked = new Set<string>();
+        const canaries = {
+          address: ADDRESS,
+          assertion: 'eyJ',
+          database: connections.runtime.connectionString,
+          digest: DIGEST_KEY,
+          link: LINK_SECRET,
+          module: MODULE_KEY,
+          owner: OWNER_TOKEN,
+          provider: PROVIDER_KEY,
+          relay: RELAY_KEY,
+          sender: '@host.example.test',
+        };
+        let started = false;
+        let requested = false;
+        const host = yield* startOwnerProcess(
+          bundle,
+          {
+            DATABASE_URL: connections.runtime.connectionString,
+            ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: `${peer}/active`,
+            ONTOS_COMMUNICATIONS_API_BASE_URL: `${peer}${OWN_API_PREFIX}`,
+            ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY: json({ key: DIGEST_KEY, ref: 'digest-host' }),
+            ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS: json([{ apiKey: RELAY_KEY, tenantId }]),
+            ONTOS_COMMUNICATIONS_PROVIDER_SENDERS: json([
+              {
+                accountRef: 'account-host',
+                apiKey: PROVIDER_KEY,
+                configurationRef: 'sender-host',
+                environment: 'production',
+                from: 'no-reply@host.example.test',
+                tenantId,
+              },
+            ]),
+            ONTOS_GATEWAY_MODULE_API_KEY: MODULE_KEY,
+            ONTOS_SHELL_GATEWAY_BASE_URL: `${peer}${SHELL_PREFIX}`,
+            OUTBOX_WORKER_POLL_INTERVAL_MS: '100',
+          },
+          (text) => {
+            started ||= text.includes('Outbox Worker loop started');
+            requested ||= text.includes('Message Intent handoff requested');
+            for (const [field, value] of Object.entries(canaries)) {
+              if (text.includes(value)) {
+                leaked.add(field);
+              }
+            }
+          },
         );
 
         // the worker host only claims; matching a committed message to its workers is Core's matcher, which a deployment
@@ -516,24 +499,22 @@ describe('one Auth e-mail through the real Communications worker host and its HT
           }),
           Effect.timeoutOption('90 seconds'),
         );
-        expect(
-          Option.getOrElse(finished, () => []),
-          output.join(''),
-        ).toEqual([{ state: 'ACCEPTED' }]);
+        expect(Option.getOrElse(finished, () => [])).toEqual([{ state: 'ACCEPTED' }]);
         // several further polls of the host add nothing
         yield* Effect.sleep('2 seconds');
 
         const [sent, ...more] = (yield* askedOf('/emails')).filter(({ body }) => json(body).includes(ADDRESS));
-        expect(more).toEqual([]);
-        expect(sent?.headers['authorization']).toBe(`Bearer ${PROVIDER_KEY}`);
-        expect(json(sent?.body)).toContain(ADDRESS);
-        expect(json(sent?.body)).toContain(LINK_SECRET);
+        expect(more.length).toBe(0);
+        expect(sent?.headers['authorization'] === `Bearer ${PROVIDER_KEY}`).toBe(true);
+        expect(sent !== undefined && json(sent.body).includes(ADDRESS)).toBe(true);
+        expect(sent !== undefined && json(sent.body).includes(LINK_SECRET)).toBe(true);
         // the relay's key was exchanged once, and Auth released this issuance once
         expect(
-          (yield* askedOf('/auth/api-key/gateway-context')).filter(({ headers }) => headers['x-api-key'] === RELAY_KEY),
-        ).toHaveLength(1);
+          (yield* askedOf('/auth/api-key/gateway-context')).filter(({ headers }) => headers['x-api-key'] === RELAY_KEY)
+            .length,
+        ).toBe(1);
         const releases = yield* askedOf('/reads/portal-auth-protected-release');
-        expect(releases.filter(({ body }) => json(body).includes(issuanceRef))).toHaveLength(1);
+        expect(releases.filter(({ body }) => json(body).includes(issuanceRef)).length).toBe(1);
         expect((yield* askedOf('/reads/pre-verification-eligibility')).length).toBeGreaterThan(0);
         const deliveries = yield* core.execute<{ readonly status: string; readonly worker_key: string }>(
           sql`select worker_key, status from core.outbox_deliveries
@@ -546,18 +527,11 @@ describe('one Auth e-mail through the real Communications worker host and its HT
           { status: 'done', worker_key: 'communications.core.request-message-handoff' },
         ]);
 
-        yield* host.kill({ killSignal: 'SIGTERM' });
-        // every line the host wrote, its shutdown included. Its tracer exports no span, so this is all it emits
-        yield* Fiber.join(drained);
-        const log = output.join('');
-        // the capture is first shown to hold the host's own lines about this message
-        expect(log).toContain('Outbox Worker loop started');
-        expect(log).toContain('Message Intent handoff requested');
-        expect(
-          [ADDRESS, LINK_SECRET, RELAY_KEY, MODULE_KEY, PROVIDER_KEY, DIGEST_KEY, OWNER_TOKEN].filter((value) =>
-            log.includes(value),
-          ),
-        ).toEqual([]);
+        yield* host.stop;
+        // Prove the scan saw this message and covered shutdown without printing child output.
+        expect(started).toBe(true);
+        expect(requested).toBe(true);
+        expect([...leaked]).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(services, nativeServices))),
     240_000,
   );

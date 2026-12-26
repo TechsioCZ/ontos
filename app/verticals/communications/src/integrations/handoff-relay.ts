@@ -1,6 +1,7 @@
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
 import { TenantIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
+import { isUnsetReference } from '@app/messaging-adapter/webhook-routes';
 import { Config, Context, Effect, Layer, Option, Redacted, Schema } from 'effect';
 
 import type { RelayMessageHandoffPayload } from '../../shared/message-handoff-relay.ts';
@@ -60,7 +61,10 @@ const credentialOf = (tenantId: string) =>
               onSome: (decoded) => (decoded.tenantId === tenantId ? [decoded.apiKey] : []),
             }),
           );
-        return keys.length === 1 ? Option.fromNullishOr(keys[0]) : Option.none();
+        // Count duplicate entries before rejecting a reference in the selected credential.
+        return keys.length === 1
+          ? Option.fromNullishOr(keys[0]).pipe(Option.filter((key) => !isUnsetReference(key)))
+          : Option.none();
       }),
     ),
     Effect.flatMap(
