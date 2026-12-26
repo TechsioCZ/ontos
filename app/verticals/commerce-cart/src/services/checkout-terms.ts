@@ -135,28 +135,20 @@ const totalsOf = (
       ? exactSum([preTaxGoods, shipping.amount]).pipe(Option.map((payable) => ({ goods: preTaxGoods, payable })))
       : Option.none();
   }
-  const purchaseTax = Option.fromUndefinedOr(shipping.purchaseTaxTotal);
+  // VAT must be stated for the whole purchase even when the displayed prices already include it.
+  const tax = shipping.purchaseTaxTotal;
+  if (tax === undefined) {
+    return Option.none();
+  }
   if (merchandise.displayMode === 'NET') {
-    // Every amount is NET: the VAT added is the Tax of the goods and of the Delivery, each once.
-    return purchaseTax.pipe(
-      Option.flatMap((tax) =>
-        exactSum([preTaxGoods, shipping.amount, tax]).pipe(
-          Option.map((payable) => ({ goods: preTaxGoods, payable, tax })),
-        ),
-      ),
+    return exactSum([preTaxGoods, shipping.amount, tax]).pipe(
+      Option.map((payable) => ({ goods: preTaxGoods, payable, tax })),
     );
   }
-  // GROSS: the goods are TAX's own GROSS, the NET lines plus their Tax; the GROSS Delivery price already holds its VAT.
+  // GROSS shipping already includes VAT. The whole-purchase VAT is disclosed once, never added again.
   return exactSum([preTaxGoods, merchandise.tax]).pipe(
     Option.flatMap((goods) =>
-      exactSum([goods, shipping.amount]).pipe(
-        Option.map((payable): Totals =>
-          Option.match(purchaseTax, {
-            onNone: () => ({ goods, payable }),
-            onSome: (contained) => ({ goods, payable, tax: contained }),
-          }),
-        ),
-      ),
+      exactSum([goods, shipping.amount]).pipe(Option.map((payable) => ({ goods, payable, tax }))),
     ),
   );
 };
