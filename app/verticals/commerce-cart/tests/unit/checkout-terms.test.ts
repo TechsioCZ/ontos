@@ -1,5 +1,6 @@
 import { CartCurrentReadSchema } from '@app/commerce-cart-contracts/domain/cart-evaluation';
 import type { CartCurrentRead } from '@app/commerce-cart-contracts/domain/cart-evaluation';
+import { TaxableSupplyUnitIdSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-supply-unit';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { composeCheckoutTerms } from '../../src/services/checkout-terms.ts';
@@ -123,7 +124,10 @@ const shipping = (
   return purchaseTaxTotal === undefined ? price : { ...price, purchaseTaxTotal };
 };
 
-const netTax = (index: number, exactAmount: string) => ({ exactAmount, taxableSupplyUnitId: `unit-${index}` });
+const netTax = (index: number, exactAmount: string) => ({
+  exactAmount,
+  taxableSupplyUnitId: TaxableSupplyUnitIdSchema.make(`unit-${index}`),
+});
 
 const grossShipping = (
   amount: string,

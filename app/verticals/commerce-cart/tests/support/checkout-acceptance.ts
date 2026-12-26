@@ -18,6 +18,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { PricingMaterialChangeClassificationSchema } from '@app/pricing-contracts/domain/material-change';
 import { PricingProposedTermsSnapshotSchema } from '@app/pricing-contracts/domain/price-reconfirmation';
+import { TaxableSupplyUnitIdSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-supply-unit';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { ConfigProvider, Context, Effect, Layer, Redacted, Schema } from 'effect';
@@ -235,7 +236,7 @@ export const grossPurchaseTax = (
   exactAmount: string,
   purchaseTaxTotal: string,
 ): PurchaseTaxPlan => ({
-  checkoutNetTax: [{ exactAmount, taxableSupplyUnitId: 'tax-unit:1' }],
+  checkoutNetTax: [{ exactAmount, taxableSupplyUnitId: TaxableSupplyUnitIdSchema.make('tax-unit:1') }],
   displayMode: 'GROSS',
   evidenceRef,
   purchaseTaxTotal,

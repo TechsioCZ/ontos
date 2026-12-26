@@ -13,6 +13,7 @@
  */
 import type { CheckoutChoices } from '@app/commerce-cart-contracts/domain/checkout';
 import { CartResourceIdSchema } from '@app/commerce-cart-contracts/resources/cart';
+import { TaxableSupplyUnitIdSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-supply-unit';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { Context, Effect, Match, Option, Schema } from 'effect';
@@ -101,7 +102,10 @@ const PurchaseTaxSchema = Schema.Struct({
   chargeRef: ref,
   /** For GROSS charges, TAX's unrounded NET contributions for this same selection, one per supply unit. */
   checkoutNetTax: Schema.optionalKey(
-    Schema.NonEmptyArray(Schema.Struct({ exactAmount: taxAmount, taxableSupplyUnitId: ref })),
+    Schema.Struct({
+      exactAmount: taxAmount,
+      taxableSupplyUnitId: TaxableSupplyUnitIdSchema.check(Schema.isMaxLength(300)),
+    }).pipe(Schema.NonEmptyArray),
   ),
   currencyCode: Schema.Literal('CZK'),
   displayMode: Schema.Literals(['GROSS', 'NET', 'NO_TAX_ADDED']),
