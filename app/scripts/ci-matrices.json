@@ -173,10 +173,7 @@
       "native-composition": true,
       "lanes": 1,
       "tasks": [
-        "./apps/shell-super-app#31/42",
-        "./apps/shell-super-app#12/42",
-        "./apps/shell-super-app#38/42",
-        "./apps/shell-super-app#6/42"
+        "./apps/shell-super-app#31/42"
       ]
     },
     {
@@ -187,7 +184,8 @@
       "tasks": [
         "./apps/shell-super-app#39/42",
         "./apps/shell-super-app#29/42",
-        "./apps/shell-super-app#41/42"
+        "./apps/shell-super-app#41/42",
+        "./apps/shell-super-app#12/42"
       ]
     },
     {
@@ -236,7 +234,9 @@
         "./apps/shell-super-app#23/42",
         "./apps/shell-super-app#34/42",
         "./apps/shell-super-app#40/42",
-        "./apps/shell-super-app#42/42"
+        "./apps/shell-super-app#42/42",
+        "./apps/shell-super-app#38/42",
+        "./apps/shell-super-app#6/42"
       ]
     },
     {

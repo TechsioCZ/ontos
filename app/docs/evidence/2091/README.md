@@ -7,11 +7,18 @@ reservation or order number follows from a Cart submission alone.
 
 ## Scope of the run
 
-The base is `main` at `74e1201b172dcc0e02aa07edd94141a929cf8869` plus the open
+The initial runs used `main` at `74e1201b172dcc0e02aa07edd94141a929cf8869` plus the
 [Cart prerequisite #2442](https://github.com/TechsioCZ/ontos/pull/2442) at
 `77b32f0592c1980f398800eb6fe823ab47a606d1`. The Checkout implementation was rebased onto this revision at
 `7c61ea3f2ee79ca9e3f9ba0c030ccf74e7bb1443`. Run locally on Linux with Node 26.13.1 and PostgreSQL 18.6, using the repository migrations,
 the restricted runtime role and disposable databases. No production service or vendor connection was used.
+
+Cart subsequently merged into `main` at `0d1ff9d5d82130955e9b951e2b8db958e7d83633`. The merged tree
+matched the final Cart branch at `d0e8b162a7`. Rebasing Checkout onto this merge preserved the tree
+tested in [run 51983732252](https://github.com/TechsioCZ/ontos/actions/runs/51983732252) at `3ecc602c`.
+That run did not pass the full gate. The B2B browser shard passed, then Owner Integration 8 reached the
+30-minute job limit while running the last of three additional shards. Those three shards now run on
+jobs 9 and 13. All 42 Shell shards remain scheduled exactly once with the same timeout.
 
 A PASS applies only to the behavior and boundary in its row. In the Cart acceptance tests
 [the harness](../../../verticals/commerce-cart/tests/support/checkout-acceptance.ts) scripts the upstream
