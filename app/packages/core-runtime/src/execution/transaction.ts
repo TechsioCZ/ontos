@@ -125,6 +125,17 @@ const lifetimeBoundExecutor = Effect.fn('KernelTransactions.lifetimeBoundExecuto
       notify: driverClient.notify,
       [PgClient.TypeId]: PgClient.TypeId,
       poolStats: driverClient.poolStats,
+      queryTextValues: (sql: string, params?: readonly unknown[]) =>
+        Effect.suspend(() => {
+          lifetime.assertLive();
+          return driverClient
+            .queryTextValues(sql, params)
+            .pipe(
+              Effect.updateContext((context: Context.Context<never>) =>
+                Context.add(context, driverClient.transactionService, open.value),
+              ),
+            );
+        }),
     }),
   );
   return yield* makeWithDefaults({ relations: coreRelations }).pipe(

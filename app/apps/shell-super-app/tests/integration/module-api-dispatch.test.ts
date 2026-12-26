@@ -129,17 +129,22 @@ it.effect('admits only the exact approved owner and its relative endpoint with q
 it.effect('removes Shell secrets and connection-specific headers while retaining governed owner headers', () =>
   Effect.gen(function* ownerHeaderBoundary() {
     const snapshot = yield* makeCompositionSnapshot([contract]);
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const b3 = '4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1-3ce929d0e0e47360';
     const request = new Request(requestFor(snapshot.composition.revision), {
       headers: {
         authorization: 'Bearer approved-owner-assertion',
+        b3,
         connection: 'keep-alive, x-owner-hop',
         cookie: 'shell-secret=must-stay-in-shell',
         host: 'shell.example',
         'idempotency-key': 'write-123',
         [MODULE_API_REVISION_HEADER]: snapshot.composition.revision,
         'proxy-authorization': 'private-proxy-secret',
+        traceparent,
         'x-correlation-id': 'owner-correlation',
         'x-owner-hop': 'private-hop-value',
+        'x-trace-id': 'owner-audit-id',
       },
     });
     const { forwardedRequest } = yield* admitModuleApiRequest(request, snapshot.composition);
@@ -151,7 +156,10 @@ it.effect('removes Shell secrets and connection-specific headers while retaining
     expect(forwardedRequest.headers.get('authorization')).toBe('Bearer approved-owner-assertion');
     expect(forwardedRequest.headers.get(MODULE_API_REVISION_HEADER)).toBe(snapshot.composition.revision);
     expect(forwardedRequest.headers.get('idempotency-key')).toBe('write-123');
+    expect(forwardedRequest.headers.get('traceparent')).toBe(traceparent);
+    expect(forwardedRequest.headers.get('b3')).toBe(b3);
     expect(forwardedRequest.headers.get('x-correlation-id')).toBe('owner-correlation');
+    expect(forwardedRequest.headers.get('x-trace-id')).toBe('owner-audit-id');
   }),
 );
 

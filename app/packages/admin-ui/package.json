@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@app/core-runtime": "catalog:",
-    "effect": "4.1.4"
+    "effect": "4.2.2"
   },
   "peerDependencies": {
     "@techsio/ui-kit": "catalog:",
@@ -36,7 +36,7 @@
     "@techsio/ui-kit": "catalog:",
     "@testing-library/react": "16.3.2",
     "@types/node": "^26.4.1",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "effect-rstest": "1.0.0",
     "happy-dom": "21.0.4",

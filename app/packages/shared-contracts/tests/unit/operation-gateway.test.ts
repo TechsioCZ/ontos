@@ -66,6 +66,28 @@ it.effect('acquires one audience-scoped assertion and forwards options unchanged
   }),
 );
 
+it.effect('keeps issuance and the owner attempt in the same invocation span', () =>
+  Effect.gen(function* traceInvocation() {
+    yield* pinDocumentCompositionRevision(compositionRevision);
+    const issuedIn: string[] = [];
+    const gateway = makeOperationGateway(audience, () =>
+      Effect.currentSpan.pipe(
+        Effect.map((span) => {
+          issuedIn.push(span.spanId);
+          return { ...approvedTarget, expiresAt: 1_700_000_300, token: 'test-token' };
+        }),
+        Effect.orDie,
+      ),
+    );
+    const call = gateway.invoke(() => Effect.currentSpan);
+    const first = yield* call;
+    const second = yield* call;
+    expect(issuedIn).toEqual([first.spanId, second.spanId]);
+    expect(first.spanId).not.toBe(second.spanId);
+    expect(first.name).toBe('OperationGateway.invoke');
+  }),
+);
+
 it.effect('acquires a fresh assertion whenever an invocation Effect is executed', () =>
   Effect.gen(function* freshAssertionEffect() {
     yield* pinDocumentCompositionRevision(compositionRevision);

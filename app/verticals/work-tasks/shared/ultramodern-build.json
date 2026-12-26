@@ -8,8 +8,8 @@
     "sourceRevision": "workspace",
     "unitId": "app/work-tasks",
     "version": "0.1.0",
-    "buildMarker": "9f68a0aae6960e9a",
-    "build": "9f68a0aae6960e9a"
+    "buildMarker": "3be89f5385412195",
+    "build": "3be89f5385412195"
   },
   "kind": "ultramodern-build-artifact",
   "schemaVersion": 2,
@@ -23,8 +23,8 @@
       "sourceRevision": "workspace",
       "unitId": "app/work-tasks",
       "version": "0.1.0",
-      "buildMarker": "9f68a0aae6960e9a",
-      "build": "9f68a0aae6960e9a",
+      "buildMarker": "3be89f5385412195",
+      "build": "3be89f5385412195",
       "surface": "api"
     },
     "ui": {
@@ -36,15 +36,15 @@
       "sourceRevision": "workspace",
       "unitId": "app/work-tasks",
       "version": "0.1.0",
-      "buildMarker": "9f68a0aae6960e9a",
-      "build": "9f68a0aae6960e9a",
+      "buildMarker": "3be89f5385412195",
+      "build": "3be89f5385412195",
       "surface": "ui",
       "rendererIdentity": {
         "renderer": "react",
         "appId": "work-tasks",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "9f68a0aae6960e9a"
+        "buildId": "3be89f5385412195"
       },
       "rendererProfile": {
         "renderer": "react",
@@ -59,9 +59,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {

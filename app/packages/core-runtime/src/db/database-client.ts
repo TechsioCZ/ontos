@@ -1,5 +1,5 @@
 import { PgClient } from '@effect/sql-pg';
-import { Context, Data, Duration, Effect, HashMap, Layer, Predicate, RcMap } from 'effect';
+import { Context, Data, Duration, Effect, HashMap, Layer, Option, Predicate, RcMap } from 'effect';
 import type { Redacted, Scope } from 'effect';
 import type { Reactivity } from 'effect/reactivity';
 import { SqlClient, SqlError } from 'effect/sql';
@@ -111,7 +111,7 @@ const commitUnlessAborted = (connection: SqlConnection.Connection) =>
  * connection instead of joining that transaction, and transaction-scoped settings never cross clients. Statements,
  * transactions, and `reserve` all take an exclusive session from the shared pool for their duration.
  *
- * The @effect/sql-pg 4.1.4 package has no public PgClient constructor over an existing PgPool or SqlConnection acquirer.
+ * The native driver has no public PgClient constructor over an existing pool or SqlConnection acquirer.
  * SqlClient.make is the public seam for a separate transaction identity. Only PostgreSQL transaction controls and
  * tracing attributes are supplied here; the native client owns connections, protocol, codecs, JSON and notifications.
  * The COMMIT check is necessary because PostgreSQL reports ROLLBACK, not an error, after an ignored statement error.
@@ -161,6 +161,16 @@ const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
     notify: pool.notify,
     [PgClient.TypeId]: PgClient.TypeId,
     poolStats: pool.poolStats,
+    queryTextValues: (sql: string, params?: readonly unknown[]) =>
+      pool.queryTextValues(sql, params).pipe(
+        Effect.updateContext((context: Context.Context<never>) => {
+          // The native query reads the pool's transaction service. Route it using this owner's transaction instead.
+          const transaction = Context.getOption(context, client.transactionService);
+          return Option.isSome(transaction)
+            ? Context.add(context, pool.transactionService, transaction.value)
+            : Context.omit(pool.transactionService)(context);
+        }),
+      ),
   });
   return pgClient;
 });

@@ -1,3 +1,4 @@
+import workspacePackage from '../../package.json' with { type: 'json' };
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -143,7 +144,7 @@ it.live('admits the pinned native crypto entry without admitting neighboring Eff
     yield* Effect.tryPromise(() =>
       writeFile(
         path.join(root, 'packages/core-runtime/package.json'),
-        JSON.stringify({ dependencies: { effect: '4.1.4' } }),
+        JSON.stringify({ dependencies: { effect: workspacePackage.devDependencies.effect } }),
       ),
     );
     const file = path.join(sourceDirectory, 'crypto.ts');

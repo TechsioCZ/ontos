@@ -551,16 +551,8 @@ const collectSourceFiles = Effect.fn('qualityAudit.collectSourceFiles')(function
       'Choose an output directory outside configured source roots, such as .codex/reports/quality-audit',
     );
   }
-  const groups = yield* Effect.forEach(
-    scope.patterns,
-    (pattern) =>
-      fs.glob(pattern, {
-        exclude: scope.exclude,
-        root,
-      }),
-    { concurrency: 'unbounded' },
-  );
-  const files = EffectArray.sort([...new Set(groups.flat())], Order.String);
+  const selection = [...scope.patterns, ...scope.exclude.map((pattern) => `!${pattern}`)];
+  const files = EffectArray.sort(yield* fs.glob(selection, { root }), Order.String);
   yield* nonempty(files.length, 'Source inventory');
   return files;
 });

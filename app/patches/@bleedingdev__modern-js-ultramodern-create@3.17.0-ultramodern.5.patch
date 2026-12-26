@@ -1,0 +1,116 @@
+diff --git a/dist/cjs/ultramodern-workspace/tooling-support.cjs b/dist/cjs/ultramodern-workspace/tooling-support.cjs
+--- a/dist/cjs/ultramodern-workspace/tooling-support.cjs
++++ b/dist/cjs/ultramodern-workspace/tooling-support.cjs
+@@ -52,4 +52,5 @@
+ const external_package_source_cjs_namespaceObject = require("./package-source.cjs");
+ const external_types_cjs_namespaceObject = require("./types.cjs");
++const { EFFECT_VERSION } = require("./versions.cjs");
+ function requests(value) {
+     if (void 0 === value) return {};
+@@ -127,5 +128,5 @@
+         if (manifest) {
+             for (const [peer, request] of Object.entries(manifest.peerDependencies))if (Object.hasOwn(support.packages, peer)) Object.assign(hosts, (0, external_package_source_cjs_namespaceObject.selectSupportRequests)({
+-                [peer]: request
++                [peer]: peer === '@effect/opentelemetry' && request === '4.2.1' ? EFFECT_VERSION : request
+             }, support));
+             queue.push(...Object.keys({
+diff --git a/dist/cjs/ultramodern-workspace/versions.cjs b/dist/cjs/ultramodern-workspace/versions.cjs
+--- a/dist/cjs/ultramodern-workspace/versions.cjs
++++ b/dist/cjs/ultramodern-workspace/versions.cjs
+@@ -43,5 +43,5 @@
+ const TAILWIND_VERSION = '4.3.5';
+ const RSBUILD_PLUGIN_TAILWINDCSS_VERSION = '2.0.5';
+-const EFFECT_VERSION = '4.2.1';
++const EFFECT_VERSION = '4.2.2';
+ const EFFECT_TSGO_VERSION = '0.78.0';
+ const TSRS_VERSION = '7.1.0-rc.3';
+diff --git a/dist/esm/ultramodern-workspace/tooling-support.js b/dist/esm/ultramodern-workspace/tooling-support.js
+--- a/dist/esm/ultramodern-workspace/tooling-support.js
++++ b/dist/esm/ultramodern-workspace/tooling-support.js
+@@ -7,4 +7,5 @@
+ import { NATIVE_ROUTER_CORE, selectNativeCoreRequest, selectSupportRequests } from "./package-source.js";
+ import { isRecord } from "./types.js";
++import { EFFECT_VERSION } from "./versions.js";
+ function requests(value) {
+     if (void 0 === value) return {};
+@@ -82,5 +83,5 @@
+         if (manifest) {
+             for (const [peer, request] of Object.entries(manifest.peerDependencies))if (Object.hasOwn(support.packages, peer)) Object.assign(hosts, selectSupportRequests({
+-                [peer]: request
++                [peer]: peer === '@effect/opentelemetry' && request === '4.2.1' ? EFFECT_VERSION : request
+             }, support));
+             queue.push(...Object.keys({
+diff --git a/dist/esm/ultramodern-workspace/versions.js b/dist/esm/ultramodern-workspace/versions.js
+--- a/dist/esm/ultramodern-workspace/versions.js
++++ b/dist/esm/ultramodern-workspace/versions.js
+@@ -14,5 +14,5 @@
+ const TAILWIND_VERSION = '4.3.5';
+ const RSBUILD_PLUGIN_TAILWINDCSS_VERSION = '2.0.5';
+-const EFFECT_VERSION = '4.2.1';
++const EFFECT_VERSION = '4.2.2';
+ const EFFECT_TSGO_VERSION = '0.78.0';
+ const TSRS_VERSION = '7.1.0-rc.3';
+diff --git a/dist/esm-node/ultramodern-workspace/tooling-support.js b/dist/esm-node/ultramodern-workspace/tooling-support.js
+--- a/dist/esm-node/ultramodern-workspace/tooling-support.js
++++ b/dist/esm-node/ultramodern-workspace/tooling-support.js
+@@ -8,4 +8,5 @@
+ import { NATIVE_ROUTER_CORE, selectNativeCoreRequest, selectSupportRequests } from "./package-source.js";
+ import { isRecord } from "./types.js";
++import { EFFECT_VERSION } from "./versions.js";
+ function requests(value) {
+     if (void 0 === value) return {};
+@@ -83,5 +84,5 @@
+         if (manifest) {
+             for (const [peer, request] of Object.entries(manifest.peerDependencies))if (Object.hasOwn(support.packages, peer)) Object.assign(hosts, selectSupportRequests({
+-                [peer]: request
++                [peer]: peer === '@effect/opentelemetry' && request === '4.2.1' ? EFFECT_VERSION : request
+             }, support));
+             queue.push(...Object.keys({
+diff --git a/dist/esm-node/ultramodern-workspace/versions.js b/dist/esm-node/ultramodern-workspace/versions.js
+--- a/dist/esm-node/ultramodern-workspace/versions.js
++++ b/dist/esm-node/ultramodern-workspace/versions.js
+@@ -15,5 +15,5 @@
+ const TAILWIND_VERSION = '4.3.5';
+ const RSBUILD_PLUGIN_TAILWINDCSS_VERSION = '2.0.5';
+-const EFFECT_VERSION = '4.2.1';
++const EFFECT_VERSION = '4.2.2';
+ const EFFECT_TSGO_VERSION = '0.78.0';
+ const TSRS_VERSION = '7.1.0-rc.3';
+diff --git a/dist/types/ultramodern-workspace/policy.d.ts b/dist/types/ultramodern-workspace/policy.d.ts
+--- a/dist/types/ultramodern-workspace/policy.d.ts
++++ b/dist/types/ultramodern-workspace/policy.d.ts
+@@ -29,6 +29,6 @@
+         };
+         readonly bffEffectDependencies: {
+-            readonly '@effect/opentelemetry': "4.2.1";
+-            readonly effect: "4.2.1";
++            readonly '@effect/opentelemetry': "4.2.2";
++            readonly effect: "4.2.2";
+         };
+         readonly appDevDependencies: {
+@@ -123,5 +123,5 @@
+             readonly allowedVersions: {
+                 readonly react: '>=19.0.0';
+-                readonly '@effect/vitest>effect': "4.2.1";
++                readonly '@effect/vitest>effect': "4.2.2";
+             };
+         };
+diff --git a/dist/types/ultramodern-workspace/versions.d.ts b/dist/types/ultramodern-workspace/versions.d.ts
+--- a/dist/types/ultramodern-workspace/versions.d.ts
++++ b/dist/types/ultramodern-workspace/versions.d.ts
+@@ -19,5 +19,5 @@
+ export declare const TAILWIND_VERSION = "4.3.5";
+ export declare const RSBUILD_PLUGIN_TAILWINDCSS_VERSION = "2.0.5";
+-export declare const EFFECT_VERSION = "4.2.1";
++export declare const EFFECT_VERSION = "4.2.2";
+ export declare const EFFECT_TSGO_VERSION = "0.78.0";
+ export declare const TSRS_VERSION = "7.1.0-rc.3";
+@@ -61,6 +61,6 @@
+     };
+     readonly bffEffectDependencies: {
+-        readonly '@effect/opentelemetry': "4.2.1";
+-        readonly effect: "4.2.1";
++        readonly '@effect/opentelemetry': "4.2.2";
++        readonly effect: "4.2.2";
+     };
+     readonly appDevDependencies: {

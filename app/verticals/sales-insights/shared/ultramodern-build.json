@@ -8,8 +8,8 @@
     "sourceRevision": "workspace",
     "unitId": "app/sales-insights",
     "version": "0.1.0",
-    "buildMarker": "5dd3877690ae4072",
-    "build": "5dd3877690ae4072"
+    "buildMarker": "83c15f76da0c952a",
+    "build": "83c15f76da0c952a"
   },
   "kind": "ultramodern-build-artifact",
   "schemaVersion": 2,
@@ -23,8 +23,8 @@
       "sourceRevision": "workspace",
       "unitId": "app/sales-insights",
       "version": "0.1.0",
-      "buildMarker": "5dd3877690ae4072",
-      "build": "5dd3877690ae4072",
+      "buildMarker": "83c15f76da0c952a",
+      "build": "83c15f76da0c952a",
       "surface": "api"
     },
     "ui": {
@@ -36,15 +36,15 @@
       "sourceRevision": "workspace",
       "unitId": "app/sales-insights",
       "version": "0.1.0",
-      "buildMarker": "5dd3877690ae4072",
-      "build": "5dd3877690ae4072",
+      "buildMarker": "83c15f76da0c952a",
+      "build": "83c15f76da0c952a",
       "surface": "ui",
       "rendererIdentity": {
         "renderer": "react",
         "appId": "sales-insights",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "5dd3877690ae4072"
+        "buildId": "83c15f76da0c952a"
       },
       "rendererProfile": {
         "renderer": "react",
@@ -59,9 +59,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {

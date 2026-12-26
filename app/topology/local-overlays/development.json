@@ -114,7 +114,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/party-registry",
-        "buildMarker": "19c1c4375b709fbd"
+        "buildMarker": "630b2a1fd758a02d"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -156,7 +156,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/party-registry",
-          "buildMarker": "19c1c4375b709fbd"
+          "buildMarker": "630b2a1fd758a02d"
         }
       }
     },
@@ -277,7 +277,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/commerce-market-catalog",
-        "buildMarker": "fabda984825d2c66"
+        "buildMarker": "88750b39ddb7670e"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -319,7 +319,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/commerce-market-catalog",
-          "buildMarker": "fabda984825d2c66"
+          "buildMarker": "88750b39ddb7670e"
         }
       }
     },
@@ -328,7 +328,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/catalog",
-        "buildMarker": "04e081c896c7c0f0"
+        "buildMarker": "bcab59aa51dbdda7"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -370,7 +370,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/catalog",
-          "buildMarker": "04e081c896c7c0f0"
+          "buildMarker": "bcab59aa51dbdda7"
         }
       }
     },
@@ -523,7 +523,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/inventory",
-        "buildMarker": "39aaf12c98058ad9"
+        "buildMarker": "9423a6f2cf9439d7"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -565,7 +565,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/inventory",
-          "buildMarker": "39aaf12c98058ad9"
+          "buildMarker": "9423a6f2cf9439d7"
         }
       }
     },
@@ -574,7 +574,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/assortment",
-        "buildMarker": "a6595e1d48e6edfd"
+        "buildMarker": "1cc6abc33a2c96ea"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -616,7 +616,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/assortment",
-          "buildMarker": "a6595e1d48e6edfd"
+          "buildMarker": "1cc6abc33a2c96ea"
         }
       }
     },
@@ -721,7 +721,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/privacy",
-        "buildMarker": "403e7ec6d8b58d6b"
+        "buildMarker": "ef3a272cf328939c"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -763,7 +763,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/privacy",
-          "buildMarker": "403e7ec6d8b58d6b"
+          "buildMarker": "ef3a272cf328939c"
         }
       }
     },
@@ -772,7 +772,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/projects",
-        "buildMarker": "2ee91c84d7315283"
+        "buildMarker": "a139fc804f5af8c7"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -814,7 +814,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/projects",
-          "buildMarker": "2ee91c84d7315283"
+          "buildMarker": "a139fc804f5af8c7"
         }
       }
     },
@@ -919,7 +919,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/property-portfolio",
-        "buildMarker": "3fc5eaec426759ae"
+        "buildMarker": "1266937ed198349d"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -961,7 +961,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/property-portfolio",
-          "buildMarker": "3fc5eaec426759ae"
+          "buildMarker": "1266937ed198349d"
         }
       }
     },
@@ -970,7 +970,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/property-leasing",
-        "buildMarker": "066f5a46adb505e8"
+        "buildMarker": "f45dbbc005a3e56e"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1012,7 +1012,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/property-leasing",
-          "buildMarker": "066f5a46adb505e8"
+          "buildMarker": "f45dbbc005a3e56e"
         }
       }
     },
@@ -1021,7 +1021,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/legal-agreements",
-        "buildMarker": "78087f76b31266d7"
+        "buildMarker": "e8abfb76a6b22e44"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1063,7 +1063,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/legal-agreements",
-          "buildMarker": "78087f76b31266d7"
+          "buildMarker": "e8abfb76a6b22e44"
         }
       }
     },
@@ -1072,7 +1072,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/work-tasks",
-        "buildMarker": "9f68a0aae6960e9a"
+        "buildMarker": "3be89f5385412195"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1114,7 +1114,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/work-tasks",
-          "buildMarker": "9f68a0aae6960e9a"
+          "buildMarker": "3be89f5385412195"
         }
       }
     },
@@ -1123,7 +1123,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/workforce",
-        "buildMarker": "453aaf38e287b2d1"
+        "buildMarker": "cb17afb8b814d24d"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1165,7 +1165,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/workforce",
-          "buildMarker": "453aaf38e287b2d1"
+          "buildMarker": "cb17afb8b814d24d"
         }
       }
     },
@@ -1174,7 +1174,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/tagging",
-        "buildMarker": "d72326cb310641e4"
+        "buildMarker": "e320e660010f1166"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1216,7 +1216,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/tagging",
-          "buildMarker": "d72326cb310641e4"
+          "buildMarker": "e320e660010f1166"
         }
       }
     },
@@ -1225,7 +1225,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/sales-pipeline",
-        "buildMarker": "8746aeb3388b636d"
+        "buildMarker": "c37ad2adc8e50715"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1267,7 +1267,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/sales-pipeline",
-          "buildMarker": "8746aeb3388b636d"
+          "buildMarker": "c37ad2adc8e50715"
         }
       }
     },
@@ -1276,7 +1276,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/merchandise",
-        "buildMarker": "8a0f9dc06cbc3142"
+        "buildMarker": "8075d76f125b16bf"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1318,7 +1318,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/merchandise",
-          "buildMarker": "8a0f9dc06cbc3142"
+          "buildMarker": "8075d76f125b16bf"
         }
       }
     },
@@ -1327,7 +1327,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/sales-insights",
-        "buildMarker": "5dd3877690ae4072"
+        "buildMarker": "83c15f76da0c952a"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1369,7 +1369,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/sales-insights",
-          "buildMarker": "5dd3877690ae4072"
+          "buildMarker": "83c15f76da0c952a"
         }
       }
     },
@@ -1378,7 +1378,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/finance-billing",
-        "buildMarker": "ca8b4f88d7ada6e6"
+        "buildMarker": "cf26807258680509"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1420,7 +1420,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/finance-billing",
-          "buildMarker": "ca8b4f88d7ada6e6"
+          "buildMarker": "cf26807258680509"
         }
       }
     },
@@ -1429,7 +1429,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/crm-activities",
-        "buildMarker": "2c525f83c1ac16d3"
+        "buildMarker": "fd7dffd7bea035c6"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1471,7 +1471,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/crm-activities",
-          "buildMarker": "2c525f83c1ac16d3"
+          "buildMarker": "fd7dffd7bea035c6"
         }
       }
     },
@@ -1480,7 +1480,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/facility-operations",
-        "buildMarker": "bb67cbda1e9d603c"
+        "buildMarker": "f7379777d7e7e135"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1522,7 +1522,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/facility-operations",
-          "buildMarker": "bb67cbda1e9d603c"
+          "buildMarker": "f7379777d7e7e135"
         }
       }
     },
@@ -1531,7 +1531,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/crm",
-        "buildMarker": "544f65832acc6543"
+        "buildMarker": "dede22b576df77de"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1573,7 +1573,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/crm",
-          "buildMarker": "544f65832acc6543"
+          "buildMarker": "dede22b576df77de"
         }
       }
     },
@@ -1678,7 +1678,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/symmy-integration",
-        "buildMarker": "2e700e372d030bd0"
+        "buildMarker": "85697f8c2298267e"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1720,7 +1720,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/symmy-integration",
-          "buildMarker": "2e700e372d030bd0"
+          "buildMarker": "85697f8c2298267e"
         }
       }
     },
@@ -1825,7 +1825,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/content",
-        "buildMarker": "bc6b1024daa8d508"
+        "buildMarker": "eef08307d3e6422d"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -1864,7 +1864,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/content",
-          "buildMarker": "bc6b1024daa8d508"
+          "buildMarker": "eef08307d3e6422d"
         }
       }
     },
@@ -1969,7 +1969,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/delivery",
-        "buildMarker": "64946c479b24e460"
+        "buildMarker": "367ad245fd01884b"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -2011,7 +2011,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/delivery",
-          "buildMarker": "64946c479b24e460"
+          "buildMarker": "367ad245fd01884b"
         }
       }
     }

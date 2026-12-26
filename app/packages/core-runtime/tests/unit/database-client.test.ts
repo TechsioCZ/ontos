@@ -1,6 +1,19 @@
 import { NodeSocketServer } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { ConfigProvider, Context, Deferred, Effect, Exit, Fiber, Latch, Layer, Option, Redacted, Scope } from 'effect';
+import {
+  Cause,
+  ConfigProvider,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Latch,
+  Layer,
+  Option,
+  Redacted,
+  Scope,
+} from 'effect';
 import { NetAddress } from 'effect/net';
 import { Socket } from 'effect/socket';
 import { Reactivity } from 'effect/reactivity';
@@ -9,6 +22,11 @@ import { expect, it } from 'effect-rstest';
 import { guardedPgClientLayer } from '../../src/db/client.ts';
 import { DatabasePoolRegistryLive, DatabasePools, openDatabaseClient } from '../../src/db/database-client.ts';
 import { DATABASE_POOLS, configureDatabasePool } from '../../src/db/pool-configuration.ts';
+import {
+  IoInsideDatabaseTransaction,
+  guardPoolAcquisition,
+  insideDatabaseTransaction,
+} from '../../src/db/transaction-io-guard.ts';
 
 /** One physical backend session the fake server accepted. */
 interface FakeSession {
@@ -429,6 +447,42 @@ it.live('keeps each owner client in its own transactions on the shared pool', ()
     const aborted = yield* Effect.exit(crm.withTransaction(Effect.ignore(query(crm, 'select fail'))));
     expect(Exit.isFailure(aborted)).toBe(true);
     expect(Option.getOrThrow(Exit.findErrorOption(aborted))).toMatchObject({ reason: { operation: 'commit' } });
+  }).pipe(Effect.scoped, sharedPools),
+);
+
+it.live('routes raw text queries through the owning transaction and guards other checkouts', () =>
+  Effect.gen(function* rawTextTransaction() {
+    const fake = yield* fakePostgres;
+    const scope = yield* Effect.scope;
+    const url = fake.url('ontos_runtime');
+    const crm = guardPoolAcquisition(yield* ownerClient(url, scope));
+    const redemption = guardPoolAcquisition(yield* ownerClient(url, scope));
+
+    yield* crm.withTransaction(
+      Effect.gen(function* rawTextQueries() {
+        const own = yield* crm.queryTextValues('select 1 as own_text').pipe(insideDatabaseTransaction('test.raw-text'));
+        expect(own).toMatchObject({ fields: [], values: [] });
+
+        const outside = yield* redemption.queryTextValues('select 1 as other_text');
+        expect(outside).toMatchObject({ fields: [], values: [] });
+
+        const blocked = yield* redemption
+          .queryTextValues('select 1 as blocked_text')
+          .pipe(insideDatabaseTransaction('test.raw-text'), Effect.exit);
+        const defect = Exit.isFailure(blocked) && Cause.squash(blocked.cause);
+        expect(defect).toBeInstanceOf(IoInsideDatabaseTransaction);
+        expect(defect).toMatchObject({
+          io: 'pool-acquisition',
+          operationKey: 'test.raw-text',
+        });
+      }),
+    );
+
+    const [transaction] = sessionRunning(fake, 'select 1 as own_text');
+    const [autocommit] = sessionRunning(fake, 'select 1 as other_text');
+    expect(transaction?.statements).toEqual(['BEGIN', 'select 1 as own_text', 'COMMIT']);
+    expect(autocommit?.statements).toEqual(['select 1 as other_text']);
+    expect(sessionRunning(fake, 'select 1 as blocked_text')).toEqual([]);
   }).pipe(Effect.scoped, sharedPools),
 );
 

@@ -40,7 +40,7 @@
   "dependencies": {
     "@app/core-runtime": "workspace:*",
     "@app/shared-contracts": "workspace:*",
-    "effect": "4.1.4",
+    "effect": "4.2.2",
     "@app/consent-authority-contracts": "workspace:*"
   },
   "devDependencies": {

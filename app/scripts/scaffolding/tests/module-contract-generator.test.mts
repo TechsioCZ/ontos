@@ -1,3 +1,4 @@
+import workspacePackage from '../../../package.json' with { type: 'json' };
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -991,7 +992,7 @@ it.live(
         );
         expect(packageJson.dependencies).toEqual({
           '@app/core-runtime': 'workspace:*',
-          '@effect/platform-node': '4.1.4',
+          '@effect/platform-node': workspacePackage.devDependencies['@effect/platform-node'],
           zeta: '1.0.0',
         });
         expect(packageJson.exports).toEqual({ '.': './src/index.ts' });

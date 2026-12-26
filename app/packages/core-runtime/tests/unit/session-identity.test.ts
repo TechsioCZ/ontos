@@ -98,6 +98,7 @@ it.effect('every way of running a statement confirms the session role first', ()
     const executions = {
       direct: (client: PgClient.PgClient) => client.unsafe('select 1'),
       raw: (client: PgClient.PgClient) => client.unsafe('select 1').raw,
+      rawText: (client: PgClient.PgClient) => client.queryTextValues('select 1'),
       stream: (client: PgClient.PgClient) => Stream.runCollect(client.unsafe('select 1').stream),
       unprepared: (client: PgClient.PgClient) => client.unsafe('select 1').unprepared,
       values: (client: PgClient.PgClient) => client.unsafe('select 1').values,

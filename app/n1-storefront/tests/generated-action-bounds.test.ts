@@ -148,10 +148,11 @@ describe("generated Actions use the native owner transport bounds", () => {
             calls.push(new Request(input, init));
             return streamed(JSON.stringify(action.reply)).response;
           };
-          const reply = yield* run(
-            withOwnerOperation(action.invoke()).pipe(Effect.withSpan("generated-action-test")),
-            fetch,
-          );
+          const [parent, reply] = yield* Effect.gen(function* tracedAction() {
+            const span = yield* Effect.currentSpan;
+            const result = yield* run(withOwnerOperation(action.invoke()), fetch);
+            return [span, result] as const;
+          }).pipe(Effect.withSpan("generated-action-test"));
           expect(reply).toEqual(action.reply);
           expect(calls).toHaveLength(1);
           const [request] = calls;
@@ -166,7 +167,14 @@ describe("generated Actions use the native owner transport bounds", () => {
           expect(request.headers.get("x-ontos-composition-revision")).toBe(
             options.compositionRevision,
           );
-          expect(request.headers.get("traceparent")).toBeNull();
+          const parts = request.headers.get("traceparent")?.split("-");
+          expect(parts).toEqual([
+            "00",
+            parent.traceId,
+            expect.stringMatching(/^[a-f0-9]{16}$/u),
+            "01",
+          ]);
+          expect(parts?.[2]).not.toBe(parent.spanId);
           expect(request.headers.get("x-api-key")).toBeNull();
         }),
     );
