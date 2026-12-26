@@ -82,6 +82,14 @@ export interface WorkspaceGlob {
   readonly glob: string;
 }
 
+const RETAIL_DISCOVERY_TASKS = new Set([
+  'root:scripts/integration/commerce-search-discovery.test.mts',
+  'root:scripts/integration/commerce-search-discovery-layering.test.mts',
+  'root:scripts/integration/commerce-search-discovery-links-units.test.mts',
+  'root:scripts/integration/commerce-search-discovery-notices.test.mts',
+  'root:scripts/integration/commerce-search-metrics.test.mts',
+]);
+
 const SHELL_DIRECTORY = 'apps/shell-super-app';
 /** The browser suite also runs the storefront project of the Shell's tests against this application. */
 const STOREFRONT_REFERENCE_DIRECTORY = 'apps/storefront-reference';
@@ -389,10 +397,7 @@ export const planCiChecks = (input: {
     const proofAffected = entry['proof-packages']?.some((name) => affectedNames.has(name)) === true;
     const tasks = (entry.tasks ?? []).filter((task) => {
       // Native discovery loads published bundles outside the root dependency graph.
-      if (
-        task === 'root:scripts/integration/commerce-search-discovery.test.mts' ||
-        task === 'root:scripts/integration/commerce-search-metrics.test.mts'
-      ) {
+      if (RETAIL_DISCOVERY_TASKS.has(task)) {
         return (
           discoveryAffected || ['availability', 'inventory', 'pricing', 'price-group-catalog'].some(verticalAffected)
         );
