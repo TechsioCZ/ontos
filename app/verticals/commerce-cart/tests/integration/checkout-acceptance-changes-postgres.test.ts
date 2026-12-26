@@ -418,8 +418,7 @@ it.live(
       );
       expect(recovered).toMatchObject({ canSubmit: true, choices: completeChoices, problems: [] });
 
-      // TAX stated nothing for the whole purchase with the chosen delivery (#2132/#2133): the GROSS owner amounts may be
-      // shown, but no Purchase Tax Total is invented and the purchase is not sendable.
+      // No whole-purchase TAX proof for this delivery. Withhold the total and keep the Cart open.
       const otherScope = w.guestScope();
       const otherCart = yield* w.openCart(guestActor, otherScope);
       const withoutProof: ChoiceOwnersPlan = { ...all, delivery: { minor: 9900 } };
@@ -434,7 +433,7 @@ it.live(
       );
       expect(unproved).toMatchObject({ canSubmit: false, choices: completeChoices });
       expect(unproved.problems).toContainEqual({ field: 'terms', reason: 'UNAVAILABLE' });
-      expect(unproved.terms).not.toHaveProperty('tax');
+      expect(unproved.terms).toBeUndefined();
       const notSent = yield* w.checkout({
         actor: guestActor,
         authority: { checkoutSubmission: true },
