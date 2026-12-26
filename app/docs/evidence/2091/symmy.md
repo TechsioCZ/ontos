@@ -6,6 +6,22 @@
 The [current customer batch schema](../../../apps/shell-super-app/api/symmy/customers-batch-request-contract.ts)
 accepts no such field. A tax identifier cannot establish whether a company pays VAT.
 
+## Check of the working AKROS demo
+
+On 26 December 2026 we checked `demo/sales-crm` at `173e7b03e650b8ad6f575342dc3ad94d8836ecad`.
+Its [customer batch schema](https://github.com/TechsioCZ/ontos/blob/173e7b03e650b8ad6f575342dc3ad94d8836ecad/app/apps/shell-super-app/api/symmy/customers-batch-request-contract.ts#L24-L82)
+accepts customer IDs, contact and address data, dealer discounts and official identifiers.
+The [organization examples](https://github.com/TechsioCZ/ontos/blob/173e7b03e650b8ad6f575342dc3ad94d8836ecad/app/verticals/symmy-integration/tests/unit/customer-intake-documented-customers.test.ts#L85-L101)
+include IČO and DIČ. Neither the examples nor the [customer export](https://github.com/TechsioCZ/ontos/blob/173e7b03e650b8ad6f575342dc3ad94d8836ecad/app/apps/shell-super-app/api/symmy/customer-export-public-contract.ts#L7-L39)
+state whether the buyer pays VAT. The [VAT import fixture](https://github.com/TechsioCZ/ontos/blob/173e7b03e650b8ad6f575342dc3ad94d8836ecad/app/scripts/integration/symmy-c14-tax-owner-conformance.test.mts#L30-L43)
+declares the seller's regime and uses an internal test issuer.
+
+The [customer plan](https://github.com/TechsioCZ/ontos/blob/173e7b03e650b8ad6f575342dc3ad94d8836ecad/app/verticals/symmy-integration/src/persistence/symmy-customer-plan.ts#L569-L591)
+already resolves an enrolled source and legal entity. It orders profile assertions by the time OntOS received
+the batch and derives a revision from the idempotency key. A delayed older declaration with a distinct key
+could arrive last. Neither value establishes when an ERP VAT declaration took effect or which correction
+supersedes it. We found no vendor-confirmed buyer status payload or omission and clearing rules in this branch.
+
 ## Verified behavior
 
 The [import planner tests](../../../verticals/symmy-integration/tests/unit/symmy-customer-plan.test.ts)
