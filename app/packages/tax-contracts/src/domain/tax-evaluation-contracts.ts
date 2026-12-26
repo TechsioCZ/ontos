@@ -47,7 +47,7 @@ const SetSupplyMeaningDeclarationSchema = Schema.Struct({
  * relates to; TAX derives the gross line-value weights itself (PO decision D3 on #907). Effect `Struct` decoding
  * ignores excess keys, so a caller that still sends the old `allocationWeights` has it dropped, never applied.
  */
-const ShippingEvaluationInputSchema = Schema.Struct({
+export const ShippingEvaluationInputSchema = Schema.Struct({
   affectedOccurrenceIds: Schema.NonEmptyArray(PurchaseDemandOccurrenceIdSchema).check(
     distinctBy((occurrenceId: string) => occurrenceId, 'Each affected occurrence appears once'),
   ),

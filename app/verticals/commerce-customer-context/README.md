@@ -393,6 +393,12 @@ Retail permissions are explicit grants on one Retail Portal Profile Binding (#32
   that existed before holds neither until an administrator grants it, one code at a time. The migration writes no
   grant row. `counterparty.cart.read` (#1933) is a new code of the Counterparty catalog and is granted only explicitly
   or by the reviewed Buyer group at the time of a grant; `counterparty.purchase.prepare` keeps its meaning.
+- Catalog revision `retail-portal-permission-catalog.v3` (`20261226151123_retail-purchase-submit-permission-code`) adds
+  `retail.purchase.submit`, the submit permission of Checkout (#2113), to the Self-Service set. A Binding enrolled after
+  it gets it with its other Self-Service grants (recorded as v3), so a properly enrolled Retail Customer can order without
+  an administrator. A Binding that existed before holds it only once an administrator grants it; the migration writes no
+  grant row. The successor of a retired Binding gets only the codes its predecessor still held, so an explicitly revoked
+  submit code stays revoked. Read, prepare and submit stay three separate codes.
 - While releases overlap, or after the application is rolled back, the older release reads authorization only for a
   Binding that holds exactly the Self-Service set. For any other Binding it is given none, so it refuses every
   permission-gated operation of that Binding rather than allowing a revoked code. It cannot grant or revoke.
@@ -469,6 +475,13 @@ that the final candidate names that buyer and that the request equals Cart's imm
   requirement toward the Market Catalog, a new admission): production answers `MARKET_UNVERIFIABLE`, never a positive
   result, so every issue and verify is `UNAVAILABLE` until that is admitted. Nothing calls these Reads yet: Cart reaching
   them needs a Cart-to-Customer-Context admission that is not added here.
+- **Checkout authority** (E33 #2111–#2115): the evidence of a `READ` context also states `checkoutAuthority`, read from
+  the owner facts at the same use and never sealed: `SUBMIT` for a Guest with verified continuity, or for a Principal
+  holding read, prepare and submit (`retail.purchase.submit` / `counterparty.purchase.submit`) on the exact profile or
+  Counterparty; `PREPARE` for read and prepare; `READ` for read alone. A revoked grant lowers it at the next
+  verification; an owner that cannot answer makes the verification `UNAVAILABLE`, never a lower authority. The request is
+  unchanged and a `PREPARE` context states none, so earlier consumers keep their evidence shape. The pure rule is
+  `decideCheckoutAuthority` in `@app/commerce-customer-context-contracts/domain/cart-authority`.
 - **Candidate binding** (#1959, #1950, #1960): a Purchase Currency, Commerce Quantity or Payment Terms request may name
   a candidate and its context; it is verified again first. A refusal is a typed outcome of Commerce Quantity, a typed
   `read_permission_denied` of the Payment Terms Reads (their published outcome union stays closed for its consumers) and

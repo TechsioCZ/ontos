@@ -11,6 +11,8 @@
  */
 import { Schema } from 'effect';
 
+import type { PurchaseCheckoutAuthority } from './purchase-purpose-context.ts';
+
 export const CartAuthorityAudienceSchema = Schema.Literals(['RETAIL', 'COUNTERPARTY']);
 export type CartAuthorityAudience = typeof CartAuthorityAudienceSchema.Type;
 
@@ -68,4 +70,34 @@ export const decideCartAuthority = (input: {
     outcome: 'PERMITTED',
     required,
   };
+};
+
+/**
+ * The submit permission of Checkout for each audience (E33 #2113, #2114): a permission of its own, never implied by
+ * read or prepare, by a role or by a Binding or access that merely exists.
+ */
+export const CHECKOUT_SUBMIT_PERMISSIONS = {
+  COUNTERPARTY: 'counterparty.purchase.submit',
+  RETAIL: 'retail.purchase.submit',
+} as const satisfies Record<CartAuthorityAudience, string>;
+
+export type CheckoutSubmitPermission = (typeof CHECKOUT_SUBMIT_PERMISSIONS)[CartAuthorityAudience];
+
+/**
+ * The Checkout authority of a Principal from the permissions Customer Context states as Current for the exact profile
+ * or Counterparty in the Storefront, or `undefined` when the read permission itself is not held. Submitting needs read,
+ * prepare and submit together; a submit grant without prepare gives no more than read.
+ */
+export const decideCheckoutAuthority = (input: {
+  readonly audience: CartAuthorityAudience;
+  readonly held: readonly string[];
+}): PurchaseCheckoutAuthority | undefined => {
+  const holds = (permission: string) => input.held.includes(permission);
+  if (!holds(requiredCartPermission(input.audience, 'READ'))) {
+    return undefined;
+  }
+  if (!holds(requiredCartPermission(input.audience, 'PREPARE'))) {
+    return 'READ';
+  }
+  return holds(CHECKOUT_SUBMIT_PERMISSIONS[input.audience]) ? 'SUBMIT' : 'PREPARE';
 };

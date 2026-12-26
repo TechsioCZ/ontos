@@ -21,11 +21,12 @@ import type { ConfigurePaymentMethodEnablementPayload } from '../../shared/actio
 import type { PaymentMethodApplicabilityRequest } from '../../shared/apis/payment-method-applicability.ts';
 import { PaymentMethodEnablementConflict } from '../../shared/domain/applicability-errors.ts';
 import { paymentUnavailable, PaymentUnavailable } from '../../shared/domain/payment-unavailable.ts';
-import type { PaymentMethod } from '../../shared/domain/payment-vocabulary.ts';
+import type { PaymentMethod, PaymentTermOrigin } from '../../shared/domain/payment-vocabulary.ts';
 import { configurePaymentMethodEnablementAction } from '../../src/actions/configure-payment-method-enablement.action.ts';
 import { paymentMethodApplicabilityRead } from '../../src/api/payment-method-applicability.read.ts';
 import { paymentProductionOwnerPortsLive } from '../../api/payment-production-layers.ts';
 import { PaymentTermOwnerTransport } from '../../src/integrations/payment-term-evidence.ts';
+import { computePaymentMaterialHash } from '../../src/persistence/payment-aggregate-persistence.ts';
 import { paymentApplicabilityPersistenceForTransaction } from '../../src/persistence/payment-applicability-persistence.ts';
 import type {
   ConfigurePaymentMethodEnablementInput,
@@ -588,19 +589,22 @@ describe('#1147 R1 payment-method-applicability through the Core Read runtime', 
           purchasingContext: PaymentMethodApplicabilityRequest['purchasingContext'],
           payable: number = amount.amountMinor,
           method: 'BANK_TRANSFER_ADVANCE' | 'DEFERRED_INVOICE' = 'BANK_TRANSFER_ADVANCE',
-        ) =>
-          harness.runtime.runRead({
-            input: {
-              amount: { ...amount, amountMinor: payable },
-              branches: [{ method }],
-              customerConfigurationId,
-              paymentTermRef,
-              purchasingContext,
-            },
+          paymentTermOrigin?: PaymentTermOrigin,
+        ) => {
+          const v1Input: PaymentMethodApplicabilityRequest = {
+            amount: { ...amount, amountMinor: payable },
+            branches: [{ method }],
+            customerConfigurationId,
+            paymentTermRef,
+            purchasingContext,
+          };
+          return harness.runtime.runRead({
+            input: paymentTermOrigin === undefined ? v1Input : { ...v1Input, paymentTermOrigin },
             principal,
             registration: paymentMethodApplicabilityRead,
             transport: { correlationId: 'payment-applicability-governed-terms' },
           });
+        };
         const production = paymentProductionOwnerPortsLive.pipe(Layer.provide(NodeCrypto.layer));
         const absent = yield* read(retail).pipe(Effect.provide(production));
         expect(absent.branches[0]?.outcome).toBe('UNAVAILABLE_TO_VERIFY');
@@ -631,8 +635,14 @@ describe('#1147 R1 payment-method-applicability through the Core Read runtime', 
             });
           },
           executeGuest: (request) => {
+            expect(request).toMatchObject({ purchasingContext: { storefrontId } });
+            if (request.explicitChoice === undefined) {
+              // No choice was stated: the Guest policy default is what the owner resolves.
+              calls.push('guest-default');
+              return Effect.succeed({ ...resolved, _tag: 'POLICY_FALLBACK', customerPaymentTermsRevision: null });
+            }
             calls.push('guest');
-            expect(request).toMatchObject({ explicitChoice: paymentTermRef, purchasingContext: { storefrontId } });
+            expect(request.explicitChoice).toEqual(paymentTermRef);
             return Effect.succeed({ ...resolved, customerPaymentTermsRevision: null });
           },
           executeProfile: (request) => {
@@ -643,6 +653,21 @@ describe('#1147 R1 payment-method-applicability through the Core Read runtime', 
                 ...resolved,
                 customerPaymentTermsRevision: 1,
                 definition: netDaysSnapshot(paymentTermRef, 14),
+              });
+            }
+            if (request.explicitChoice === undefined) {
+              calls.push('retail-preference');
+              return Effect.succeed({
+                ...resolved,
+                _tag: 'PREFERRED_ENTITLEMENT',
+                customerPaymentTermsRevision: 3,
+                sourceEntitlementRef: {
+                  moduleId: 'commerce.customer-context',
+                  resourceId: '77777777-7777-4777-8777-777777777777',
+                  resourceType: 'commerce.customer-context.customer-payment-term-entitlement',
+                  tenantId: scope.tenantId,
+                },
+                sourcePreferenceEffectiveFrom: '2026-11-01T00:00:00.000Z',
               });
             }
             calls.push('retail');
@@ -657,6 +682,7 @@ describe('#1147 R1 payment-method-applicability through the Core Read runtime', 
         });
         const withPurchase = (
           purchasingContext: PaymentPurchaseEvidence['purchasingContext'],
+          paymentTermOrigin: PaymentTermOrigin = 'EXPLICIT_CHOICE',
           authorizationSubject?: PaymentPurchaseEvidence['authorizationSubject'],
         ) => {
           const purchase: PaymentPurchaseEvidence = {
@@ -664,6 +690,7 @@ describe('#1147 R1 payment-method-applicability through the Core Read runtime', 
             customerConfigurationId,
             evidenceRef: 'fixture-current-purchase',
             payableAmount: amount,
+            paymentTermOrigin,
             paymentTermRef,
             purchaseCorrelationId: 'fixture-correlation',
             purchasingContext,
@@ -675,7 +702,7 @@ describe('#1147 R1 payment-method-applicability through the Core Read runtime', 
             Layer.provide(Layer.succeed(PaymentPurchaseEvidencePort, { readCurrent: () => Effect.succeed(verified) })),
           );
         };
-        const retailOwners = withPurchase(retail, { kind: 'RETAIL' });
+        const retailOwners = withPurchase(retail, 'EXPLICIT_CHOICE', { kind: 'RETAIL' });
         const forged = yield* read(retail, amount.amountMinor + 1).pipe(Effect.provide(retailOwners));
         expect(forged.branches[0]?.outcome).toBe('UNAVAILABLE_TO_VERIFY');
         expect(calls).toEqual([]);
@@ -688,10 +715,75 @@ describe('#1147 R1 payment-method-applicability through the Core Read runtime', 
         );
         expect(retailDeferred.branches[0]?.outcome).toBe('INCOMPATIBLE_TERM');
         const counterpartyDeferred = yield* read(base, amount.amountMinor, 'DEFERRED_INVOICE').pipe(
-          Effect.provide(withPurchase(base, counterparty)),
+          Effect.provide(withPurchase(base, 'EXPLICIT_CHOICE', counterparty)),
         );
         expect(counterpartyDeferred.branches[0]?.outcome).toBe('AVAILABLE');
         expect(calls).toEqual(['retail', 'guest', 'counterparty']);
+
+        // #2128: a Guest policy default and a retail entitled preference keep their actual origin end to end.
+        const termOriginOf = (result: typeof exact) =>
+          Match.value(result.branches[0]).pipe(
+            Match.when({ outcome: 'AVAILABLE' }, ({ term }) => term.origin),
+            Match.orElse((branch) => branch?.outcome),
+          );
+        const guestDefaultOwners = withPurchase(guest, 'POLICY_FALLBACK');
+        // A v1 request (no origin) for a defaulted purchase would restate the default as a choice: refused unasked.
+        const relabelled = yield* read(guest).pipe(Effect.provide(guestDefaultOwners));
+        expect(termOriginOf(relabelled)).toBe('UNAVAILABLE_TO_VERIFY');
+        // A Guest has no entitled preference, whatever the caller and purchase owner state.
+        const guestPreference = yield* read(
+          guest,
+          amount.amountMinor,
+          'BANK_TRANSFER_ADVANCE',
+          'PREFERRED_ENTITLEMENT',
+        ).pipe(Effect.provide(withPurchase(guest, 'PREFERRED_ENTITLEMENT')));
+        expect(termOriginOf(guestPreference)).toBe('UNAVAILABLE_TO_VERIFY');
+        expect(calls).toEqual(['retail', 'guest', 'counterparty']);
+        const guestDefault = yield* read(guest, amount.amountMinor, 'BANK_TRANSFER_ADVANCE', 'POLICY_FALLBACK').pipe(
+          Effect.provide(guestDefaultOwners),
+        );
+        expect(termOriginOf(guestDefault)).toBe('POLICY_FALLBACK');
+        const retailPreference = yield* read(
+          retail,
+          amount.amountMinor,
+          'BANK_TRANSFER_ADVANCE',
+          'PREFERRED_ENTITLEMENT',
+        ).pipe(Effect.provide(withPurchase(retail, 'PREFERRED_ENTITLEMENT', { kind: 'RETAIL' })));
+        expect(termOriginOf(retailPreference)).toBe('PREFERRED_ENTITLEMENT');
+        // The owner resolving the preference where the purchase evidences a policy default is never a substitute.
+        const retailFallbackClaim = yield* read(
+          retail,
+          amount.amountMinor,
+          'BANK_TRANSFER_ADVANCE',
+          'POLICY_FALLBACK',
+        ).pipe(Effect.provide(withPurchase(retail, 'POLICY_FALLBACK', { kind: 'RETAIL' })));
+        expect(termOriginOf(retailFallbackClaim)).toBe('UNAVAILABLE_TO_VERIFY');
+        expect(calls).toEqual([
+          'retail',
+          'guest',
+          'counterparty',
+          'guest-default',
+          'retail-preference',
+          'retail-preference',
+        ]);
+        // Explicit-choice evidence keeps its v1 audit reference; a default's reference is distinct.
+        const evidenceRefOf = (result: typeof exact) =>
+          Match.value(result.branches[0]).pipe(
+            Match.when({ outcome: 'AVAILABLE' }, ({ term }) => term.entitlementEvidenceRef),
+            Match.orElse((branch) => branch?.outcome),
+          );
+        const v1Material = yield* computePaymentMaterialHash({
+          customerPaymentTermsRevision: null,
+          entitlementRef: null,
+          policyRevision: resolved.policyRevision,
+          policySource: resolved.policySource,
+          purchaseEvidenceRef: 'fixture-current-purchase',
+          purchasingContextRevision: base.contextRevision,
+          semanticRevisionId: resolved.definition.semanticRevisionId,
+        });
+        expect(evidenceRefOf(guestResult)).toBe(`ccc:${v1Material}`);
+        expect(evidenceRefOf(guestDefault)).toMatch(/^ccc:[0-9a-f]{64}$/u);
+        expect(evidenceRefOf(guestDefault)).not.toBe(evidenceRefOf(guestResult));
       }),
     ),
   );

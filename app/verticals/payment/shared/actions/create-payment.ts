@@ -10,6 +10,7 @@ import {
   PaymentPurchaseCorrelationIdSchema,
 } from '../domain/payment-identifiers.ts';
 import { PaymentMonetaryAmountSchema } from '../domain/payment-money.ts';
+import { PaymentTermOriginSchema } from '../domain/payment-vocabulary.ts';
 import { PaymentIntentViewSchema } from '../domain/lifecycle-views.ts';
 
 /**
@@ -27,6 +28,8 @@ export const CreatePaymentPayloadSchema = Schema.Struct({
   customerConfigurationId: PaymentCustomerConfigurationIdSchema,
   intentKey: PaymentIntentKeySchema,
   payableAmount: PaymentMonetaryAmountSchema,
+  /** How #1960 resolved `paymentTermRef`, as for applicability; omitted, it is the explicit choice (v1). */
+  paymentTermOrigin: Schema.optionalKey(PaymentTermOriginSchema),
   paymentTermRef: PaymentTermRefSchema,
   predecessorPaymentId: Schema.optionalKey(PaymentIdSchema),
   purchaseCorrelationId: PaymentPurchaseCorrelationIdSchema,

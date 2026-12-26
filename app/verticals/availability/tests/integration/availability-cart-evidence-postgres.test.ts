@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 
-import type { AvailabilityPurchaseContext } from '@app/availability-contracts/current-availability-values';
+import type {
+  AvailabilityCandidateUse,
+  AvailabilityPurchaseContext,
+} from '@app/availability-contracts/current-availability-values';
 import { AvailabilityPurchaseContextSchema } from '@app/availability-contracts/current-availability-values';
 import { PurchasePurposeContextOutcomeSchema } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
 import type {
@@ -86,8 +89,9 @@ const guestEvidence = 'ccc:guest-evidence:11111111-1111-4111-8111-111111111111';
 const guestSession = 'ccc:guest-session:22222222-2222-4222-8222-222222222222';
 const contextRef = `ccc:purchase:${'x'.repeat(40)}`;
 
-/** One Cart preparation of `requested` units against `available` units. */
-const cartInput = (available: string, requested: string) => cartInputOf(makeCurrentnessInput([available], requested));
+/** One candidate decision (a Cart preparation unless another use is named) of `requested` units against `available` units. */
+const cartInput = (available: string, requested: string, use: AvailabilityCandidateUse = 'CART_PREPARATION') =>
+  cartInputOf(makeCurrentnessInput([available], requested), use);
 
 const holders = {
   Counterparty: {
@@ -314,6 +318,8 @@ const harness = Effect.gen(function* makeHarness() {
       /** What Customer Context states of the holder's purchasing context. */
       readonly purpose?: Parameters<typeof purposeReadOf>[1];
       readonly seen?: PurchasePurposePurchasingContextRequest[];
+      /** The candidate use asked about: a Cart preparation unless the checkout submission is named (#2148). */
+      readonly use?: AvailabilityCandidateUse;
       readonly where?: OperationalScope;
     } = {},
   ) => {
@@ -327,7 +333,7 @@ const harness = Effect.gen(function* makeHarness() {
       .pipe(
         Effect.andThen(
           runCurrentAvailabilityOver(
-            preparationRequest(input, amounts, context),
+            preparationRequest(input, amounts, context, options.use),
             readContextOf(database, where, 'commerce.availability.api.current-availability'),
             {
               decideOf: () => decidedFor(input, options.owner, options.purpose, options.seen),
@@ -453,6 +459,72 @@ for (const name of ['Guest', 'Retail', 'Counterparty'] as const) {
       expect(yield* h.verify(wasFitting.cartEvidence?.evidenceRef ?? '', context, held)).toEqual({ status: 'STALE' });
       // five bindings were issued (the unverifiable row issued none) and no other row of any kind was written
       expect((yield* h.rows) - before).toBe(5);
+    }).pipe(Effect.provide(testLive)),
+  );
+}
+
+for (const name of ['Guest', 'Retail', 'Counterparty'] as const) {
+  it.live(`binds and verifies a checkout submission for exactly its own use for a ${name} (#2148)`, () =>
+    Effect.gen(function* checkoutSubmission() {
+      const h = yield* harness;
+      const context = contextOf(
+        holders[name],
+        digestOf(['Guest', 'Retail', 'Counterparty'].indexOf(name) + 41),
+        'READ',
+      );
+      // Two independent occurrences of 3 against 5 coverable: the summed 6 is refused for the submission, and bound so.
+      const over = cartInput('5', '6', 'CHECKOUT_SUBMISSION');
+      const refused = yield* h.prepare(over, ['3', '3'], context, { use: 'CHECKOUT_SUBMISSION' });
+      expect(refused.currentDecision).toMatchObject({
+        authority: 'CURRENT_EXACT_USE',
+        currentness: 'OWNER_VERIFIED_CURRENT',
+        outcome: 'UNAVAILABLE',
+        quantity: { amount: '6' },
+        reservationProof: 'NOT_PROVIDED',
+        useBoundary: { kind: 'CHECKOUT_SUBMISSION' },
+      });
+      expect(yield* h.verify(refused.cartEvidence?.evidenceRef ?? '', context, over)).toMatchObject({
+        outcome: 'UNAVAILABLE',
+        requestedUse: 'CHECKOUT_SUBMISSION',
+        status: 'CURRENT',
+      });
+      // Corrected to 3 + 2: the summed 5 is AVAILABLE for the submission and the evidence states that use.
+      const fits = cartInput('5', '5', 'CHECKOUT_SUBMISSION');
+      const fitting = yield* h.prepare(fits, ['3', '2'], context, { use: 'CHECKOUT_SUBMISSION' });
+      expect(fitting.currentDecision.outcome).toBe('AVAILABLE');
+      expect(fitting.currentDecision.useBoundary.kind).toBe('CHECKOUT_SUBMISSION');
+      const [kept] = yield* h.admin<{
+        readonly request: { readonly preparation: { readonly requestedUse?: string } };
+      }>`select request from availability.cart_evidence_bindings where cart_evidence_binding_id = ${(fitting.cartEvidence?.evidenceRef ?? '').slice('availability:cart:'.length)}::uuid`;
+      expect(kept?.request.preparation.requestedUse).toBe('CHECKOUT_SUBMISSION');
+      expect(yield* h.verify(fitting.cartEvidence?.evidenceRef ?? '', context, fits)).toMatchObject({
+        outcome: 'AVAILABLE',
+        quantity: { amount: '5' },
+        requestedUse: 'CHECKOUT_SUBMISSION',
+        status: 'CURRENT',
+      });
+      // The last unit gone before the submission: the earlier AVAILABLE no longer verifies, nothing was reserved.
+      expect(
+        yield* h.verify(fitting.cartEvidence?.evidenceRef ?? '', context, cartInput('4', '5', 'CHECKOUT_SUBMISSION')),
+      ).toEqual({ status: 'STALE' });
+      // A Cart preparation of the same candidate is evidence of the preparation only, and says so.
+      const prepared = cartInput('5', '5');
+      const preparation = yield* h.prepare(prepared, ['3', '2'], context);
+      expect(yield* h.verify(preparation.cartEvidence?.evidenceRef ?? '', context, prepared)).toMatchObject({
+        outcome: 'AVAILABLE',
+        requestedUse: 'CART_PREPARATION',
+        status: 'CURRENT',
+      });
+      // A source outage is INDETERMINATE for the submission and binds nothing: no shortage is made up.
+      const outage = yield* h.prepare(fits, ['3', '2'], context, {
+        owner: {
+          ...ownerOf(fits),
+          readCurrent: () => Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
+        },
+        use: 'CHECKOUT_SUBMISSION',
+      });
+      expect(outage.currentDecision.outcome).toBe('INDETERMINATE');
+      expect(outage.cartEvidence).toBeUndefined();
     }).pipe(Effect.provide(testLive)),
   );
 }

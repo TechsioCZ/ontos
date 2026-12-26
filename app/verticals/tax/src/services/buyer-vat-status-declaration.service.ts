@@ -4,6 +4,7 @@ import { DateTime, Effect, Match, Schema } from 'effect';
 
 import { BuyerVatStatusSchema } from '../../shared/actions/buyer-vat-status-declaration.ts';
 import type {
+  BuyerVatStatusSource,
   DeclareBuyerVatStatusPayload,
   DeclareBuyerVatStatusResult,
 } from '../../shared/actions/buyer-vat-status-declaration.ts';
@@ -14,6 +15,7 @@ import type {
   BuyerVatStatusIntent,
   BuyerVatStatusRevision,
 } from '../domain/buyer-vat-status-timeline.ts';
+import { buyerVatStatusSourceHandovers } from './buyer-vat-status-source-authority.ts';
 import { taxMeaningFingerprint } from './tax-governance-fingerprint.ts';
 import {
   conflict,
@@ -58,6 +60,8 @@ export interface BuyerVatStatusHistoryRow {
   readonly kind: 'DECLARED' | 'WITHDRAWN';
   readonly recordedAt: DateTime.Utc;
   readonly revision: number;
+  /** Who stated the revision; the period of the source it belongs to follows from `recordedAt`. */
+  readonly source: BuyerVatStatusSource;
   readonly status: 'NON_PAYER' | 'VAT_PAYER' | undefined;
   readonly validFrom: DateTime.Utc | undefined;
   readonly validTo: DateTime.Utc | undefined;
@@ -70,7 +74,10 @@ export interface BuyerVatStatusDeclarations {
   readonly history: (
     counterpartyRef: string,
   ) => Effect.Effect<readonly BuyerVatStatusHistoryRow[], PersistenceUnavailable>;
-  /** The Counterparty's declared VAT status at an instant, for the Selling Legal Entity in scope only. */
+  /**
+   * The Counterparty's declared VAT status at an instant, for the Selling Legal Entity in scope only, from the single
+   * source the tenant configuration names for that instant (#2395).
+   */
   readonly statusAt: (
     counterpartyRef: string,
     instant: DateTime.Utc,
@@ -82,12 +89,20 @@ const decodeStatus = Schema.decodeUnknownEffect(BuyerVatStatusSchema);
 const instantOf = (value: Date | null): DateTime.Utc | undefined =>
   value === null ? undefined : DateTime.makeUnsafe(value);
 
+/**
+ * Every stored row is a manual administration statement: the only writer of the table is the `declare-buyer-vat-status`
+ * Action of an authorized OntOS administrator. No ERP statement reaches TAX yet, because the Symmy customer contract
+ * carries no buyer VAT status (#2396, `app/docs/evidence/2091/symmy.md`).
+ */
+const STORED_SOURCE: BuyerVatStatusSource = 'ONTOS_MANUAL';
+
 /** The row's `status` is DB-check-constrained to the vocabulary; decoded, never cast. A row outside the vocabulary
  * is an unavailable read, never a guessed value. */
 const toRevision = (row: DeclarationRow): Effect.Effect<BuyerVatStatusRevision, PersistenceUnavailable> => {
   const validFrom = instantOf(row.validFrom);
+  const recordedAt = DateTime.makeUnsafe(row.recordedAt);
   if (row.kind === 'WITHDRAWN') {
-    return Effect.succeed({ kind: 'WITHDRAWN', revision: row.revision });
+    return Effect.succeed({ kind: 'WITHDRAWN', recordedAt, revision: row.revision, source: STORED_SOURCE });
   }
   if (row.kind !== 'DECLARED' || validFrom === undefined) {
     return Effect.fail(unavailable());
@@ -95,7 +110,9 @@ const toRevision = (row: DeclarationRow): Effect.Effect<BuyerVatStatusRevision, 
   return decodeStatus(row.status).pipe(
     Effect.map((status): BuyerVatStatusRevision => ({
       kind: 'DECLARED',
+      recordedAt,
       revision: row.revision,
+      source: STORED_SOURCE,
       status,
       validFrom,
       validTo: instantOf(row.validTo),
@@ -110,8 +127,9 @@ const toHistoryRow = (row: DeclarationRow): Effect.Effect<BuyerVatStatusHistoryR
       declaredBy: row.actorPrincipalId,
       evidenceNoteRef: row.evidenceNoteRef,
       kind: revision.kind,
-      recordedAt: DateTime.makeUnsafe(row.recordedAt),
+      recordedAt: revision.recordedAt,
       revision: row.revision,
+      source: revision.source,
       status: revision.kind === 'DECLARED' ? revision.status : undefined,
       validFrom: revision.kind === 'DECLARED' ? revision.validFrom : undefined,
       validTo: revision.kind === 'DECLARED' ? revision.validTo : undefined,
@@ -273,10 +291,18 @@ export const buyerVatStatusDeclarationsForScope = (
       }
       // Serializes every declare for this Counterparty so the CAS basis and the history rule cannot race.
       yield* lockTaxScopeKey(transaction, input, `BUYER_VAT_STATUS_DECLARATION:${input.counterpartyRef}`, 'exclusive');
-      const revisions = yield* revisionsOf(input.counterpartyRef).pipe(
-        Effect.flatMap((rows) => Effect.forEach(rows, toRevision, { concurrency: 1 })),
+      // The configured source authority and the history under the lock; one transaction serves one statement at a time.
+      const { handovers, revisions } = yield* Effect.all(
+        {
+          handovers: buyerVatStatusSourceHandovers(input.tenantId),
+          revisions: revisionsOf(input.counterpartyRef).pipe(
+            Effect.flatMap((rows) => Effect.forEach(rows, toRevision, { concurrency: 1 })),
+          ),
+        },
+        { concurrency: 1 },
       );
       const evaluation = evaluateBuyerVatStatusIntent({
+        handovers,
         intent: timelineIntentOf(input),
         operationTime: DateTime.makeUnsafe(input.operationTime),
         revisions,
@@ -294,9 +320,16 @@ export const buyerVatStatusDeclarationsForScope = (
 
   const statusAt: BuyerVatStatusDeclarations['statusAt'] = Effect.fn('buyerVatStatusDeclaration.statusAt')(
     function* statusAtEffect(counterpartyRef, instant) {
-      const rows = yield* revisionsOf(counterpartyRef);
-      const revisions = yield* Effect.forEach(rows, toRevision, { concurrency: 1 });
-      return buyerVatStatusAt(revisions, instant);
+      const { handovers, revisions } = yield* Effect.all(
+        {
+          handovers: buyerVatStatusSourceHandovers(tenantId),
+          revisions: revisionsOf(counterpartyRef).pipe(
+            Effect.flatMap((rows) => Effect.forEach(rows, toRevision, { concurrency: 1 })),
+          ),
+        },
+        { concurrency: 1 },
+      );
+      return buyerVatStatusAt(revisions, instant, handovers);
     },
   );
 

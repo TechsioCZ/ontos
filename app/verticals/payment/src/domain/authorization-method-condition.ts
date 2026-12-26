@@ -141,6 +141,7 @@ const verifyDeferredTerm = Effect.fn('PaymentAuthorization.verifyDeferredTerm')(
   const request: Parameters<PaymentTermEvidenceService['verifyTermUse']>[0] = {
     customerConfigurationId: payment.customerConfigurationId,
     method: payment.method,
+    // No `paymentTermOrigin`: the Payment retains none, so the Current purchase owner's evidenced origin is verified.
     paymentTermRef: payment.paymentTermRef,
     purchase: { _tag: 'PURCHASING_CONTEXT', purchasingContext: payment.purchasingContext },
     scope,

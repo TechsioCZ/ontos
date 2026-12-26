@@ -42,7 +42,8 @@ const decodeRequest = Schema.decodeUnknownEffect(AvailabilityConsumerRequestSche
 
 /**
  * Verifies an issued Cart availability reference: it must be this Tenant's and legal entity's, bound to exactly this
- * candidate, operation and holder, within its validity, and the stock proof it rests on must hold now. The holder is the
+ * candidate, operation and holder, within its validity, and the stock proof it rests on must hold now for the exact use
+ * it was issued for, which the answer states. The holder is the
  * one the claim names; the Cart has had the purchase-purpose context verified by its owner. What cannot be asked is
  * UNAVAILABLE; it is never stated CURRENT.
  */
@@ -78,12 +79,14 @@ export const verifyCartAvailabilityEvidence = Effect.fn('AvailabilityCartEvidenc
   if (Option.isNone(stored)) {
     return UNAVAILABLE;
   }
-  const { preparation } = stored.value;
+  const { requestedUse: storedUse, ...preparation } = stored.value.preparation;
+  // The use the evidence was issued for is the use decided again: a preparation never answers for a submission.
+  const requestedUse = storedUse ?? 'CART_PREPARATION';
   const request = yield* decodeRequest({
     ...preparation,
     contextResolutionRef: 'cart-evidence-verification',
     purchaseContext: input.purchaseContext,
-    requestedUse: 'CART_PREPARATION',
+    requestedUse,
   }).pipe(Effect.option);
   if (Option.isNone(request)) {
     return UNAVAILABLE;
@@ -96,7 +99,10 @@ export const verifyCartAvailabilityEvidence = Effect.fn('AvailabilityCartEvidenc
     return UNAVAILABLE;
   }
   const current = decided.value.currentDecision;
-  const known = current.authority === 'CURRENT_EXACT_USE' && current.currentness === 'OWNER_VERIFIED_CURRENT';
+  const known =
+    current.authority === 'CURRENT_EXACT_USE' &&
+    current.currentness === 'OWNER_VERIFIED_CURRENT' &&
+    current.useBoundary.kind === requestedUse;
   if (known && current.outcome === binding.outcome) {
     return {
       candidateDigest: binding.candidateDigest,
@@ -105,6 +111,7 @@ export const verifyCartAvailabilityEvidence = Effect.fn('AvailabilityCartEvidenc
       operation: binding.operation,
       outcome: binding.outcome,
       quantity: preparation.quantity,
+      requestedUse,
       selection: preparation.selection,
       status: 'CURRENT',
       validUntil: DateTime.formatIso(binding.validUntil),

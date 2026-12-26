@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { DateTime, Effect, Exit, Match, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Exit, Match, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -18,6 +18,7 @@ import {
 } from '../../shared/actions/buyer-vat-status-declaration.ts';
 import { taxBuyerVatStatusDeclarations, taxRelations } from '../../src/database/schema.ts';
 import { buyerVatStatusDeclarationsForScope } from '../../src/services/buyer-vat-status-declaration.service.ts';
+import { BUYER_VAT_STATUS_SOURCES_CONFIG_KEY } from '../../src/services/buyer-vat-status-source-authority.ts';
 
 const nextUuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
@@ -98,6 +99,14 @@ interface DeclareOverrides {
   /** Sends a withdrawal instead of a declaration. */
   readonly withdraw?: true;
 }
+
+/** The tenant configuration that hands the Selling Legal Entity over to the ERP at `since` (#2395). */
+const erpSourceFrom = (since: string, tenantId: string) =>
+  ConfigProvider.fromEnvRecord({
+    [BUYER_VAT_STATUS_SOURCES_CONFIG_KEY]: JSON.stringify([
+      { handovers: [{ since, source: 'ERP_VIA_SYMMY' }], tenantId },
+    ]),
+  });
 
 const COUNTERPARTY = 'counterparty-1';
 const OTHER_COUNTERPARTY = 'counterparty-2';
@@ -343,6 +352,48 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('buyer VAT status decl
             [identity.tenantId],
           );
           expect(rows.length).toBe(2);
+        }),
+      ),
+  );
+
+  suite.effect(
+    'under a tenant-configured ERP source a manual statement is refused, nothing is stored, and the earlier manual declaration answers only before the handover (#2395)',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* erpSource() {
+          const { adminClient, identity, runtime } = yield* acquireDatabases;
+          const legalEntityId = yield* nextUuid;
+          const erpFrom = Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            erpSourceFrom('2026-02-15T00:00:00.000Z', identity.tenantId),
+          );
+          const subject = yield* seller(runtime, identity, identity.tenantId, legalEntityId);
+          // Declared under manual administration, before the configured handover.
+          recordedOf(yield* subject.declare({}).pipe(erpFrom));
+          expect(yield* subject.statusAt('2026-02-10T00:00:00.000Z').pipe(erpFrom)).toStrictEqual({
+            revision: 1,
+            state: 'DECLARED',
+            status: 'VAT_PAYER',
+          });
+          expect(yield* subject.statusAt('2026-03-01T00:00:00.000Z').pipe(erpFrom)).toStrictEqual({
+            reason: 'NOT_DELIVERED_BY_SOURCE',
+            state: 'MISSING',
+          });
+          const afterHandover = DateTime.toDateUtc(DateTime.makeUnsafe('2026-03-01T00:00:00.000Z'));
+          for (const overrides of [
+            { expectedCurrentRevision: 1, status: 'NON_PAYER' },
+            { expectedCurrentRevision: 1, withdraw: true },
+          ] satisfies readonly DeclareOverrides[]) {
+            expect(rejectionOf(yield* subject.declare(overrides, { at: afterHandover }).pipe(erpFrom))).toBe(
+              'SOURCE_NOT_AUTHORITATIVE',
+            );
+          }
+          const rows = yield* adminClient.unsafe(
+            'select revision from tax.tax_buyer_vat_status_declarations where tenant_id = $1 and legal_entity_id = $2',
+            [identity.tenantId, legalEntityId],
+          );
+          expect(rows.length).toBe(1);
+          expect((yield* subject.history()).map(({ source }) => source)).toStrictEqual(['ONTOS_MANUAL']);
         }),
       ),
   );
