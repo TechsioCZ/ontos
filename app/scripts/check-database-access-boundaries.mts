@@ -17,6 +17,7 @@ import {
 } from 'effect';
 import type { PlatformError } from 'effect/PlatformError';
 import { parseSync, Visitor } from 'oxc-parser';
+import { parsedModule } from './parsed-module.mts';
 import { parse as parseYaml } from 'yaml';
 import type {
   Argument,
@@ -39,6 +40,7 @@ import type {
 
 import {
   bindingContains,
+  cachedNativeImportProof,
   bindingShadows as bindingShadowed,
   hasClosedClassConstructor,
   hasClosedNativeObjectNamespace as nativeObjectClosed,
@@ -364,10 +366,6 @@ interface ScopedProof {
   readonly graph: ScopedProofGraph;
   readonly module: ScopedProofModule;
 }
-interface ScopedProofIndex {
-  readonly graph: ScopedProofGraph;
-  readonly modules: ReadonlyMap<string, ScopedProofModule>;
-}
 
 const nativeNamespaceClosed = (program: Program, name: string): boolean => {
   if (bindingShadowed(program, name)) {
@@ -444,7 +442,7 @@ const nativeNamespaceReferencesClosed = (program: Program, name: string, members
   return !escaped;
 };
 
-const nativeImportCohortClosed = (program: Program, imported: string, source: string): boolean => {
+const checkNativeImportCohort = (program: Program, imported: string, source: string): boolean => {
   const members = nativeMemberNames(imported);
   return program.body.every((statement) => {
     if (statement.type !== 'ImportDeclaration' || statement.importKind === 'type') {
@@ -472,6 +470,9 @@ const nativeImportCohortClosed = (program: Program, imported: string, source: st
     });
   });
 };
+
+const nativeImportCohortClosed = (program: Program, imported: string, source: string): boolean =>
+  cachedNativeImportProof(program, imported, source, checkNativeImportCohort);
 
 const declaresNamedValueImport = (program: Program, local: string, imported: string, source: string): boolean =>
   program.body.some(
@@ -879,8 +880,12 @@ const ownsRecordInitializer = (value: Expression | null | undefined): boolean =>
   );
 };
 
-const scopedProofModule = (file: string, source: string): ScopedProofModule | undefined => {
-  const parsed = parseSync(file, source, {
+const scopedProofModule = (
+  sources: ReadonlyMap<string, string>,
+  file: string,
+  source: string,
+): ScopedProofModule | undefined => {
+  const parsed = parsedModule(sources, file, source, {
     astType: 'ts',
     lang: file.endsWith('.tsx') ? 'tsx' : 'ts',
     sourceType: 'module',
@@ -2018,16 +2023,22 @@ const closedExecutorContextSpans = (
   return spans;
 };
 
+const scopedProofFor = (graph: ScopedProofGraph | undefined, file: string): ScopedProof | undefined => {
+  const module = graph?.module(file);
+  return graph === undefined || module === undefined ? undefined : { graph, module };
+};
+
 const scopedTransactionExposureIndexes = (
+  sources: ReadonlyMap<string, string>,
   file: string,
   source: string,
   privateImplementation = false,
-  proof?: ScopedProof,
+  graph?: ScopedProofGraph,
 ): readonly number[] => {
   if (!scopedTransactionExecutor.test(source)) {
     return [];
   }
-  const parsed = parseSync(file, source, {
+  const parsed = parsedModule(sources, file, source, {
     astType: 'ts',
     lang: file.endsWith('.tsx') ? 'tsx' : 'ts',
     sourceType: 'module',
@@ -2073,8 +2084,11 @@ const scopedTransactionExposureIndexes = (
     },
     TSFunctionType: (node) => allowScopedFactoryParameter(node.params),
   }).visit(parsed.program);
+  const proof = scopedProofFor(graph, file);
   const functions =
-    proof?.module.functions ?? scopedProofModule(file, source)?.functions ?? new Map<string, ImplementationFunction>();
+    proof?.module.functions ??
+    scopedProofModule(sources, file, source)?.functions ??
+    new Map<string, ImplementationFunction>();
   let baselineFunctions: ReadonlyMap<string, ImplementationFunction> | undefined;
   const baseline = (): ReadonlyMap<string, ImplementationFunction> => {
     baselineFunctions ??= legacyFunctionBindings(parsed.program);
@@ -2259,7 +2273,7 @@ const scopedProofGraph = (
   conditionalPackageExports: ReadonlyMap<string, readonly string[]>,
   contractSources: ReadonlyMap<string, string>,
   nativeRuntimeEnvironment: NativeSqlRuntimeProofEnvironment,
-): ScopedProofIndex => {
+): ScopedProofGraph => {
   const factories = makeScopedContextFactoryResolver(
     sources,
     root,
@@ -2269,15 +2283,18 @@ const scopedProofGraph = (
     contractSources,
     nativeRuntimeEnvironment,
   );
-  const modules = new Map<string, ScopedProofModule>();
-  for (const [file, source] of sources) {
-    if (source.includes('ScopedTransaction') || source.includes('transaction') || source.includes('export ')) {
-      const module = scopedProofModule(file, source);
-      if (module !== undefined) {
-        modules.set(file, module);
-      }
+  // Parse only modules reached by an executor proof, including its transitive dependencies.
+  const modules = new Map<string, ScopedProofModule | undefined>();
+  const moduleFor = (file: string): ScopedProofModule | undefined => {
+    if (!modules.has(file)) {
+      const source = sources.get(file);
+      const eligible =
+        source !== undefined &&
+        (source.includes('ScopedTransaction') || source.includes('transaction') || source.includes('export '));
+      modules.set(file, eligible ? scopedProofModule(sources, file, source) : undefined);
     }
-  }
+    return modules.get(file);
+  };
   const resolve = (
     module: ScopedProofModule,
     name: string,
@@ -2294,7 +2311,7 @@ const scopedProofGraph = (
     const next = new Set([...visiting, key]);
     const dependency = (specifier: string): ScopedProofModule | undefined => {
       const file = resolveLocalSource(sourceFiles, path, root, module.file, specifier, packageExports);
-      return file === undefined ? undefined : modules.get(file);
+      return file === undefined ? undefined : moduleFor(file);
     };
     if (exported) {
       return resolveScopedExport(module, name, dependency, (target, localName, isExported) =>
@@ -2359,7 +2376,7 @@ const scopedProofGraph = (
     value: ScopedContextFactoryCandidate,
     strictConsumers: boolean,
   ): ScopedResolvedFunction | undefined => {
-    const module = modules.get(value.file);
+    const module = moduleFor(value.file);
     return module === undefined || !hasProvenFunctionSyntax(module, value.implementation)
       ? undefined
       : { captures: value, implementation: value.implementation, module, strictConsumers };
@@ -2390,30 +2407,28 @@ const scopedProofGraph = (
     return result.some((value) => value === undefined) ? undefined : result.filter((value) => value !== undefined);
   };
   return {
-    graph: {
-      captureValue: (request) => factories.resolveCapturedValue(request),
-      module: (file) => modules.get(file),
-      provesBooleanFact,
-      resolve: (module, name) => resolve(module, name, false, new Set()),
-      resolveCall,
-      resolveDeclaredValue: (module, expression) => {
-        const declared = factories.resolveDeclaredFunction({ callee: expression, file: module.file });
-        return declared === undefined ? undefined : candidate(declared, false);
-      },
+    captureValue: (request) => factories.resolveCapturedValue(request),
+    module: moduleFor,
+    provesBooleanFact,
+    resolve: (module, name) => resolve(module, name, false, new Set()),
+    resolveCall,
+    resolveDeclaredValue: (module, expression) => {
+      const declared = factories.resolveDeclaredFunction({ callee: expression, file: module.file });
+      return declared === undefined ? undefined : candidate(declared, false);
     },
-    modules,
   };
 };
 
 const containsGlobalDatabaseCapability = (
+  sources: ReadonlyMap<string, string>,
   file: string,
   source: string,
   privateImplementation: boolean,
-  proof?: ScopedProof,
+  graph: ScopedProofGraph,
 ): boolean =>
   globalDatabaseImplementationImport.test(source) ||
   hiddenCapability.test(source) ||
-  scopedTransactionExposureIndexes(file, source, privateImplementation, proof).length > 0;
+  scopedTransactionExposureIndexes(sources, file, source, privateImplementation, graph).length > 0;
 
 const globalDatabaseCapabilityClosure = (
   sources: ReadonlyMap<string, string>,
@@ -2446,15 +2461,7 @@ const globalDatabaseCapabilityClosure = (
     // owning source line; recursively treating every safe Core type dependency as a
     // database leak makes generated Action and Read registrations impossible.
     if (!relative.startsWith(coreRuntimeSourcePrefix)) {
-      const module = proof.modules.get(file);
-      if (
-        containsGlobalDatabaseCapability(
-          file,
-          source,
-          !isGovernedAdapter(relative, source),
-          module === undefined ? undefined : { graph: proof.graph, module },
-        )
-      ) {
+      if (containsGlobalDatabaseCapability(sources, file, source, !isGovernedAdapter(relative, source), proof)) {
         closure.add(file);
         pending.push(file);
       }
@@ -2759,8 +2766,16 @@ const collectRequireBindings = (program: Program): RequireBindings => {
  * `module.require()` and a `require` function made by `createRequire` however it was imported or named. A comment or a
  * string that merely contains a specifier names nothing. `undefined` when the file cannot be parsed.
  */
-const moduleReferences = (file: string, source: string): readonly ModuleReference[] | undefined => {
-  const parsed = parseSync(file, source, { astType: 'ts', lang: moduleLanguage(file), sourceType: 'module' });
+const moduleReferences = (
+  sources: ReadonlyMap<string, string>,
+  file: string,
+  source: string,
+): readonly ModuleReference[] | undefined => {
+  const parsed = parsedModule(sources, file, source, {
+    astType: 'ts',
+    lang: moduleLanguage(file),
+    sourceType: 'module',
+  });
   if (parsed.errors.length > 0) {
     return undefined;
   }
@@ -2861,7 +2876,7 @@ const recordProductionTestingImports = (context: SourceCheckContext): void => {
   }
   // A file that cannot be parsed is read as text, so the doubles are never imported unseen.
   const references =
-    moduleReferences(context.file, context.source) ??
+    moduleReferences(context.sources, context.file, context.source) ??
     [...context.source.matchAll(importedSpecifier), ...context.source.matchAll(requiredSpecifier)].flatMap((match) =>
       match.groups?.['specifier'] === undefined ? [] : [{ specifier: match.groups['specifier'], start: match.index }],
     );
@@ -2960,7 +2975,7 @@ const recordScopedTransactionExposure = (context: SourceCheckContext): void => {
   if (!context.governedAdapter) {
     return;
   }
-  for (const index of scopedTransactionExposureIndexes(context.file, context.source)) {
+  for (const index of scopedTransactionExposureIndexes(context.sources, context.file, context.source)) {
     context.record({
       file: context.relative,
       line: sourceLine(context.source, index),
@@ -3247,6 +3262,7 @@ interface NativeRegistryResolutionInputs {
   readonly catalogs: NativeRegistryCatalogs;
   readonly installed: Map<string, NativeRegistryInstalledPackage | undefined>;
   readonly metadata: ReadonlyMap<string, NativeRegistryMetadata>;
+  readonly realPaths: Map<string, Option.Option<string>>;
   readonly root: string;
 }
 const nativeRegistryContains = (path: Path.Path, base: string, file: string): boolean => {
@@ -3387,7 +3403,11 @@ const resolveNativeRegistryEdge = (file: string, specifier: string, inputs: Nati
     if (origin === undefined) {
       return Option.none<PgDecoderImportEdge>();
     }
-    const actual = yield* fileSystem.realPath(resolved.value).pipe(Effect.option);
+    let actual = inputs.realPaths.get(resolved.value);
+    if (actual === undefined) {
+      actual = yield* fileSystem.realPath(resolved.value).pipe(Effect.option);
+      inputs.realPaths.set(resolved.value, actual);
+    }
     if (Option.isNone(actual) || !nativeRegistryContains(path, origin.directory, actual.value)) {
       return Option.none<PgDecoderImportEdge>();
     }
@@ -3466,11 +3486,13 @@ export const buildNativeSqlRuntimeProofEnvironment = (
     const { catalogs, metadata } = yield* collectNativeRegistryMetadata(root, packageManifests);
     const { privateSources, publicSources, workerdTargets } = nativeRegistrySourceEdges(metadata, sources, path);
     const installed = new Map<string, NativeRegistryInstalledPackage | undefined>();
+    const realPaths = new Map<string, Option.Option<string>>();
     const nativeEdge = (file: string, specifier: string) =>
       resolveNativeRegistryEdge(file, specifier, {
         catalogs,
         installed,
         metadata,
+        realPaths,
         root,
       });
     const imports = new Map<string, ReadonlyMap<string, PgDecoderImportEdge>>();

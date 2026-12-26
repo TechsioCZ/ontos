@@ -10,6 +10,33 @@ import type {
 
 type ImplementationFunction = ArrowFunctionExpression | AstFunction;
 
+// All uses of a native import depend on the same whole-program namespace proof.
+type NativeImportCheck = (program: Program, imported: string, source: string) => boolean;
+const nativeImportProofs = new WeakMap<
+  Program,
+  Map<string, { readonly check: NativeImportCheck; readonly closed: boolean }>
+>();
+export const cachedNativeImportProof = (
+  program: Program,
+  imported: string,
+  source: string,
+  check: NativeImportCheck,
+): boolean => {
+  let proofs = nativeImportProofs.get(program);
+  if (proofs === undefined) {
+    proofs = new Map();
+    nativeImportProofs.set(program, proofs);
+  }
+  const key = `${source}\0${imported}`;
+  const known = proofs.get(key);
+  if (known?.check === check) {
+    return known.closed;
+  }
+  const closed = check(program, imported, source);
+  proofs.set(key, { check, closed });
+  return closed;
+};
+
 export const bindingContains = (pattern: ParamPattern, name: string): boolean => {
   if (pattern.type === 'TSParameterProperty') {
     return bindingContains(pattern.parameter, name);
