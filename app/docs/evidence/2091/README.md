@@ -35,12 +35,27 @@ and a retry with the same key returned the same review. Reopening kept the choic
 zero rows in the submission table. This proves the stop before submission. It cannot prove a positive
 owner decision. Attribution, issuance of one-time address evidence and a live card payment remain blocked.
 
-The [Chromium journeys](../../../apps/storefront-reference/tests/browser/checkout-flow.spec.ts) passed nine
-cases using the actual storefront page, BFF and relay with a scripted Storefront API. These include the
+The [Chromium journeys](../../../apps/storefront-reference/tests/browser/checkout-flow.spec.ts) passed 11
+cases at `faaf1159b630fb3594bfcf68f2d2ef003d2459d7` using the actual storefront page, BFF and relay with a scripted Storefront API. These include the
 1,309 CZK Guest example, one submission on double click, recovery after a lost reply, an ended signed-in
 session (including a session cleared elsewhere), NET labels, equal-total price changes, a change during
 submission and a stale tab. The no-JavaScript project skipped these cases. There was no live B2B channel,
 payment redirect or downstream order. The Czech and English checkout copy is proposed for review.
+
+## Recovering a recorded action without a reply (#2153 and #2170)
+
+Both new Chromium cases failed on `5cac30daea` with the regression tests added. They passed on
+`faaf1159b6`. A `409 ACTION_ALREADY_COMMITTED` can follow a refusal. After one POST the page showed
+an unknown outcome. Refresh and the status button each issued only a GET for the original Cart,
+review ID and revision. The order number appeared only after the scripted API returned acceptance.
+A recorded change to the review triggered a fresh read without a second PUT.
+
+The [API tests](../../../verticals/commerce-storefront-api/tests/unit/checkout.test.ts) verified
+`retryCommand: false`, an independent authorized recovery request and refusal to release an order
+for another review. The [PostgreSQL cases](../../../verticals/commerce-cart/tests/integration/checkout-acceptance-changes-postgres.test.ts)
+checked that a missing submission and a stale revision returned UNKNOWN, that only the matching review
+recovered the frozen submission and that recovery left the stored rows unchanged. These runs used
+scripted owner answers. They did not expire a live Core reply or demonstrate E34 acceptance.
 
 ## Customer cases
 
