@@ -1,0 +1,48 @@
+diff --git a/dist/cjs/server-compiler/engine.js b/dist/cjs/server-compiler/engine.js
+--- a/dist/cjs/server-compiler/engine.js
++++ b/dist/cjs/server-compiler/engine.js
+@@ -329,10 +329,8 @@
+                         bundle: true,
+                         autoExtension: false,
+                         source: {
+-                            entry: Object.fromEntries(files.map((file, index)=>[
+-                                    `root${index}`,
+-                                    file
+-                                ]))
++                            // Discovery only records imports. Avoid rendering a discarded bundle per root.
++                            entry: { roots: files }
+                         }
+                     })),
+                 ...sharedConfig(external_node_path_default().join(scratch, 'discovery'), false, (rspackConfig)=>{
+diff --git a/dist/esm/server-compiler/engine.mjs b/dist/esm/server-compiler/engine.mjs
+--- a/dist/esm/server-compiler/engine.mjs
++++ b/dist/esm/server-compiler/engine.mjs
+@@ -284,10 +284,8 @@
+                         bundle: true,
+                         autoExtension: false,
+                         source: {
+-                            entry: Object.fromEntries(files.map((file, index)=>[
+-                                    `root${index}`,
+-                                    file
+-                                ]))
++                            // Discovery only records imports. Avoid rendering a discarded bundle per root.
++                            entry: { roots: files }
+                         }
+                     })),
+                 ...sharedConfig(node_path.join(scratch, 'discovery'), false, (rspackConfig)=>{
+diff --git a/dist/esm-node/server-compiler/engine.mjs b/dist/esm-node/server-compiler/engine.mjs
+--- a/dist/esm-node/server-compiler/engine.mjs
++++ b/dist/esm-node/server-compiler/engine.mjs
+@@ -285,10 +285,8 @@
+                         bundle: true,
+                         autoExtension: false,
+                         source: {
+-                            entry: Object.fromEntries(files.map((file, index)=>[
+-                                    `root${index}`,
+-                                    file
+-                                ]))
++                            // Discovery only records imports. Avoid rendering a discarded bundle per root.
++                            entry: { roots: files }
+                         }
+                     })),
+                 ...sharedConfig(node_path.join(scratch, 'discovery'), false, (rspackConfig)=>{

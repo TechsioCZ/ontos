@@ -278,6 +278,7 @@ overrides:
 packageExtensionsChecksum: sha256-f4Kr5Acv4dm1qyHYKapVV3u0EBaVn/8M20P60tQ6+g0=
 
 patchedDependencies:
+  '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1': 236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91
   '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.1': 90fa471c3feaf449f94d7b7612b8d4387bda8c2b7da91832c780c2e9195d2c9f
   '@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.1': 07ffeae6ad6cf8f71d1bb0551607c0ee3c7513245bf8cac17efa75222b45356c
   '@bleedingdev/tanstack-redact@0.3.2': a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c
@@ -396,7 +397,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/bff-effect':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-bff-effect@3.17.0-ultramodern.1(@effect/opentelemetry@4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.2.1))(@types/react@19.3.4)(core-js@3.52.0)(effect@4.2.1)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.2.0(react@19.3.1))(react-router@8.5.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
@@ -685,7 +686,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -797,7 +798,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@playwright/test':
         specifier: 1.61.0
         version: 1.61.0
@@ -1584,7 +1585,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@rstest/core':
         specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.52.0)(happy-dom@21.0.4)
@@ -1823,7 +1824,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -1947,7 +1948,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -2080,7 +2081,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -2210,7 +2211,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(2d6adf1020e009fee6f0f0880d09118e)'
@@ -2310,7 +2311,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -2476,7 +2477,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -2621,7 +2622,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -2736,7 +2737,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -2833,7 +2834,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(2d6adf1020e009fee6f0f0880d09118e)'
@@ -2948,7 +2949,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(2d6adf1020e009fee6f0f0880d09118e)'
@@ -3042,7 +3043,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(2d6adf1020e009fee6f0f0880d09118e)'
@@ -3133,7 +3134,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(2d6adf1020e009fee6f0f0880d09118e)'
@@ -3266,7 +3267,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(2d6adf1020e009fee6f0f0880d09118e)'
@@ -3405,7 +3406,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -3556,7 +3557,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -3668,7 +3669,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(2d6adf1020e009fee6f0f0880d09118e)'
@@ -3756,7 +3757,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(2d6adf1020e009fee6f0f0880d09118e)'
@@ -3844,7 +3845,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -3953,7 +3954,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -4101,7 +4102,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -4231,7 +4232,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -4328,7 +4329,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -4413,7 +4414,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(2d6adf1020e009fee6f0f0880d09118e)'
@@ -4543,7 +4544,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(b2284cea216b72171a7e7a912a2e5a0f)'
@@ -4631,7 +4632,7 @@ importers:
         version: '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1(2d6adf1020e009fee6f0f0880d09118e)'
@@ -14351,7 +14352,7 @@ snapshots:
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)':
+  '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)':
     dependencies:
       '@babel/parser': 8.1.9
       '@babel/traverse': 8.1.8
@@ -14414,7 +14415,7 @@ snapshots:
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)':
+  '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)':
     dependencies:
       '@babel/parser': 8.1.9
       '@babel/traverse': 8.1.8
@@ -14482,7 +14483,7 @@ snapshots:
       '@babel/parser': 8.1.9
       '@babel/traverse': 8.1.8
       '@babel/types': 8.1.8
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/builder': '@bleedingdev/modern-js-builder@3.17.0-ultramodern.1(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.7(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.1.2))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(@swc/core@1.16.31(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.6(@types/node@26.6.4))(supports-color@10.2.2)(svgo@4.1.0)'
       '@modern-js/i18n-utils': '@bleedingdev/modern-js-i18n-utils@3.17.0-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.17.0-ultramodern.1(@types/react@19.3.4)(core-js@3.52.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
@@ -14553,7 +14554,7 @@ snapshots:
       '@babel/parser': 8.1.9
       '@babel/traverse': 8.1.8
       '@babel/types': 8.1.8
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/builder': '@bleedingdev/modern-js-builder@3.17.0-ultramodern.1(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.7(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.1.2))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(@swc/core@1.16.31(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.6(@types/node@26.6.6))(supports-color@10.2.2)(svgo@4.1.0)'
       '@modern-js/i18n-utils': '@bleedingdev/modern-js-i18n-utils@3.17.0-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.17.0-ultramodern.1(@types/react@19.3.4)(core-js@3.52.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
@@ -15371,7 +15372,7 @@ snapshots:
   '@bleedingdev/modern-js-renderer-octane@3.17.0-ultramodern.1(ba1990c4e6ba72822ca66bec830a7419)':
     dependencies:
       '@effect/tsgo': 0.78.0
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/renderer-core': '@bleedingdev/modern-js-renderer-core@3.17.0-ultramodern.1(@rsbuild/core@2.3.10(core-js@3.52.0))'
       '@tanstack/history': 1.162.5
       '@tanstack/router-core': https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
@@ -15576,7 +15577,7 @@ snapshots:
 
   '@bleedingdev/modern-js-server-utils@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)':
     dependencies:
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.17.0-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@swc/helpers': 0.5.24
     transitivePeerDependencies:
@@ -15621,7 +15622,7 @@ snapshots:
 
   '@bleedingdev/modern-js-server-utils@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)':
     dependencies:
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.17.0-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@swc/helpers': 0.5.24
     transitivePeerDependencies:
@@ -15787,7 +15788,7 @@ snapshots:
   '@bleedingdev/modern-js-ultramodern-app-tools@3.17.0-ultramodern.1(090fd8bcf644ad04574f04791e0b2777)':
     dependencies:
       '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/backend-federation-contracts': '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.1'
       '@modern-js/builder': '@bleedingdev/modern-js-builder@3.17.0-ultramodern.1(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.7(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.1.2))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(@swc/core@1.16.31(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.6(@types/node@26.6.6))(supports-color@10.2.2)(svgo@4.1.0)'
       '@modern-js/federation-runtime': '@bleedingdev/modern-js-federation-runtime@3.17.0-ultramodern.1(@bleedingdev/modern-js-runtime@3.17.0-ultramodern.1(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(core-js@3.52.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.1.2))(react@19.3.1)'
@@ -15864,7 +15865,7 @@ snapshots:
   '@bleedingdev/modern-js-ultramodern-app-tools@3.17.0-ultramodern.1(468d7da8b86e5755f799a7a84be1ec1b)':
     dependencies:
       '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(d499e60eb43ed74d7a63c83c4675fddb)'
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(fed0acdad9808d37c10a0842caa81369)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(fed0acdad9808d37c10a0842caa81369)'
       '@modern-js/backend-federation-contracts': '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.1'
       '@modern-js/builder': '@bleedingdev/modern-js-builder@3.17.0-ultramodern.1(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.7(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.1.2))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(@swc/core@1.16.31(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.6(@types/node@26.6.6))(supports-color@10.2.2)(svgo@4.1.0)'
       '@modern-js/federation-runtime': '@bleedingdev/modern-js-federation-runtime@3.17.0-ultramodern.1(@bleedingdev/modern-js-runtime@3.17.0-ultramodern.1(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(core-js@3.52.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.1.2))(react@19.3.1)'
@@ -15941,7 +15942,7 @@ snapshots:
   '@bleedingdev/modern-js-ultramodern-app-tools@3.17.0-ultramodern.1(4b31fc335a3dd7f79c1a0ef1545c0809)':
     dependencies:
       '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/backend-federation-contracts': '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.1'
       '@modern-js/builder': '@bleedingdev/modern-js-builder@3.17.0-ultramodern.1(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.7(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.1.2))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(@swc/core@1.16.31(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.6(@types/node@26.6.4))(supports-color@10.2.2)(svgo@4.1.0)'
       '@modern-js/federation-runtime': '@bleedingdev/modern-js-federation-runtime@3.17.0-ultramodern.1(@bleedingdev/modern-js-runtime@3.17.0-ultramodern.1(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(core-js@3.52.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.1.2))(react@19.3.1)'
@@ -16018,7 +16019,7 @@ snapshots:
   '@bleedingdev/modern-js-ultramodern-app-tools@3.17.0-ultramodern.1(816eda98f938d10cb83bde2cee44f6b3)':
     dependencies:
       '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/backend-federation-contracts': '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.1'
       '@modern-js/builder': '@bleedingdev/modern-js-builder@3.17.0-ultramodern.1(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.7(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.1.2))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(@swc/core@1.16.31(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.6(@types/node@26.6.4))(supports-color@10.2.2)(svgo@4.1.0)'
       '@modern-js/federation-runtime': '@bleedingdev/modern-js-federation-runtime@3.17.0-ultramodern.1(@bleedingdev/modern-js-runtime@3.17.0-ultramodern.1(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(core-js@3.52.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.1.2))(react@19.3.1)'
@@ -16098,7 +16099,7 @@ snapshots:
       '@babel/parser': 8.1.9
       '@effect/tsgo': 0.78.0
       '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194)'
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(253ff8bbf549a5ccb2838a128efd84e2)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1(patch_hash=236ea9f34e5ed172e436c88376e513e5704b33200f41a8a6837d2f93b0a84c91)(253ff8bbf549a5ccb2838a128efd84e2)'
       '@modern-js/backend-federation-contracts': '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.1'
       '@modern-js/codesmith': 2.6.9(supports-color@10.2.2)
       '@modern-js/i18n-integration': '@bleedingdev/modern-js-i18n-integration@3.17.0-ultramodern.1(@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1(30511527c65b32a7dba465c5be84b194))(@bleedingdev/modern-js-runtime@3.17.0-ultramodern.1(@rsbuild/core@2.3.10(core-js@3.52.0))(@rspack/core@2.3.7(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(core-js@3.52.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.1.2))(@rsbuild/core@2.3.10(core-js@3.52.0))(@types/react@19.3.4)(core-js@3.52.0)(i18next@27.2.15(typescript@7.1.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.2.0(react@19.3.1))(react@19.3.1)'
