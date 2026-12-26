@@ -6,17 +6,23 @@ import {
   ReadHandlerUnavailable,
   ReadPermissionDenied,
 } from '@app/core-runtime';
-import type { OpenSelectionPopulationResponse } from '@app/commerce-cart-contracts/open-selection-population';
-import { Effect } from 'effect';
+import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
+import {
+  openSelectionPopulationV2RevisionToken,
+  openSelectionPopulationV2TokenMaterial,
+} from '@app/commerce-cart-contracts/open-selection-population-v2';
+import type {
+  OpenSelectionPopulationV2Request,
+  OpenSelectionPopulationV2Response,
+} from '@app/commerce-cart-contracts/open-selection-population-v2';
+import { Effect, Option, Schedule, Schema, Stream } from 'effect';
+import { WebCrypto } from 'effect/crypto';
 import {
   OpenSelectionImpactBasisRequestSchema,
   OpenSelectionImpactBasisResponseSchema,
 } from '../../shared/apis/open-selection-impact-basis.ts';
-import type {
-  OpenSelectionImpactBasisRequest,
-  OpenSelectionImpactBasisResponse,
-} from '../../shared/apis/open-selection-impact-basis.ts';
-import { cartPopulationService } from '../services/cart-population.service.ts';
+import type { OpenSelectionImpactBasisRequest } from '../../shared/apis/open-selection-impact-basis.ts';
+import { cartPopulationService, hexadecimalDigest } from '../services/cart-population.service.ts';
 
 type CartServices = Effect.Success<ReturnType<typeof cartPopulationService>>;
 
@@ -39,14 +45,63 @@ export const admitImpactBasisCaller = (
         }),
       );
 
+const basisUnavailable = () =>
+  new ReadHandlerUnavailable({
+    code: 'read_handler_unavailable',
+    reason: 'The complete Cart population authority is unavailable',
+  });
+
+const basisUnavailableBecause = (cause: unknown) =>
+  Object.defineProperty(basisUnavailable(), 'cause', { value: cause });
+
+/** A walk whose pages report two generations is restarted this many times in all, then refused. */
+const MAX_WALK_ATTEMPTS = 3;
+
+class PopulationChanged extends Schema.TaggedError<PopulationChanged>()('CartImpactBasisPopulationChanged', {}) {}
+
+type PopulationPage = Pick<OpenSelectionPopulationV2Response, 'generation' | 'next' | 'pageDigest'>;
+
 /**
- * The token alone: no selection, Cart or buyer leaves Cart. The token itself still carries Cart's population
- * generation, a running count of every Cart change in the Tenant, and the digest of the open selections, so a reader
- * learns how often and when Carts change and whether any Cart holds an open selection.
+ * The token alone: no selection, Cart or buyer leaves Cart. It is the token Catalog takes over the same V2 population,
+ * so it walks every page at the default page size and restarts when a Cart change moves the generation mid-walk. The
+ * token itself still carries Cart's population generation, a running count of every Cart change in the Tenant, and the
+ * digest of the open selections, so a reader learns how often and when Carts change and whether any Cart holds an open
+ * selection.
  */
-export const impactBasisOf = (
-  population: Pick<OpenSelectionPopulationResponse, 'revisionToken' | 'tenantId'>,
-): OpenSelectionImpactBasisResponse => ({ revisionToken: population.revisionToken, tenantId: population.tenantId });
+export const impactBasisTokenOf = <E, R>(
+  readPage: (input: OpenSelectionPopulationV2Request) => Effect.Effect<PopulationPage, E, R>,
+  tenantId: OpenSelectionPopulationV2Request['tenantId'],
+) => {
+  const walk = Stream.paginate(Option.none(), (after: OpenSelectionPopulationV2Request['after']) =>
+    readPage({ after, pageSize: Option.none(), tenantId }).pipe(
+      Effect.map((page) => [[page], page.next.pipe(Option.map(Option.some))] as const),
+    ),
+  ).pipe(Stream.runCollect);
+  const attempt = Effect.gen(function* impactBasisToken() {
+    const pages = yield* walk;
+    const [first] = pages;
+    if (first === undefined) {
+      return yield* basisUnavailable();
+    }
+    if (pages.some(({ generation }) => generation !== first.generation)) {
+      return yield* new PopulationChanged();
+    }
+    const hashed = yield* sha256Bytes(
+      yield* WebCrypto.WebCrypto,
+      new TextEncoder().encode(openSelectionPopulationV2TokenMaterial(pages)),
+      '5 seconds',
+    ).pipe(Effect.mapError(basisUnavailableBecause));
+    return openSelectionPopulationV2RevisionToken({
+      digest: hexadecimalDigest(hashed),
+      generation: first.generation,
+      tenantId,
+    });
+  });
+  return Effect.retry(attempt, {
+    schedule: Schedule.recurs(MAX_WALK_ATTEMPTS - 1),
+    while: Schema.is(PopulationChanged),
+  }).pipe(Effect.catchIf(Schema.is(PopulationChanged), () => Effect.fail(basisUnavailable())));
+};
 
 const openSelectionImpactBasisEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -83,16 +138,12 @@ export const openSelectionImpactBasisRead = defineRead(
   },
   (input: OpenSelectionImpactBasisRequest, context: ReadHandlerContext<CartServices>) =>
     admitImpactBasisCaller(input, context.scope).pipe(
-      Effect.andThen(context.services.readPopulation(input.tenantId)),
-      Effect.map((population) => ({ evidence: { resultCount: 1 }, result: impactBasisOf(population) })),
-      Effect.catchTag('CartDraftRejected', () =>
-        Effect.fail(
-          new ReadHandlerUnavailable({
-            code: 'read_handler_unavailable',
-            reason: 'The complete Cart population authority is unavailable',
-          }),
-        ),
-      ),
+      Effect.andThen(impactBasisTokenOf(context.services.readPopulationPage, input.tenantId)),
+      Effect.map((revisionToken) => ({
+        evidence: { resultCount: 1 },
+        result: { revisionToken, tenantId: input.tenantId },
+      })),
+      Effect.catchTag('CartDraftRejected', () => Effect.fail(basisUnavailable())),
     ),
   (transaction, scope) => cartPopulationService(transaction, scope),
 );

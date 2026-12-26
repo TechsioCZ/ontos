@@ -5,6 +5,7 @@ import { expect, it } from 'effect-rstest';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
+import { makeAuthenticationService } from '../../api/auth/service.ts';
 import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
@@ -23,6 +24,7 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
  */
 const composed = {
   makeAuthDatabase,
+  makeAuthenticationService,
   makeAuthenticationServiceDouble,
   makeCommerceExternalIdentityDeployment,
   makeCompositionSnapshot,

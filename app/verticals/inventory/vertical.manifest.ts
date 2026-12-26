@@ -54,7 +54,7 @@ import { externalStockCorrelationResourceDescriptor } from './shared/resources/e
 import { importedCommittedObligationResourceDescriptor } from './shared/resources/imported-committed-obligation.ts';
 import { importSourceAssertionAction } from './src/actions/import-source-assertion.action.ts';
 import { ImportSourceAssertionActionApi } from './shared/apis/import-source-assertion-action.ts';
-import { InventoryBackendConfigurationCurrentApi } from './shared/apis/inventory-backend-configuration-current.ts';
+import { InventoryBackendConfigurationCurrentApi } from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { inventoryBackendConfigurationCurrentRead } from './src/api/inventory-backend-configuration-current.read.ts';
 import { inventoryBackendConfigurationResourceDescriptor } from './shared/resources/inventory-backend-configuration.ts';
 import { InventoryEffectOutcomeApi } from './shared/apis/inventory-effect-outcome.ts';

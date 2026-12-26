@@ -11,6 +11,8 @@ import {
   OpenSelectionPopulationV2EntrySchema,
   OpenSelectionPopulationV2RequestSchema,
   OpenSelectionPopulationV2ResponseSchema,
+  openSelectionPopulationV2RevisionToken,
+  openSelectionPopulationV2TokenMaterial,
 } from '@app/commerce-cart-contracts/open-selection-population-v2';
 import type {
   OpenSelectionPopulationV2Cursor,
@@ -176,13 +178,17 @@ export const cartPopulationEvidenceOfPages = Effect.fn('CatalogCartOpenSelection
     }
     const hashed = yield* sha256Bytes(
       yield* WebCrypto.WebCrypto,
-      new TextEncoder().encode(pages.map(({ pageDigest }) => pageDigest).join(',')),
+      new TextEncoder().encode(openSelectionPopulationV2TokenMaterial(pages)),
       '5 seconds',
     ).pipe(Effect.mapError(unavailableBecause('The Cart population material could not be verified')));
     return yield* Schema.decodeUnknownEffect(CartOpenSelectionPopulationEvidenceSchema)({
       complete: true,
       observedAt: DateTime.formatIso(first.observedAt),
-      revisionToken: `cart:v2:${tenantId}:${first.generation}:${hexadecimalDigest(hashed)}`,
+      revisionToken: openSelectionPopulationV2RevisionToken({
+        digest: hexadecimalDigest(hashed),
+        generation: first.generation,
+        tenantId,
+      }),
       selections: pages.flatMap(({ entries }) =>
         entries.map(({ selection, selectionId }) => ({ selection, selectionId })),
       ),

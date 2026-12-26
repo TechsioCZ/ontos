@@ -34,14 +34,14 @@ it.live(
         selection: packageSelection,
         status: 'CURRENT',
       });
-      // new revision: the package content was recorded at a revision that is no longer the current one; never upgraded
-      const { packageOption } = packageSelection;
-      expect(packageOption).toBeDefined();
-      const older = {
-        ...referenceOf(packageSelection),
-        packageContentRevision: String((packageOption?.contentRevision.revision ?? 1) + 1),
-      };
-      expect(yield* nativeHistorical(older)).toEqual({ reason: 'PINNED_REVISION_CHANGED', status: 'NOT_CURRENT' });
+      // another revision: never upgraded to the current one. The draft before the activation was never sellable
+      const current = packageSelection.packageOption?.contentRevision.revision ?? 0;
+      expect(current).toBeGreaterThan(1);
+      const pinnedAt = (revision: number) =>
+        nativeHistorical({ ...referenceOf(packageSelection), packageContentRevision: String(revision) });
+      expect(yield* pinnedAt(current - 1)).toEqual({ reason: 'SELECTION_INVALID', status: 'NOT_CURRENT' });
+      // a revision Catalog never recorded is no change: nothing proves what was selected
+      expect(yield* pinnedAt(current + 1)).toEqual({ reason: 'CURRENT_NOT_PROVEN', status: 'UNVERIFIABLE' });
       // replaced Variant: the retired one is gone from sale, its sibling is still current, and no name or SKU links them
       yield* retire(selected);
       expect(yield* nativeHistorical(referenceOf(selected))).toMatchObject({ status: 'NOT_CURRENT' });

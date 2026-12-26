@@ -362,6 +362,9 @@ importers:
       '@app/commerce-market-catalog':
         specifier: workspace:*
         version: link:verticals/commerce-market-catalog
+      '@app/inventory-contracts':
+        specifier: workspace:*
+        version: link:packages/inventory-contracts
       '@app/party-registry-contracts':
         specifier: workspace:*
         version: link:packages/party-registry-contracts
@@ -1421,6 +1424,22 @@ importers:
         specifier: 1.0.0
         version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.52.0)(happy-dom@21.0.4))(effect@4.2.1)
 
+  packages/inventory-contracts:
+    dependencies:
+      '@app/core-runtime':
+        specifier: workspace:*
+        version: link:../core-runtime
+      '@app/shared-contracts':
+        specifier: workspace:*
+        version: link:../shared-contracts
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.6
+
   packages/messaging-adapter:
     dependencies:
       '@app/communications-contracts':
@@ -1957,6 +1976,9 @@ importers:
       '@app/inventory':
         specifier: workspace:*
         version: link:../inventory
+      '@app/inventory-contracts':
+        specifier: workspace:*
+        version: link:../../packages/inventory-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
@@ -2338,9 +2360,6 @@ importers:
       '@app/pricing-contracts':
         specifier: workspace:*
         version: link:../../packages/pricing-contracts
-      '@app/privacy':
-        specifier: workspace:*
-        version: link:../privacy
       '@app/privacy-contracts':
         specifier: workspace:*
         version: link:../../packages/privacy-contracts
@@ -2480,9 +2499,9 @@ importers:
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
-      '@app/inventory':
+      '@app/inventory-contracts':
         specifier: workspace:*
-        version: link:../inventory
+        version: link:../../packages/inventory-contracts
       '@app/party-registry':
         specifier: workspace:*
         version: link:../party-registry
@@ -3427,6 +3446,9 @@ importers:
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
+      '@app/inventory-contracts':
+        specifier: workspace:*
+        version: link:../../packages/inventory-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts

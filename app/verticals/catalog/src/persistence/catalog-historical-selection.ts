@@ -9,7 +9,10 @@ import type {
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
-import { assessCatalogSelection } from '../../shared/domain/catalog-selection-assessment.ts';
+import {
+  assessCatalogSelection,
+  pinnedRevisionNotCurrentReason,
+} from '../../shared/domain/catalog-selection-assessment.ts';
 import { catalogSelectionCurrentBasisForScope } from './catalog-selection-current-basis.ts';
 import type { CatalogPersistenceUnavailable } from './errors.ts';
 
@@ -121,7 +124,13 @@ export const historicalSelectionAnswerOf = (
     return { reason: 'CURRENT_NOT_PROVEN', status: 'UNVERIFIABLE' };
   }
   if (current.status !== 'OBSERVED') {
-    return { reason: 'SELECTION_INVALID', status: 'NOT_CURRENT' };
+    return {
+      reason:
+        current.reason === pinnedRevisionNotCurrentReason('PACKAGE_CONTENT')
+          ? 'PINNED_REVISION_CHANGED'
+          : 'SELECTION_INVALID',
+      status: 'NOT_CURRENT',
+    };
   }
   if (current.productLifecycle === 'RETIRED' || current.variantLifecycle === 'RETIRED') {
     return { reason: 'RETIRED', status: 'NOT_CURRENT' };

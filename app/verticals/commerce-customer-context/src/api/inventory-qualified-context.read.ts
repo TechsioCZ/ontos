@@ -3,7 +3,7 @@ import { ReadPermissionDenied, defineRead, defineTenantModuleEntrypoint } from '
 import type { ReadHandlerResult } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { inventoryBackendConfigurationCurrentOperation } from '@app/inventory/api/inventory-backend-configuration-current';
+import { inventoryBackendConfigurationCurrentOperation } from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { Effect, Match } from 'effect';
 import {

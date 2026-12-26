@@ -92,8 +92,11 @@ const appDirectory = fileURLToPath(new URL('../../../../', import.meta.url));
 const AT = '2026-11-27T10:00:00.000Z';
 const HISTORY: RetailPortalPermissionCode = 'retail.history.read';
 const REPEAT: RetailPortalPermissionCode = 'retail.repeat_order';
-/** Both retiring activations retain profile read, so each holds alternatives plus the four binding roles. */
-const ROLES_PER_ACTIVATION = 5;
+/**
+ * Both retiring activations retain profile read, so each holds alternatives plus the ten binding roles: the four of the
+ * portal and the six of the Cart journey.
+ */
+const ROLES_PER_ACTIVATION = 11;
 /** The real CLI over a journal prefix or the whole owner journal. */
 const migrateOwnerFrom = Effect.fn('ProfileReconciliation.migrateOwner')(function* migrateOwner(
   migrations: string,

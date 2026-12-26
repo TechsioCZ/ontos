@@ -7,7 +7,7 @@
  */
 import { randomUUID } from 'node:crypto';
 
-import { InventoryBackendConfigurationCurrentResponseSchema } from '@app/inventory/api/inventory-backend-configuration-current';
+import { InventoryBackendConfigurationCurrentResponseSchema } from '@app/inventory-contracts/inventory-backend-configuration-current';
 import { scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';

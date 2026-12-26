@@ -130,6 +130,22 @@ export const OpenSelectionPopulationV2ResponseSchema = Schema.Struct({
 );
 export type OpenSelectionPopulationV2Response = typeof OpenSelectionPopulationV2ResponseSchema.Type;
 
+/** What the digest of one complete V2 walk is taken over: the digest of every page, in walk order. */
+export const openSelectionPopulationV2TokenMaterial = (
+  pages: readonly Pick<OpenSelectionPopulationV2Response, 'pageDigest'>[],
+): string => pages.map(({ pageDigest }) => pageDigest).join(',');
+
+/**
+ * The revision token of one complete V2 walk at the default page size: the population generation of its pages and the
+ * hexadecimal SHA-256 of `openSelectionPopulationV2TokenMaterial`. Cart states it to staff as the impact basis and
+ * Catalog compares it, so both take it from here.
+ */
+export const openSelectionPopulationV2RevisionToken = (population: {
+  readonly digest: string;
+  readonly generation: string;
+  readonly tenantId: string;
+}): string => `cart:v2:${population.tenantId}:${population.generation}:${population.digest}`;
+
 export const OpenSelectionPopulationV2AuthenticationProblemSchema = makeProblemDetailsSchema(
   'OpenSelectionPopulationV2AuthenticationProblem',
   401,

@@ -9,14 +9,14 @@ import type { CartProtectedScope, CartRecordContentScope } from '@app/commerce-c
 import { CartLegalEntityIdSchema, CartRefSchema } from '@app/commerce-cart-contracts/resources/cart';
 import type { CartRef } from '@app/commerce-cart-contracts/resources/cart';
 import { CART_RECORD_CONTENT_SCOPE_REF_BY_NAME } from '@app/privacy-contracts/domain/cart-record-content-scopes';
-import type { OutboxPayload } from '@app/privacy/outbox/privacy-measure-dispatched';
+import type { OutboxPayload } from '@app/privacy-contracts/outbox/privacy-measure-dispatched';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { defineOutboxWorker, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
   outboxTopic,
-} from '@app/privacy/outbox/privacy-measure-dispatched';
+} from '@app/privacy-contracts/outbox/privacy-measure-dispatched';
 import { logCartDiagnostic } from '../services/cart-diagnostic-log.ts';
 import { CartPrivacyMeasureGateway } from './cart-privacy-measure-gateway.ts';
 import { ExecutePrivacyMeasureWorkerRejected } from './execute-privacy-measure-rejected.ts';

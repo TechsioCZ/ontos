@@ -1,6 +1,7 @@
 import { Effect, Option, Schema } from 'effect';
 import { CatalogRevisionInstantSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
 import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
+import { pinnedRevisionNotCurrentReason } from '../../shared/domain/catalog-selection-assessment.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { expect, it } from 'effect-rstest';
 import type { HistoricalSelectionReference } from '@app/catalog-selection-contracts/catalog-historical-selection';
@@ -63,6 +64,12 @@ const facts = (status: 'INDETERMINATE' | 'INVALID'): CatalogSelectionCurrentFact
   status,
 });
 
+const superseded: CatalogSelectionCurrentFacts = {
+  ...facts('INVALID'),
+  reason: pinnedRevisionNotCurrentReason('PACKAGE_CONTENT'),
+  status: 'INVALID',
+};
+
 const resolveWith = (current: CatalogSelectionCurrentFacts, reference: HistoricalSelectionReference) =>
   catalogHistoricalSelectionWith({ readCurrent: () => Effect.succeed(current) }, tenantId)
     .resolve(reference)
@@ -78,6 +85,8 @@ it.effect('says not representable for a configured record, without asking the Cu
 it.effect('tells an invalid Selection from one Catalog cannot prove', () =>
   Effect.gen(function* classes() {
     expect(yield* resolveWith(facts('INVALID'), base)).toEqual({ reason: 'SELECTION_INVALID', status: 'NOT_CURRENT' });
+    // a package content its owner has since replaced is a change, not a Selection that never held
+    expect(yield* resolveWith(superseded, base)).toEqual({ reason: 'PINNED_REVISION_CHANGED', status: 'NOT_CURRENT' });
     expect(yield* resolveWith(facts('INDETERMINATE'), base)).toEqual({
       reason: 'CURRENT_NOT_PROVEN',
       status: 'UNVERIFIABLE',

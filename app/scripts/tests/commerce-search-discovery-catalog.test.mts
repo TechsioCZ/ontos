@@ -1187,7 +1187,7 @@ describe('Guest Czech result limit', () => {
       });
       expect(bodies[lastAction(assignTypeAction)]).toMatchObject({
         expectedProductRevision: 1,
-        impactBasis: `cart:v1:${tenantId}:0:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945`,
+        impactBasis: `cart:v2:${tenantId}:0:a117288688ad59388f308b82aa30755bcd67d6461625521d70a42c11912dcc05`,
         nextProductTypeRef: glazeType,
         productRef: last.productRef,
       });
@@ -1285,7 +1285,7 @@ describe('Guest Czech result limit', () => {
         { name: 'Hrnky s obkladem', reason, rules: [{ attributeDefinitionRef, level: 'PRODUCT', required: false }] },
         {
           expectedProductRevision: 1,
-          impactBasis: `cart:v1:${tenantId}:0:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945`,
+          impactBasis: `cart:v2:${tenantId}:0:a117288688ad59388f308b82aa30755bcd67d6461625521d70a42c11912dcc05`,
           nextProductTypeRef: productTypeRef,
           productRef,
           reason,

@@ -39,7 +39,6 @@
     "@app/core-runtime": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/pricing-contracts": "workspace:*",
-    "@app/privacy": "workspace:*",
     "@app/privacy-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@app/tax-contracts": "workspace:*",

@@ -488,6 +488,13 @@ it.live(
           { role: PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE.name, status: 'active' },
           { role: 'Správa vlastních souhlasů', status: 'active' },
           { role: 'Zobrazení vlastních faktur', status: 'active' },
+          // The Cart journey: the Cart's own role and the purchase admission of each admitting owner.
+          { role: 'Nákupní košík zákazníka', status: 'active' },
+          { role: 'Přijetí nákupního kandidáta v akcích', status: 'active' },
+          { role: 'Přijetí nákupního kandidáta v cenách', status: 'active' },
+          { role: 'Přijetí nákupního kandidáta v daních', status: 'active' },
+          { role: 'Přijetí nákupního kandidáta v dostupnosti', status: 'active' },
+          { role: 'Přijetí nákupního kandidáta v sortimentu', status: 'active' },
         ];
         expect(yield* customerAccessIntent(scenario)).toStrictEqual({
           assignments: EffectArray.sort(expectedAssignments, byRole),

@@ -1048,10 +1048,22 @@ it.live(
         });
 
         // Nobody seeded the recipient: its redemption admitted it with the invitee role, and the claim's own
-        // grants replaced that with the Counterparty portal role in the Selling Legal Entity.
+        // grants replaced that with the Counterparty portal roles in the Selling Legal Entity.
         expect(yield* recipientAccessIntent(scenario)).toStrictEqual({
           assignments: [
+            { role: 'Nákupní košík zákazníka', status: 'active' },
+            { role: 'Nákupní košík zákazníka', status: 'active' },
             { role: 'Pozvaný zástupce odběratele', status: 'revoked' },
+            { role: 'Přijetí nákupního kandidáta v akcích', status: 'active' },
+            { role: 'Přijetí nákupního kandidáta v akcích', status: 'active' },
+            { role: 'Přijetí nákupního kandidáta v cenách', status: 'active' },
+            { role: 'Přijetí nákupního kandidáta v cenách', status: 'active' },
+            { role: 'Přijetí nákupního kandidáta v daních', status: 'active' },
+            { role: 'Přijetí nákupního kandidáta v daních', status: 'active' },
+            { role: 'Přijetí nákupního kandidáta v dostupnosti', status: 'active' },
+            { role: 'Přijetí nákupního kandidáta v dostupnosti', status: 'active' },
+            { role: 'Přijetí nákupního kandidáta v sortimentu', status: 'active' },
+            { role: 'Přijetí nákupního kandidáta v sortimentu', status: 'active' },
             { role: 'Zobrazení vlastních cen', status: 'active' },
             { role: 'Zobrazení vlastních cen', status: 'active' },
             { role: 'Zobrazení vlastních faktur', status: 'active' },
@@ -1090,7 +1102,19 @@ it.live(
         }
         expect(yield* recipientAccessIntent(scenario)).toStrictEqual({
           assignments: [
+            { role: 'Nákupní košík zákazníka', status: 'revoked' },
+            { role: 'Nákupní košík zákazníka', status: 'revoked' },
             { role: 'Pozvaný zástupce odběratele', status: 'revoked' },
+            { role: 'Přijetí nákupního kandidáta v akcích', status: 'revoked' },
+            { role: 'Přijetí nákupního kandidáta v akcích', status: 'revoked' },
+            { role: 'Přijetí nákupního kandidáta v cenách', status: 'revoked' },
+            { role: 'Přijetí nákupního kandidáta v cenách', status: 'revoked' },
+            { role: 'Přijetí nákupního kandidáta v daních', status: 'revoked' },
+            { role: 'Přijetí nákupního kandidáta v daních', status: 'revoked' },
+            { role: 'Přijetí nákupního kandidáta v dostupnosti', status: 'revoked' },
+            { role: 'Přijetí nákupního kandidáta v dostupnosti', status: 'revoked' },
+            { role: 'Přijetí nákupního kandidáta v sortimentu', status: 'revoked' },
+            { role: 'Přijetí nákupního kandidáta v sortimentu', status: 'revoked' },
             { role: 'Zobrazení vlastních cen', status: 'revoked' },
             { role: 'Zobrazení vlastních cen', status: 'revoked' },
             { role: 'Zobrazení vlastních faktur', status: 'revoked' },

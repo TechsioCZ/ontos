@@ -6,9 +6,9 @@ import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { taxEvidenceReadPermission } from './shared/permissions/tax-evidence-read.ts';
 import { taxGovernedReadPermission } from './shared/permissions/tax-governed-read.ts';
 import { taxRuleManagePermission } from './shared/permissions/tax-rule-manage.ts';
-import { sellerVatRegimeDeclarationResourceDescriptor } from '@app/tax-contracts/resources/seller-vat-regime-declaration';
-import { taxRuleResourceDescriptor } from '@app/tax-contracts/resources/tax-rule';
-import { taxRuleRevisionResourceDescriptor } from '@app/tax-contracts/resources/tax-rule-revision';
+import { sellerVatRegimeDeclarationResourceDescriptor } from './shared/resources/seller-vat-regime-declaration.ts';
+import { taxRuleResourceDescriptor } from './shared/resources/tax-rule.ts';
+import { taxRuleRevisionResourceDescriptor } from './shared/resources/tax-rule-revision.ts';
 // <generated-module-manifest-imports>
 import { AdmitPurchaseCandidateApi } from '@app/tax-contracts/admit-purchase-candidate';
 import { admitPurchaseCandidateRead } from './src/api/admit-purchase-candidate.read.ts';

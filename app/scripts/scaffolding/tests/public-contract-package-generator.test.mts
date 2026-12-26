@@ -107,7 +107,8 @@ const focusOnCustomerAffectedUseSeam = (sources: ReadonlyMap<string, string>): R
   const keptBindings =
     /[Pp]aymentTermAffectedUseAssessment|[Mm]arketAffectedUseAssessment|[Mm]arketSubjectRestrictionsCurrent|[Mm]arketRetirementReservationRecovery|[Pp]ortalAuthIssuanceSource|[Pp]ortalAuthProtectedRelease|[Cc]ounterpartyInvitation(?:Assessment|HistoryVisibility|Release)|ActionApi/u;
   const manifestApiEnd = '// </generated-module-manifest-apis>';
-  // Only the owner's read contracts leave; its Action contracts stay, since the code beyond the slots still uses them.
+  // Only the owner's read contracts leave; its Action contracts stay, in its companion as in the module, since the code
+  // beyond the slots still uses them.
   // The module's own companion publishes only reads outside the focused seam: they leave with their clients and claims,
   // and its value contracts (domain, outbox, resources) stay for the module code that imports them.
   const companionManifest = `${customerValueContractPackagePath}/package.json`;
@@ -115,8 +116,9 @@ const focusOnCustomerAffectedUseSeam = (sources: ReadonlyMap<string, string>): R
     [...sources].filter(
       ([file]) =>
         (!file.startsWith(`${customerVerticalPath}/shared/apis/`) || file.endsWith('-action.ts')) &&
-        !file.startsWith(`${customerValueContractPackagePath}/src/apis/`) &&
-        !(file.startsWith(`${customerValueContractPackagePath}/src/api/`) && file.endsWith('-client.ts')),
+        (!file.startsWith(`${customerValueContractPackagePath}/src/apis/`) || file.endsWith('-action.ts')) &&
+        (!(file.startsWith(`${customerValueContractPackagePath}/src/api/`) && file.endsWith('-client.ts')) ||
+          file.endsWith('-action-client.ts')),
     ),
   );
   const companionPackage = decodePackageManifest(focused.get(companionManifest) ?? '');

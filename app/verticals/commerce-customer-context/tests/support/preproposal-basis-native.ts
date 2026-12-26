@@ -49,6 +49,7 @@ import {
   executeInitializePopulationAuthorityWithAuthorization,
   executeReviseCartDraftWithAuthorization,
 } from '@app/commerce-cart/api/client';
+import { openSelectionPopulationV2RevisionToken } from '@app/commerce-cart-contracts/open-selection-population-v2';
 import { executePreapprovalCartObservationWithAuthorization } from '@app/commerce-cart-contracts/preapproval-cart-observation/client';
 import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
@@ -3261,7 +3262,11 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
             compositionRevision,
             credentials,
             // Empty open-selection population: the exact token the Catalog reads back from the Cart owner.
-            impactBasis: `cart:v1:${core.tenantId}:${initializedPopulation.generation}:${createHash('sha256').update('[]').digest('hex')}`,
+            impactBasis: openSelectionPopulationV2RevisionToken({
+              digest: digestDocument(digestDocument('[]')),
+              generation: initializedPopulation.generation,
+              tenantId: core.tenantId,
+            }),
             // Commerce Order refuses a configured selection (Tax cannot represent one yet): an Order sells plain Products.
             plain: world.ordered,
             protocol: catalogProducerProtocol,

@@ -72,7 +72,7 @@ const unavailable = (cause?: unknown) => {
 };
 const heldEntryWithId = (entries: readonly CartHeldSelection[], id: string) =>
   entries.find(({ selectionId }) => selectionId === id);
-const hexadecimalDigest = (bytes: Uint8Array) =>
+export const hexadecimalDigest = (bytes: Uint8Array) =>
   Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
 const reference = (tenantId: string, cartId: string) => ({
   moduleId: CART_MODULE_ID,

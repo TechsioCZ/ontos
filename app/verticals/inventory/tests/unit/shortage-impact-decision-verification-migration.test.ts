@@ -16,7 +16,7 @@ describe('Reservation shortage impact decision-set check', () => {
     const last = definitions.at(-1);
     // Defined once, and replaced by the migration that states why.
     expect(definitions).toHaveLength(2);
-    expect(last?.directory).toContain('fix-shortage-impact-decision-verification');
+    expect(last?.directory).toContain('fix-shortage-decision-floor');
     expect(last?.sql).toContain(`CREATE OR REPLACE FUNCTION ${FUNCTION}()`);
     const statements = (last?.sql ?? '').replaceAll(/^--.*$/gmu, '');
     expect(statements).not.toMatch(/pg_catalog\.(?:greatest|least)\s*\(/u);

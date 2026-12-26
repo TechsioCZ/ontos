@@ -3,8 +3,10 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-import { InventoryBackendConfigurationSchema } from '../domain/inventory-backend-configuration.ts';
-import { CustomerConfigurationIdSchema } from '../inventory-launch-scope.ts';
+import {
+  CustomerConfigurationIdSchema,
+  PublishedInventoryBackendConfigurationSchema,
+} from '../domain/inventory-backend-configuration.ts';
 import { InventoryBackendConfigurationCurrentDomainUnavailableProblemSchema } from './inventory-backend-configuration-current-domain-unavailable-problem.ts';
 
 export {
@@ -17,7 +19,7 @@ export const InventoryBackendConfigurationCurrentRequestSchema = Schema.Struct({
 });
 export type InventoryBackendConfigurationCurrentRequest = typeof InventoryBackendConfigurationCurrentRequestSchema.Type;
 export const InventoryBackendConfigurationCurrentResponseSchema = Schema.Struct({
-  configuration: InventoryBackendConfigurationSchema,
+  configuration: PublishedInventoryBackendConfigurationSchema,
 });
 export type InventoryBackendConfigurationCurrentResponse =
   typeof InventoryBackendConfigurationCurrentResponseSchema.Type;
