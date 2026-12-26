@@ -1,5 +1,5 @@
 import { NodeServices } from '@effect/platform-node';
-import { Effect, Layer, Option, Predicate, Schema } from 'effect';
+import { Effect, Layer, Predicate, Schema } from 'effect';
 import type { Scope } from 'effect';
 import type { Digest, SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
@@ -29,16 +29,6 @@ import { staffRequest } from '../../tests/support/storefront-acceptance/world.ts
 import { LocalizedProductResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/host-bindings.ts';
 import { GatewayTrustedPrincipalContextSchema } from '../../../../packages/shared-contracts/src/gateway-context.ts';
 import { StorefrontAddressesRequestSchema } from '../../../../packages/storefront-url-contracts/src/apis/storefront-addresses.ts';
-import { ApplicationRefSchema } from '../../../../verticals/channel-publication/src/domain/context.ts';
-import { disclosurePortWith } from '../../../../verticals/channel-publication/src/owners/assortment/disclosure.ts';
-import { OwnerReadAuthority } from '../../../../verticals/channel-publication/src/owners/authority.ts';
-import type { OwnerCallAcquirer } from '../../../../verticals/channel-publication/src/owners/clients.ts';
-import { ownerCallsFor } from '../../../../verticals/channel-publication/src/owners/clients.ts';
-import { StorefrontContextPort } from '../../../../verticals/channel-publication/src/ports/storefront-context.ts';
-import {
-  registrySiteScopesPortWith,
-  storefrontContextPortWith,
-} from '../../../../verticals/channel-publication/src/owners/storefront/storefront-context.ts';
 import {
   acceptanceServices,
   buildersOver,
@@ -55,6 +45,7 @@ import {
   workerRun,
 } from '../../../../verticals/channel-publication/tests/support/acceptance-world.fixture.ts';
 import { operatorOwners } from '../../../../verticals/channel-publication/tests/support/operator-owners.fixture.ts';
+import { registryOwnersOver } from '../../../../verticals/channel-publication/tests/support/registry-owners.fixture.ts';
 
 /*
  * #2385. REAL: the Storefront Registry, Assortment, Market Catalog, Catalog and Storefront API processes with their own
@@ -215,7 +206,12 @@ const prepare = Effect.fn('Sitemap.prepare')(function* prepare(accessCase: Acces
     trustedStorefrontId: storefrontAppId,
     trustedStorefrontResourceId: applicationId,
   });
-  const acquire: OwnerCallAcquirer = ({ audience }) =>
+  const {
+    addresses: askAddresses,
+    asOperator,
+    confirmAudience,
+    ports,
+  } = registryOwnersOver(scope, ({ audience }) =>
     issueGatewayContextAssertion({
       audience,
       compositionRevision: shop.compositionRevision,
@@ -229,35 +225,25 @@ const prepare = Effect.fn('Sitemap.prepare')(function* prepare(accessCase: Acces
         compositionRevision,
         expiresAt,
       })),
-    );
-  const ports = Layer.mergeAll(
-    storefrontContextPortWith(acquire),
-    registrySiteScopesPortWith(acquire),
-    disclosurePortWith(acquire),
+    ),
   );
   const owners = Layer.merge(operatorOwners, ports);
-  const caller = { _tag: 'Requester', scope } as const;
-  const calls = ownerCallsFor(caller, acquire);
   const addresses = (
     query: { _tag: 'PROFILE' } | { _tag: 'INVENTORY'; area: { host: string; pathPrefix: string }; limit: number },
   ) =>
     Schema.decodeUnknownEffect(StorefrontAddressesRequestSchema)({ application, query }).pipe(
-      Effect.flatMap(calls.addresses),
+      Effect.flatMap(askAddresses),
     );
   const profile = addresses({ _tag: 'PROFILE' });
   const inventory = addresses({ _tag: 'INVENTORY', area: { host, pathPrefix: '/' }, limit: 10 });
-  const app = yield* Schema.decodeUnknownEffect(ApplicationRefSchema)(application);
-  const audience = StorefrontContextPort.pipe(
-    Effect.flatMap((port) => port.confirmAudience(app, 'B2C')),
-    Effect.provide(ports),
-  );
+  const audience = confirmAudience(application, 'B2C');
   const publication = yield* makeAcceptanceWorld;
   const builders = buildersOver(publication, Layer.merge(ownerInputs({}), ports));
   const target = yield* createSitemap(publication, {
     application: { storefrontAppId, storefrontApplicationId: applicationId },
     host,
     tenantId,
-  }).pipe(Effect.provide(owners), Effect.provideService(OwnerReadAuthority, Option.some(caller)));
+  }).pipe(Effect.provide(owners), asOperator);
   const { download } = yield* serve(publication);
   const listed = Effect.gen(function* listed() {
     const { index, parts } = yield* sitemapOf(download, target);
@@ -273,9 +259,9 @@ const prepare = Effect.fn('Sitemap.prepare')(function* prepare(accessCase: Acces
     return yield* listed;
   });
   return {
+    asOperator,
     audience,
     builders,
-    caller,
     disable,
     download,
     grantAgain,
@@ -309,7 +295,7 @@ const scenario = <E>(
     Effect.scoped(
       Effect.gen(function* run() {
         const fixture = yield* prepare(accessCase);
-        yield* check(fixture).pipe(Effect.provideService(OwnerReadAuthority, Option.some(fixture.caller)));
+        yield* check(fixture).pipe(fixture.asOperator);
       }).pipe(Effect.provide(Layer.merge(NodeServices.layer, acceptanceServices)), Effect.orDie),
     ),
   );
