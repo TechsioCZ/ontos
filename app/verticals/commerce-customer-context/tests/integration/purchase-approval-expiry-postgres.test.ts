@@ -303,6 +303,9 @@ const scenario = Effect.fn('ApprovalExpiry.nativeScenario')(function* nativeScen
         // can still show its previous query. Only the next sample tells them apart.
         if (row !== undefined && (!tenantLock || row.tenantLock)) {
           expect(row.startedBeforeExpiry).toBe(true);
+          if (tenantLock) {
+            expect(row.tenantLock).toBe(true);
+          }
           return row.pid;
         }
         yield* Effect.yieldNow;
