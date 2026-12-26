@@ -94,6 +94,8 @@ interface Script {
   readonly context?: 'UNAVAILABLE' | 'ISSUED';
   /** The Counterparties the signed-in person may use in the B2B channel. */
   readonly counterparties?: readonly string[];
+  /** Pricing's supported currencies: when `UNAVAILABLE`, Customer Context issues no market context and says why. */
+  readonly currencySupport?: 'UNAVAILABLE';
   /** What the owners of the candidate answer on their first hop, and what the Cart's verification answers. */
   readonly evidence?: EvidenceScript;
   /** The Guest Cart the Cart reads for a Guest scope; the signed-in customer's is `cart`. */
@@ -305,13 +307,19 @@ const cartChangeCommitAnswer = ({ pathname }: OwnerRequest, script: Script) => {
     : json(200, { state: script.record });
 };
 
+/** The market context, or the reason Customer Context gives when Pricing cannot state its supported currencies. */
+const scriptedMarketContextAnswer = ({ currencySupport }: Script, body: OwnerRequest['body']) =>
+  currencySupport === 'UNAVAILABLE'
+    ? json(200, { outcome: 'PRICING_CURRENCY_SUPPORT_UNAVAILABLE' })
+    : marketContextAnswer(decodePresented(body ?? {}).guestSessionRef);
+
 /** Every owner one Cart request may ask, answered as a healthy deployment would. */
 const owners = (script: Script = {}): Owners => {
   let contextCalls = 0;
   const answerCart: Owners = (request) => {
     const { body, pathname } = request;
     if (pathname.endsWith(path.marketContext)) {
-      return marketContextAnswer(decodePresented(body ?? {}).guestSessionRef);
+      return scriptedMarketContextAnswer(script, body);
     }
     if (pathname.endsWith(path.subjects)) {
       return retailSubjectsAnswer(script);
@@ -1503,6 +1511,21 @@ describe('the owner composition of a Cart change', () => {
         }
       }).pipe(Effect.scoped),
   );
+
+  for (const [holder, headers] of [
+    ['Guest', guestHeaders],
+    ['signed-in customer', {}],
+  ] as const) {
+    it.live(`answers a ${holder} whose currencies Pricing cannot state as an outage, never a refused Market`, () =>
+      Effect.gen(function* currenciesDown() {
+        const wire = yield* cartWire(owners({ currencySupport: 'UNAVAILABLE' }));
+        const answer = yield* wire.send(addBody('currencies-1', headers));
+        expect(answer.status, answer.text).toBe(503);
+        expect(answer.text).toContain('CUSTOMER_DATA_UNAVAILABLE');
+        expect(order(wire.calls).includes('/commerce-cart/actions/add-cart-item')).toBe(false);
+      }).pipe(Effect.scoped),
+    );
+  }
 
   it.live('keeps an Assortment that cannot decide a retryable 503, never a refusal of the product', () =>
     Effect.gen(function* undecided() {

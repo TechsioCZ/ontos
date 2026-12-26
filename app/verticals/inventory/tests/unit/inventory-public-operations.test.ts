@@ -1,3 +1,7 @@
+import {
+  executeInventoryBackendConfigurationCurrent,
+  executeInventoryBackendConfigurationCurrentWithAuthorization,
+} from '@app/inventory-contracts/inventory-backend-configuration-current/client';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -135,7 +139,14 @@ describe('Inventory public owner contracts', () => {
   });
 
   it('exports the public client pair for each operation and the governed Position-set read', () => {
-    const actualOperationClientExports = Object.keys(inventoryPublicClient).filter((key) => key.startsWith('execute'));
+    // The backend-configuration client is published by `@app/inventory-contracts`, for the owners that read it.
+    const publishedByContracts = {
+      executeInventoryBackendConfigurationCurrent,
+      executeInventoryBackendConfigurationCurrentWithAuthorization,
+    };
+    const actualOperationClientExports = Object.keys({ ...inventoryPublicClient, ...publishedByContracts }).filter(
+      (key) => key.startsWith('execute'),
+    );
 
     expect(new Set(actualOperationClientExports)).toEqual(new Set(expectedOperationClientExports));
   });
