@@ -1,11 +1,17 @@
+import type {
+  CurrentSitemapTargetsRequest,
+  CurrentSitemapTargetsResponse,
+} from '@app/channel-publication-contracts/current-sitemap-targets';
+import { PublicDocumentUrlSchema } from '@app/channel-publication-contracts/public-document';
 import type { PublicDocumentKey } from '@app/channel-publication-contracts/public-document';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import type { ListAccessCondition, ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { and, asc, count, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
-import { DateTime, Effect, Match, Option } from 'effect';
+import { DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
 
 import { MAX_TARGET_PAGE_SIZE } from '../../shared/diagnostic-contracts.ts';
 import type { ListTargetsRequestContract } from '../../shared/diagnostic-contracts.ts';
+import { PublicKeyUnavailable } from '../../shared/operator-errors.ts';
 import {
   configurationEntries,
   configurationVersions,
@@ -22,6 +28,7 @@ import {
   SellingLegalEntityIdSchema,
 } from '../domain/identifiers.ts';
 import { withLifecyclePersistenceFailure } from '../lifecycle/persistence-failure.ts';
+import { publicBaseUrlConfig, publicDocumentUrl } from '../serving/public-address.ts';
 import { PublicKeyPort, publicKeyDigestOf } from './public-key.ts';
 import { SubjectKeySchema } from './item-key.ts';
 import { claimsOfTarget } from './target-store.ts';
@@ -100,6 +107,79 @@ const addressOf = Effect.fn('TargetReads.address')(function* addressOf(
     return Option.none<PublicDocumentKey>();
   }
   return (yield* publicKeyDigestOf(key.value)).equals(storedDigest) ? key : Option.none<PublicDocumentKey>();
+});
+
+type SitemapBinding = Extract<CurrentSitemapTargetsResponse, { readonly _tag: 'CURRENT' }>;
+type SitemapArea = Pick<SitemapBinding, 'host'> & Pick<SitemapBinding['targets'][number], 'pathPrefix'>;
+
+/** A relay statement is needed before the first revision. Issuance is deliberately independent of this lookup. */
+export const sitemapCandidates = (
+  transaction: ScopedTransactionExecutor,
+  application: SitemapBinding['application'],
+  { channel, host }: CurrentSitemapTargetsRequest,
+) =>
+  transaction
+    .select({
+      digest: publicationTargets.publicKeyDigest,
+      id: publicationTargets.id,
+      prefix: publicationTargets.sitePathPrefix,
+    })
+    .from(publicationTargets)
+    .where(
+      and(
+        eq(publicationTargets.tenantId, transaction.scope.tenantId),
+        eq(publicationTargets.storefrontAppId, application.storefrontAppId),
+        eq(publicationTargets.storefrontApplicationId, application.storefrontApplicationId),
+        eq(publicationTargets.channel, channel),
+        eq(publicationTargets.output, 'SITEMAP'),
+        eq(publicationTargets.intentState, 'ACTIVE'),
+        eq(publicationTargets.siteHost, host),
+      ),
+    )
+    .orderBy(asc(publicationTargets.sitePathPrefix))
+    .pipe(withLifecyclePersistenceFailure);
+
+const keyUnavailable = () => new PublicKeyUnavailable({ code: 'public_key_unavailable' });
+
+/** Ignore obsolete targets even if they are still active. Never report a partial list on a derivation failure. */
+export const sitemapAddresses = Effect.fn('TargetReads.sitemapAddresses')(function* sitemapAddresses(
+  tenantId: string,
+  host: CurrentSitemapTargetsRequest['host'],
+  areas: readonly SitemapArea[],
+  candidates: Effect.Success<ReturnType<typeof sitemapCandidates>>,
+) {
+  const prefixes = new Map<string, SitemapArea['pathPrefix']>();
+  for (const area of areas) {
+    if (area.host === host) {
+      prefixes.set(area.pathPrefix, area.pathPrefix);
+    }
+  }
+  const matches = candidates.flatMap(({ digest, id, prefix }) => {
+    const pathPrefix = prefix === null ? undefined : prefixes.get(prefix);
+    return pathPrefix === undefined ? [] : [{ digest, id, pathPrefix }];
+  });
+  if (matches.length === 0) {
+    return [];
+  }
+  const base = yield* publicBaseUrlConfig.pipe(Effect.catchTag('ConfigError', () => Effect.fail(keyUnavailable())));
+  if (Option.isNone(base)) {
+    return yield* keyUnavailable();
+  }
+  return yield* Effect.forEach(
+    matches,
+    Effect.fnUntraced(function* address({ digest, id, pathPrefix }) {
+      const key = yield* addressOf(tenantId, id, digest);
+      if (Option.isNone(key)) {
+        return yield* keyUnavailable();
+      }
+      const url = publicDocumentUrl(base.value, key.value);
+      if (!Schema.is(PublicDocumentUrlSchema)(url)) {
+        return yield* keyUnavailable();
+      }
+      return { documentUrl: Redacted.make(url), pathPrefix };
+    }),
+    { concurrency: 1 },
+  );
 });
 
 export const targetDetail = Effect.fn('TargetReads.detail')(function* targetDetail(
