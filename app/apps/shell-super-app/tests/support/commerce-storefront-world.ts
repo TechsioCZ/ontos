@@ -36,10 +36,13 @@ import {
   Exit,
   FileSystem,
   Layer,
+  Queue,
   Redacted,
   Schema,
   Scope,
+  Stream,
 } from 'effect';
+import type { Cause } from 'effect';
 import { expect } from 'effect-rstest';
 import { HttpEffect, HttpRouter, HttpServer, HttpServerResponse } from 'effect/http';
 import { ChildProcess } from 'effect/process';
@@ -194,38 +197,58 @@ export class ComposedFixtureFailure extends Schema.TaggedError<ComposedFixtureFa
   reason: Schema.String,
 }) {}
 
-/** Owner migrations hold several statements per step, which only the simple query protocol of `psql` accepts. */
-const applyMigration = (connectionString: string, file: string) =>
-  ChildProcess.make(
+/**
+ * Share one psql connection for the world. Wait for each file to commit and reset the session before the next
+ * migration or a grant on the case's admin pool. ON_ERROR_STOP closes stdout before the marker on failure.
+ */
+const startOwnerMigrations = Effect.fn(function* startOwnerMigrations(accessCase: AccessAdminCase) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const input = yield* Queue.unbounded<string, Cause.Done>();
+  const child = yield* ChildProcess.make(
     'psql',
-    ['-X', '-q', '--single-transaction', '-v', 'ON_ERROR_STOP=1', '-d', connectionString, '-f', file],
-    {
-      stderr: 'inherit',
-      stdout: 'ignore',
-    },
-  ).pipe(
-    Effect.flatMap((child) => child.exitCode),
-    Effect.filterOrFail(
-      (exit) => Number(exit) === 0,
-      () => new ComposedFixtureFailure({ reason: `An owner migration failed: ${file}` }),
-    ),
-    Effect.scoped,
-    Effect.asVoid,
+    ['-X', '-q', '-v', 'ON_ERROR_STOP=1', '-d', accessCase.databases.admin.connectionString, '-f', '-'],
+    { stderr: 'inherit', stdin: Stream.fromQueue(input).pipe(Stream.encodeText), stdout: 'pipe' },
+  );
+  const marker = yield* uuid;
+  const committed = yield* child.stdout.pipe(
+    Stream.decodeText,
+    Stream.splitLines,
+    Stream.filter((line) => line === marker),
+    Stream.toPull,
   );
 
-const applyMigrations = Effect.fn(function* applyMigrations(accessCase: AccessAdminCase, directory: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  for (const name of (yield* fileSystem.readDirectory(directory)).toSorted()) {
-    const migration = `${directory}/${name}/migration.sql`;
-    if (yield* fileSystem.exists(migration)) {
-      yield* applyMigration(accessCase.databases.admin.connectionString, migration);
+  const applyMigrations = Effect.fn(function* applyMigrations(directory: string) {
+    for (const name of (yield* fileSystem.readDirectory(directory)).toSorted()) {
+      const file = `${directory}/${name}/migration.sql`;
+      if (yield* fileSystem.exists(file)) {
+        // psql meta-command arguments use backslash escapes inside single quotes.
+        const path = file
+          .replaceAll('\\', String.raw`\\`)
+          .replaceAll("'", String.raw`\'`)
+          .replaceAll('\n', String.raw`\n`)
+          .replaceAll('\r', String.raw`\r`);
+        yield* Queue.offer(input, `BEGIN;\n\\i '${path}'\nCOMMIT;\nDISCARD ALL;\n\\echo ${marker}\n`);
+        yield* committed.pipe(
+          Effect.mapError(() => new ComposedFixtureFailure({ reason: `An owner migration failed: ${file}` })),
+        );
+      }
     }
-  }
+  });
+  const finish = Queue.end(input).pipe(
+    Effect.andThen(child.exitCode),
+    Effect.filterOrFail(
+      (exit) => Number(exit) === 0,
+      () => new ComposedFixtureFailure({ reason: 'The owner migration session failed to close' }),
+    ),
+    Effect.asVoid,
+  );
+  return { accessCase, applyMigrations, finish };
 });
 
+type OwnerMigrations = Effect.Success<ReturnType<typeof startOwnerMigrations>>;
+
 /** The committed owner migrations, applied to the isolated case database only, with the runtime role's grants. */
-const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminCase) {
-  const fileSystem = yield* FileSystem.FileSystem;
+const migrateOwners = Effect.fn(function* migrateOwners({ accessCase, applyMigrations }: OwnerMigrations) {
   const sql = sqlOf(accessCase);
   for (const [vertical, schema] of [
     [registry, 'storefront_registry'],
@@ -235,13 +258,7 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
     [assortment, 'assortment'],
     [paymentTermCatalog, 'payment_term_catalog'],
   ] as const) {
-    const directory = `${c14AppRoot}/verticals/${vertical}/drizzle`;
-    for (const name of (yield* fileSystem.readDirectory(directory)).toSorted()) {
-      const migration = `${directory}/${name}/migration.sql`;
-      if (yield* fileSystem.exists(migration)) {
-        yield* applyMigration(accessCase.databases.admin.connectionString, migration);
-      }
-    }
+    yield* applyMigrations(`${c14AppRoot}/verticals/${vertical}/drizzle`);
     // Assortment keeps exactly the grants of its own migrations: its anonymous reads must work without any privilege
     // on its policy tables.
     if (vertical !== assortment) {
@@ -251,13 +268,7 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
       yield* sql(`grant execute on all functions in schema ${schema} to ontos_runtime`);
     }
   }
-  const portal = `${c14AppRoot}/verticals/${customerContext}/drizzle-portal-auth`;
-  for (const name of (yield* fileSystem.readDirectory(portal)).toSorted()) {
-    const migration = `${portal}/${name}/migration.sql`;
-    if (yield* fileSystem.exists(migration)) {
-      yield* applyMigration(accessCase.databases.admin.connectionString, migration);
-    }
-  }
+  yield* applyMigrations(`${c14AppRoot}/verticals/${customerContext}/drizzle-portal-auth`);
   yield* grantCustomerRuntimePrivileges(accessCase);
 });
 
@@ -436,12 +447,15 @@ const withContent = (
     : setup;
 
 /** Content's own migrations and the runtime role's grants, when a suite runs Content. */
-const prepareContent = Effect.fn(function* prepareContent(accessCase: AccessAdminCase, options: WorldOptions) {
+const prepareContent = Effect.fn(function* prepareContent(
+  { accessCase, applyMigrations }: OwnerMigrations,
+  options: WorldOptions,
+) {
   if (options.content !== true) {
     return yield* Effect.void;
   }
   const sql = sqlOf(accessCase);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${content}/drizzle`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${content}/drizzle`);
   yield* sql('grant usage on schema content to ontos_runtime');
   yield* sql('grant select, insert, update, delete on all tables in schema content to ontos_runtime');
   yield* sql('grant usage, select on all sequences in schema content to ontos_runtime');
@@ -534,15 +548,15 @@ const withInvitations = (
  * request identity as the production bootstrap gives them. Its process connects as that identity, to the case database.
  */
 const preparePartyRegistry = Effect.fn(function* preparePartyRegistry(
-  accessCase: AccessAdminCase,
+  { accessCase, applyMigrations }: OwnerMigrations,
   options: WorldOptions,
 ) {
   if (options.invitations !== true) {
     return {};
   }
   const sql = sqlOf(accessCase);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${partyRegistry}/drizzle-contacts`);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${partyRegistry}/drizzle`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${partyRegistry}/drizzle-contacts`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${partyRegistry}/drizzle`);
   const request = explicitEntries.find(({ identity }) => identity.id === PARTY_REGISTRY_REQUEST_IDENTITY.id);
   if (request === undefined) {
     return yield* new ComposedFixtureFailure({ reason: 'No grants of the Party Registry request identity' });
@@ -598,12 +612,15 @@ const withPrivacy = (
 };
 
 /** Privacy's own migrations and the runtime role's grants, when a suite runs Privacy. */
-const preparePrivacy = Effect.fn(function* preparePrivacy(accessCase: AccessAdminCase, options: WorldOptions) {
+const preparePrivacy = Effect.fn(function* preparePrivacy(
+  { accessCase, applyMigrations }: OwnerMigrations,
+  options: WorldOptions,
+) {
   if (options.privacy !== true) {
     return yield* Effect.void;
   }
   const sql = sqlOf(accessCase);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${privacy}/drizzle`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${privacy}/drizzle`);
   yield* sql('grant usage on schema privacy to ontos_runtime');
   yield* sql('grant select, insert, update, delete on all tables in schema privacy to ontos_runtime');
   yield* sql('grant usage, select on all sequences in schema privacy to ontos_runtime');
@@ -611,12 +628,15 @@ const preparePrivacy = Effect.fn(function* preparePrivacy(accessCase: AccessAdmi
   return yield* Effect.void;
 });
 
-const preparePricing = Effect.fn(function* preparePricing(accessCase: AccessAdminCase, options: WorldOptions) {
+const preparePricing = Effect.fn(function* preparePricing(
+  { accessCase, applyMigrations }: OwnerMigrations,
+  options: WorldOptions,
+) {
   if (options.pricing === undefined) {
     return yield* Effect.void;
   }
   const sql = sqlOf(accessCase);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${pricing}/drizzle`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${pricing}/drizzle`);
   yield* sql('grant usage on schema pricing to ontos_runtime');
   yield* sql('grant select, insert, update, delete on all tables in schema pricing to ontos_runtime');
   yield* sql('grant usage, select on all sequences in schema pricing to ontos_runtime');
@@ -625,16 +645,19 @@ const preparePricing = Effect.fn(function* preparePricing(accessCase: AccessAdmi
 });
 
 /** Promotion's own migrations, which grant the runtime role what its owner needs. */
-const preparePromotion = Effect.fn(function* preparePromotion(accessCase: AccessAdminCase, options: WorldOptions) {
+const preparePromotion = Effect.fn(function* preparePromotion(
+  { applyMigrations }: OwnerMigrations,
+  options: WorldOptions,
+) {
   if (options.pricing?.promotion !== true) {
     return yield* Effect.void;
   }
-  return yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${promotion}/drizzle`);
+  return yield* applyMigrations(`${c14AppRoot}/verticals/${promotion}/drizzle`);
 });
 
 /** Inventory's and Availability's own migrations and what the release adds when a suite serves Availability. */
 const prepareStockOwners = Effect.fn(function* prepareStockOwners<Key extends { readonly providerKeyId: string }>(
-  accessCase: AccessAdminCase,
+  { accessCase, applyMigrations }: OwnerMigrations,
   options: WorldOptions,
   availabilityModule: Key,
 ) {
@@ -643,8 +666,8 @@ const prepareStockOwners = Effect.fn(function* prepareStockOwners<Key extends { 
     return none satisfies StockOwners<Key>;
   }
   const sql = sqlOf(accessCase);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${inventory}/drizzle`);
-  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${availability}/drizzle`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${inventory}/drizzle`);
+  yield* applyMigrations(`${c14AppRoot}/verticals/${availability}/drizzle`);
   yield* sql('grant usage on schema inventory to ontos_runtime');
   yield* sql('grant select, insert, update, delete on all tables in schema inventory to ontos_runtime');
   yield* sql('grant usage, select on all sequences in schema inventory to ontos_runtime');
@@ -1004,7 +1027,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
   worldOptions: WorldOptions = {},
 ) {
   const sql = sqlOf(accessCase);
-  yield* migrateOwners(accessCase);
+  const migrations = yield* startOwnerMigrations(accessCase);
+  yield* migrateOwners(migrations);
   yield* grantDedicatedIdentities(accessCase);
   const tenantA = accessCase.tenantId;
   const [foreign] = yield* accessCase.admin
@@ -1048,12 +1072,13 @@ export const makeWorld = Effect.fn(function* makeWorld(
     worldOptions,
     revalidator,
   );
-  yield* preparePricing(accessCase, worldOptions);
-  yield* preparePromotion(accessCase, worldOptions);
-  const partyDatabase = yield* preparePartyRegistry(accessCase, worldOptions);
-  yield* preparePrivacy(accessCase, worldOptions);
-  yield* prepareContent(accessCase, worldOptions);
-  const stock = yield* prepareStockOwners(accessCase, worldOptions, yield* principal(tenantA, 'module'));
+  yield* preparePricing(migrations, worldOptions);
+  yield* preparePromotion(migrations, worldOptions);
+  const partyDatabase = yield* preparePartyRegistry(migrations, worldOptions);
+  yield* preparePrivacy(migrations, worldOptions);
+  yield* prepareContent(migrations, worldOptions);
+  const stock = yield* prepareStockOwners(migrations, worldOptions, yield* principal(tenantA, 'module'));
+  yield* migrations.finish;
   for (const tenant of [tenantA, tenantB]) {
     for (const moduleKey of [...delegation.moduleKeys, ...stock.moduleKeys]) {
       yield* sql(
