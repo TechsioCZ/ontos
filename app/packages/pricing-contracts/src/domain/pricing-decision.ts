@@ -158,6 +158,43 @@ export const PricingPurchasingContextSchema = Schema.Struct({
 );
 export type PricingPurchasingContext = typeof PricingPurchasingContextSchema.Type;
 
+export const PricingVoucherIdSchema = Schema.String.check(
+  Schema.isUUID(),
+  Schema.isTrimmed(),
+  Schema.isPattern(/^[0-9a-f-]+$/u),
+).pipe(Schema.brand('PricingVoucherId'), Schema.decodeTo(Schema.String));
+
+/**
+ * The customer's explicit Voucher choices for exactly this candidate (#1957), as Promotion states them:
+ * at most one Product Voucher slot per original occurrence, one Cart slot and one Shipping slot. They are
+ * owner-issued Voucher identities, never codes. Pricing validates no Voucher. A choice-free candidate states no
+ * field at all. The state is a contract only: the Pricing to Promotion display pair refuses a candidate that holds
+ * a choice until #1808 and #894 sign off a purchase path that may carry it (ADR-0035 amendment, #898).
+ */
+export const PricingVoucherChoicesSchema = Schema.Struct({
+  cartVoucherId: Schema.optionalKey(PricingVoucherIdSchema),
+  product: Schema.Array(
+    Schema.Struct({ occurrenceId: PricingPurchaseDemandOccurrenceIdSchema, voucherId: PricingVoucherIdSchema }),
+  ).check(
+    Schema.makeFilter((choices) =>
+      new Set(choices.map((choice) => choice.occurrenceId)).size === choices.length
+        ? undefined
+        : 'Each original occurrence has one product voucher slot',
+    ),
+    // Canonical order: the same choices are one candidate, so the slots are stated by ascending occurrence.
+    Schema.makeFilter((choices) =>
+      choices.every(({ occurrenceId }, index) => {
+        const previous = choices[index - 1];
+        return previous === undefined || previous.occurrenceId < occurrenceId;
+      })
+        ? undefined
+        : 'Product voucher choices are stated in ascending original-occurrence order',
+    ),
+  ),
+  shippingVoucherId: Schema.optionalKey(PricingVoucherIdSchema),
+});
+export type PricingVoucherChoices = typeof PricingVoucherChoicesSchema.Type;
+
 const PricingLinesSchema = Schema.Array(PricingLineSchema).check(
   Schema.isMinLength(1),
   Schema.makeFilter((lines) =>
@@ -169,8 +206,10 @@ const PricingLinesSchema = Schema.Array(PricingLineSchema).check(
 
 /**
  * Canonical whole-candidate Pricing boundary. One-line and multi-line candidates use this same
- * pre-Tax model. Storefront, Tax, Promotion, Availability, Payment, Cart, and Order fields are
- * deliberately absent because they cannot select or become part of Pricing monetary truth.
+ * pre-Tax model. Storefront, Tax, Availability, Payment, Cart, and Order fields are deliberately absent
+ * because they cannot select or become part of Pricing monetary truth. The one Promotion-facing field is the
+ * customer's own Voucher choices (#1957): an owner-issued identity Pricing never validates, absent when none
+ * is held.
  */
 export const PricingDecisionSchema = Schema.Struct({
   commercialScope: PricingCommercialScopeSchema,
@@ -180,8 +219,23 @@ export const PricingDecisionSchema = Schema.Struct({
   operationTime: PricingInstantSchema,
   purchasingContext: PricingPurchasingContextSchema,
   tenantId: PricingTenantIdSchema,
+  /** Additive (#1957): the held Voucher choices of this exact candidate; absent means none are held. */
+  voucherChoices: Schema.optionalKey(PricingVoucherChoicesSchema),
 }).check(
-  Schema.makeFilter(({ currencyCode, lines, purchasingContext, tenantId }) => {
+  Schema.makeFilter(({ currencyCode, lines, purchasingContext, tenantId, voucherChoices }) => {
+    if (voucherChoices !== undefined) {
+      const occurrenceIds = new Set(lines.map(({ occurrenceId }) => occurrenceId));
+      if (voucherChoices.product.some(({ occurrenceId }) => !occurrenceIds.has(occurrenceId))) {
+        return 'A Product Voucher choice must name an original occurrence of this candidate';
+      }
+      if (
+        voucherChoices.product.length === 0 &&
+        voucherChoices.cartVoucherId === undefined &&
+        voucherChoices.shippingVoucherId === undefined
+      ) {
+        return 'A candidate without Voucher choices states no Voucher choices';
+      }
+    }
     if (!lines.every(({ catalog }) => catalog.selection.productRef.tenantId === tenantId)) {
       return 'Every Pricing Line must belong to the Pricing Decision Tenant';
     }

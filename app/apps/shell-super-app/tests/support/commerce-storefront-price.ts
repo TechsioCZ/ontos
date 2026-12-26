@@ -56,7 +56,7 @@ export const unitOfVariant = Effect.fn(function* unitOfVariant(
 });
 
 /** The company's default Purchase Currency, as its staff would publish it. */
-const seedDefaultCurrencyPolicy = Effect.fn(function* seedDefaultCurrencyPolicy(
+export const seedDefaultCurrencyPolicy = Effect.fn(function* seedDefaultCurrencyPolicy(
   accessCase: Pick<AccessAdminCase, 'admin'>,
   input: { readonly currencyCode: string; readonly legalEntityId: string; readonly tenantId: string },
 ) {
@@ -84,6 +84,8 @@ const seedDefaultCurrencyPolicy = Effect.fn(function* seedDefaultCurrencyPolicy(
 
 export interface PricedVariant {
   readonly amount: string;
+  /** The Channel the price is for; B2C unless stated. */
+  readonly channelId?: 'B2B' | 'B2C';
   readonly productId: string;
   readonly unitId: string;
   readonly variantId: string;
@@ -98,22 +100,28 @@ export const seedDisplayPrices = Effect.fn(function* seedDisplayPrices(
     readonly currencyCode: string;
     readonly legalEntityId: string;
     readonly marketId: string;
+    /** Only the prices: the company's currency policy and the storefront currency are held already. */
+    readonly pricesOnly?: boolean;
     readonly tenantId: string;
     readonly variants: readonly PricedVariant[];
   },
 ) {
-  yield* seedDefaultCurrencyPolicy(accessCase, input);
+  if (input.pricesOnly !== true) {
+    yield* seedDefaultCurrencyPolicy(accessCase, input);
+  }
   const runtime =
     'runtime' in accessCase ? accessCase.runtime : yield* priceDatabase(accessCase.databases.runtime.connectionString);
   const scope = jobScope(input.tenantId, globalThis.crypto.randomUUID());
   const { currencyCode, legalEntityId, marketId } = input;
   // In the past, so the database clock never sees a price that is not yet effective.
   const effectiveFrom = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 5 }));
-  yield* runtime.transaction((transaction) =>
-    installOperationalScope(transaction, scope).pipe(
-      Effect.flatMap((scoped) => seedStorefrontCurrency(scoped, scope, { currencyCode, effectiveFrom })),
-    ),
-  );
+  if (input.pricesOnly !== true) {
+    yield* runtime.transaction((transaction) =>
+      installOperationalScope(transaction, scope).pipe(
+        Effect.flatMap((scoped) => seedStorefrontCurrency(scoped, scope, { currencyCode, effectiveFrom })),
+      ),
+    );
+  }
   const companyScope = { ...scope, legalEntityId };
   const witnesses = yield* runtime.transaction((transaction) =>
     installOperationalScope(transaction, companyScope).pipe(

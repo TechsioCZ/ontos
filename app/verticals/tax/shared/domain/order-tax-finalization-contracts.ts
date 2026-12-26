@@ -2,10 +2,10 @@ import { Schema } from 'effect';
 
 import { FinalOrderTaxHandoffSchema, OrderSubmissionRefSchema } from '../actions/order-tax-finalization.ts';
 import { OrderTaxFinalizationRefSchema } from '../resources/order-tax-finalization.ts';
-import { TaxRuleRevisionRefSchema } from '../resources/tax-rule-revision.ts';
-import { TaxEvaluationEvidenceSchema } from './tax-evaluation-contracts.ts';
-import { CustomerSafeTaxProjectionSchema } from './tax-kernel/customer-safe-tax-projection.ts';
-import { TaxRuleRevisionRefSchema as GoverningTaxRuleRevisionRefSchema } from './tax-kernel/tax-decision.ts';
+import { TaxRuleRevisionRefSchema } from '@app/tax-contracts/resources/tax-rule-revision';
+import { TaxEvaluationEvidenceSchema } from '@app/tax-contracts/domain/tax-evaluation-contracts';
+import { CustomerSafeTaxProjectionSchema } from '@app/tax-contracts/domain/tax-kernel/customer-safe-tax-projection';
+import { TaxRuleRevisionRefSchema as GoverningTaxRuleRevisionRefSchema } from '@app/tax-contracts/domain/tax-kernel/tax-decision';
 
 const InstantSchema = Schema.DateTimeUtcFromString;
 

@@ -53,7 +53,7 @@ import {
 } from '../services/storefront-purchasing-context.service.ts';
 import type { PurchasingContextRightsServices } from '../services/storefront-purchasing-context.service.ts';
 import { validateCustomerPriceGroupReadProfile } from './customer-price-group-assignment-read.read.ts';
-import { customerPriceGroupOwnerFacts } from './customer-price-group-read-permission.ts';
+import { customerPriceGroupResolutionOwnerFacts } from './customer-price-group-read-permission.ts';
 
 const CUSTOMER_CONTEXT_MODULE_ID = 'commerce.customer-context' as const;
 
@@ -388,6 +388,7 @@ export const customerPriceGroupResolutionRead = defineRead(
       callers: ['pricing'],
       reason: "Pricing resolves a customer's Price Group for a verified subject during quotation and commitment.",
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.customer-context.customer-price-group.resolve',
@@ -398,7 +399,7 @@ export const customerPriceGroupResolutionRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
-    accessOwnerFacts: customerPriceGroupOwnerFacts,
+    accessOwnerFacts: customerPriceGroupResolutionOwnerFacts,
     calls: customerPriceGroupResolutionCalls,
     domainErrorSchema: Schema.Never,
     entrypoint: customerPriceGroupResolutionEntrypoint,

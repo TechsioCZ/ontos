@@ -5,8 +5,8 @@ import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 
-import { CreateTaxRulePayloadSchema, CreateTaxRuleResultSchema } from '../../shared/actions/tax-governance.ts';
-import type { CreateTaxRulePayload } from '../../shared/actions/tax-governance.ts';
+import { CreateTaxRulePayloadSchema, CreateTaxRuleResultSchema } from '@app/tax-contracts/actions/tax-governance';
+import type { CreateTaxRulePayload } from '@app/tax-contracts/actions/tax-governance';
 import {
   TaxGovernanceAuditEvidenceSchema,
   TaxGovernanceConflict,

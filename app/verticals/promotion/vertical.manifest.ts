@@ -2,8 +2,14 @@
 // @ontos-deployment-app-id promotion
 // @ontos-module-id commerce.promotion
 import { defineOntosModuleManifest, shellRecordViewContribution } from '@app/core-runtime';
+import { purchasePurposeGrossBasisVerificationOperation } from '@app/tax-contracts/purchase-purpose-gross-basis-verification';
+import { verifyPurchasePurposeContextOperation } from '@app/commerce-customer-context-contracts/verify-purchase-purpose-context';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
+import { AdmitPurchaseCandidateApi } from '@app/promotion-contracts/admit-purchase-candidate';
+import { admitPurchaseCandidateRead } from './src/api/admit-purchase-candidate.read.ts';
+import { ConfirmVoucherChoicesApi } from '@app/promotion-contracts/confirm-voucher-choices';
+import { confirmVoucherChoicesRead } from './src/api/confirm-voucher-choices.read.ts';
 import { createPromotionDraftAction } from './src/actions/create-promotion-draft.action.ts';
 import { createPromotionSuccessorAction } from './src/actions/create-promotion-successor.action.ts';
 import { disablePromotionAction } from './src/actions/disable-promotion.action.ts';
@@ -25,6 +31,8 @@ import { ReadPromotionsApi } from './shared/apis/read-promotions.ts';
 import { readPromotionsRead } from './src/api/read-promotions.read.ts';
 import { ReadVouchersApi } from './shared/apis/read-vouchers.ts';
 import { readVouchersRead } from './src/api/read-vouchers.read.ts';
+import { ResolveVoucherCodeApi } from '@app/promotion-contracts/resolve-voucher-code';
+import { resolveVoucherCodeRead } from './src/api/resolve-voucher-code.read.ts';
 import { retirePromotionAction } from './src/actions/retire-promotion.action.ts';
 import { setBasisPolicyAction } from './src/actions/set-basis-policy.action.ts';
 import { setCartRankingAction } from './src/actions/set-cart-ranking.action.ts';
@@ -70,11 +78,14 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
     ],
     api: {
       // <generated-module-manifest-apis>
+      'admit-purchase-candidate': AdmitPurchaseCandidateApi,
+      'confirm-voucher-choices': ConfirmVoucherChoicesApi,
       'preview-promotions': PreviewPromotionsApi,
       'promotion-detail': PromotionDetailApi,
       'read-promotion-policies': ReadPromotionPoliciesApi,
       'read-promotions': ReadPromotionsApi,
       'read-vouchers': ReadVouchersApi,
+      'resolve-voucher-code': ResolveVoucherCodeApi,
       'verify-promotion-proof': VerifyPromotionProofApi,
       'voucher-detail': VoucherDetailApi,
       // </generated-module-manifest-apis>
@@ -86,6 +97,16 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
     events: [],
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      {
+        apiKey: 'admit-purchase-candidate',
+        operationKey: 'admitPurchaseCandidate.execute',
+        registration: admitPurchaseCandidateRead,
+      },
+      {
+        apiKey: 'confirm-voucher-choices',
+        operationKey: 'confirmVoucherChoices.execute',
+        registration: confirmVoucherChoicesRead,
+      },
       { apiKey: 'preview-promotions', operationKey: 'previewPromotions.execute', registration: previewPromotionsRead },
       { apiKey: 'promotion-detail', operationKey: 'promotionDetail.execute', registration: promotionDetailRead },
       {
@@ -96,6 +117,11 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
       { apiKey: 'read-promotions', operationKey: 'readPromotions.execute', registration: readPromotionsRead },
       { apiKey: 'read-vouchers', operationKey: 'readVouchers.execute', registration: readVouchersRead },
       { apiKey: 'voucher-detail', operationKey: 'voucherDetail.execute', registration: voucherDetailRead },
+      {
+        apiKey: 'resolve-voucher-code',
+        operationKey: 'resolveVoucherCode.execute',
+        registration: resolveVoucherCodeRead,
+      },
       {
         apiKey: 'verify-promotion-proof',
         operationKey: 'verifyPromotionProof.execute',
@@ -161,7 +187,33 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
   requirements: {
     coreCapabilities: [],
     intrinsic: [],
-    operations: [],
+    operations: [
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: 'commerce.promotion.condition.resolve-voucher-code',
+        entrypointKey: 'commerce.promotion.api.resolve-voucher-code',
+        evidence: ['commerce.customer-context.verify-purchase-purpose-context.read'],
+        key: 'commerce.promotion.requirement.resolve-voucher-code-purchase-context',
+        provider: verifyPurchasePurposeContextOperation.provider,
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: 'commerce.promotion.condition.confirm-voucher-choices',
+        entrypointKey: 'commerce.promotion.api.confirm-voucher-choices',
+        evidence: ['commerce.customer-context.verify-purchase-purpose-context.read'],
+        key: 'commerce.promotion.requirement.confirm-voucher-choices-purchase-context',
+        provider: verifyPurchasePurposeContextOperation.provider,
+      },
+      {
+        // The requester is relayed as itself: TAX decides for the Storefront workload that Promotion acts for.
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: 'commerce.promotion.condition.verify-promotion-proof-gross-basis',
+        entrypointKey: 'commerce.promotion.api.verify-promotion-proof',
+        evidence: ['commerce.tax.purchase-purpose-gross-basis-verification.read'],
+        key: 'commerce.promotion.requirement.verify-promotion-proof-gross-basis',
+        provider: purchasePurposeGrossBasisVerificationOperation.provider,
+      },
+    ],
     schemaVersion: '1',
   },
 });

@@ -22,6 +22,10 @@ export type OpenSelectionPopulationRequest = typeof OpenSelectionPopulationReque
 export const OpenSelectionPopulationEntrySchema = Schema.Struct({
   cartRef: CartRefSchema,
   cartRevisionRef: Schema.Struct({ resourceRef: CartRefSchema, revision, revisionId: CartRevisionIdSchema }),
+  /**
+   * A population holds only signed-in customer Carts (PRINCIPAL holders). Guest-held Carts are never part
+   * of it: Catalog checks a Guest Cart only when it is transferred to Retail.
+   */
   createdByPrincipalId: CartPrincipalIdSchema,
   legalEntityId: CartLegalEntityIdSchema,
   originRevisionId: CartRevisionIdSchema,
@@ -48,7 +52,7 @@ export const OpenSelectionPopulationResponseSchema = Schema.Struct({
   owner: Schema.Literal('commerce.cart'),
   protocol: Schema.Literal('CART_OPEN_SELECTION_POPULATION.v1'),
   revisionToken: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed()),
-  scope: Schema.Literal('TENANT_ALL_DURABLE_OPEN_CART_SELECTIONS'),
+  scope: Schema.Literal('TENANT_ALL_DURABLE_OPEN_PRINCIPAL_CART_SELECTIONS'),
   selectionCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   tenantId: CartTenantIdSchema,
 }).check(

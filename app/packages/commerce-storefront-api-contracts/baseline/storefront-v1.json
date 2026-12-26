@@ -1,5 +1,1359 @@
 {
   "routes": {
+    "cart-changes.add": {
+      "method": "POST",
+      "path": "/storefront/v1/carts/current/lines",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.additions": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "body.additions[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.additions[].intent": {
+          "enum": [
+            "INDEPENDENT",
+            "MERGE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "body.additions[].productId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.additions[].quantity": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.additions[].quantity.amount": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.additions[].quantity.unitId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.additions[].variantId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.ontos-guest-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.subject": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.cartId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.guest": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.guest.continuity": {
+          "enum": [
+            "ISSUED",
+            "REPLACED_NOT_CURRENT",
+            "VERIFIED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.guest.expiresAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.guest.guestSessionRef": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.outcome": {
+          "enum": [
+            "CONFIRMED",
+            "CREATED",
+            "EMPTIED",
+            "REMOVED",
+            "UPDATED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        }
+      }
+    },
+    "cart-changes.change": {
+      "method": "PATCH",
+      "path": "/storefront/v1/carts/current/lines/{lineId}",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.quantity": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.quantity.amount": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.quantity.unitId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.variant": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.variant.productId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.variant.variantId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.if-match": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.ontos-guest-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "path.lineId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.subject": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.cartId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.guest": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.guest.continuity": {
+          "enum": [
+            "ISSUED",
+            "REPLACED_NOT_CURRENT",
+            "VERIFIED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.guest.expiresAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.guest.guestSessionRef": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.outcome": {
+          "enum": [
+            "CONFIRMED",
+            "CREATED",
+            "EMPTIED",
+            "REMOVED",
+            "UPDATED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        }
+      }
+    },
+    "cart-changes.confirm-price": {
+      "method": "POST",
+      "path": "/storefront/v1/carts/current/price-confirmation",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.termsRef": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.if-match": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.ontos-guest-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.subject": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.cartId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.guest": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.guest.continuity": {
+          "enum": [
+            "ISSUED",
+            "REPLACED_NOT_CURRENT",
+            "VERIFIED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.guest.expiresAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.guest.guestSessionRef": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.outcome": {
+          "enum": [
+            "CONFIRMED",
+            "CREATED",
+            "EMPTIED",
+            "REMOVED",
+            "UPDATED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        }
+      }
+    },
+    "cart-changes.remove": {
+      "method": "DELETE",
+      "path": "/storefront/v1/carts/current/lines/{lineId}",
+      "request": {
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.if-match": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.ontos-guest-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "path.lineId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.subject": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {}
+    },
+    "cart-changes.repeat-order": {
+      "method": "POST",
+      "path": "/storefront/v1/carts/current/repeat-order",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.counterpartyId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.orderId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.profileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.replaceOpenCart": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.replaceOpenCart.cartId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.replaceOpenCart.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.ontos-guest-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.subject": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.cartId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.closedCartId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.lines[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.lines[].lineId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines[].outcome": {
+          "enum": [
+            "ADDED",
+            "CHANGED",
+            "SKIPPED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.lines[].reason": {
+          "enum": [
+            "CONFIGURATION_CHANGED",
+            "CURRENT_RULE_UNAVAILABLE",
+            "CURRENT_SELECTION_REQUIRED",
+            "NOT_PURCHASABLE",
+            "QUANTITY_RULE_CONFLICT",
+            "SELECTION_NOT_EQUIVALENT",
+            "SOURCE_NOT_REPEATABLE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines[].requestedQuantity": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.lines[].requestedQuantity.amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines[].requestedQuantity.unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines[].resultingQuantity": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.lines[].resultingQuantity.amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines[].resultingQuantity.unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines[].sourceLineId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.outcome": {
+          "enum": [
+            "ALREADY_CREATED",
+            "CREATED",
+            "NOTHING_REPEATED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.reason": {
+          "enum": [
+            "CURRENT_RULE_UNAVAILABLE",
+            "NO_REPEATABLE_LINES"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        }
+      }
+    },
+    "cart-changes.set-choice": {
+      "method": "POST",
+      "path": "/storefront/v1/carts/current/choices",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.kind": {
+          "enum": [
+            "CLEAR_CART_VOUCHER",
+            "CLEAR_PAYMENT_TERM",
+            "CLEAR_PRODUCT_VOUCHER",
+            "CLEAR_SHIPPING_VOUCHER",
+            "ENTER_VOUCHER_CODE",
+            "SET_CART_VOUCHER",
+            "SET_PAYMENT_TERM",
+            "SET_PRODUCT_VOUCHER",
+            "SET_SHIPPING_VOUCHER"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "body.lineId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.paymentTermId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.target": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.target.kind": {
+          "enum": [
+            "CART",
+            "PRODUCT",
+            "SHIPPING"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "body.target.lineId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.voucherCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.voucherId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.if-match": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.ontos-guest-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.subject": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.cartId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.guest": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.guest.continuity": {
+          "enum": [
+            "ISSUED",
+            "REPLACED_NOT_CURRENT",
+            "VERIFIED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.guest.expiresAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.guest.guestSessionRef": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.outcome": {
+          "enum": [
+            "CONFIRMED",
+            "CREATED",
+            "EMPTIED",
+            "REMOVED",
+            "UPDATED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        }
+      }
+    },
+    "cart-changes.transfer": {
+      "method": "POST",
+      "path": "/storefront/v1/carts/current/transfer",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.choice": {
+          "enum": [
+            "KEEP_RETAIL",
+            "USE_GUEST"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "header.idempotency-key": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.ontos-guest-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.subject": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.cartId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.outcome": {
+          "enum": [
+            "CHOICE_REQUIRED",
+            "KEPT_TARGET",
+            "NOTHING_TO_TRANSFER",
+            "TRANSFERRED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        }
+      }
+    },
+    "carts.checkout-entry": {
+      "method": "GET",
+      "path": "/storefront/v1/carts/current/checkout-entry",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.ontos-guest-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.subject": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.blockers": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.blockers[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.blockers[].code": {
+          "enum": [
+            "AUTHORITY",
+            "AVAILABILITY",
+            "CART_CLOSED",
+            "CURRENCY",
+            "EMPTY_CART",
+            "MANDATORY_CHOICE",
+            "PRICE_RECONFIRMATION",
+            "PRICING",
+            "PURCHASE_ELIGIBILITY",
+            "QUANTITY",
+            "SELECTION",
+            "TAX"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.blockers[].lineId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.blockers[].outcome": {
+          "enum": [
+            "REJECTED",
+            "UNVERIFIABLE"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.blockers[].reason": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.cartId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.entry": {
+          "enum": [
+            "ALLOWED",
+            "NOT_ALLOWED"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.termsRef": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      }
+    },
+    "carts.read": {
+      "method": "GET",
+      "path": "/storefront/v1/carts/current",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.ontos-guest-session": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.subject": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.amounts": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.amounts.currencyCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.amounts.displayMode": {
+          "enum": [
+            "GROSS",
+            "NET",
+            "NO_TAX_ADDED"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.amounts.lines": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.amounts.lines[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.amounts.lines[].amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.amounts.lines[].lineId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.amounts.tax": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.amounts.tax.amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.amounts.tax.currencyCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.amounts.tax.kind": {
+          "enum": [
+            "SELLER_NOT_VAT_PAYER",
+            "TAX_AMOUNT"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.amounts.termsRef": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.amounts.total": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.cartId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.choices": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.choices.paymentTermId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.choices.vouchers": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.choices.vouchers.cartVoucherId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.choices.vouchers.product": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.choices.vouchers.product[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.choices.vouchers.product[].lineId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.choices.vouchers.product[].voucherId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.choices.vouchers.shippingVoucherId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.lines[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.lines[].lineId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines[].preparation": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.lines[].preparation.changed": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.lines[].preparation.notice": {
+          "enum": [
+            "ROUNDED"
+          ],
+          "required": false,
+          "type": "null|string"
+        },
+        "200.lines[].preparation.requestedAmount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines[].preparation.resultingAmount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines[].productId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines[].quantity": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.lines[].quantity.amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines[].quantity.unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.lines[].variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.readiness": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.readiness.blockers": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.readiness.blockers[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.readiness.blockers[].code": {
+          "enum": [
+            "AUTHORITY",
+            "AVAILABILITY",
+            "CART_CLOSED",
+            "CURRENCY",
+            "EMPTY_CART",
+            "MANDATORY_CHOICE",
+            "PRICE_RECONFIRMATION",
+            "PRICING",
+            "PURCHASE_ELIGIBILITY",
+            "QUANTITY",
+            "SELECTION",
+            "TAX"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.readiness.blockers[].lineId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.readiness.blockers[].outcome": {
+          "enum": [
+            "REJECTED",
+            "UNVERIFIABLE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.readiness.blockers[].reason": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.readiness.state": {
+          "enum": [
+            "NOT_READY",
+            "READY",
+            "UNVERIFIABLE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.revision": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.state": {
+          "enum": [
+            "CART_EXPIRED",
+            "NO_OPEN_CART",
+            "OPEN_CART"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "contents.changes": {
       "method": "GET",
       "path": "/storefront/v1/content-changes",
@@ -4261,6 +5615,7 @@
             "counterparty.approval.decide",
             "counterparty.approval.request.manage",
             "counterparty.approval_hierarchy.manage",
+            "counterparty.cart.read",
             "counterparty.history.read_all",
             "counterparty.history.read_own",
             "counterparty.profile.read",

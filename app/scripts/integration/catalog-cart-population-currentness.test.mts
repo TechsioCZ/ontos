@@ -8,7 +8,7 @@ import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/iso
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { Context, Deferred, Effect, Fiber, Layer, Redacted, Ref, Schedule, Schema } from 'effect';
+import { Context, Deferred, Effect, Fiber, Layer, Option, Queue, Redacted, Ref, Schedule, Schema } from 'effect';
 import { WebCrypto } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -16,7 +16,8 @@ import { AuthenticationNamespaceRegistry } from '../../packages/core-runtime/src
 import { withFixtureStaffWriters } from '../../packages/core-runtime/src/testing/staff-writers.ts';
 import { CartDraftRejected } from '../../packages/commerce-cart-contracts/src/domain/cart-draft.ts';
 
-import { verifyCartPopulation } from '../../verticals/catalog/api/cart-open-selection-population.ts';
+import { readCompleteCartPopulation } from '../../verticals/catalog/api/cart-open-selection-population.ts';
+import type { OpenSelectionPopulationV2Response } from '../../packages/commerce-cart-contracts/src/apis/open-selection-population-v2.ts';
 import { CartOpenSelectionPopulationService } from '../../verticals/catalog/shared/domain/cart-open-selection-population-service.ts';
 import { CartOpenSelectionPopulationUnavailable } from '../../verticals/catalog/shared/domain/catalog-open-selection-population.ts';
 import { ChangeVariantResultSchema } from '../../verticals/catalog/shared/actions/change-variant.ts';
@@ -41,7 +42,7 @@ import {
 import { createCartDraftAction } from '../../verticals/commerce-cart/src/actions/create-cart-draft.action.ts';
 import { reviseCartDraftAction } from '../../verticals/commerce-cart/src/actions/revise-cart-draft.action.ts';
 import { initializePopulationAuthorityAction } from '../../verticals/commerce-cart/src/actions/initialize-population-authority.action.ts';
-import { CartOwnerAuthorizationOverlayLive } from '../../verticals/commerce-cart/src/policies/cart-draft-authority.policy.ts';
+import { CartOwnerAuthorizationOverlayLive } from '../../verticals/commerce-cart/src/policies/cart-owner-authorization-overlay-live.ts';
 import { cartPopulationService } from '../../verticals/commerce-cart/src/services/cart-population.service.ts';
 import { commerceCartRegistration } from '../../verticals/commerce-cart/vertical.registration.ts';
 
@@ -50,7 +51,7 @@ import { commerceCartRegistration } from '../../verticals/commerce-cart/vertical
  *
  * Real: PostgreSQL with each owner's schema, RLS and constraint triggers under the runtime role; two Core
  * Action runtimes with their own pools, one bound to Catalog's registration and one to Cart's (with Cart's
- * owner overlay); Catalog's `changeVariant` Action, impact gate, persistence and `verifyCartPopulation`;
+ * owner overlay); Catalog's `changeVariant` Action, impact gate, persistence and the paged V2 population walk;
  * Cart's draft Actions and `cartPopulationService`.
  *
  * Substituted: the Shell gateway, HTTP transport and Cart read authorization behind
@@ -77,7 +78,7 @@ const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeCrypto.layer),
 );
 
-type Population = Parameters<typeof verifyCartPopulation>[0];
+type Population = OpenSelectionPopulationV2Response;
 type CartService = Effect.Success<ReturnType<typeof cartPopulationService>>;
 
 const transport = () => ({ correlationId: 'patch-1804', idempotencyKey: randomUUID() });
@@ -94,13 +95,6 @@ const refusalReason = <Value, Failure, Requirements>(change: Effect.Effect<Value
 
 const cartRejection = 'Expected a Cart rejection';
 
-/** Cart's published schema admits only `complete: true`; Catalog must not rely on that alone. */
-const incomplete = (answer: Population): Population => {
-  const copy = { ...answer };
-  Object.defineProperty(copy, 'complete', { value: false });
-  return copy;
-};
-
 const unavailable = (cause: unknown) =>
   Object.defineProperty(
     new CartOpenSelectionPopulationUnavailable({
@@ -110,6 +104,10 @@ const unavailable = (cause: unknown) =>
     'cause',
     { value: cause },
   );
+
+/** A failure of the Cart read as the unavailable outcome Catalog's port declares. */
+const asUnavailable = (failure: CartOpenSelectionPopulationUnavailable | Error) =>
+  Schema.is(CartOpenSelectionPopulationUnavailable)(failure) ? failure : unavailable(failure);
 
 it.live(
   'holds a Cart Action until a material Variant change commits, though the Cart service alone is not held',
@@ -182,24 +180,33 @@ it.live(
           .pipe(Effect.provide(fixture.layer), Effect.provide(WebCrypto.layer(globalThis.crypto)));
       /** Tenant-wide, without a selected Legal Entity, as the published Read scopes it. */
       const readCart = inCart((service) => service.readPopulation(tenantId));
+      type PageCursor = Parameters<CartService['readPopulationPage']>[0]['after'];
+      const readPage = (after: PageCursor, pageSize: Option.Option<number>) =>
+        inCart((service) => service.readPopulationPage({ after, pageSize, tenantId }));
 
       const observedGenerations: string[] = [];
       /** Alters Cart's real answer before Catalog verifies it. */
       const alteration = yield* Ref.make<(population: Population) => Population>((population) => population);
       /** Holds the Catalog transaction after Cart answered and before Catalog writes. */
       const hold = yield* Ref.make<Effect.Effect<unknown>>(Effect.void);
+      /** The page size the port asks for; a small one makes a walk span pages. */
+      const pageSize = yield* Ref.make(Option.none<number>());
+      /** Runs after each page the port reads; the flag tells whether it was the first page of a walk. */
+      const betweenPages = yield* Ref.make<(firstPage: boolean) => Effect.Effect<unknown>>(() => Effect.void);
+      const readObservedPage = Effect.fn('Patch1929.readObservedPage')(function* readObservedPage(after: PageCursor) {
+        const page = yield* readPage(after, yield* Ref.get(pageSize));
+        observedGenerations.push(page.generation);
+        yield* (yield* Ref.get(betweenPages))(Option.isNone(after));
+        return (yield* Ref.get(alteration))(page);
+      });
       const population = {
         read: () =>
-          Effect.gen(function* readThroughOwner() {
-            const answer = yield* readCart;
-            observedGenerations.push(answer.generation);
-            const evidence = yield* verifyCartPopulation((yield* Ref.get(alteration))(answer), tenantId);
-            yield* yield* Ref.getAndSet(hold, Effect.void);
-            return evidence;
-          }).pipe(
-            Effect.mapError((failure) =>
-              Schema.is(CartOpenSelectionPopulationUnavailable)(failure) ? failure : unavailable(failure),
-            ),
+          readCompleteCartPopulation(
+            (after) => readObservedPage(after).pipe(Effect.mapError(asUnavailable), Effect.provide(NodeCrypto.layer)),
+            tenantId,
+          ).pipe(
+            Effect.tap(() => Ref.getAndSet(hold, Effect.void).pipe(Effect.flatMap((held) => held))),
+            Effect.mapError(asUnavailable),
             Effect.provide(WebCrypto.layer(globalThis.crypto)),
             Effect.provide(NodeCrypto.layer),
           ),
@@ -515,13 +522,8 @@ it.live(
       // Wrong scope, incomplete material and a token or digest that does not bind it all fail closed.
       const alterations: readonly (readonly [(answer: Population) => Population, RegExp])[] = [
         [(answer) => ({ ...answer, tenantId: randomUUID() }), /different Tenant/u],
-        [(answer) => ({ ...answer, entries: answer.entries.slice(1) }), /does not bind its complete owner material/u],
-        [(answer) => ({ ...answer, digest: '0'.repeat(64) }), /does not bind its complete owner material/u],
-        [
-          (answer) => ({ ...answer, revisionToken: `${answer.revisionToken}0` }),
-          /does not bind its complete owner material/u,
-        ],
-        [incomplete, /cannot be represented by the Catalog contract/u],
+        [(answer) => ({ ...answer, entries: answer.entries.slice(1) }), /does not bind its material/u],
+        [(answer) => ({ ...answer, pageDigest: '0'.repeat(64) }), /does not bind its material/u],
       ];
       yield* Effect.forEach(
         alterations,
@@ -605,6 +607,59 @@ it.live(
       expect((yield* readCart).generation).toBe(String(beforeRevision + 1));
       // Control: the preparation Principal revises that same Cart.
       expect((yield* reviseOpenCart(afterRevision.cart, quiet)).populationGeneration).toBe(String(beforeRevision + 2));
+
+      // #1929: a walk of several pages that crosses a Cart change is read again from its start; a walk that keeps
+      // crossing one is refused. No page set mixes two generations into evidence.
+      const walked = yield* createProduct('Product changed during a paged walk');
+      const persistent = yield* createProduct('Product changed during a walk that never settles');
+      const bystander = yield* createProduct('Product of the Cart written between pages');
+      yield* Ref.set(pageSize, Option.some(1));
+      /** Holds the walk after its first page, once per queued pause, while the test writes a Cart. */
+      const pauses = yield* Queue.unbounded<Deferred.Deferred<null>>();
+      const pausesLeft = yield* Ref.make(0);
+      yield* Ref.set(betweenPages, (firstPage) =>
+        Ref.modify(pausesLeft, (left) => (firstPage && left > 0 ? [true, left - 1] : [false, left])).pipe(
+          Effect.flatMap((pause) =>
+            pause
+              ? Deferred.make<null>().pipe(
+                  Effect.tap((release) => Queue.offer(pauses, release)),
+                  Effect.flatMap((release) => Deferred.await(release)),
+                )
+              : Effect.void,
+          ),
+        ),
+      );
+      /** Changes `target` while a Cart is written `writes` times between the first and second page of the walk. */
+      const changeWhileWalking = Effect.fn('Patch1929.changeWhileWalking')(function* walking(
+        target: Target,
+        writes: number,
+      ) {
+        yield* Ref.set(pausesLeft, writes);
+        const change = yield* changeVariant(target, 1).pipe(Effect.forkScoped);
+        for (let index = 0; index < writes; index += 1) {
+          const release = yield* Queue.take(pauses).pipe(
+            Effect.raceFirst(Fiber.join(change).pipe(Effect.andThen(Effect.never))),
+          );
+          yield* writeCartServiceOnly(bystander);
+          yield* Deferred.succeed(release, null);
+        }
+        return yield* Fiber.join(change);
+      });
+      observedGenerations.length = 0;
+      yield* changeWhileWalking(walked, 1);
+      expect((yield* variantState(walked)).current).toBe(2);
+      const [firstGeneration, secondGeneration, ...rest] = observedGenerations;
+      expect(firstGeneration).not.toBe(secondGeneration);
+      expect(rest.length).toBeGreaterThan(0);
+      expect(rest.every((generation) => generation === rest[0])).toBe(true);
+      expect(Number(rest[0])).toBeGreaterThan(Number(firstGeneration));
+
+      const refusedWalk = yield* changeWhileWalking(persistent, 3).pipe(Effect.flip);
+      assert(Schema.is(VariantCurrentBasisUnavailable)(refusedWalk), 'Expected an unavailable current basis');
+      expect(refusedWalk.reason).toMatch(/kept changing while it was read/u);
+      expect(yield* variantState(persistent)).toEqual({ current: 1, history: [1] });
+      yield* Ref.set(betweenPages, () => Effect.void);
+      yield* Ref.set(pageSize, Option.none());
     }).pipe(Effect.provide(nativeServices)),
   120_000,
 );

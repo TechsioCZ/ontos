@@ -27,6 +27,7 @@ const SECRET = 'served-test-secret-that-never-reaches-a-client';
 /** The host the deployment approves; the server is reached through it, and through its address for a host it does not. */
 const HOST = 'localhost';
 const UNAPPROVED_HOST = '127.0.0.1';
+const GUEST_REFERENCE = 'ccc:guest-session:0198c000-0000-7000-8000-0000000000c1';
 
 const PROFILE = JSON.stringify({
   application: {
@@ -114,6 +115,8 @@ const serving = Effect.gen(function* start() {
   };
   let enabled = true;
   const paths: string[] = [];
+  /** What reached the Cart routes of the API: the method, the address, the headers and the body, as the server sent them. */
+  const cartCalls: { body: string; headers: Record<string, string>; method: string; path: string }[] = [];
   const collectionReply = (result: Readonly<Record<string, Schema.Json>>) =>
     HttpServerResponse.json({
       catalogLocale: 'cs-CZ',
@@ -134,6 +137,29 @@ const serving = Effect.gen(function* start() {
         paths.push(url.pathname + url.search);
         if (url.pathname === '/token') {
           return yield* HttpServerResponse.json({ access_token: 'test-only', expires_in: 300, token_type: 'Bearer' });
+        }
+        if (url.pathname.includes('/storefront/v1/carts/current')) {
+          cartCalls.push({
+            body: yield* request.text,
+            headers: { ...request.headers },
+            method: request.method,
+            path: url.pathname + url.search,
+          });
+          return request.method === 'GET'
+            ? yield* HttpServerResponse.json({ state: 'NO_OPEN_CART' })
+            : yield* HttpServerResponse.json(
+                {
+                  cartId: '0198c000-0000-7000-8000-0000000000d1',
+                  guest: {
+                    continuity: 'ISSUED',
+                    expiresAt: '2099-01-01T00:00:00.000Z',
+                    guestSessionRef: GUEST_REFERENCE,
+                  },
+                  outcome: 'CREATED',
+                  revision: 1,
+                },
+                { headers: { etag: '"1"' } },
+              );
         }
         if (url.pathname.endsWith('/contents')) {
           const path = url.searchParams.get('path');
@@ -204,6 +230,7 @@ const serving = Effect.gen(function* start() {
   // The server prints its address once it is ready: no timer is needed to find that out.
   yield* Deferred.await(listening);
   return {
+    cartCalls,
     disable: () => {
       enabled = false;
     },
@@ -344,6 +371,90 @@ it.live(
         expect(chosen.headers.get('location')).toBe(`http://${HOST}/cs`);
         expect(chosen.headers.getSetCookie().join('')).toContain('ontos-market=');
         expect(chosen.headers.get('cache-control')).toBe('no-store');
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 120_000 },
+);
+
+const MARKET_COOKIE = 'ontos-market=33333333-3333-4333-8333-333333333333:55555555-5555-4555-8555-555555555555';
+
+it.effect(
+  'relays a Cart read and a first Guest addition through the real server, one request each, and keeps the Guest reference from the browser',
+  () =>
+    Effect.scoped(
+      Effect.gen(function* cartRoutes() {
+        const { cartCalls, log, port } = yield* serving;
+        const base = `http://${HOST}:${String(port)}`;
+        const read = yield* Effect.promise(async () => {
+          const response = await fetch(`${base}/_bff/carts/current`, {
+            headers: { cookie: MARKET_COOKIE, 'x-forwarded-host': HOST },
+          });
+          return {
+            cookies: response.headers.getSetCookie(),
+            headers: response.headers,
+            status: response.status,
+            text: await response.text(),
+          };
+        });
+        expect(read.status).toBe(200);
+        expect(JSON.parse(read.text)).toEqual({ state: 'NO_OPEN_CART' });
+        expect(read.headers.get('x-content-type-options')).toBe('nosniff');
+        expect(read.headers.get('cache-control')).toBe('no-store');
+        const given = yield* Effect.promise(async () => {
+          const response = await fetch(`${base}/_bff/token`, { headers: { 'x-forwarded-host': HOST } });
+          return { cookies: response.headers.getSetCookie(), text: await response.text() };
+        });
+        const token = String(JSON.parse(given.text).token);
+        expect(token).not.toBe('');
+        expect(given.cookies.some((cookie) => cookie.startsWith(`__Host-ontos-csrf=${token}`))).toBe(true);
+        expect(cartCalls).toHaveLength(1);
+        expect(cartCalls[0]?.headers['authorization']).toBe('Bearer test-only');
+        expect(cartCalls[0]?.headers['ontos-channel']).toBe('B2C');
+        expect(cartCalls[0]?.path).toContain('marketId=33333333-3333-4333-8333-333333333333');
+        const addition = JSON.stringify({
+          additions: [
+            {
+              productId: '0198c000-0000-7000-8000-0000000000f1',
+              quantity: { amount: '1', unitId: '0198c000-0000-7000-8000-0000000000f3' },
+              variantId: '0198c000-0000-7000-8000-0000000000f2',
+            },
+          ],
+        });
+        const send = (headers: Record<string, string>) =>
+          Effect.promise(async () => {
+            const response = await fetch(`${base}/_bff/carts/current/lines`, {
+              body: addition,
+              headers: { 'content-type': 'application/json', 'x-forwarded-host': HOST, ...headers },
+              method: 'POST',
+            });
+            return { cookies: response.headers.getSetCookie(), status: response.status, text: await response.text() };
+          });
+        // From no approved origin, or without the anti-forgery token, nothing is sent to the API.
+        const foreign = yield* send({
+          cookie: `${MARKET_COOKIE}; __Host-ontos-csrf=${token}`,
+          origin: 'https://evil.test',
+          'x-csrf-token': token,
+        });
+        const tokenless = yield* send({ cookie: MARKET_COOKIE, origin: `http://${HOST}` });
+        expect([foreign.status, tokenless.status]).toEqual([403, 403]);
+        expect(cartCalls).toHaveLength(1);
+        const added = yield* send({
+          cookie: `${MARKET_COOKIE}; __Host-ontos-csrf=${token}`,
+          'idempotency-key': 'served-key-1',
+          origin: `http://${HOST}`,
+          'x-csrf-token': token,
+        });
+        expect(added.status).toBe(200);
+        expect(added.text).not.toContain(GUEST_REFERENCE);
+        expect(JSON.parse(added.text).guest).toEqual({ continuity: 'ISSUED' });
+        const guestCookie = added.cookies.find((cookie) => cookie.startsWith('__Host-ontos-guest=')) ?? '';
+        expect(guestCookie).toMatch(/HttpOnly/u);
+        expect(guestCookie).toContain(encodeURIComponent(GUEST_REFERENCE));
+        expect(cartCalls).toHaveLength(2);
+        expect(cartCalls[1]?.method).toBe('POST');
+        expect(cartCalls[1]?.headers['idempotency-key']).toBe('served-key-1');
+        expect(log.join('')).not.toContain(GUEST_REFERENCE);
+        expect(log.join('')).not.toContain(SECRET);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 120_000 },

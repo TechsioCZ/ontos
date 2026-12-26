@@ -5,14 +5,42 @@ import {
   OpenSelectionPopulationEntrySchema,
   OpenSelectionPopulationResponseSchema,
 } from '@app/commerce-cart-contracts/open-selection-population';
+import {
+  OPEN_SELECTION_POPULATION_V2_MAX_PAGE_SIZE,
+  OPEN_SELECTION_POPULATION_V2_PAGE_BYTES,
+  OpenSelectionPopulationV2EntrySchema,
+  OpenSelectionPopulationV2ResponseSchema,
+} from '@app/commerce-cart-contracts/open-selection-population-v2';
+import type { OpenSelectionPopulationV2Request } from '@app/commerce-cart-contracts/open-selection-population-v2';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts';
-import { and, asc, eq } from 'drizzle-orm';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
+import { Array as Arr, DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom, WebCrypto } from 'effect/crypto';
 import type { CreateCartDraftPayload } from '../../shared/actions/create-cart-draft.ts';
 import type { ReviseCartDraftPayload } from '../../shared/actions/revise-cart-draft.ts';
 import type { CloseCartDraftPayload } from '../../shared/actions/close-cart-draft.ts';
 import { CartDraftRejected, CartDraftSchema, CartIdentitySchema } from '@app/commerce-cart-contracts/domain/cart-draft';
+import {
+  CartRequestedQuantityAmountSchema,
+  cartInactivityClassOfScopeKey,
+  cartScopeKey,
+  matchCartAddition,
+} from '@app/commerce-cart-contracts/domain/cart-scope';
+import { cartIntentFingerprint } from '@app/commerce-cart-contracts/domain/cart-lifecycle';
+import { applyChoiceChange, choicesAfterOccurrences } from '@app/commerce-cart-contracts/domain/cart-choices';
+import type { CartChoiceChange } from '@app/commerce-cart-contracts/domain/cart-choices';
+import type {
+  CartAddition,
+  CartGuestContinuity,
+  CartPreWriteBase,
+  CartScope,
+  CartPreWriteCandidate,
+} from '@app/commerce-cart-contracts/domain/cart-scope';
+import { CartQuantityPreparationSchema } from '@app/commerce-cart-contracts/domain/cart-evaluation';
+import { PricingProposedTermsSnapshotSchema } from '@app/pricing-contracts/domain/price-reconfirmation';
+import type { PricingProposedTermsSnapshot } from '@app/pricing-contracts/domain/price-reconfirmation';
+import type { CartQuantityPreparation } from '@app/commerce-cart-contracts/domain/cart-evaluation';
+import type { CartRef } from '@app/commerce-cart-contracts/resources/cart';
 import type {
   CartDraft,
   CartDraftEntryInstruction,
@@ -22,6 +50,8 @@ import {
   carts,
   cartRevisions,
   cartRevisionSelections,
+  cartSelectionPreparations,
+  cartPriceConfirmations,
   populationRoots,
   populationCartVersions,
   populationSelectionRefs,
@@ -31,6 +61,10 @@ import {
 
 const CART_MODULE_ID = 'commerce.cart' as const;
 const MISSING_AUTHORITY_REASON = 'The Cart population authority has not been initialized';
+const CLOSED_REASON = 'A closed draft cannot change';
+const SCOPE_MISMATCH_REASON = 'The Cart Scope does not match the acting authority';
+const HOLDER_ONLY_REASON = 'Only the Cart holder may change this Cart';
+const RESULT_HOLDER_REASON = 'Cart result does not belong to this Cart holder';
 const rejected = (code: CartDraftRejected['code'], reason: string) => new CartDraftRejected({ code, reason });
 const unavailable = (cause?: unknown) => {
   const error = rejected('cart_population_unavailable', 'The durable Cart population is unavailable');
@@ -165,7 +199,7 @@ export const cartAuthorityForScope = (
         return yield* unavailable();
       }
       if (revision.status !== 'OPEN') {
-        return yield* rejected('cart_closed', 'A closed draft cannot change');
+        return yield* rejected('cart_closed', CLOSED_REASON);
       }
       return yield* Effect.void;
     },
@@ -173,9 +207,128 @@ export const cartAuthorityForScope = (
   return { assertCartWriteAuthority, assertInitializationAuthority, assertPopulationAuthority };
 };
 
+/** Who a Cart operation acts for: the acting Principal, or the Guest whose continuity the caller verified. */
+export type CartHolderIdentity =
+  | { readonly kind: 'PRINCIPAL'; readonly principalId: string }
+  | { readonly continuity: CartGuestContinuity; readonly kind: 'GUEST' };
+
+const firstOf = <Value>(results: readonly Value[]) =>
+  Effect.suspend(() => {
+    const [first] = results;
+    return first === undefined ? Effect.fail(unavailable()) : Effect.succeed(first);
+  });
+
+const rowHolderMatches = (
+  row: { readonly creatorPrincipalId: string | null; readonly guestSessionRef: string | null },
+  holder: CartHolderIdentity,
+) =>
+  holder.kind === 'PRINCIPAL'
+    ? row.creatorPrincipalId === holder.principalId
+    : row.guestSessionRef === holder.continuity.guestSessionRef;
+const draftHolderMatches = (cart: CartDraft, holder: CartHolderIdentity) =>
+  holder.kind === 'PRINCIPAL'
+    ? cart.preparationPrincipalId === holder.principalId
+    : cart.guestHolder?.guestSessionRef === holder.continuity.guestSessionRef;
+const draftHolderFields = (holder: CartHolderIdentity) =>
+  holder.kind === 'PRINCIPAL' ? { preparationPrincipalId: holder.principalId } : { guestHolder: holder.continuity };
+
+const stepHolder = (step: CartEffectStep): CartHolderIdentity => {
+  if (step.kind === 'ADD_TO_SCOPE') {
+    return step.request.scope.holder;
+  }
+  if (step.kind === 'APPLY_PREPARED') {
+    return step.scope.holder;
+  }
+  return step.kind === 'CREATE' && step.scope !== undefined ? step.scope.holder : step.holder;
+};
+
+/** One Cart change inside an effect. An effect may span more than one Cart revision (a transfer, a replacement). */
+export type CartEffectStep =
+  | {
+      readonly additions: readonly CartAddition[];
+      readonly holder: CartHolderIdentity;
+      readonly kind: 'CREATE';
+      readonly prepared?: readonly CartPreparedInstruction[];
+      readonly scope?: CartScope;
+    }
+  | {
+      readonly additions?: readonly CartAddition[];
+      readonly cartRef: CartRef;
+      /** The held choices after this revision, when the revision changes them; absent keeps the previous ones. */
+      readonly choiceChange?: CartChoiceChange;
+      readonly expectedRevision: number;
+      readonly holder: CartHolderIdentity;
+      readonly instructions?: readonly CartDraftEntryInstruction[];
+      readonly kind: 'REVISE';
+      readonly prepared?: readonly CartPreparedInstruction[];
+    }
+  | {
+      readonly cartRef: CartRef;
+      readonly expectedRevision: number;
+      readonly holder: CartHolderIdentity;
+      readonly kind: 'CLOSE';
+    }
+  | { readonly kind: 'ADD_TO_SCOPE'; readonly request: CartPreWriteCandidate }
+  | {
+      readonly base: CartPreWriteBase;
+      readonly choiceChange?: CartChoiceChange;
+      readonly instructions: readonly CartPreparedInstruction[];
+      readonly kind: 'APPLY_PREPARED';
+      readonly scope: CartScope;
+    };
+
+/**
+ * One occurrence of a candidate the owners have already judged (E29 #1946). `RETAIN` keeps a held occurrence with its
+ * identity and provenance; `NEW` is an occurrence whose identity, quantity and Catalog preparation were decided
+ * before the write and are recorded exactly as judged. The order is the order of the resulting revision.
+ */
+export type CartPreparedInstruction =
+  | { readonly kind: 'RETAIN'; readonly selectionId: string }
+  | {
+      readonly kind: 'NEW';
+      readonly preparation?: CartQuantityPreparation;
+      readonly quantity: CartHeldSelection['quantity'];
+      readonly selection: CartHeldSelection['selection'];
+      readonly selectionId: string;
+    };
+
+/**
+ * The stored revision text states exactly what `cart_revision_selections` states, so it never carries the Catalog
+ * preparation of an occurrence: that evidence lives in `cart_selection_preparations`, written once with the occurrence.
+ */
+const storedEntry = (entry: CartHeldSelection): CartHeldSelection => {
+  const base = {
+    originRevisionId: entry.originRevisionId,
+    quantity: entry.quantity,
+    selection: entry.selection,
+    selectionId: entry.selectionId,
+    sourceActionInvocationId: entry.sourceActionInvocationId,
+  };
+  return entry.createdByPrincipalId === undefined
+    ? base
+    : { ...base, createdByPrincipalId: entry.createdByPrincipalId };
+};
+const decodePreparation = Schema.decodeUnknownEffect(CartQuantityPreparationSchema);
+const decodeTerms = Schema.decodeUnknownEffect(PricingProposedTermsSnapshotSchema);
+
+/** How many entries of the given canonical sizes fit one page's byte bound; a page always holds its first entry. */
+const entriesWithinPageBytes = (sizes: readonly number[]): number => {
+  let bytes = 2;
+  let count = 0;
+  for (const size of sizes) {
+    bytes += size;
+    if (bytes > OPEN_SELECTION_POPULATION_V2_PAGE_BYTES && count > 0) {
+      break;
+    }
+    count += 1;
+  }
+  return count;
+};
+
 export const cartPopulationService = (transaction: ScopedTransactionExecutor, scope: OperationalScope) => {
   const nextId = serverId;
   const { principalId, tenantId } = scope;
+  const actingHolder: CartHolderIdentity = { kind: 'PRINCIPAL', principalId };
   const rootPredicate = eq(populationRoots.tenantId, tenantId);
   const authority = (generation: bigint) => ({
     generation: generation.toString(),
@@ -183,6 +336,7 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
     protocol: 'CART_OPEN_SELECTION_POPULATION.v1' as const,
     tenantId,
   });
+  const DEFAULT_POPULATION_PAGE_SIZE = 200;
   const assertScope = () => {
     if (transaction.scope.tenantId !== tenantId || transaction.scope.legalEntityId !== scope.legalEntityId) {
       return Effect.fail(
@@ -210,25 +364,66 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
       }
       return root;
     });
-  const savedResult = Effect.fn('cartPopulationService.savedResult')(function* readCommittedCartResultEffect(
+  /** Attaches the Catalog preparation of every held occurrence that has one; the stored revision text has none. */
+  const withPreparations = Effect.fn('cartPopulationService.withPreparations')(function* hydrateCartEffect(
+    cart: CartDraft,
+  ) {
+    if (cart.entries.length === 0) {
+      return cart;
+    }
+    const rows = yield* transaction
+      .select()
+      .from(cartSelectionPreparations)
+      .where(
+        and(
+          eq(cartSelectionPreparations.tenantId, tenantId),
+          eq(cartSelectionPreparations.cartId, cart.cartRef.resourceId),
+          inArray(
+            cartSelectionPreparations.selectionId,
+            cart.entries.map(({ selectionId }) => selectionId),
+          ),
+        ),
+      )
+      .pipe(Effect.mapError(unavailable));
+    const decoded = yield* Effect.forEach(
+      rows,
+      (row) =>
+        decodePreparation(row.preparation).pipe(
+          Effect.mapError(unavailable),
+          Effect.map((preparation) => [row.selectionId, preparation] as const),
+        ),
+      { concurrency: 1 },
+    );
+    const prepared = new Map<string, CartQuantityPreparation>(decoded);
+    return {
+      ...cart,
+      entries: cart.entries.map((entry) => {
+        const preparation = prepared.get(entry.selectionId);
+        return preparation === undefined ? entry : { ...entry, preparation };
+      }),
+    };
+  });
+  /** Every revision one Action invocation committed, oldest first; empty when the invocation wrote nothing. */
+  const savedEffect = Effect.fn('cartPopulationService.savedEffect')(function* readCommittedCartEffect(
     actionInvocationId: string,
   ) {
-    const [saved] = yield* transaction
+    const saved = yield* transaction
       .select()
       .from(cartRevisions)
       .where(and(eq(cartRevisions.tenantId, tenantId), eq(cartRevisions.actionInvocationId, actionInvocationId)))
-      .limit(1)
+      .orderBy(asc(cartRevisions.populationGeneration))
       .pipe(Effect.mapError(unavailable));
-    if (saved === undefined) {
-      return Option.none();
-    }
-    const cart = yield* Schema.decodeUnknownEffect(CartDraftSchema)(saved.encodedCart).pipe(
-      Effect.mapError(unavailable),
+    return yield* Effect.forEach(
+      saved,
+      Effect.fn(function* decodeSavedRevisionEffect(row: (typeof saved)[number]) {
+        const stored = yield* Schema.decodeUnknownEffect(CartDraftSchema)(row.encodedCart).pipe(
+          Effect.mapError(unavailable),
+        );
+        const cart = yield* withPreparations(stored);
+        return { cart, populationGeneration: row.populationGeneration.toString() };
+      }),
+      { concurrency: 1 },
     );
-    if (cart.preparationPrincipalId !== principalId || cart.legalEntityId !== scope.legalEntityId) {
-      return yield* rejected('cart_permission_denied', 'Cart result does not belong to this preparation Principal');
-    }
-    return Option.some({ cart, populationGeneration: saved.populationGeneration.toString() });
   });
   const initialize = Effect.fn('cartPopulationService.initialize')(function* initializeCartPopulationEffect(
     actionInvocationId: string,
@@ -287,9 +482,29 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
       .pipe(Effect.mapError(unavailable));
     return result;
   });
+  const sameTenantEntry = (selection: CartAddition['selection'], quantity: CartAddition['quantity']) =>
+    selection.productRef.tenantId === tenantId && quantity.unitRef.tenantId === tenantId;
+  const newEntry = Effect.fn('cartPopulationService.newEntry')(function* newHeldEntryEffect(
+    holder: CartHolderIdentity,
+    selection: CartHeldSelection['selection'],
+    quantity: CartHeldSelection['quantity'],
+    revisionId: string,
+    actionInvocationId: string,
+  ) {
+    const selectionId = yield* nextId;
+    const entry = {
+      originRevisionId: revisionId,
+      quantity,
+      selection,
+      selectionId,
+      sourceActionInvocationId: actionInvocationId,
+    } satisfies CartHeldSelection;
+    return holder.kind === 'PRINCIPAL' ? { ...entry, createdByPrincipalId: holder.principalId } : entry;
+  });
   const resolveEntries = Effect.fn('cartPopulationService.resolveEntries')(function* resolveCartEntriesEffect(
     instructions: readonly CartDraftEntryInstruction[],
     previous: readonly CartHeldSelection[],
+    holder: CartHolderIdentity,
     revisionId: string,
     actionInvocationId: string,
   ) {
@@ -308,25 +523,103 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
           retained.add(entry.selectionId);
           return entry;
         }
-        if (
-          instruction.selection.productRef.tenantId !== tenantId ||
-          instruction.quantity.unitRef.tenantId !== tenantId
-        ) {
+        if (!sameTenantEntry(instruction.selection, instruction.quantity)) {
           return yield* rejected('cart_entry_invalid', 'Cart Selection and Quantity must belong to its Tenant');
         }
-        const selectionId = yield* nextId;
-        return {
-          createdByPrincipalId: principalId,
-          originRevisionId: revisionId,
-          quantity: instruction.quantity,
-          selection: instruction.selection,
-          selectionId,
-          sourceActionInvocationId: actionInvocationId,
-        };
+        return yield* newEntry(holder, instruction.selection, instruction.quantity, revisionId, actionInvocationId);
       }),
       { concurrency: 1 },
     );
   });
+  /** Records a candidate the owners judged: held occurrences keep their record, new ones are written as judged. */
+  const resolvePrepared = Effect.fn('cartPopulationService.resolvePrepared')(function* resolvePreparedEffect(
+    instructions: readonly CartPreparedInstruction[],
+    previous: readonly CartHeldSelection[],
+    holder: CartHolderIdentity,
+    revisionId: string,
+    actionInvocationId: string,
+  ) {
+    const used = new Set<string>();
+    return yield* Effect.forEach(
+      instructions,
+      Effect.fn(function* resolvePreparedEntryEffect(instruction: CartPreparedInstruction) {
+        if (instruction.kind === 'RETAIN') {
+          const entry = heldEntryWithId(previous, instruction.selectionId);
+          if (entry === undefined || used.has(entry.selectionId)) {
+            return yield* rejected('cart_entry_invalid', 'A retained occurrence must be one distinct held occurrence');
+          }
+          used.add(entry.selectionId);
+          return entry;
+        }
+        if (
+          !sameTenantEntry(instruction.selection, instruction.quantity) ||
+          previous.some(({ selectionId }) => selectionId === instruction.selectionId) ||
+          used.has(instruction.selectionId)
+        ) {
+          return yield* rejected('cart_entry_invalid', 'A new occurrence needs its own identity in the Cart Tenant');
+        }
+        used.add(instruction.selectionId);
+        const entry = {
+          originRevisionId: revisionId,
+          quantity: instruction.quantity,
+          selection: instruction.selection,
+          selectionId: instruction.selectionId,
+          sourceActionInvocationId: actionInvocationId,
+        } satisfies CartHeldSelection;
+        const prepared =
+          instruction.preparation === undefined ? entry : { ...entry, preparation: instruction.preparation };
+        return holder.kind === 'PRINCIPAL' ? { ...prepared, createdByPrincipalId: holder.principalId } : prepared;
+      }),
+      { concurrency: 1 },
+    );
+  });
+  /**
+   * Applies customer additions one after another. A single unambiguous match of selection and unit grows by the
+   * added quantity and becomes a new immutable occurrence at its position; no match, several matches or an
+   * independent intent create a new occurrence. Every other occurrence keeps its identity.
+   */
+  const applyAdditions = Effect.fn('cartPopulationService.applyAdditions')(function* applyCartAdditionsEffect(
+    previous: readonly CartHeldSelection[],
+    additions: readonly CartAddition[],
+    holder: CartHolderIdentity,
+    revisionId: string,
+    actionInvocationId: string,
+  ) {
+    const addOne = Effect.fn('cartPopulationService.addOne')(function* addOneCartAdditionEffect(
+      entries: readonly CartHeldSelection[],
+      addition: CartAddition,
+    ) {
+      if (!sameTenantEntry(addition.selection, addition.quantity)) {
+        return yield* rejected('cart_entry_invalid', 'Cart Selection and Quantity must belong to its Tenant');
+      }
+      const match = matchCartAddition(entries, addition);
+      if (match.kind === 'NEW') {
+        const entry = yield* newEntry(holder, addition.selection, addition.quantity, revisionId, actionInvocationId);
+        return Arr.append(entries, entry);
+      }
+      const amount = yield* Schema.decodeUnknownEffect(CartRequestedQuantityAmountSchema)(match.resultingAmount).pipe(
+        Effect.mapError((cause) =>
+          Object.defineProperty(
+            rejected('cart_entry_invalid', 'The resulting requested quantity is not valid'),
+            'cause',
+            {
+              value: cause,
+            },
+          ),
+        ),
+      );
+      const merged = yield* newEntry(
+        holder,
+        addition.selection,
+        { amount, unitRef: addition.quantity.unitRef },
+        revisionId,
+        actionInvocationId,
+      );
+      return entries.map((entry) => (entry.selectionId === match.selectionId ? merged : entry));
+    });
+    return yield* Effect.reduce(additions, () => previous, addOne);
+  });
+  /** Appends one revision under a held root and returns the root the next revision of the same effect builds on. */
   const appendRevision = Effect.fn('cartPopulationService.appendRevision')(function* appendCartRevisionEffect(
     cart: CartDraft,
     previousRevisionId: string | undefined,
@@ -336,7 +629,10 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
     const legalEntityId = yield* mutationSle;
     const cartId = cart.cartRef.resourceId;
     const { revisionId } = cart.revisionRef;
-    const encodedCart = yield* Schema.encodeEffect(CartDraftSchema)(cart).pipe(Effect.mapError(unavailable));
+    const encodedCart = yield* Schema.encodeEffect(CartDraftSchema)({
+      ...cart,
+      entries: cart.entries.map(storedEntry),
+    }).pipe(Effect.mapError(unavailable));
     yield* transaction
       .insert(cartRevisions)
       .values({
@@ -361,7 +657,7 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
         );
         const provenance = {
           cartId,
-          createdByPrincipalId: entry.createdByPrincipalId,
+          createdByPrincipalId: entry.createdByPrincipalId ?? null,
           legalEntityId,
           originRevisionId: entry.originRevisionId,
           position,
@@ -378,13 +674,37 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
       }),
       { concurrency: 1 },
     );
+    yield* Effect.forEach(
+      cart.entries.filter(
+        ({ originRevisionId, preparation }) => originRevisionId === revisionId && preparation !== undefined,
+      ),
+      Effect.fn(function* persistPreparationEffect(entry: CartHeldSelection) {
+        const preparation = yield* Schema.encodeEffect(CartQuantityPreparationSchema)(
+          entry.preparation ?? (yield* unavailable()),
+        ).pipe(Effect.mapError(unavailable));
+        yield* transaction
+          .insert(cartSelectionPreparations)
+          .values({
+            cartId,
+            legalEntityId,
+            originRevisionId: revisionId,
+            preparation,
+            selectionId: entry.selectionId,
+            tenantId,
+          })
+          .pipe(Effect.mapError(unavailable));
+      }),
+      { concurrency: 1 },
+    );
     yield* transaction
       .insert(populationCartVersions)
       .values({
         actionInvocationId,
         actorPrincipalId: principalId,
         cartId,
-        creatorPrincipalId: cart.preparationPrincipalId,
+        creatorPrincipalId: cart.preparationPrincipalId ?? null,
+        guestEvidenceRef: cart.guestHolder?.guestEvidenceRef ?? null,
+        guestSessionRef: cart.guestHolder?.guestSessionRef ?? null,
         legalEntityId,
         revisionId,
         revisionNumber: BigInt(cart.revisionRef.revision),
@@ -402,7 +722,7 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
           .insert(populationSelectionRefs)
           .values({
             cartId,
-            createdByPrincipalId: entry.createdByPrincipalId,
+            createdByPrincipalId: entry.createdByPrincipalId ?? null,
             legalEntityId,
             originRevisionId: entry.originRevisionId,
             position,
@@ -446,30 +766,57 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
       .set({ generation: populationGeneration, historyId })
       .where(rootPredicate)
       .pipe(Effect.mapError(unavailable));
-    return result;
+    return { next: { ...root, generation: populationGeneration, historyId }, result };
   });
-  const create = Effect.fn('cartPopulationService.create')(function* createCartDraftEffect(
-    payload: CreateCartDraftPayload,
+  type Root = typeof populationRoots.$inferSelect;
+  /** The OPEN Cart of one exact scope, locked; absent when the scope has none. */
+  const openCartOfScope = (key: string) =>
+    transaction
+      .select()
+      .from(carts)
+      .where(and(eq(carts.tenantId, tenantId), eq(carts.openScopeKey, key)))
+      .for('update')
+      .pipe(Effect.mapError(unavailable));
+  const createStep = Effect.fn('cartPopulationService.createStep')(function* openCartStepEffect(
+    step: Extract<CartEffectStep, { kind: 'CREATE' }>,
     actionInvocationId: string,
+    root: Root,
   ) {
-    const root = yield* lockRoot();
     const legalEntityId = yield* mutationSle;
-    const saved = yield* savedResult(actionInvocationId);
-    if (Option.isSome(saved)) {
-      return saved.value;
+    // A scoped Cart is held by the holder its scope names; a separate holder is never trusted next to it.
+    const holder: CartHolderIdentity = step.scope === undefined ? step.holder : step.scope.holder;
+    if (step.scope === undefined && holder.kind === 'GUEST') {
+      return yield* rejected('cart_input_invalid', 'A Guest Cart exists only inside a Cart Scope');
+    }
+    const key = step.scope === undefined ? undefined : cartScopeKey(step.scope);
+    if (step.scope !== undefined && key !== undefined) {
+      if (
+        step.scope.tenantId !== tenantId ||
+        step.scope.sellingLegalEntityId !== legalEntityId ||
+        (holder.kind === 'PRINCIPAL' && holder.principalId !== principalId)
+      ) {
+        return yield* rejected('cart_permission_denied', SCOPE_MISMATCH_REASON);
+      }
+      const [open] = yield* openCartOfScope(key);
+      if (open !== undefined) {
+        return yield* rejected('cart_revision_conflict', 'The Cart Scope already has an open Cart');
+      }
     }
     const cartId = yield* nextId;
     const revisionId = yield* nextId;
     const now = yield* DateTime.now;
-    const entries = yield* resolveEntries(payload.entries, [], revisionId, actionInvocationId);
+    const entries =
+      step.prepared === undefined
+        ? yield* applyAdditions([], step.additions, holder, revisionId, actionInvocationId)
+        : yield* resolvePrepared(step.prepared, [], holder, revisionId, actionInvocationId);
     const cartRef = reference(tenantId, cartId);
     const cart: CartDraft = {
       cartRef,
       createdAt: now,
-      entries,
+      entries: [...entries],
+      ...draftHolderFields(holder),
       intendedContext: { legalEntityId, verification: 'UNVERIFIED_PREPARATION' },
       legalEntityId,
-      preparationPrincipalId: principalId,
       recordedAt: now,
       revisionRef: { resourceRef: cartRef, revision: 1, revisionId },
       status: 'OPEN',
@@ -478,26 +825,48 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
       .insert(carts)
       .values({
         cartId,
-        creatorPrincipalId: principalId,
+        creatorPrincipalId: holder.kind === 'PRINCIPAL' ? holder.principalId : null,
         currentRevisionId: revisionId,
+        guestEvidenceRef: holder.kind === 'GUEST' ? holder.continuity.guestEvidenceRef : null,
+        guestSessionRef: holder.kind === 'GUEST' ? holder.continuity.guestSessionRef : null,
+        inactivityClass: holder.kind === 'GUEST' ? 'GUEST' : cartInactivityClassOfScopeKey(key ?? null),
         intendedContext: cart.intendedContext,
+        lastIntentChangeAt: DateTime.toDate(now),
         legalEntityId,
+        openScopeKey: key ?? null,
+        scopeKey: key ?? null,
         tenantId,
       })
       .pipe(Effect.mapError(unavailable));
     return yield* appendRevision(cart, undefined, actionInvocationId, root);
   });
-  const mutate = Effect.fn('cartPopulationService.mutate')(function* mutateCartDraftEffect(
-    payload: ReviseCartDraftPayload | CloseCartDraftPayload,
+  const stepEntries = (
+    step: Extract<CartEffectStep, { kind: 'REVISE' | 'CLOSE' }>,
+    previous: readonly CartHeldSelection[],
+    revisionId: string,
     actionInvocationId: string,
-    instructions?: readonly CartDraftEntryInstruction[],
+  ) => {
+    if (step.kind === 'CLOSE') {
+      return Effect.succeed(previous);
+    }
+    if (step.prepared !== undefined) {
+      return resolvePrepared(step.prepared, previous, step.holder, revisionId, actionInvocationId);
+    }
+    if (step.additions !== undefined) {
+      return applyAdditions(previous, step.additions, step.holder, revisionId, actionInvocationId);
+    }
+    return resolveEntries(step.instructions ?? [], previous, step.holder, revisionId, actionInvocationId);
+  };
+  const reviseStep = Effect.fn('cartPopulationService.reviseStep')(function* reviseCartStepEffect(
+    step: Extract<CartEffectStep, { kind: 'REVISE' | 'CLOSE' }>,
+    actionInvocationId: string,
+    root: Root,
   ) {
-    const root = yield* lockRoot();
     const legalEntityId = yield* mutationSle;
-    if (payload.cartRef.tenantId !== tenantId) {
+    if (step.cartRef.tenantId !== tenantId) {
       return yield* rejected('cart_permission_denied', 'Cart belongs to another Tenant');
     }
-    const cartId = payload.cartRef.resourceId;
+    const cartId = step.cartRef.resourceId;
     const [row] = yield* transaction
       .select()
       .from(carts)
@@ -507,12 +876,8 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
     if (row === undefined) {
       return yield* rejected('cart_not_found', 'The Cart is unavailable in this Legal Entity');
     }
-    if (row.creatorPrincipalId !== principalId) {
-      return yield* rejected('cart_permission_denied', 'Only the preparation Principal may change this Cart');
-    }
-    const saved = yield* savedResult(actionInvocationId);
-    if (Option.isSome(saved)) {
-      return saved.value;
+    if (!rowHolderMatches(row, step.holder)) {
+      return yield* rejected('cart_permission_denied', HOLDER_ONLY_REASON);
     }
     const [revision] = yield* transaction
       .select()
@@ -531,29 +896,53 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
     }
     const previous = yield* Schema.decodeUnknownEffect(CartDraftSchema)(revision.encodedCart).pipe(
       Effect.mapError(unavailable),
+      Effect.flatMap(withPreparations),
     );
-    if (previous.revisionRef.revision !== payload.expectedRevision || previous.revisionRef.revision === 2_147_483_647) {
+    if (previous.revisionRef.revision !== step.expectedRevision || previous.revisionRef.revision === 2_147_483_647) {
       return yield* rejected('cart_revision_conflict', 'Cart revision compare-and-set failed');
     }
     if (previous.status !== 'OPEN') {
-      return yield* rejected('cart_closed', 'A closed draft cannot change');
+      return yield* rejected('cart_closed', CLOSED_REASON);
     }
     const revisionId = yield* nextId;
-    const entries =
-      instructions === undefined
-        ? previous.entries
-        : yield* resolveEntries(instructions, previous.entries, revisionId, actionInvocationId);
+    const closing = step.kind === 'CLOSE';
+    const entries = yield* stepEntries(step, previous.entries, revisionId, actionInvocationId);
     const recordedAt = yield* DateTime.now;
-    const cart: CartDraft = {
-      ...previous,
-      entries,
+    // A choice belongs to what it was made on: a Product Voucher of an occurrence this revision no longer holds, or of one
+    // it replaced under a new identity, is dropped, and a new occurrence never inherits a choice.
+    const { choices: heldChoices, ...previousWithoutChoices } = previous;
+    const changedChoices =
+      step.kind === 'REVISE' && step.choiceChange !== undefined
+        ? applyChoiceChange(heldChoices, step.choiceChange)
+        : (heldChoices ?? null);
+    const nextChoices = choicesAfterOccurrences(
+      changedChoices ?? undefined,
+      entries.map(({ selectionId }) => selectionId),
+    );
+    const revised = {
+      ...previousWithoutChoices,
+      entries: [...entries],
       recordedAt,
       revisionRef: { resourceRef: previous.cartRef, revision: previous.revisionRef.revision + 1, revisionId },
-      status: instructions === undefined ? 'CLOSED' : 'OPEN',
+      status: closing ? ('CLOSED' as const) : ('OPEN' as const),
     };
+    const cart: CartDraft = nextChoices === null ? revised : { ...revised, choices: nextChoices };
+    // The clock of inactivity moves only when the purchase intent itself changed; a close or a technical revision keeps it.
+    const [intentBefore, intentAfter] = yield* Effect.all(
+      [cartIntentFingerprint(previous.entries, heldChoices), cartIntentFingerprint(entries, nextChoices ?? undefined)],
+      { concurrency: 2 },
+    ).pipe(Effect.mapError(unavailable));
+    const headUpdate: Partial<typeof carts.$inferInsert> = { currentRevisionId: revisionId };
+    if (closing) {
+      headUpdate.openScopeKey = null;
+      headUpdate.status = 'CLOSED';
+    }
+    if (intentBefore !== intentAfter) {
+      headUpdate.lastIntentChangeAt = DateTime.toDate(recordedAt);
+    }
     const updated = yield* transaction
       .update(carts)
-      .set({ currentRevisionId: revisionId })
+      .set(headUpdate)
       .where(
         and(
           eq(carts.tenantId, tenantId),
@@ -567,6 +956,345 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
       return yield* rejected('cart_revision_conflict', 'Cart revision compare-and-set failed');
     }
     return yield* appendRevision(cart, previous.revisionRef.revisionId, actionInvocationId, root);
+  });
+  /**
+   * The first or a later addition in one Cart Scope. With no OPEN Cart in the scope the first successful
+   * addition opens one; with one, the addition lands on it, so two racing first additions both persist in the
+   * single OPEN Cart. A base that names an exact revision must still be that revision.
+   */
+  const scopedAdditionStep = Effect.fn('cartPopulationService.scopedAdditionStep')(function* scopedAdditionEffect(
+    request: CartPreWriteCandidate,
+    actionInvocationId: string,
+    root: Root,
+  ) {
+    const legalEntityId = yield* mutationSle;
+    const { additions, base, scope: cartScope } = request;
+    const { holder } = cartScope;
+    if (
+      cartScope.tenantId !== tenantId ||
+      cartScope.sellingLegalEntityId !== legalEntityId ||
+      (holder.kind === 'PRINCIPAL' && holder.principalId !== principalId)
+    ) {
+      return yield* rejected('cart_permission_denied', SCOPE_MISMATCH_REASON);
+    }
+    const key = cartScopeKey(cartScope);
+    const [row] = yield* openCartOfScope(key);
+    if (row === undefined) {
+      if (base.kind === 'OPEN_CART') {
+        const [known] = yield* transaction
+          .select({ cartId: carts.cartId })
+          .from(carts)
+          .where(and(eq(carts.tenantId, tenantId), eq(carts.cartId, base.cartRef.resourceId), eq(carts.scopeKey, key)))
+          .limit(1)
+          .pipe(Effect.mapError(unavailable));
+        return yield* known === undefined
+          ? rejected('cart_not_found', 'The Cart is unavailable in this Cart Scope')
+          : rejected('cart_closed', CLOSED_REASON);
+      }
+      return yield* createStep({ additions, holder, kind: 'CREATE', scope: cartScope }, actionInvocationId, root);
+    }
+    if (!rowHolderMatches(row, holder)) {
+      return yield* rejected('cart_permission_denied', HOLDER_ONLY_REASON);
+    }
+    if (base.kind === 'NO_OPEN_CART') {
+      return yield* rejected(
+        'cart_revision_conflict',
+        'The Cart Scope already has an open Cart; propose the addition against its current revision',
+      );
+    }
+    if (base.cartRef.resourceId !== row.cartId) {
+      return yield* rejected('cart_revision_conflict', 'The open Cart of this Cart Scope is another Cart');
+    }
+    return yield* reviseStep(
+      {
+        additions,
+        cartRef: reference(tenantId, row.cartId),
+        expectedRevision: base.revision,
+        holder,
+        kind: 'REVISE',
+      },
+      actionInvocationId,
+      root,
+    );
+  });
+  /**
+   * Records a candidate the owners judged, on the one OPEN Cart of the scope. The Cart must still stand at the exact
+   * revision the candidate was judged on (or still have no OPEN Cart): a candidate judged on an older state is never
+   * written, because the owners did not judge what would be written.
+   */
+  const preparedStep = Effect.fn('cartPopulationService.preparedStep')(function* preparedCandidateEffect(
+    step: Extract<CartEffectStep, { kind: 'APPLY_PREPARED' }>,
+    actionInvocationId: string,
+    root: Root,
+  ) {
+    const legalEntityId = yield* mutationSle;
+    const { base, instructions, scope: cartScope } = step;
+    const { holder } = cartScope;
+    if (
+      cartScope.tenantId !== tenantId ||
+      cartScope.sellingLegalEntityId !== legalEntityId ||
+      (holder.kind === 'PRINCIPAL' && holder.principalId !== principalId)
+    ) {
+      return yield* rejected('cart_permission_denied', SCOPE_MISMATCH_REASON);
+    }
+    const [row] = yield* openCartOfScope(cartScopeKey(cartScope));
+    if (row === undefined) {
+      if (base.kind === 'OPEN_CART') {
+        return yield* rejected('cart_revision_conflict', 'The Cart this change was judged on is no longer open');
+      }
+      return yield* createStep(
+        { additions: [], holder, kind: 'CREATE', prepared: instructions, scope: cartScope },
+        actionInvocationId,
+        root,
+      );
+    }
+    if (!rowHolderMatches(row, holder)) {
+      return yield* rejected('cart_permission_denied', HOLDER_ONLY_REASON);
+    }
+    if (base.kind !== 'OPEN_CART' || base.cartRef.resourceId !== row.cartId) {
+      return yield* rejected('cart_revision_conflict', 'The change was judged on another state of this Cart Scope');
+    }
+    const revise: Extract<CartEffectStep, { kind: 'REVISE' }> = {
+      cartRef: reference(tenantId, row.cartId),
+      expectedRevision: base.revision,
+      holder,
+      kind: 'REVISE',
+      prepared: instructions,
+    };
+    if (step.choiceChange !== undefined) {
+      Object.assign(revise, { choiceChange: step.choiceChange });
+    }
+    return yield* reviseStep(revise, actionInvocationId, root);
+  });
+  const runStep = (step: CartEffectStep, actionInvocationId: string, root: Root) => {
+    if (step.kind === 'APPLY_PREPARED') {
+      return preparedStep(step, actionInvocationId, root);
+    }
+    if (step.kind === 'CREATE') {
+      return createStep(step, actionInvocationId, root);
+    }
+    if (step.kind === 'ADD_TO_SCOPE') {
+      return scopedAdditionStep(step.request, actionInvocationId, root);
+    }
+    return reviseStep(step, actionInvocationId, root);
+  };
+  /**
+   * One effect of one Action invocation, all or nothing. Retrying the invocation returns every revision it
+   * committed; a retry that names a different number of steps is a conflict, never a second effect.
+   */
+  const applyEffect = Effect.fn('cartPopulationService.applyEffect')(function* applyCartEffectEffect(
+    steps: readonly CartEffectStep[],
+    actionInvocationId: string,
+  ) {
+    const lockedRoot = yield* lockRoot();
+    yield* mutationSle;
+    const saved = yield* savedEffect(actionInvocationId);
+    if (saved.length > 0) {
+      if (saved.length !== steps.length) {
+        return yield* rejected('cart_revision_conflict', 'This Action invocation already committed a different effect');
+      }
+      if (
+        saved.some(({ cart }, index) => {
+          const step = steps[index];
+          return (
+            step === undefined ||
+            cart.legalEntityId !== scope.legalEntityId ||
+            !draftHolderMatches(cart, stepHolder(step))
+          );
+        })
+      ) {
+        return yield* rejected('cart_permission_denied', RESULT_HOLDER_REASON);
+      }
+      return saved;
+    }
+    const { results } = yield* Effect.reduce(
+      steps,
+      () => ({ results: Arr.empty<{ cart: CartDraft; populationGeneration: string }>(), root: lockedRoot }),
+      (state, step) =>
+        runStep(step, actionInvocationId, state.root).pipe(
+          Effect.map((written) => ({ results: Arr.append(state.results, written.result), root: written.next })),
+        ),
+    );
+    return results;
+  });
+  const create = (payload: CreateCartDraftPayload, actionInvocationId: string) =>
+    applyEffect(
+      [
+        {
+          additions: payload.entries.map(({ quantity, selection }) => ({
+            intent: 'INDEPENDENT' as const,
+            quantity,
+            selection,
+          })),
+          holder: actingHolder,
+          kind: 'CREATE',
+        },
+      ],
+      actionInvocationId,
+    ).pipe(Effect.flatMap(firstOf));
+  const mutate = (
+    payload: ReviseCartDraftPayload | CloseCartDraftPayload,
+    actionInvocationId: string,
+    instructions?: readonly CartDraftEntryInstruction[],
+  ) =>
+    applyEffect(
+      [
+        instructions === undefined
+          ? {
+              cartRef: payload.cartRef,
+              expectedRevision: payload.expectedRevision,
+              holder: actingHolder,
+              kind: 'CLOSE',
+            }
+          : {
+              cartRef: payload.cartRef,
+              expectedRevision: payload.expectedRevision,
+              holder: actingHolder,
+              instructions,
+              kind: 'REVISE',
+            },
+      ],
+      actionInvocationId,
+    ).pipe(Effect.flatMap(firstOf));
+  const addToScope = (request: CartPreWriteCandidate, actionInvocationId: string) =>
+    applyEffect([{ kind: 'ADD_TO_SCOPE', request }], actionInvocationId).pipe(
+      Effect.flatMap(firstOf),
+      Effect.map((result) => ({
+        ...result,
+        outcome: result.cart.revisionRef.revision === 1 ? ('CREATED' as const) : ('UPDATED' as const),
+      })),
+    );
+  const applyPrepared = (
+    request: {
+      readonly base: CartPreWriteBase;
+      readonly choiceChange?: CartChoiceChange;
+      readonly instructions: readonly CartPreparedInstruction[];
+      readonly scope: CartScope;
+    },
+    actionInvocationId: string,
+  ) => applyEffect([{ ...request, kind: 'APPLY_PREPARED' }], actionInvocationId).pipe(Effect.flatMap(firstOf));
+  /**
+   * Records the proposed terms the customer accepted for this revision; one invocation records at most one. The Cart
+   * must still stand at that revision: terms accepted for an older revision are never taken for the newer one.
+   */
+  const recordPriceTerms = Effect.fn('cartPopulationService.recordPriceTerms')(function* recordTermsEffect(
+    cart: CartDraft,
+    terms: PricingProposedTermsSnapshot,
+    actionInvocationId: string,
+  ) {
+    const legalEntityId = yield* mutationSle;
+    const [head] = yield* transaction
+      .select({ currentRevisionId: carts.currentRevisionId })
+      .from(carts)
+      .where(and(eq(carts.tenantId, tenantId), eq(carts.cartId, cart.cartRef.resourceId)))
+      .for('update')
+      .pipe(Effect.mapError(unavailable));
+    if (head === undefined || head.currentRevisionId !== cart.revisionRef.revisionId) {
+      return yield* rejected('cart_revision_conflict', 'The Cart changed before the terms were recorded');
+    }
+    const encoded = yield* Schema.encodeEffect(PricingProposedTermsSnapshotSchema)(terms).pipe(
+      Effect.mapError(unavailable),
+    );
+    yield* transaction
+      .insert(cartPriceConfirmations)
+      .values({
+        actionInvocationId,
+        cartId: cart.cartRef.resourceId,
+        legalEntityId,
+        revisionId: cart.revisionRef.revisionId,
+        tenantId,
+        terms: encoded,
+      })
+      .onConflictDoNothing()
+      .pipe(Effect.mapError(unavailable));
+    return yield* Effect.void;
+  });
+  /** The newest proposed terms the customer accepted for this Cart, whatever revision they were accepted on. */
+  const latestPriceTerms = Effect.fn('cartPopulationService.latestPriceTerms')(function* latestTermsEffect(
+    cartId: string,
+  ) {
+    const [row] = yield* transaction
+      .select({ terms: cartPriceConfirmations.terms })
+      .from(cartPriceConfirmations)
+      .where(and(eq(cartPriceConfirmations.tenantId, tenantId), eq(cartPriceConfirmations.cartId, cartId)))
+      .orderBy(desc(cartPriceConfirmations.ordinal))
+      .limit(1)
+      .pipe(Effect.mapError(unavailable));
+    return row === undefined
+      ? Option.none<PricingProposedTermsSnapshot>()
+      : Option.some(yield* decodeTerms(row.terms).pipe(Effect.mapError(unavailable)));
+  });
+  /** What one Action invocation already committed for this holder, without a lock; empty when it wrote nothing. */
+  const recorded = Effect.fn('cartPopulationService.recorded')(function* recordedEffect(
+    actionInvocationId: string,
+    holder: CartHolderIdentity,
+  ) {
+    yield* assertScope();
+    const saved = yield* savedEffect(actionInvocationId);
+    if (saved.some(({ cart }) => cart.legalEntityId !== scope.legalEntityId || !draftHolderMatches(cart, holder))) {
+      return yield* rejected('cart_permission_denied', RESULT_HOLDER_REASON);
+    }
+    return saved;
+  });
+  /**
+   * What one Action invocation already committed for an effect that spans Carts of different holders (a transfer): the
+   * saved Carts in step order, each of which must belong to the holder its step acted for. Reads without a lock.
+   */
+  const recordedFor = Effect.fn('cartPopulationService.recordedFor')(function* recordedForEffect(
+    actionInvocationId: string,
+    holders: readonly CartHolderIdentity[],
+  ) {
+    yield* assertScope();
+    const saved = yield* savedEffect(actionInvocationId);
+    if (
+      saved.some(({ cart }, index) => {
+        const holder = holders[index];
+        return holder === undefined || cart.legalEntityId !== scope.legalEntityId || !draftHolderMatches(cart, holder);
+      })
+    ) {
+      return yield* rejected('cart_permission_denied', RESULT_HOLDER_REASON);
+    }
+    return saved;
+  });
+  /** The OPEN Cart of one exact scope as its holder may see it, read without a lock; never created by a read. */
+  const readOpenCart = Effect.fn('cartPopulationService.readOpenCart')(function* readOpenCartEffect(
+    cartScope: CartScope,
+  ) {
+    yield* assertScope();
+    const legalEntityId = yield* mutationSle;
+    if (cartScope.tenantId !== tenantId || cartScope.sellingLegalEntityId !== legalEntityId) {
+      return yield* rejected('cart_permission_denied', SCOPE_MISMATCH_REASON);
+    }
+    const [row] = yield* transaction
+      .select()
+      .from(carts)
+      .where(and(eq(carts.tenantId, tenantId), eq(carts.openScopeKey, cartScopeKey(cartScope))))
+      .limit(1)
+      .pipe(Effect.mapError(unavailable));
+    if (row === undefined || !rowHolderMatches(row, cartScope.holder)) {
+      return Option.none<CartDraft>();
+    }
+    const [revision] = yield* transaction
+      .select()
+      .from(cartRevisions)
+      .where(
+        and(
+          eq(cartRevisions.tenantId, tenantId),
+          eq(cartRevisions.cartId, row.cartId),
+          eq(cartRevisions.revisionId, row.currentRevisionId),
+        ),
+      )
+      .limit(1)
+      .pipe(Effect.mapError(unavailable));
+    if (revision === undefined) {
+      return yield* unavailable();
+    }
+    return Option.some(
+      yield* Schema.decodeUnknownEffect(CartDraftSchema)(revision.encodedCart).pipe(
+        Effect.mapError(unavailable),
+        Effect.flatMap(withPreparations),
+      ),
+    );
   });
   const readPopulation = Effect.fn('cartPopulationService.readPopulation')(function* readCartPopulationEffect(
     requestedTenantId: string,
@@ -613,7 +1341,8 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
           eq(populationSelectionRefs.revisionId, populationCartVersions.revisionId),
         ),
       )
-      .where(eq(populationCartHeads.tenantId, tenantId))
+      // Only signed-in customer Carts matter to Catalog: a Guest Cart is checked when it is transferred to Retail.
+      .where(and(eq(populationCartHeads.tenantId, tenantId), isNull(populationCartVersions.guestSessionRef)))
       .orderBy(asc(populationSelectionRefs.cartId), asc(populationSelectionRefs.position))
       .limit(1001)
       .as('open_cart_entries');
@@ -685,16 +1414,184 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
       entries,
       observedAt: DateTime.formatIso(observedAt),
       revisionToken: `cart:v1:${tenantId}:${first.generation}:${digest}`,
-      scope: 'TENANT_ALL_DURABLE_OPEN_CART_SELECTIONS' as const,
+      scope: 'TENANT_ALL_DURABLE_OPEN_PRINCIPAL_CART_SELECTIONS' as const,
       selectionCount: entries.length,
+    }).pipe(Effect.mapError(unavailable));
+  });
+  /**
+   * One page of the complete Tenant population (V2): Guest Carts included, no total limit, each page within its own
+   * entry and byte bounds. One statement reads the root generation and the page at one MVCC snapshot, so the
+   * generation a page carries is the generation its entries belong to.
+   */
+  const readPopulationPage = Effect.fn('cartPopulationService.readPopulationPage')(function* readPageEffect(
+    input: OpenSelectionPopulationV2Request,
+  ) {
+    yield* assertScope();
+    if (input.tenantId !== tenantId || scope.legalEntityId !== undefined) {
+      return yield* rejected(
+        'cart_permission_denied',
+        'Population reads require the exact Tenant without selected Legal Entity',
+      );
+    }
+    const pageSize = Math.min(
+      Option.getOrElse(input.pageSize, () => DEFAULT_POPULATION_PAGE_SIZE),
+      OPEN_SELECTION_POPULATION_V2_MAX_PAGE_SIZE,
+    );
+    const after = Option.getOrUndefined(input.after);
+    const openEntries = transaction
+      .select({
+        cartId: populationSelectionRefs.cartId,
+        createdByPrincipalId: populationSelectionRefs.createdByPrincipalId,
+        isGuest: sql<boolean>`(${populationCartVersions.guestSessionRef} is not null)`.as('is_guest'),
+        legalEntityId: populationSelectionRefs.legalEntityId,
+        originRevisionId: populationSelectionRefs.originRevisionId,
+        position: populationSelectionRefs.position,
+        preparationPrincipalId: populationCartVersions.creatorPrincipalId,
+        revisionId: populationSelectionRefs.revisionId,
+        revisionNumber: populationCartVersions.revisionNumber,
+        selection: populationSelectionRefs.selection,
+        selectionId: populationSelectionRefs.selectionId,
+        sourceActionInvocationId: populationSelectionRefs.sourceActionInvocationId,
+        tenantId: populationSelectionRefs.tenantId,
+      })
+      .from(populationCartHeads)
+      .innerJoin(
+        populationCartVersions,
+        and(
+          eq(populationCartVersions.tenantId, populationCartHeads.tenantId),
+          eq(populationCartVersions.cartId, populationCartHeads.cartId),
+          eq(populationCartVersions.revisionId, populationCartHeads.revisionId),
+          eq(populationCartVersions.status, 'OPEN'),
+        ),
+      )
+      .innerJoin(
+        populationSelectionRefs,
+        and(
+          eq(populationSelectionRefs.tenantId, populationCartVersions.tenantId),
+          eq(populationSelectionRefs.cartId, populationCartVersions.cartId),
+          eq(populationSelectionRefs.revisionId, populationCartVersions.revisionId),
+        ),
+      )
+      .where(
+        and(
+          eq(populationCartHeads.tenantId, tenantId),
+          after === undefined
+            ? undefined
+            : or(
+                gt(populationSelectionRefs.cartId, after.cartId),
+                and(
+                  eq(populationSelectionRefs.cartId, after.cartId),
+                  gt(populationSelectionRefs.position, after.position),
+                ),
+              ),
+        ),
+      )
+      .orderBy(asc(populationSelectionRefs.cartId), asc(populationSelectionRefs.position))
+      .limit(pageSize + 1)
+      .as('open_cart_entries_page');
+    const rows = yield* transaction
+      .select({
+        cartId: openEntries.cartId,
+        createdByPrincipalId: openEntries.createdByPrincipalId,
+        generation: populationRoots.generation,
+        isGuest: openEntries.isGuest,
+        legalEntityId: openEntries.legalEntityId,
+        originRevisionId: openEntries.originRevisionId,
+        position: openEntries.position,
+        preparationPrincipalId: openEntries.preparationPrincipalId,
+        revisionId: openEntries.revisionId,
+        revisionNumber: openEntries.revisionNumber,
+        selection: openEntries.selection,
+        selectionId: openEntries.selectionId,
+        sourceActionInvocationId: openEntries.sourceActionInvocationId,
+      })
+      .from(populationRoots)
+      .leftJoin(openEntries, eq(openEntries.tenantId, populationRoots.tenantId))
+      .where(rootPredicate)
+      .orderBy(asc(openEntries.cartId), asc(openEntries.position))
+      .limit(pageSize + 1)
+      .pipe(Effect.mapError(unavailable));
+    const [first] = rows;
+    if (first === undefined) {
+      return yield* unavailable();
+    }
+    const encodeOne = Schema.encodeEffect(Schema.fromJsonString(OpenSelectionPopulationV2EntrySchema));
+    const decoded = yield* Effect.forEach(
+      rows.filter((row) => row.cartId !== null),
+      Effect.fn(function* decodePageEntryEffect(row: (typeof rows)[number]) {
+        const cartRef = reference(tenantId, row.cartId ?? '');
+        return yield* Schema.decodeUnknownEffect(OpenSelectionPopulationV2EntrySchema)({
+          cartRef,
+          cartRevisionRef: { resourceRef: cartRef, revision: Number(row.revisionNumber), revisionId: row.revisionId },
+          createdByPrincipalId: row.createdByPrincipalId,
+          holder: row.isGuest
+            ? { kind: 'GUEST' }
+            : { kind: 'PRINCIPAL', preparationPrincipalId: row.preparationPrincipalId },
+          legalEntityId: row.legalEntityId,
+          originRevisionId: row.originRevisionId,
+          position: row.position,
+          selection: row.selection,
+          selectionId: row.selectionId,
+          sourceActionInvocationId: row.sourceActionInvocationId,
+        }).pipe(Effect.mapError(unavailable));
+      }),
+      { concurrency: 1 },
+    );
+    // The page ends at its entry bound or, earlier, where its canonical material would pass its byte bound.
+    const sizes = yield* Effect.forEach(
+      decoded.slice(0, pageSize),
+      (entry) =>
+        encodeOne(entry).pipe(
+          Effect.map((encoded) => new TextEncoder().encode(encoded).length + 1),
+          Effect.mapError(unavailable),
+        ),
+      { concurrency: 1 },
+    );
+    const kept = decoded.slice(0, entriesWithinPageBytes(sizes));
+    const last = kept.at(-1);
+    const encodeEntry = Schema.encodeEffect(OpenSelectionPopulationV2EntrySchema);
+    const encodedEntries = yield* Effect.forEach(kept, (entry) => encodeEntry(entry), { concurrency: 1 }).pipe(
+      Effect.mapError(unavailable),
+    );
+    const canonical = yield* Schema.encodeEffect(
+      OpenSelectionPopulationV2EntrySchema.pipe(Schema.Array, Schema.fromJsonString),
+    )(kept).pipe(Effect.mapError(unavailable));
+    const hashed = yield* sha256Bytes(
+      yield* WebCrypto.WebCrypto,
+      new TextEncoder().encode(canonical),
+      '5 seconds',
+    ).pipe(Effect.mapError(unavailable));
+    const observedAt = yield* DateTime.now;
+    return yield* Schema.decodeUnknownEffect(OpenSelectionPopulationV2ResponseSchema)({
+      entries: encodedEntries,
+      generation: first.generation.toString(),
+      next:
+        last === undefined || kept.length === decoded.length
+          ? null
+          : { cartId: last.cartRef.resourceId, position: last.position },
+      observedAt: DateTime.formatIso(observedAt),
+      owner: CART_MODULE_ID,
+      pageDigest: hexadecimalDigest(hashed),
+      protocol: 'CART_OPEN_SELECTION_POPULATION.v2' as const,
+      scope: 'TENANT_ALL_DURABLE_OPEN_CART_SELECTIONS' as const,
+      tenantId,
     }).pipe(Effect.mapError(unavailable));
   });
   return Effect.succeed({
     ...cartAuthorityForScope(transaction, scope),
+    addToScope,
+    applyEffect,
+    applyPrepared,
     close: (payload: CloseCartDraftPayload, invocation: string) => mutate(payload, invocation),
     create,
     initialize,
+    latestPriceTerms,
+    readOpenCart,
     readPopulation,
+    readPopulationPage,
+    recorded,
+    recordedFor,
+    recordPriceTerms,
     revise: (payload: ReviseCartDraftPayload, invocation: string) => mutate(payload, invocation, payload.entries),
   });
 };

@@ -72,6 +72,7 @@ const outcomeClasses = {
   SAVED_ADDRESS_RECONCILIATION_REQUIRED: 'rejected',
   SEARCH_RESTART_REQUIRED: 'rejected',
   SEARCH_UNAVAILABLE: 'owner_unavailable',
+  SELECTION_REQUIRED: 'rejected',
   STOREFRONT_AUTHENTICATION_FAILED: 'rejected',
   STOREFRONT_CHANNEL_FORBIDDEN: 'rejected',
   STOREFRONT_CONFIGURATION_UNAVAILABLE: 'defect',
@@ -159,6 +160,7 @@ const ownerCapabilityPrefixes = {
   assortment: 'commerce.assortment.',
   availability: 'commerce.availability.',
   catalog: 'commerce.catalog.',
+  'commerce-cart': 'commerce.cart.',
   'commerce-customer-context': 'commerce.customer-context.',
   'commerce-order': 'commerce.order.',
   'commerce-search': 'commerce.search.',
@@ -166,6 +168,7 @@ const ownerCapabilityPrefixes = {
   'payment-term-catalog': 'payment.term-catalog.',
   pricing: 'commerce.pricing.',
   privacy: 'privacy.core.',
+  promotion: 'commerce.promotion.',
   'storefront-registry': 'commerce.storefront-registry.',
   tax: 'commerce.tax.',
 } as const;

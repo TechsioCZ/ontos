@@ -10,8 +10,12 @@ export const commerceCartReadOpenSelectionPopulationPermission = defineBusinessP
   customerDelegable: false,
   internalGrantable: false,
   key: 'commerce.cart.read.open_selection_population',
-  meaning: 'Read the complete cross-Legal-Entity durable open-Cart Selection population for the authorized Tenant.',
+  meaning:
+    'Read the complete cross-Legal-Entity durable open-Cart Selection population, Guest Carts included on the paged V2 read, for the authorized Tenant.',
   owningCapability: 'commerce.cart',
-  protectedEntrypoints: ['commerce.cart.api.open-selection-population'],
+  protectedEntrypoints: [
+    'commerce.cart.api.open-selection-population',
+    'commerce.cart.api.open-selection-population-v2',
+  ],
   schemaVersion: '1',
 });

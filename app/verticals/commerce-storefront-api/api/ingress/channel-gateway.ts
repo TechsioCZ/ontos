@@ -84,6 +84,7 @@ import {
   channelRouteLimits,
   channelRoutes,
   isChangeForm,
+  isGuestOrCustomerForm,
   PUBLISHED_CHANNEL_ROUTES,
 } from './channel-routes.ts';
 import type {
@@ -342,6 +343,52 @@ export const publicAction = <const Key extends ChangeRouteKey, Request, Success,
       ),
       Effect.tap(noteAnswer),
       Effect.withSpan('ChannelIngress.publicAction', { attributes: { routeKey: declaration.routeKey } }),
+    );
+};
+
+/**
+ * A read of a caller who is a signed-in customer or a visitor (ADR-0037, amendment of 19 December 2026). The customer
+ * is present exactly when a session was presented and proven: an unusable one was refused at admission and never
+ * becomes a Guest. Without one, the visitor's own Guest session, when it presented one, is on the request.
+ */
+export const guestOrCustomerRead = <const Key extends ReadRouteKey, Request, Success, Requirements>(
+  declaration: RouteDeclaration<Key>,
+  load: (
+    request: Request,
+    channel: StorefrontChannelRequestContext,
+  ) => Effect.Effect<Success, StorefrontProblem, Requirements>,
+) => {
+  declaredRoute('guestOrCustomerRead', declaration);
+  return (request: Request) =>
+    StorefrontChannelRequest.pipe(
+      Effect.flatMap((channel) => load(request, channel)),
+      Effect.tap(noteAnswer),
+      Effect.withSpan('ChannelIngress.guestOrCustomerRead', { attributes: { routeKey: declaration.routeKey } }),
+    );
+};
+
+/**
+ * One change of a caller who is a signed-in customer or a visitor, forwarded once with its idempotency key. Its owner
+ * calls carry the customer's own credential when `customer` is present and the storefront's own workload credential
+ * otherwise; a visitor is identified only by the continuity Customer Context issues or verifies inside the request.
+ */
+export const guestOrCustomerAction = <const Key extends ChangeRouteKey, Request, Success, Requirements>(
+  declaration: RouteDeclaration<Key>,
+  change: (
+    request: Request,
+    channel: StorefrontPublicChangeChannelContext,
+  ) => Effect.Effect<Success, StorefrontProblem, Requirements>,
+) => {
+  declaredRoute('guestOrCustomerAction', declaration);
+  return (request: Request) =>
+    StorefrontChannelRequest.pipe(
+      Effect.flatMap((channel) =>
+        channel.change === undefined
+          ? channel.refuse({ code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED' })
+          : change(request, { ...channel, change: channel.change }),
+      ),
+      Effect.tap(noteAnswer),
+      Effect.withSpan('ChannelIngress.guestOrCustomerAction', { attributes: { routeKey: declaration.routeKey } }),
     );
 };
 
@@ -933,7 +980,7 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
 ) {
   const { expectedRevision, idempotencyKey, presented, refuse, routeKey, sent } = input;
   const { correlationId } = yield* ChannelRequestIdentity;
-  const change = channelRoutes[routeKey].form === 'customerAction';
+  const change = isChangeForm(channelRoutes[routeKey].form);
   if (presented === undefined) {
     return yield* refuse({ code: change ? 'ACTION_AUTHENTICATION_REQUIRED' : 'CUSTOMER_SESSION_REQUIRED' });
   }
@@ -974,14 +1021,33 @@ export const oversizedResponseCause = (routeKey: ChannelRouteKey): StorefrontPro
   if (routeKey.startsWith('search.')) {
     return { code: 'SEARCH_UNAVAILABLE' };
   }
-  return { code: form === 'customerRead' ? 'CUSTOMER_DATA_UNAVAILABLE' : 'AUTHORIZATION_UNAVAILABLE' };
+  return {
+    code:
+      form === 'customerRead' || form === 'guestOrCustomerRead'
+        ? 'CUSTOMER_DATA_UNAVAILABLE'
+        : 'AUTHORIZATION_UNAVAILABLE',
+  };
 };
 
 const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
 
 /** A visitor's change: its idempotency key, admitted with the headers, and the moment it is forwarded. */
-const publicChangeOf = (idempotencyKey: string | undefined, sent: Ref.Ref<boolean>): CustomerContext =>
-  idempotencyKey === undefined ? {} : { change: { forwarding: Ref.set(sent, true), idempotencyKey } };
+const publicChangeOf = (
+  idempotencyKey: string | undefined,
+  sent: Ref.Ref<boolean>,
+  expectedRevision?: number,
+): CustomerContext => {
+  if (idempotencyKey === undefined) {
+    return {};
+  }
+  const forwarding = Ref.set(sent, true);
+  return {
+    change:
+      expectedRevision === undefined
+        ? { forwarding, idempotencyKey }
+        : { expectedRevision, forwarding, idempotencyKey },
+  };
+};
 
 const isQuestionRoute = (routeKey: ChannelRouteKey | undefined) =>
   routeKey !== undefined && channelRouteBody(routeKey) === 'question';
@@ -1104,15 +1170,19 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       }
       yield* admitOrigin(request.headers['origin'], registration.allowedOrigins, fail);
       const idempotencyKey = 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined;
-      const guest = !isCustomerDiscovery(discovery) && (route.form === 'publicRead' || route.form === 'publicAction');
-      // A visitor has no customer: a presented session is neither verified nor refused.
+      const visitor = !isCustomerDiscovery(discovery) && (route.form === 'publicRead' || route.form === 'publicAction');
+      const expectedRevision = 'expectedRevision' in admittedHeaders ? admittedHeaders.expectedRevision : undefined;
+      const presentedSession = request.headers['ontos-customer-session'];
+      // A visitor has no customer: a presented session is neither verified nor refused. A Guest-or-customer route
+      // proves a presented session and refuses an unusable one; only a request that presented none is the visitor's.
+      const guest = visitor || (isGuestOrCustomerForm(route.form) && presentedSession === undefined);
       const customer: CustomerContext = guest
-        ? publicChangeOf(idempotencyKey, sent)
+        ? publicChangeOf(idempotencyKey, sent, expectedRevision)
         : yield* admitCustomer({
             ...delegation,
-            expectedRevision: 'expectedRevision' in admittedHeaders ? admittedHeaders.expectedRevision : undefined,
+            expectedRevision,
             idempotencyKey,
-            presented: request.headers['ontos-customer-session'],
+            presented: presentedSession,
             routeKey,
             sent,
           });

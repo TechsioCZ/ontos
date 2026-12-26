@@ -1,3 +1,7 @@
+import {
+  sameAvailabilityQuantity,
+  totalAvailabilityDemand,
+} from '@app/availability-contracts/current-availability-values';
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
@@ -236,6 +240,19 @@ export const availabilityConsumerOwnerService = ({
     }
     if (input.selection.productRef.tenantId !== scope.tenantId || input.quantity.unitRef.tenantId !== scope.tenantId) {
       return yield* unresolved('The requested Selection is outside the trusted Tenant');
+    }
+    // Cart preparation asks about the whole of one exact Selection: its quantity is the exact sum of the independent
+    // occurrences, and no other use may carry occurrences or Cart evidence.
+    const preparing = input.requestedUse === 'CART_PREPARATION';
+    const demand = input.demand === undefined ? Option.none() : totalAvailabilityDemand(input.demand);
+    if (
+      preparing
+        ? Option.isNone(demand) ||
+          input.assortmentEvidenceRef === undefined ||
+          !sameAvailabilityQuantity(demand.value, input.quantity)
+        : input.demand !== undefined || input.assortmentEvidenceRef !== undefined
+    ) {
+      return yield* unresolved('The requested quantity is not the exact sum of the purchase demand');
     }
     const purchasingContext = yield* context
       .resolve({ contextResolutionRef: input.contextResolutionRef, scope })

@@ -102,6 +102,12 @@
     "./api/update-customer-group-action/client": "./src/api/update-customer-group-action-client.ts",
     "./api/update-saved-address-action": "./shared/apis/update-saved-address-action.ts",
     "./api/update-saved-address-action/client": "./src/api/update-saved-address-action-client.ts",
+    "./api/purchase-price-group-resolution": "./shared/apis/purchase-price-group-resolution.ts",
+    "./api/purchase-price-group-resolution/client": "./src/api/purchase-price-group-resolution-client.ts",
+    "./api/purchase-customer-group-membership-set": "./shared/apis/purchase-customer-group-membership-set.ts",
+    "./api/purchase-customer-group-membership-set/client": "./src/api/purchase-customer-group-membership-set-client.ts",
+    "./api/purchase-purpose-purchasing-context": "./shared/apis/purchase-purpose-purchasing-context.ts",
+    "./api/purchase-purpose-purchasing-context/client": "./src/api/purchase-purpose-purchasing-context-client.ts",
     "./api/verify-effective-customer-group-membership-set-v1": "./shared/apis/verify-effective-customer-group-membership-set-v1.ts",
     "./api/verify-effective-customer-group-membership-set-v1/client": "./src/api/verify-effective-customer-group-membership-set-v1-client.ts",
     "./api/verify-retail-purchasing-subject-current-v1": "./shared/apis/verify-retail-purchasing-subject-current-v1.ts",
@@ -268,6 +274,8 @@
     "db:portal-auth:bootstrap-runtime-role": "node scripts/bootstrap-portal-auth-runtime-role.mts"
   },
   "dependencies": {
+    "@app/assortment-contracts": "workspace:*",
+    "@app/availability-contracts": "workspace:*",
     "@app/better-auth-effect-drizzle": "workspace:*",
     "@app/catalog": "workspace:*",
     "@app/commerce-customer-context-contracts": "workspace:*",
@@ -281,6 +289,7 @@
     "@app/customer-payment-term-contracts": "workspace:*",
     "@app/email-delivery": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
+    "@app/inventory": "workspace:*",
     "@app/party-registry": "workspace:*",
     "@app/party-registry-contracts": "workspace:*",
     "@app/payment-term-catalog-contracts": "workspace:*",
@@ -289,7 +298,9 @@
     "@app/pricing-contracts": "workspace:*",
     "@app/privacy-contracts": "workspace:*",
     "@app/privacy": "workspace:*",
+    "@app/promotion-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
+    "@app/tax-contracts": "workspace:*",
     "@effect/opentelemetry": "4.2.1",
     "@effect/platform-node": "4.2.1",
     "@effect/sql-pg": "4.2.1",
@@ -342,9 +353,6 @@
       "moduleId": "commerce.customer-context",
       "registration": "./vertical.registration.ts",
       "schemaVersion": 2
-    },
-    "backendFederation": {
-      "containerMinify": "whitespace-syntax"
     }
   },
   "zephyr:dependencies": {},

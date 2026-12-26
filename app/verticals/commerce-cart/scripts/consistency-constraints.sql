@@ -69,6 +69,11 @@ BEGIN
     SELECT r.revision_id FROM commerce_cart.cart_revisions r WHERE r.tenant_id = scope_tenant AND r.cart_id = source_cart ORDER BY r.revision_number DESC LIMIT 1
   ) THEN RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Cart canonical and population heads differ'; END IF;
 
+  IF canonical.open_scope_key IS DISTINCT FROM (
+    SELECT CASE WHEN r.status = 'OPEN' THEN canonical.scope_key END
+    FROM commerce_cart.cart_revisions r WHERE r.tenant_id = scope_tenant AND r.cart_id = source_cart AND r.revision_id = canonical.current_revision_id
+  ) THEN RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Cart open scope differs from its lifecycle'; END IF;
+
   IF EXISTS (
     SELECT 1 FROM commerce_cart.population_generation_history h
     LEFT JOIN commerce_cart.cart_revisions r ON r.tenant_id = h.tenant_id AND r.cart_id = h.cart_id AND r.revision_id = h.revision_id
@@ -91,7 +96,10 @@ BEGIN
       SELECT 1 FROM commerce_cart.population_cart_versions v
       WHERE v.tenant_id = scope_tenant AND v.cart_id = source_cart AND v.revision_id = revision.revision_id
         AND v.legal_entity_id = revision.legal_entity_id AND v.revision_number = revision.revision_number
-        AND v.creator_principal_id = canonical.creator_principal_id AND v.actor_principal_id = revision.actor_principal_id
+        AND v.creator_principal_id IS NOT DISTINCT FROM canonical.creator_principal_id
+        AND v.guest_session_ref IS NOT DISTINCT FROM canonical.guest_session_ref
+        AND v.guest_evidence_ref IS NOT DISTINCT FROM canonical.guest_evidence_ref
+        AND v.actor_principal_id = revision.actor_principal_id
         AND v.action_invocation_id = revision.action_invocation_id AND v.status = revision.status
     ) OR NOT EXISTS (
       SELECT 1 FROM commerce_cart.population_generation_history h
@@ -103,11 +111,12 @@ BEGIN
         AND p.revision_number = revision.revision_number - 1 AND p.revision_id = revision.previous_revision_id AND p.status = 'OPEN'
     )) THEN RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Cart revision attestation or predecessor differs'; END IF;
 
-    SELECT coalesce(jsonb_agg(jsonb_build_object(
-      'createdByPrincipalId', e.created_by_principal_id, 'originRevisionId', e.origin_revision_id,
+    SELECT coalesce(jsonb_agg((jsonb_build_object(
+      'originRevisionId', e.origin_revision_id,
       'quantity', jsonb_build_object('amount', e.requested_quantity, 'unitRef', e.requested_unit),
       'selection', e.selection, 'selectionId', e.selection_id, 'sourceActionInvocationId', e.source_action_invocation_id
-    ) ORDER BY e.position), '[]'::jsonb) INTO expected_entries
+    ) || CASE WHEN e.created_by_principal_id IS NULL THEN '{}'::jsonb
+         ELSE jsonb_build_object('createdByPrincipalId', e.created_by_principal_id) END) ORDER BY e.position), '[]'::jsonb) INTO expected_entries
     FROM commerce_cart.cart_revision_selections e WHERE e.tenant_id = scope_tenant AND e.cart_id = source_cart AND e.revision_id = revision.revision_id;
     IF EXISTS (
         SELECT 1 FROM commerce_cart.cart_revision_selections e
@@ -130,6 +139,8 @@ BEGIN
       )
       OR revision.encoded_cart->>'legalEntityId' IS DISTINCT FROM source_sle::text
       OR revision.encoded_cart->>'preparationPrincipalId' IS DISTINCT FROM canonical.creator_principal_id::text
+      OR revision.encoded_cart->'guestHolder'->>'guestSessionRef' IS DISTINCT FROM canonical.guest_session_ref
+      OR revision.encoded_cart->'guestHolder'->>'guestEvidenceRef' IS DISTINCT FROM canonical.guest_evidence_ref
       OR revision.encoded_cart->>'status' IS DISTINCT FROM revision.status
       OR revision.encoded_cart->'intendedContext' IS DISTINCT FROM canonical.intended_context
       OR revision.encoded_cart->'revisionRef'->>'revisionId' IS DISTINCT FROM revision.revision_id::text
@@ -155,7 +166,9 @@ BEGIN
         SELECT 1 FROM commerce_cart.cart_revisions origin
         JOIN commerce_cart.cart_revision_selections original_entry ON original_entry.tenant_id = origin.tenant_id AND original_entry.cart_id = origin.cart_id AND original_entry.revision_id = origin.revision_id AND original_entry.selection_id = e.selection_id
         WHERE origin.tenant_id = e.tenant_id AND origin.cart_id = e.cart_id AND origin.revision_id = e.origin_revision_id
-          AND origin.actor_principal_id = e.created_by_principal_id AND origin.action_invocation_id = e.source_action_invocation_id
+          AND ((e.created_by_principal_id IS NULL AND canonical.creator_principal_id IS NULL)
+            OR origin.actor_principal_id = e.created_by_principal_id)
+          AND origin.action_invocation_id = e.source_action_invocation_id
           AND origin.revision_number <= revision.revision_number
       )
     ) THEN RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Cart entry origin attribution is invalid'; END IF;
@@ -178,7 +191,12 @@ $$;
 CREATE FUNCTION commerce_cart.guard_cart_head_update() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, commerce_cart, pg_temp AS $$
 BEGIN
-  IF (to_jsonb(NEW) - CASE WHEN TG_TABLE_NAME = 'carts' THEN 'current_revision_id' ELSE 'revision_id' END) IS DISTINCT FROM (to_jsonb(OLD) - CASE WHEN TG_TABLE_NAME = 'carts' THEN 'current_revision_id' ELSE 'revision_id' END) THEN
+  IF TG_TABLE_NAME = 'carts' THEN
+    IF to_jsonb(NEW)->>'open_scope_key' IS NOT NULL AND to_jsonb(NEW)->>'open_scope_key' IS DISTINCT FROM to_jsonb(OLD)->>'open_scope_key' THEN
+      RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'Cart open scope can only be released';
+    END IF;
+  END IF;
+  IF (to_jsonb(NEW) - CASE WHEN TG_TABLE_NAME = 'carts' THEN ARRAY['current_revision_id', 'open_scope_key'] ELSE ARRAY['revision_id'] END) IS DISTINCT FROM (to_jsonb(OLD) - CASE WHEN TG_TABLE_NAME = 'carts' THEN ARRAY['current_revision_id', 'open_scope_key'] ELSE ARRAY['revision_id'] END) THEN
     RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'Cart identity and preparation context are immutable';
   END IF;
   RETURN NEW;

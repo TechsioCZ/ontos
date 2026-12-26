@@ -4,6 +4,7 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { pricingManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { admitPurchaseCandidateRead } from './src/api/admit-purchase-candidate.read.ts';
 import { compensateCurrencySupportRecoveryAction } from './src/actions/compensate-currency-support-recovery.action.ts';
 import { currentPricesByIdentityRead } from './src/api/current-prices-by-identity.read.ts';
 import { currentPricingAlternativesRead } from './src/api/current-pricing-alternatives.read.ts';
@@ -26,6 +27,8 @@ import { priceGroupSourcePricesRead } from './src/api/price-group-source-prices.
 import { priceScheduleRead } from './src/api/price-schedule.read.ts';
 import { priceSourceResultLookupRead } from './src/api/price-source-result-lookup.read.ts';
 import { publicOfferPriceRead } from './src/api/public-offer-price.read.ts';
+import { purchasePurposePricingRead } from './src/api/purchase-purpose-pricing.read.ts';
+import { purchasePurposePricingVerificationRead } from './src/api/purchase-purpose-pricing-verification.read.ts';
 import { quotationVerificationRead } from './src/api/quotation-verification.read.ts';
 import { reviseCommercialFeeAction } from './src/actions/revise-commercial-fee.action.ts';
 import { revisePriceAction } from './src/actions/revise-price.action.ts';
@@ -54,6 +57,7 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'admit-purchase-candidate': () => import('@app/pricing-contracts/admit-purchase-candidate/client'),
       'commercial-fee-definition': () => import('./src/api/commercial-fee-definition-client.ts'),
       'commercial-fee-result-lookup': () => import('./src/api/commercial-fee-result-lookup-client.ts'),
       'commercial-fee-schedule': () => import('./src/api/commercial-fee-schedule-client.ts'),
@@ -73,6 +77,9 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
       'price-schedule': () => import('./src/api/price-schedule-client.ts'),
       'price-source-result-lookup': () => import('./src/api/price-source-result-lookup-client.ts'),
       'public-offer-price': () => import('@app/pricing-contracts/public-offer-price/client'),
+      'purchase-purpose-pricing': () => import('@app/pricing-contracts/purchase-purpose-pricing/client'),
+      'purchase-purpose-pricing-verification': () =>
+        import('@app/pricing-contracts/purchase-purpose-pricing-verification/client'),
       'quantity-tier-result-lookup': () => import('./src/api/quantity-tier-result-lookup-client.ts'),
       'quotation-result-lookup': () => import('./src/api/quotation-result-lookup-client.ts'),
       'quotation-verification': () => import('@app/pricing-contracts/quotation-verification/client'),
@@ -104,6 +111,7 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    admitPurchaseCandidateRead,
     currentPricesByIdentityRead,
     currentPricingAlternativesRead,
     currentPricingDecisionRead,
@@ -114,6 +122,8 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
     priceScheduleRead,
     priceSourceResultLookupRead,
     publicOfferPriceRead,
+    purchasePurposePricingRead,
+    purchasePurposePricingVerificationRead,
     quotationVerificationRead,
     // </generated-module-registration-reads>
   ],

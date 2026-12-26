@@ -48,10 +48,12 @@ import {
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
+import { admitPurchaseCandidateReadApiLive } from './admit-purchase-candidate-read-server.ts';
 import { applicableTaxRuleSetReadApiLive } from './applicable-tax-rule-set-read-server.ts';
 import { correctTaxRuleRevisionActionApiLive } from './correct-tax-rule-revision-action-server.ts';
 import { createTaxRuleActionApiLive } from './create-tax-rule-action-server.ts';
 import { createTaxRuleRevisionActionApiLive } from './create-tax-rule-revision-action-server.ts';
+import { declareBuyerVatStatusActionApiLive } from './declare-buyer-vat-status-action-server.ts';
 import { declareSellerVatRegimeActionApiLive } from './declare-seller-vat-regime-action-server.ts';
 import { endTaxRuleRevisionActionApiLive } from './end-tax-rule-revision-action-server.ts';
 import { finalizeOrderTaxActionApiLive } from './finalize-order-tax-action-server.ts';
@@ -59,6 +61,10 @@ import { finalOrderTaxReadApiLive } from './final-order-tax-read-server.ts';
 import { importSellerVatRegimeDeclarationsActionApiLive } from './import-seller-vat-regime-declarations-action-server.ts';
 import { listTaxRulesReadApiLive } from './list-tax-rules-read-server.ts';
 import { publicGrossPriceReadApiLive } from './public-gross-price-read-server.ts';
+import { purchasePurposeGrossBasisReadApiLive } from './purchase-purpose-gross-basis-read-server.ts';
+import { purchasePurposeGrossBasisVerificationReadApiLive } from './purchase-purpose-gross-basis-verification-read-server.ts';
+import { purchasePurposeTaxReadApiLive } from './purchase-purpose-tax-read-server.ts';
+import { purchasePurposeTaxVerificationReadApiLive } from './purchase-purpose-tax-verification-read-server.ts';
 import { sellerVatRegimeAtInstantReadApiLive } from './seller-vat-regime-at-instant-read-server.ts';
 import { sellerVatRegimeHistoryReadApiLive } from './seller-vat-regime-history-read-server.ts';
 import { taxCorrectionPreviewReadApiLive } from './tax-correction-preview-read-server.ts';
@@ -178,10 +184,12 @@ const taxStaffFirstBuildLive = TaxRuleStaffFirstBuildLive.pipe(
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   taxReadinessLayer,
   // <generated-governed-http-handler-layers>
+  admitPurchaseCandidateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   applicableTaxRuleSetReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   correctTaxRuleRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createTaxRuleActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createTaxRuleRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  declareBuyerVatStatusActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   declareSellerVatRegimeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   endTaxRuleRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   finalizeOrderTaxActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -189,6 +197,10 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   importSellerVatRegimeDeclarationsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   listTaxRulesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   publicGrossPriceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  purchasePurposeGrossBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  purchasePurposeGrossBasisVerificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  purchasePurposeTaxReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  purchasePurposeTaxVerificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   sellerVatRegimeAtInstantReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   sellerVatRegimeHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   taxCorrectionPreviewReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

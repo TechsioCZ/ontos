@@ -165,6 +165,10 @@ export const makeCurrentPricingDecisionReadServiceFactory = (
     };
   });
 
+/** The same service factory for a whole-candidate Read that states its own requirements. */
+export const currentPricingDecisionReadServiceFactoryFor = (requirements: PricingWholeEvaluationRequirements) =>
+  makeCurrentPricingDecisionReadServiceFactory(currentPricingDecisionWholeEvaluationForScope, { requirements });
+
 export const currentPricingDecisionReadServiceFactory = makeCurrentPricingDecisionReadServiceFactory(
   currentPricingDecisionWholeEvaluationForScope,
   { requirements: currentPricingDecisionRequirements },

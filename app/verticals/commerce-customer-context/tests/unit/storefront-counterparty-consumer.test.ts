@@ -169,7 +169,9 @@ it.effect('sends each owner only Counterparty requests it accepts', () =>
 
 it.effect('names exactly the published Counterparty Permission catalog and reads the owner subject answer', () =>
   Effect.gen(function* subjectView() {
-    expect([...CounterpartyPermissionCodeViewSchema.literals]).toStrictEqual([...COUNTERPARTY_PERMISSION_CODES]);
+    expect([...CounterpartyPermissionCodeViewSchema.literals]).toStrictEqual(
+      COUNTERPARTY_PERMISSION_CODES.filter((code) => code !== 'counterparty.cart.read'),
+    );
     for (const answer of [
       {
         _tag: 'COUNTERPARTY_SUBJECTS_AVAILABLE',

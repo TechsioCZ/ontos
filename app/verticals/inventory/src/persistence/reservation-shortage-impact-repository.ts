@@ -12,6 +12,7 @@ import type { PhysicalStockEffectEvidence } from '../../shared/domain/physical-s
 import { advanceReservationConfirmationHealth } from '../../shared/domain/reservation-confirmation.ts';
 import { ExactStockQuantityAmountSchema } from '../../shared/domain/stock-position.ts';
 import { reservationConfirmationPersistenceForScope } from './reservation-confirmation-repository.ts';
+import { canonicalAmount } from './stock-position-repository.ts';
 import {
   ReservationShortageImpactTriggerSchema,
   ReservationShortageImpactUnavailable,
@@ -301,7 +302,7 @@ export const reservationShortageImpactPersistenceForScope = (
     const evaluationInput = yield* Schema.decodeUnknownEffect(ReservationShortageImpactInputSchema)({
       affectedPositionRef: trigger.positionRef,
       availableQuantity: {
-        amount: position.onHandAmount,
+        amount: canonicalAmount(position.onHandAmount),
         unitRef: {
           moduleId: position.stockUnitModuleId,
           resourceId: position.stockUnitResourceId,

@@ -21,7 +21,13 @@ import { expect, it } from 'effect-rstest';
 import type { PaymentTermsResolutionRequest } from '../../shared/apis/payment-terms-resolution.ts';
 import type { CustomerPaymentTermsState } from '../../shared/domain/payment-term-contracts.ts';
 import type { PaymentTermsPolicyResolution } from '../../shared/domain/payment-terms.ts';
-import { paymentTermsResolutionCalls, runPaymentTermsResolution } from '../../src/api/payment-terms-resolution.read.ts';
+import {
+  paymentTermsResolutionCalls,
+  paymentTermsResolutionRead,
+  runPaymentTermsResolution,
+} from '../../src/api/payment-terms-resolution.read.ts';
+import { getReadOwnerFactsResolver } from '../../../../packages/core-runtime/src/reads/definition.ts';
+import { asStorefrontClientCaller } from '../support/storefront-client-scope.ts';
 import type { PaymentTermsResolutionRunContext } from '../../src/api/payment-terms-resolution.read.ts';
 import { paymentTermsResolutionSnapshotReader } from '../../src/persistence/payment-term-persistence.ts';
 import type { CustomerPaymentTermsScopedRoutineInvoker } from '../../src/persistence/payment-term-persistence.ts';
@@ -196,6 +202,17 @@ it.effect('resolves the policy fallback against the Catalog outside a transactio
     expect(fixture.calledWith()).toEqual([{ at, limit: 1, references: [{ paymentTermRef }] }]);
   }),
 );
+
+it('publishes no owner record of a person for the storefront client on a candidate, and keeps it for any other caller', () => {
+  const ownerFacts = getReadOwnerFactsResolver(paymentTermsResolutionRead);
+  const client = asStorefrontClientCaller(scope);
+  const bound = { ...request, candidate: { candidateDigest: 'e'.repeat(64), contextRef: 'ccc:purchase:x' } };
+  const counterparty = { counterpartyId: counterpartyRef.resourceId, storefrontId: 'main' };
+  expect(ownerFacts?.(bound, client)).toEqual({});
+  expect(ownerFacts?.(bound, scope)).toEqual(counterparty);
+  // Without a candidate there is no context to stand for the holder: the owner rule keeps its record.
+  expect(ownerFacts?.(request, client)).toEqual(counterparty);
+});
 
 it.effect('answers an unresolved policy from the snapshot without calling the Catalog', () =>
   Effect.gen(function* unresolvedPolicy() {

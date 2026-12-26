@@ -4,6 +4,7 @@ import { outboxWorkerEntry as partyRegistryOutboxWorkerEntry } from '@app/party-
 import { outboxWorkerEntry as commerceCustomerContextOutboxWorkerEntry } from '@app/commerce-customer-context/outbox-worker-host';
 import { outboxWorkerEntry as inventoryOutboxWorkerEntry } from '@app/inventory/outbox-worker-host';
 import { outboxWorkerEntry as privacyOutboxWorkerEntry } from '@app/privacy/outbox-worker-host';
+import { outboxWorkerEntry as commerceCartOutboxWorkerEntry } from '@app/commerce-cart/outbox-worker-host';
 import { outboxWorkerEntry as commerceOrderOutboxWorkerEntry } from '@app/commerce-order/outbox-worker-host';
 import { outboxWorkerEntry as paymentOutboxWorkerEntry } from '@app/payment/outbox-worker-host';
 import { outboxWorkerEntry as symmyIntegrationOutboxWorkerEntry } from '@app/symmy-integration/outbox-worker-host';
@@ -20,6 +21,7 @@ startOutboxWorkerHost({
     ),
     inventoryOutboxWorkerEntry,
     hostedOutboxWorkerEntry(privacyOutboxWorkerEntry, 'ONTOS_GATEWAY_MODULE_API_KEY_PRIVACY'),
+    hostedOutboxWorkerEntry(commerceCartOutboxWorkerEntry, 'ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CART'),
     hostedOutboxWorkerEntry(commerceOrderOutboxWorkerEntry, 'ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER'),
     hostedOutboxWorkerEntry(paymentOutboxWorkerEntry, 'ONTOS_GATEWAY_MODULE_API_KEY_PAYMENT'),
     hostedOutboxWorkerEntry(symmyIntegrationOutboxWorkerEntry, 'ONTOS_GATEWAY_MODULE_API_KEY_SYMMY_INTEGRATION'),

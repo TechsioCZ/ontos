@@ -66,6 +66,23 @@
         "REFUSED": "Cena se v tomto zobrazení nezobrazuje.",
         "SESSION_REFUSED": "Cenu pro váš účet nelze zobrazit."
       }
+    },
+    "addToCart": {
+      "label": "Přidat do košíku",
+      "pending": "Přidáváme do košíku",
+      "added": "Přidáno do košíku.",
+      "retry": "Zopakovat přidání",
+      "uncertain": "Nepodařilo se potvrdit, zda se produkt přidal. Zopakujte přidání; neprovede se dvakrát.",
+      "needsVariant": "Vyberte variantu s jednotkou, kterou lze koupit.",
+      "viewCart": "Zobrazit košík",
+      "rejected": "Produkt se nepodařilo přidat. Košík zůstal, jak byl.",
+      "notPurchasable": "Produkt nelze ve vašem nákupním kontextu koupit, proto nebyl přidán.",
+      "quantityNormalizationRequired": "Toto množství nelze koupit v zadané přesnosti (jednotka má pevný krok). Zadejte množství, které odpovídá kroku; nic se nezaokrouhlilo ani nepřidalo.",
+      "quantityNotPermitted": "Toto množství nelze ve vašem nákupním kontextu koupit. Upravte ho; nic se nepřidalo.",
+      "unavailable": "Košík teď nelze změnit. Nic se nepřidalo.",
+      "forbidden": "Tento košík pro vás není dostupný.",
+      "selection": "Máte více nákupních subjektů; vyberte jeden v košíku.",
+      "conflict": "Košík se mezitím změnil. Otevřete ho a zkontrolujte jeho stav."
     }
   },
   "market": {
@@ -168,6 +185,228 @@
     "paging": {
       "next": "Další stránka",
       "first": "První stránka"
+    }
+  },
+  "b2bProduct": {
+    "copyStatus": "PROPOSED: the wording of the B2B product page (E29 #1998, #2004; the public price with Tax labelled as the public price, never as the buyer's price) awaits the product owner's approval.",
+    "loading": "Načítáme produkt",
+    "notFound": "Tento produkt tu není k dispozici.",
+    "unavailable": "Produkt se teď nepodařilo načíst. Zkuste to prosím později.",
+    "notAvailableOnStorefront": "Tato stránka není v tomto obchodě dostupná.",
+    "publicPriceNote": "Veřejná cena nabídky, ne cena pro vás jako odběratele. V košíku se částky zobrazují podle režimu vašeho účtu, u odběratele bez DPH.",
+    "price": {
+      "withTax": "Veřejná cena s DPH",
+      "beforeTax": "Veřejná cena bez DPH (cena s DPH není uvedena)",
+      "noAmount": "Veřejná cena není k dispozici.",
+      "notRead": "Veřejnou cenu se nepodařilo načíst.",
+      "forQuantity": "za {quantity} {unit}",
+      "forQuantityOnly": "za množství {quantity}"
+    },
+    "availabilityNotRead": "Dostupnost se nepodařilo načíst."
+  },
+  "cart": {
+    "title": "Váš košík",
+    "loading": "Načítáme váš košík",
+    "empty": "Košík je prázdný. Přidejte produkt.",
+    "expired": "Košík vypršel po 30 dnech nečinnosti a nelze ho obnovit. Přidáním produktu založíte nový.",
+    "forbidden": "Tento košík pro vás není dostupný.",
+    "uncertain": "Nepodařilo se potvrdit, zda se poslední změna uložila. Zopakujte ji; neprovede se dvakrát.",
+    "uncertainRetry": "Zopakovat změnu",
+    "conflict": "Košík se mezitím změnil jinde. Zkontrolujte aktuální stav a rozhodněte se znovu.",
+    "changedElsewhere": "Košík se mezitím změnil jinde a byl znovu načten. Vaše změna nebyla provedena.",
+    "priceTermsChanged": "Cena se mezitím změnila a košík byl znovu načten. Zkontrolujte novou cenu a potvrďte ji, pokud ji přijímáte.",
+    "intent": {
+      "CHANGE_QUANTITY": "Chtěli jste změnit množství",
+      "REMOVE_LINE": "Chtěli jste odebrat"
+    },
+    "conflictUse": "Zobrazit aktuální košík",
+    "stale": "Tyto částky nemusí být aktuální. Před pokračováním košík znovu ověřte.",
+    "reverify": "Ověřit znovu",
+    "rejected": {
+      "NOT_AVAILABLE": "Produkt není dostupný, proto nebyl přidán.",
+      "NOT_IN_ASSORTMENT": "Produkt nelze ve vašem nákupním kontextu koupit, proto nebyl přidán.",
+      "NO_PRICE": "Pro produkt se nepodařilo potvrdit cenu, proto nebyl přidán.",
+      "QUANTITY_NORMALIZATION_REQUIRED": "Množství neodpovídá kroku jednotky, proto nebylo změněno. Zadejte množství podle kroku; nic se nezaokrouhlilo.",
+      "QUANTITY_NOT_PERMITTED": "Toto množství nelze ve vašem nákupním kontextu koupit. Upravte ho; košík zůstal, jak byl.",
+      "UNVERIFIABLE": "Produkt se nepodařilo ověřit, proto nebyl přidán. Zkuste to znovu.",
+      "VOUCHER_BASIS_MISSING": "Slevu zatím nelze ověřit, proto ji nelze použít. Košík zůstal, jak byl.",
+      "NOT_ACCEPTED": "Změnu se nepodařilo provést, protože ji vlastník nákupu nepřijal. Košík zůstal, jak byl.",
+      "VOUCHER_NOT_ACCEPTED": "Kód se nepodařilo přijmout. Zkontrolujte ho; košík zůstal, jak byl."
+    },
+    "unavailable": {
+      "CART": "Košík teď nelze načíst ani změnit. Nic se nezměnilo.",
+      "PRICING": "Ceny se teď nepodařilo ověřit.",
+      "AVAILABILITY": "Dostupnost se teď nepodařilo ověřit. Nic nebylo odebráno.",
+      "ASSORTMENT": "Teď se nepodařilo ověřit, zda můžete tento produkt koupit.",
+      "TAX": "Daň se teď nepodařilo ověřit."
+    },
+    "line": {
+      "quantity": "Množství",
+      "remove": "Odebrat z košíku",
+      "available": "Dostupné: {quantity} {unit}",
+      "total": "Celkem před daní: {amount}",
+      "issue": {
+        "SOLD_OUT": "Vyprodáno.",
+        "INSUFFICIENT_QUANTITY": "Na skladě není dost pro požadované množství.",
+        "SELECTION_NOT_ALLOWED": "Tento výběr nelze ve vašem nákupním kontextu koupit.",
+        "UNVERIFIABLE": "Položku se nepodařilo ověřit. Neznamená to, že je vyprodaná."
+      },
+      "priceChange": {
+        "DOWN": "Cena klesla z {previous} na {proposed}.",
+        "UP": "Cena vzrostla z {previous} na {proposed}.",
+        "confirm": "Přijmout cenu {proposed}",
+        "CHANGED": "Cena se změnila na {proposed}."
+      },
+      "requestedNormalized": "Požadovali jste {requested} {unit}; upraveno na {quantity} {unit}",
+      "quantityWithUnit": "{quantity} {unit}",
+      "quantityInvalid": "Zadejte množství větší než nula. Položku odeberete tlačítkem Odebrat.",
+      "untitled": "Položka košíku",
+      "totalPlain": "Částka: {amount}"
+    },
+    "totals": {
+      "goods": "Zboží před daní",
+      "tax": "Daň",
+      "voucher": "Voucher",
+      "voucherApplied": "Sleva",
+      "voucherNotApplied": "Voucher nebyl použit",
+      "voucherRejected": "Voucher nebyl přijat",
+      "total": "Mezisoučet (bez dopravy)",
+      "unknown": "Celkovou částku se nepodařilo ověřit, proto se nezobrazuje.",
+      "shipping": "Doprava",
+      "shippingUnknown": "Zatím není známá; není zdarma",
+      "verified": "Ověřená částka (daň a doprava zatím nejsou rozepsány)",
+      "totalGross": "Cena s DPH (bez dopravy)",
+      "totalNet": "Cena bez DPH (bez dopravy)",
+      "totalFinal": "Konečná cena (bez dopravy)",
+      "taxNet": "DPH (připočte se)",
+      "notVatPayer": "Prodávající není plátce DPH; daň se nepřičítá"
+    },
+    "blockers": {
+      "title": "Zatím nelze pokračovat",
+      "INSUFFICIENT_QUANTITY": "Snižte množství nebo odeberte položku s nedostatkem.",
+      "MERCHANDISE_TAX_NOT_ESTABLISHED": "Daň ze zboží zatím nelze stanovit, proto cena není konečná. Opakované ověření to nezmění.",
+      "MERCHANDISE_TAX_UNKNOWN": "Daň ze zboží se nepodařilo ověřit. Ověřte košík znovu.",
+      "PRICE_RECONFIRMATION": "Přijměte změněné ceny nebo položky odeberte.",
+      "SELECTION_NOT_ALLOWED": "Odeberte položku, kterou nelze koupit.",
+      "SOLD_OUT": "Odeberte vyprodanou položku.",
+      "UNVERIFIABLE": "Ověřte košík znovu.",
+      "CART_CLOSED": "Tento košík je uzavřený.",
+      "MANDATORY_CHOICE": "Chybí povinná volba.",
+      "NOT_AUTHORIZED": "K pokračování nemáte oprávnění.",
+      "NO_PRICE": "Pro položku nelze potvrdit cenu."
+    },
+    "continue": "Pokračovat",
+    "ready": "Košík je připraven k pokračování.",
+    "reload": "Načíst košík znovu",
+    "pending": "Ukládáme změnu",
+    "copyStatus": "PROPOSED: the wording of the Cart keys added for E29 #1975 (selectionRequired, subject, voucher, paymentTerm, repeatOrder, checkout, transfer, line.untitled, line.totalPlain, totals.verified, totals.totalGross/totalNet/totalFinal/taxNet/notVatPayer (the display modes of E29 #1975), blockers.*, changedElsewhere, priceTermsChanged (E29 #2000), intent.*, rejected.NOT_ACCEPTED, rejected.NOT_IN_ASSORTMENT (E29 #1946/#1952/#1997), rejected.VOUCHER_NOT_ACCEPTED, rejected.QUANTITY_NORMALIZATION_REQUIRED/QUANTITY_NOT_PERMITTED, cart.expired (E29 #1977), rejected.VOUCHER_BASIS_MISSING (E29 #1957, #1808) and product.addToCart.quantityNormalizationRequired/quantityNotPermitted (E29 #1949/#1950), voucher.codeHelp for the typed Voucher Code of #1957, product.addToCart incl. notPurchasable) awaits the product owner's approval.",
+    "selectionRequired": "Máte více nákupních subjektů. Vyberte, za který nakupujete; nic se nevybírá za vás.",
+    "subject": {
+      "title": "Za koho nakupujete",
+      "loading": "Načítáme vaše nákupní subjekty",
+      "none": "Nemáte žádný nákupní subjekt, který by šlo vybrat.",
+      "RETAIL_PROFILE": "Soukromý profil {id}",
+      "COUNTERPARTY": "Firma {id}",
+      "choose": "Nakupovat jako: {name}"
+    },
+    "transfer": {
+      "title": "Váš košík z doby před přihlášením",
+      "explain": "Máte košík z doby před přihlášením a další na svém účtu. Oba obsahují zboží a nic se nesloučí. Vyberte ten, který si chcete ponechat.",
+      "useGuest": "Použít košík z doby před přihlášením",
+      "keepRetail": "Ponechat košík na mém účtu",
+      "transferred": "Košík z doby před přihlášením je nyní váš košík.",
+      "keptTarget": "Váš košík na účtu zůstal zachován."
+    },
+    "voucher": {
+      "title": "Voucher",
+      "codeLabel": "Kód voucheru",
+      "codeHelp": "Zadejte kód, který jste dostali. Kód se použije pro celý košík; neukládá se a po odeslání z pole zmizí.",
+      "apply": "Použít voucher",
+      "clear": "Odebrat voucher z košíku"
+    },
+    "paymentTerm": {
+      "title": "Platební podmínka",
+      "help": "Nabídka platebních podmínek se v košíku zatím nezobrazuje. Zvolenou podmínku můžete zrušit; žádná se nevynucuje.",
+      "clear": "Zrušit platební podmínku"
+    },
+    "repeatOrder": {
+      "title": "Opakovat objednávku",
+      "help": "K opakování je nabídnutá objednávka {order}. Zboží, které lze dnes koupit, se přidá do nového košíku za dnešní ceny; nic dalšího z objednávky se nepřenáší.",
+      "pending": "Opakujeme objednávku",
+      "created": "Z vaší objednávky vznikl nový košík.",
+      "repeated": "Tato objednávka už byla opakována; je to tentýž košík.",
+      "nothingRepeatable": "Nic z této objednávky dnes nelze koupit znovu. Košík nevznikl a váš košík zůstal beze změny.",
+      "nothingUnreadable": "Dnešní pravidla pro tuto objednávku se nepodařilo ověřit. Košík nevznikl a váš košík zůstal beze změny; zkuste to později.",
+      "uncertain": "Nepodařilo se potvrdit, zda se objednávka zopakovala. Zopakujte ji; neprovede se dvakrát.",
+      "retry": "Zopakovat objednávku znovu",
+      "unavailable": "Opakování objednávky zatím není v tomto obchodě dostupné.",
+      "forbidden": "Tuto objednávku nesmíte opakovat.",
+      "rejected": "Tuto objednávku nelze opakovat.",
+      "conflict": "Váš košík se změnil. Načtěte jej znovu a objednávku zopakujte.",
+      "selection": "Máte více nákupních subjektů. Nejdřív vyberte, za který nakupujete.",
+      "line": {
+        "added": "Přidáno do košíku.",
+        "changed": "Přidáno s jiným množstvím: {requested} se změnilo na {resulting}.",
+        "skipped": "Nepřidáno: {reason}"
+      },
+      "reasons": {
+        "CONFIGURATION_CHANGED": "jeho konfigurace už není stejná",
+        "CURRENT_RULE_UNAVAILABLE": "dnešní pravidla se nepodařilo ověřit",
+        "CURRENT_SELECTION_REQUIRED": "vyžaduje nový výběr",
+        "NOT_PURCHASABLE": "nelze jej nyní koupit",
+        "QUANTITY_RULE_CONFLICT": "množství nevyhovuje dnešním pravidlům",
+        "SELECTION_NOT_EQUIVALENT": "už to není stejný produkt",
+        "SOURCE_NOT_REPEATABLE": "nelze jej opakovat"
+      },
+      "copyStatus": "PROPOSED: the wording of repeatOrder (E29 #1976) awaits the product owner's approval.",
+      "needsOrder": "Objednávku, kterou chcete opakovat, otevřete z historie svých objednávek.",
+      "repeat": "Opakovat objednávku",
+      "replaceAndRepeat": "Nahradit můj košík tímto opakováním"
+    },
+    "checkout": {
+      "allowed": "Košík lze předat k dokončení nákupu. Samotné dokončení není součástí této obrazovky.",
+      "notAllowed": "Košík zatím nelze předat k dokončení nákupu.",
+      "check": "Ověřit připravenost k pokračování"
+    }
+  },
+  "session": {
+    "copyStatus": "PROPOSED: the wording of the sign-in page, the account link and the sign-in prompt (E29 #1998, S3) awaits the product owner's approval.",
+    "navLabel": "Účet",
+    "signInLink": "Přihlásit",
+    "signOutButton": "Odhlásit",
+    "signingOut": "Odhlašuji",
+    "signedOut": "Byli jste odhlášeni.",
+    "signOutNotConfirmed": "V tomto prohlížeči jste odhlášeni. Správa účtů to nepotvrdila, proto se na sdíleném zařízení odhlaste později znovu.",
+    "signOutFailed": "Odhlášení se nepodařilo. Zkuste to znovu.",
+    "prompt": {
+      "required": "Pro pokračování se přihlaste. Váš košík hosta zůstane beze změny.",
+      "expired": "Platnost přihlášení vypršela. Přihlaste se znovu a navážete tam, kde jste skončili.",
+      "action": "Přihlásit"
+    },
+    "page": {
+      "title": "Přihlášení",
+      "intro": "Použijte účet, který u nás máte.",
+      "expired": "Platnost přihlášení vypršela. Přihlaste se znovu.",
+      "required": "Pro pokračování se přihlaste.",
+      "email": "E-mail",
+      "password": "Heslo",
+      "submit": "Přihlásit",
+      "pending": "Přihlašuji",
+      "needsEmail": "Zadejte e-mail.",
+      "needsPassword": "Zadejte heslo.",
+      "done": "Jste přihlášeni. Pokračuji.",
+      "continue": "Pokračovat",
+      "unavailable": "Přihlášení teď není dostupné. Zkuste to později.",
+      "retryAfter": "Příliš mnoho pokusů. Zkuste to znovu za {seconds} s.",
+      "refused": {
+        "ACCOUNT_DISABLED": "Tento účet je zablokovaný.",
+        "AUTHENTICATION_FAILED": "E-mail nebo heslo není správně.",
+        "INVALID": "Zkontrolujte e-mail a heslo a zkuste to znovu.",
+        "MFA_NOT_SUPPORTED": "Tento účet vyžaduje druhý krok, který tato stránka neumí.",
+        "RATE_LIMITED": "Příliš mnoho pokusů. Zkuste to později.",
+        "SESSION_LIMIT_REACHED": "Účet je přihlášený na příliš mnoha zařízeních. Nejdřív se odhlaste na jednom z nich.",
+        "VERIFICATION_REQUIRED": "Nejdřív ověřte e-mail, pak se přihlaste."
+      }
     }
   }
 }

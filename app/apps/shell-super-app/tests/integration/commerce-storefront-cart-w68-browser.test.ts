@@ -1,0 +1,87 @@
+import { fileURLToPath } from 'node:url';
+
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { Effect, FileSystem, Layer } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
+import { makeAuthDatabase } from '../../api/auth/db/client.ts';
+import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
+import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
+import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
+import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
+import { cartWorldOptions, seedCartPopulationAuthority } from '../support/commerce-storefront-cart-fixtures.ts';
+import { seedCartVoucher } from '../support/commerce-storefront-voucher.ts';
+import { makeWorld, signIn } from '../support/commerce-storefront-world.ts';
+import type { WorldOptions } from '../support/commerce-storefront-world.ts';
+import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
+import { bootBrowserWorld } from '../support/storefront-acceptance/cart/browser-world.ts';
+import { runJourneys } from '../support/storefront-acceptance/cart/browser-journeys.ts';
+import { checkoutRevision } from '../support/storefront-acceptance/repository.ts';
+
+/*
+ * The browser journeys of the Guest voucher, quantity and expiry lane of E29 (#1957, #1949, #1950, #1977): the same
+ * world, reference Storefront, BFF and D24 as `commerce-storefront-cart-browser.test.ts`, with Promotion installed beside
+ * Pricing (so the storefront workload may ask it which Voucher a typed code identifies) and one published Voucher of the
+ * Seller provisioned by Promotion's own persistence. Which journeys run is chosen with `ONTOS_CART_BROWSER_ONLY`; what
+ * each saw is recorded in `.cache/cart-browser-w68/journeys.json` for the commit it ran on.
+ */
+const composed = {
+  makeAuthDatabase,
+  makeAuthenticationServiceDouble,
+  makeCommerceExternalIdentityDeployment,
+  makeCompositionSnapshot,
+  makeGatewayIssuerLayer,
+  makeInstalledModuleCatalogLoader,
+  makeShellAuthenticationApiRuntime,
+};
+
+const appRoot = fileURLToPath(new URL('../../../../', import.meta.url));
+
+const optionsWithPromotion = (): WorldOptions => {
+  const base = cartWorldOptions(true);
+  return base.pricing === undefined ? base : { ...base, pricing: { ...base.pricing, promotion: true } };
+};
+
+const journeyRun = withAccessAdminCase((accessCase) =>
+  Effect.scoped(
+    Effect.gen(function* browserJourneys() {
+      const world = yield* makeWorld(accessCase, composed, optionsWithPromotion());
+      yield* seedCartPopulationAuthority(accessCase, { tenantId: world.tenantA });
+      yield* seedCartVoucher(accessCase, {
+        code: 'JARO-2027',
+        legalEntityId: world.companyA,
+        marketId: world.marketId,
+        tenantId: world.tenantA,
+      });
+      const browserWorld = yield* bootBrowserWorld(accessCase, world);
+      const session = yield* signIn(world);
+      const records = yield* runJourneys(browserWorld, session);
+      const fileSystem = yield* FileSystem.FileSystem;
+      const sha = (yield* checkoutRevision).trim();
+      yield* fileSystem.makeDirectory(`${appRoot}.cache/cart-browser-w68`, { recursive: true });
+      yield* fileSystem.writeFileString(
+        `${appRoot}.cache/cart-browser-w68/journeys.json`,
+        JSON.stringify({ journeys: records, sha }, undefined, 2),
+      );
+      const failed = records.filter(({ outcome }) => outcome === 'FAILED');
+      expect(
+        failed.map(({ firstFailingStep, id }) => `${id}: ${firstFailingStep ?? ''}`),
+        JSON.stringify(failed),
+      ).toEqual([]);
+      expect(records.length).toBeGreaterThan(0);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+  ),
+);
+
+it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '1800 seconds' })(
+  'the composed Cart browser journeys of the voucher, quantity and expiry lane',
+  (suite) => {
+    suite.effect(
+      'drives the selected Guest journeys over the real D24 with Promotion installed and records what each saw',
+      () => journeyRun,
+      1_800_000,
+    );
+  },
+);

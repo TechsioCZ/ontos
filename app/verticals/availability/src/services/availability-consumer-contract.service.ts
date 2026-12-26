@@ -98,6 +98,18 @@ export const AvailabilityConsumerOwnerUnavailableLive = Layer.succeed(Availabili
   verify: () => Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
 });
 
+/**
+ * A display decision rests on exactly the context reference it asked about. A Cart preparation asks about none: its
+ * context is the holder's own purchasing context, stated by Customer Context for the purchase-purpose context it was
+ * issued, which the preparation verifies as a whole (`sameCommerceScope`), so no display reference is compared.
+ */
+const restsOnAskedContext = (
+  request: AvailabilityConsumerRequest,
+  verification: AvailabilityConsumerResolvedRequest['subject']['purchasingContext']['contextVerification'],
+) =>
+  request.requestedUse === 'CART_PREPARATION' ||
+  verification.request.purchasingContext.contextRef === request.contextResolutionRef;
+
 /** This owner-local seam never accepts a browser-supplied previous decision or provider evidence. */
 export const availabilityConsumerContractService = Effect.fn('availabilityConsumerContractService')(
   function* availabilityConsumerContractService(request: AvailabilityConsumerRequest, scope: OperationalScope) {
@@ -115,7 +127,7 @@ export const availabilityConsumerContractService = Effect.fn('availabilityConsum
           resolved.previous.decision.subject.purchasingContext,
           resolved.subject.purchasingContext,
         )) ||
-      verification.request.purchasingContext.contextRef !== request.contextResolutionRef ||
+      !restsOnAskedContext(request, verification) ||
       (scope.trustedStorefrontId !== undefined &&
         resolved.subject.purchasingContext.dimensions?.storefrontRef !== scope.trustedStorefrontId) ||
       verification.request.tenantId !== scope.tenantId ||

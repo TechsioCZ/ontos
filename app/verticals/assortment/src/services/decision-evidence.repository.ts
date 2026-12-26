@@ -8,6 +8,7 @@ import {
   AssortmentGovernedDecisionSchema,
   AssortmentDependencyFailureError,
   AssortmentOwnerModuleIdSchema,
+  AssortmentOwnerResourceRefSchema,
   AssortmentPurchaseConstituentSchema,
   AssortmentPurchaseRequestSchema,
 } from '../../shared/domain/decision-contracts.ts';
@@ -23,11 +24,15 @@ import type {
   AssortmentOwnedPurchaseConstituentDecision,
   AssortmentOwnedVisibilityDecision,
 } from '../../shared/domain/ports/decision-evaluation.ts';
+import { makeAssortmentDecisionEvaluation } from '../../shared/domain/ports/decision-evaluation.ts';
 import {
-  makeAssortmentDecisionEvaluation,
-  makeUnavailableAssortmentDecisionSource,
-} from '../../shared/domain/ports/decision-evaluation.ts';
-import type { AssortmentOwnerFailure } from '../../shared/domain/ports/owner-evidence.ts';
+  AssortmentOwnerEvidence,
+  makeUnavailableAssortmentOwnerEvidencePort,
+} from '../../shared/domain/ports/owner-evidence.ts';
+import type { AssortmentOwnerEvidencePort, AssortmentOwnerFailure } from '../../shared/domain/ports/owner-evidence.ts';
+import { readAssortmentDecisionSetV1 } from './decision-set-reader.ts';
+import { AssortmentPurchaseDecisionSets, makeAssortmentPurchaseDecisionSource } from './purchase-decision-source.ts';
+import { verifyPurchaseDecisionEvidence } from './purchase-evidence-verification.ts';
 import { assortmentDecisionMatchesRequest } from '../../shared/domain/decision-evidence.ts';
 import { assortmentMeaningFingerprint } from './policy-administration.service.ts';
 import { decisionEvidence } from '../database/schema.ts';
@@ -428,6 +433,15 @@ export const assortmentGuestPurchaseEvidenceForScope = (
   };
 };
 
+/** One purchase decision recorded as it is decided, for a caller that decides them one by one. */
+export const assortmentGuestPurchaseEvidenceStoreForScope = (
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+): AssortmentDecisionEvidenceStore => {
+  const append = guestEvidenceAppend(recordGuestPurchaseDecisionEvidence, transaction);
+  return { persist: (input) => assortmentDecisionEvidenceStoreFromInsert(append(input), scope).persist(input) };
+};
+
 export const assortmentGuestVisibilityEvidenceStoreForScope = (
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
@@ -436,10 +450,73 @@ export const assortmentGuestVisibilityEvidenceStoreForScope = (
   return { persist: (input) => assortmentDecisionEvidenceStoreFromInsert(append(input), scope).persist(input) };
 };
 
-export const assortmentDecisionEvaluationForScope = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
+/**
+ * Assortment's own decision sets, read in the caller's transaction. A set the owner cannot prove now is a failed read,
+ * never an empty one.
+ */
+const decisionSetsForTransaction = (transaction: ScopedTransactionExecutor) =>
+  AssortmentPurchaseDecisionSets.of({
+    boundaries: (query) =>
+      readAssortmentDecisionSetV1(transaction, query).pipe(
+        Effect.flatMap((set) =>
+          set.kind === 'COMPLETE_BOUNDARY_SET' ? Effect.succeed(set) : Effect.fail(unavailable()),
+        ),
+        Effect.mapError(unavailable),
+      ),
+    candidates: (query) =>
+      readAssortmentDecisionSetV1(transaction, query).pipe(
+        Effect.flatMap((set) =>
+          set.kind === 'COMPLETE_ORDINARY_CANDIDATE_SET' ? Effect.succeed(set) : Effect.fail(unavailable()),
+        ),
+        Effect.mapError(unavailable),
+      ),
+  });
+
+/**
+ * The generic Assortment decision evaluation of one governed execution. PURCHASE is decided by the live source over
+ * Assortment's own decision sets and the owner evidence given. Until every owner's evidence can be asked in this
+ * execution the default is the fail-closed port: every PURCHASE is then INDETERMINATE, never ELIGIBLE.
+ */
+export const assortmentDecisionEvaluationForScope = (
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  ownerEvidence: AssortmentOwnerEvidencePort = makeUnavailableAssortmentOwnerEvidencePort(),
+) =>
   makeAssortmentDecisionEvaluation({
     evidenceStore: assortmentDecisionEvidenceRepositoryForScope(transaction, scope),
-    source: makeUnavailableAssortmentDecisionSource(),
+    source: makeAssortmentPurchaseDecisionSource(
+      Context.make(AssortmentOwnerEvidence, ownerEvidence).pipe(
+        Context.add(AssortmentPurchaseDecisionSets, decisionSetsForTransaction(transaction)),
+      ),
+    ),
+  });
+
+/**
+ * Assortment's own verification of one PURCHASE decision evidence it issued, in this execution's transaction: the stored
+ * evidence of exactly this tenant and legal entity is read back and every proof it rests on is asked again. Assortment's
+ * own proofs are re-read; the Selection, subject, membership and classification stay with their owners, so with the
+ * fail-closed default port nothing is stated CURRENT. Not exposed as a public operation: that needs the owner's approval.
+ */
+export const assortmentPurchaseEvidenceAnswerForScope = (
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  ownerEvidence: AssortmentOwnerEvidencePort = makeUnavailableAssortmentOwnerEvidencePort(),
+) =>
+  Effect.fn('assortmentPurchaseEvidenceAnswerForScope')(function* answer(evidenceId: string) {
+    const reference = yield* Schema.decodeUnknownEffect(AssortmentOwnerResourceRefSchema)({
+      moduleId: MODULE_ID,
+      resourceId: evidenceId,
+      resourceType: EVIDENCE_RESOURCE_TYPE,
+      tenantId: scope.tenantId,
+    }).pipe(Effect.mapError(unavailable));
+    const stored = yield* assortmentDecisionEvidenceRepositoryForScope(transaction, scope).resolve(reference);
+    return yield* verifyPurchaseDecisionEvidence(evidenceId, stored).pipe(
+      Effect.provideContext(
+        Context.make(AssortmentOwnerEvidence, ownerEvidence).pipe(
+          Context.add(AssortmentPurchaseDecisionSets, decisionSetsForTransaction(transaction)),
+        ),
+      ),
+    );
   });
 
 export const assortmentDecisionEvidenceReferenceForScope = (

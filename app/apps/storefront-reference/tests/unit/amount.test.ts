@@ -1,6 +1,6 @@
 import { expect, it } from 'effect-rstest';
 
-import { amountOf } from '../../src/storefront/amount.ts';
+import { amountOf, quantityOf } from '../../src/storefront/amount.ts';
 
 /** The spaces a language groups digits and separates the currency with, made ordinary ones. */
 const written = (language: string, amount: string, currencyCode: string): string =>
@@ -76,4 +76,15 @@ it('shows the amount and the currency as the owner wrote them when the language 
 // The runtime's default language is not the page's: a server and a browser with other defaults would write other words
 it('shows them as written for a well-formed language the runtime does not know, never in its default language', () => {
   expect(amountOf('zz', '120', 'CZK')).toBe('120 CZK');
+});
+
+it('writes a quantity with the decimal separator of the language and every digit the owner wrote, never rounded', () => {
+  expect(quantityOf('cs', '1.5')).toBe('1,5');
+  expect(quantityOf('cs', '1.30')).toBe('1,30');
+  expect(quantityOf('en', '1.5')).toBe('1.5');
+  expect(quantityOf('cs', '2')).toBe('2');
+  expect(quantityOf('cs', '1000.25')).toBe('1000,25');
+  // not a decimal, or a language the runtime cannot write: as the owner wrote it
+  expect(quantityOf('cs', 'many')).toBe('many');
+  expect(quantityOf('zz-invalid-tag-', '1.5')).toBe('1.5');
 });

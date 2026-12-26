@@ -6,6 +6,7 @@ import {
   StorefrontActionRequestHeadersSchema,
   StorefrontCustomerSessionSchema,
   StorefrontGuestPurchaseRequestHeadersSchema,
+  StorefrontGuestSessionRefSchema,
   StorefrontReadRequestHeadersSchema,
   StorefrontVersionedChangeRequestHeadersSchema,
   storefrontAcceptsGuestSession,
@@ -29,6 +30,9 @@ import {
 const RequestFormSchema = Schema.Literals([
   'customerAction',
   'customerRead',
+  'guestOrCustomerAction',
+  'guestOrCustomerRead',
+  'guestOrCustomerVersionedChange',
   'guestPurchaseRead',
   'publicAction',
   'publicRead',
@@ -57,6 +61,12 @@ const requestFormOf = (
     return 'signedInQuestion';
   }
   const guest = audience.actors.every((actor) => actor === 'guest');
+  if (!guest && audience.actors.includes('guest')) {
+    if (!isChange(method)) {
+      return 'guestOrCustomerRead';
+    }
+    return errorCodes.includes('ACTION_REVISION_REQUIRED') ? 'guestOrCustomerVersionedChange' : 'guestOrCustomerAction';
+  }
   if (!isChange(method)) {
     if (!guest) {
       return 'customerRead';
@@ -74,9 +84,21 @@ const requestFormOf = (
 
 const customerSessionField = { [storefrontHeaderNames.customerSession]: StorefrontCustomerSessionSchema };
 
+/** A Guest-or-customer route reads both sessions, each optional: without a customer session the caller is a Guest. */
+const optionalSessionFields = {
+  [storefrontHeaderNames.customerSession]: Schema.optionalKey(StorefrontCustomerSessionSchema),
+  [storefrontHeaderNames.guestSession]: Schema.optionalKey(StorefrontGuestSessionRefSchema),
+};
+
 const headerSchemas = {
   customerAction: Schema.Struct({ ...StorefrontActionRequestHeadersSchema.fields, ...customerSessionField }),
   customerRead: Schema.Struct({ ...StorefrontReadRequestHeadersSchema.fields, ...customerSessionField }),
+  guestOrCustomerAction: Schema.Struct({ ...StorefrontActionRequestHeadersSchema.fields, ...optionalSessionFields }),
+  guestOrCustomerRead: Schema.Struct({ ...StorefrontReadRequestHeadersSchema.fields, ...optionalSessionFields }),
+  guestOrCustomerVersionedChange: Schema.Struct({
+    ...StorefrontVersionedChangeRequestHeadersSchema.fields,
+    ...optionalSessionFields,
+  }),
   guestPurchaseRead: StorefrontGuestPurchaseRequestHeadersSchema,
   publicAction: StorefrontActionRequestHeadersSchema,
   publicRead: StorefrontReadRequestHeadersSchema,
@@ -103,9 +125,9 @@ const headerDescriptions = new Map(
     [storefrontHeaderNames.correlationId]:
       'A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes.',
     [storefrontHeaderNames.customerSession]:
-      'The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads and changes: an absent session is a `401`, and so is one the owner does not accept. On the enrollment start it is needed only for an existing account, and its portal cookies are handed to the realm unverified. A secret, never logged.',
+      'The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads and changes: an absent session is a `401`, and so is one the owner does not accept. On the enrollment start it is needed only for an existing account, and its portal cookies are handed to the realm unverified. A secret, never logged. A Guest-or-customer route (the Cart) takes it optionally: without it the caller is a Guest, and a presented session that is not usable is refused, never served as a Guest.',
     [storefrontHeaderNames.guestSession]:
-      'The Guest session of this anonymous visitor, a `guestSessionRef` issued by Customer Context. Optional: without it the purchase is answered as an anonymous display. With it, Customer Context verifies the session for the price and the availability; an unknown, expired or revoked one is a `400`.',
+      'The Guest session of this anonymous visitor, a `guestSessionRef` issued by Customer Context. Optional: without it the purchase is answered as an anonymous display. With it, Customer Context verifies the session for the price and the availability; an unknown, expired or revoked one is a `400`. A Guest-or-customer route (the Cart) also reads it and states, in its answer, the Guest continuity it issued or verified; the first change needs no earlier call.',
     [storefrontHeaderNames.idempotencyKey]:
       'Names one intended change, 1 to 200 characters without control characters. Required on every change (absent is a `428`, malformed a `400`); a repeat of the change states the same key.',
     [storefrontHeaderNames.ifMatch]:
@@ -144,12 +166,18 @@ const requestHeaderParameters = (form: RequestForm): readonly Parameter[] =>
       (form === 'signedInQuestion' ? signedInQuestionHeaders.get(parameter.name) : undefined) ??
       headerDescriptions.get(parameter.name),
     // `If-Match` stays optional in the schema because its absence is an answer of its own (`428`); the client must send it.
-    required: parameter.required || (form === 'versionedChange' && parameter.name === storefrontHeaderNames.ifMatch),
+    required:
+      parameter.required ||
+      ((form === 'versionedChange' || form === 'guestOrCustomerVersionedChange') &&
+        parameter.name === storefrontHeaderNames.ifMatch),
   }));
 
 const parametersByForm = {
   customerAction: requestHeaderParameters('customerAction'),
   customerRead: requestHeaderParameters('customerRead'),
+  guestOrCustomerAction: requestHeaderParameters('guestOrCustomerAction'),
+  guestOrCustomerRead: requestHeaderParameters('guestOrCustomerRead'),
+  guestOrCustomerVersionedChange: requestHeaderParameters('guestOrCustomerVersionedChange'),
   guestPurchaseRead: requestHeaderParameters('guestPurchaseRead'),
   publicAction: requestHeaderParameters('publicAction'),
   publicRead: requestHeaderParameters('publicRead'),

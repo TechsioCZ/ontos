@@ -63,12 +63,14 @@ import type { PromotionProofOwnerPort } from './proof.service.ts';
 import { resolveVoucherChoice, validateVoucherChoices, VoucherResolutionFailure } from './voucher.service.ts';
 import type { VoucherOwnerPort, VoucherRequestedTarget } from './voucher.service.ts';
 import type { PromotionLifecycleRecord } from './lifecycle.service.ts';
+import type { TaxGrossAnswer } from './tax-gross-basis.service.ts';
 
 const PROMOTION_MODULE_ID = 'commerce.promotion' as const;
 
 const evaluationFailureFields = {
   cause: Schema.optionalKey(Schema.Unknown),
-  code: Schema.Literals(['INVALID_CONTEXT', 'UNAVAILABLE', 'UNVERIFIABLE', 'CONFIGURATION_CONFLICT']),
+  /** `BASIS_MISSING`: no owner states the monetary basis this purchase needs; it is a gap, not an outage, and retrying changes nothing. */
+  code: Schema.Literals(['INVALID_CONTEXT', 'UNAVAILABLE', 'UNVERIFIABLE', 'CONFIGURATION_CONFLICT', 'BASIS_MISSING']),
   reason: Schema.String,
 };
 const evaluationFailureContract = Schema.TaggedStruct('PromotionEvaluationFailure', evaluationFailureFields);
@@ -97,6 +99,8 @@ export interface PromotionExternalFactPort {
     at: DateTime.Utc,
     tenantRules: readonly PromotionBasisRule[],
     pricingBasis: Option.Option<PricingPromotionSourceBasis>,
+    /** What TAX said of the GROSS basis (a declared call made before the transaction); none when none was asked. */
+    taxGross?: Option.Option<TaxGrossAnswer>,
   ) => Effect.Effect<
     {
       readonly authority: PromotionBasisAuthority;
@@ -120,6 +124,7 @@ export interface PromotionExternalFactPort {
     facts: PromotionExternalFacts,
     at: DateTime.Utc,
     pricingBasis: Option.Option<PricingPromotionSourceBasis>,
+    taxGross?: Option.Option<TaxGrossAnswer>,
   ) => Effect.Effect<PromotionExternalFacts, PromotionEvaluationError>;
 }
 export interface PromotionEvaluationContext {
@@ -577,7 +582,8 @@ export const makePromotionProofPort = ({
         (cause) =>
           new PromotionProofFailure({
             cause,
-            code: cause.code === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'UNVERIFIABLE',
+            // A replay without a basis is the replaying module's absence, as before: it stays an unavailability here.
+            code: cause.code === 'UNAVAILABLE' || cause.code === 'BASIS_MISSING' ? 'UNAVAILABLE' : 'UNVERIFIABLE',
             reason: 'Required external owner facts cannot be verified',
           }),
       ),
@@ -887,6 +893,17 @@ export const makePromotionCurrentIssue = (context: PromotionEvaluationContext) =
   });
 
 const PRICING_APP_ID = 'pricing';
+/** The port that sees TAX's own answer about the GROSS basis: the answer is TAX's, asked before the transaction opened. */
+export const withTaxGross = (
+  external: PromotionExternalFactPort,
+  taxGross: TaxGrossAnswer,
+): PromotionExternalFactPort => ({
+  ...external,
+  loadMerchandise: (purchase, at, rules, pricingBasis) =>
+    external.loadMerchandise(purchase, at, rules, pricingBasis, Option.some(taxGross)),
+  verifyExternalFacts: (facts, at, pricingBasis) =>
+    external.verifyExternalFacts(facts, at, pricingBasis, Option.some(taxGross)),
+});
 const operations = (context: PromotionEvaluationContext) => ({
   currentIssue: makePromotionCurrentIssue(context),
   evaluation: {
@@ -911,12 +928,18 @@ export const promotionEvaluationFactory = Effect.fn('PromotionEvaluation.factory
      * The Shell-signed actor names the calling module. Only Pricing may state Pricing's basis: a person
      * or another module presenting amounts establishes no authority.
      */
-    withPricingBasis: (pricingBasis: PricingPromotionSourceBasis | undefined) => {
+    withPricingBasis: (pricingBasis: PricingPromotionSourceBasis | undefined, taxGross?: TaxGrossAnswer) => {
       if (pricingBasis === undefined) {
         return Effect.succeed(operations(context));
       }
       return readVerifiedGatewayActor(scope)?.appId === PRICING_APP_ID
-        ? Effect.succeed(operations({ ...context, pricingBasis }))
+        ? Effect.succeed(
+            operations({
+              ...context,
+              external: taxGross === undefined ? external : withTaxGross(external, taxGross),
+              pricingBasis,
+            }),
+          )
         : Effect.fail(failure('INVALID_CONTEXT', 'Only the Pricing module may supply its pre-Promotion basis'));
     },
   };

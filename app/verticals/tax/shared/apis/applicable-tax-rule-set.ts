@@ -4,7 +4,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import {
   ApplicableTaxRuleSetRequestContractSchema,
   ApplicableTaxRuleSetResponseContractSchema,
-} from '../domain/tax-governed-read-contracts.ts';
+} from '@app/tax-contracts/domain/tax-governed-read-contracts';
 
 export const ApplicableTaxRuleSetRequestSchema = ApplicableTaxRuleSetRequestContractSchema;
 export type ApplicableTaxRuleSetRequest = typeof ApplicableTaxRuleSetRequestContractSchema.Type;

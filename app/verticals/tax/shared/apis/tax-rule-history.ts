@@ -4,7 +4,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import {
   TaxRuleHistoryRequestContractSchema,
   TaxRuleHistoryResponseContractSchema,
-} from '../domain/tax-governed-read-contracts.ts';
+} from '@app/tax-contracts/domain/tax-governed-read-contracts';
 
 export const TaxRuleHistoryRequestSchema = TaxRuleHistoryRequestContractSchema;
 export type TaxRuleHistoryRequest = typeof TaxRuleHistoryRequestContractSchema.Type;

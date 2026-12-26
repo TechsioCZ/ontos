@@ -1,7 +1,11 @@
 import { DateTime } from 'effect';
 
-import { TaxRelevantTimeSchema } from '../../shared/domain/tax-kernel/tax-time.ts';
-import type { EffectivePeriod, OrderCommitmentTime, TaxRelevantTime } from '../../shared/domain/tax-kernel/tax-time.ts';
+import { TaxRelevantTimeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-time';
+import type {
+  EffectivePeriod,
+  OrderCommitmentTime,
+  TaxRelevantTime,
+} from '@app/tax-contracts/domain/tax-kernel/tax-time';
 
 /**
  * Final Launch Order Tax-Relevant Time is exactly T. Tax Evaluation Time, client/request time, Pricing Quotation

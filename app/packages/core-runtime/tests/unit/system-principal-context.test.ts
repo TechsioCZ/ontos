@@ -326,3 +326,58 @@ it.effect('looks up a system principal only by its recorded workload, and a serv
     }),
   ),
 );
+
+const legalEntityId = '30000000-0000-4000-8000-000000000001';
+
+it.effect('binds an enrolled system principal to one Legal Entity and keeps its system trust', () =>
+  Effect.gen(function* testBoundScenario() {
+    const registration = registerSystemWorkload({ jobKey: 'inventory-reconcile' });
+    const resolver = resolverFor({ kind: 'system', principalStatus: 'active', tenantStatus: 'active' });
+    const bound = yield* resolver.resolveEnrolled({ legalEntityId, registration, runReference: 'run-42', tenantId });
+    const tenantWide = yield* resolver.resolveEnrolled({ registration, runReference: 'run-42', tenantId });
+
+    expect(bound).toEqual({
+      authContextRef: 'job:inventory-reconcile:run:run-42',
+      authMethod: 'system',
+      legalEntityId,
+      principalId,
+      tenantId,
+    });
+    expect(Object.isFrozen(bound)).toBe(true);
+    // Trust survives the Action runtime's own decode, and only the resolver's object carries it.
+    const decoded = yield* decodeTrustedPrincipalContext(bound);
+    expect(decoded).toEqual(bound);
+    // The decoded copy is still trusted: it decodes again, which a plain copy does not.
+    expect(yield* decodeTrustedPrincipalContext(decoded)).toEqual(bound);
+    expect(yield* Effect.flip(decodeTrustedPrincipalContext({ ...bound }))).toBeDefined();
+    expect(yield* Effect.flip(decodeTrustedPrincipalContext({ ...tenantWide, legalEntityId }))).toBeDefined();
+    // Without a Legal Entity the principal is exactly what it was.
+    expect(tenantWide).toEqual({
+      authContextRef: 'job:inventory-reconcile:run:run-42',
+      authMethod: 'system',
+      principalId,
+      tenantId,
+    });
+    expect(yield* decodeTrustedPrincipalContext(tenantWide)).toEqual(tenantWide);
+  }),
+);
+
+it.effect('refuses a malformed Legal Entity and never binds one to a denied principal', () =>
+  Effect.gen(function* testBoundRefusals() {
+    const registration = registerSystemWorkload({ jobKey: 'inventory-reconcile' });
+    const resolver = resolverFor({ kind: 'system', principalStatus: 'active', tenantStatus: 'active' });
+    const malformed = yield* Effect.flip(
+      resolver.resolveEnrolled({ legalEntityId: 'not-a-uuid', registration, runReference: 'run-42', tenantId }),
+    );
+    const disabled = yield* Effect.flip(
+      resolverFor({ kind: 'system', principalStatus: 'disabled', tenantStatus: 'active' }).resolveEnrolled({
+        legalEntityId,
+        registration,
+        runReference: 'run-42',
+        tenantId,
+      }),
+    );
+    expect(Predicate.isTagged(malformed, 'SystemPrincipalContextInvalidError')).toBe(true);
+    expect(Predicate.isTagged(disabled, 'SystemPrincipalContextDeniedError')).toBe(true);
+  }),
+);

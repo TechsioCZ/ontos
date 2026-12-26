@@ -19,6 +19,11 @@ import { PortalCounterpartySubjectsReadApi } from './portal-counterparty-subject
 import { SavedAddressActionViewApi } from './retail-address-changes.ts';
 import { SavedAddressReadApi } from './retail-address-book.ts';
 import { RetailPaymentTermPreferenceActionViewApi } from './retail-payment-term-preference.ts';
+import {
+  RepeatCounterpartyOrderActionViewApi,
+  RepeatOrderPreparationViewApi,
+  RepeatRetailOrderActionViewApi,
+} from './repeat-order.ts';
 import { RetailProfileReadApi } from './retail-profile.ts';
 
 export interface RetailCustomerClientRequest {
@@ -114,5 +119,26 @@ export const customerPaymentTermsClient = (request: RetailCustomerClientRequest)
 export const customerChangeCommitClient = (request: RetailCustomerClientRequest) =>
   makeGovernedEffectBffClient(
     { api: CustomerChangeCommitViewApi, ...clientConfiguration(request) },
+    transport(request),
+  );
+
+/** The customer's own Order as a repeat purchase intent, authorized as that customer. */
+export const repeatOrderPreparationClient = (request: RetailCustomerClientRequest) =>
+  makeGovernedEffectBffClient(
+    { api: RepeatOrderPreparationViewApi, ...clientConfiguration(request) },
+    transport(request),
+  );
+
+/** Recording the Cart's answer for one repeat of a Retail profile's Order, as the signed-in customer. */
+export const repeatRetailOrderActionClient = (request: RetailCustomerClientRequest, idempotencyKey: string) =>
+  makeGovernedEffectBffClient(
+    { api: RepeatRetailOrderActionViewApi, ...clientConfiguration(request), idempotencyKey },
+    transport(request),
+  );
+
+/** Recording the Cart's answer for one repeat of a Counterparty's Order, as the signed-in Buyer. */
+export const repeatCounterpartyOrderActionClient = (request: RetailCustomerClientRequest, idempotencyKey: string) =>
+  makeGovernedEffectBffClient(
+    { api: RepeatCounterpartyOrderActionViewApi, ...clientConfiguration(request), idempotencyKey },
     transport(request),
   );

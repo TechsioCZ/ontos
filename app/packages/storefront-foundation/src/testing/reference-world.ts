@@ -31,6 +31,8 @@ export interface ReferenceDeploymentOptions {
   readonly clientSecret?: Redacted.Redacted;
   /** The Content uses the homepage reads, each in the scope it states. */
   readonly homepageUses?: ProfileInput['contentUses']['homepage'];
+  /** The paths the deployment reserves for the application's own pages; `/health` when none are stated. */
+  readonly reservedPaths?: ProfileInput['reservedPaths'];
   readonly tokenUrl?: string;
 }
 
@@ -43,6 +45,7 @@ const profileOf = ({
   },
   channel = 'B2C',
   homepageUses = [{ scope: { kind: 'TENANT' }, useKey: 'about-us' }],
+  reservedPaths = ['/health'],
   tokenUrl = 'https://api.example.test/shell-super-app-api/auth/oauth2/token',
 }: ReferenceDeploymentOptions): ProfileInput => ({
   application,
@@ -53,7 +56,7 @@ const profileOf = ({
   languages: [language('cs-CZ', 'cs'), language('en-GB', 'en')],
   profileVersion: 1,
   queryClasses: { measurementParameters: ['gclid'], measurementPrefixes: ['utm_'], variantParameter: 'variant' },
-  reservedPaths: ['/health'],
+  reservedPaths,
 });
 
 /** A deployment for a test: its statement is decoded as a real one is, and its credentials are made up. */

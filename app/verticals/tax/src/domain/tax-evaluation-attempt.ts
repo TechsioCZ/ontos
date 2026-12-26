@@ -1,8 +1,8 @@
 import { Effect, Option } from 'effect';
 
-import type { TaxEvaluationDiscardReason } from '../../shared/domain/tax-evaluation-contracts.ts';
+import type { TaxEvaluationDiscardReason } from '@app/tax-contracts/domain/tax-evaluation-contracts';
 
-export type { TaxEvaluationDiscardReason } from '../../shared/domain/tax-evaluation-contracts.ts';
+export type { TaxEvaluationDiscardReason } from '@app/tax-contracts/domain/tax-evaluation-contracts';
 
 /** Bounded number of evaluation attempts; there is no TTL, expiry or renewal anywhere (#942 F18-F19, E). */
 export const TAX_EVALUATION_MAX_ATTEMPTS = 3;

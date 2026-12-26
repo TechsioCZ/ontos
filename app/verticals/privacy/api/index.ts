@@ -133,7 +133,7 @@ import { RetentionRuleGovernanceAuthorityFromApprovalsLive } from '../src/action
 import { CommunicationsOwnerExecutionAuthorityLive } from '../src/integrations/communications-owner-execution-authority.ts';
 import { SymmyOwnerExecutionAuthorityLive } from '../src/integrations/symmy-owner-execution-authority.ts';
 import { AntiResurrectionEnforcementAuthorityUnavailableLive } from '../src/actions/privacy-anti-resurrection-enforcement-authority.ts';
-import { RetentionDispositionAuthorityUnavailableLive } from '../src/actions/privacy-retention-disposition-authority.ts';
+import { RetentionDispositionAuthorityGovernedLive } from '../src/actions/privacy-retention-disposition-authority.ts';
 import { DsrDeadlineAuthorityUnavailableLive } from '../src/actions/record-dsr-deadline.action.ts';
 import { DsrDeliveryAuthorityUnavailableLive } from '../src/actions/record-dsr-delivery-evidence.action.ts';
 import { DsrVerificationAuthorityUnavailableLive } from '../src/actions/record-dsr-verification.action.ts';
@@ -264,7 +264,7 @@ const privacyActionAuthorityUnavailableLive = Layer.mergeAll(
     Layer.provide(nodeCryptoLayer),
   ),
   AntiResurrectionEnforcementAuthorityUnavailableLive,
-  RetentionDispositionAuthorityUnavailableLive,
+  RetentionDispositionAuthorityGovernedLive,
   ProcessingActivityCoverageAuthorityUnavailableLive,
   RetentionRuleGovernanceAuthorityFromApprovalsLive,
   DsrVerificationAuthorityUnavailableLive,

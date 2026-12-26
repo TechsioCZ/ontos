@@ -44,10 +44,38 @@ export const manageQuotationRequirements = {
   quantityBasis: 'commerce.pricing.requirement.manage-quotation-quantity-basis',
 } as const;
 
+/**
+ * The whole-candidate Reads of the Storefront API edge price a purchase with the same owner evidence as the current
+ * decision; a requirement belongs to exactly one entrypoint of the manifest, so each of them states its own set. The
+ * purchase context is proven by the Read's own verifier (`purchase-purpose-pricing-context-verify`).
+ */
+export const purchasePurposePricingRequirements = {
+  assignedGroupCompatibility: 'commerce.pricing.requirement.purchase-purpose-pricing-assigned-group-compatibility',
+  marketFinalFence: 'commerce.pricing.requirement.purchase-purpose-pricing-market-final-fence',
+  profilePriceGroup: 'commerce.pricing.requirement.purchase-purpose-pricing-profile-price-group',
+  promotionReplay: 'commerce.pricing.requirement.purchase-purpose-pricing-promotion-replay',
+  purchaseContext: 'commerce.pricing.requirement.purchase-purpose-pricing-context-verify',
+  purposeEquivalence: 'commerce.pricing.requirement.purchase-purpose-pricing-purpose-equivalence',
+  quantityBasis: 'commerce.pricing.requirement.purchase-purpose-pricing-quantity-basis',
+} as const;
+
+export const purchasePurposePricingVerificationRequirements = {
+  assignedGroupCompatibility:
+    'commerce.pricing.requirement.purchase-purpose-pricing-verification-assigned-group-compatibility',
+  marketFinalFence: 'commerce.pricing.requirement.purchase-purpose-pricing-verification-market-final-fence',
+  profilePriceGroup: 'commerce.pricing.requirement.purchase-purpose-pricing-verification-profile-price-group',
+  promotionReplay: 'commerce.pricing.requirement.purchase-purpose-pricing-verification-promotion-replay',
+  purchaseContext: 'commerce.pricing.requirement.purchase-purpose-pricing-verification-context-verify',
+  purposeEquivalence: 'commerce.pricing.requirement.purchase-purpose-pricing-verification-purpose-equivalence',
+  quantityBasis: 'commerce.pricing.requirement.purchase-purpose-pricing-verification-quantity-basis',
+} as const;
+
 export type PricingWholeEvaluationRequirements =
   | typeof currentPricingAlternativesRequirements
   | typeof currentPricingDecisionRequirements
-  | typeof manageQuotationRequirements;
+  | typeof manageQuotationRequirements
+  | typeof purchasePurposePricingRequirements
+  | typeof purchasePurposePricingVerificationRequirements;
 
 type CatalogRequirement =
   | 'commerce.pricing.requirement.define-price-catalog'

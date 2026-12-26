@@ -870,7 +870,11 @@ it.live(
 );
 
 /** The modules whose published module-api contracts these owners' reads call, read where those contracts are declared. */
-const PUBLISHING_PROVIDERS = ['verticals/commerce-market-catalog', 'verticals/party-registry'] as const;
+const PUBLISHING_PROVIDERS = [
+  'verticals/commerce-market-catalog',
+  'verticals/inventory',
+  'verticals/party-registry',
+] as const;
 
 for (const owner of [CATALOG_VERTICAL_PATH, CUSTOMER_CONTEXT_VERTICAL_PATH]) {
   it.live(`proves the full native operationContracts array for ${owner}, independent of marker placement`, () =>

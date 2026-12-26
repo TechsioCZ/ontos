@@ -10,8 +10,8 @@ import {
   multiplyTaxExactRationals,
   subtractTaxExactRationals,
   taxExactRationalFromMinorUnits,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { TaxExactRational } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { TaxExactRational } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import { amountInBasis, exactTaxOfAmounts } from './tax-rounding.ts';
 import { TAX_HISTORICAL_INPUT_UNRESOLVED } from '../../shared/domain/tax-kernel/tax-historical-input-outcome.ts';
 import {
@@ -20,8 +20,8 @@ import {
   signedTaxMonetaryAmountFromMinorUnits,
   signedTaxMonetaryAmountMinorUnits,
   taxMonetaryAmountMinorUnits,
-} from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
-import type { TaxMonetaryAmount } from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
+import type { TaxMonetaryAmount } from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
 import { correctionComponentOf, isUnresolvedUnit } from '../../shared/domain/tax-kernel/tax-correction-delta.ts';
 import type {
   AcceptedCumulativeCorrectionState,

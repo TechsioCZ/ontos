@@ -10,6 +10,7 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 // <generated-governed-http-api-imports>
 import { ApplicabilityBindingDetailApi } from './apis/applicability-binding-detail.ts';
 import { ClosedAssortmentBoundaryDetailApi } from './apis/closed-assortment-boundary-detail.ts';
+import { AdmitPurchaseCandidateApi } from '@app/assortment-contracts/admit-purchase-candidate';
 import { ConfigurationApi } from './apis/configuration.ts';
 import { CreateApplicabilityBindingActionApi } from './apis/create-applicability-binding-action.ts';
 import { CreateClosedAssortmentBoundaryActionApi } from './apis/create-closed-assortment-boundary-action.ts';
@@ -22,6 +23,7 @@ import { EndApplicabilityBindingActionApi } from './apis/end-applicability-bindi
 import { EndClosedAssortmentBoundaryActionApi } from './apis/end-closed-assortment-boundary-action.ts';
 import { ImportSymmyRuleActionApi } from './apis/import-symmy-rule-action.ts';
 import { IssueAssortmentCommitmentConfirmationActionApi } from './apis/issue-assortment-commitment-confirmation-action.ts';
+import { IssuePurchaseEligibilityApi } from '@app/assortment-contracts/issue-purchase-eligibility';
 import { PublicationDisclosureApi } from '@app/assortment-contracts/publication-disclosure';
 import { PurchaseApi } from './apis/purchase.ts';
 import { ReplaceApplicabilityBindingActionApi } from './apis/replace-applicability-binding-action.ts';
@@ -37,6 +39,7 @@ import { StorefrontProductVisibilityApi } from '@app/assortment-storefront-contr
 import { StorefrontPurchaseEligibilityApi } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
 import { VerifyCounterpartyDiscoveryCoverageApi } from '@app/assortment-contracts/verify-counterparty-discovery-coverage';
 import { VerifyGuestDiscoveryCoverageApi } from '@app/assortment-contracts/verify-guest-discovery-coverage';
+import { VerifyPurchaseEvidenceApi } from '@app/assortment-contracts/verify-purchase-evidence';
 import { VisibilityApi } from './apis/visibility.ts';
 // </generated-governed-http-api-imports>
 
@@ -68,6 +71,7 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   // <generated-governed-http-api-additions>
   .addHttpApi(ApplicabilityBindingDetailApi)
   .addHttpApi(ClosedAssortmentBoundaryDetailApi)
+  .addHttpApi(AdmitPurchaseCandidateApi)
   .addHttpApi(ConfigurationApi)
   .addHttpApi(CreateApplicabilityBindingActionApi)
   .addHttpApi(CreateClosedAssortmentBoundaryActionApi)
@@ -80,6 +84,7 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(EndClosedAssortmentBoundaryActionApi)
   .addHttpApi(ImportSymmyRuleActionApi)
   .addHttpApi(IssueAssortmentCommitmentConfirmationActionApi)
+  .addHttpApi(IssuePurchaseEligibilityApi)
   .addHttpApi(PublicationDisclosureApi)
   .addHttpApi(PurchaseApi)
   .addHttpApi(ReplaceApplicabilityBindingActionApi)
@@ -95,6 +100,7 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(StorefrontPurchaseEligibilityApi)
   .addHttpApi(VerifyCounterpartyDiscoveryCoverageApi)
   .addHttpApi(VerifyGuestDiscoveryCoverageApi)
+  .addHttpApi(VerifyPurchaseEvidenceApi)
   .addHttpApi(VisibilityApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

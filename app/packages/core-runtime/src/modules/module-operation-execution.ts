@@ -12,6 +12,7 @@ import { assetDownloadRead } from '../generated-reads/asset-download.ts';
 import { assetMetadataRead } from '../generated-reads/asset-metadata.ts';
 import { deliveryStateRead } from '../generated-reads/delivery-state.ts';
 import { legalEntityDetailRead } from '../generated-reads/legal-entity-detail.ts';
+import { legalEntityRegistrationCountryRead } from '../generated-reads/legal-entity-registration-country.ts';
 import { tenantThemeRead } from '../generated-reads/tenant-theme.ts';
 import { SHELL_HOST_APP_ID, coreOperations } from '../sdk/core-operations.ts';
 import type { AnyReadOperationRef, RequirementCaller } from '../sdk/index.ts';
@@ -207,6 +208,10 @@ export const coreOperationRegistrations: readonly CoreOperationRegistration[] = 
   Object.freeze({ operation: coreOperations.assetPublicUse, registration: assetPublicUseRead }),
   Object.freeze({ operation: coreOperations.legalEntityDetail, registration: legalEntityDetailRead }),
   Object.freeze({
+    operation: coreOperations.legalEntityRegistrationCountry,
+    registration: legalEntityRegistrationCountryRead,
+  }),
+  Object.freeze({
     bindsCaller: true,
     operation: coreOperations.outboxDeliveryState,
     registration: deliveryStateRead,
@@ -335,6 +340,7 @@ const coreReads = Object.freeze([
   selfApiKeyBindingsRead,
   managedPrincipalsRead,
   legalEntityDetailRead,
+  legalEntityRegistrationCountryRead,
   deliveryStateRead,
   assetMetadataRead,
   assetByteSourceRead,

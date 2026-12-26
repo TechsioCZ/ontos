@@ -1,4 +1,5 @@
-import type { OwnerAccessFacts } from '@app/core-runtime';
+import type { OperationalScope, OwnerAccessFacts } from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import type {
   CommerceCustomerProfileTarget,
   PriceGroupAuthorizationSubject,
@@ -23,3 +24,21 @@ export const customerPriceGroupOwnerFacts = (
   input.authorizationSubject.kind === 'RETAIL'
     ? retailOwnerFacts(input.profile.resourceId, 'retail.profile.read')
     : counterpartyOwnerFacts(input.authorizationSubject.counterpartyRef.resourceId, scope.trustedStorefrontId);
+
+/** What the facts of the resolution read of the request's scope. */
+type ResolutionSubjectScope = Pick<OperationalScope, 'authMethod' | 'authenticationNamespaceId'> &
+  TrustedStorefrontScope;
+
+/**
+ * The facts of the Price Group resolution Pricing asks (E29 D2). In the first hop of the Commerce Storefront API the
+ * subject is the managed storefront client (an API-key subject of the staff namespace): it holds no Binding of the
+ * holder, whom Pricing took from the purchase-purpose context it verified, so no fact of a person can be stated. Any
+ * other subject is checked as the read for a customer or Counterparty always was.
+ */
+export const customerPriceGroupResolutionOwnerFacts = (
+  input: CustomerPriceGroupReadPermissionInput,
+  scope: ResolutionSubjectScope,
+): OwnerAccessFacts =>
+  scope.authMethod === 'api_key' && scope.authenticationNamespaceId === STAFF_AUTHENTICATION_NAMESPACE_ID
+    ? {}
+    : customerPriceGroupOwnerFacts(input, scope);

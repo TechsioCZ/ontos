@@ -3,7 +3,7 @@ import { DateTime, Match, Result } from 'effect';
 import {
   isSameCatalogSelection,
   isSameExactTaxPurchaseBinding,
-} from '../../shared/domain/tax-kernel/purchase-binding.ts';
+} from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
 import { requireLaunchCaseRequirements } from './launch-coverage.ts';
 import { taxNotEstablishedOutcome } from './tax-non-success-outcome.ts';
 import type { TaxNonSuccessOutcome } from './tax-non-success-outcome.ts';
@@ -11,13 +11,13 @@ import type {
   TaxEvaluationRequest,
   TaxEvaluationRequestRejectionReason,
   TaxSupportedCaseEligibility,
-} from '../../shared/domain/tax-evaluation-contracts.ts';
+} from '@app/tax-contracts/domain/tax-evaluation-contracts';
 
-export { TaxEvaluationRequestSchema } from '../../shared/domain/tax-evaluation-contracts.ts';
+export { TaxEvaluationRequestSchema } from '@app/tax-contracts/domain/tax-evaluation-contracts';
 export type {
   TaxEvaluationRequest,
   TaxEvaluationRequestRejectionReason,
-} from '../../shared/domain/tax-evaluation-contracts.ts';
+} from '@app/tax-contracts/domain/tax-evaluation-contracts';
 
 const subsetOf = (ids: readonly string[], known: ReadonlySet<string>) => ids.every((id) => known.has(id));
 

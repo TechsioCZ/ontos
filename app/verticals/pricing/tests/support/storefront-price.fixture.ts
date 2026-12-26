@@ -6,6 +6,7 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { SetSupportedCurrenciesV2PayloadSchema } from '@app/pricing-contracts/domain/currency-support';
 import { PriceIdentityKeySchema } from '@app/pricing-contracts/domain/price-definition';
+import type { PriceIdentityKey } from '@app/pricing-contracts/domain/price-definition';
 import { PriceSourceAssertionInputSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 import { DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -213,4 +214,89 @@ export const seedStorefrontPrice = Effect.fn(function* seedStorefrontPrice(
     return result;
   });
   return { priceId, revise, sourceAssertionId: initial.sourceAssertionId };
+});
+
+/**
+ * The Current price of one exact Price changed at once: Pricing's own `revise` (`VALUE_ONLY_CURRENT`) with a source assertion
+ * that supersedes the one before it, effective from `effectiveFrom` (a past instant, so the database clock sees it). The
+ * Action that publishes the same change needs staff admission, which the composed proofs are not about.
+ */
+export const reviseStorefrontPrice = Effect.fn(function* reviseStorefrontPrice(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  input: {
+    readonly amount: string;
+    readonly effectiveFrom: string;
+    readonly identityKey: PriceIdentityKey;
+    readonly priceId: string;
+    readonly supersededSourceAssertionId: string;
+  },
+) {
+  const { amount, effectiveFrom, identityKey, priceId } = input;
+  const actionInvocationId = yield* uuid;
+  const priceRef = {
+    moduleId: PRICING,
+    resourceId: priceId,
+    resourceType: 'commerce.pricing.price' as const,
+    tenantId: scope.tenantId,
+  };
+  const monetaryAmount = { amount, currencyCode: identityKey.currencyCode };
+  const sourceAssertion = yield* Schema.decodeUnknownEffect(PriceSourceAssertionInputSchema)({
+    lineage: {
+      kind: 'SUPERSESSION',
+      reason: 'Composed storefront price revision',
+      supersededSourceAssertionId: input.supersededSourceAssertionId,
+    },
+    mapping: { mappingContractRef: SOURCE, mappingContractVersion: '1' },
+    originalAssertion: { monetaryAmount, monetaryBoundary: 'PRE_TAX', unitBasis: identityKey.unitBasis },
+    sourceAssertionId: yield* uuid,
+    sourceAuthority: { sourceAuthorityRef: SOURCE, sourceAuthorityVersion: '1' },
+    sourceRecord: {
+      sourceChangeCorrelation: actionInvocationId,
+      sourceRecordRef: priceId,
+      sourceRecordVersion: effectiveFrom,
+      sourceSystem: { ownerModuleId: PRICING, sourceSystemRef: SOURCE },
+    },
+    timing: { importedAt: effectiveFrom, ownerBusinessEffectiveAt: effectiveFrom, sourceEffectiveAt: effectiveFrom },
+  });
+  const trustedOperationAt = DateTime.toDateUtc(DateTime.makeUnsafe(effectiveFrom));
+  const prepared = preparePriceSourceEvidence({
+    actingPrincipalId: scope.principalId,
+    effectiveFrom,
+    identityKey,
+    monetaryAmount,
+    sourceAssertion,
+    tenantId: scope.tenantId,
+    trustedOperationAt,
+  });
+  if (prepared.outcome !== 'READY_FOR_CANONICAL_WRITE') {
+    return yield* new StorefrontPriceFixtureFailure({ stage: `Price source ${prepared.outcome}` });
+  }
+  const prices = yield* pricePersistenceForScope(transaction, scope);
+  const schedule = yield* prices.readSchedule(priceRef, trustedOperationAt);
+  if (schedule.outcome !== 'PRICE_SCHEDULE_CURRENT' || schedule.schedule.current === undefined) {
+    return yield* new StorefrontPriceFixtureFailure({ stage: `Price schedule ${schedule.outcome}` });
+  }
+  const { current } = schedule.schedule;
+  const { outcome } = yield* prices.revise({
+    actingPrincipalId: scope.principalId,
+    actionInvocationId,
+    expectedCurrent: {
+      effectivePeriod: current.effectivePeriod,
+      priceRef,
+      revision: current.definition.revision.revision,
+      revisionId: current.definition.revision.revisionId,
+      scheduleRevision: schedule.schedule.scheduleRevision,
+    },
+    intent: 'VALUE_ONLY_CURRENT',
+    monetaryAmount,
+    priceRef,
+    reason: 'Composed storefront price revision',
+    requestCorrelationId: actionInvocationId,
+    sourceEvidence: prepared.evidence,
+    trustedOperationAt,
+  });
+  return outcome === 'REVISED'
+    ? undefined
+    : yield* new StorefrontPriceFixtureFailure({ stage: `Price revise ${outcome}` });
 });

@@ -257,6 +257,16 @@ const pricingRole = 'commerce.pricing.customer';
 const alternativesRole = 'commerce.pricing.customer-alternatives';
 const consentRole = 'privacy.core.consent-subject';
 const orderRole = 'commerce.order.buyer';
+/** The Cart's role and the admitting owners' roles (E29), in the order `CART_JOURNEY_OWNER_ROLES` states. */
+const cartJourneyRoles = [
+  'commerce.cart.customer',
+  'commerce.assortment.purchase-admission',
+  'commerce.availability.purchase-admission',
+  'commerce.pricing.purchase-admission',
+  'commerce.tax.purchase-admission',
+  'commerce.promotion.purchase-admission',
+] as const;
+/** A grant writes the Retail role first and the Cart journey roles last, a revocation ends them first. */
 const granted = (revision: number, profileGrantRevision?: number) => [
   `grant:${accessCall(retailRole, revision)}`,
   `grant:${accessCall(pricingRole, revision)}`,
@@ -265,8 +275,10 @@ const granted = (revision: number, profileGrantRevision?: number) => [
     : [`grant:${accessCall(alternativesRole, revision)}:retail.profile.read:${String(profileGrantRevision)}`]),
   `grant:${accessCall(consentRole, revision)}`,
   `grant:${accessCall(orderRole, revision)}`,
+  ...cartJourneyRoles.map((role) => `grant:${accessCall(role, revision)}`),
 ];
 const ended = (revision: number) => [
+  ...cartJourneyRoles.toReversed().map((role) => `revoke:${accessCall(role, revision)}`),
   `revoke:${accessCall(orderRole, revision)}`,
   `revoke:${accessCall(consentRole, revision)}`,
   `revoke:${accessCall(alternativesRole, revision)}:retail.profile.read:3`,
@@ -321,6 +333,7 @@ describe('Retail Portal binding persistence', () => {
         `grant:${accessCall(pricingRole, 1)}`,
         `grant:${accessCall(consentRole, 1)}`,
         `grant:${accessCall(orderRole, 1)}`,
+        ...cartJourneyRoles.map((role) => `grant:${accessCall(role, 1)}`),
       ]);
     }),
   );

@@ -39,7 +39,7 @@ import {
   compareShadowTaxRule,
 } from '../../src/domain/tax-migration-readiness.ts';
 import type { SellerVatRegimeDeclarationRevision } from '../../src/domain/seller-vat-regime-timeline.ts';
-import { TaxRelevantTimeSchema } from '../../shared/domain/tax-kernel/tax-time.ts';
+import { TaxRelevantTimeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 
 /** Every fixture dataset is explicitly NON_PRODUCTION; no real legacy data is used (#960, #907 F271-F272). */
 const prov = (

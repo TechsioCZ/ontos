@@ -3,8 +3,8 @@ import { Schema } from 'effect';
 import {
   SellerVatRegimeAtInstantSelectionSchema,
   SellerVatRegimeHistoryResponseContractSchema,
-} from './seller-vat-regime-contracts.ts';
-import { distinctBy } from './tax-kernel/tax-domain-primitives.ts';
+} from '@app/tax-contracts/domain/seller-vat-regime-contracts';
+import { distinctBy } from '@app/tax-contracts/domain/tax-kernel/tax-domain-primitives';
 
 const InstantSchema = Schema.DateTimeUtcFromString;
 const ReferenceSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000), Schema.isTrimmed());

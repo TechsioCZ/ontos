@@ -976,7 +976,34 @@ stay unpublished.
 The original public issuance route was retired in #2280. The remaining handling of existing references is described
 below. [ADR-0037's 19 December amendment](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-19-december-2026-guest-continuity-and-purchase-operations)
 records the target: the first Cart operation obtains or verifies Customer Context continuity internally (#1931/#1974),
-without a public preparatory call. That Cart adoption is not implemented here.
+without a public preparatory call. The Cart routes below adopt it.
+
+#### The Cart routes and the Guest-or-customer form
+
+The product owner ordered the Cart routes on 21 December 2026 (E29 #1906, #1974): `GET /carts/current`,
+`POST /carts/current/lines`, `PATCH` and `DELETE /carts/current/lines/{lineId}` and
+`POST /carts/current/price-confirmation`, each with the Market in the `marketId` query. They are the only routes added to
+the frozen interface. Each is one request (ADR-0041): the edge composes the holder, Customer Context's purchase-purpose
+context for exactly that candidate (`READ` for the Cart read, `PREPARE` for the change, each bound to the digest of the
+canonical candidate text), the Cart's current revision, and the Cart operation. The browser never holds a context or a
+Cart reference.
+
+These routes are handled in the Guest-or-customer form (`guestOrCustomerRead`, `guestOrCustomerAction` in
+`api/ingress/channel-gateway.ts`; actors `guest`, `retail`, `b2b`). A presented `Ontos-Customer-Session` is proven as for
+every customer route and a session that is not usable is refused, never served as a Guest. A request without one is the
+visitor's: a read without `Ontos-Guest-Session` holds no Cart (`NO_OPEN_CART`, nothing is issued or created); a change
+issues or verifies the Guest continuity through Customer Context's `issue-guest-session` Action inside the request and
+answers it as `guest` (`ISSUED`, `VERIFIED` or `REPLACED_NOT_CURRENT`). A Guest holds only `B2C`. A signed-in customer
+is held under the one active Retail profile or Counterparty their person may use; a person with several is refused until
+the owner decides how a subject is chosen.
+
+A change answers `200` (`204` for the removal) with the new revision as `ETag`; a change of a held line, the removal and
+the price confirmation need the revision in `If-Match` (`428` without it, `412` when it is stale). The answers state no
+`Idempotent-Replayed`: the Cart Action answers a repeat itself. A Cart or Customer Context that cannot answer is
+`CUSTOMER_DATA_UNAVAILABLE` (read) or `ACTION_SERVICE_UNAVAILABLE` (change, nothing committed), never an empty Cart or a
+success; a rejected change is `ACTION_INVALID_INPUT` (`422`), which is also the caller's answer for a context that
+cannot take a held voucher choice. The routes are `blocked-on-owner` in the route table until Customer Context's Market
+eligibility and the Cart's checks with Assortment, Availability, Pricing and Tax are wired in production.
 
 - Customer Context owns session issuance. The Storefront API only accepts existing references.
 - Variant price and availability are anonymous `B2C` routes under registered access (ADR-0039): a request with `Origin` is admitted only from a

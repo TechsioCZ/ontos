@@ -4,7 +4,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import {
   TaxMaterialityComparisonRequestContractSchema,
   TaxMaterialityConclusionSchema as TaxMaterialityComparisonResponseContractSchema,
-} from '../domain/tax-evaluation-contracts.ts';
+} from '@app/tax-contracts/domain/tax-evaluation-contracts';
 
 export const TaxMaterialityComparisonRequestSchema = TaxMaterialityComparisonRequestContractSchema;
 export type TaxMaterialityComparisonRequest = typeof TaxMaterialityComparisonRequestContractSchema.Type;

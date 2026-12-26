@@ -25,6 +25,7 @@ import { HttpClient, HttpClientRequest } from 'effect/http';
 import { useRef, useState } from 'react';
 
 import { browserRuntime } from '../runtime/browser-effect-runtime.ts';
+import { AddToCart } from './add-to-cart.tsx';
 import { AvailabilityView } from './availability-view.tsx';
 import { PriceView } from './price-view.tsx';
 import type { Labels } from './labels.ts';
@@ -282,6 +283,25 @@ export const ProductView = ({ labels, language, product }: ProductViewProps) => 
       <div aria-live="polite">
         <PurchaseState labels={labels} language={language} product={product} state={state} />
       </div>
+      {hydrated ? (
+        <AddToCart
+          choice={
+            selected?.unitId === undefined || product.productId === undefined
+              ? undefined
+              : {
+                  amount: state.quantity,
+                  productId: product.productId,
+                  productName: product.name,
+                  unitId: selected.unitId,
+                  unitLabel: selected.unitLabel,
+                  variantId: selected.id,
+                  variantLabel: selected.label,
+                }
+          }
+          labels={labels}
+          language={language}
+        />
+      ) : null}
     </section>
   );
 };

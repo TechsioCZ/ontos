@@ -112,6 +112,7 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'commerce.channel-publication.revision-builder',
   'commerce.channel-publication.withdrawal-worker',
   'commerce.channel-publication.owner-reads',
+  'commerce.cart.inactivity-sweep',
   'commerce.catalog.communications-document-disclosure',
   'commerce.order.symmy-order-read',
   'commerce.order.symmy-invoice-import',

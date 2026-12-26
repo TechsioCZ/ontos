@@ -66,6 +66,7 @@ import {
 // <generated-governed-http-handler-imports>
 import { applicabilityBindingDetailReadApiLive } from './applicability-binding-detail-read-server.ts';
 import { closedAssortmentBoundaryDetailReadApiLive } from './closed-assortment-boundary-detail-read-server.ts';
+import { admitPurchaseCandidateReadApiLive } from './admit-purchase-candidate-read-server.ts';
 import { configurationReadApiLive } from './configuration-read-server.ts';
 import { createApplicabilityBindingActionApiLive } from './create-applicability-binding-action-server.ts';
 import { createClosedAssortmentBoundaryActionApiLive } from './create-closed-assortment-boundary-action-server.ts';
@@ -78,6 +79,7 @@ import { endApplicabilityBindingActionApiLive } from './end-applicability-bindin
 import { endClosedAssortmentBoundaryActionApiLive } from './end-closed-assortment-boundary-action-server.ts';
 import { importSymmyRuleActionApiLive } from './import-symmy-rule-action-server.ts';
 import { issueAssortmentCommitmentConfirmationActionApiLive } from './issue-assortment-commitment-confirmation-action-server.ts';
+import { issuePurchaseEligibilityReadApiLive } from './issue-purchase-eligibility-read-server.ts';
 import { publicationDisclosureReadApiLive } from './publication-disclosure-read-server.ts';
 import { purchaseReadApiLive } from './purchase-read-server.ts';
 import { replaceApplicabilityBindingActionApiLive } from './replace-applicability-binding-action-server.ts';
@@ -93,6 +95,7 @@ import { storefrontProductVisibilityReadApiLive } from './storefront-product-vis
 import { storefrontPurchaseEligibilityReadApiLive } from './storefront-purchase-eligibility-read-server.ts';
 import { verifyCounterpartyDiscoveryCoverageReadApiLive } from './verify-counterparty-discovery-coverage-read-server.ts';
 import { verifyGuestDiscoveryCoverageReadApiLive } from './verify-guest-discovery-coverage-read-server.ts';
+import { verifyPurchaseEvidenceReadApiLive } from './verify-purchase-evidence-read-server.ts';
 import { visibilityReadApiLive } from './visibility-read-server.ts';
 // </generated-governed-http-handler-imports>
 
@@ -287,6 +290,7 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
     // <generated-governed-http-handler-layers>
     applicabilityBindingDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     closedAssortmentBoundaryDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    admitPurchaseCandidateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     configurationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     createApplicabilityBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createClosedAssortmentBoundaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -299,6 +303,7 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
     endClosedAssortmentBoundaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     importSymmyRuleActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     issueAssortmentCommitmentConfirmationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    issuePurchaseEligibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     publicationDisclosureReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchaseReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     replaceApplicabilityBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -314,6 +319,7 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
     storefrontPurchaseEligibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     verifyCounterpartyDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     verifyGuestDiscoveryCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    verifyPurchaseEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     visibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));

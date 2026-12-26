@@ -8,6 +8,13 @@
     "./domain/promotion-evaluation-request": "./src/domain/promotion-evaluation-request.ts",
     "./resources/promotion": "./src/resources/promotion.ts",
     "./resources/voucher": "./src/resources/voucher.ts",
+    "./portal-roles": "./src/portal-roles.ts",
+    "./admit-purchase-candidate": "./src/apis/admit-purchase-candidate.ts",
+    "./admit-purchase-candidate/client": "./src/api/admit-purchase-candidate-client.ts",
+    "./confirm-voucher-choices": "./src/apis/confirm-voucher-choices.ts",
+    "./confirm-voucher-choices/client": "./src/api/confirm-voucher-choices-client.ts",
+    "./resolve-voucher-code": "./src/apis/resolve-voucher-code.ts",
+    "./resolve-voucher-code/client": "./src/api/resolve-voucher-code-client.ts",
     "./verify-promotion-proof": "./src/apis/verify-promotion-proof.ts",
     "./verify-promotion-proof/client": "./src/api/verify-promotion-proof-client.ts"
   },
@@ -15,6 +22,7 @@
     "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
+    "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/pricing-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
@@ -26,6 +34,9 @@
   "ontosContractOwner": {
     "appId": "promotion",
     "moduleApis": [
+      "admit-purchase-candidate",
+      "confirm-voucher-choices",
+      "resolve-voucher-code",
       "verify-promotion-proof"
     ],
     "moduleId": "commerce.promotion",

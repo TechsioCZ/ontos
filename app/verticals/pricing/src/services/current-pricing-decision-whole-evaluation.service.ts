@@ -99,6 +99,10 @@ import { assemblePricingMaterialEvidence } from './material-evidence-assembly.se
 import type { PricingOrdinaryCurrentExternalOwnerEvidenceInput } from './ordinary-current-pricing-publication.service.ts';
 import type { PricingPromotionFailure } from './promotion-application.service.ts';
 import { PricingPromotionUnavailable } from './pricing-promotion-unavailable.ts';
+import {
+  PricingPromotionRejectionSchema,
+  PricingPromotionVoucherRejected,
+} from './pricing-promotion-voucher-rejected.ts';
 import type { QuantityTierSelectionRequest } from './quantity-tier-selection.service.ts';
 import { selectQuantityTier } from './quantity-tier-selection.service.ts';
 import { calculatePricingUnitPrice } from './unit-price-calculation.service.ts';
@@ -124,6 +128,8 @@ export class CurrentPricingDecisionOwnerReadFailure extends Schema.TaggedError<C
     ),
     ownerRefs: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
     previousSnapshotId: Schema.optionalKey(PricingMaterialSnapshotIdSchema),
+    /** Additive (#1957): the Promotion owner knowingly refused a held Voucher choice. Never an outage. */
+    promotionRejection: Schema.optionalKey(PricingPromotionRejectionSchema),
     reason: Schema.String,
     staleEvidence: Schema.optionalKey(
       Schema.Struct({
@@ -472,6 +478,7 @@ const wholeForFailure = (
   failure: CurrentPricingDecisionOwnerReadFailure,
 ): CurrentPricingDecisionWholeAttempt => {
   const outcome = failureOutcome(request, attempt, failure);
+  const rejection = failure.promotionRejection === undefined ? {} : { promotionRejection: failure.promotionRejection };
   if (outcome.outcome === 'PRICING_STALE') {
     if (failure.previousSnapshotId === undefined || failure.materialChangeReasons === undefined) {
       return {
@@ -507,6 +514,7 @@ const wholeForFailure = (
     return {
       attempt: { attempt, kind: 'INDETERMINATE_OR_UNVERIFIABLE', reason: failure.reason },
       outcome,
+      ...rejection,
       requiredOwnerRefs,
     };
   }
@@ -1171,11 +1179,25 @@ const evaluateWholeAttempt = Effect.fn('CurrentPricingDecisionWholeEvaluation.lo
     } else {
       const promotion = yield* promotionRequirement.success.evaluate.pipe(effectEither);
       if (promotion.failed) {
+        // The frozen customer outcome classes have no Voucher-rejection class, so the public outcome stays
+        // indeterminate. The Pricing read result retains the known rejection beside it, non-retryable with its
+        // code (#1957), so it never reaches a caller as an outage or as absence.
+        const { failure: promotionFailure } = promotion;
+        if (Schema.is(PricingPromotionVoucherRejected)(promotionFailure)) {
+          return yield* closeFailure(
+            new CurrentPricingDecisionOwnerReadFailure({
+              kind: 'UNVERIFIABLE',
+              ownerRefs: requiredOwnerRefs,
+              promotionRejection: { reasonCode: promotionFailure.reasonCode, retryable: false },
+              reason: `${promotionFailure.reason} (${promotionFailure.reasonCode})`,
+            }),
+          );
+        }
         return yield* closeFailure(
           sourceFailure(
-            Schema.is(PricingPromotionUnavailable)(promotion.failure) ? 'UNAVAILABLE' : 'UNVERIFIABLE',
+            Schema.is(PricingPromotionUnavailable)(promotionFailure) ? 'UNAVAILABLE' : 'UNVERIFIABLE',
             requiredOwnerRefs,
-            promotion.failure.reason,
+            promotionFailure.reason,
           ),
         );
       }

@@ -88,7 +88,9 @@ export const PromotionNotApplicableSchema = Schema.Struct({
   layer: PromotionApplicationSchema.fields.layer,
   occurrenceId: Schema.optionalKey(PricingPurchaseDemandOccurrenceIdSchema),
   promotionRef: PromotionRefSchema,
-  reason: Schema.Literals(['NO_POSITIVE_ELIGIBLE_BASIS', 'ZERO_BENEFIT']),
+  reason: Schema.Literals(['NO_POSITIVE_ELIGIBLE_BASIS', 'ZERO_BENEFIT', 'LOST_ON_PRIORITY']),
+  /** The Voucher a cart non-benefit belongs to, when it was chosen by a Voucher. */
+  voucherRef: Schema.optionalKey(VoucherRefSchema),
 }).check(
   Schema.makeFilter(({ layer, occurrenceId }) =>
     (layer === 'PRODUCT') === (occurrenceId !== undefined)

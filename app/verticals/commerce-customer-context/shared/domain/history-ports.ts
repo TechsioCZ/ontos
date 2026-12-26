@@ -171,7 +171,7 @@ interface CustomerArchiveSourcePort {
   readonly ownerModuleId: string;
 }
 
-interface CartPreparationPort {
+export interface CartPreparationPort {
   /** Evaluates one line against Current Cart/Catalog rules; it performs no Cart write. */
   readonly prepareLine: (
     subject: CustomerHistorySubject,

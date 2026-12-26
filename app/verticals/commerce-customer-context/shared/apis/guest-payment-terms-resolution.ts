@@ -4,10 +4,13 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { PaymentTermReferenceSchema, PaymentTermsTimestampSchema } from '../domain/payment-term-contracts.ts';
 import { PaymentTermsResolutionOutcomeSchema } from '../domain/payment-terms.ts';
+import { PurchaseCandidateBindingSchema } from '../domain/purchase-candidate-binding.ts';
 import { PaymentTermsResolutionRequestSchema } from './payment-terms-resolution.ts';
 
 export const GuestPaymentTermsResolutionRequestSchema = Schema.Struct({
   at: PaymentTermsTimestampSchema,
+  /** The pre-write purchase candidate this resolution is for; absent for a stored Cart (#1960). */
+  candidate: Schema.optionalKey(PurchaseCandidateBindingSchema),
   explicitChoice: Schema.optionalKey(PaymentTermReferenceSchema),
   purchasingContext: PaymentTermsResolutionRequestSchema.fields.purchasingContext,
 });

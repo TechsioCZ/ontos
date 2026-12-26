@@ -1,27 +1,27 @@
 import { Array as Arr, Match, Result, pipe } from 'effect';
 import type { NonEmptyReadonlyArray } from 'effect/Array';
 
-import type { PurchaseDemandOccurrence } from '../../shared/domain/tax-kernel/purchase-binding.ts';
+import type { PurchaseDemandOccurrence } from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
 import type { TaxCaseUnsupported } from './tax-non-success-outcome.ts';
-import { TaxableSupplyUnitIdSchema } from '../../shared/domain/tax-kernel/taxable-supply-unit.ts';
+import { TaxableSupplyUnitIdSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-supply-unit';
 import type {
   OccurrenceSupplyMeaning,
   OccurrenceSupplyMeanings,
   TaxableSupplyUnit,
   TaxableSupplyUnitId,
-} from '../../shared/domain/tax-kernel/taxable-supply-unit.ts';
+} from '@app/tax-contracts/domain/tax-kernel/taxable-supply-unit';
 
 export {
   OccurrenceSupplyMeaningsSchema,
   TaxableSupplyUnitSchema,
   taxableSupplyUnitSourceOccurrenceIds,
-} from '../../shared/domain/tax-kernel/taxable-supply-unit.ts';
+} from '@app/tax-contracts/domain/tax-kernel/taxable-supply-unit';
 export type {
   OccurrenceSupplyMeaning,
   OccurrenceSupplyMeanings,
   TaxableSupplyUnit,
   TaxableSupplyUnitId,
-} from '../../shared/domain/tax-kernel/taxable-supply-unit.ts';
+} from '@app/tax-contracts/domain/tax-kernel/taxable-supply-unit';
 
 /** Deterministic unit identity for the same exact occurrence (#936 F58); distinct occurrences never collide. */
 const unitIdFor = (occurrence: PurchaseDemandOccurrence): TaxableSupplyUnitId =>

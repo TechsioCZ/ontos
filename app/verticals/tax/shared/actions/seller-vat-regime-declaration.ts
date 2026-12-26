@@ -1,11 +1,11 @@
 import { Schema } from 'effect';
 
-import { SellerVatRegimeDeclarationRefSchema } from '../resources/seller-vat-regime-declaration.ts';
+import { SellerVatRegimeDeclarationRefSchema } from '@app/tax-contracts/resources/seller-vat-regime-declaration';
 import {
   SellerVatRegimeEffectiveFromOriginSchema,
   SellerVatRegimeSchema,
-} from '../domain/tax-kernel/seller-vat-regime.ts';
-import { RevisionSchema } from '../domain/tax-kernel/tax-domain-primitives.ts';
+} from '@app/tax-contracts/domain/tax-kernel/seller-vat-regime';
+import { RevisionSchema } from '@app/tax-contracts/domain/tax-kernel/tax-domain-primitives';
 
 const InstantSchema = Schema.DateTimeUtcFromString;
 const ReasonSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(1000));

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { StockPositionSchema } from '../../shared/domain/stock-position.ts';
 import { StockPositionRefSchema } from '../../shared/resources/stock-position.ts';
 import {
+  canonicalAmount,
   mapStockPositionWriteError,
   stockPositionPersistenceForScope,
 } from '../../src/persistence/stock-position-repository.ts';
@@ -314,5 +315,15 @@ describe('Inventory Stock Position persistence', () => {
     );
     expect(losingCandidate).toMatchObject({ reason: 'POSITION_SCOPE_ALREADY_CURRENT' });
     expect(losingCandidate).not.toHaveProperty('positionRef');
+  });
+});
+
+describe('Stock Position stored quantity', () => {
+  it('states a padded PostgreSQL numeric(38,9) amount in the canonical decimal form the domain accepts', () => {
+    expect(canonicalAmount('5.000000000')).toBe('5');
+    expect(canonicalAmount('12.500000000')).toBe('12.5');
+    expect(canonicalAmount('0.000000000')).toBe('0');
+    expect(canonicalAmount('0.000000001')).toBe('0.000000001');
+    expect(canonicalAmount('007')).toBe('7');
   });
 });

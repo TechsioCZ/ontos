@@ -38,9 +38,11 @@ import { assortmentProductClassificationV1Read } from './src/api/assortment-prod
 import { AssortmentProductCurrentApi } from '@app/catalog-selection-contracts/assortment-product-current';
 import { assortmentProductCurrentRead } from './src/api/assortment-product-current.read.ts';
 import { AssortmentSelectionAssessmentV1Api } from './shared/apis/assortment-selection-assessment-v1.ts';
+import { assortmentSelectionAssessmentV1Read } from './src/api/assortment-selection-assessment-v1.read.ts';
 import { AssortmentSetCompositionV1Api } from './shared/apis/assortment-set-composition-v1.ts';
 import { AttributeDefinitionDetailApi } from './shared/apis/attribute-definition-detail.ts';
 import { attributeDefinitionDetailRead } from './src/api/attribute-definition-detail.read.ts';
+import { assortmentSetCompositionV1Read } from './src/api/assortment-set-composition-v1.read.ts';
 import { bindInitialVariantSourceAction } from './src/actions/bind-initial-variant-source.action.ts';
 import { BindInitialVariantSourceActionApi } from './shared/apis/bind-initial-variant-source-action.ts';
 import { BindInitialVariantSourceRecoveryApi } from './shared/apis/bind-initial-variant-source-recovery.ts';
@@ -168,6 +170,8 @@ import { CounterpartyClassificationFenceApi } from '@app/catalog-selection-contr
 import { counterpartyClassificationFenceRead } from './src/api/counterparty-classification-fence.read.ts';
 import { GuestProductClassificationApi } from '@app/catalog-selection-contracts/guest-product-classification';
 import { guestProductClassificationRead } from './src/api/guest-product-classification.read.ts';
+import { HistoricalSelectionEquivalenceApi } from './shared/apis/historical-selection-equivalence.ts';
+import { historicalSelectionEquivalenceRead } from './src/api/historical-selection-equivalence.read.ts';
 import { importSourceAssertionAction } from './src/actions/import-source-assertion.action.ts';
 import { ImportSourceAssertionRecoveryApi } from './shared/apis/import-source-assertion-recovery.ts';
 import { ListProductCategoriesApi } from './shared/apis/list-product-categories.ts';
@@ -224,19 +228,16 @@ import { reactivateControlledAttributeValueAction } from './src/actions/reactiva
 import { ReactivateControlledAttributeValueRecoveryApi } from './shared/apis/reactivate-controlled-attribute-value-recovery.ts';
 import { reactivateProductAction } from './src/actions/reactivate-product.action.ts';
 import { ReactivateProductActionApi } from './shared/apis/reactivate-product-action.ts';
-import { reactivateProductRecoveryRead } from './src/api/reactivate-product-recovery.read.ts';
-import { ReactivateVariantActionApi } from './shared/apis/reactivate-variant-action.ts';
-import { reactivateVariantRecoveryRead } from './src/api/reactivate-variant-recovery.read.ts';
-import { ReactivateProductCategoryActionApi } from './shared/apis/reactivate-product-category-action.ts';
-import { RemoveVariantLocalizedFactsActionApi } from './shared/apis/remove-variant-localized-facts-action.ts';
-import { removeVariantLocalizedFactsRecoveryRead } from './src/api/remove-variant-localized-facts-recovery.read.ts';
-import { SetProductCategoryAssignmentsActionApi } from './shared/apis/set-product-category-assignments-action.ts';
 import { reactivateProductCategoryAction } from './src/actions/reactivate-product-category.action.ts';
+import { ReactivateProductCategoryActionApi } from './shared/apis/reactivate-product-category-action.ts';
 import { ReactivateProductCategoryRecoveryApi } from './shared/apis/reactivate-product-category-recovery.ts';
 import { reactivateProductCategoryRecoveryRead } from './src/api/reactivate-product-category-recovery.read.ts';
 import { ReactivateProductRecoveryApi } from './shared/apis/reactivate-product-recovery.ts';
+import { reactivateProductRecoveryRead } from './src/api/reactivate-product-recovery.read.ts';
 import { reactivateVariantAction } from './src/actions/reactivate-variant.action.ts';
+import { ReactivateVariantActionApi } from './shared/apis/reactivate-variant-action.ts';
 import { ReactivateVariantRecoveryApi } from './shared/apis/reactivate-variant-recovery.ts';
+import { reactivateVariantRecoveryRead } from './src/api/reactivate-variant-recovery.read.ts';
 import { releaseLocalOverrideAction } from './src/actions/release-local-override.action.ts';
 import { ReleaseLocalOverrideRecoveryApi } from './shared/apis/release-local-override-recovery.ts';
 import { removeCatalogMediaAction } from './src/actions/remove-catalog-media.action.ts';
@@ -256,7 +257,9 @@ import { RemoveProductRelationshipRecoveryApi } from './shared/apis/remove-produ
 import { removeVariantAttributeOverrideAction } from './src/actions/remove-variant-attribute-override.action.ts';
 import { RemoveVariantAttributeOverrideRecoveryApi } from './shared/apis/remove-variant-attribute-override-recovery.ts';
 import { removeVariantLocalizedFactsAction } from './src/actions/remove-variant-localized-facts.action.ts';
+import { RemoveVariantLocalizedFactsActionApi } from './shared/apis/remove-variant-localized-facts-action.ts';
 import { RemoveVariantLocalizedFactsRecoveryApi } from './shared/apis/remove-variant-localized-facts-recovery.ts';
+import { removeVariantLocalizedFactsRecoveryRead } from './src/api/remove-variant-localized-facts-recovery.read.ts';
 import { renameAttributeDefinitionAction } from './src/actions/rename-attribute-definition.action.ts';
 import { RenameAttributeDefinitionRecoveryApi } from './shared/apis/rename-attribute-definition-recovery.ts';
 import { renameBrandAction } from './src/actions/rename-brand.action.ts';
@@ -290,16 +293,16 @@ import { retirePackageOptionAction } from './src/actions/retire-package-option.a
 import { RetirePackageOptionRecoveryApi } from './shared/apis/retire-package-option-recovery.ts';
 import { retireProductAction } from './src/actions/retire-product.action.ts';
 import { RetireProductActionApi } from './shared/apis/retire-product-action.ts';
-import { retireProductRecoveryRead } from './src/api/retire-product-recovery.read.ts';
 import { retireProductCategoryAction } from './src/actions/retire-product-category.action.ts';
 import { RetireProductCategoryRecoveryApi } from './shared/apis/retire-product-category-recovery.ts';
 import { RetireProductRecoveryApi } from './shared/apis/retire-product-recovery.ts';
+import { retireProductRecoveryRead } from './src/api/retire-product-recovery.read.ts';
 import { retireProductUnitAction } from './src/actions/retire-product-unit.action.ts';
 import { RetireProductUnitRecoveryApi } from './shared/apis/retire-product-unit-recovery.ts';
 import { retireVariantAction } from './src/actions/retire-variant.action.ts';
 import { RetireVariantActionApi } from './shared/apis/retire-variant-action.ts';
-import { retireVariantRecoveryRead } from './src/api/retire-variant-recovery.read.ts';
 import { RetireVariantRecoveryApi } from './shared/apis/retire-variant-recovery.ts';
+import { retireVariantRecoveryRead } from './src/api/retire-variant-recovery.read.ts';
 import { reviseAttributeDefinitionAction } from './src/actions/revise-attribute-definition.action.ts';
 import { ReviseAttributeDefinitionRecoveryApi } from './shared/apis/revise-attribute-definition-recovery.ts';
 import { reviseConfigurationUnitAction } from './src/actions/revise-configuration-unit.action.ts';
@@ -331,6 +334,7 @@ import { SetProductAttributeValuesRecoveryApi } from './shared/apis/set-product-
 import { setProductBrandAction } from './src/actions/set-product-brand.action.ts';
 import { SetProductBrandRecoveryApi } from './shared/apis/set-product-brand-recovery.ts';
 import { setProductCategoryAssignmentsAction } from './src/actions/set-product-category-assignments.action.ts';
+import { SetProductCategoryAssignmentsActionApi } from './shared/apis/set-product-category-assignments-action.ts';
 import { SetProductCategoryAssignmentsRecoveryApi } from './shared/apis/set-product-category-assignments-recovery.ts';
 import { setProductCategoryAssignmentsRecoveryRead } from './src/api/set-product-category-assignments-recovery.read.ts';
 import { setProductLocalizedFactsAction } from './src/actions/set-product-localized-facts.action.ts';
@@ -580,6 +584,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'gtin-current': GtinCurrentApi,
       'gtin-history': GtinHistoryApi,
       'guest-product-classification': GuestProductClassificationApi,
+      'historical-selection-equivalence': HistoricalSelectionEquivalenceApi,
       'import-source-assertion-recovery': ImportSourceAssertionRecoveryApi,
       'list-product-categories': ListProductCategoriesApi,
       'list-products': ListProductsApi,
@@ -766,6 +771,16 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'attribute-definition-detail',
         operationKey: 'attributeDefinitionDetail.execute',
         registration: attributeDefinitionDetailRead,
+      },
+      {
+        apiKey: 'assortment-selection-assessment-v1',
+        operationKey: 'assortmentSelectionAssessmentV1.execute',
+        registration: assortmentSelectionAssessmentV1Read,
+      },
+      {
+        apiKey: 'assortment-set-composition-v1',
+        operationKey: 'assortmentSetCompositionV1.execute',
+        registration: assortmentSetCompositionV1Read,
       },
       {
         apiKey: 'bind-initial-variant-source-action',
@@ -973,6 +988,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'guest-product-classification',
         operationKey: 'guestProductClassification.execute',
         registration: guestProductClassificationRead,
+      },
+      {
+        apiKey: 'historical-selection-equivalence',
+        operationKey: 'historicalSelectionEquivalence.execute',
+        registration: historicalSelectionEquivalenceRead,
       },
       {
         apiKey: 'list-product-categories',
@@ -1338,6 +1358,8 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     assortmentProductClassificationV1Read,
     assortmentProductCurrentRead,
     attributeDefinitionDetailRead,
+    assortmentSelectionAssessmentV1Read,
+    assortmentSetCompositionV1Read,
     bindInitialVariantSourceRecoveryRead,
     catalogCategorySourceRead,
     catalogDocumentCurrentRead,
@@ -1369,6 +1391,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     gtinCurrentRead,
     counterpartyClassificationFenceRead,
     guestProductClassificationRead,
+    historicalSelectionEquivalenceRead,
     listProductCategoriesRead,
     listProductsRead,
     manufacturerRelationCurrentRead,
@@ -1386,8 +1409,8 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     reactivateProductCategoryRecoveryRead,
     reactivateProductRecoveryRead,
     reactivateVariantRecoveryRead,
-    removeVariantLocalizedFactsRecoveryRead,
     removeProductCategoryAssignmentRecoveryRead,
+    removeVariantLocalizedFactsRecoveryRead,
     renameProductCategoryRecoveryRead,
     selectionEvidenceRead,
     selectionStockMeaningRead,

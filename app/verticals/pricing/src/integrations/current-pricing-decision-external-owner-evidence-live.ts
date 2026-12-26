@@ -1,3 +1,5 @@
+import { executePriceGroupResolution } from './purchase-price-group-resolution.ts';
+import type { PriceGroupClientFailure } from './purchase-price-group-resolution.ts';
 import type { PricingPurposeEquivalenceRequest } from '@app/catalog/api/pricing-purpose-equivalence';
 import {
   PricingPurposeEquivalenceAnswerSchema,
@@ -13,7 +15,6 @@ import {
   CustomerPriceGroupResolutionRequestSchema,
   CustomerPriceGroupResolutionResponseSchema,
 } from '@app/commerce-customer-context/api/customer-price-group-resolution';
-import { executeCustomerPriceGroupResolutionWithAuthorization } from '@app/commerce-customer-context/api/customer-price-group-resolution/client';
 import type {
   PricingCurrentMarketEvidenceRequest,
   PricingCurrentMarketEvidenceResponse,
@@ -118,15 +119,12 @@ type MarketExecutor = (
   options: { readonly baseUrl: URL; readonly compositionRevision: string },
 ) => Effect.Effect<unknown, MarketClientFailure>;
 
-type CustomerClientEffect = ReturnType<typeof executeCustomerPriceGroupResolutionWithAuthorization>;
-type CustomerClientFailure =
-  CustomerClientEffect extends Effect.Effect<unknown, infer Failure, unknown> ? Failure : never;
 type CustomerExecutor = (
   payload: CustomerPriceGroupResolutionRequest,
   credential: Redacted.Redacted,
   correlation: string,
   options: { readonly baseUrl: URL; readonly compositionRevision: string },
-) => Effect.Effect<unknown, CustomerClientFailure>;
+) => Effect.Effect<unknown, PriceGroupClientFailure>;
 
 interface LiveDependencies {
   readonly applicationComposition?: ActiveApplicationCompositionServiceContract;
@@ -152,8 +150,7 @@ export const executeMarket: MarketExecutor = (payload, credential, correlation, 
   executePricingCurrentMarketEvidenceWithAuthorization(payload, Redacted.value(credential), correlation, options).pipe(
     Effect.flatMap(Schema.encodeEffect(PricingCurrentMarketEvidenceResponseSchema)),
   );
-export const executeCustomer: CustomerExecutor = (payload, credential, correlation, options) =>
-  executeCustomerPriceGroupResolutionWithAuthorization(payload, Redacted.value(credential), correlation, options);
+export const executeCustomer: CustomerExecutor = executePriceGroupResolution;
 
 const failed = (
   kind: CurrentPricingDecisionOwnerReadFailureType['kind'],

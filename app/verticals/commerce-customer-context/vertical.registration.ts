@@ -91,9 +91,11 @@ import { grantRetailPortalPermissionAction } from './src/actions/grant-retail-po
 import { guestDiscoverySliceBasisRead } from './src/api/guest-discovery-slice-basis.read.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
 import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-discovery-context.read.ts';
+import { inventoryQualifiedContextRead } from './src/api/inventory-qualified-context.read.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { issueGuestSessionAction } from './src/actions/issue-guest-session.action.ts';
 import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
+import { issuePurchasePurposeContextRead } from './src/api/issue-purchase-purpose-context.read.ts';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { marketBootstrapResolutionRead } from './src/api/market-bootstrap-resolution.read.ts';
 import { marketRetirementReservationRecoveryRead } from './src/api/market-retirement-reservation-recovery.read.ts';
@@ -118,8 +120,11 @@ import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purcha
 import { privacyRetentionObligationsRead } from './src/api/privacy-retention-obligations.read.ts';
 import { publicMinimumQuantityRead } from './src/api/public-minimum-quantity.read.ts';
 import { purchaseCurrencyResolutionRead } from './src/api/purchase-currency-resolution.read.ts';
+import { purchaseCustomerGroupMembershipSetRead } from './src/api/purchase-customer-group-membership-set.read.ts';
 import { purchaseLimitEvaluationRead } from './src/api/purchase-limit-evaluation.read.ts';
 import { purchaseLimitPolicyReadRead } from './src/api/purchase-limit-policy-read.read.ts';
+import { purchasePriceGroupResolutionRead } from './src/api/purchase-price-group-resolution.read.ts';
+import { purchasePurposePurchasingContextRead } from './src/api/purchase-purpose-purchasing-context.read.ts';
 import { purchasingContextResolutionRead } from './src/api/purchasing-context-resolution.read.ts';
 import { reactivateCustomerGroupAction } from './src/actions/reactivate-customer-group.action.ts';
 import { reactivateCustomerProfileAction } from './src/actions/reactivate-customer-profile.action.ts';
@@ -179,7 +184,11 @@ import { terminatePortalEnrollmentAction } from './src/actions/terminate-portal-
 import { triggerPurchaseApprovalAction } from './src/actions/trigger-purchase-approval.action.ts';
 import { updateCustomerGroupAction } from './src/actions/update-customer-group.action.ts';
 import { updateSavedAddressAction } from './src/actions/update-saved-address.action.ts';
+import { verifyCurrencyEvidenceRead } from './src/api/verify-currency-evidence.read.ts';
 import { verifyEffectiveCustomerGroupMembershipSetV1Read } from './src/api/verify-effective-customer-group-membership-set-v1.read.ts';
+import { verifyPaymentTermsEvidenceRead } from './src/api/verify-payment-terms-evidence.read.ts';
+import { verifyPurchasePurposeContextRead } from './src/api/verify-purchase-purpose-context.read.ts';
+import { verifyQuantityEvidenceRead } from './src/api/verify-quantity-evidence.read.ts';
 import { verifyRetailPurchasingSubjectCurrentV1Read } from './src/api/verify-retail-purchasing-subject-current-v1.read.ts';
 // </generated-module-registration-imports>
 /* jscpd:ignore-end */
@@ -344,7 +353,11 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'guest-payment-terms-resolution': () => import('./src/api/guest-payment-terms-resolution-client.ts'),
       'guest-storefront-discovery-context': () =>
         import('@app/commerce-customer-context-contracts/guest-storefront-discovery-context/client'),
+      'inventory-qualified-context': () =>
+        import('@app/commerce-customer-context-contracts/inventory-qualified-context/client'),
       'invoice-recipient-resolution': () => import('./src/api/invoice-recipient-resolution-client.ts'),
+      'issue-purchase-purpose-context': () =>
+        import('@app/commerce-customer-context-contracts/issue-purchase-purpose-context/client'),
       'issue-storefront-discovery-proof': () =>
         import('@app/commerce-customer-context-contracts/issue-storefront-discovery-proof/client'),
       'market-affected-use-assessment': () =>
@@ -377,9 +390,13 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
         import('@app/commerce-customer-context-contracts/public-minimum-quantity/client'),
       'purchase-currency-policy-current': () => import('./src/api/purchase-currency-policy-current-client.ts'),
       'purchase-currency-resolution': () => import('./src/api/purchase-currency-resolution-client.ts'),
+      'purchase-customer-group-membership-set': () =>
+        import('./src/api/purchase-customer-group-membership-set-client.ts'),
       'purchase-limit-evaluation': () => import('./src/api/purchase-limit-evaluation-client.ts'),
       'purchase-limit-policy-read': () => import('./src/api/purchase-limit-policy-read-client.ts'),
+      'purchase-price-group-resolution': () => import('./src/api/purchase-price-group-resolution-client.ts'),
       'purchase-proposal-basis': () => import('./src/api/purchase-proposal-basis-client.ts'),
+      'purchase-purpose-purchasing-context': () => import('./src/api/purchase-purpose-purchasing-context-client.ts'),
       'purchasing-context-resolution': () =>
         import('@app/commerce-customer-context-contracts/purchasing-context-resolution/client'),
       'repeat-order-preparation': () => import('./src/api/repeat-order-preparation-client.ts'),
@@ -401,8 +418,16 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
         import('@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context/client'),
       'source-profile-subject': () => import('./src/api/source-profile-subject-client.ts'),
       'storefront-purchasing-context': () => import('./src/api/storefront-purchasing-context-client.ts'),
+      'verify-currency-evidence': () =>
+        import('@app/commerce-customer-context-contracts/verify-currency-evidence/client'),
       'verify-effective-customer-group-membership-set-v1': () =>
         import('./src/api/verify-effective-customer-group-membership-set-v1-client.ts'),
+      'verify-payment-terms-evidence': () =>
+        import('@app/commerce-customer-context-contracts/verify-payment-terms-evidence/client'),
+      'verify-purchase-purpose-context': () =>
+        import('@app/commerce-customer-context-contracts/verify-purchase-purpose-context/client'),
+      'verify-quantity-evidence': () =>
+        import('@app/commerce-customer-context-contracts/verify-quantity-evidence/client'),
       'verify-retail-purchasing-subject-current-v1': () =>
         import('./src/api/verify-retail-purchasing-subject-current-v1-client.ts'),
       // </generated-module-registration-apis>
@@ -493,8 +518,10 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     guestDiscoverySliceBasisRead,
     guestPaymentTermsResolutionRead,
     guestStorefrontDiscoveryContextRead,
+    inventoryQualifiedContextRead,
     invoiceRecipientResolutionRead,
     issueStorefrontDiscoveryProofRead,
+    issuePurchasePurposeContextRead,
     marketAffectedUseAssessmentRead,
     marketBootstrapResolutionRead,
     marketRetirementReservationRecoveryRead,
@@ -511,6 +538,9 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     privacyRetentionObligationsRead,
     publicMinimumQuantityRead,
     purchaseCurrencyResolutionRead,
+    purchaseCustomerGroupMembershipSetRead,
+    purchasePriceGroupResolutionRead,
+    purchasePurposePurchasingContextRead,
     purchasingContextResolutionRead,
     retailConsentBindingRead,
     retailPortalPermissionStatesRead,
@@ -519,7 +549,11 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     signedInStorefrontDiscoveryContextRead,
     sourceProfileSubjectRead,
     storefrontPurchasingContextRead,
+    verifyCurrencyEvidenceRead,
     verifyEffectiveCustomerGroupMembershipSetV1Read,
+    verifyPaymentTermsEvidenceRead,
+    verifyPurchasePurposeContextRead,
+    verifyQuantityEvidenceRead,
     // </generated-module-registration-reads>
   ],
 });

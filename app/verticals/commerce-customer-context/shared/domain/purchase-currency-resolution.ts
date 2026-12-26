@@ -1,3 +1,4 @@
+import { CurrencyEvidenceSchema } from '@app/commerce-customer-context-contracts/domain/purchase-candidate-evidence';
 import { CurrentSupportedCurrenciesSuccessSchema } from '@app/pricing-contracts/current-supported-currencies';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import { DateTime, Schema } from 'effect';
@@ -16,6 +17,11 @@ const ChannelIdSchema = StableReferenceSchema.pipe(
   Schema.decodeTo(Schema.String),
 );
 const CartIdSchema = StableReferenceSchema.pipe(Schema.brand('PurchaseCurrencyCartId'), Schema.decodeTo(Schema.String));
+/** The digest of the exact pre-write purchase candidate a purchase-purpose context is bound to (#1930, #1959). */
+const CandidateDigestSchema = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)).pipe(
+  Schema.brand('PurchaseCurrencyCandidateDigest'),
+  Schema.decodeTo(Schema.String),
+);
 const GuestEvidenceRefSchema = StableReferenceSchema.pipe(
   Schema.brand('PurchaseCurrencyGuestEvidenceRef'),
   Schema.decodeTo(Schema.String),
@@ -40,7 +46,11 @@ const TenantIdSchema = StableReferenceSchema.pipe(
   Schema.brand('PurchaseCurrencyTenantId'),
   Schema.decodeTo(Schema.String),
 );
-const ContextRevisionSchema = StableReferenceSchema.pipe(
+/**
+ * A Cart's revision is short; the revision of a candidate is the purchase-purpose context reference of #1930, which is
+ * bounded at 1500 characters by its contract and is longer than 300 for a Retail or Counterparty holder.
+ */
+const ContextRevisionSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1500)).pipe(
   Schema.brand('PurchaseCurrencyContextRevision'),
   Schema.decodeTo(Schema.String),
 );
@@ -67,7 +77,12 @@ export const PurchaseCurrencyResolutionRequestSchema = Schema.Struct({
   contextRevision: ContextRevisionSchema,
   explicitChoice: Schema.optionalKey(CurrencyCodeSchema),
   purchasingContext: Schema.Struct({
-    cartId: CartIdSchema,
+    /** An existing Cart, or: */
+    cartId: Schema.optionalKey(CartIdSchema),
+    /** the exact candidate of a first insert, before any Cart exists. Exactly one of the two names the purchase. */
+    candidateDigest: Schema.optionalKey(CandidateDigestSchema),
+    /** The operation that candidate's context was issued for; absent means `PREPARE`. */
+    candidateOperation: Schema.optionalKey(Schema.Literals(['READ', 'PREPARE'])),
     channelId: ChannelIdSchema,
     marketId: MarketIdSchema,
     sellingLegalEntityId: SellingLegalEntityIdSchema,
@@ -77,6 +92,11 @@ export const PurchaseCurrencyResolutionRequestSchema = Schema.Struct({
   requestedAt: ProfileInstantSchema,
   subject: PurchaseCurrencySubjectSchema,
 }).check(
+  Schema.makeFilter(({ purchasingContext }) =>
+    (purchasingContext.cartId === undefined) === (purchasingContext.candidateDigest === undefined)
+      ? 'A purchasing context names exactly one of an existing Cart and a pre-write candidate'
+      : undefined,
+  ),
   Schema.makeFilter(({ purchasingContext, subject }) =>
     subject.kind === 'GUEST' ||
     (subject.profileRef.tenantId === purchasingContext.tenantId &&
@@ -213,6 +233,8 @@ const resolutionEvidenceFields = {
 const PurchaseCurrencySourceSchema = Schema.Literals(['EXPLICIT_CHOICE', 'POLICY_DEFAULT']);
 
 export const PurchaseCurrencyResolvedSchema = Schema.TaggedStruct('PURCHASE_CURRENCY_RESOLVED', {
+  /** Candidate-bound evidence of this answer, present only for a candidate-bound resolution (#1959). */
+  candidateEvidence: Schema.optionalKey(CurrencyEvidenceSchema),
   currencyCode: CurrencyCodeSchema,
   evidence: Schema.Struct({
     ...resolutionEvidenceFields,
@@ -241,7 +263,7 @@ export const PurchaseCurrencyResolutionFailureSchema = Schema.Union([
 ]);
 export type PurchaseCurrencyResolutionFailure = typeof PurchaseCurrencyResolutionFailureSchema.Type;
 
-const PurchaseCurrencyResolutionOutcomeSchema = Schema.Union([
+export const PurchaseCurrencyResolutionOutcomeSchema = Schema.Union([
   PurchaseCurrencyResolvedSchema,
   PurchaseCurrencyResolutionFailureSchema,
 ]);

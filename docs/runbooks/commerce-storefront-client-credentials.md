@@ -468,6 +468,31 @@ permissions. On B2C, Full Search and suggestions remain Guest-only; a company's 
    with Current prices. Verify the pre-tax display amounts against each exact Variant, package and Unit.
    Never retry a refusal as Guest or interpret a missing amount as zero.
 
+### Cart: the customer's own first hop at four owners
+
+A signed-in Cart request (read, checkout entry and every change) asks Assortment, Availability, Pricing and TAX once each
+for an admission of the candidate (`admit-purchase-candidate`, E29 Q2) with a fresh credential of **the customer**, issued
+from the same verified Customer Session for that owner's audience. The owner records who asked about which candidate and
+context for 300 seconds and relays nothing; its fact-finding Read then answers the storefront workload only for a customer it
+admitted itself. A Guest makes none of these calls.
+
+The Shell issues that credential only on the storefront's own `gateway-context` entry for the owner's audience, so the
+operator adds one entry per audience next to those of Customer Context and the Cart:
+
+| `targetAudience` | Why                                                 |
+| ---------------- | --------------------------------------------------- |
+| `assortment`     | the customer's admission of the candidate           |
+| `availability`   | the customer's admission of the candidate           |
+| `pricing`        | the customer's admission of the candidate           |
+| `tax`            | the customer's admission of the candidate           |
+
+Each entry has the shape of the Customer Context entry above, with that audience as `targetAudience`. **No
+`delegation-revalidate` entry belongs to these four:** the customer's credential is never relayed from the edge to a second
+module, so the Shell refuses a relay of it toward Customer Context or any other owner. Without an entry the Cart answers the
+owner's refusal as an unavailable owner and changes nothing. Beside the entries, each of the four owners registers the
+Commerce portal namespace for its own audience in its release, and the signed-in routes of the Cart each allow four more
+`maxOwnerAttempts` than before (for example `cart-changes.add` 81 and `carts.read` 79 at the minimum; `app/.env.example` states every key).
+
 ### Repeated changes
 
 A change that got no answer is repeated with the same `Idempotency-Key`; before each saved address and
@@ -810,6 +835,28 @@ the Counterparty's company. Beside the list above:
 Without the entry the Shell refuses the relay, Customer Context cannot ask Party Registry, and a create
 or a new delivery answers `503` `ACTION_SERVICE_UNAVAILABLE`. Removing the entry switches the relay off
 again and leaves Pricing's entries as they are.
+
+### Cart: a signed-in customer's Voucher choice at Promotion (default off)
+
+A signed-in customer's typed Voucher Code, and any Voucher choice a signed-in Cart holds, is refused (403
+`ACTION_PERMISSION_DENIED`) before any owner is asked unless the operator switched it on. It is off until the owner and security
+review of Promotion's three admissions (the customer's own `admit-purchase-candidate`, the storefront workload's
+`confirm-voucher-choices` and the narrowed `verify-promotion-proof`) is recorded on the issue. To switch it on, in this order:
+
+1. The storefront's own `gateway-context` entry with `"targetAudience": "promotion"`, beside the entries above (Promotion is
+   installed beside Pricing; its module credential and entry in `ONTOS_GATEWAY_MODULE_BINDINGS` are those it already needs to
+   ask Customer Context to verify a purchase-purpose context). The one entry serves the storefront workload's credential and the
+   customer's own, as for the four owners above. **No `delegation-revalidate` entry belongs to it:** the customer's credential is
+   never relayed from the edge to a second module, and the Pricing to Promotion entry (`"sourceAudience": "pricing"`) is not
+   used for a Voucher and is not widened.
+2. The capability `commerce.promotion.admit-purchase-candidate.read` granted to the shop customers who may use a Voucher, the
+   customer's own first hop; without it Promotion answers 403 `deny.insufficient_grant`, stores nothing and the Cart refuses.
+3. `ONTOS_STOREFRONT_SIGNED_IN_VOUCHERS=true` on the edge (see [Deployment](../../app/docs/architecture/DEPLOYMENT.md)), and the
+   route limits raised as stated there.
+
+Removing the switch (or the entry, or the capability) returns the refusal at once and changes nothing already held. A Guest is
+not affected by any of the three. Until the monetary basis a Voucher needs has an owner (the B2C GROSS basis and the B2B basis
+facts), Promotion answers a held Voucher with the class `PROMOTION_BASIS_MISSING`, which is not an outage.
 
 ### Own Consent: Privacy to Customer Context
 

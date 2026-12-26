@@ -54,6 +54,7 @@ import {
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
+import { admitPurchaseCandidateReadApiLive } from './admit-purchase-candidate-read-server.ts';
 import { commercialFeeDefinitionReadApiLive } from './commercial-fee-definition-read-server.ts';
 import { commercialFeeResultLookupReadApiLive } from './commercial-fee-result-lookup-read-server.ts';
 import { commercialFeeScheduleReadApiLive } from './commercial-fee-schedule-read-server.ts';
@@ -83,6 +84,8 @@ import { priceResultLookupReadApiLive } from './price-result-lookup-read-server.
 import { priceScheduleReadApiLive } from './price-schedule-read-server.ts';
 import { priceSourceResultLookupReadApiLive } from './price-source-result-lookup-read-server.ts';
 import { publicOfferPriceReadApiLive } from './public-offer-price-read-server.ts';
+import { purchasePurposePricingReadApiLive } from './purchase-purpose-pricing-read-server.ts';
+import { purchasePurposePricingVerificationReadApiLive } from './purchase-purpose-pricing-verification-read-server.ts';
 import { quantityTierResultLookupReadApiLive } from './quantity-tier-result-lookup-read-server.ts';
 import { quotationResultLookupReadApiLive } from './quotation-result-lookup-read-server.ts';
 import { quotationVerificationReadApiLive } from './quotation-verification-read-server.ts';
@@ -206,6 +209,7 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
   pricingReadinessLayer,
   manageExternalPriceSourcePolicyCommitApiLive.pipe(Layer.provide(governedActionRuntimeLive)),
   // <generated-governed-http-handler-layers>
+  admitPurchaseCandidateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   commercialFeeDefinitionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   commercialFeeResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   commercialFeeScheduleReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -247,6 +251,20 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
   priceScheduleReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   priceSourceResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   publicOfferPriceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  purchasePurposePricingReadApiLive.pipe(
+    GovernedReadLayer.provide(governedReadRuntimeLive),
+    Layer.provide(currentPricingDecisionEvaluationFactoryLive),
+    Layer.provide(pricingOrdinaryCurrentPublicationLive),
+    Layer.provide(pricingCurrentDecisionOwnerFinalFenceGatewaysLive),
+    Layer.provide(currentPricingDecisionCustomerContextIssuerLive),
+  ),
+  purchasePurposePricingVerificationReadApiLive.pipe(
+    GovernedReadLayer.provide(governedReadRuntimeLive),
+    Layer.provide(currentPricingDecisionEvaluationFactoryLive),
+    Layer.provide(pricingOrdinaryCurrentPublicationLive),
+    Layer.provide(pricingCurrentDecisionOwnerFinalFenceGatewaysLive),
+    Layer.provide(currentPricingDecisionCustomerContextIssuerLive),
+  ),
   quantityTierResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   quotationResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   quotationVerificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

@@ -1,7 +1,7 @@
 import type { OperationalScope } from '@app/core-runtime';
 import type { RetailDiscoveryProofRequest } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
 import { Effect, Option } from 'effect';
-import { restrictionsAdmitMarket } from '../api/customer-purchasing-context.read.ts';
+import { restrictionsAdmitMarket } from './market-subject-restrictions.service.ts';
 import { readCurrentMarketSubjectRestrictionsFromServices } from '../api/market-subject-restrictions-current.read.ts';
 import { profilePersistenceServicesForTransaction } from '../persistence/profile-persistence.ts';
 import type { ProfileScopedRoutineInvoker } from '../persistence/profile-persistence.ts';

@@ -12,6 +12,7 @@ import type { ActionCoreError } from '../../src/actions/errors.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { ActionProposalAcceptedSchema } from '../../src/actions/proposal-accepted.ts';
 import type { ActionProposalAccepted } from '../../src/actions/proposal-accepted.ts';
+import { requestIdentityOf } from '../../src/actions/request-identity.ts';
 import { ActionRuntime } from '../../src/actions/runtime.ts';
 import type { ActionRuntimeService } from '../../src/actions/runtime.ts';
 import {
@@ -680,5 +681,40 @@ it.effect('answers a same-key HTTP retry with the original success reply', () =>
     expect(replays).toEqual([invocationId]);
     expect(executions).toBe(1);
     expect(harness.snapshot().committed).toHaveLength(1);
+  }),
+);
+
+it.effect('hands the runtime the payload as sent and hashes only the request identity the Action declares', () =>
+  Effect.gen(function* handsRealPayload() {
+    const proofed = Schema.Struct({ intent: Schema.String, proof: Schema.String }).annotate({
+      'ontos/action-request-identity': [{ path: ['proof'], value: 'constant' }],
+    });
+    const proofedRegistration = defineAction({ ...registration.descriptor, payloadSchema: proofed }, () =>
+      Effect.succeed(BusinessResultSchema.make({})),
+    );
+    const seen: unknown[] = [];
+    const runtime: ActionRuntimeService = {
+      resolveActionCommit: () => Effect.die('Action commit recovery is outside the runner fixture'),
+      runAction: (input) => {
+        seen.push(input.payload);
+        return Effect.succeed(BusinessResultSchema.make({}));
+      },
+    };
+    yield* runGovernedActionHttp({
+      endpointHeaders: { idempotencyKey: 'key-identity', traceId: 'trace-identity' },
+      internalProblem: () => internalProblem,
+      invalidCorrelationProblem: () => invalidProblem,
+      mapError: () => internalProblem,
+      payload: { intent: 'add', proof: 'the-real-receipt' },
+      principal: { authenticate: () => Effect.succeed(principal) },
+      registration: proofedRegistration,
+      requestHeaders: { authorization: authorization(), 'x-correlation-id': 'correlation-identity' },
+    }).pipe(Effect.provideService(ActionRuntime, runtime));
+    expect(seen).toEqual([{ intent: 'add', proof: 'the-real-receipt' }]);
+    const identity = (proof: string, intent = 'add') =>
+      requestIdentityOf(proofedRegistration.descriptor.payloadSchema, { intent, proof });
+    expect(identity('one')).toEqual(identity('two'));
+    expect(identity('one', 'remove')).not.toEqual(identity('one'));
+    expect(requestIdentityOf(registration.descriptor.payloadSchema, { a: 1 })).toEqual({ a: 1 });
   }),
 );

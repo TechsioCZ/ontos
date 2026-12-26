@@ -114,7 +114,11 @@
       "tasks": [
         "root:scripts/integration/commerce-search-discovery-layering.test.mts",
         "whole:storefront-sitemap",
-        "./apps/shell-super-app#7/26"
+        "./apps/shell-super-app#1/42",
+        "./apps/shell-super-app#11/42",
+        "./apps/shell-super-app#21/42",
+        "./apps/shell-super-app#31/42",
+        "./apps/shell-super-app#41/42"
       ]
     },
     {
@@ -123,9 +127,11 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#1/26",
-        "./apps/shell-super-app#26/26",
-        "./apps/shell-super-app#3/26"
+        "./apps/shell-super-app#2/42",
+        "./apps/shell-super-app#12/42",
+        "./apps/shell-super-app#22/42",
+        "./apps/shell-super-app#32/42",
+        "./apps/shell-super-app#42/42"
       ]
     },
     {
@@ -134,9 +140,10 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#16/26",
-        "./apps/shell-super-app#12/26",
-        "./apps/shell-super-app#20/26"
+        "./apps/shell-super-app#3/42",
+        "./apps/shell-super-app#13/42",
+        "./apps/shell-super-app#23/42",
+        "./apps/shell-super-app#33/42"
       ]
     },
     {
@@ -146,8 +153,10 @@
       "lanes": 2,
       "tasks": [
         "whole:storefront-price-availability",
-        "./apps/shell-super-app#6/26",
-        "./apps/shell-super-app#25/26"
+        "./apps/shell-super-app#4/42",
+        "./apps/shell-super-app#14/42",
+        "./apps/shell-super-app#24/42",
+        "./apps/shell-super-app#34/42"
       ]
     },
     {
@@ -157,8 +166,10 @@
       "lanes": 2,
       "tasks": [
         "whole:storefront-price-markets",
-        "./apps/shell-super-app#22/26",
-        "./apps/shell-super-app#23/26"
+        "./apps/shell-super-app#5/42",
+        "./apps/shell-super-app#15/42",
+        "./apps/shell-super-app#25/42",
+        "./apps/shell-super-app#35/42"
       ]
     },
     {
@@ -168,8 +179,10 @@
       "lanes": 2,
       "tasks": [
         "whole:storefront-price-outcomes",
-        "./apps/shell-super-app#11/26",
-        "./apps/shell-super-app#2/26"
+        "./apps/shell-super-app#6/42",
+        "./apps/shell-super-app#16/42",
+        "./apps/shell-super-app#26/42",
+        "./apps/shell-super-app#36/42"
       ]
     },
     {
@@ -178,9 +191,10 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#10/26",
-        "./apps/shell-super-app#5/26",
-        "./apps/shell-super-app#19/26"
+        "./apps/shell-super-app#7/42",
+        "./apps/shell-super-app#17/42",
+        "./apps/shell-super-app#27/42",
+        "./apps/shell-super-app#37/42"
       ]
     },
     {
@@ -190,9 +204,10 @@
       "lanes": 2,
       "tasks": [
         "root:scripts/integration/commerce-search-discovery-links-units.test.mts",
-        "./apps/shell-super-app#21/26",
-        "./apps/shell-super-app#9/26",
-        "./apps/shell-super-app#18/26"
+        "./apps/shell-super-app#8/42",
+        "./apps/shell-super-app#18/42",
+        "./apps/shell-super-app#28/42",
+        "./apps/shell-super-app#38/42"
       ]
     },
     {
@@ -201,9 +216,10 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#14/26",
-        "./apps/shell-super-app#4/26",
-        "./apps/shell-super-app#13/26"
+        "./apps/shell-super-app#9/42",
+        "./apps/shell-super-app#19/42",
+        "./apps/shell-super-app#29/42",
+        "./apps/shell-super-app#39/42"
       ]
     },
     {
@@ -213,10 +229,10 @@
       "lanes": 2,
       "tasks": [
         "root:scripts/integration/commerce-search-discovery-notices.test.mts",
-        "./apps/shell-super-app#17/26",
-        "./apps/shell-super-app#24/26",
-        "./apps/shell-super-app#15/26",
-        "./apps/shell-super-app#8/26"
+        "./apps/shell-super-app#10/42",
+        "./apps/shell-super-app#20/42",
+        "./apps/shell-super-app#30/42",
+        "./apps/shell-super-app#40/42"
       ]
     },
     {
@@ -484,6 +500,7 @@
       "lanes": 2,
       "tasks": [
         "./verticals/communications",
+        "./verticals/availability",
         "root:scripts/integration/privacy-completion-publication.test.mts",
         "./verticals/payment#1/4",
         "./verticals/storefront-registry#1/1",
@@ -543,6 +560,7 @@
         "./verticals/privacy#3/8",
         "./verticals/privacy#2/8",
         "./verticals/commerce-search",
+        "./verticals/commerce-cart",
         "./verticals/assortment#1/4",
         "./verticals/projects#1/1"
       ]

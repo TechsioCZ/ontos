@@ -1,8 +1,8 @@
 import { DateTime, Schema } from 'effect';
 
-import { BoundedIdentifierSchema } from './tax-domain-primitives.ts';
-import { TaxOutcomeSuccessSchema } from './tax-outcome.ts';
-import { OrderCommitmentTimeSchema } from './tax-time.ts';
+import { BoundedIdentifierSchema } from '@app/tax-contracts/domain/tax-kernel/tax-domain-primitives';
+import { TaxOutcomeSuccessSchema } from '@app/tax-contracts/domain/tax-kernel/tax-outcome';
+import { OrderCommitmentTimeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 
 /**
  * The Authoritative Original Accepted Record whose recorded Tax is the return baseline. For an invoiced sale, the

@@ -44,9 +44,11 @@ import {
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
+import { admitPurchaseCandidateReadApiLive } from './admit-purchase-candidate-read-server.ts';
 import { currentAvailabilityReadApiLive } from './current-availability-read-server.ts';
 import { publicationAvailabilityReadApiLive } from './publication-availability-read-server.ts';
 import { currentAvailabilitySetReadApiLive } from './current-availability-set-read-server.ts';
+import { verifyCartAvailabilityEvidenceReadApiLive } from './verify-cart-availability-evidence-read-server.ts';
 // </generated-governed-http-handler-imports>
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -166,9 +168,11 @@ export const makeAvailabilityApiRuntime = (
   const apiHandlersLive = Layer.mergeAll(
     availabilityReadinessLayer,
     // <generated-governed-http-handler-layers>
+    admitPurchaseCandidateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     currentAvailabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     publicationAvailabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     currentAvailabilitySetReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    verifyCartAvailabilityEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(Layer.provide(Layer.mergeAll(GovernedActionPrincipalVerifierLive, gatewayAssertionRedemption)));
 

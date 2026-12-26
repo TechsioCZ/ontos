@@ -10,12 +10,12 @@ import type { SellerVatRegimeAtInstantResponse } from '../../shared/apis/seller-
 import {
   NonNegativeTaxExactRationalSchema,
   taxExactRationalFromDecimal,
-} from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import {
   publishedTaxAmountRoundedHalfUp,
   sumTaxMonetaryAmounts,
-} from '../../shared/domain/tax-kernel/tax-monetary-amount.ts';
-import { TaxRelevantTimeSchema } from '../../shared/domain/tax-kernel/tax-time.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-monetary-amount';
+import { TaxRelevantTimeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 import { requireLaunchCurrency } from '../domain/launch-coverage.ts';
 import {
   LAUNCH_TAX_CATEGORY_FACT_KIND,

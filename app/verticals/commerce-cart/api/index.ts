@@ -3,6 +3,7 @@ import { commerceCartRegistration } from '../vertical.registration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
+import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
 
 import { commerceCartApi, commerceCartOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
@@ -12,6 +13,7 @@ import {
 } from '../shared/ultramodern-build.ts';
 
 import {
+  ActionCommitLookupLive as GovernedActionCommitLookupLive,
   ContextAccessLive as GovernedContextAccessLive,
   CoreDatabasePool,
   DATABASE_POOLS,
@@ -36,7 +38,7 @@ import { ActiveApplicationCompositionSourceLive as GovernedApplicationCompositio
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
-import { CartOwnerAuthorizationOverlayLive } from '../src/policies/cart-draft-authority.policy.ts';
+import { CartOwnerAuthorizationOverlayLive } from '../src/policies/cart-owner-authorization-overlay-live.ts';
 
 import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { FetchHttpClient as GovernedFetchHttpClient } from 'effect/http';
@@ -51,16 +53,34 @@ import {
 
 // <generated-governed-http-handler-imports>
 import { cartDeliveryBasisReadApiLive } from './cart-delivery-basis-read-server.ts';
+import { addCartItemActionApiLive } from './add-cart-item-action-server.ts';
+import { cartDiagnosticsReadApiLive } from './cart-diagnostics-read-server.ts';
+import { changeCartChoiceActionApiLive } from './change-cart-choice-action-server.ts';
+import { changeCartItemActionApiLive } from './change-cart-item-action-server.ts';
+import { cartChangeCommitReadApiLive } from './cart-change-commit-read-server.ts';
+import { checkoutEntryReadApiLive } from './checkout-entry-read-server.ts';
 import { closeCartDraftActionApiLive } from './close-cart-draft-action-server.ts';
+import { confirmCartPriceTermsActionApiLive } from './confirm-cart-price-terms-action-server.ts';
 import { createCartDraftActionApiLive } from './create-cart-draft-action-server.ts';
+import { currentCartReadApiLive } from './current-cart-read-server.ts';
+import { deliveryOfferSourceReadApiLive } from './delivery-offer-source-read-server.ts';
+import { finalCandidateOutputReadApiLive } from './final-candidate-output-read-server.ts';
 import { finalCartCandidateReadApiLive } from './final-cart-candidate-read-server.ts';
 import { finalizeCartCandidateActionApiLive } from './finalize-cart-candidate-action-server.ts';
 import { initializePopulationAuthorityActionApiLive } from './initialize-population-authority-action-server.ts';
 import { marketAffectedUseReadApiLive } from './market-affected-use-read-server.ts';
 import { openSelectionImpactBasisReadApiLive } from './open-selection-impact-basis-read-server.ts';
 import { openSelectionPopulationReadApiLive } from './open-selection-population-read-server.ts';
+import { openSelectionPopulationV2ReadApiLive } from './open-selection-population-v2-read-server.ts';
+import { orderCommitmentContextReadApiLive } from './order-commitment-context-read-server.ts';
 import { preapprovalCartObservationReadApiLive } from './preapproval-cart-observation-read-server.ts';
+import { removeCartItemActionApiLive } from './remove-cart-item-action-server.ts';
+import { repeatOrderIntoCartActionApiLive } from './repeat-order-into-cart-action-server.ts';
+import { restoreCartReadApiLive } from './restore-cart-read-server.ts';
 import { reviseCartDraftActionApiLive } from './revise-cart-draft-action-server.ts';
+import { sweepInactiveCartsActionApiLive } from './sweep-inactive-carts-action-server.ts';
+import { transferGuestCartActionApiLive } from './transfer-guest-cart-action-server.ts';
+import { verifyPurchaseCandidateReadApiLive } from './verify-purchase-candidate-read-server.ts';
 // </generated-governed-http-handler-imports>
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -112,6 +132,12 @@ const moduleCallHttpClientLive = GovernedFetchHttpClient.layer.pipe(
     GovernedReadLayer.succeed(GovernedFetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' }),
   ),
 );
+/** Reads the caller's own invocation for the `cart-change-commit` Read (#1973); it needs persistence only. */
+const governedActionCommitLookupLive = GovernedActionCommitLookupLive.pipe(
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(governedCorePersistenceLive, GovernedActionRepositoryLive)),
+  GovernedReadLayer.provide(nodeCryptoLayer),
+  GovernedReadLayer.provide(GovernedDatabaseConfigLive),
+);
 const governedReadRuntimeLive = GovernedMakeReadRuntimeLive(governedActionDeliveryUnit, commerceCartRegistration).pipe(
   GovernedReadLayer.provide(governedReadRuntimeDependenciesLive),
   GovernedReadLayer.provide(activeApplicationCompositionLive),
@@ -120,6 +146,7 @@ const governedReadRuntimeLive = GovernedMakeReadRuntimeLive(governedActionDelive
       GovernedReadLayer.provide(GovernedReadLayer.mergeAll(nodeCryptoLayer, moduleCallHttpClientLive)),
     ),
   ),
+  GovernedReadLayer.provideMerge(governedActionCommitLookupLive),
 );
 
 const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
@@ -146,8 +173,18 @@ const cartGatewayAssertionRedemptionDatabaseLive = GatewayAssertionRedemptionDat
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // <generated-governed-http-handler-layers>
   cartDeliveryBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  addCartItemActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  cartChangeCommitReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  cartDiagnosticsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  changeCartChoiceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  changeCartItemActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  checkoutEntryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   closeCartDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  confirmCartPriceTermsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createCartDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  currentCartReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  deliveryOfferSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  finalCandidateOutputReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   finalCartCandidateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   finalizeCartCandidateActionApiLive.pipe(
     GovernedReadLayer.provide(governedActionRuntimeLive),
@@ -163,8 +200,16 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   marketAffectedUseReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   openSelectionImpactBasisReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   openSelectionPopulationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  openSelectionPopulationV2ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  orderCommitmentContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   preapprovalCartObservationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  removeCartItemActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  repeatOrderIntoCartActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  restoreCartReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   reviseCartDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  sweepInactiveCartsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  transferGuestCartActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  verifyPurchaseCandidateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
@@ -223,7 +268,8 @@ const runtimeObservabilityLive = GovernedReadLayer.mergeAll(
 );
 
 const apiHandlersLive = commerceCartReadinessLayer;
-export const makeCommerceCartApiRuntime = () =>
+export const makeCommerceCartApiRuntime = (): EffectBffDefinition<typeof commerceCartApi> &
+  EffectBffRuntime<typeof commerceCartApi> =>
   assembleEffectBffRuntime({
     api: commerceCartApi,
     handlers: GovernedReadLayer.mergeAll(apiHandlersLive, governedReadApiHandlersLive).pipe(
@@ -233,6 +279,7 @@ export const makeCommerceCartApiRuntime = () =>
       GovernedReadLayer.orDie,
     ),
   });
-const apiRuntime = makeCommerceCartApiRuntime();
+const apiRuntime: EffectBffDefinition<typeof commerceCartApi> & EffectBffRuntime<typeof commerceCartApi> =
+  makeCommerceCartApiRuntime();
 
 export default apiRuntime;

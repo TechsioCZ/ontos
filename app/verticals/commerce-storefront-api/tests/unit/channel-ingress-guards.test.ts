@@ -67,6 +67,23 @@ const maximumOwnerCalls = (routeKey: string): number => {
   if (['products.b2b-price', 'products.price'].includes(routeKey)) {
     return 9;
   }
+  // A Cart request composes its holder, the Cart's current revision and the purchase-purpose context, asks every owner
+  // for its evidence of the exact candidate (Catalog, Customer Context's Quantity, Currency and Payment Terms, Assortment,
+  // Availability, Pricing) and has the Cart verify it, then decide the Checkout entry, before the Cart acts (ADR-0041).
+  // A signed-in customer also enters at each of the four owners that decide for the customer, once (E29 Q2).
+  // A signed-in candidate that holds a Voucher choice is also entered at Promotion and confirmed there (E29, #1957).
+  // A candidate that holds a Voucher choice is also asked TAX's GROSS basis between its two Pricing hops (PO decision H4).
+  // A choice route also asks Promotion which Voucher a typed code identifies (#1957).
+  if (routeKey === 'cart-changes.set-choice') {
+    return 28;
+  }
+  // A versioned change also asks the Cart whether it already recorded the very request, before it judges a repeat (#1973).
+  if (['cart-changes.change', 'cart-changes.confirm-price', 'cart-changes.remove'].includes(routeKey)) {
+    return 27;
+  }
+  if (routeKey.startsWith('carts.') || routeKey.startsWith('cart-changes.')) {
+    return 26;
+  }
   // A revocation states the grant from the owner's list before the record lookup and the Action.
   if (routeKey === 'counterparty-access-change.revoke') {
     return 5;

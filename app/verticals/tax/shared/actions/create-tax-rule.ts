@@ -1,3 +1,3 @@
-export { CreateTaxRulePayloadSchema } from './tax-governance.ts';
-export { CreateTaxRuleResultSchema } from './tax-governance.ts';
-export type { CreateTaxRulePayload } from './tax-governance.ts';
+export { CreateTaxRulePayloadSchema } from '@app/tax-contracts/actions/tax-governance';
+export { CreateTaxRuleResultSchema } from '@app/tax-contracts/actions/tax-governance';
+export type { CreateTaxRulePayload } from '@app/tax-contracts/actions/tax-governance';

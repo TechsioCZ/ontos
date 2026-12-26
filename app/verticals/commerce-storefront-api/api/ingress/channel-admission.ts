@@ -9,7 +9,7 @@ import { ByteSize, Context, Effect, Layer, Schema } from 'effect';
 import { HttpIncomingMessage } from 'effect/http';
 import type { Headers } from 'effect/http';
 
-import { channelRoutes, isChangeForm } from './channel-routes.ts';
+import { channelRoutes, isChangeForm, isGuestOrCustomerForm } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 
 /** A request refused before any owner is called; `code` is its public code. */
@@ -62,12 +62,15 @@ export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(
   if (!channels.includes(channel)) {
     return yield* reject('STOREFRONT_CHANNEL_FORBIDDEN');
   }
-  if (route.form === 'publicRead' && storefrontAcceptsGuestSession(route.ownerCalls, channels)) {
-    const guestSessionRef = yield* admitGuestSession(headers[storefrontHeaderNames.guestSession]);
-    return guestSessionRef === undefined ? { channel } : { channel, guestSessionRef };
-  }
+  // A Guest-or-customer route reads the Guest session of a visitor beside the key of a change.
+  const guestSession =
+    isGuestOrCustomerForm(route.form) ||
+    (route.form === 'publicRead' && storefrontAcceptsGuestSession(route.ownerCalls, channels))
+      ? yield* admitGuestSession(headers[storefrontHeaderNames.guestSession])
+      : undefined;
+  const guest = guestSession === undefined ? {} : { guestSessionRef: guestSession };
   if (!isChangeForm(route.form)) {
-    return { channel };
+    return { channel, ...guest };
   }
   const supplied = headers['idempotency-key'];
   if (supplied === undefined) {
@@ -77,7 +80,9 @@ export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(
     Effect.catchTag('SchemaError', () => reject('REQUEST_INVALID')),
   );
   const expectedRevision = yield* admitIfMatch(headers['if-match']);
-  return expectedRevision === undefined ? { channel, idempotencyKey } : { channel, expectedRevision, idempotencyKey };
+  return expectedRevision === undefined
+    ? { channel, idempotencyKey, ...guest }
+    : { channel, expectedRevision, idempotencyKey, ...guest };
 });
 
 /** Refuses a declared oversize or unreadable length from the headers alone, before any read. */

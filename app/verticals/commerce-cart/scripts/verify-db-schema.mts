@@ -93,8 +93,8 @@ const verify = Effect.gen(function* verifyCartSchemaEffect() {
   if (
     state === undefined ||
     state.deferred_count !== 9 ||
-    state.trigger_count !== 20 ||
-    state.policy_count !== 33 ||
+    state.trigger_count !== 24 ||
+    state.policy_count !== 49 ||
     !state.replay_infrastructure_safe ||
     state.journal_count !== 1 ||
     state.unsafe_functions !== 0 ||

@@ -14,7 +14,7 @@ import {
   makeTestDatabaseFromClient,
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { RETAIL_PORTAL_SELF_SERVICE_BASELINE } from '../../shared/domain/profile-contracts.ts';
+import { RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1 } from '../../shared/domain/profile-contracts.ts';
 import { commerceCustomerContextRelations } from '../../src/database/schema.ts';
 
 /*
@@ -223,7 +223,7 @@ it.live(
             grants.filter(({ binding_id }) => binding_id === active.bindingId).map((row) => row.permission_code),
             Order.String,
           ),
-        ).toStrictEqual(EffectArray.sort(RETAIL_PORTAL_SELF_SERVICE_BASELINE, Order.String));
+        ).toStrictEqual(EffectArray.sort(RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1, Order.String));
 
         const forced = yield* admin.execute<{ readonly forced: boolean; readonly name: string }>(
           sql`select relname as name, relforcerowsecurity as forced from pg_class

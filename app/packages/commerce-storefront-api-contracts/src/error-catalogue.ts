@@ -384,6 +384,13 @@ export const storefrontProblemCatalogue = {
     retry: 'yes',
     statuses: [503],
   }),
+  SELECTION_REQUIRED: proposed({
+    csCZ: 'Máte více možností. Vyberte prosím, pro kterou chcete pokračovat.',
+    messageKey: 'storefront.selection.required',
+    recovery: 'SELECT_CONTEXT',
+    retry: 'no',
+    statuses: [409],
+  }),
   STOREFRONT_AUTHENTICATION_FAILED: problem({
     csCZ: 'E-shop se nyní nemůže připojit k obchodní službě.',
     messageKey: 'storefront.app.authenticationFailed',
