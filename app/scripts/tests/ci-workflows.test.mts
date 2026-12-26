@@ -2507,6 +2507,48 @@ it('isolates the two long acceptance proofs and distributes the storefront price
   );
 });
 
+const isRetailDiscovery = (task: string) => task.startsWith('root:scripts/integration/commerce-search-discovery');
+
+it('starts each retail discovery partition first on a separate owner row', () => {
+  const rows = integrationRows()
+    .map((row) => row.tasks ?? [])
+    .filter((tasks) => tasks.some(isRetailDiscovery));
+  expect(rows).toHaveLength(4);
+  for (const tasks of rows) {
+    expect(tasks.filter(isRetailDiscovery)).toEqual([tasks[0]]);
+  }
+});
+
+it('verifies all discovery evidence on the H1–H6 row before uploading it', () => {
+  const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
+  const { steps } = jobs[OWNER_INTEGRATION_JOB];
+  const tests = steps.findIndex(({ id }) => id === 'integration-suites');
+  const proof = steps.findIndex(({ id }) => id === 'discovery-proof');
+  const upload = steps.findIndex(
+    (step) => step.with?.['name'] === `commerce-search-evidence-${RUN_ATTEMPT_EXPRESSION}`,
+  );
+  const directory = `${RUNNER_TEMP_EXPRESSION}/commerce-search-evidence`;
+  const selected =
+    "matrix.suite == 'integration' && contains(matrix.tasks, 'root:scripts/integration/commerce-search-discovery.test.mts')";
+  expect(tests < proof && proof < upload).toBe(true);
+  expect(steps[tests]?.env?.['D26_DISCOVERY_EVIDENCE_DIR']).toBe(directory);
+  expect(steps[proof]?.if).toBe(expression(`steps.integration-suites.outcome == 'success' && ${selected}`));
+  expect(steps[proof]?.['continue-on-error']).not.toBe(true);
+  expect(steps[upload]?.if).toBe(expression("steps.discovery-proof.outcome == 'success'"));
+  expect(steps[upload]?.uses).toMatch(/^actions\/upload-artifact@[a-f0-9]{40}$/u);
+  expect(steps[upload]?.['continue-on-error']).not.toBe(true);
+  expect(steps[upload]?.with?.['if-no-files-found']).toBe('error');
+  const args = (steps[proof]?.run ?? '').split(/[\s'"]+/u);
+  const manifests = args.filter((arg) => arg.endsWith('manifest.json'));
+  const evidence = args.filter((arg) => arg.endsWith('.jsonl'));
+  expect(manifests).toHaveLength(58);
+  expect(evidence).toHaveLength(58);
+  const files = [...manifests, ...evidence];
+  expect(new Set(files).size).toBe(116);
+  const paths = Schema.decodeUnknownSync(Schema.String)(steps[upload]?.with?.['path']);
+  expect(sorted(paths.trim().split('\n'))).toEqual(sorted(files.map((file) => `${directory}/${file}`)));
+});
+
 it('names every package integration suite and keeps native proofs one per runner', () => {
   const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
   const run = jobs[SERVICE_INTEGRATION_JOB].steps.find(({ env }) => env?.['INTEGRATION_TASKS'] !== undefined);

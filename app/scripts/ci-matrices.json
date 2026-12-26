@@ -112,6 +112,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "root:scripts/integration/commerce-search-discovery-layering.test.mts",
         "whole:storefront-sitemap",
         "./apps/shell-super-app#7/26"
       ]
@@ -188,6 +189,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "root:scripts/integration/commerce-search-discovery-links-units.test.mts",
         "./apps/shell-super-app#21/26",
         "./apps/shell-super-app#9/26",
         "./apps/shell-super-app#18/26"
@@ -210,6 +212,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "root:scripts/integration/commerce-search-discovery-notices.test.mts",
         "./apps/shell-super-app#17/26",
         "./apps/shell-super-app#24/26",
         "./apps/shell-super-app#15/26",
@@ -309,11 +312,10 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "root:scripts/integration/privacy-completion-publication.test.mts",
+        "root:scripts/integration/commerce-search-discovery.test.mts",
         "whole:pricing-routes",
         "root:scripts/integration/symmy-c14-contact-lifecycle-conformance.test.mts",
         "root:scripts/integration/access-approvals-shell-execution.test.mts",
-        "root:scripts/integration/commerce-search-discovery.test.mts",
         "root:scripts/integration/invitation-contact-authority.test.mts",
         "root:scripts/integration/access-approvals-owner-runner.test.mts",
         "root:scripts/integration/access-approvals-canonical-owner.test.mts",
@@ -482,6 +484,7 @@
       "lanes": 2,
       "tasks": [
         "./verticals/communications",
+        "root:scripts/integration/privacy-completion-publication.test.mts",
         "./verticals/payment#1/4",
         "./verticals/storefront-registry#1/1",
         "./verticals/privacy#4/8",

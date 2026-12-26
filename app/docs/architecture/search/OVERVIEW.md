@@ -772,8 +772,8 @@ change no relevance, count, page boundary or error), `retail-listing.test.ts` (f
 facets; discards hits, totals, facets and the cursor on refusal or a policy change), `company-serving.test.ts` (drops
 the named Products and hides exact totals and facets while a company seal catches up), `module-foundation.test.ts`
 (hidden-only, MATCH-only and unknown filter values answer byte-identical empty pages), `facets.test.ts`,
-`query-groups.test.ts` and `foundation-contracts.test.ts`. PostgreSQL scenarios:
-`scripts/integration/commerce-search-discovery.test.mts` and `commerce-search-b2b-discovery.test.mts`.
+`query-groups.test.ts` and `foundation-contracts.test.ts`. The [owner inputs](COMMERCE_OWNER_INPUTS.md#evidence)
+map PostgreSQL scenarios to the Guest, Retail and B2B discovery suites.
 `scripts/search-dev-proof/leak.mts` checks the same surfaces end to end against DEV; it does not run in CI.
 
 ## Performance budgets
