@@ -155,10 +155,10 @@ export const rule = defineRule({
     if (matchesGlobs(path, options.ignore)) return {};
     if (!matchesGlobs(path, options.include)) return {};
     if (matchesGlobs(path, options.allowPaths)) return {};
-    if (!options.includeTests && isTestFile(path)) return {};
+    const testFile = isTestFile(path);
+    if (!options.includeTests && testFile) return {};
     if (!options.includeTsx && TSX_FILE.test(path)) return {};
 
-    const program = context.sourceCode.ast;
     const driverCallbacks = new Set(options.driverCallbacks);
     const allowNames = new Set(options.allowNames);
 
@@ -347,14 +347,30 @@ export const rule = defineRule({
         markType(type);
       }
     };
-    walk(program, (node) => {
-      if (node.type === 'VariableDeclarator' && externalValue(node.init)) markType(node.id.typeAnnotation);
-      if (node.type === 'AssignmentPattern' && externalValue(node.right)) markType(node.left.typeAnnotation);
-      if (FUNCTION_TYPES.has(node.type) && externalValue(node)) markType(node.returnType);
-      if (node.type === 'TSSatisfiesExpression' && externalValue(node.expression)) markType(node.typeAnnotation);
-      if (node.type === 'CallExpression') markDecodedDriverTypes(node);
-    });
+    // A later initializer can prove an earlier declaration mirrors an SDK. Scan the whole
+    // file once, only when a possible diagnostic needs that exception.
+    let mirrorsCollected = false;
     const withinMirror = (node: any): boolean => {
+      if (!mirrorsCollected) {
+        walk(context.sourceCode.ast, (candidate) => {
+          if (candidate.type === 'VariableDeclarator' && externalValue(candidate.init)) {
+            markType(candidate.id.typeAnnotation);
+          }
+          if (candidate.type === 'AssignmentPattern' && externalValue(candidate.right)) {
+            markType(candidate.left.typeAnnotation);
+          }
+          if (FUNCTION_TYPES.has(candidate.type) && externalValue(candidate)) {
+            markType(candidate.returnType);
+          }
+          if (candidate.type === 'TSSatisfiesExpression' && externalValue(candidate.expression)) {
+            markType(candidate.typeAnnotation);
+          }
+          if (candidate.type === 'CallExpression') {
+            markDecodedDriverTypes(candidate);
+          }
+        });
+        mirrorsCollected = true;
+      }
       for (let current = node; current; current = current.parent) if (mirrorTypes.has(current)) return true;
       return false;
     };
@@ -378,7 +394,7 @@ export const rule = defineRule({
 
     /** Syntax-only test round trips: real imports, not arbitrary methods or cross-file runners. */
     const checkTestPromiseAdapter = (call: ESTree.CallExpression): void => {
-      if (!isTestFile(path) || !isPromiseBoundaryCall(call)) return;
+      if (!isPromiseBoundaryCall(call)) return;
       let roundTrip = false;
       walk(call.arguments, (node) => {
         if (node.type === 'CallExpression' && isEffectPromiseRunner(node.callee)) roundTrip = true;
@@ -417,7 +433,7 @@ export const rule = defineRule({
 
     /** Unit-test callbacks are owned programs, unlike SDK mocks and Playwright adapters. */
     const atOwnedTestCallback = (node: any): boolean => {
-      if (!isTestFile(path)) return false;
+      if (!testFile) return false;
       const call = callbackRegistration(node);
       if (!call) return false;
       let callee = call.callee;
@@ -430,7 +446,7 @@ export const rule = defineRule({
 
     /** A callback supplied directly to the imported test runner is a framework entrypoint. */
     const atTestBoundary = (node: any): boolean => {
-      if (!isTestFile(path)) return false;
+      if (!testFile) return false;
       for (let current = node; current?.parent; current = current.parent) {
         if (current !== node && FUNCTION_TYPES.has(current.type)) return false;
         const call = current.parent;
@@ -470,7 +486,7 @@ export const rule = defineRule({
     const isForeignThunkParameter = (node: any): boolean => {
       const parameter = annotatedFunctionParameter(node);
       if (!parameter) return false;
-      if (isTestFile(path) && exemptHelper(parameter.parent)) return true;
+      if (testFile && exemptHelper(parameter.parent)) return true;
       const variable = variableFor(parameter, parameter.name);
       const refs = variable?.references.filter((ref: any) => ref.isRead()) ?? [];
       return refs.length > 0 && refs.every(isForeignThunkReference);
@@ -859,8 +875,7 @@ export const rule = defineRule({
       return owner?.type === 'Identifier' || owner?.type === 'RestElement';
     };
 
-    return {
-      CallExpression: checkTestPromiseAdapter,
+    const visitors = {
       TSInterfaceHeritage: (node: ESTree.TSInterfaceHeritage) => {
         const wrapper = promiseReference(node);
         if (wrapper === null) return;
@@ -937,6 +952,7 @@ export const rule = defineRule({
       FunctionExpression: (node: ESTree.Function) => checkImplementation(node as unknown as AnyNode),
       ArrowFunctionExpression: (node: ESTree.ArrowFunctionExpression) =>
         checkImplementation(node as unknown as AnyNode),
-    } as never;
+    };
+    return (testFile ? { ...visitors, CallExpression: checkTestPromiseAdapter } : visitors) as never;
   },
 });

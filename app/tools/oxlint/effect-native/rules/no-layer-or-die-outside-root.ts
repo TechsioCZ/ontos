@@ -313,6 +313,10 @@ export const rule = defineRule({
       member: memberBindings,
     });
 
+    if (layerBindings.size === 0 && barrelBindings.size === 0 && memberBindings.size === 0) {
+      return {};
+    }
+
     const declarators = collectDeclarators(program);
 
     /**
@@ -343,10 +347,6 @@ export const rule = defineRule({
       const init = unwrapValue(declarator.init);
       if (init === null) continue;
       if (init.type === 'Identifier' || init.type === 'MemberExpression') noteBindingNames(declarator.id);
-    }
-
-    if (layerBindings.size === 0 && barrelBindings.size === 0 && memberBindings.size === 0) {
-      return {};
     }
 
     /**

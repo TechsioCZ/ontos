@@ -324,10 +324,6 @@ export const rule = defineRule({
       return text.length > MAX_TEXT_LENGTH ? `${text.slice(0, MAX_TEXT_LENGTH - 1)}…` : text;
     };
 
-    const report = (node: AnyNode, messageId: string): void => {
-      context.report({ node, messageId, data: { expression: printed(node) } });
-    };
-
     const insideReportedGuard = (node: AnyNode): boolean => {
       const span = spanOf(node);
       return guardedSpans.some((guard) => span.start >= guard.start && span.end <= guard.end);
@@ -534,6 +530,13 @@ export const rule = defineRule({
       recursiveCache.set(fn, result);
       return result;
     };
+    const report = (node: AnyNode, messageId: string): void => {
+      if (node.type === 'CallExpression' && inGenericRecursiveTraversal(node)) {
+        return;
+      }
+      context.report({ node, messageId, data: { expression: printed(node) } });
+    };
+
     const serializedDocument = (node: ESTree.CallExpression): boolean => {
       const first = node.arguments[0];
       return first !== undefined && first.type !== 'SpreadElement' && isDocumentReceiver(first);
@@ -610,7 +613,7 @@ export const rule = defineRule({
     return {
       LogicalExpression(node) {
         const expression = node as unknown as AnyNode;
-        if (!isOutermostLogical(expression) || inGenericRecursiveTraversal(expression)) return;
+        if (!isOutermostLogical(expression)) return;
         const leaves: AnyNode[] = [];
         logicalLeaves(expression, leaves);
         const objectTargets = new Set<string>();
@@ -623,6 +626,9 @@ export const rule = defineRule({
         }
         for (const target of objectTargets) {
           if (!arrayTargets.has(target)) continue;
+          if (inGenericRecursiveTraversal(expression)) {
+            return;
+          }
           guardedSpans.push(spanOf(expression));
           report(expression, 'structuralObjectGuard');
           return;
@@ -646,7 +652,7 @@ export const rule = defineRule({
         report(node, 'documentFieldGuard');
       },
       CallExpression(node) {
-        if (inGenericRecursiveTraversal(node) || reportFieldCall(node)) return;
+        if (reportFieldCall(node)) return;
         const callee = unwrap(node.callee);
         if (callee.type !== 'MemberExpression') return;
         reportMemberCall(node, callee);

@@ -411,10 +411,28 @@ export const rule = defineRule({
       );
     }
 
-    function expandDeclaration(declaration: any, depth: number): Verdict | null {
-      if (!options.expandLocalTypes || !declaration) return null;
-      if (declaration.typeAnnotation) return classify(declaration.typeAnnotation, depth + 1);
-      return inspectBag(declaration, depth + 1);
+    // Recursive option bags can reach the same declaration through many fields. The
+    // remaining expansion budget affects the verdict, so cache each depth separately.
+    const expansions = new Map<AnyNode, (Verdict | null)[]>();
+    function expandDeclaration(declaration: AnyNode | null, depth: number): Verdict | null {
+      if (!options.expandLocalTypes || declaration === null) {
+        return null;
+      }
+      let byDepth = expansions.get(declaration);
+      if (byDepth === undefined) {
+        byDepth = [];
+        expansions.set(declaration, byDepth);
+      }
+      const cached = byDepth[depth];
+      if (cached !== undefined) {
+        return cached;
+      }
+      const result =
+        declaration.type === 'TSTypeAliasDeclaration'
+          ? classify(declaration.typeAnnotation, depth + 1)
+          : inspectBag(declaration, depth + 1);
+      byDepth[depth] = result;
+      return result;
     }
 
     function classifyApplicationReference(
@@ -448,7 +466,7 @@ export const rule = defineRule({
       }
 
       // (e) `options: ActionRuntimeOptions` — the same graph edge, hidden in an option bag.
-      return expandDeclaration(declaration, depth);
+      return expandDeclaration(asNode(declaration), depth);
     }
 
     function classifyReference(node: AnyNode, depth: number): Verdict | null {

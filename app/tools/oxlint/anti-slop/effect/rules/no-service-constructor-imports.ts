@@ -194,12 +194,15 @@ function buildModel(program: ESTree.Program): Model | null {
 }
 
 function resolveModule(filename: string, source: string): string | null {
+  return readModule(filename, source)?.resolved ?? null;
+}
+
+function readModule(filename: string, source: string) {
   const base = nodePath.resolve(nodePath.dirname(filename), source);
   const candidates = nodePath.extname(base) === "" ? SOURCE_EXTENSIONS.map((extension) => base + extension) : [base];
   for (const candidate of candidates) {
     try {
-      readFileSync(candidate, "utf8");
-      return candidate;
+      return { resolved: candidate, text: readFileSync(candidate, "utf8") };
     } catch {
       // Unknown modules remain reported.
     }
@@ -577,25 +580,26 @@ function prove(node: Syntax, model: Model, state: ProofState): boolean {
   return result;
 }
 
-function isPureDataFactoryImport(
-  filename: string,
-  source: string,
-  importedName: string,
-  cache: Map<string, Model | null>,
-): boolean {
-  if (!source.startsWith("./") && !source.startsWith("../")) return false;
-  const resolved = resolveModule(filename, source);
-  if (resolved === null) return false;
-  if (!cache.has(resolved)) {
-    try {
-      const sourceText = readFileSync(resolved, "utf8");
-      const parsed = parseSync(resolved, sourceText, { sourceType: "module" });
-      cache.set(resolved, parsed.errors.length === 0 ? buildModel(parsed.program as ESTree.Program) : null);
-    } catch {
-      cache.set(resolved, null);
-    }
+interface ImportedModule {
+  readonly resolved: string;
+  readonly program: ESTree.Program;
+  readonly model: Model | null;
+}
+
+function loadImport(filename: string, source: string): ImportedModule | null {
+  const target = readModule(filename, source);
+  if (target === null) return null;
+  try {
+    const parsed = parseSync(target.resolved, target.text, { sourceType: "module" });
+    if (parsed.errors.length !== 0) return null;
+    const program = parsed.program as ESTree.Program;
+    return { resolved: target.resolved, program, model: buildModel(program) };
+  } catch {
+    return null;
   }
-  const model = cache.get(resolved);
+}
+
+function isPureDataFactoryImport(model: Model | null, importedName: string): boolean {
   const exported = model?.exports.get(importedName);
   return model !== null && exported !== undefined &&
     (prove(exported, model, { visiting: new Set(), proven: new Set() }) || proveLiteralDataFactory(exported, model));
@@ -1669,15 +1673,12 @@ function ownsGovernedBff(program: ESTree.Program, importedName: string, filename
   return true;
 }
 
-function isOwnerLocalConstructor(filename: string, source: string, owner: string, importedName: string): boolean {
-  const resolved = resolveModule(filename, source);
-  if (resolved === null) return false;
+function isOwnerLocalConstructor(target: ImportedModule, owner: string, importedName: string): boolean {
+  const { resolved, program } = target;
   try {
     const relative = nodePath.relative(realpathSync(owner), realpathSync(resolved));
     if (relative === "" || relative === ".." || relative.startsWith(`..${nodePath.sep}`) || nodePath.isAbsolute(relative)) return false;
-    const parsed = parseSync(resolved, readFileSync(resolved, "utf8"), { sourceType: "module" });
-    return parsed.errors.length === 0 && (ownsConstructor(parsed.program as ESTree.Program, importedName) ||
-      ownsGovernedBff(parsed.program as ESTree.Program, importedName, resolved, realpathSync(owner)));
+    return ownsConstructor(program, importedName) || ownsGovernedBff(program, importedName, resolved, realpathSync(owner));
   } catch {
     return false;
   }
@@ -1694,12 +1695,13 @@ export const noServiceConstructorImportsRule = defineRule({
     },
   },
   create(context) {
-    const isTestFile = TEST_FILE.test(context.filename.replaceAll("\\", "/"));
-    const cache = new Map<string, Model | null>();
+    if (TEST_FILE.test(context.filename.replaceAll("\\", "/"))) return {};
+    // Keep successful and failed lookups local to this importer. Both proofs use the same parsed source.
+    const imports = new Map<string, ImportedModule | null>();
     const pending: { readonly node: ESTree.ImportSpecifier; readonly source: string; readonly name: string }[] = [];
     return {
       ImportDeclaration(node) {
-        if (isTestFile || node.importKind === "type" || (!node.source.value.startsWith("./") && !node.source.value.startsWith("../"))) return;
+        if (node.importKind === "type" || (!node.source.value.startsWith("./") && !node.source.value.startsWith("../"))) return;
         for (const specifier of node.specifiers) {
           if (specifier.type !== "ImportSpecifier" || specifier.importKind === "type") continue;
           const importedName = getImportedName(specifier);
@@ -1712,16 +1714,20 @@ export const noServiceConstructorImportsRule = defineRule({
               isInsideNativeServiceFactoryCallback(context, identifier)) ||
               isNativeServiceFactoryAcquisition(context, identifier);
           })) continue;
-          if (isPureDataFactoryImport(context.filename, node.source.value, importedName, cache) ||
-            provesDataFactoryImport(context.filename, node.source.value, importedName)) continue;
-          pending.push({ node: specifier, source: node.source.value, name: importedName });
+          const source = node.source.value;
+          if (!imports.has(source)) imports.set(source, loadImport(context.filename, source));
+          if (isPureDataFactoryImport(imports.get(source)?.model ?? null, importedName) ||
+            provesDataFactoryImport(context.filename, source, importedName)) continue;
+          pending.push({ node: specifier, source, name: importedName });
         }
       },
       "Program:exit"(program) {
+        if (pending.length === 0) return;
         const owner = testProcessOwner(context, program);
-        const tooling = pending.length === 0 ? null : registeredToolingRoot(context, program);
+        const tooling = registeredToolingRoot(context, program);
         for (const entry of pending) {
-          if (owner !== null && isOwnerLocalConstructor(context.filename, entry.source, owner, entry.name)) continue;
+          const target = imports.get(entry.source);
+          if (owner !== null && target && isOwnerLocalConstructor(target, owner, entry.name)) continue;
           if (tooling?.ownsImport(entry.node, entry.source, entry.name)) continue;
           context.report({ node: entry.node, messageId: "serviceConstructorImport", data: { name: entry.name } });
         }
