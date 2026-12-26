@@ -14267,7 +14267,7 @@
           "unitId": "app/delivery",
           "packageName": "@app/delivery",
           "version": "0.1.0",
-          "buildMarker": "367ad245fd01884b",
+          "buildMarker": "64946c479b24e460",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -14335,7 +14335,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/delivery",
-              "buildMarker": "367ad245fd01884b"
+              "buildMarker": "64946c479b24e460"
             }
           }
         },
@@ -14363,7 +14363,7 @@
         "unitId": "app/delivery",
         "packageName": "@app/delivery",
         "version": "0.1.0",
-        "buildMarker": "367ad245fd01884b",
+        "buildMarker": "64946c479b24e460",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -14610,7 +14610,7 @@
         "appId": "delivery",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "367ad245fd01884b"
+        "buildId": "64946c479b24e460"
       },
       "rendererIdentities": {
         "index": {
@@ -14618,7 +14618,7 @@
           "appId": "delivery",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "367ad245fd01884b"
+          "buildId": "64946c479b24e460"
         }
       },
       "rendererProfile": {
@@ -14634,9 +14634,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.5",
+          "version": "8.5.1",
           "coreName": "react-router",
-          "coreVersion": "8.5.5"
+          "coreVersion": "8.5.1"
         }
       },
       "routerBindings": {

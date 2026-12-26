@@ -2117,17 +2117,22 @@ export const proveOwnerStock = Effect.fn('proveOwnerStock')(function* proveOwner
   if (position === undefined) {
     return yield* new SymmyProofFailure(proofBoundaries.stockReadback, failureCodes.readback, undefined, undefined);
   }
-  const { evidence } = yield* Effect.fromResult(
+  const { answers } = yield* Effect.fromResult(
     decode(
       CurrentStockEvidenceForAvailabilityResponseSchema,
       yield* client.ownerRead(
         'inventory/current-stock-evidence-for-availability',
-        { positionRef: position.positionRef },
+        { positionRefs: [position.positionRef] },
         proofBoundaries.stockReadback,
       ),
       proofBoundaries.stockReadback,
     ),
   );
+  const [answer] = answers;
+  if (answer?.outcome !== 'EVIDENCE') {
+    return yield* new SymmyProofFailure(proofBoundaries.stockReadback, failureCodes.readback, undefined, undefined);
+  }
+  const { evidence } = answer;
   const { sourceEvidence } = evidence;
   if (
     !(

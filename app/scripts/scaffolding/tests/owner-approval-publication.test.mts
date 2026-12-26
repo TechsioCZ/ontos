@@ -44,6 +44,7 @@ const owners = [
   'commerce-order',
   'crm',
   'crm-activities',
+  'delivery',
   'facility-operations',
   financeOwner,
   'inventory',

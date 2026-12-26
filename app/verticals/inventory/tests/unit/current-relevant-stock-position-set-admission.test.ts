@@ -13,7 +13,7 @@ import { CurrentRelevantStockPositionSetRequestSchema } from '../../shared/apis/
 
 const compositionRevision = 'a'.repeat(64);
 const operationTime = new Date('2026-10-05T12:00:00.000Z');
-const wireInput = Schema.encodeSync(CurrentRelevantStockPositionSetRequestSchema)(request);
+const wireInput = Schema.encodeSync(CurrentRelevantStockPositionSetRequestSchema)({ questions: [request] });
 const principal = scope;
 
 it.layer(NodeCrypto.layer)('Inventory Position-set admission', (suite) => {

@@ -1969,7 +1969,7 @@
       "versionBoundary": "web-and-api-same-build",
       "deliveryUnit": {
         "unitId": "app/delivery",
-        "buildMarker": "367ad245fd01884b"
+        "buildMarker": "64946c479b24e460"
       },
       "cloudflare": {
         "kind": "cloudflare-worker-snapshot",
@@ -2011,7 +2011,7 @@
         "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
         "expected": {
           "unitId": "app/delivery",
-          "buildMarker": "367ad245fd01884b"
+          "buildMarker": "64946c479b24e460"
         }
       }
     }
