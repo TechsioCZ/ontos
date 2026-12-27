@@ -27,7 +27,7 @@ The shared Maple gateway qualifies `service.name` with `main.` or `sales-stable.
 
 The serializer reconstructs resources, spans, links, log events and metric points using the allowlists in [otlp-values.ts](../../packages/core-runtime/src/observability/otlp-values.ts) and [otlp-metrics.ts](../../packages/core-runtime/src/observability/otlp-metrics.ts). Only the router and Core registrations populate the bounded template and operation dictionaries. Unknown native span names become generic categories to retain ancestry. SQL, bindings, request bodies, raw URLs, headers, stack traces, error text and free-form logs are excluded. Trace context is correlation data and grants no access.
 
-Shell intake requires the same origin and an authenticated session. It checks size, freshness and signal structure, replaces identity with `browser`, and projects again before authenticated export. Per router, limits are 32 KiB and 32 records or points per batch, 16 concurrent requests, 600 attempts per minute and 30 batches per session per minute. Intake is excluded from request observation to avoid feedback.
+Shell intake requires the same origin and an authenticated session. Set the existing `BETTER_AUTH_URL` to the public Shell URL when TLS terminates at the host. The router otherwise checks its own request origin. Forwarded headers cannot change this decision. It checks size, freshness and signal structure, replaces identity with `browser`, and projects again before authenticated export. Per router, limits are 32 KiB and 32 records or points per batch, 16 concurrent requests, 600 attempts per minute and 30 batches per session per minute. Intake is excluded from request observation to avoid feedback.
 
 ## Verify and roll back
 
