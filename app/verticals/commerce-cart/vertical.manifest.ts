@@ -39,6 +39,8 @@ import { CurrentCartApi } from '@app/commerce-cart-contracts/current-cart';
 import { currentCartRead } from './src/api/current-cart.read.ts';
 import { DeliveryOfferSourceApi } from '@app/commerce-cart-contracts/delivery-offer-source';
 import { deliveryOfferSourceRead } from './src/api/delivery-offer-source.read.ts';
+import { DirectSubmissionApi } from '@app/commerce-cart-finalization-contracts/direct-submission';
+import { directSubmissionRead } from './src/api/direct-submission.read.ts';
 import { FinalCandidateOutputApi } from '@app/commerce-cart-contracts/final-candidate-output';
 import { finalCandidateOutputRead } from './src/api/final-candidate-output.read.ts';
 import { FinalCartCandidateApi } from '@app/commerce-cart-finalization-contracts/final-cart-candidate';
@@ -124,6 +126,7 @@ export const commerceCartManifest: OntosModuleManifestInput = defineOntosModuleM
       'checkout-entry': CheckoutEntryApi,
       'current-cart': CurrentCartApi,
       'delivery-offer-source': DeliveryOfferSourceApi,
+      'direct-submission': DirectSubmissionApi,
       'final-candidate-output': FinalCandidateOutputApi,
       'final-cart-candidate': FinalCartCandidateApi,
       'market-affected-use': MarketAffectedUseApi,
@@ -148,14 +151,8 @@ export const commerceCartManifest: OntosModuleManifestInput = defineOntosModuleM
     events: [],
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
-      { apiKey: 'cart-delivery-basis', operationKey: 'cartDeliveryBasis.execute', registration: cartDeliveryBasisRead },
-      { apiKey: 'market-affected-use', operationKey: 'marketAffectedUse.execute', registration: marketAffectedUseRead },
-      {
-        apiKey: 'open-selection-impact-basis',
-        operationKey: 'openSelectionImpactBasis.execute',
-        registration: openSelectionImpactBasisRead,
-      },
       { apiKey: 'cart-change-commit', operationKey: 'cartChangeCommit.execute', registration: cartChangeCommitRead },
+      { apiKey: 'cart-delivery-basis', operationKey: 'cartDeliveryBasis.execute', registration: cartDeliveryBasisRead },
       { apiKey: 'cart-diagnostics', operationKey: 'cartDiagnostics.execute', registration: cartDiagnosticsRead },
       { apiKey: 'checkout-entry', operationKey: 'checkoutEntry.execute', registration: checkoutEntryRead },
       { apiKey: 'current-cart', operationKey: 'currentCart.execute', registration: currentCartRead },
@@ -164,10 +161,17 @@ export const commerceCartManifest: OntosModuleManifestInput = defineOntosModuleM
         operationKey: 'deliveryOfferSource.execute',
         registration: deliveryOfferSourceRead,
       },
+      { apiKey: 'direct-submission', operationKey: 'directSubmission.execute', registration: directSubmissionRead },
       {
         apiKey: 'final-candidate-output',
         operationKey: 'finalCandidateOutput.execute',
         registration: finalCandidateOutputRead,
+      },
+      { apiKey: 'market-affected-use', operationKey: 'marketAffectedUse.execute', registration: marketAffectedUseRead },
+      {
+        apiKey: 'open-selection-impact-basis',
+        operationKey: 'openSelectionImpactBasis.execute',
+        registration: openSelectionImpactBasisRead,
       },
       {
         apiKey: 'open-selection-population-v2',

@@ -21,6 +21,7 @@ import { ConfirmCartPriceTermsActionApi } from './apis/confirm-cart-price-terms-
 import { CreateCartDraftActionApi } from './apis/create-cart-draft-action.ts';
 import { CurrentCartApi } from '@app/commerce-cart-contracts/current-cart';
 import { DeliveryOfferSourceApi } from '@app/commerce-cart-contracts/delivery-offer-source';
+import { DirectSubmissionApi } from '@app/commerce-cart-finalization-contracts/direct-submission';
 import { FinalCandidateOutputApi } from '@app/commerce-cart-contracts/final-candidate-output';
 import { FinalCartCandidateApi } from '@app/commerce-cart-finalization-contracts/final-cart-candidate';
 import { FinalizeCartCandidateActionApi } from './apis/finalize-cart-candidate-action.ts';
@@ -76,6 +77,7 @@ export const commerceCartApi = HttpApi.make('CommerceCartApi')
   .addHttpApi(CreateCartDraftActionApi)
   .addHttpApi(CurrentCartApi)
   .addHttpApi(DeliveryOfferSourceApi)
+  .addHttpApi(DirectSubmissionApi)
   .addHttpApi(FinalCandidateOutputApi)
   .addHttpApi(FinalCartCandidateApi)
   .addHttpApi(FinalizeCartCandidateActionApi)

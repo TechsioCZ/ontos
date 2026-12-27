@@ -10,7 +10,9 @@
     "./final-cart-candidate/client": "./src/api/final-cart-candidate-client.ts",
     "./testing/final-cart-candidate": "./src/testing/final-cart-candidate.ts",
     "./market-affected-use": "./src/apis/market-affected-use.ts",
-    "./market-affected-use/client": "./src/api/market-affected-use-client.ts"
+    "./market-affected-use/client": "./src/api/market-affected-use-client.ts",
+    "./direct-submission": "./src/apis/direct-submission.ts",
+    "./direct-submission/client": "./src/api/direct-submission-client.ts"
   },
   "dependencies": {
     "@app/commerce-cart-contracts": "workspace:*",
@@ -25,7 +27,8 @@
     "packageName": "@app/commerce-cart",
     "moduleApis": [
       "final-cart-candidate",
-      "market-affected-use"
+      "market-affected-use",
+      "direct-submission"
     ]
   }
 }
