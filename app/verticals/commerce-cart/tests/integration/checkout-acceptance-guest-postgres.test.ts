@@ -192,6 +192,22 @@ it.live(
         proof: 'NO_OPEN_CART',
         scope,
       });
+      const byCanonicalId = yield* w.checkout({
+        actor: guestActor,
+        cart,
+        intent: { kind: 'RECOVER', reviewId: frozen.submission_id },
+        proof: 'NO_OPEN_CART',
+        scope,
+      });
+      expect(byCanonicalId).toEqual({ kind: 'SUBMITTED', reviewId: frozen.submission_id });
+      const invalidRetry = yield* w.checkout({
+        actor: guestActor,
+        cart,
+        intent: { kind: 'SUBMIT', reviewId: frozen.submission_id },
+        proof: 'NO_OPEN_CART',
+        scope,
+      });
+      expect(invalidRetry).toEqual({ kind: 'REFUSED', reason: 'CLOSED' });
       const retried = yield* w.checkout({
         actor: guestActor,
         authority: { checkoutSubmission: true },
