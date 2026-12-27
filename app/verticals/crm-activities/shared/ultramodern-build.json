@@ -8,8 +8,8 @@
     "sourceRevision": "workspace",
     "unitId": "app/crm-activities",
     "version": "0.1.0",
-    "buildMarker": "2c525f83c1ac16d3",
-    "build": "2c525f83c1ac16d3"
+    "buildMarker": "fd7dffd7bea035c6",
+    "build": "fd7dffd7bea035c6"
   },
   "kind": "ultramodern-build-artifact",
   "schemaVersion": 2,
@@ -23,8 +23,8 @@
       "sourceRevision": "workspace",
       "unitId": "app/crm-activities",
       "version": "0.1.0",
-      "buildMarker": "2c525f83c1ac16d3",
-      "build": "2c525f83c1ac16d3",
+      "buildMarker": "fd7dffd7bea035c6",
+      "build": "fd7dffd7bea035c6",
       "surface": "api"
     },
     "ui": {
@@ -36,15 +36,15 @@
       "sourceRevision": "workspace",
       "unitId": "app/crm-activities",
       "version": "0.1.0",
-      "buildMarker": "2c525f83c1ac16d3",
-      "build": "2c525f83c1ac16d3",
+      "buildMarker": "fd7dffd7bea035c6",
+      "build": "fd7dffd7bea035c6",
       "surface": "ui",
       "rendererIdentity": {
         "renderer": "react",
         "appId": "crm-activities",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "2c525f83c1ac16d3"
+        "buildId": "fd7dffd7bea035c6"
       },
       "rendererProfile": {
         "renderer": "react",
@@ -59,9 +59,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {

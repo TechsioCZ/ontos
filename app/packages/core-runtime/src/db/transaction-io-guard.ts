@@ -186,7 +186,7 @@ const isBorrowingStatement = Schema.is(BorrowingStatementSchema);
  *
  * A statement reaches its connection only through its `acquirer` (pooled checkout) or `borrower` (borrowed
  * connection), whichever way it runs: yielded directly, `values`, `raw`, `unprepared`, `withoutTransform` or
- * `stream`. Guarding those two members covers every execution path.
+ * `stream`. Raw text queries go directly through the native client, so they are guarded separately.
  */
 export const beforePoolAcquisition = <Client extends PgClient.PgClient>(
   client: Client,
@@ -209,9 +209,12 @@ export const beforePoolAcquisition = <Client extends PgClient.PgClient>(
       },
     });
   const unsafe: PgClient.PgClient['unsafe'] = (sql, params) => guardStatement(client.unsafe(sql, params));
+  const queryTextValues: PgClient.PgClient['queryTextValues'] = (sql, params) =>
+    Effect.andThen(acquisition, () => client.queryTextValues(sql, params));
   const withTransaction: PgClient.PgClient['withTransaction'] = (effect) =>
     Effect.andThen(acquisition, client.withTransaction(effect));
   const guardedMembers = new Map<PropertyKey, unknown>([
+    ['queryTextValues', queryTextValues],
     ['reserve', Effect.andThen(acquisition, client.reserve)],
     ['unsafe', unsafe],
     ['withTransaction', withTransaction],

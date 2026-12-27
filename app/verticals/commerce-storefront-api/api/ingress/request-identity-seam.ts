@@ -1,7 +1,7 @@
 import { StorefrontCorrelationIdSchema, StorefrontTraceparentSchema } from '@app/commerce-storefront-api-contracts';
 import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { FetchHttpClient, Headers, HttpTraceContext, UrlParams } from 'effect/http';
+import { FetchHttpClient, Headers, HttpClient, HttpTraceContext, UrlParams } from 'effect/http';
 
 /** Header values that are credentials. They are redacted in every span and log of the platform. */
 const credentialHeaderNames = [
@@ -102,20 +102,27 @@ const withTraceHeaders =
     return send(input, { ...init, headers });
   };
 
+// Only the gateway supplies the request span to Shell and owners. Keep HTTP client spans local
+// so automatic propagation cannot replace that parent or add a second format before fetch.
+const gatewayPropagation = Context.make(HttpClient.TracerPropagationEnabled, false);
+
 /** `fetch` with the trace of the current span on every call, when there is one. */
 const tracedOver = Effect.fnUntraced(function* tracedOver(fetch: typeof globalThis.fetch) {
   const span = yield* Effect.option(Effect.currentSpan);
-  if (Option.isNone(span)) {
-    return Context.make(FetchHttpClient.Fetch, fetch);
-  }
-  const { traceparent: parent = '' } = HttpTraceContext.toHeaders(span.value);
-  return Context.make(FetchHttpClient.Fetch, withTraceHeaders(fetch, { id: span.value.traceId, parent }));
+  // Effect skips disabled spans. The propagated trace may belong to an ancestor or be absent.
+  const headers = Option.isSome(span) ? HttpTraceContext.toHeaders(span.value) : Headers.empty;
+  const { traceparent: parent } = headers;
+  const propagated = HttpTraceContext.w3c(headers);
+  const transport =
+    parent !== undefined && Option.isSome(propagated)
+      ? withTraceHeaders(fetch, { id: propagated.value.traceId, parent })
+      : fetch;
+  return Context.add(gatewayPropagation, FetchHttpClient.Fetch, transport);
 });
 
 /**
- * The outbound transport of one request with its trace context. The published owner clients propagate none of their own,
- * so a call that states no `traceparent` takes the one of the request's span, which continues a valid inbound trace,
- * and every call names that trace as the identifier Core records.
+ * Calls without an explicit `traceparent` take the request's propagating context when present.
+ * The same context supplies the trace identifier for Core's invocation record.
  */
 export const channelTracePropagation = Effect.gen(function* tracePropagation() {
   return yield* tracedOver(yield* FetchHttpClient.Fetch);

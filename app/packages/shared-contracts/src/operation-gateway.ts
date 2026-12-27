@@ -201,7 +201,7 @@ const makeOperationGatewayWithIssuer = <Audience extends string, IssuerFailure>(
             ),
           ),
         ),
-      ),
+      ).pipe(Effect.withSpan('OperationGateway.invoke')),
   };
 };
 

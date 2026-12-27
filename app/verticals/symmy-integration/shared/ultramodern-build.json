@@ -8,8 +8,8 @@
     "sourceRevision": "workspace",
     "unitId": "app/symmy-integration",
     "version": "0.1.0",
-    "buildMarker": "2e700e372d030bd0",
-    "build": "2e700e372d030bd0"
+    "buildMarker": "85697f8c2298267e",
+    "build": "85697f8c2298267e"
   },
   "kind": "ultramodern-build-artifact",
   "schemaVersion": 2,
@@ -23,8 +23,8 @@
       "sourceRevision": "workspace",
       "unitId": "app/symmy-integration",
       "version": "0.1.0",
-      "buildMarker": "2e700e372d030bd0",
-      "build": "2e700e372d030bd0",
+      "buildMarker": "85697f8c2298267e",
+      "build": "85697f8c2298267e",
       "surface": "api"
     },
     "ui": {
@@ -36,15 +36,15 @@
       "sourceRevision": "workspace",
       "unitId": "app/symmy-integration",
       "version": "0.1.0",
-      "buildMarker": "2e700e372d030bd0",
-      "build": "2e700e372d030bd0",
+      "buildMarker": "85697f8c2298267e",
+      "build": "85697f8c2298267e",
       "surface": "ui",
       "rendererIdentity": {
         "renderer": "react",
         "appId": "symmy-integration",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "2e700e372d030bd0"
+        "buildId": "85697f8c2298267e"
       },
       "rendererProfile": {
         "renderer": "react",
@@ -59,9 +59,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {

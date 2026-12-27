@@ -1,3 +1,4 @@
+import workspacePackage from '../../package.json' with { type: 'json' };
 import { execFileSync, spawnSync } from 'node:child_process';
 import type { ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -9,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import { resolveEffectTsrsCompiler } from '@modern-js/app-tools-extensions/config';
 import type {
   emitFrameworkMicroVerticalReleaseEnvelope,
   emitNodeStagedReleaseEnvelope,
@@ -193,6 +195,8 @@ const unexpectedTopologyImport = (specifier: string): never => {
 };
 
 const generatorRoot = await realpath(path.join(workspaceRoot, 'node_modules/@modern-js/ultramodern-create'));
+const packageSource = { modernPackageVersion: '3.17.0-ultramodern.5', strategy: 'install' } as const;
+const effectReleaseVersion = workspacePackage.devDependencies.effect;
 
 const require = createRequire(import.meta.url);
 const publishedGeneratorModulePath =
@@ -434,6 +438,7 @@ const PackageGeneratorModuleSchema = Schema.Struct({
 
 const GeneratedRootPackageSchema = Schema.Struct({
   devDependencies: Schema.Record(Schema.String, Schema.String),
+  scripts: Schema.Record(Schema.String, Schema.String),
 });
 
 const SharedApiGeneratorModuleSchema = Schema.Struct({
@@ -593,17 +598,17 @@ it.live(
       'fixture',
       'shared-contracts',
       'fixture contracts',
-      { modernPackageVersion: '3.8.2', strategy: 'install' },
+      packageSource,
     );
     expect(sharedContractsPackage.exports['./server/effect-bff-runtime']).toBeUndefined();
     expect(sharedContractsPackage.dependencies['@modern-js/plugin-bff']).toBe('catalog:ultramodern');
-    expect(sharedContractsPackage.dependencies['effect']).toBe('4.1.4');
-    expect(sharedContractsPackage.dependencies['@effect/opentelemetry']).toBe('4.1.4');
+    expect(sharedContractsPackage.dependencies['effect']).toBe(effectReleaseVersion);
+    expect(sharedContractsPackage.dependencies['@effect/opentelemetry']).toBe(effectReleaseVersion);
   }),
 );
 
 it.live(
-  'all published package generators emit the prepared Effect compiler cohort',
+  'all published package generators emit the selected Effect compiler cohort',
   Effect.fn(function* generatedCompilerCohort() {
     for (const moduleFormat of ['esm', 'esm-node', 'cjs']) {
       const modulePath = publishedGeneratorModulePath(moduleFormat)('package-json');
@@ -612,26 +617,32 @@ it.live(
           ? require(modulePath)
           : yield* Effect.promise(() => import(pathToFileURL(modulePath).href));
       const generator = yield* Schema.decodeUnknownEffect(PackageGeneratorModuleSchema)(source);
-      const packageSource = { modernPackageVersion: '3.11.3-ultramodern.12', strategy: 'install' } as const;
       const root = yield* Schema.decodeUnknownEffect(GeneratedRootPackageSchema)(
         generator.createRootPackageJson('fixture', packageSource),
       );
-      expect(root.devDependencies['@effect/tsgo'], moduleFormat).toBe('0.73.2');
-      expect(root.devDependencies['tsrs'], moduleFormat).toBe('7.1.0-beta.tsrs3');
+      expect(root.devDependencies['@effect/tsgo'], moduleFormat).toBe('0.78.0');
+      expect(root.devDependencies['tsrs'], moduleFormat).toBe('7.1.0-rc.3');
       // Assert the published generator contract, not a compiler command: validation/architecture.js
-      // resolves @typescript/native/unstable/{ast,sync} from fresh scaffolds. tsrs exposes different subpaths.
-      expect(root.devDependencies['typescript'], moduleFormat).toBe('7.0.2');
-      expect(root.devDependencies['@typescript/native'], moduleFormat).toBe('npm:typescript@7.0.2');
-      expect(root.devDependencies['effect'], moduleFormat).toBe('4.1.4');
-      expect(root.devDependencies['@effect/opentelemetry'], moduleFormat).toBe('4.1.4');
+      // resolves @typescript/native/{ast,sync} from fresh scaffolds. tsrs exposes different subpaths.
+      expect(root.devDependencies['typescript'], moduleFormat).toBe('7.1.2');
+      expect(root.devDependencies['@typescript/native'], moduleFormat).toBe('npm:typescript@7.1.2');
+      expect(root.devDependencies['effect'], moduleFormat).toBe(effectReleaseVersion);
+      expect(root.devDependencies['@effect/opentelemetry'], moduleFormat).toBe(effectReleaseVersion);
+      expect(root.scripts['postinstall'], moduleFormat).toBe(
+        'ultramodern-create ultramodern skills install --postinstall',
+      );
       const shared = generator.createSharedPackage('fixture', 'shared-contracts', 'fixture contracts', packageSource);
-      expect(shared.dependencies['effect'], moduleFormat).toBe('4.1.4');
-      expect(shared.dependencies['@effect/opentelemetry'], moduleFormat).toBe('4.1.4');
+      expect(shared.dependencies['effect'], moduleFormat).toBe(effectReleaseVersion);
+      expect(shared.dependencies['@effect/opentelemetry'], moduleFormat).toBe(effectReleaseVersion);
     }
-    yield* Effect.sync(() =>
-      runNode([path.join(generatorRoot, 'templates/workspace-scripts/ultramodern-compiler-prepare.mjs')], {
+    const compilerVersion = yield* Effect.sync(() =>
+      execFileSync(resolveEffectTsrsCompiler({ from: import.meta.url }), ['--version'], {
         cwd: workspaceRoot,
+        encoding: 'utf-8',
       }),
+    );
+    expect(compilerVersion).toContain(
+      `+effect-tsgo.${workspacePackage.devDependencies['@effect/tsgo']} (tsrs ${workspacePackage.devDependencies.tsrs},`,
     );
   }),
 );

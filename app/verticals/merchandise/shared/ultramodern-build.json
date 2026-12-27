@@ -8,8 +8,8 @@
     "sourceRevision": "workspace",
     "unitId": "app/merchandise",
     "version": "0.1.0",
-    "buildMarker": "8a0f9dc06cbc3142",
-    "build": "8a0f9dc06cbc3142"
+    "buildMarker": "8075d76f125b16bf",
+    "build": "8075d76f125b16bf"
   },
   "kind": "ultramodern-build-artifact",
   "schemaVersion": 2,
@@ -23,8 +23,8 @@
       "sourceRevision": "workspace",
       "unitId": "app/merchandise",
       "version": "0.1.0",
-      "buildMarker": "8a0f9dc06cbc3142",
-      "build": "8a0f9dc06cbc3142",
+      "buildMarker": "8075d76f125b16bf",
+      "build": "8075d76f125b16bf",
       "surface": "api"
     },
     "ui": {
@@ -36,15 +36,15 @@
       "sourceRevision": "workspace",
       "unitId": "app/merchandise",
       "version": "0.1.0",
-      "buildMarker": "8a0f9dc06cbc3142",
-      "build": "8a0f9dc06cbc3142",
+      "buildMarker": "8075d76f125b16bf",
+      "build": "8075d76f125b16bf",
       "surface": "ui",
       "rendererIdentity": {
         "renderer": "react",
         "appId": "merchandise",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "8a0f9dc06cbc3142"
+        "buildId": "8075d76f125b16bf"
       },
       "rendererProfile": {
         "renderer": "react",
@@ -59,9 +59,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {

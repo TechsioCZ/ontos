@@ -486,8 +486,12 @@ describe('Commerce Storefront trace context', () => {
       const headers = { traceparent: `00-${traceId}-00f067aa0ba902b7-01`, 'x-correlation-id': 'support-42' };
       expect((yield* edge.get(shopA, { headers })).status).toBe(200);
       expect(edge.owners.calls.length).toBeGreaterThanOrEqual(2);
+      const parent = edge.owners.calls[0]?.[1].get('traceparent');
+      expect(parent).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`, 'u'));
+      expect(parent).not.toBe(headers.traceparent);
       for (const [pathname, sent] of edge.owners.calls) {
-        expect(sent.get('traceparent')?.split('-')[1], pathname).toBe(traceId);
+        expect(sent.get('traceparent'), pathname).toBe(parent);
+        expect(sent.has('b3'), pathname).toBe(false);
         expect(sent.get('x-trace-id'), pathname).toBe(traceId);
         expect(sent.get('x-correlation-id'), pathname).toBe('support-42');
       }

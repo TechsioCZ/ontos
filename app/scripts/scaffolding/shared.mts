@@ -1,3 +1,4 @@
+import workspacePackage from '../../package.json' with { type: 'json' };
 import { NodePath } from '@effect/platform-node';
 import type { GeneratorCore } from '@modern-js/codesmith';
 import { Effect, FileSystem, Option, Path, Predicate, Result, Schema } from 'effect';
@@ -2092,7 +2093,10 @@ export const deleteMutationEffect = (
 
 const WORKSPACE_DEPENDENCY_VERSION = 'workspace:*';
 /** Generated composition roots provide native Node platform services from this exact package. */
-export const PLATFORM_NODE_DEPENDENCY = ['@effect/platform-node', '4.1.4'] as const;
+export const PLATFORM_NODE_DEPENDENCY = [
+  '@effect/platform-node',
+  workspacePackage.devDependencies['@effect/platform-node'],
+] as const;
 
 export const withCoreDependency = (vertical: VerticalMetadata): Mutation | undefined => {
   const dependenciesValue = vertical.packageJson['dependencies'];

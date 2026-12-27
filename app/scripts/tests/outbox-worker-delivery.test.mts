@@ -1,3 +1,4 @@
+import workspacePackage from '../../package.json' with { type: 'json' };
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
@@ -1109,7 +1110,9 @@ it.live('bundles the real Outbox Worker host including the production Effect HTT
       yield* Effect.tryPromise(() => readFile(path.join(runtimeDir, WORKER_ARTIFACT), 'utf-8')),
     );
     expect(artifact.sourceInputs.includes('packages/core-runtime/src/outbox/health.ts')).toBe(true);
-    expect(runtimePackage.dependencies['@effect/platform-node']).toBe('4.1.4');
+    expect(runtimePackage.dependencies['@effect/platform-node']).toBe(
+      workspacePackage.devDependencies['@effect/platform-node'],
+    );
   }),
 );
 

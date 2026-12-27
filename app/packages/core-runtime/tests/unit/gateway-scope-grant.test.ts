@@ -1,6 +1,6 @@
 // @effect-diagnostics strictEffectProvide:off -- Test-owned scripted issuer client; expires: 2026-12-31.
 import { PgClient } from '@effect/sql-pg';
-import { Effect, Exit, Layer, Option, Predicate, Redacted, Schema } from 'effect';
+import { Cause, Effect, Exit, Layer, Option, Predicate, Redacted, Schema } from 'effect';
 import type { Effect as EffectType } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Reactivity } from 'effect/reactivity';
@@ -57,7 +57,11 @@ it.effect('scripted PostgreSQL clients retain native SQL identity and single-ses
     const sqlClient = SqlClient.SqlClient.of(client);
     expect(yield* sqlClient.unsafe('select 1')).toEqual([]);
     expect(client.poolStats).toBeDefined();
-    expect(yield* client.poolStats).toEqual({ idle: 0, max: 1, min: 1, pending: 0, used: 1 });
+    expect(yield* client.poolStats).toEqual({ acquiring: 0, idle: 0, max: 1, min: 1, pending: 0, used: 1 });
+    const raw = yield* client.queryTextValues('select 1').pipe(Effect.exit);
+    expect(Exit.isFailure(raw) && Cause.squash(raw.cause)).toBe(
+      'Raw text results are unavailable on a scripted PostgreSQL client',
+    );
   }).pipe(
     Effect.provide(
       scriptedPgClientLayer(Effect.succeed(testSqlConnection(() => Effect.succeed([])))).pipe(

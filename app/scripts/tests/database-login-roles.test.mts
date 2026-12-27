@@ -80,7 +80,8 @@ const makeClient = (statements: string[], respond: Respond) => {
       listen: () => Effect.die('Unexpected LISTEN in bootstrap'),
       notify: () => Effect.void,
       [PgClient.TypeId]: PgClient.TypeId,
-      poolStats: Effect.succeed({ idle: 0, max: 1, min: 1, pending: 0, used: 1 }),
+      poolStats: Effect.succeed({ acquiring: 0, idle: 0, max: 1, min: 1, pending: 0, used: 1 }),
+      queryTextValues: () => Effect.die('Unexpected raw text query in bootstrap'),
     });
     return client;
   });

@@ -8,8 +8,8 @@
     "sourceRevision": "workspace",
     "unitId": "app/crm",
     "version": "0.1.0",
-    "buildMarker": "544f65832acc6543",
-    "build": "544f65832acc6543"
+    "buildMarker": "dede22b576df77de",
+    "build": "dede22b576df77de"
   },
   "kind": "ultramodern-build-artifact",
   "schemaVersion": 2,
@@ -23,8 +23,8 @@
       "sourceRevision": "workspace",
       "unitId": "app/crm",
       "version": "0.1.0",
-      "buildMarker": "544f65832acc6543",
-      "build": "544f65832acc6543",
+      "buildMarker": "dede22b576df77de",
+      "build": "dede22b576df77de",
       "surface": "api"
     },
     "ui": {
@@ -36,15 +36,15 @@
       "sourceRevision": "workspace",
       "unitId": "app/crm",
       "version": "0.1.0",
-      "buildMarker": "544f65832acc6543",
-      "build": "544f65832acc6543",
+      "buildMarker": "dede22b576df77de",
+      "build": "dede22b576df77de",
       "surface": "ui",
       "rendererIdentity": {
         "renderer": "react",
         "appId": "crm",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "544f65832acc6543"
+        "buildId": "dede22b576df77de"
       },
       "rendererProfile": {
         "renderer": "react",
@@ -59,9 +59,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {

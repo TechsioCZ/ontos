@@ -97,7 +97,7 @@ export const controlledAuthConnection = (batches: DelegationUnitRows, unavailabl
 export const controlledPgClient = (client: SqlClient.SqlClient): PgClient.PgClient => {
   const extension: Pick<
     PgClient.PgClient,
-    typeof PgClient.TypeId | 'config' | 'json' | 'listen' | 'notify' | 'poolStats'
+    typeof PgClient.TypeId | 'config' | 'json' | 'listen' | 'notify' | 'poolStats' | 'queryTextValues'
   > = {
     config: {},
     json: () => Statement.fragment([Statement.literal('null')]),
@@ -105,6 +105,7 @@ export const controlledPgClient = (client: SqlClient.SqlClient): PgClient.PgClie
     notify: () => Effect.die('NOTIFY is not part of this fixture'),
     [PgClient.TypeId]: PgClient.TypeId,
     poolStats: Effect.die('Pool stats are not part of this fixture'),
+    queryTextValues: () => Effect.die('Raw text results are not part of this fixture'),
   };
   return Object.assign(client, extension);
 };
