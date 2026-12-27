@@ -1451,21 +1451,53 @@ const coreReadInput = (request: Parameters<CoreRunRead>[0]) =>
     request.audience,
   );
 
-const observeRead = <A, E extends { readonly _tag: string }, R>(
-  effect: Effect.Effect<A, E, R>,
-  input: { readonly registration: object },
-): Effect.Effect<A, E, R> => {
-  const descriptor = isReadRegistration(input.registration) ? input.registration.descriptor : undefined;
-  return observeOperation(
-    {
-      isCoreFailure: isReadCoreError,
-      key: descriptor?.readKey ?? 'unregistered',
-      kind: 'read',
-      module: descriptor?.owningModuleKey ?? 'unregistered',
-    },
-    () => withoutModuleOperationExecution(effect),
-  );
-};
+export interface ReadRequest<Registration> {
+  /** Trusted receiving deployment audience for per-operation admission. */
+  readonly audience?: string;
+  readonly input: unknown;
+  readonly principal: unknown;
+  readonly registration: Registration;
+  readonly transport: unknown;
+}
+
+// The trace and admission must refer to one registration, even when supplied through a getter.
+const observedRead =
+  <Registration extends object, A, E extends { readonly _tag: string }, R>(
+    runReadBoundary: (input: ReadRequest<Registration>) => Effect.Effect<A, E, R>,
+  ) =>
+  (request: ReadRequest<Registration>): Effect.Effect<A, E | ReadHandlerUnavailable, R> =>
+    Effect.suspend(() => {
+      const { registration } = request;
+      const descriptor = isReadRegistration(registration) ? registration.descriptor : undefined;
+      return observeOperation<A, E | ReadHandlerUnavailable, R>(
+        {
+          isCoreFailure: isReadCoreError,
+          key: descriptor?.readKey ?? 'unregistered',
+          kind: 'read',
+          module: descriptor?.owningModuleKey ?? 'unregistered',
+        },
+        () =>
+          descriptor === undefined
+            ? Effect.fail(
+                new ReadHandlerUnavailable({
+                  code: 'read_handler_unavailable',
+                  reason: 'The Read registration is unavailable',
+                }),
+              )
+            : runReadBoundary(
+                withOptional(
+                  {
+                    input: request.input,
+                    principal: request.principal,
+                    registration,
+                    transport: request.transport,
+                  },
+                  'audience',
+                  request.audience,
+                ),
+              ),
+      );
+    });
 
 const readRuntimeFromDependencies = <
   DatabaseValue extends (typeof CoreDatabase)['Service'],
@@ -1518,7 +1550,7 @@ const readRuntimeFromDependencies = <
     return Context.merge(Context.merge(routed, engines), sessions);
   });
 
-  const runRead = Effect.fnUntraced(function* runReadEffect<
+  const runReadBoundary = Effect.fnUntraced(function* runReadEffect<
     InputSchema extends Schema.ConstraintDecoder<unknown>,
     ResultSchema extends Schema.ConstraintDecoder<unknown>,
     Owner extends string,
@@ -1528,29 +1560,12 @@ const readRuntimeFromDependencies = <
     DomainErrorSchema extends Schema.ConstraintDecoder<{
       readonly _tag: string;
     }>,
-  >(input: {
-    /** Trusted receiving deployment audience for per-operation admission. */
-    readonly audience?: string;
-    readonly input: unknown;
-    readonly principal: unknown;
-    readonly registration: ReadRegistration<
-      InputSchema,
-      ResultSchema,
-      Owner,
-      Services,
-      HandlerError,
-      Requirements,
-      DomainErrorSchema
-    >;
-    readonly transport: unknown;
-  }): Effect.fn.Return<ResultSchema['Type'], ReadCoreError | DomainErrorSchema['Type'], Requirements> {
+  >(
+    input: ReadRequest<
+      ReadRegistration<InputSchema, ResultSchema, Owner, Services, HandlerError, Requirements, DomainErrorSchema>
+    >,
+  ): Effect.fn.Return<ResultSchema['Type'], ReadCoreError | DomainErrorSchema['Type'], Requirements> {
     const { registration } = input;
-    if (!isReadRegistration(registration)) {
-      return yield* new ReadHandlerUnavailable({
-        code: 'read_handler_unavailable',
-        reason: 'The Read registration is unavailable',
-      });
-    }
     const { descriptor } = registration;
     const decodedInput = yield* Schema.decodeUnknownEffect(descriptor.inputSchema, {
       onExcessProperty: 'error',
@@ -2078,7 +2093,7 @@ const readRuntimeFromDependencies = <
      */
     const executeRunForm = (admitted: AdmittedRunForm) =>
       Effect.scoped(
-        buildKernel(runRead).pipe(
+        buildKernel(observedRead(runReadBoundary)).pipe(
           Effect.flatMap((kernel) =>
             executeRunFormRead(
               registration,
@@ -2762,9 +2777,9 @@ const readRuntimeFromDependencies = <
       admissionKey,
       governedFence.pipe(Effect.andThen(withAdmissionReads(executeTrustedRead(database.executor)))),
     );
-  }, observeRead);
+  }, withoutModuleOperationExecution);
 
-  return Object.freeze({ runRead });
+  return Object.freeze({ runRead: observedRead(runReadBoundary) });
 };
 
 export { readRuntimeFromDependencies as makeReadRuntime };

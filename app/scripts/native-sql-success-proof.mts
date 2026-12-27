@@ -358,9 +358,9 @@ const coreDatabaseExports = new Map([
  * and equally a reworded comment) fails closed until the guard is reviewed again and its digest updated here.
  */
 const reviewedCoreDatabaseGuardModules = new Map([
-  ['database-client.ts', 'd2cebf926a033f2d5f8038c5ffd748d1b54390f440d0faa07a5af04440424469'],
+  ['database-client.ts', 'd3b6bb9f46edb3e9cb6cb0ad47c3e27c37bf1df1fe4304e683fab49790fc0075'],
   ['session-identity.ts', 'ce3f96c2390a56dd536cfa69fa5aeebc5b881326071931185bbcdd72f8602674'],
-  [transactionIoGuardModule, '4458949cd8fd162895635fd3414ed0b2bd8521ec9e400f33d77aefca7657df3b'],
+  [transactionIoGuardModule, 'ca69c877624a0c9ec4022606219f0a53a0ec603ca3c8a85b81325e64b910948c'],
 ]);
 /**
  * Security fence: guarded Core pool. Core's pool configuration decides every setting of the guarded pool (URL,
@@ -368,7 +368,7 @@ const reviewedCoreDatabaseGuardModules = new Map([
  * the exact reviewed source too. Unlike the guard modules its own code is still proved like any other Core module.
  */
 const reviewedCorePoolConfigurationModule = poolConfigurationModule;
-const reviewedCorePoolConfigurationDigest = '32609dae05e6e3ce3222c3338c69537efeebb1546140e00c8917007289cda4ba';
+const reviewedCorePoolConfigurationDigest = 'c02f96bd1a2c63db2f77e89e11e41431e88cd667c3f6d855e403157170351d3b';
 const reviewedCoreDatabaseModules = new Map([
   ...reviewedCoreDatabaseGuardModules,
   [reviewedCorePoolConfigurationModule, reviewedCorePoolConfigurationDigest],
@@ -494,6 +494,20 @@ const hasClosedNativeModuleHandles = (
   new Visitor({
     CallExpression: (node) => {
       const identity = nativeIdentity(environment, reference(node.callee));
+      // The exact reviewed sampler consumes forkScoped as the second pipe step. Every other
+      // handle in the pool configuration still needs its own proof.
+      const [, fork] = node.arguments;
+      if (
+        module.file === `${environment.coreDatabaseDirectory}${poolConfigurationModule}` &&
+        isReviewedCoreDatabaseModule(module, environment.coreDatabaseDirectory) &&
+        memberName(node.callee) === 'pipe' &&
+        !node.optional &&
+        node.arguments.length === 4 &&
+        fork?.type === 'MemberExpression' &&
+        nativeIdentity(environment, reference(fork)) === 'native-effect:Effect.forkScoped'
+      ) {
+        allowed.push(fork);
+      }
       const tag = coreClientTag(node);
       if (tag !== undefined) {
         allowed.push(tag);

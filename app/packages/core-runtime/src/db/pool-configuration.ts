@@ -3,6 +3,7 @@ import type { Pool, Scope } from 'effect';
 import { Config, Context, Duration, Effect, Metric, Option, Redacted, Schedule } from 'effect';
 import type { Reactivity } from 'effect/reactivity';
 
+import { isPoolLabel } from '../observability/pool-label.ts';
 import { DatabaseConnectionCapacityError } from './connection-capacity-error.ts';
 import type { DatabaseConnectionCapacity } from './connection-capacity-error.ts';
 import { DatabaseConnectionError } from './connection-error.ts';
@@ -362,7 +363,6 @@ export const configureDatabasePool = Effect.fn('PoolConfiguration.configureDatab
  * samples, so a missed deadline raises the counter by about one acquisition deadline. Native statement
  * and transaction spans separately report connection hand-off times and failed checkout deadlines.
  */
-const poolAliases = new Set([...Object.values(DATABASE_POOLS).map((pool) => pool.name), 'session-advisory-lock']);
 const waitingCheckouts = Metric.gauge('ontos_db_pool_waiting_checkouts', {
   description: 'Checkouts waiting for a connection at the latest sample, by pool.',
 });
@@ -390,7 +390,7 @@ const MAX_POOL_SAMPLE_INTERVAL_MILLIS = 1000;
 export const observeDatabasePool =
   (pool: DatabasePoolSettings) =>
   (occupancy: Effect.Effect<Pool.Stats>): Effect.Effect<void, never, Scope.Scope> => {
-    const attributes = { pool: poolAliases.has(pool.name) ? pool.name : 'other' };
+    const attributes = { pool: isPoolLabel(pool.name) ? pool.name : 'other' };
     const intervalMillis = Math.max(
       1,
       Math.min(

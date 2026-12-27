@@ -252,17 +252,17 @@ it.effect('uses the validated Read registration and its static actor throughout 
       { accessDecision: gate, databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT, ownerRegistration },
     );
     let registrationReads = 0;
-    const failure = yield* Effect.flip(
-      runtime.runRead({
-        input: {},
-        principal: scope,
-        get registration() {
-          registrationReads += 1;
-          return registrationReads === 1 ? first : other;
-        },
-        transport: { correlationId: scope.correlationId },
-      }),
-    );
+    const run = runtime.runRead({
+      input: {},
+      principal: scope,
+      get registration() {
+        registrationReads += 1;
+        return registrationReads === 1 ? first : other;
+      },
+      transport: { correlationId: scope.correlationId },
+    });
+    expect(registrationReads).toBe(0);
+    const failure = yield* Effect.flip(run);
     expect(failure).toBeInstanceOf(ReadPermissionUnavailable);
     expect(calls).toMatchObject([
       {

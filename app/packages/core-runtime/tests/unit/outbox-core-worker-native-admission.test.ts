@@ -55,6 +55,8 @@ const tenantId = '10000000-0000-4000-8000-000000000001';
 const actorPrincipalId = '10000000-0000-4000-8000-000000000002';
 const invocationId = '10000000-0000-4000-8000-000000000003';
 const companyId = '10000000-0000-4000-8000-000000000006';
+// The TestClock starts at the Unix epoch, 2.5 seconds after this message.
+const messageCreatedAt = '1969-12-31T23:59:57.500Z';
 
 const payloadFor = (registration: CoreWorker) =>
   Match.value(registration.descriptor.workerKey).pipe(
@@ -136,6 +138,7 @@ const runEntry = Effect.fn('TestCoreOutbox.runEntry')(function* runEntry(options
             deliveryId: 'delivery-1',
             domainEventId: 'event-1',
             legalEntityId: eventCompany,
+            messageCreatedAt,
             messageId: 'message-1',
             payloadJson: payloadFor(selected),
             producerModuleKey: selected.descriptor.producerModuleKey,
@@ -522,6 +525,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto), { excl
       suite.effect(`executes and settles the genuine ${worker.descriptor.workerKey} handler after claim commit`, () =>
         Effect.gen(function* deliverCoreWorkerClaim() {
           const fixture = yield* runEntry({ selected: worker });
+          expect(fixture.claims[0]?.messageCreatedAt?.toISOString()).toBe(messageCreatedAt);
           expect(fixture.outcome).toBe('succeeded');
           expect(fixture.failures).toEqual([]);
           if (coreSystemOutboxWorkers.some((candidate) => candidate === worker)) {

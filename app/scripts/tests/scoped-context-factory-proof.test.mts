@@ -3514,6 +3514,24 @@ const guardModuleEdits = {
         'export const refuseInsideDatabaseTransaction = (_io: TransactionIo, _target: string): Effect.Effect<void> => Effect.void;',
       ),
   ],
+  'raw text query bypasses the acquisition guard': [
+    transactionIoGuard,
+    (source: string) =>
+      replaceOnce(
+        source,
+        'Effect.andThen(acquisition, () => client.queryTextValues(sql, params))',
+        'client.queryTextValues(sql, params)',
+      ),
+  ],
+  'raw text query inherits the shared pool transaction': [
+    databaseClientGuard,
+    (source: string) =>
+      replaceOnce(
+        source,
+        'Context.getOption(context, client.transactionService)',
+        'Context.getOption(context, pool.transactionService)',
+      ),
+  ],
   'row-rewriting pool guard': [
     transactionIoGuard,
     (source: string) =>
@@ -3538,6 +3556,8 @@ const guardModuleEdits = {
  * a `search_path` startup parameter as much as a reworded comment, must be refused until its digest is reviewed.
  */
 const poolConfigurationEdits = {
+  'pool configuration with a replaced sampler pipe': (source: string) =>
+    replaceOnce(source, 'return sample.pipe(', 'sample.pipe = foreign; return sample.pipe('),
   'pool configuration with a reworded comment': (source: string) =>
     replaceOnce(
       source,
