@@ -19,6 +19,7 @@ import { cartScopeKey } from '@app/commerce-cart-contracts/domain/cart-scope';
 import { CheckoutReviewSchema } from '@app/commerce-cart-contracts/domain/checkout';
 import type { CheckoutPayload, CheckoutReview } from '@app/commerce-cart-contracts/domain/checkout';
 import { CartRefSchema, CartRevisionIdSchema } from '@app/commerce-cart-contracts/resources/cart';
+import { PricingProposedTermsSnapshotSchema } from '@app/pricing-contracts/domain/price-reconfirmation';
 import { and, eq, sql } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -64,6 +65,7 @@ export const CheckoutSubmissionCandidateSchema = Schema.Struct({
   cartRef: CartRefSchema,
   closingRevision: RevisionSchema,
   occurrences: Schema.Array(CartHandoffOccurrenceSchema).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  pricing: Schema.optionalKey(PricingProposedTermsSnapshotSchema),
   sourceRevision: RevisionSchema,
 });
 
@@ -331,6 +333,7 @@ export const checkoutStore = (transaction: ScopedTransactionExecutor, scope: Ope
     payload: CheckoutPayload,
     review: CheckoutReview,
     actionInvocationId: string,
+    pricing?: typeof PricingProposedTermsSnapshotSchema.Type,
   ) {
     const current = yield* openAt(payload);
     const saved = yield* savedReview(current.legalEntityId, payload.cartId);
@@ -338,6 +341,9 @@ export const checkoutStore = (transaction: ScopedTransactionExecutor, scope: Ope
       return yield* failure('cart_revision_conflict', 'Only the review saved on the presented revision is submitted');
     }
     const stored = yield* decodeStored(saved);
+    if (pricing !== undefined && pricing.termsRef !== stored.evidence[0]) {
+      return yield* failure('cart_revision_conflict', 'The submitted pricing differs from the reviewed evidence');
+    }
     if (!sameReview(stored.review, review)) {
       return yield* failure('cart_revision_conflict', 'The submitted review differs from the review the customer saw');
     }
@@ -371,12 +377,15 @@ export const checkoutStore = (transaction: ScopedTransactionExecutor, scope: Ope
       return yield* failure('cart_revision_conflict', 'The Cart was not closed from the presented revision');
     }
     // The close carries the source entries over unchanged, with their Catalog preparation; the database proves it.
-    const candidate = yield* Schema.encodeEffect(CheckoutSubmissionCandidateSchema)({
+    const source = {
       cartRef: closed.cart.cartRef,
       closingRevision: { revision: closed.cart.revisionRef.revision, revisionId: closed.cart.revisionRef.revisionId },
       occurrences: closed.cart.entries.map(occurrenceOf),
       sourceRevision: { revision: current.revision, revisionId: current.revisionId },
-    }).pipe(Effect.mapError(unavailable));
+    };
+    const candidate = yield* Schema.encodeEffect(CheckoutSubmissionCandidateSchema)(
+      pricing === undefined ? source : { ...source, pricing },
+    ).pipe(Effect.mapError(unavailable));
     const holder = holderOf(payload);
     const submissionId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
     yield* transaction

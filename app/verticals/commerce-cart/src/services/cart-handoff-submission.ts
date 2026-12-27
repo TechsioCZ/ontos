@@ -47,6 +47,7 @@ const decodeStored = Schema.decodeUnknownEffect(
 export interface HeldDirectSubmission {
   readonly choices: CheckoutChoices;
   readonly occurrences: readonly CartHandoffOccurrence[];
+  readonly pricing: typeof PricingProposedTermsSnapshotSchema.Type | undefined;
   readonly submission: CartHandoffSubmission;
 }
 
@@ -109,7 +110,12 @@ export const heldDirectSubmission = Effect.fn('cartHandoff.heldDirectSubmission'
     submissionId: row.submissionId,
   };
   const submission: CartHandoffSubmission = review.terms === undefined ? frozen : { ...frozen, terms: review.terms };
-  return Option.some<HeldDirectSubmission>({ choices: review.choices, occurrences: candidate.occurrences, submission });
+  return Option.some<HeldDirectSubmission>({
+    choices: review.choices,
+    occurrences: candidate.occurrences,
+    pricing: candidate.pricing,
+    submission,
+  });
 });
 
 const samePricing = Schema.toEquivalence(PricingProposedTermsSnapshotSchema);
@@ -121,11 +127,19 @@ export const confirmedSubmissionPricing = Effect.fn('cartHandoff.confirmedSubmis
     transaction: ScopedTransactionExecutor,
     scope: CartScope,
     cartId: string,
-    submission: CartHandoffSubmission,
+    held: HeldDirectSubmission,
   ) {
+    const { pricing, submission } = held;
     const [termsRef, marker] = submission.evidence;
+    if (pricing !== undefined) {
+      if (pricing.termsRef !== termsRef) {
+        return yield* unreadable();
+      }
+      return pricing;
+    }
+    // Older candidates only retained evidence. Require an unambiguous matching confirmation.
     if (marker !== 'checkout-choices.v1' || termsRef === undefined) {
-      return Option.none<typeof PricingProposedTermsSnapshotSchema.Type>();
+      return yield* unreadable();
     }
     const rows = yield* transaction
       .select({ terms: cartPriceConfirmations.terms })
@@ -144,9 +158,9 @@ export const confirmedSubmissionPricing = Effect.fn('cartHandoff.confirmedSubmis
     ).pipe(Effect.mapError(unreadable));
     const matches = confirmations.filter((terms) => terms.termsRef === termsRef);
     const [first] = matches;
-    if (first !== undefined && matches.some((terms) => !samePricing(first, terms))) {
+    if (first === undefined || matches.some((terms) => !samePricing(first, terms))) {
       return yield* unreadable();
     }
-    return Option.fromNullishOr(first);
+    return first;
   },
 );

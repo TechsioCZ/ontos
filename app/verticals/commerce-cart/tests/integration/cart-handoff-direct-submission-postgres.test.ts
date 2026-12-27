@@ -95,7 +95,7 @@ const choiceEvidence = [
 ];
 
 /** Two value-identical occurrences of 1.5 at revision 2, then the real Checkout freeze of revision 2. */
-const submitted = (h: Harness, scope: CartScope) =>
+const submitted = (h: Harness, scope: CartScope, mode: 'FROZEN' | 'LEGACY_MATCH' | 'LEGACY_MISS' = 'FROZEN') =>
   Effect.gen(function* freezeDirectSubmission() {
     const first = yield* h.submit(principalA, scope, noCart, h.addIndependent(variant(1), '1.5'));
     const ack = yield* h.submit(
@@ -107,7 +107,9 @@ const submitted = (h: Harness, scope: CartScope) =>
     const view = yield* h.read(principalA, scope);
     const occurrenceIds = view.state === 'OPEN_CART' ? view.occurrences.map(({ occurrenceId }) => occurrenceId) : [];
     const review = reviewOf(occurrenceIds);
-    const pricing = pricedTermsOf(occurrenceIds);
+    // Pricing may reissue unchanged terms under a reference absent from the confirmation history.
+    const confirmed = pricedTermsOf(occurrenceIds);
+    const pricing = mode === 'LEGACY_MATCH' ? confirmed : { ...confirmed, termsRef: 'terms:reissued' };
     const evidence = [pricing.termsRef, ...choiceEvidence];
     const payload: CheckoutPayload = {
       cartId: ack.cartRef.resourceId,
@@ -123,7 +125,7 @@ const submitted = (h: Harness, scope: CartScope) =>
             .lock(payload)
             .pipe(
               Effect.andThen(store.save(payload, review, evidence)),
-              Effect.andThen(store.freeze(payload, review, randomUUID())),
+              Effect.andThen(store.freeze(payload, review, randomUUID(), mode === 'FROZEN' ? pricing : undefined)),
             ),
         ),
       ),
@@ -304,4 +306,36 @@ it.live(
       expect(yield* Effect.flip(context(review.reviewId, {}))).toMatchObject({ code: 'cart_authority_unavailable' });
       expect(yield* h.revisionRows(ack.cartRef.resourceId)).toHaveLength(3);
     }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
+);
+
+it.live('rejects Order recovery when a legacy submission has no matching pricing authority', () =>
+  Effect.gen(function* missingPricing() {
+    const h = yield* harness();
+    yield* h.initialize;
+    const scope = h.principalScope(principalA);
+    const { ack, review } = yield* submitted(h, scope, 'LEGACY_MISS');
+    const recovery = h.inHandoff(principalA, {}, (service) =>
+      service.directSubmission(
+        { compositionRevision: 'rev-1', contextRef, scope },
+        { cartRef: ack.cartRef, revision: 2, submissionRef: review.reviewId },
+      ),
+    );
+    expect(yield* Effect.flip(recovery)).toMatchObject({ code: 'cart_population_unavailable' });
+  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
+);
+
+it.live('recovers legacy pricing from a matching confirmation on the submitted revision', () =>
+  Effect.gen(function* legacyPricing() {
+    const h = yield* harness();
+    yield* h.initialize;
+    const scope = h.principalScope(principalA);
+    const { ack, pricing, review } = yield* submitted(h, scope, 'LEGACY_MATCH');
+    const recovered = yield* h.inHandoff(principalA, {}, (service) =>
+      service.directSubmission(
+        { compositionRevision: 'rev-1', contextRef, scope },
+        { cartRef: ack.cartRef, revision: 2, submissionRef: review.reviewId },
+      ),
+    );
+    expect(recovered.pricing).toEqual(pricing);
+  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
 );
