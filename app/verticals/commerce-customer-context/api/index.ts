@@ -1725,4 +1725,5 @@ export {
   commerceCustomerContextReadRuntime,
   productionActionRuntimeLive,
   productionReadRuntimeLive,
+  runtimeObservabilityLive,
 };
