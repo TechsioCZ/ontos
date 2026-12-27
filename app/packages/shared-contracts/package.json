@@ -28,13 +28,13 @@
     "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
-    "@effect/opentelemetry": "4.2.1",
-    "effect": "4.2.1",
+    "@effect/opentelemetry": "4.2.2",
+    "effect": "4.2.2",
     "@app/core-runtime": "workspace:*",
     "@modern-js/bff-effect": "catalog:ultramodern"
   },
   "devDependencies": {
-    "@effect/platform-node": "4.2.1",
+    "@effect/platform-node": "4.2.2",
     "@modern-js/app-tools": "catalog:ultramodern",
     "@modern-js/app-tools-extensions": "catalog:ultramodern",
     "@types/node": "^26.4.1",

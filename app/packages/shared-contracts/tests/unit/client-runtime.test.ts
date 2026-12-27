@@ -9,9 +9,9 @@ import {
   Schema,
   makeEffectHttpApiClient,
 } from '@modern-js/bff-effect/effect-client';
-import { Predicate, Redacted, Struct } from 'effect';
+import { Context, Predicate, Redacted, Struct, Tracer } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { FetchHttpClient } from 'effect/http';
+import { FetchHttpClient, HttpClient } from 'effect/http';
 
 const RepresentativeConflictSchema = Schema.TaggedStruct('RepresentativeConflict', {
   detail: Schema.String,
@@ -160,6 +160,7 @@ it.effect('propagates supported request context and resolved transport headers',
     }).pipe(
       Effect.flatMap((client) => client.representative.read({})),
       Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+      Effect.withSpan('caller.with-explicit-parent'),
     );
 
     const [request] = requests;
@@ -292,12 +293,88 @@ it.effect('governed clients send the Idempotency-Key as a transport header only 
       'governed-correlation',
     ]);
     expect(requests.map(({ headers }) => headers.get('authorization'))).toEqual(['Bearer governed', 'Bearer governed']);
-    // Caller trace context is authoritative: no tracer-generated traceparent and no operation context.
+    // Without an active span the client should not start a distributed trace.
     for (const header of ['traceparent', 'x-operation-id', 'x-modernjs-bff-operation-context']) {
       expect(
         requests.map(({ headers }) => headers.has(header)),
         header,
       ).toEqual([false, false]);
     }
+  }),
+);
+
+it.effect('propagates the executing HTTP client span across concurrent governed calls and respects opt-out', () =>
+  Effect.gen(function* governedPropagation() {
+    const client = yield* makeGovernedEffectBffClient(
+      {
+        api: RepresentativeApi,
+        credential: Redacted.make('Bearer governed'),
+        defaultApiPrefix: 'https://owner.example/representative-api',
+        requestCorrelation: 'governed-correlation',
+        requestTrace: 'legacy-id',
+      },
+      {},
+    );
+    const run = Effect.gen(function* readInTrace() {
+      const caller = yield* Effect.currentSpan;
+      const requests: Request[] = [];
+      const spans: Tracer.Span[] = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      const fakeFetch: typeof fetch = (input, init) => {
+        requests.push(new Request(input, init));
+        return Promise.resolve(Response.json({ value: 'traced' }));
+      };
+      const read = client.representative
+        .read({})
+        .pipe(Effect.withTracer(tracer), Effect.provideService(FetchHttpClient.Fetch, fakeFetch));
+      yield* read;
+      yield* read.pipe(Effect.provideService(HttpClient.TracerPropagationEnabled, false));
+      const outbound = spans.find((span) => span.kind === 'client');
+      expect(outbound?.traceId).toBe(caller.traceId);
+      expect(outbound?.spanId).not.toBe(caller.spanId);
+      expect(requests.map(({ headers }) => headers.get('traceparent'))).toEqual([
+        `00-${caller.traceId}-${outbound?.spanId}-01`,
+        null,
+      ]);
+      expect(requests.map(({ headers }) => headers.get('x-trace-id'))).toEqual(['legacy-id', 'legacy-id']);
+      expect(requests.map(({ headers }) => headers.get('b3'))).toEqual([
+        `${caller.traceId}-${outbound?.spanId}-1-${caller.spanId}`,
+        null,
+      ]);
+      return caller.traceId;
+    }).pipe(Effect.withSpan('ui.read', { root: true }));
+    const [first, second] = yield* Effect.all([run, run], { concurrency: 2 });
+    expect(first).not.toBe(second);
+  }),
+);
+
+it.effect('preserves explicit B3 and avoids starting a trace from a non-propagating root', () =>
+  Effect.gen(function* traceBoundaries() {
+    const requests: Request[] = [];
+    const fakeFetch: typeof fetch = (input, init) => {
+      requests.push(new Request(input, init));
+      return Promise.resolve(Response.json({ value: 'context' }));
+    };
+    const b3 = '4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1';
+    const read = (transportHeaders: Record<string, string>) =>
+      representativeClient({ defaultApiPrefix: 'https://owner.example/representative-api', transportHeaders }).pipe(
+        Effect.flatMap((client) => client.representative.read({})),
+        Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+      );
+    yield* read({ b3 }).pipe(Effect.withSpan('caller.with-explicit-b3'));
+    yield* read({}).pipe(
+      Effect.withSpan('caller.local', {
+        annotations: Context.make(Tracer.DisablePropagation, true),
+        root: true,
+      }),
+    );
+    expect(requests.map(({ headers }) => headers.get('traceparent'))).toEqual([null, null]);
+    expect(requests.map(({ headers }) => headers.get('b3'))).toEqual([b3, null]);
   }),
 );
