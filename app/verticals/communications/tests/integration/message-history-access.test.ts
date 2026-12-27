@@ -149,22 +149,25 @@ const failureOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Fa
     Effect.map((failure) => (isTagged(failure) ? failure._tag : 'untagged')),
   );
 
-/** Every row of every history table of the world's Tenant, as the runtime role sees them. */
+/** Order each tenant snapshot by unique keys so a different scan order cannot look like a write. */
 const historyRows = (world: World) =>
   world.database.inTenant(world.tenantId, (tx) =>
     Effect.all(
       {
-        attempts: tx.select().from(deliveryAttempts),
-        bindings: tx.select().from(deliveryAttemptBindings),
-        calls: tx.select().from(deliveryAttemptCalls),
-        conflicts: tx.select().from(providerObservationConflicts),
-        decisions: tx.select().from(communicationDecisions),
-        intents: tx.select().from(messageIntents),
-        observations: tx.select().from(providerObservations),
-        requests: tx.select().from(communicationRequests),
-        resends: tx.select().from(intentResendLinks),
-        retries: tx.select().from(attemptRetryLinks),
-        stops: tx.select().from(intentHandoffStops),
+        attempts: tx.select().from(deliveryAttempts).orderBy(deliveryAttempts.attemptId),
+        bindings: tx.select().from(deliveryAttemptBindings).orderBy(deliveryAttemptBindings.attemptId),
+        calls: tx.select().from(deliveryAttemptCalls).orderBy(deliveryAttemptCalls.attemptId),
+        conflicts: tx.select().from(providerObservationConflicts).orderBy(providerObservationConflicts.conflictId),
+        decisions: tx.select().from(communicationDecisions).orderBy(communicationDecisions.decisionId),
+        intents: tx.select().from(messageIntents).orderBy(messageIntents.intentId),
+        observations: tx.select().from(providerObservations).orderBy(providerObservations.observationId),
+        requests: tx.select().from(communicationRequests).orderBy(communicationRequests.requestId),
+        resends: tx.select().from(intentResendLinks).orderBy(intentResendLinks.resendIntentId),
+        retries: tx.select().from(attemptRetryLinks).orderBy(attemptRetryLinks.attemptId),
+        stops: tx
+          .select()
+          .from(intentHandoffStops)
+          .orderBy(intentHandoffStops.intentId, intentHandoffStops.evaluationSeq),
       },
       { concurrency: 1 },
     ),
@@ -787,9 +790,9 @@ describe('History reads, refusals and permission changes never delete or rewrite
         for (const table of ['attempts', 'decisions', 'intents', 'requests', 'stops'] as const) {
           expect(JSON.stringify(after[table])).toBe(JSON.stringify(before[table]));
         }
-        expect(JSON.stringify(after.observations.slice(0, before.observations.length))).toBe(
-          JSON.stringify(before.observations),
-        );
+        const priorIds = new Set(before.observations.map((row) => row.observationId));
+        const retained = after.observations.filter((row) => priorIds.has(row.observationId));
+        expect(JSON.stringify(retained)).toBe(JSON.stringify(before.observations));
         const reads = yield* readsOf(client, world);
         const page = yield* reads.list().pipe(Effect.provide(visibleToAll().layer));
         expect(page.items[0]?.headline.status).toBe('DELIVERED');
