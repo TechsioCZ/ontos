@@ -1909,10 +1909,11 @@ into a header that travels on. The route table's `body: 'question'` decides it (
 Storefront, Channel, actor kind, outcome code, status, latency, owner capability and Composition
 revision.
 
-_Implemented._ The trace context is that of the edge's request span, which continues a valid inbound
-`traceparent` and otherwise starts a trace. Every Shell and owner call carries `traceparent` and the
-trace identifier as `x-trace-id`, which Core records on an Action Invocation. The edge adds them to
-its own outbound transport; the published owner clients are unchanged.
+_Implemented._ The edge's request span continues a valid inbound `traceparent` and otherwise
+starts a trace. For Shell and owner calls, the edge uses the nearest span that allows propagation,
+skipping disabled spans. Its transport preserves an explicit `traceparent` and supplies one when
+absent. It also sends the propagating span's trace identifier as `x-trace-id`, which Core records
+on an Action Invocation. Without a propagating span, the edge adds neither header.
 
 Core leaves the invocation of a refused or failed change open
 ([Actions](./ACTIONS.md)), so the owner's log is where its outcome is found. Under the request's
