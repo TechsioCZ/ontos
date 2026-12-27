@@ -220,9 +220,6 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
 ).pipe(
   // <generated-governed-http-handler-support-layers>
   GovernedReadLayer.provide(
-    GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, GovernedGatewayAssertionRedemptionLive),
-  ),
-  GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
       GovernedActionPrincipalVerifierLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
       GovernedGatewayAssertionRedemptionLive,

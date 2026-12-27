@@ -2,13 +2,7 @@
 import { cartHandoffReadService, readFailureOf } from './cart-handoff-read-support.ts';
 import type { DirectSubmissionRequest } from '@app/commerce-cart-finalization-contracts/direct-submission';
 import type { ReadHandlerContext } from '@app/core-runtime';
-import {
-  defineRead,
-  defineTenantModuleEntrypoint,
-  readVerifiedGatewayActor,
-  isVerifiedGatewayPrincipalContext,
-  ReadPermissionDenied,
-} from '@app/core-runtime';
+import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect } from 'effect';
 import {
   DirectSubmissionRequestSchema,
@@ -22,19 +16,6 @@ const directSubmissionEntrypoint = defineTenantModuleEntrypoint({
   moduleKey: 'commerce.cart',
   role: 'api',
 });
-
-const orderReadService = (
-  transaction: Parameters<typeof cartHandoffReadService>[0],
-  scope: Parameters<typeof cartHandoffReadService>[1],
-  compositionRevision: string | undefined,
-) =>
-  cartHandoffReadService(transaction, scope, compositionRevision).pipe(
-    Effect.map((services) => ({
-      ...services,
-      authorized:
-        isVerifiedGatewayPrincipalContext(scope) && readVerifiedGatewayActor(scope)?.appId === 'commerce-order',
-    })),
-  );
 
 export const directSubmissionRead = defineRead(
   {
@@ -67,17 +48,13 @@ export const directSubmissionRead = defineRead(
     resultSchema: DirectSubmissionResponseSchema,
     schemaVersion: '1',
   },
-  (input: DirectSubmissionRequest, context: ReadHandlerContext<Effect.Success<ReturnType<typeof orderReadService>>>) =>
-    context.services.authorized
-      ? context.services.handoff.directSubmission(context.services.requestOf(input), input).pipe(
-          Effect.mapError(readFailureOf),
-          Effect.map((result) => ({ evidence: { resultCount: 1 }, result })),
-        )
-      : Effect.fail(
-          new ReadPermissionDenied({
-            code: 'read_permission_denied',
-            reason: 'Only Order may recover a direct submission',
-          }),
-        ),
-  orderReadService,
+  (
+    input: DirectSubmissionRequest,
+    context: ReadHandlerContext<Effect.Success<ReturnType<typeof cartHandoffReadService>>>,
+  ) =>
+    context.services.handoff.directSubmission(context.services.requestOf(input), input).pipe(
+      Effect.mapError(readFailureOf),
+      Effect.map((result) => ({ evidence: { resultCount: 1 }, result })),
+    ),
+  cartHandoffReadService,
 );

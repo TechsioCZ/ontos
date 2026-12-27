@@ -3,7 +3,7 @@
  * #2120, after E29 #1993 and #1996).
  *
  * Checkout's final submission is stored once by the Cart, with the exact source candidate, the review the customer
- * confirmed, its owner evidence, the holder and the Order Commitment Time T. A handoff reads that very record back: it
+ * confirmed, its owner evidence, the holder and the Order Commitment Time T. The Storefront handoff reads that record back. It
  * finds it only for the holder and the Cart Scope that submitted it, takes T exactly as stored and passes on the
  * confirmed terms, the service choices by reference and the evidence references, never a contact, an invoice recipient
  * or a delivery destination. A record that does not decode, or whose parts disagree, is no submission to hand over.
@@ -86,7 +86,7 @@ export const heldDirectSubmission = Effect.fn('cartHandoff.heldDirectSubmission'
   ) {
     return yield* unreadable();
   }
-  // Only the service choices pass, by reference: contact, invoice recipient and destination stay in the Cart.
+  // The Storefront projection carries service references alone. Only Order receives the separate confirmed choices.
   const { deliveryOfferId, paymentMethodId, paymentTermId } = review.choices;
   const choices: HandoffChoices = {};
   if (deliveryOfferId !== undefined) {

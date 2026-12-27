@@ -29,7 +29,12 @@ import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import { cartCandidateReceiptKey, openCartCandidateReceipt } from '../services/cart-candidate-receipt.ts';
 import { productionPurchasingContextPort } from '../services/cart-owner-ports.ts';
 import type { PurchasingContextAnswer, PurchasingContextPort } from '../services/cart-owner-ports.ts';
-import { defineMicroverticalPolicy, denyPolicy, isVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import {
+  defineMicroverticalPolicy,
+  denyPolicy,
+  isVerifiedGatewayPrincipalContext,
+  readVerifiedGatewayActor,
+} from '@app/core-runtime';
 import {
   CartRepeatCandidateMaterialSchema,
   CartRepeatPayloadSchema,
@@ -374,6 +379,11 @@ const allowedPlan: CartOwnerAuthorityPlan = { kind: 'allowed' };
  * persisted buyer (or an explicit service grant) for source-revision recovery.
  */
 const planReadAuthority = (input: OwnerAuthorizationInput): CartOwnerAuthorityPlan => {
+  if (input.operationKey === 'commerce.cart.api.direct-submission') {
+    return input.scope.legalEntityId !== undefined && readVerifiedGatewayActor(input.scope)?.appId === 'commerce-order'
+      ? allowedPlan
+      : deniedPlan;
+  }
   if (
     input.operationKey === 'commerce.cart.api.cart-delivery-basis' ||
     input.operationKey === finalReadKey ||
