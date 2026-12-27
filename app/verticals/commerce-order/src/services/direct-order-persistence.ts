@@ -1,3 +1,4 @@
+import { canRecoverSubmission } from './submission-recovery-authority.ts';
 import type {
   DirectSubmissionRequest,
   DirectSubmissionResponse,
@@ -352,16 +353,14 @@ export const directOrderPersistence = (
 ) => {
   const authorize = (binding: Scope, recovery?: RecoveryEvidence) => {
     const actor = readVerifiedGatewayActor(scope);
+    const admitted =
+      recovery === undefined
+        ? isVerifiedGatewayPrincipalContext(scope) &&
+          actor?.appId === 'commerce-order' &&
+          actor.principalId !== scope.principalId
+        : canRecoverSubmission(scope, recovery.scope);
     if (
-      !isVerifiedGatewayPrincipalContext(scope) ||
-      (actor?.appId !== 'commerce-order' &&
-        !(
-          actor?.appId === 'commerce-storefront-api' &&
-          recovery !== undefined &&
-          recovery.scope.storefrontId === scope.trustedStorefrontId &&
-          (recovery.scope.holder.kind === 'GUEST' || recovery.scope.holder.principalId === scope.principalId)
-        )) ||
-      actor.principalId === scope.principalId ||
+      !admitted ||
       scope.tenantId !== binding.tenantId ||
       scope.legalEntityId !== binding.legalEntityId ||
       transaction.scope.tenantId !== scope.tenantId ||

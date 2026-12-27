@@ -1,7 +1,11 @@
 import { DirectSubmissionResponseSchema } from '@app/commerce-cart-finalization-contracts/direct-submission';
 import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { OrderRecoveryRequestSchema } from '../../shared/apis/order-commitment-state.ts';
+import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context/portal-auth/contracts';
+import {
+  OrderRecoveryRequestSchema,
+  OrderTerminalNonCommitRequestSchema,
+} from '../../shared/apis/order-commitment-state.ts';
 import { FrozenOrderSubmissionSchema } from '../../shared/actions/receive-order-submission.ts';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import type { OrderCommitmentReadServices } from '../../src/api/order-commitment-read-support.ts';
@@ -165,5 +169,49 @@ it.effect('calls Cart before the buyer lookup and releases only the original Ord
     });
     expect(owner.steps).toMatchObject([{ kind: 'call', name: 'directSubmission' }, { kind: 'begin' }, { kind: 'end' }]);
     expect(result.result).toEqual({ orderNumber: '0000000123', status: 'ACCEPTED' });
+  }),
+);
+
+it.effect('admits only own recovery for a first-hop Commerce session and denies all internal lookups', () =>
+  Effect.gen(function* portalRecovery() {
+    const customer = verifiedScope({
+      authContextRef: 'better-auth-session:ontos.commerce.portal.better-auth.v1:recovery',
+      authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+      authMethod: 'session',
+      trustedStorefrontId: storefrontId,
+    });
+    const owner = makeExecutionStandIn<OrderCommitmentReadServices, typeof orderCommitmentCalls>(orderCommitmentCalls, {
+      answers: { directSubmission: () => Effect.succeed({ _tag: 'NotFound', reason: 'missing' }) },
+      operationAt: DateTime.makeUnsafe(0),
+      services: () => {
+        throw new Error('unexpected transaction');
+      },
+    });
+    const runtime = { ...owner, scope: customer };
+    const terminal = Schema.decodeUnknownSync(OrderTerminalNonCommitRequestSchema)({
+      terminalNonCommit: { attemptId: 'attempt', purchaseCorrelationId: reference },
+    });
+    expect(yield* runCommitmentState(terminal, runtime).pipe(Effect.flip)).toMatchObject({
+      code: 'read_handler_not_found',
+    });
+    expect((yield* runCommitmentState(request, runtime)).result).toEqual({ status: 'UNKNOWN' });
+    const forBuyer = (principalId: string) =>
+      Schema.decodeUnknownSync(OrderRecoveryRequestSchema)({
+        recovery: {
+          ...request.recovery,
+          scope: {
+            ...request.recovery.scope,
+            holder: {
+              kind: 'PRINCIPAL',
+              principalId,
+              purchasingSubject: { kind: 'RETAIL_PROFILE', profileResourceId: 'profile' },
+            },
+          },
+        },
+      });
+    expect((yield* runCommitmentState(forBuyer(storefrontId), runtime)).result).toEqual({ status: 'UNKNOWN' });
+    expect(owner.steps).toEqual([]);
+    expect((yield* runCommitmentState(forBuyer(customer.principalId), runtime)).result).toEqual({ status: 'UNKNOWN' });
+    expect(owner.steps).toMatchObject([{ kind: 'call', name: 'directSubmission' }]);
   }),
 );
