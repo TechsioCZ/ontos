@@ -31,7 +31,23 @@ export const runReadAudit = (
         storefrontAppId,
         tenantId,
       };
-      return `[12:30:59.124] INFO (#${index + 1}): Commerce storefront request ${inspect(annotations)}\n`;
+      const completion = {
+        'http.request.method': 'POST',
+        'http.response.status_class': '2xx',
+        'http.response.status_code': 200,
+        'http.route': '/storefront/v1/product-searches',
+        'ontos.cause.defects': 0,
+        'ontos.cause.failures': 0,
+        'ontos.cause.interruptions': 0,
+        'ontos.db.calls': 2,
+        'ontos.db.total_ms': 1.25,
+        'ontos.duration_ms': 12.345678,
+        'ontos.operation.count': 0,
+        'ontos.outcome': 'success',
+        'ontos.schema.version': 1,
+      };
+      const prefix = `[12:30:59.124] INFO (#${index + 1}): `;
+      return `${prefix}Commerce storefront request ${inspect(annotations)}\n${prefix}ontos.request.completed ${inspect(completion)}\n`;
     }) ?? [];
   return verifyDiscoveryReadAudit({ ...input, transcript: Effect.sync(() => change(records)), verifyNoHistory });
 };
