@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 import { pinDocumentCompositionRevision } from '@app/shared-contracts';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
@@ -70,6 +71,7 @@ export const useShellControls = (model: AuthenticatedHomePageModel | undefined) 
     setLogoutFailed(false);
     void browserRuntime.runPromise(
       signOut({ locale: language }).pipe(
+        withBrowserTelemetry,
         Effect.andThen(
           Effect.tryPromise(() => navigate({ reloadDocument: true, to: `/${language}/login` })).pipe(
             Effect.timeout('10 seconds'),
@@ -98,6 +100,7 @@ export const useShellControls = (model: AuthenticatedHomePageModel | undefined) 
     setFailed(false);
     void browserRuntime.runPromise(
       switching.pipe(
+        withBrowserTelemetry,
         Effect.matchEffect({
           onFailure: (error) => Effect.succeed(switchFailureState(error)),
           onSuccess: () => Effect.succeed('switched' as const),

@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useLoaderData } from '@modern-js/plugin-tanstack/runtime';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
@@ -22,16 +23,18 @@ const WhyPageContent = ({ model }: { readonly model: WhyPageModel }) => {
     if (previous.state === 'ready' && previous.nextCursor !== null) {
       return browserRuntime.runPromise(
         loadWhySubjects({ locale: language }, previous.nextCursor).pipe(
+          withBrowserTelemetry,
           Effect.map((next) => mergeWhySubjects(previous, next)),
         ),
       );
     }
-    return browserRuntime.runPromise(loadWhySubjects({ locale: language }));
+    return browserRuntime.runPromise(withBrowserTelemetry(loadWhySubjects({ locale: language })));
   }, model.subjects);
   const [check, submit, pending] = useActionState(
     (previous: WhyCheckState, draft: WhySearchDraft) =>
       browserRuntime.runPromise(
         checkWhySearch(draft, { locale: language }, previous.subjectsDenied ? hiddenWhySubjects : subjects).pipe(
+          withBrowserTelemetry,
           Effect.map((result) => completeWhyCheck(previous, draft, result)),
         ),
       ),

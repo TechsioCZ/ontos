@@ -12,6 +12,8 @@ import { Array as EffectArray, Effect, FileSystem, Option, Order, Path, Schema }
 import { parseSync, Visitor } from 'oxc-parser';
 import type { Program, VariableDeclarator } from 'oxc-parser';
 
+import { stageHttpShutdown } from './zerops/stage-http-shutdown.mts';
+
 export class NodeRuntimeEnvelopeError extends Schema.TaggedError<NodeRuntimeEnvelopeError>()(
   'NodeRuntimeEnvelopeError',
   {
@@ -335,6 +337,7 @@ const sealTarget = (target: VerifiedTarget, runtime: string, revision: string) =
   Effect.gen(function* publiclySealFinalTarget() {
     const path = yield* Path.Path;
     yield* normalizeBootstrap(target, runtime);
+    yield* stageHttpShutdown(target.output);
     const staged = yield* Effect.tryPromise({
       catch: (cause) => failure('Public Node staged envelope production failed', cause),
       try: async () =>

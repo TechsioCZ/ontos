@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { taxRegistration } from '../vertical.registration.ts';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
@@ -101,10 +103,13 @@ const taxReadinessLayer = HttpApiBuilder.group(taxApi, 'foundation', (handlers) 
   ),
 );
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
-  Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
@@ -222,14 +227,15 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // The first build of the staff unit runs for the lifetime of the handler layer; it serves no route.
   Layer.provide(taxStaffFirstBuildLive),
   Layer.provide(compositionSourceLive),
-  Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nodeCryptoLayer)),
+  Layer.provide(Layer.mergeAll(RequestSchemaProblemLive, nodeCryptoLayer)),
 );
-const resolvedApiHandlersLive = governedReadApiHandlersLive.pipe(Layer.orDie);
+const resolvedApiHandlersLive = governedReadApiHandlersLive.pipe(Layer.provide(runtimeObservabilityLive), Layer.orDie);
 
 export const makeTaxApiRuntime = (): EffectBffDefinition<typeof taxApi> & EffectBffRuntime<typeof taxApi> =>
   assembleEffectBffRuntime({
     api: taxApi,
     handlers: resolvedApiHandlersLive,
+    transport: requestTelemetryMiddleware.pipe(Layer.provideMerge(runtimeObservabilityLive)),
   });
 
 const apiRuntime: EffectBffDefinition<typeof taxApi> & EffectBffRuntime<typeof taxApi> = makeTaxApiRuntime();

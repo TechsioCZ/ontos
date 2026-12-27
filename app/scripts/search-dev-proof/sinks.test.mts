@@ -32,8 +32,8 @@ it.effect('separates uninspected exports and read evidence from absent sinks', (
   Effect.sync(() => {
     const entries = sinkInventory(LOG_SOURCES, new Map());
     expect(entries.filter(({ coverage }) => coverage === 'not-covered').map(({ sink }) => sink)).toEqual([
-      'Shell super-app OpenTelemetry log export (OTLP)',
-      'Shell super-app VictoriaMetrics metric export',
+      'Effect OTLP traces, logs and metrics',
+      'Zerops log forwarding',
       'Core read evidence (core.data_access_events)',
     ]);
     expect(entries.filter(({ coverage }) => coverage === 'absent')).toHaveLength(3);

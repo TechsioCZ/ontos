@@ -22,6 +22,7 @@ import {
   OutboxWorkerDeferred,
   OutboxWorkerDescriptorError,
 } from './errors.ts';
+import { observeJob } from '../observability/runtime-jobs.ts';
 import type { PersistenceFailure } from '../database/persistence-failure.ts';
 import type { OutboxClaimLostError } from './errors.ts';
 import { OutboxRepository } from './repository.ts';
@@ -290,24 +291,136 @@ const matchMessagesWithRepository = Effect.fn('makeOutboxRuntime.matchMessages')
   },
 );
 
+const deliveryErrors = {
+  deferred: {},
+  handler_defect: { error: 'defect' },
+  handler_failure: { error: 'handler' },
+  payload_decode_failure: { error: 'decode' },
+} as const;
+
 const failOutboxDelivery = Effect.fn('OutboxRuntime.failDelivery')(function* failOutboxDeliveryEffect(
   repository: OutboxRepositoryPort,
   claim: OutboxClaim,
   now: Date,
   state: OutboxCycleProgress,
   reason: string,
-  outcome: string,
+  outcome: keyof typeof deliveryErrors,
   wakeAt?: Date,
 ) {
   const status = yield* repository.fail(claim, reason, now, wakeAt).pipe(
     Effect.tapErrorTag('PersistenceFailure', () => logUnexpectedPersistence(claim)),
     (effect) => withOutcomeSpan(effect, claim, outcome),
   );
+  const pending = wakeAt === undefined ? 'retry' : 'deferred';
+  const settlement = status === 'dead' ? 'dead' : pending;
   return {
-    ...state,
-    dead: state.dead + (status === 'dead' ? 1 : 0),
-    failed: state.failed + (wakeAt === undefined ? 1 : 0),
-    retried: state.retried + (status === 'pending' ? 1 : 0),
+    progress: {
+      ...state,
+      dead: state.dead + (status === 'dead' ? 1 : 0),
+      failed: state.failed + (wakeAt === undefined ? 1 : 0),
+      retried: state.retried + (status === 'pending' ? 1 : 0),
+    },
+    result: { outcome: settlement, ...deliveryErrors[outcome] },
+  } as const;
+});
+
+const processClaim = Effect.fnUntraced(function* processClaim<Registration extends AnyOutboxWorkerRegistration>(
+  repository: OutboxRepositoryPort,
+  execution: OutboxCycleExecution<Registration>,
+  state: OutboxCycleProgress,
+  claim: OutboxClaim,
+) {
+  const claimedState = { ...state, claimed: state.claimed + 1 };
+  const registration = execution.registrationsByKey.get(claim.workerKey);
+  if (registration === undefined) {
+    return yield* descriptorFailure(`claimed delivery references unknown worker ${claim.workerKey}`);
+  }
+  const decoded = yield* Effect.exit(
+    Schema.decodeUnknownEffect(registration.descriptor.payloadSchema, { onExcessProperty: 'error' })(claim.payloadJson),
+  );
+  if (Exit.isFailure(decoded)) {
+    const decodeError = new OutboxPayloadDecodeError({
+      code: 'outbox_payload_invalid',
+      reason: 'The Outbox Message payload does not match its published schema',
+    });
+    return yield* failOutboxDelivery(
+      repository,
+      claim,
+      execution.clockOverride ?? (yield* DateTime.nowAsDate),
+      claimedState,
+      decodeError.reason,
+      'payload_decode_failure',
+    );
+  }
+
+  const context = handlerContext(
+    claim,
+    registration.descriptor.legalEntityScope ?? 'required',
+    nativeOutboxClaimRevision(claim, registration) ?? execution.compositionRevision,
+  );
+  const handler = getOutboxWorkerHandler(registration);
+  const handlerExit = yield* Effect.exit(
+    withNativeOutboxClaimExecution(
+      claim,
+      registration,
+      context,
+      Effect.suspend(() => handler(decoded.value, context)),
+    ).pipe(
+      Effect.match({
+        onFailure: (error) => (Schema.is(OutboxWorkerDeferred)(error) ? error : ('declared_failure' as const)),
+        onSuccess: () => 'success' as const,
+      }),
+      Effect.withSpan('OutboxWorker.handle', {
+        attributes: claimAnnotations(claim),
+      }),
+    ),
+  );
+  if (Exit.isFailure(handlerExit)) {
+    yield* Effect.annotateLogs(
+      Effect.logError('Unexpected Outbox Worker handler defect'),
+      claimAnnotations(claim, 'handler_defect'),
+    );
+  }
+  // Read settlement time again. A handler may have used most of its lease.
+  const settledAt = execution.clockOverride ?? (yield* DateTime.nowAsDate);
+  if (Exit.isSuccess(handlerExit) && Schema.is(OutboxWorkerDeferred)(handlerExit.value)) {
+    const delay = handlerExit.value.wakeAtMs - settledAt.getTime();
+    if (delay > 0 && delay <= (registration.descriptor.maxDeferralMs ?? 0)) {
+      return yield* failOutboxDelivery(
+        repository,
+        claim,
+        settledAt,
+        claimedState,
+        'Outbox Worker deferred until its durable due time',
+        'deferred',
+        DateTime.toDateUtc(DateTime.makeUnsafe(handlerExit.value.wakeAtMs)),
+      );
+    }
+  }
+  if (Exit.isFailure(handlerExit) || handlerExit.value !== 'success') {
+    const executionError = new OutboxHandlerExecutionError({
+      code: 'outbox_handler_execution_failed',
+      reason: Exit.isFailure(handlerExit)
+        ? 'The Outbox Worker handler failed unexpectedly'
+        : 'The Outbox Worker handler returned a declared failure',
+    });
+    return yield* failOutboxDelivery(
+      repository,
+      claim,
+      settledAt,
+      claimedState,
+      executionError.reason,
+      Exit.isFailure(handlerExit) ? 'handler_defect' : 'handler_failure',
+    );
+  }
+
+  yield* repository.complete(claim, settledAt).pipe(
+    Effect.tapErrorTag('PersistenceFailure', () => logUnexpectedPersistence(claim)),
+    (effect) => withOutcomeSpan(effect, claim, 'success'),
+  );
+  return {
+    progress: { ...claimedState, succeeded: claimedState.succeeded + 1 },
+    result: { outcome: 'success' as const },
   };
 });
 
@@ -328,97 +441,13 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
       return { ...state, stopped: true };
     }
     const claim = claimOption.value;
-    const claimedState = { ...state, claimed: state.claimed + 1 };
-    const registration = execution.registrationsByKey.get(claim.workerKey);
-    if (registration === undefined) {
-      return yield* descriptorFailure(`claimed delivery references unknown worker ${claim.workerKey}`);
-    }
-    const decoded = yield* Effect.exit(
-      Schema.decodeUnknownEffect(registration.descriptor.payloadSchema, { onExcessProperty: 'error' })(
-        claim.payloadJson,
-      ),
-    );
-    if (Exit.isFailure(decoded)) {
-      const decodeError = new OutboxPayloadDecodeError({
-        code: 'outbox_payload_invalid',
-        reason: 'The Outbox Message payload does not match its published schema',
-      });
-      return yield* failOutboxDelivery(
-        repository,
-        claim,
-        execution.clockOverride ?? (yield* DateTime.nowAsDate),
-        claimedState,
-        decodeError.reason,
-        'payload_decode_failure',
-      );
-    }
-
-    const context = handlerContext(
-      claim,
-      registration.descriptor.legalEntityScope ?? 'required',
-      nativeOutboxClaimRevision(claim, registration) ?? execution.compositionRevision,
-    );
-    const handler = getOutboxWorkerHandler(registration);
-    const handlerExit = yield* Effect.exit(
-      withNativeOutboxClaimExecution(
-        claim,
-        registration,
-        context,
-        Effect.suspend(() => handler(decoded.value, context)),
-      ).pipe(
-        Effect.match({
-          onFailure: (error) => (Schema.is(OutboxWorkerDeferred)(error) ? error : ('declared_failure' as const)),
-          onSuccess: () => 'success' as const,
-        }),
-        Effect.withSpan('OutboxWorker.handle', {
-          attributes: claimAnnotations(claim),
-        }),
-      ),
-    );
-    if (Exit.isFailure(handlerExit)) {
-      yield* Effect.annotateLogs(
-        Effect.logError('Unexpected Outbox Worker handler defect'),
-        claimAnnotations(claim, 'handler_defect'),
-      );
-    }
-    // Read settlement time again. A handler may have used most of its lease.
-    const settledAt = execution.clockOverride ?? (yield* DateTime.nowAsDate);
-    if (Exit.isSuccess(handlerExit) && Schema.is(OutboxWorkerDeferred)(handlerExit.value)) {
-      const delay = handlerExit.value.wakeAtMs - settledAt.getTime();
-      if (delay > 0 && delay <= (registration.descriptor.maxDeferralMs ?? 0)) {
-        return yield* failOutboxDelivery(
-          repository,
-          claim,
-          settledAt,
-          claimedState,
-          'Outbox Worker deferred until its durable due time',
-          'deferred',
-          DateTime.toDateUtc(DateTime.makeUnsafe(handlerExit.value.wakeAtMs)),
-        );
-      }
-    }
-    if (Exit.isFailure(handlerExit) || handlerExit.value !== 'success') {
-      const executionError = new OutboxHandlerExecutionError({
-        code: 'outbox_handler_execution_failed',
-        reason: Exit.isFailure(handlerExit)
-          ? 'The Outbox Worker handler failed unexpectedly'
-          : 'The Outbox Worker handler returned a declared failure',
-      });
-      return yield* failOutboxDelivery(
-        repository,
-        claim,
-        settledAt,
-        claimedState,
-        executionError.reason,
-        'handler_failure',
-      );
-    }
-
-    yield* repository.complete(claim, settledAt).pipe(
-      Effect.tapErrorTag('PersistenceFailure', () => logUnexpectedPersistence(claim)),
-      (effect) => withOutcomeSpan(effect, claim, 'success'),
-    );
-    return { ...claimedState, succeeded: claimedState.succeeded + 1 };
+    const delivery = yield* observeJob(processClaim(repository, execution, state, claim), 'outbox-delivery', {
+      attempt: claim.attemptNumber,
+      lagMs:
+        claim.messageCreatedAt === undefined ? undefined : deliveryNow.getTime() - claim.messageCreatedAt.getTime(),
+      result: (settled) => settled.result,
+    });
+    return delivery.progress;
   },
 );
 
@@ -463,7 +492,9 @@ const runCycleWithRepository = Effect.fn('makeOutboxRuntime.runCycle')(function*
 
 export const makeOutboxRuntime = (repository: OutboxRepositoryPort): OutboxRuntimeService => {
   const matchMessages: OutboxRuntimeService['matchMessages'] = (input) =>
-    matchMessagesWithRepository(repository, input).pipe(Effect.withSpan('OutboxMatcher.matchMessages'));
+    observeJob(matchMessagesWithRepository(repository, input), 'outbox-match', {
+      result: (matched) => ({ batchSize: matched.messagesMatched }),
+    });
   const runCycle: OutboxRuntimeService['runCycle'] = (input) =>
     withoutModuleOperationExecution(runCycleWithRepository(repository, input)).pipe(
       Effect.withSpan('OutboxWorker.runCycle', {

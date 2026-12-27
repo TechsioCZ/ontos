@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { orderAuthorizationOverlay } from '../src/services/order-authorization-overlay.ts';
 import { commerceOrderRegistration } from '../vertical.registration.ts';
@@ -270,10 +272,13 @@ const commerceOrderReadinessLayer = HttpApiBuilder.group(commerceOrderApi, 'foun
 );
 
 /** The native assembly installs handlers; the owner composes actual logging and span services here. */
-const runtimeObservabilityLive = GovernedReadLayer.mergeAll(
+const localObservabilityLive = GovernedReadLayer.mergeAll(
   Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
-  GovernedReadLayer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  GovernedReadLayer.effect(Tracer.Tracer, Tracer.Tracer),
   GovernedReadLayer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  GovernedReadLayer.provideMerge(localObservabilityLive),
 );
 
 const apiHandlersLive = commerceOrderReadinessLayer;
@@ -284,9 +289,11 @@ export const makeCommerceOrderApiRuntime = (): EffectBffDefinition<typeof commer
     handlers: GovernedReadLayer.mergeAll(apiHandlersLive, governedReadApiHandlersLive).pipe(
       GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
       GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, nodeCryptoLayer)),
-      GovernedReadLayer.provide(GovernedReadLayer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive)),
+      GovernedReadLayer.provide(RequestSchemaProblemLive),
+      GovernedReadLayer.provide(runtimeObservabilityLive),
       GovernedReadLayer.orDie,
     ),
+    transport: requestTelemetryMiddleware.pipe(GovernedReadLayer.provideMerge(runtimeObservabilityLive)),
   });
 const apiRuntime: EffectBffDefinition<typeof commerceOrderApi> & EffectBffRuntime<typeof commerceOrderApi> =
   makeCommerceOrderApiRuntime();

@@ -1,3 +1,4 @@
+import { observeJob } from '../observability/runtime-jobs.ts';
 import { Config, ConfigProvider, Duration, Effect, Schedule, Schema } from 'effect';
 
 import type { AnyOutboxWorkerRegistration, OutboxWorkerRequirements, OutboxWorkerSubscription } from './definition.ts';
@@ -167,7 +168,7 @@ export function runOutboxPollingLoop<Registration extends AnyOutboxWorkerRegistr
       },
     ),
   );
-  const tick = cycle.pipe(
+  const tick = observeJob(cycle, 'outbox-poll', { result: (result) => ({ batchSize: result.claimed }) }).pipe(
     Effect.tap(() => input.health?.cycleSucceeded ?? Effect.void),
     Effect.tap((result) =>
       hasActivity(result)

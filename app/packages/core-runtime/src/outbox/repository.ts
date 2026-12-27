@@ -50,6 +50,7 @@ export interface OutboxClaim {
   readonly correlationId?: string;
   readonly deliveryId: string;
   readonly domainEventId: string;
+  readonly messageCreatedAt?: Date;
   readonly messageId: string;
   readonly originatorInvocationId?: string;
   readonly payloadJson: unknown;
@@ -168,6 +169,7 @@ export const makeOutboxRepository = (
                   consumerModuleKey: outboxDeliveries.consumerModuleKey,
                   deliveryId: outboxDeliveries.outboxDeliveryId,
                   domainEventId: domainEvents.domainEventId,
+                  messageCreatedAt: outboxMessages.createdAt,
                   messageId: outboxMessages.outboxMessageId,
                   payloadJson: outboxMessages.payloadJson,
                   producerModuleKey: outboxMessages.producerModuleKey,
@@ -301,6 +303,7 @@ export const makeOutboxRepository = (
                   deliveryId: candidate.deliveryId,
                   domainEventId: candidate.domainEventId,
                   ...invocationEvidence,
+                  messageCreatedAt: candidate.messageCreatedAt,
                   messageId: candidate.messageId,
                   payloadJson: candidate.payloadJson,
                   producerModuleKey: candidate.producerModuleKey,

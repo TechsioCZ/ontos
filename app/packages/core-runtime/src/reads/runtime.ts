@@ -1,3 +1,4 @@
+import { observeOperation } from '../actions/operation-telemetry.ts';
 import { resolveSessionSubjectRead, SessionSubjectVerifier } from '../auth/external-identity/session-subject.ts';
 import type { SessionSubjectVerifierService } from '../auth/external-identity/session-subject.ts';
 import type { TrustedPrincipalContext } from '../actions/principal-context.ts';
@@ -145,6 +146,7 @@ import {
 } from './definition.ts';
 import type { ReadCoreError } from './errors.ts';
 import {
+  isReadCoreError,
   ReadEvidencePersistenceError,
   ReadHandlerExecutionError,
   ReadHandlerUnavailable,
@@ -1389,6 +1391,22 @@ const coreReadInput = (request: Parameters<CoreRunRead>[0]) =>
     request.audience,
   );
 
+const observeRead = <A, E extends { readonly _tag: string }, R>(
+  effect: Effect.Effect<A, E, R>,
+  input: { readonly registration: object },
+): Effect.Effect<A, E, R> => {
+  const descriptor = isReadRegistration(input.registration) ? input.registration.descriptor : undefined;
+  return observeOperation(
+    {
+      isCoreFailure: isReadCoreError,
+      key: descriptor?.readKey ?? 'unregistered',
+      kind: 'read',
+      module: descriptor?.owningModuleKey ?? 'unregistered',
+    },
+    () => withoutModuleOperationExecution(effect),
+  );
+};
+
 const readRuntimeFromDependencies = <
   DatabaseValue extends (typeof CoreDatabase)['Service'],
   GatewayValue extends ModuleEntrypointGatewayService,
@@ -1438,7 +1456,7 @@ const readRuntimeFromDependencies = <
     return routed.pipe(Context.merge(engines), Context.merge(sessions));
   });
 
-  const runRead = Effect.fn('ReadRuntime.runRead')(function* runReadEffect<
+  const runRead = Effect.fnUntraced(function* runReadEffect<
     InputSchema extends Schema.ConstraintDecoder<unknown>,
     ResultSchema extends Schema.ConstraintDecoder<unknown>,
     Owner extends string,
@@ -2605,7 +2623,7 @@ const readRuntimeFromDependencies = <
       Held: ({ admitted }) => executeRunForm(admitted),
       Released: ({ released }) => Effect.succeed(released),
     });
-  }, withoutModuleOperationExecution);
+  }, observeRead);
 
   return Object.freeze({ runRead });
 };

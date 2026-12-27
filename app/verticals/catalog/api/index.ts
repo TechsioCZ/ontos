@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { productStaffIndexUnit } from '../src/search/product.staff-index.ts';
@@ -363,12 +365,14 @@ const readShellOrigin = () => {
   }
 };
 
-const runtimeObservabilityLayers = [
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
-] as const;
-const runtimeObservabilityLive = Layer.mergeAll(...runtimeObservabilityLayers);
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
+);
 const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
 const accessEnforcementLive = AccessDecisionLive.pipe(
@@ -765,7 +769,8 @@ export const makeCatalogApiRuntime = (
     CatalogApiGroups,
     CatalogHandlerRequirements
   >['handlers'] = apiHandlersLive.pipe(
-    Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nodeCryptoLayer)),
+    Layer.provide(Layer.mergeAll(RequestSchemaProblemLive, nodeCryptoLayer)),
+    Layer.provide(runtimeObservabilityLive),
     Layer.orDie,
   );
   const transportLive = HttpRouter.cors({
@@ -778,7 +783,9 @@ export const makeCatalogApiRuntime = (
   return assembleEffectBffRuntime({
     api: catalogApi,
     handlers: resolvedApiHandlersLive,
-    transport: transportLive,
+    transport: Layer.mergeAll(transportLive, requestTelemetryMiddleware).pipe(
+      Layer.provideMerge(runtimeObservabilityLive),
+    ),
   });
 };
 

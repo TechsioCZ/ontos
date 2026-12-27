@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { pricingRegistration } from '../vertical.registration.ts';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
@@ -122,10 +124,13 @@ const pricingReadinessLayer = HttpApiBuilder.group(pricingApi, 'foundation', (ha
   ),
 );
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 const compositionHttpClientLive = FetchHttpClient.layer.pipe(
   Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
@@ -301,7 +306,8 @@ const resolvedApiHandlersLive: EffectBffRuntimeAssembly<
   PricingApiGroups,
   PricingHandlerRequirements
 >['handlers'] = governedReadApiHandlersLive.pipe(
-  Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nodeCryptoLayer)),
+  Layer.provide(Layer.mergeAll(RequestSchemaProblemLive, nodeCryptoLayer)),
+  Layer.provide(runtimeObservabilityLive),
   Layer.orDie,
 );
 
@@ -309,6 +315,7 @@ export const makePricingApiRuntime = (): EffectBffDefinition<typeof pricingApi> 
   assembleEffectBffRuntime({
     api: pricingApi,
     handlers: resolvedApiHandlersLive,
+    transport: requestTelemetryMiddleware.pipe(Layer.provideMerge(runtimeObservabilityLive)),
   });
 
 const apiRuntime: EffectBffDefinition<typeof pricingApi> & EffectBffRuntime<typeof pricingApi> =

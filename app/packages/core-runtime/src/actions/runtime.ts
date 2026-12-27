@@ -1,3 +1,4 @@
+import { observeOperation } from './operation-telemetry.ts';
 import {
   isActionRegistration,
   decodeActionPostAttemptResult,
@@ -3613,7 +3614,22 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
    * before anything is written.
    */
   const runAction: ActionRuntimeService['runAction'] = (input) =>
-    withoutModuleOperationExecution(runActionBoundary(input));
+    observeOperation(
+      {
+        isCoreFailure: Schema.is(ActionCoreErrorSchema),
+        isProposal: Schema.is(ActionProposalAcceptedSchema),
+        key: input.registration.descriptor.actionKey,
+        kind: 'action',
+        module: input.registration.descriptor.owningModuleKey,
+      },
+      (markReplay) =>
+        withoutModuleOperationExecution(
+          runActionBoundary({
+            ...input,
+            onReplay: (replay) => markReplay.pipe(Effect.andThen(() => input.onReplay?.(replay) ?? Effect.void)),
+          }),
+        ),
+    );
 
   const resolveActionCommit: ActionRuntimeService['resolveActionCommit'] = Effect.fn(
     'ActionRuntime.resolveActionCommit',

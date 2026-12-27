@@ -1,5 +1,6 @@
 import { Effect, Redacted, Schema } from 'effect';
 
+import { withGatewaySpan } from './browser-propagation.ts';
 import { DocumentCompositionRevisionError, getDocumentCompositionRevision } from './document-composition-revision.ts';
 import { GatewayContextResponseSchema, issueGatewayContext } from './gateway-context.ts';
 import type {
@@ -53,7 +54,7 @@ const makeOperationGatewayWithIssuer = <Audience extends string, IssuerFailure>(
           ),
         ),
       ),
-      Effect.withSpan('OperationGateway.invoke'),
+      withGatewaySpan,
     ),
 });
 

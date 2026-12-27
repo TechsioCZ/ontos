@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 import { Effect, Option } from 'effect';
 import { useRef, useState } from 'react';
 
@@ -86,6 +87,7 @@ export const ChangesFeature = ({
     void browserRuntime.runPromise(
       operation.pipe(
         Effect.timeout('30 seconds'),
+        withBrowserTelemetry,
         Effect.matchEffect({
           onFailure: (error) =>
             Effect.sync(() => {

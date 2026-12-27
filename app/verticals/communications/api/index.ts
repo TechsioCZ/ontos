@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { ModuleCallRouteLive as GovernedModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { communicationsRegistration as governedOwnerRegistration } from '../vertical.registration.ts';
 import {
@@ -225,10 +227,13 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   GovernedReadLayer.provide(governedAccessEnforcementLive),
 );
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
-  Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 /**
  * The production HTTP assembly. Production reads the process configuration; a native acceptance test passes its own
@@ -256,14 +261,16 @@ export const makeCommunicationsApiRuntime = (configuration?: ConfigProvider.Conf
         // services of the handler's own execution, so they are provided to the whole handler environment, not only to the
         // construction of the Action runtime (which made the first real source request fail with 'Service not found').
         GovernedReadLayer.provide(communicationsProductionOwnerPortsLive),
-        GovernedReadLayer.provide(runtimeObservabilityLive),
         GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
         GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, nodeCryptoLayer)),
         GovernedReadLayer.provide(configuration === undefined ? Layer.empty : ConfigProvider.layer(configuration)),
+        GovernedReadLayer.provide(runtimeObservabilityLive),
         GovernedReadLayer.orDie,
       ),
     ),
     GovernedReadLayer.merge(providerWebhookUntracedLive),
+    GovernedReadLayer.merge(requestTelemetryMiddleware),
+    GovernedReadLayer.provideMerge(runtimeObservabilityLive),
   ) satisfies EffectRuntimeLayer;
   return defineEffectBff({
     api: communicationsApi,

@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 import { Effect, Fiber } from 'effect';
 import { useEffect, useRef, useState } from 'react';
 
@@ -59,7 +60,7 @@ const askSuggestions = (
             query: request.query,
           },
           { locale: request.locale },
-        ).pipe(Effect.timeout(SUGGESTION_TIMEOUT)),
+        ).pipe(Effect.timeout(SUGGESTION_TIMEOUT), withBrowserTelemetry),
       ),
       Effect.matchEffect({
         // The search form still submits; the bar shows no suggestions for this text.

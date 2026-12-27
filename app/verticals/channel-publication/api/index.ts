@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { channelPublicationRegistration as governedOwnerRegistration } from '../vertical.registration.ts';
 import {
   ultramodernDeliveryUnit as governedActionDeliveryUnit,
@@ -271,10 +273,13 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   GovernedReadLayer.provide(governedAccessEnforcementLive),
 );
 
-const runtimeObservabilityLive = GovernedReadLayer.mergeAll(
+const localObservabilityLive = GovernedReadLayer.mergeAll(
   Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
-  GovernedReadLayer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  GovernedReadLayer.effect(Tracer.Tracer, Tracer.Tracer),
   GovernedReadLayer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  GovernedReadLayer.provideMerge(localObservabilityLive),
 );
 
 export const makeChannelPublicationApiRuntime = () =>
@@ -285,12 +290,15 @@ export const makeChannelPublicationApiRuntime = () =>
       // Every owner input is a port that fails closed. No other binding is reachable from production.
       GovernedReadLayer.provide(ChannelPublicationPortsLive),
       GovernedReadLayer.provide(publicKeyMacLive),
-      GovernedReadLayer.provide(runtimeObservabilityLive),
       GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
       GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, nodeCryptoLayer)),
+      GovernedReadLayer.provide(runtimeObservabilityLive),
       GovernedReadLayer.orDie,
     ),
-    transport: publicDocumentsUntracedLive.pipe(GovernedReadLayer.provide(publicDocumentsAnswersLive)),
+    transport: GovernedReadLayer.mergeAll(
+      publicDocumentsUntracedLive.pipe(GovernedReadLayer.provide(publicDocumentsAnswersLive)),
+      requestTelemetryMiddleware,
+    ).pipe(GovernedReadLayer.provideMerge(runtimeObservabilityLive)),
   });
 const apiRuntime = makeChannelPublicationApiRuntime();
 

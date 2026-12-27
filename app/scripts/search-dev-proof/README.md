@@ -497,9 +497,8 @@ Beyond the files above, these must hold on DEV; a missing one makes only the che
     questions: back past the first one (fewer lines than the limit, or an older line) and forward past the last one (a
     line logged after it, or 30 s of delivery time since its answer, re-reading every 5 s). A read cut too short, an
     unreadable sink or no answered sentinel is BLOCKED. This proves DEV's logs only. Core's read audit
-    (`core.data_access_events`) and the Shell super-app's telemetry (OTLP logs and VictoriaMetrics metrics sent to
-    `MODERN_TELEMETRY_*` endpoints or container loopback) are not proven: the proof reads neither the database nor
-    the containers, and no operator log read covers them. The check creates only the preview receipt's one-use record
+    (`core.data_access_events`), Effect OTLP exports and forwarded copies require separate checks.
+    This proof reads only the Zerops source logs. The check creates only the preview receipt's one-use record
     in Search.
 
 13. **Settings checks** (`settings-proof.mts`), after the log check and before the synonym lifecycle, as demo-owner
@@ -717,7 +716,7 @@ The sweep asks staff full search and suggestions and the Guest listing, full sea
 sentinel; demo-owner authorizes the one preview of the active revision.
 It reads the newest 1,000 lines per DEV app, storefront and db18 log sink and prints counts only, never log lines.
 It distinguishes covered, empty and unreadable sinks. An empty read of a sink is reported BLOCKED, not PASS.
-Shell OTLP and VictoriaMetrics exports are not covered and `core.data_access_events` has its own read audit below;
+Maple and log forwarding are outside this check. See the separate `core.data_access_events` read audit below.
 APM, external providers and answer caches are absent.
 
 ## Browser journeys on the deployed shop (#1303, #1644–#1647, #1673–#1704)

@@ -127,9 +127,9 @@ export default defineConfig(
       appId,
       enableBffRequestId: true,
       enableModuleFederationSSR: true,
-      enableTelemetryExporters: true,
+      // The Effect runtime owns OTLP export and applies the same privacy policy to every signal.
+      enableTelemetryExporters: false,
       from: import.meta.url,
-      telemetryFailLoudStartup: false,
     },
   ),
 );

@@ -3,11 +3,7 @@ import { Effect, Schema } from 'effect';
 import { LogUnreadableSchema, sourceLabel } from './query-retention.mts';
 import type { LogRead, LogReading, LogSource } from './query-retention.mts';
 
-/* Where a search question could be kept and how far the operator's log read reaches. zcli reads Zerops logs
- * for app, storefront and db18. apps/shell-super-app/modern.config.ts sets enableTelemetryExporters: true,
- * so UltraModern sends OTLP logs and VictoriaMetrics metrics to the configured endpoints or container-local
- * defaults below. Neither export is readable from the operator machine.
- */
+// Zerops log reads do not inspect the application exporter or any downstream log forwarder.
 const NOT_COVERED = 'not-covered';
 export const SinkCoverageSchema = Schema.Literals(['covered', 'empty', 'unreadable', NOT_COVERED, 'absent']);
 export const SinkEntrySchema = Schema.Struct({ coverage: SinkCoverageSchema, sink: Schema.String, why: Schema.String });
@@ -16,13 +12,13 @@ export type SinkEntry = typeof SinkEntrySchema.Type;
 const OTHER_SINKS: readonly SinkEntry[] = [
   {
     coverage: NOT_COVERED,
-    sink: 'Shell super-app OpenTelemetry log export (OTLP)',
-    why: 'enableTelemetryExporters in apps/shell-super-app/modern.config.ts; sent to MODERN_TELEMETRY_OTLP_ENDPOINT or 127.0.0.1:4318 inside the app container, which the operator machine cannot read',
+    sink: 'Effect OTLP traces, logs and metrics',
+    why: 'The application can send projected telemetry to Maple when configured. This proof does not query Maple.',
   },
   {
     coverage: NOT_COVERED,
-    sink: 'Shell super-app VictoriaMetrics metric export',
-    why: 'enableTelemetryExporters in apps/shell-super-app/modern.config.ts; sent to MODERN_TELEMETRY_VICTORIA_ENDPOINT or 127.0.0.1:8428 inside the app container, which the operator machine cannot read',
+    sink: 'Zerops log forwarding',
+    why: 'The log read covers the source. It does not inspect downstream copies or their retention.',
   },
   {
     coverage: NOT_COVERED,
