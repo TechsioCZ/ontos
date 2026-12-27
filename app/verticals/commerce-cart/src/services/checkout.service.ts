@@ -39,6 +39,11 @@ const unavailable = (cause: unknown) =>
     { value: cause },
   );
 
+const reviewedPricing = (answers: CartCandidateAnswers, cart: OpenCart) => {
+  const snapshot = answers.pricing?.status === 'PRICED' ? answers.pricing.terms : undefined;
+  return snapshot?.termsRef === cart.amounts?.termsRef ? snapshot : undefined;
+};
+
 const recordPrice = Effect.fn('Checkout.recordPrice')(function* record(
   population: Effect.Success<ReturnType<typeof cartPopulationService>>,
   payload: CheckoutPayload,
@@ -46,8 +51,8 @@ const recordPrice = Effect.fn('Checkout.recordPrice')(function* record(
   cart: OpenCart,
   actionInvocationId: string,
 ) {
-  const snapshot = answers.pricing?.status === 'PRICED' ? answers.pricing.terms : undefined;
-  if (snapshot === undefined || snapshot.termsRef !== cart.amounts?.termsRef) {
+  const snapshot = reviewedPricing(answers, cart);
+  if (snapshot === undefined) {
     return yield* conflict();
   }
   const open = yield* population.readOpenCart(payload.scope).pipe(Effect.mapError(unavailable));
@@ -176,7 +181,11 @@ export const checkoutService = Effect.fn('Checkout.make')(function* makeCheckout
       if (!coversSubmission(answers, cart.occurrences)) {
         return refuse('UNAVAILABLE');
       }
-      yield* store.freeze(payload, review, actionInvocationId);
+      const pricing = reviewedPricing(answers, cart);
+      if (pricing === undefined) {
+        return refuse('UNAVAILABLE');
+      }
+      yield* store.freeze(payload, review, actionInvocationId, pricing);
       return { kind: 'SUBMITTED', reviewId: review.reviewId } as const satisfies CheckoutResult;
     }
     if (decision.kind === 'CONFIRMED' && current.pricingChanged) {

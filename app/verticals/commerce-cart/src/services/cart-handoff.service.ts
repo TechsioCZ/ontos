@@ -541,10 +541,9 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
       transaction,
       request.scope,
       target.cartRef.resourceId,
-      submission,
+      result.direct,
     );
-    const purchase = { cartRef: target.cartRef, choices, occurrences, submission };
-    return Option.isNone(pricing) ? purchase : { ...purchase, pricing: pricing.value };
+    return { cartRef: target.cartRef, choices, occurrences, pricing, submission };
   });
 
   /**
