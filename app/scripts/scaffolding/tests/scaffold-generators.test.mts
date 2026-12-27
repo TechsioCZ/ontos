@@ -6287,6 +6287,7 @@ const typecheckGeneratedWorkspace = (fixture: Fixture): Effect.Effect<void, unkn
           ['packages/core-runtime/src/db', 'packages/core-runtime/src/db', 'dir'],
           ['packages/core-runtime/src/generated-reads', 'packages/core-runtime/src/generated-reads', 'dir'],
           ['packages/core-runtime/src/media', 'packages/core-runtime/src/media', 'dir'],
+          ['packages/core-runtime/src/observability', 'packages/core-runtime/src/observability', 'dir'],
           ['packages/core-runtime/src/outbox', 'packages/core-runtime/src/outbox', 'dir'],
           ['packages/core-runtime/src/operations', 'packages/core-runtime/src/operations', 'dir'],
           ['packages/core-runtime/src/reads', 'packages/core-runtime/src/reads', 'dir'],
