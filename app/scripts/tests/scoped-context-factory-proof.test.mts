@@ -3382,6 +3382,9 @@ it.effect.each([
   'actual constructor',
   'foreign sampler pipe',
   'replaced sampler pipe',
+  'foreign sampler context transform',
+  'removed sampler registry',
+  'extra sampler context key',
   'escaped forkScoped',
   'injected codec options',
   'counterfeit error native',
@@ -3412,9 +3415,18 @@ it.effect.each([
       poolSource = poolSource.replace('sample.pipe(', 'foreign.pipe(');
     }
     if (name === 'replaced sampler pipe') {
+      poolSource = poolSource.replace('return sample.pipe(', 'sample.pipe = foreign; return sample.pipe(');
+    }
+    if (name === 'foreign sampler context transform') {
+      poolSource = poolSource.replace('Context.omit(Metric.CurrentMetricAttributes)', 'foreign');
+    }
+    if (name === 'removed sampler registry') {
+      poolSource = poolSource.replace('Metric.CurrentMetricAttributes', 'Metric.MetricRegistry');
+    }
+    if (name === 'extra sampler context key') {
       poolSource = poolSource.replace(
-        'return connectionsMax.pipe(',
-        'sample.pipe = foreign; return connectionsMax.pipe(',
+        'Metric.CurrentMetricAttributes',
+        'Metric.CurrentMetricAttributes, Metric.MetricRegistry',
       );
     }
     if (name === 'escaped forkScoped') {

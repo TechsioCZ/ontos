@@ -329,6 +329,28 @@ interface ScopedSamplerPipe {
   readonly fork: Span;
   readonly receiver: SamplerReceiver;
 }
+// The sampler may clear inherited metric labels for its scoped fiber. No arbitrary context transform is safe here.
+const clearsSamplerLabels = (
+  environment: NativeSqlProofEnvironment,
+  file: string,
+  update: Extract<Expression, { type: 'CallExpression' }>,
+): boolean => {
+  const identity = (expression: Expression) => nativeIdentity(environment, { expression, file });
+  const [omit] = update.arguments;
+  if (
+    update.optional ||
+    update.arguments.length !== 1 ||
+    identity(update.callee) !== 'native-effect:Effect.updateContext' ||
+    omit?.type !== 'CallExpression' ||
+    omit.optional ||
+    omit.arguments.length !== 1 ||
+    identity(omit.callee) !== 'native-effect:Context.omit'
+  ) {
+    return false;
+  }
+  const [labels] = omit.arguments;
+  return labels?.type === 'MemberExpression' && identity(labels) === 'native-effect:Metric.CurrentMetricAttributes';
+};
 const scopedSamplerPipe = (
   environment: NativeSqlProofEnvironment,
   file: string,
@@ -337,10 +359,13 @@ const scopedSamplerPipe = (
   const reference = (expression: Expression) => ({ expression, file });
   if (node.callee.type === 'MemberExpression' && memberName(node.callee) === 'pipe' && !node.optional) {
     const receiver = node.callee.object;
-    const [repeat, fork, discard] = node.arguments;
+    const [repeat, fork, discard, update] = node.arguments;
     if (
       receiver.type === 'Identifier' &&
-      node.arguments.length === 3 &&
+      (node.arguments.length === 3 ||
+        (node.arguments.length === 4 &&
+          update?.type === 'CallExpression' &&
+          clearsSamplerLabels(environment, file, update))) &&
       repeat?.type === 'CallExpression' &&
       nativeIdentity(environment, reference(repeat.callee)) === 'native-effect:Effect.repeat' &&
       discard?.type === 'MemberExpression' &&

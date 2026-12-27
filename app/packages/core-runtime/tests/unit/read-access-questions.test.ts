@@ -1,5 +1,12 @@
 import { DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { openModuleEntrypointGateway } from '../support/open-module-entrypoint-gateway.ts';
+import { makeTestDatabase } from '../support/database.ts';
+import { makeTestOperationOwner } from '../support/action-runtime-options.ts';
+import { makeReadRuntime } from '../../src/reads/runtime.ts';
+import { ReadPermissionUnavailable } from '../../src/reads/errors.ts';
+import { defineRead } from '../../src/reads/definition.ts';
+import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 
 import type { AccessDecision } from '../../src/access/decision/contract.ts';
 import type { ListAccessResolution } from '../../src/access/decision/engine.ts';
@@ -209,6 +216,75 @@ const refusal = (questions: AccessQuestions, read = ownRead): string => {
 
 const manyQuestions = (count: number): AccessQuestions =>
   Object.fromEntries(Array.from({ length: count }, (_, index) => [`q${index}`, canRun(applyAction)]));
+
+it.effect('uses the validated Read registration and its static actor throughout admission', () =>
+  Effect.gen(function* captureReadRegistration() {
+    const defineProtectedRead = (key: string, caller: string) =>
+      defineRead(
+        {
+          accessActor: { callers: [caller], reason: 'The module relays the requester', subject: 'rights' },
+          accessDeclaration: declaration(key),
+          accessKind: 'detail',
+          entrypoint: defineTenantModuleEntrypoint({
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: key,
+            moduleKey: MODULE,
+            role: 'api',
+          }),
+          evidencePolicy: { captureMode: 'metadata_only', policyKey: `${key}.v1` },
+          inputSchema: Schema.Struct({}),
+          legalEntityScope: 'required',
+          owningModuleKey: MODULE,
+          policies: [],
+          readKey: key,
+          resultSchema: Schema.Struct({}),
+          schemaVersion: '1',
+        },
+        () => Effect.die('The unavailable gate must prevent handler execution'),
+        () => Effect.succeed({}),
+      );
+    const first = defineProtectedRead(OWN_READ_KEY, 'catalog');
+    const other = defineProtectedRead(RECORDS_READ_KEY, 'pricing');
+    const { calls, gate } = recordingGate({
+      decisions: { [OWN_READ_KEY]: 'UNAVAILABLE', [RECORDS_READ_KEY]: 'UNAVAILABLE' },
+    });
+    const executor = yield* makeTestDatabase(() => Effect.die('Admission must not use the database'));
+    const { ownerRegistration } = makeTestOperationOwner({ moduleId: MODULE });
+    const runtime = makeReadRuntime(
+      { executor },
+      openModuleEntrypointGateway,
+      { resolve: () => Effect.succeed(scope) },
+      {
+        legalEntities: () => Effect.succeed([]),
+        modules: () => Effect.succeed([]),
+        resources: () => Effect.succeed([]),
+        tenants: () => Effect.succeed([]),
+      },
+      { accessDecision: gate, ownerRegistration },
+    );
+    let registrationReads = 0;
+    const run = runtime.runRead({
+      input: {},
+      principal: scope,
+      get registration() {
+        registrationReads += 1;
+        return registrationReads === 1 ? first : other;
+      },
+      transport: { correlationId: scope.correlationId },
+    });
+    expect(registrationReads).toBe(0);
+    const failure = yield* Effect.flip(run);
+    expect(failure).toBeInstanceOf(ReadPermissionUnavailable);
+    expect(calls).toMatchObject([
+      {
+        input: { carrier: { accessActor: first.descriptor.accessActor, accessDeclaration: { key: OWN_READ_KEY } } },
+        method: 'decide',
+      },
+    ]);
+    expect(registrationReads).toBe(1);
+  }),
+);
 
 describe('materializeAccessQuestions', () => {
   it('turns every question into the gate question it asks', () => {

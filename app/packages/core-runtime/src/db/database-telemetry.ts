@@ -33,7 +33,12 @@ const control = attempts('db.client.transaction.control');
 const connectionWait = Metric.histogram('db.client.connection.wait_time', seconds);
 const timeouts = Metric.counter('db.client.connection.timeouts', { incremental: true });
 
-const classify = (span: Tracer.Span) => {
+interface DatabaseAttempt {
+  readonly attributes: Metric.Metric.AttributeSet;
+  readonly metrics: typeof statement;
+}
+
+const classify = (span: Tracer.Span): DatabaseAttempt | null => {
   if (span.attributes.get('db.system.name') !== 'postgresql') {
     return null;
   }
