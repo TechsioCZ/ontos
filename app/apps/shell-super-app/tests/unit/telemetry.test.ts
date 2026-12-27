@@ -14,7 +14,11 @@ import { makeShellTestAccessGate } from '../support/access-decision-double.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 
 const origin = 'https://shell.example.test';
-const config = { ONTOS_MAPLE_ENDPOINT: 'https://collector.example.test/ingest', ONTOS_MAPLE_INGEST_KEY: 'test-key' };
+const config = {
+  BETTER_AUTH_URL: origin,
+  ONTOS_MAPLE_ENDPOINT: 'https://collector.example.test/ingest',
+  ONTOS_MAPLE_INGEST_KEY: 'test-key',
+};
 const principalId = '30000000-0000-4000-8000-000000000001';
 const tenantId = '40000000-0000-4000-8000-000000000001';
 const authentication = makeAuthenticationServiceDouble({
@@ -38,7 +42,9 @@ const authentication = makeAuthenticationServiceDouble({
   },
 });
 
-const setup = Effect.fn('TelemetryTest.setup')(function* setup(options: { disabled?: boolean; status?: number } = {}) {
+const setup = Effect.fn('TelemetryTest.setup')(function* setup(
+  options: { disabled?: boolean; internalOrigin?: string; status?: number } = {},
+) {
   yield* TestClock.setTime(1_800_000_000_000);
   const clock = yield* Clock.Clock;
   const calls: Request[] = [];
@@ -98,7 +104,7 @@ const setup = Effect.fn('TelemetryTest.setup')(function* setup(options: { disabl
         headers: requestHeaders,
         method: 'POST',
       };
-      const response = await server.handler(new Request(`${origin}/telemetry/${path}`, init));
+      const response = await server.handler(new Request(`${options.internalOrigin ?? origin}/telemetry/${path}`, init));
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.get('set-cookie')).toBeNull();
       expect(response.headers.get('location')).toBeNull();
@@ -170,6 +176,22 @@ it.effect('requires opt-in and an authenticated same-origin request before enabl
     expect(yield* send('v1/traces', '{}', { 'content-type': 'text/plain' })).toBe(415);
     expect(yield* send('v1/traces', '{}', { 'content-encoding': 'gzip' })).toBe(415);
     expect([...disabled.calls, ...calls]).toHaveLength(0);
+  }),
+);
+
+it.effect('compares browser origin with the public Shell address across TLS termination', () =>
+  Effect.gen(function* verifyProxy() {
+    const internalOrigin = 'http://127.0.0.1:3020';
+    const { send } = yield* setup({ internalOrigin });
+    expect(yield* send('enabled')).toBe(204);
+    expect(yield* send('enabled', undefined, { origin: internalOrigin })).toBe(403);
+    expect(
+      yield* send('enabled', undefined, {
+        origin: 'https://untrusted.example.test',
+        'x-forwarded-host': 'untrusted.example.test',
+        'x-forwarded-proto': 'https',
+      }),
+    ).toBe(403);
   }),
 );
 
