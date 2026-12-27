@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import type { ActionRuntime, ReadRuntime } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import {
@@ -55,7 +57,7 @@ import {
   DiscoveryReadStores,
   DiscoveryReadStoresLive,
 } from '../src/query/lane-store.ts';
-import { ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
+import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { commerceSearchRegistration } from '../vertical.registration.ts';
 import { previewCapabilitiesLayer, previewKeysLayer } from './preview-keys.ts';
 import { commerceSearchReadinessLive } from './infrastructure-health.ts';
@@ -104,10 +106,13 @@ const corePersistenceLive = CorePersistenceLive.pipe(
   Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.searchRequest)),
 );
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
-  Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 
 const nativeHttpClientLive = FetchHttpClient.layer.pipe(
@@ -335,8 +340,8 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
 
   return assembleEffectBffRuntime({
     api: commerceSearchApi,
-    handlers: apiHandlersLive,
-    transport: runtimeObservabilityLive,
+    handlers: apiHandlersLive.pipe(Layer.provide(runtimeObservabilityLive)),
+    transport: requestTelemetryMiddleware.pipe(Layer.provideMerge(runtimeObservabilityLive)),
   });
 };
 

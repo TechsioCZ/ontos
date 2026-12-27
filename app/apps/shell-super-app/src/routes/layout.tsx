@@ -8,6 +8,7 @@ import { AppThemeProvider } from '@techsio/ui-kit/theme/theme-provider';
 import { ultramodernUiMarker } from '../../shared/ultramodern-build.ts';
 import { ShellProviders } from './shell-providers.tsx';
 import { isThemedPageModel, themeOfPageModel } from './tenant-theme.ts';
+import { useBrowserTelemetry } from './use-browser-telemetry.ts';
 import { useLiveTenantTheme } from './use-live-tenant-theme.ts';
 
 /**
@@ -25,6 +26,7 @@ const Layout = () => {
       return isThemedPageModel(pageModel) ? themeOfPageModel(pageModel) : undefined;
     },
   });
+  useBrowserTelemetry(loaded !== undefined);
   const { brand } = useLiveTenantTheme(loaded);
   return (
     <AppThemeProvider brand={brand.key} brands={[brand]}>

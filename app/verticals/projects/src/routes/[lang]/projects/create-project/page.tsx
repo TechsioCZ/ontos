@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 import {
   CreateProjectActionAlreadyCommittedProblemSchema,
   CreateProjectActionCommitIndeterminateProblemSchema,
@@ -154,7 +155,8 @@ const createProjectForm = FormReact.make(
       prefix: TextField,
       shortText: OptionalTextAreaField,
     },
-    onSubmit: (_submit, { decoded: { ownerQuery, ...payload }, get }) => createProject({ ownerQuery, payload }, get),
+    onSubmit: (_submit, { decoded: { ownerQuery, ...payload }, get }) =>
+      withBrowserTelemetry(createProject({ ownerQuery, payload }, get)),
     runtime: browserAtomRuntime,
     submitErrors: ({ reason }) =>
       Match.value(reason).pipe(

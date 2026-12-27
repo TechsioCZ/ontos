@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
@@ -121,10 +123,13 @@ const readShellOrigin = () => {
   );
 };
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
-  Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
@@ -262,7 +267,8 @@ export const makeStorefrontRegistryApiRuntime = (
     Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)),
   );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
-    Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nativeCompositionSourceLive)),
+    Layer.provide(Layer.mergeAll(RequestSchemaProblemLive, nativeCompositionSourceLive)),
+    Layer.provide(runtimeObservabilityLive),
     Layer.orDie,
   );
   const transportLive = HttpRouter.cors({
@@ -275,7 +281,9 @@ export const makeStorefrontRegistryApiRuntime = (
   return assembleEffectBffRuntime({
     api: storefrontRegistryApi,
     handlers: resolvedApiHandlersLive,
-    transport: transportLive,
+    transport: Layer.mergeAll(transportLive, requestTelemetryMiddleware).pipe(
+      Layer.provideMerge(runtimeObservabilityLive),
+    ),
   });
 };
 

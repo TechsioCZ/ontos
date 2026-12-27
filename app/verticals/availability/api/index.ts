@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
@@ -69,10 +71,13 @@ const operationAttributes = (operationContext: OperationContext) => {
 };
 
 /** The native assembly installs handlers; the owner composes actual logging and span services here. */
-const runtimeObservabilityLive = GovernedReadLayer.mergeAll(
+const localObservabilityLive = GovernedReadLayer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
-  GovernedReadLayer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  GovernedReadLayer.effect(Tracer.Tracer, Tracer.Tracer),
   GovernedReadLayer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  GovernedReadLayer.provideMerge(localObservabilityLive),
 );
 
 const availabilityReadinessLayer = HttpApiBuilder.group(availabilityApi, 'foundation', (handlers) =>
@@ -179,9 +184,11 @@ export const makeAvailabilityApiRuntime = (
   return assembleEffectBffRuntime({
     api: availabilityApi,
     handlers: apiHandlersLive.pipe(
-      Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nativeCompositionSourceLive)),
+      Layer.provide(Layer.mergeAll(RequestSchemaProblemLive, nativeCompositionSourceLive)),
+      Layer.provide(runtimeObservabilityLive),
       Layer.orDie,
     ),
+    transport: requestTelemetryMiddleware.pipe(GovernedReadLayer.provideMerge(runtimeObservabilityLive)),
   });
 };
 

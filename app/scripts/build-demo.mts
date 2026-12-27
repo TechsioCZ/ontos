@@ -8,6 +8,7 @@ import topology from '../topology/reference-topology.json' with { type: 'json' }
 import { readOutboxWorkerReleaseMembership } from './generate-outbox-worker-deployment.mjs';
 import { normalizeAndSealNodeRuntime } from './materialize-node-runtime-envelope.mts';
 import { OUTBOX_WORKER_BUNDLE, OUTBOX_WORKER_HOST } from './outbox-worker-delivery.mjs';
+import { stageHttpShutdown } from './zerops/stage-http-shutdown.mts';
 
 class DemoBuildError extends Schema.TaggedError<DemoBuildError>()('DemoBuildError', { message: Schema.String }) {}
 
@@ -103,8 +104,11 @@ const buildDemo = Effect.gen(function* buildDemo() {
           const entry = `${runtime}/api/index.js`;
           const source = yield* fs.readFileString(entry);
           const relocated = portableDemoApi(source, unit.path);
+          const shutdownInstalled = yield* stageHttpShutdown(runtime);
           if (source !== relocated) {
             yield* fs.writeFileString(entry, relocated);
+          }
+          if (shutdownInstalled || source !== relocated) {
             const staged = yield* Effect.tryPromise({
               catch: () => new DemoBuildError({ message: `Failed to seal ${unit.id}` }),
               try: async () =>

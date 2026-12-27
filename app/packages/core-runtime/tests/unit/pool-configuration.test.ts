@@ -1,14 +1,17 @@
 import type { Pool } from 'effect';
-import { Duration, Effect, Fiber, Metric, Predicate, Redacted } from 'effect';
+import { Duration, Effect, Fiber, Metric, Predicate, Redacted, Tracer } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Reactivity } from 'effect/reactivity';
+import { Statement } from 'effect/sql';
 import { TestClock } from 'effect/testing';
 
+import { databaseTracer } from '../../src/db/database-telemetry.ts';
 import {
   DATABASE_CONNECTION_TOPOLOGIES,
   DATABASE_POOLS,
   DEFAULT_DATABASE_POOL_DEADLINES,
   configureDatabasePool,
+  observeDatabasePool,
   openDatabasePool,
   requiredDatabaseConnections,
   verifyDatabaseConnectionCapacity,
@@ -265,9 +268,18 @@ const openScriptedPool = (name: string) =>
     return { client, statements };
   });
 
+const withDatabaseMetrics = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+  const registry: Metric.MetricRegistry = new Map();
+  return effect.pipe(
+    Effect.withTracer(databaseTracer(Tracer.nativeTracer, registry)),
+    Effect.provideService(Statement.SpanPropagationEnabled, true),
+    Effect.provideService(Metric.MetricRegistry, registry),
+  );
+};
+
 it.effect('a checkout beyond the explicit size waits in the pool and fails at its acquisition deadline', () =>
   Effect.gen(function* verifyAcquisitionDeadline() {
-    const name = 'acquisition-deadline-timeout-test';
+    const { name } = DATABASE_POOLS.ownerRequest;
     const { client, statements } = yield* openScriptedPool(name);
 
     const held = yield* Effect.scoped(
@@ -297,6 +309,13 @@ it.effect('a checkout beyond the explicit size waits in the pool and fails at it
     expect(Predicate.isTagged(held.error.reason, 'ConnectionError')).toBe(true);
     expect(held.error.reason.message).toBe('PgPool: Timed out waiting for a pooled connection');
     expect(statements).toStrictEqual([]);
+    const timeout = (yield* Metric.snapshot).find((metric) => metric.id === 'db.client.connection.timeouts');
+    expect(timeout?.state).toMatchObject({ count: 1 });
+    expect(timeout?.attributes).toStrictEqual({
+      'db.system.name': 'postgresql',
+      'effect.sql.method': 'execute',
+      'ontos.outcome': 'failure',
+    });
 
     // The released connection serves the next checkout, and the pool never grew past its size.
     expect(yield* client.unsafe<{ ok: number }>(probe)).toStrictEqual([{ ok: 1 }]);
@@ -304,12 +323,12 @@ it.effect('a checkout beyond the explicit size waits in the pool and fails at it
     expect(yield* client.poolStats).toMatchObject({ max: 1, pending: 0 });
 
     expect(yield* checkoutWaitMillis(name)).toBeGreaterThanOrEqual(3 * SAMPLE_INTERVAL_MILLIS);
-  }),
+  }).pipe(withDatabaseMetrics),
 );
 
 it.effect('a checkout that waits and is then served is recorded as wait time', () =>
   Effect.gen(function* verifyServedWait() {
-    const name = 'acquisition-deadline-served-test';
+    const { name } = DATABASE_POOLS.ownerPrivate;
     const { client } = yield* openScriptedPool(name);
 
     const waiting = yield* Effect.scoped(
@@ -324,5 +343,22 @@ it.effect('a checkout that waits and is then served is recorded as wait time', (
 
     expect(yield* Fiber.join(waiting)).toStrictEqual([{ ok: 1 }]);
     expect(yield* checkoutWaitMillis(name)).toBeGreaterThanOrEqual(2 * SAMPLE_INTERVAL_MILLIS);
-  }),
+    const wait = (yield* Metric.snapshot).find((metric) => metric.id === 'db.client.connection.wait_time');
+    expect(wait?.state).toMatchObject({ count: 1, sum: 0.5 });
+  }).pipe(withDatabaseMetrics),
+);
+
+it.effect('pool telemetry uses a bounded alias and the effective native limit without ambient request labels', () =>
+  Effect.gen(function* sampleCapacity() {
+    yield* observeDatabasePool(ownerSettings({ name: 'untrusted-pool-name' }))(
+      Effect.succeed({ acquiring: 0, idle: 0, max: 2, min: 0, pending: 0, used: 1 }),
+    ).pipe(Effect.provideService(Metric.CurrentMetricAttributes, { request: 'untrusted-id' }));
+    yield* TestClock.adjust(Duration.millis(SAMPLE_INTERVAL_MILLIS));
+    const metrics = (yield* Metric.snapshot).filter((metric) => metric.id.startsWith('ontos_db_pool_'));
+    expect(metrics).toHaveLength(4);
+    for (const metric of metrics) {
+      expect(metric.attributes).toStrictEqual({ pool: 'other' });
+    }
+    expect(yield* poolMetric('ontos_db_pool_connections_max', 'other')).toStrictEqual({ value: 2 });
+  }).pipe(withDatabaseMetrics),
 );

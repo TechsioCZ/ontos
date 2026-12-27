@@ -20,6 +20,7 @@ import {
   readApplicationMigrationRequirements,
 } from './application-migration-runtime.mts';
 import { withoutDemoMarketSettings } from './demo-market-environment.mts';
+import { withoutTelemetryEnvironment } from './zerops/telemetry-environment.mts';
 
 const operator = Layer.merge(
   ApplicationCompositionAuthorityAdminDatabaseLive,
@@ -37,7 +38,7 @@ const run = Effect.fn('Demo.databaseScript')(function* run(
   const path = yield* Path.Path;
   const command = ChildProcess.make('pnpm', [script], {
     cwd: yield* path.fromFileUrl(new URL('../', import.meta.url)),
-    env: withoutDemoMarketSettings,
+    env: { ...withoutDemoMarketSettings, ...withoutTelemetryEnvironment },
     extendEnv: true,
     stderr: 'inherit',
     stdin: 'ignore',

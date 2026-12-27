@@ -7,6 +7,7 @@ import { flow } from 'effect/Function';
 import { make as makeRouter } from 'effect/http/FindMyWay';
 import { Literal, String as SchemaString, TaggedStruct } from 'effect/Schema';
 
+import { isTelemetryRequest } from './telemetry-route.ts';
 import { symmyRouteNotFoundPayload } from '../shared/symmy-route-not-found.ts';
 
 // Modern's unbundled Node server config keeps these imports type-only.
@@ -95,12 +96,14 @@ const isPlainForm = (contentType: string | null) => {
  * A form is left alone: the framework does not read it first, so the boundary's own size limit covers it.
  */
 export const withoutPrebufferedTokenBody = (request: Request, prefix: string): Request => {
-  if (
-    request.method === 'GET' ||
-    request.method === 'HEAD' ||
-    !routesToToken(new URL(request.url).pathname.slice(prefix.length)) ||
-    isPlainForm(request.headers.get('content-type'))
-  ) {
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    return request;
+  }
+  const url = new URL(request.url).pathname.slice(prefix.length);
+  const contentType = request.headers.get('content-type');
+  // Only application/otlp+json can reach the bounded intake reader without framework pre-buffering.
+  const prebufferedTelemetry = isTelemetryRequest({ url }) && contentType?.toLowerCase().includes('application/json');
+  if (prebufferedTelemetry !== true && (!routesToToken(url) || isPlainForm(contentType))) {
     return request;
   }
   const headers = new Headers(request.headers);

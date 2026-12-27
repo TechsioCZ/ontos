@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 import { Effect } from 'effect';
 import { startTransition, useActionState, useRef } from 'react';
 import type { RefObject } from 'react';
@@ -81,6 +82,7 @@ export const ApprovalsFeature = ({
       request: new Request(window.location.href),
       retryIdentity,
     }).pipe(
+      withBrowserTelemetry,
       Effect.match({
         onFailure: (failure): ApprovalsContentModel => ({ state: approvalFailureState(failure) }),
         onSuccess: (content) => content,

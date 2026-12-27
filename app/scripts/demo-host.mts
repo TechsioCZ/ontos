@@ -17,6 +17,7 @@ import {
   requestServiceHoldsModuleCredential,
 } from './ops/owner-runtime-configuration.mts';
 import { readDevelopmentPorts } from './topology-development-ports.mjs';
+import { backendTelemetryEnvironment, withoutTelemetryEnvironment } from './zerops/telemetry-environment.mts';
 
 class DemoProcessError extends Schema.TaggedError<DemoProcessError>()('DemoProcessError', {
   code: Schema.Number,
@@ -149,8 +150,10 @@ const program = Effect.gen(function* main() {
           ...(yield* runtimeEnv(id, port, workerOwners)),
           ...Object.fromEntries(urls),
           ...market.get(id),
+          ...(yield* backendTelemetryEnvironment),
         },
         extendEnv: false,
+        forceKillAfter: id === worker ? undefined : Duration.seconds(4),
         stderr: 'inherit',
         stdin: 'ignore',
         stdout: 'inherit',
@@ -188,6 +191,7 @@ const program = Effect.gen(function* main() {
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const env = {
           ...withoutDemoMarketSettings,
+          ...withoutTelemetryEnvironment,
           ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: privateSource,
           ONTOS_STAGE_ACCOUNTS_FILE: yield* demoOwnerFile,
         };

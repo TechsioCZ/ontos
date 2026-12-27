@@ -311,7 +311,7 @@ export const persistOutboxWorkerCompletion = (transaction: CoreTransaction): Per
           tenantId: input.tenantId,
           topic: input.topic,
         })
-        .pipe(Effect.mapError(unavailable));
+        .pipe(Effect.mapError(unavailable), Effect.withSpan('outbox.publish', { kind: 'producer' }));
       return completionPublicationResult(input.completionId, 'PUBLISHED');
     }
 

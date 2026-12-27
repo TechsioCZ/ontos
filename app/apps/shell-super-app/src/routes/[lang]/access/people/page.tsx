@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useLoaderData, useRouter } from '@modern-js/plugin-tanstack/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
@@ -80,6 +81,7 @@ const PeoplePage = () => {
             snapshot: model.snapshot,
           }),
         ),
+        withBrowserTelemetry,
         Effect.flatMap((result) => {
           setFeedback(result);
           if (result !== 'saved') {

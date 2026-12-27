@@ -289,10 +289,11 @@ export const configureDatabasePool = Effect.fn('PoolConfiguration.configureDatab
  * then a few times within every acquisition deadline: it sets the waiting checkouts and connections in
  * use, and adds the waiting checkouts times the sample interval to a cumulative wait counter. That
  * counter is a sampled estimate. A checkout that waits to its deadline is seen by at least three
- * samples, so a missed deadline raises the counter by about one acquisition deadline. The driver has no
- * hook before a checkout or on its timeout, so there is no exact per-checkout wait duration and no
- * separate timeout count.
+ * samples, so a missed deadline raises the counter by about one acquisition deadline. Native statement
+ * and transaction spans separately report connection hand-off times and failed checkout deadlines.
  */
+const poolAliases = new Set(Object.values(DATABASE_POOLS).map((pool) => pool.name));
+
 const waitingCheckouts = Metric.gauge('ontos_db_pool_waiting_checkouts', {
   description: 'Checkouts waiting for a connection at the latest sample, by pool.',
 });
@@ -314,13 +315,13 @@ const POOL_SAMPLES_PER_ACQUIRE_DEADLINE = 4;
 const MAX_POOL_SAMPLE_INTERVAL_MILLIS = 1000;
 
 /**
- * Records one open pool's wait metrics for as long as the caller's scope lives: its size once, and its
+ * Records one open pool's wait metrics for as long as the caller's scope lives: its effective size and
  * occupancy at once and then every quarter of its acquisition deadline, at most every second.
  */
 export const observeDatabasePool =
   (pool: DatabasePoolSettings) =>
   (occupancy: Effect.Effect<Pool.Stats>): Effect.Effect<void, never, Scope.Scope> => {
-    const attributes = { pool: pool.name };
+    const attributes = { pool: poolAliases.has(pool.name) ? pool.name : 'other' };
     const intervalMillis = Math.max(
       1,
       Math.min(
@@ -330,16 +331,16 @@ export const observeDatabasePool =
     );
     const sample = Effect.gen(function* samplePool() {
       const stats = yield* occupancy;
+      yield* connectionsMax.pipe(Metric.withAttributes(attributes), Metric.update(stats.max));
       yield* waitingCheckouts.pipe(Metric.withAttributes(attributes), Metric.update(stats.pending));
       yield* connectionsInUse.pipe(Metric.withAttributes(attributes), Metric.update(stats.used));
       yield* checkoutWaitMillis.pipe(Metric.withAttributes(attributes), Metric.update(stats.pending * intervalMillis));
     });
-    return connectionsMax.pipe(
-      Metric.withAttributes(attributes),
-      Metric.update(pool.maxConnections),
-      Effect.andThen(
-        sample.pipe(Effect.repeat(Schedule.spaced(Duration.millis(intervalMillis))), Effect.forkScoped, Effect.asVoid),
-      ),
+    return sample.pipe(
+      Effect.repeat(Schedule.spaced(Duration.millis(intervalMillis))),
+      Effect.forkScoped,
+      Effect.asVoid,
+      Effect.updateContext(Context.omit(Metric.CurrentMetricAttributes)),
     );
   };
 

@@ -1,3 +1,4 @@
+import { OutboxWorkerTelemetryLive } from '../observability/telemetry.ts';
 import { withWorkerRuntimeBinding } from './worker-runtime-binding.ts';
 import type { VerticalRuntimeRegistration } from '../modules/runtime-registration.ts';
 import {
@@ -239,6 +240,13 @@ const healthPortConfig = Config.option(Config.Port('OUTBOX_WORKER_HEALTH_PORT'))
 /** The claim runtime and the wake primitive every Outbox Worker host provides to its workers. */
 export const OutboxWorkerInfrastructureLive = Layer.merge(OutboxRuntimeLive, OutboxWakeLive);
 
+// One scope across all owners. Owner loops drain before the exporter is released.
+
+const withWorkerTelemetry = Effect.fnUntraced(function* withWorkerTelemetry<A, E, R>(host: Effect.Effect<A, E, R>) {
+  const telemetry = yield* Layer.build(OutboxWorkerTelemetryLive);
+  return yield* host.pipe(Effect.provideContext(telemetry));
+});
+
 const processTracer = Tracer.make({
   span: (options) => new Tracer.NativeSpan(options),
 });
@@ -330,7 +338,7 @@ export const runOutboxWorkerHost = <LayerError>(input: RunOutboxWorkerHostInput<
       );
       yield* Effect.logInfo(`Outbox Worker host received ${signal}; shutting down`);
     }),
-  );
+  ).pipe(withWorkerTelemetry, Effect.scoped);
 
 const isTaggedWorkerFailure = Schema.is(Schema.Struct({ _tag: Schema.String }));
 

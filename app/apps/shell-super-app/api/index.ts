@@ -1,4 +1,9 @@
 import type { LinkedDocumentRefSchema } from '@app/core-runtime/media/linked-owner';
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
+import { relayMemoMap, withRelayParent } from './relay-parent.ts';
+import { isTelemetryRequest } from '../server/telemetry-route.ts';
+import { TelemetryTransportLive } from './telemetry.ts';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { AuthenticationNamespaceRegistry } from '@app/core-runtime/auth/external-identity-admission';
 import { authenticationRequestId, isValidRequestId } from './auth/observability.ts';
@@ -117,7 +122,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 import { Reactivity } from 'effect/reactivity';
-import { FetchHttpClient, HttpClient, HttpServerRequest } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpMiddleware, HttpServerRequest } from 'effect/http';
 import { flow } from 'effect/Function';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
 import { hasPublicMediaSignature, PUBLIC_MEDIA_MIME_TYPES } from '@app/core-runtime/media/public-use-contract';
@@ -4290,10 +4295,14 @@ const coreActionUploadAssetHandlersLive = coreActionUploadAssetGroupLive.pipe(
 );
 // @ontos-codesmith-core-action-server-handlers:end
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
+  Layer.succeed(HttpMiddleware.TracerDisabledWhen, isTelemetryRequest),
   Logger.layer(redactingRuntimeLoggers),
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernDeliveryUnit.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 
 /** A scoped Fetch edge for generated owner clients that uses the normal owner release transport. */
@@ -4306,6 +4315,7 @@ const ownerReleaseFetch = Effect.fn('ShellGateway.ownerReleaseFetch')(function* 
 ) {
   const authority = yield* ActiveApplicationCompositionService;
   const nativeFetch = yield* FetchHttpClient.Fetch;
+  const memoMap = yield* relayMemoMap;
   const relayRuntime = yield* Effect.acquireRelease(
     Effect.sync(() =>
       ManagedRuntime.make(
@@ -4314,11 +4324,12 @@ const ownerReleaseFetch = Effect.fn('ShellGateway.ownerReleaseFetch')(function* 
           Layer.succeed(FetchHttpClient.Fetch, nativeFetch),
           runtimeObservabilityLive,
         ),
+        { memoMap },
       ),
     ),
     (runtime) => runtime.disposeEffect,
   );
-  return flow(forward, relayRuntime.runPromise);
+  return flow(withRelayParent(forward), relayRuntime.runPromise);
 });
 /** The scoped Fetch edge for generated Symmy clients. */
 const symmyOwnerReleaseFetchLive = Layer.effect(FetchHttpClient.Fetch, ownerReleaseFetch(forwardSymmyOwnerRelease));
@@ -4839,7 +4850,6 @@ export const makeShellAuthenticationApiRuntime = (
     accessEnforcementLive,
     shellGovernedReadsLayer,
     readRuntimeLayer,
-    runtimeObservabilityLive,
     externalIdentityWorkloadAuthorizationLive,
     externalIdentityDeploymentLayer,
   ).pipe(Layer.provideMerge(ShellCryptoLive));
@@ -4961,10 +4971,12 @@ export const makeShellAuthenticationApiRuntime = (
       ),
     ),
   ).pipe(
+    Layer.provide(TelemetryTransportLive),
     Layer.provide(outboxMatcherLayer),
     Layer.provide(handlerDependenciesLive),
     Layer.provide(compositionSourceLive),
     Layer.orDie,
+    Layer.provide(runtimeObservabilityLive),
   );
 
   return assembleEffectBffRuntime({
@@ -4974,7 +4986,7 @@ export const makeShellAuthenticationApiRuntime = (
       ModuleApiTransportLive.pipe(Layer.provide(activeApplicationCompositionLive)),
       SymmyIngressTransportLive.pipe(Layer.provide(SymmyHostMountLive)),
       PaymentGatewayRelayTransportLive.pipe(Layer.provide(PaymentGatewayHostMountLive)),
-    ),
+    ).pipe(Layer.provide(requestTelemetryMiddleware), Layer.provideMerge(runtimeObservabilityLive)),
   });
 };
 

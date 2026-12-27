@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import type {
   ActionAuthorizationPreflightInput,
   ActionAuthorizationPreflightService,
@@ -403,10 +405,13 @@ const symmyIntegrationReadinessLayer = HttpApiBuilder.group(symmyIntegrationApi,
   }),
 );
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
-  Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 
 const apiHandlersLive = Layer.mergeAll(symmyIntegrationReadinessLayer, governedReadApiHandlersLive).pipe(
@@ -420,11 +425,14 @@ const apiHandlersLive = Layer.mergeAll(symmyIntegrationReadinessLayer, governedR
   Layer.provide(SymmyAssortmentAdaptersLive),
   Layer.provide(FetchHttpClient.layer),
   Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
-  Layer.provide(
-    Layer.mergeAll(governedApplicationCompositionSourceLive, RequestSchemaProblemLive, runtimeObservabilityLive),
-  ),
+  Layer.provide(Layer.mergeAll(governedApplicationCompositionSourceLive, RequestSchemaProblemLive)),
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
+  Layer.provide(runtimeObservabilityLive),
   Layer.orDie,
 );
 
-export default assembleEffectBffRuntime({ api: symmyIntegrationApi, handlers: apiHandlersLive });
+export default assembleEffectBffRuntime({
+  api: symmyIntegrationApi,
+  handlers: apiHandlersLive,
+  transport: requestTelemetryMiddleware.pipe(Layer.provideMerge(runtimeObservabilityLive)),
+});
