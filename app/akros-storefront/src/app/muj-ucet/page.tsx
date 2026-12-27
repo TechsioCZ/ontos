@@ -3,6 +3,7 @@ import { AccountShell } from "@/components/account-shell";
 import StoreLink from "@/components/store-link";
 import { AccountProfilePage } from "@/features/account/account-profile-page";
 import { requireCustomerAccount } from "@/ontos/account";
+import { readCustomerAddressBook } from "@/ontos/address-book";
 import { requestChannel } from "@/ontos/channel";
 import { readCompanies } from "@/ontos/company-account";
 import { readCustomerProfile } from "@/ontos/customer-profile";
@@ -40,11 +41,14 @@ const AccountPage = async () => {
       </AccountShell>
     );
   }
-  // Both owner reads authenticate this request independently; render only after admission succeeds.
-  const [account, result] = await Promise.all([
+  // The owner reads authenticate this request independently; render only after admission succeeds.
+  const [account, result, initialAddressBook] = await Promise.all([
     requireCustomerAccount(),
     readCustomerProfile()
       .then(({ profile }) => ({ profile, state: "ready" }) as const)
+      .catch(() => ({ state: "unavailable" }) as const),
+    readCustomerAddressBook()
+      .then((book) => ({ book, state: "ready" }) as const)
       .catch(() => ({ state: "unavailable" }) as const),
   ]);
   if (result.state === "unavailable") {
@@ -60,7 +64,13 @@ const AccountPage = async () => {
       </AccountShell>
     );
   }
-  return <AccountProfilePage account={account} profile={result.profile} />;
+  return (
+    <AccountProfilePage
+      account={account}
+      initialAddressBook={initialAddressBook}
+      profile={result.profile}
+    />
+  );
 };
 
 export default AccountPage;

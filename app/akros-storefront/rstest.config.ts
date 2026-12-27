@@ -19,6 +19,7 @@ const nodeTests = [
   "tests/unit/cart-import-route.test.ts",
   "tests/unit/comgate-payment.test.ts",
   "tests/unit/credential-url.test.ts",
+  "tests/unit/customer-address-book.test.ts",
   "tests/unit/customer-consent.test.ts",
   "tests/unit/customer-invoices.test.ts",
   "tests/unit/customer-profile.test.ts",

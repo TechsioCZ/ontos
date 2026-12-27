@@ -8,6 +8,8 @@ import { useDictionary, useStoreHref } from "@/ontos/market-context";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { FormInput } from "@/components/form-controls";
 import { AccountShell } from "@/components/account-shell";
+import { CustomerAddressBook } from "./customer-address-book";
+import type { CustomerAddressBookInitial } from "./customer-address-book";
 import { CustomerNewsletterConsentForm } from "./customer-newsletter-consent";
 import { PasswordChange } from "./password-change";
 import { requestPasswordChange } from "./password-change-request";
@@ -25,9 +27,11 @@ const isSavedProfileResponse = Schema.is(
 /** Login identity is read-only; editable contact data is owned by Party Registry through Commerce. */
 export const AccountProfilePage = ({
   account,
+  initialAddressBook,
   profile,
 }: {
   account: CustomerAccount;
+  initialAddressBook?: CustomerAddressBookInitial;
   profile: CustomerProfile;
 }) => {
   const router = useRouter();
@@ -187,6 +191,7 @@ export const AccountProfilePage = ({
       <section className="mt-(--dimension-40) max-w-(--sf-account-field-width)">
         <PasswordChange changePassword={requestPasswordChange} />
       </section>
+      <CustomerAddressBook initial={initialAddressBook ?? { state: "unavailable" }} />
       <CustomerNewsletterConsentForm />
     </AccountShell>
   );

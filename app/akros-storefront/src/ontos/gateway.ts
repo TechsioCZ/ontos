@@ -429,9 +429,11 @@ const decodePortalCookies = Schema.decodeUnknownOption(
 export interface PortalRouteRequest {
   readonly body: Schema.Json | null;
   readonly cookie: string | null;
+  /** Extra request headers the route declares, such as `If-Match` for a versioned resource. */
+  readonly headers?: Readonly<Record<string, string>>;
   /** A change's Idempotency-Key; a read sends none. */
   readonly idempotencyKey: string | null;
-  readonly method: "DELETE" | "GET" | "POST" | "PUT";
+  readonly method: "DELETE" | "GET" | "PATCH" | "POST" | "PUT";
   readonly origin: string;
   /** The route below `/storefront/v1`. */
   readonly path: `/${string}`;
@@ -441,6 +443,9 @@ const routeHeaders = (token: string, request: PortalRouteRequest, channel: Chann
   const headers = relayHeaders(token, { cookie: request.cookie, origin: request.origin }, channel);
   if (request.idempotencyKey !== null) {
     headers.set("idempotency-key", request.idempotencyKey);
+  }
+  for (const [name, value] of Object.entries(request.headers ?? {})) {
+    headers.set(name, value);
   }
   return headers;
 };
