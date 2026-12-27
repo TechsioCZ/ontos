@@ -54,7 +54,7 @@ it('publishes resolution alongside execution in the existing policy definition A
   );
 });
 
-it.live('recovers only the operator’s exact policy invocation without executing an Action', () =>
+const checkCommitRecovery = () =>
   Effect.gen(function* recoverPolicy() {
     const composition = yield* sourceImportCompositionFixture;
     const harness = yield* makeActionTestHarness();
@@ -186,5 +186,9 @@ it.live('recovers only the operator’s exact policy invocation without executin
       status: 403,
     });
     expect(calls).toEqual([open, committed, unknown, absent]);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  }).pipe(Effect.provide(NodeCrypto.layer));
+
+// Recovery reached 3.62 s in the parallel artifact shard. Keep Inventory’s 4x margin.
+it.live('recovers only the operator’s exact policy invocation without executing an Action', checkCommitRecovery, {
+  timeout: 14_480,
+});

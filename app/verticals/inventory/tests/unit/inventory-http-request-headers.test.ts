@@ -390,7 +390,7 @@ const readReceipt = (authorization: string) =>
 
 describe('Inventory HTTP requests with transport headers', () => {
   for (const action of actionCases) {
-    it.live(`${action.name} reaches its handler; a missing idempotency key and an undeclared field are refused`, () =>
+    const checkTransportHeaders = () =>
       Effect.gen(function* actionRequestHeaders() {
         const inventory = yield* makeRegisteredInventory();
 
@@ -438,7 +438,13 @@ describe('Inventory HTTP requests with transport headers', () => {
         expect(Schema.is(action.invalid)(overlongTrace)).toBe(true);
         expect(inventory.snapshot().redemptions).toBe(2);
         expect(inventory.snapshot().actions.stages).toEqual(stages);
-      }).pipe(Effect.provideServiceEffect(SecureRandom.SecureRandom, nodeCrypto)),
+      }).pipe(Effect.provideServiceEffect(SecureRandom.SecureRandom, nodeCrypto));
+
+    // CI job 161104626881 timed out after 3.55 s during the six requests. Keep Inventory’s 4x margin.
+    it.live(
+      `${action.name} reaches its handler; a missing idempotency key and an undeclared field are refused`,
+      checkTransportHeaders,
+      { timeout: 14_200 },
     );
   }
 
