@@ -1,6 +1,4 @@
-import { Cause, Clock, Duration, Effect, Exit, Metric, Option, References, Schema } from 'effect';
-
-import { telemetryConfig } from './telemetry-config.ts';
+import { Cause, Clock, Duration, Effect, Exit, Metric, References, Schema } from 'effect';
 
 const RuntimeJob = Schema.Literals([
   'gateway-assertion-cleanup',
@@ -120,7 +118,7 @@ export const observeJob = Effect.fnUntraced(function* observeJob<A, E, R>(
   job: Job,
   details: JobDetails<A> = {},
 ) {
-  if (!isJob(job) || Option.isNone(yield* telemetryConfig)) {
+  if (!isJob(job)) {
     return yield* effect;
   }
   const start = yield* Clock.monotonicTimeNanos;

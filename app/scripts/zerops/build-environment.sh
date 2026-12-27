@@ -13,6 +13,9 @@
 BUILD_DECLARED_VARIABLES='ONTOS_PUBLIC_ORIGIN ONTOS_STOREFRONT_ORIGIN ONTOS_SHOP_STOREFRONT_ORIGIN
 ULTRAMODERN_DEPLOYMENT_ENVIRONMENT ULTRAMODERN_SOURCE_REVISION ULTRAMODERN_BUILD_MARKER'
 
+# Runtime telemetry belongs to backend processes only.
+unset ONTOS_MAPLE_ENDPOINT ONTOS_MAPLE_INGEST_KEY OTEL_DEPLOYMENT_ENVIRONMENT OTEL_SERVICE_VERSION
+
 # Names only, one per line; a multi-line value cannot fake a name because each name is checked to be set.
 for build_variable in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort -u); do
   case "$build_variable" in

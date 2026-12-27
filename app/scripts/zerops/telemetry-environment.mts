@@ -20,20 +20,17 @@ const TelemetryEnvironment = Config.all({
   OTEL_SERVICE_VERSION: Config.option(Config.String('OTEL_SERVICE_VERSION')),
 });
 
+const nonBlank = (value: Option.Option<Redacted.Redacted>) =>
+  value.pipe(
+    Option.filter((entry) => Redacted.value(entry).trim().length > 0),
+    Option.getOrUndefined,
+  );
+
 export const backendTelemetryEnvironment = Effect.gen(function* readBackendTelemetryEnvironment() {
   const values = yield* TelemetryEnvironment;
-  const endpoint = Option.getOrUndefined(values.ONTOS_MAPLE_ENDPOINT);
-  const key = Option.getOrUndefined(values.ONTOS_MAPLE_INGEST_KEY);
-  if (
-    endpoint === undefined ||
-    Redacted.value(endpoint).trim().length === 0 ||
-    key === undefined ||
-    Redacted.value(key).trim().length === 0
-  ) {
-    return withoutTelemetryEnvironment;
-  }
+  const key = nonBlank(values.ONTOS_MAPLE_INGEST_KEY);
   return {
-    ONTOS_MAPLE_ENDPOINT: endpoint,
+    ONTOS_MAPLE_ENDPOINT: key === undefined ? undefined : nonBlank(values.ONTOS_MAPLE_ENDPOINT),
     ONTOS_MAPLE_INGEST_KEY: key,
     OTEL_DEPLOYMENT_ENVIRONMENT: Option.getOrUndefined(values.OTEL_DEPLOYMENT_ENVIRONMENT),
     OTEL_SERVICE_VERSION: Option.getOrUndefined(values.OTEL_SERVICE_VERSION),

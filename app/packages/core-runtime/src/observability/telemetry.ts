@@ -1,4 +1,4 @@
-import { ConfigProvider, Context, Effect, Layer, Metric, Option, References, Tracer } from 'effect';
+import { ConfigProvider, Context, Effect, Layer, Metric, References, Tracer } from 'effect';
 import type { Scope } from 'effect';
 import { Otlp } from 'effect/observability';
 import { Statement } from 'effect/sql';
@@ -19,14 +19,14 @@ export const makeTelemetryLive = (serviceName: string): Layer.Layer<never> =>
   Layer.effectContext(
     Effect.gen(function* buildTelemetry() {
       const config = yield* telemetryConfig;
-      if (Option.isNone(config) || !service(serviceName)) {
+      if (!service(serviceName)) {
         return Context.empty();
       }
       const registry = Context.make(Metric.MetricRegistry, new Map());
       const { resource, transport } = yield* Effect.all(
         {
           resource: telemetryResource(serviceName),
-          transport: safeOtlpSerialization.pipe(Layer.merge(telemetryTransport(config.value)), Layer.build),
+          transport: safeOtlpSerialization.pipe(Layer.merge(telemetryTransport(config)), Layer.build),
         },
         { concurrency: 2 },
       );
@@ -38,7 +38,7 @@ export const makeTelemetryLive = (serviceName: string): Layer.Layer<never> =>
         Context.add(References.MinimumLogLevel, 'None'),
       );
       const native = Otlp.layer({
-        baseUrl: config.value.endpoint,
+        baseUrl: config.endpoint,
         compression: 'none',
         concurrency: 1,
         loggerMergeWithExisting: true,
@@ -54,7 +54,12 @@ export const makeTelemetryLive = (serviceName: string): Layer.Layer<never> =>
         Effect.updateContext((context: Context.Context<Scope.Scope>) => Context.merge(context, exporter)),
       );
       const services = Context.merge(registry, Context.pick(References.CurrentLoggers, Tracer.Tracer)(runtime));
-      const tracer = databaseTracer(Context.get(runtime, Tracer.Tracer), Context.get(registry, Metric.MetricRegistry));
+      // A caller may install a diagnostic tracer for the lifetime of a test or proof.
+      const inherited = yield* Tracer.Tracer;
+      const tracer =
+        inherited === Tracer.nativeTracer
+          ? databaseTracer(Context.get(runtime, Tracer.Tracer), Context.get(registry, Metric.MetricRegistry))
+          : inherited;
       return services.pipe(Context.add(Tracer.Tracer, tracer), Context.add(Statement.SpanPropagationEnabled, true));
     }),
   ).pipe(Layer.catchCause(() => Layer.empty));

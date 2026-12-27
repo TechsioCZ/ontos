@@ -43,7 +43,7 @@ const authentication = makeAuthenticationServiceDouble({
 });
 
 const setup = Effect.fn('TelemetryTest.setup')(function* setup(
-  options: { disabled?: boolean; internalOrigin?: string; status?: number } = {},
+  options: { internalOrigin?: string; settings?: Record<string, string>; status?: number } = {},
 ) {
   yield* TestClock.setTime(1_800_000_000_000);
   const clock = yield* Clock.Clock;
@@ -72,9 +72,7 @@ const setup = Effect.fn('TelemetryTest.setup')(function* setup(
               Layer.succeed(AuthenticationService, authentication),
             ),
           ),
-          Layer.provideMerge(
-            ConfigProvider.layer(ConfigProvider.fromEnvRecord(options.disabled === true ? {} : config)),
-          ),
+          Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromEnvRecord(options.settings ?? {}))),
           Layer.provideMerge(Layer.succeed(FetchHttpClient.Fetch, collector)),
           Layer.provideMerge(Layer.succeed(Clock.Clock, clock)),
           Layer.merge(requestTelemetryMiddleware),
@@ -159,11 +157,8 @@ const metrics = (timeUnixNano: string, count = 1) =>
     ],
   });
 
-it.effect('requires opt-in and an authenticated same-origin request before enabling or reading a batch', () =>
+it.effect('requires an authenticated same-origin request for the handshake and intake even without settings', () =>
   Effect.gen(function* checkAdmission() {
-    const disabled = yield* setup({ disabled: true });
-    expect(yield* disabled.send('enabled')).toBe(404);
-    expect(yield* disabled.send('v1/traces', '{}')).toBe(404);
     const { calls, send } = yield* setup();
     expect(yield* send('enabled')).toBe(204);
     expect(yield* send('enabled', '{}')).toBe(400);
@@ -175,14 +170,14 @@ it.effect('requires opt-in and an authenticated same-origin request before enabl
     expect(yield* send('v1/traces?target=elsewhere', '{}')).toBe(400);
     expect(yield* send('v1/traces', '{}', { 'content-type': 'text/plain' })).toBe(415);
     expect(yield* send('v1/traces', '{}', { 'content-encoding': 'gzip' })).toBe(415);
-    expect([...disabled.calls, ...calls]).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   }),
 );
 
 it.effect('compares browser origin with the public Shell address across TLS termination', () =>
   Effect.gen(function* verifyProxy() {
     const internalOrigin = 'http://127.0.0.1:3020';
-    const { send } = yield* setup({ internalOrigin });
+    const { send } = yield* setup({ internalOrigin, settings: config });
     expect(yield* send('enabled')).toBe(204);
     expect(yield* send('enabled', undefined, { origin: internalOrigin })).toBe(403);
     expect(
@@ -254,9 +249,29 @@ it.effect('bounds streamed bytes and concurrent readers and releases capacity af
   }),
 );
 
+it.effect('forwards all three browser signals to loopback without settings or credentials', () =>
+  Effect.gen(function* checkDefaultForwarding() {
+    const { calls, send } = yield* setup();
+    const now = String(yield* Clock.currentTimeNanos);
+    expect(yield* send('enabled')).toBe(204);
+    expect(yield* send('v1/traces', traces(trace(now)))).toBe(204);
+    expect(yield* send('v1/logs', logs(now))).toBe(204);
+    expect(yield* send('v1/metrics', metrics(now))).toBe(204);
+    expect(calls.map((request) => request.url)).toEqual(
+      ['traces', 'logs', 'metrics'].map((signal) => `http://127.0.0.1:4318/v1/${signal}`),
+    );
+    for (const request of calls) {
+      expect(request.headers.has('authorization')).toBe(false);
+      expect(request.headers.has('cookie')).toBe(false);
+      expect(request.credentials).toBe('omit');
+      expect(request.redirect).toBe('error');
+    }
+  }),
+);
+
 it.effect('projects each signal and sends only the server credential to its fixed collector path', () =>
   Effect.gen(function* checkForwarding() {
-    const { calls, messages, registry, send } = yield* setup();
+    const { calls, messages, registry, send } = yield* setup({ settings: config });
     const now = String(yield* Clock.currentTimeNanos);
     expect(yield* send('enabled')).toBe(204);
     expect(yield* send('v1/traces', traces(trace(now)))).toBe(204);

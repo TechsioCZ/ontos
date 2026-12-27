@@ -38,7 +38,7 @@ const transport = (client: HttpClient.HttpClient, view: Window) =>
       ) {
         return dropped;
       }
-      return send.pipe(Effect.timeoutOrElse({ duration: '2 seconds', orElse: () => dropped }));
+      return send.pipe(Effect.timeoutOrElse({ duration: '7 seconds', orElse: () => dropped }));
     }),
   );
 

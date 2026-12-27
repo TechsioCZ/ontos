@@ -1,5 +1,5 @@
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
-import { postTelemetry, telemetryConfig } from '@app/core-runtime/observability/telemetry';
+import { postTelemetry } from '@app/core-runtime/observability/telemetry';
 import { ByteSize, Clock, Config, Context, Effect, Layer, Option, Predicate, Semaphore } from 'effect';
 import { HttpMiddleware, HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
@@ -10,8 +10,6 @@ import type { BrowserSignal } from './telemetry-payload.ts';
 const bodyLimit = ByteSize.kibibytes(32);
 const jsonType = /^application\/(?:otlp\+)?json(?:\s*;\s*charset\s*=\s*utf-8)?$/iu;
 const empty = (status: number) => HttpServerResponse.empty({ headers: { 'cache-control': 'no-store' }, status });
-
-export const browserTelemetryEnabled = telemetryConfig.pipe(Effect.map(Option.isSome));
 
 const sameOrigin = (request: HttpServerRequest.HttpServerRequest, publicUrl: string) => {
   // The host terminates TLS before the internal HTTP hop. Only server configuration may change the origin.
@@ -111,9 +109,6 @@ export const TelemetryTransportLive = Layer.unwrap(
       }
       if (request.url.includes('?')) {
         return empty(400);
-      }
-      if (!(yield* browserTelemetryEnabled)) {
-        return empty(404);
       }
       const { cookie } = request.headers;
       if (cookie === undefined || cookie === '') {

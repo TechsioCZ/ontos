@@ -47,11 +47,33 @@ const record = Effect.gen(function* recordRequest() {
   return 'business result';
 }).pipe(Effect.withSpan('http.server', { attributes: { 'db.query.text': 'canary' } }));
 
-it.effect('disables export for incomplete or unsafe configuration and invalid service names', () =>
-  Effect.gen(function* disabled() {
+it.live('exports all signals without settings and routes a project credential to the managed gateway', () =>
+  Effect.gen(function* defaults() {
+    for (const [values, destination, authorization] of [
+      [{}, 'http://127.0.0.1:4318', null],
+      [{ ONTOS_MAPLE_INGEST_KEY: 'synthetic-key' }, 'https://maple-2629-8080.prg1.zerops.app', 'Bearer synthetic-key'],
+    ] as const) {
+      const { calls, send } = capture();
+      yield* record.pipe(
+        withRuntime(makeTelemetryLive('shell')),
+        configured(values),
+        Effect.provideService(FetchHttpClient.Fetch, send),
+      );
+      expect(calls.map(({ url }) => url).toSorted()).toEqual(
+        ['logs', 'metrics', 'traces'].map((signal) => `${destination}/v1/${signal}`),
+      );
+      for (const { body, headers } of calls) {
+        expect(headers.get('authorization')).toBe(authorization);
+        expect(body).not.toMatch(/canary|synthetic-key/u);
+      }
+    }
+  }),
+);
+
+it.effect('keeps unsafe overrides on loopback without credentials and rejects invalid service names', () =>
+  Effect.gen(function* safeDefaults() {
     const { calls, send } = capture();
     for (const values of [
-      {},
       { ONTOS_MAPLE_ENDPOINT: endpoint },
       { ...settings, ONTOS_MAPLE_ENDPOINT: 'http://localhost:4318', OTEL_DEPLOYMENT_ENVIRONMENT: 'production' },
       { ...settings, ONTOS_MAPLE_INGEST_KEY: 'key\r\ncanary' },
@@ -64,12 +86,7 @@ it.effect('disables export for incomplete or unsafe configuration and invalid se
         'file:///local',
       ].map((value) => ({ ...settings, ONTOS_MAPLE_ENDPOINT: value })),
     ]) {
-      expect(yield* telemetryConfig.pipe(configured(values))).toEqual(Option.none());
-      yield* record.pipe(
-        withRuntime(makeTelemetryLive('shell')),
-        configured(values),
-        Effect.provideService(FetchHttpClient.Fetch, send),
-      );
+      expect(yield* telemetryConfig.pipe(configured(values))).toEqual({ endpoint: 'http://127.0.0.1:4318' });
     }
     yield* record.pipe(
       withRuntime(makeTelemetryLive('bad.name')),
@@ -80,8 +97,8 @@ it.effect('disables export for incomplete or unsafe configuration and invalid se
     const local = yield* telemetryConfig.pipe(
       configured({ ...settings, ONTOS_MAPLE_ENDPOINT: 'http://127.0.0.1:4318/' }),
     );
-    expect(local.pipe(Option.map((value) => value.endpoint))).toEqual(Option.some('http://127.0.0.1:4318'));
-    expect(local.pipe(Option.exists(({ key }) => Redacted.isRedacted(key)))).toBe(true);
+    expect(local.endpoint).toBe('http://127.0.0.1:4318');
+    expect(Redacted.isRedacted(local.key)).toBe(true);
   }),
 );
 
@@ -94,7 +111,7 @@ it.live('reuses one exporter through provideMerge and flushes all three projecte
     const app = Layer.effectDiscard(record).pipe(Layer.provideMerge(telemetry));
     const result = yield* Effect.gen(function* handler() {
       expect(yield* Effect.serviceOption(HttpClient.HttpClient)).toEqual(Option.none());
-      expect(Option.isSome(yield* telemetryConfig)).toBe(true);
+      expect((yield* telemetryConfig).endpoint).toBe(endpoint);
       return yield* record;
     }).pipe(
       withRuntime(Layer.merge(app, telemetry)),
@@ -176,11 +193,13 @@ it.effect('reprojects browser data and fails closed on redirects, HTTP errors or
         configured({}),
         Effect.provideService(FetchHttpClient.Fetch, send),
       ),
-    ).toBe(false);
+    ).toBe(true);
+    expect(calls[1]?.url).toBe('http://127.0.0.1:4318/v1/traces');
+    expect(calls[1]?.headers.has('authorization')).toBe(false);
     expect(
       yield* postTelemetry('traces', {}).pipe(configured(settings), Effect.provideService(FetchHttpClient.Fetch, send)),
     ).toBe(false);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
     expect(calls[0]?.body).toContain('browser');
     expect(calls[0]?.body).not.toContain('canary');
     expect(calls[0]?.headers.has('traceparent')).toBe(false);
@@ -198,6 +217,27 @@ it.effect('reprojects browser data and fails closed on redirects, HTTP errors or
         false,
       );
     }
+  }),
+);
+
+it.effect('accepts a slow collector acknowledgement after two seconds without retrying the browser batch', () =>
+  Effect.gen(function* slowAcknowledgement() {
+    const reply = Promise.withResolvers<Response>();
+    let sends = 0;
+    const task = yield* postTelemetry('traces', browserTrace).pipe(
+      configured({ ONTOS_MAPLE_INGEST_KEY: 'synthetic-key' }),
+      Effect.provideService(FetchHttpClient.Fetch, () => {
+        sends += 1;
+        return reply.promise;
+      }),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust('3 seconds');
+    expect(sends).toBe(1);
+    expect(task.pollUnsafe()).toBeUndefined();
+    reply.resolve(new Response('{}'));
+    expect(yield* Fiber.join(task)).toBe(true);
+    expect(sends).toBe(1);
   }),
 );
 

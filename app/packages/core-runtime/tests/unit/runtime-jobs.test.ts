@@ -1,4 +1,4 @@
-import { ConfigProvider, Effect, Exit, Metric } from 'effect';
+import { ConfigProvider, Effect, Metric } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { observeRuntimeJob } from '../../src/observability/runtime-jobs.ts';
@@ -19,15 +19,15 @@ it.effect('records completion and typed failure without changing either result',
         }),
     );
     expect(yield* Effect.succeed(42).pipe(observeRuntimeJob('outbox-poll', 'fixture-owner'))).toBe(42);
-    expect(yield* Effect.fail('fixture-failure').pipe(observeRuntimeJob('outbox-poll'), Effect.exit)).toEqual(
-      Exit.fail('fixture-failure'),
+    expect(yield* Effect.fail('fixture-failure').pipe(observeRuntimeJob('outbox-poll'), Effect.flip)).toBe(
+      'fixture-failure',
     );
     expect(samples).toHaveLength(2);
     // A broken local diagnostics sink cannot trigger a second execution or mask a job failure.
     Object.freeze(samples);
     expect(yield* Effect.succeed(7).pipe(observeRuntimeJob('email-dispatch'))).toBe(7);
-    expect(yield* Effect.fail('fixture-failure').pipe(observeRuntimeJob('email-dispatch'), Effect.exit)).toEqual(
-      Exit.fail('fixture-failure'),
+    expect(yield* Effect.fail('fixture-failure').pipe(observeRuntimeJob('email-dispatch'), Effect.flip)).toBe(
+      'fixture-failure',
     );
     expect(samples[0]).toMatchObject({ durationMs: 0, job: 'outbox-poll', owner: 'fixture-owner', thresholdMs: 200 });
   }).pipe(Effect.scoped),
@@ -47,13 +47,7 @@ it.effect('restricts process job metrics to known jobs and excludes arbitrary ow
     });
     expect(attempts[0]?.state).toMatchObject({ count: 2 });
   }).pipe(
-    Effect.provideService(
-      ConfigProvider.ConfigProvider,
-      ConfigProvider.fromUnknown({
-        ONTOS_MAPLE_ENDPOINT: 'https://example.invalid',
-        ONTOS_MAPLE_INGEST_KEY: 'synthetic-key',
-      }),
-    ),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
     Effect.provideService(Metric.MetricRegistry, new Map()),
   ),
 );

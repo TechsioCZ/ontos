@@ -93,9 +93,12 @@ it.effect(
         ...DECLARED,
         ...AMBIENT,
         ...overrides,
+        ONTOS_MAPLE_INGEST_KEY: 'synthetic-runtime-key',
         UNRELATED_VARIABLE: 'kept',
       });
       const names = new Set(stdout.split('\n').map((line) => line.split('=')[0] ?? ''));
+      expect(names.has('ONTOS_MAPLE_INGEST_KEY')).toBe(false);
+      expect(stderr).not.toContain('synthetic-runtime-key');
       for (const name of Object.keys(AMBIENT)) {
         expect({ name, present: names.has(name) }).toEqual({ name, present: false });
         expect(stderr).toContain(`build environment: dropped undeclared ${name}\n`);
