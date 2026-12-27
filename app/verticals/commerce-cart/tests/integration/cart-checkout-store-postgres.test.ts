@@ -118,7 +118,8 @@ const submissionRows = (h: Harness, cartId: string) =>
     readonly holder_principal_id: string | null;
     readonly order_commitment_time: Date;
     readonly review_id: string;
-  }>`select candidate, holder_guest_session_ref, holder_principal_id, order_commitment_time, review_id
+    readonly submission_id: string;
+  }>`select candidate, holder_guest_session_ref, holder_principal_id, order_commitment_time, review_id, submission_id
      from commerce_cart.cart_checkout_submissions where tenant_id = ${h.tenantId} and cart_id = ${cartId}`;
 
 /** One Cart with two value-identical independent occurrences of 1.5 m, saved and submitted by the scope's holder. */
@@ -184,28 +185,36 @@ it.live(
         ]);
         expect((yield* h.cartRow(cartId))[0]?.open_scope_key).toBeNull();
         const [stored] = yield* submissionRows(h, cartId);
-        expect(stored?.candidate.occurrences.map(({ occurrenceId }) => occurrenceId)).toEqual(occurrences);
-        expect(stored?.candidate.occurrences.map(({ requested }) => requested.amount)).toEqual([quantity, quantity]);
-        expect(stored?.candidate.occurrences.map(({ resulting }) => resulting.amount)).toEqual([quantity, quantity]);
-        expect(stored?.candidate.sourceRevision.revision).toBe(second.revision);
-        expect(stored?.candidate.closingRevision.revision).toBe(second.revision + 1);
-        expect(stored?.order_commitment_time.getTime()).toBe(DateTime.toEpochMillis(frozen.orderCommitmentTime));
+        if (stored === undefined) {
+          throw new Error('Expected the frozen submission to exist');
+        }
+        expect(stored.candidate.occurrences.map(({ occurrenceId }) => occurrenceId)).toEqual(occurrences);
+        expect(stored.candidate.occurrences.map(({ requested }) => requested.amount)).toEqual([quantity, quantity]);
+        expect(stored.candidate.occurrences.map(({ resulting }) => resulting.amount)).toEqual([quantity, quantity]);
+        expect(stored.candidate.sourceRevision.revision).toBe(second.revision);
+        expect(stored.candidate.closingRevision.revision).toBe(second.revision + 1);
+        expect(stored.order_commitment_time.getTime()).toBe(DateTime.toEpochMillis(frozen.orderCommitmentTime));
         if (scope.holder.kind === 'GUEST') {
-          expect(stored?.holder_principal_id).toBeNull();
-          expect(stored?.holder_guest_session_ref).toBe(scope.holder.continuity.guestSessionRef);
+          expect(stored.holder_principal_id).toBeNull();
+          expect(stored.holder_guest_session_ref).toBe(scope.holder.continuity.guestSessionRef);
         } else {
-          expect(stored?.holder_principal_id).toBe(actor);
-          expect(stored?.holder_guest_session_ref).toBeNull();
+          expect(stored.holder_principal_id).toBe(actor);
+          expect(stored.holder_guest_session_ref).toBeNull();
         }
         // A lost reply is recovered by reading the frozen submission, also after the Cart closed.
         const recovered = yield* store((s) => Effect.andThen(s.lock(payload), s.latest(payload)));
-        expect(recovered).toEqual({ evidence: ['evidence:pricing'], review, submitted: true });
+        expect(recovered).toEqual({
+          evidence: ['evidence:pricing'],
+          review,
+          submissionId: stored.submission_id,
+          submitted: true,
+        });
         // A retry never closes again, never writes a second submission and never takes a new T.
         expect(yield* outcomeOf(store((s) => s.freeze(payload, review, randomUUID())))).toBe('cart_closed');
         expect(yield* h.revisionRows(cartId)).toHaveLength(second.revision + 1);
         const [still, ...none] = yield* submissionRows(h, cartId);
         expect(none).toEqual([]);
-        expect(still?.order_commitment_time.getTime()).toBe(stored?.order_commitment_time.getTime());
+        expect(still?.order_commitment_time.getTime()).toBe(stored.order_commitment_time.getTime());
       }
     }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
 );

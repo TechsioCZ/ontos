@@ -136,6 +136,7 @@ const decodeStored = (stored: { readonly evidence: unknown; readonly review: unk
 export interface StoredCheckout {
   readonly evidence: readonly string[];
   readonly review: CheckoutReview;
+  readonly submissionId?: string;
   readonly submitted: boolean;
 }
 
@@ -288,6 +289,7 @@ export const checkoutStore = (transaction: ScopedTransactionExecutor, scope: Ope
         evidence: cartCheckoutSubmissions.evidence,
         review: cartCheckoutSubmissions.review,
         sourceRevisionNumber: cartRevisions.revisionNumber,
+        submissionId: cartCheckoutSubmissions.submissionId,
       })
       .from(cartCheckoutSubmissions)
       .innerJoin(
@@ -313,10 +315,10 @@ export const checkoutStore = (transaction: ScopedTransactionExecutor, scope: Ope
       frozen === undefined
         ? yield* savedReview(current.legalEntityId, payload.cartId).pipe(
             Effect.map((saved) =>
-              saved === undefined ? saved : { ...saved, presentedOn: Number(saved.revisionNumber), submitted: false },
+              saved === undefined ? saved : { ...saved, presentedOn: Number(saved.revisionNumber) },
             ),
           )
-        : { ...frozen, presentedOn: Number(frozen.sourceRevisionNumber), submitted: true };
+        : { ...frozen, presentedOn: Number(frozen.sourceRevisionNumber) };
     const found = Option.filter(
       Option.fromNullishOr(stored),
       ({ presentedOn }) => presentedOn === payload.presentedRevision,
@@ -325,7 +327,10 @@ export const checkoutStore = (transaction: ScopedTransactionExecutor, scope: Ope
       // Nothing was reviewed or submitted on the presented revision.
       return undefined;
     }
-    return { ...(yield* decodeStored(found.value)), submitted: found.value.submitted };
+    const decoded = yield* decodeStored(found.value);
+    return frozen === undefined
+      ? { ...decoded, submitted: false }
+      : { ...decoded, submissionId: frozen.submissionId, submitted: true };
   });
 
   /** Replaces the one current review of an OPEN Cart at the presented revision; no Cart revision is written. */

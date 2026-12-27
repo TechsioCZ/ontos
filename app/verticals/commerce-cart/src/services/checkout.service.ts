@@ -17,6 +17,7 @@ import { authorizeCheckout, checkoutMaterial, coversSubmission } from './checkou
 import { verifyCheckoutChoices } from './checkout-choices.ts';
 import { evaluateReview } from './checkout-review.ts';
 import { checkoutStore } from './checkout-store.ts';
+import type { StoredCheckout } from './checkout-store.ts';
 import { composeCheckoutTerms } from './checkout-terms.ts';
 
 type OpenCart = Extract<CartCurrentRead, { state: 'OPEN_CART' }>;
@@ -111,13 +112,16 @@ const reviewOf = Effect.fn('Checkout.review')(function* review(
 
 const previousOutcome = (
   payload: CheckoutPayload,
-  saved: { readonly review: { readonly reviewId: string }; readonly submitted: boolean } | undefined,
+  saved: StoredCheckout | undefined,
   exactRevision: boolean,
 ): CheckoutResult | undefined => {
   const { intent } = payload;
   // A customer's next OPEN Cart is irrelevant to recovery of this purchase.
   if (saved?.submitted === true) {
-    if ((intent.kind === 'SUBMIT' || intent.kind === 'RECOVER') && intent.reviewId === saved.review.reviewId) {
+    if (
+      (intent.kind === 'RECOVER' && intent.reviewId === saved.submissionId) ||
+      ((intent.kind === 'SUBMIT' || intent.kind === 'RECOVER') && intent.reviewId === saved.review.reviewId)
+    ) {
       return { kind: 'SUBMITTED', reviewId: intent.reviewId } as const satisfies CheckoutResult;
     }
     return refuse('CLOSED');
