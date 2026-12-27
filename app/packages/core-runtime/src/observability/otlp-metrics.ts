@@ -13,24 +13,9 @@ import {
   vocabulary,
 } from './otlp-values.ts';
 import type { Fields } from './otlp-values.ts';
+import { isPoolLabel } from './pool-label.ts';
 
-const pool = {
-  pool: vocabulary(
-    'assertion-redemption',
-    'gateway-issuer',
-    'operator',
-    'owner-private',
-    'owner-request',
-    'portal-auth',
-    'search-request',
-    'shell-auth',
-    'shell-runtime',
-    'worker',
-    'worker-private',
-    'session-advisory-lock',
-    'other',
-  ),
-};
+const pool = { pool: isPoolLabel };
 const database = { ...dbFields, 'ontos.outcome': commonFields['ontos.outcome'] };
 const job = { 'ontos.job': jobFields['ontos.job'] };
 const aggregation = Schema.Literals(['sum', 'gauge', 'histogram']);

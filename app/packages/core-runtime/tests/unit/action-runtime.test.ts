@@ -1362,6 +1362,26 @@ it.effect('fails closed before owner authorization when PostgreSQL cannot provid
   }),
 );
 
+it.effect('observes and executes the same Action registration once per run', () =>
+  Effect.gen(function* observeRegisteredAction() {
+    const harness = yield* makeHarness({ ownerRegistration: historicalFixtureOwner('core.shell') });
+    const action = registration();
+    let registrationReads = 0;
+    const run = harness.runtime.runAction({
+      payload: { amount: 2 },
+      principal,
+      get registration() {
+        registrationReads += 1;
+        return action;
+      },
+      transport: transport('capture-action-registration'),
+    });
+    expect(registrationReads).toBe(0);
+    expect(yield* run).toEqual({ total: 2 });
+    expect(registrationReads).toBe(1);
+  }),
+);
+
 it.effect('keeps owner-neutral Actions available without an owner adapter', () =>
   Effect.gen(function* ownerNeutralActionWithoutOverlay() {
     const harness = yield* makeHarness({ omitOwnerAuthorizationOverlay: true });

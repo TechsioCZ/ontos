@@ -3614,22 +3614,26 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
    * before anything is written.
    */
   const runAction: ActionRuntimeService['runAction'] = (input) =>
-    observeOperation(
-      {
-        isCoreFailure: Schema.is(ActionCoreErrorSchema),
-        isProposal: Schema.is(ActionProposalAcceptedSchema),
-        key: input.registration.descriptor.actionKey,
-        kind: 'action',
-        module: input.registration.descriptor.owningModuleKey,
-      },
-      (markReplay) =>
-        withoutModuleOperationExecution(
-          runActionBoundary({
-            ...input,
-            onReplay: (replay) => markReplay.pipe(Effect.andThen(() => input.onReplay?.(replay) ?? Effect.void)),
-          }),
-        ),
-    );
+    Effect.suspend(() => {
+      const { onReplay, registration, ...request } = input;
+      return observeOperation(
+        {
+          isCoreFailure: Schema.is(ActionCoreErrorSchema),
+          isProposal: Schema.is(ActionProposalAcceptedSchema),
+          key: registration.descriptor.actionKey,
+          kind: 'action',
+          module: registration.descriptor.owningModuleKey,
+        },
+        (markReplay) =>
+          withoutModuleOperationExecution(
+            runActionBoundary({
+              ...request,
+              onReplay: (replay) => markReplay.pipe(Effect.andThen(() => onReplay?.(replay) ?? Effect.void)),
+              registration,
+            }),
+          ),
+      );
+    });
 
   const resolveActionCommit: ActionRuntimeService['resolveActionCommit'] = Effect.fn(
     'ActionRuntime.resolveActionCommit',
