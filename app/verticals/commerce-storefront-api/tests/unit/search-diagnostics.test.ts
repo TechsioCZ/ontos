@@ -219,19 +219,28 @@ describe('Storefront search diagnostics (D26 H6)', () => {
 
   it.effect('counts a deadline reached during a Search response without retaining the question', () =>
     Effect.gen(function* timeout() {
-      const reached = yield* Deferred.make<boolean>();
-      const edge = yield* observe(() => {
-        Deferred.doneUnsafe(reached, Exit.succeed(true));
-        return new Response(new ReadableStream(), { headers: { 'content-type': 'application/json' } });
-      });
-      const request = yield* Effect.forkChild(edge.send(question));
-      yield* Deferred.await(reached);
-      yield* TestClock.adjust(deadlineMillis);
-      const answer = yield* Fiber.join(request);
-      expect(yield* edge.verify(answer, 504, 'OWNER_SERVICE_TIMEOUT')).toMatchObject({
-        outcomeClass: 'limit',
-        searchOwnerMillis: deadlineMillis,
-      });
+      const { calls, telemetryBodies } = yield* Effect.scoped(
+        Effect.gen(function* sendSlowSearch() {
+          const reached = yield* Deferred.make<boolean>();
+          const edge = yield* observe(() => {
+            Deferred.doneUnsafe(reached, Exit.succeed(true));
+            return new Response(new ReadableStream(), { headers: { 'content-type': 'application/json' } });
+          });
+          const request = yield* Effect.forkChild(edge.send(question));
+          yield* Deferred.await(reached);
+          yield* TestClock.adjust(deadlineMillis);
+          const answer = yield* Fiber.join(request);
+          expect(yield* edge.verify(answer, 504, 'OWNER_SERVICE_TIMEOUT')).toMatchObject({
+            outcomeClass: 'limit',
+            searchOwnerMillis: deadlineMillis,
+          });
+          return edge;
+        }),
+      );
+      // Check the final export too. Only the Search call may reach the deliberately stalled owner.
+      expect(calls).toHaveLength(1);
+      expect(telemetryBodies.some((body) => body.includes('resourceLogs'))).toBe(true);
+      expect(leaksOn(['telemetry', telemetryBodies])).toEqual([]);
     }),
   );
 

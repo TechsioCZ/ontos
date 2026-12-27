@@ -6,6 +6,7 @@ import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { RESEND_CALLBACK_MAXIMUM_BYTES } from '@app/messaging-adapter/resend-callback';
 import { PROVIDER_WEBHOOKS_VARIABLE } from '@app/messaging-adapter/webhook-routes';
 import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
+import { defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { sql } from 'drizzle-orm';
 import {
   Cause,
@@ -118,14 +119,27 @@ const signedHeaders = ({ headers }: Signed) => ({
   'svix-timestamp': headers.timestamp,
 });
 
-const isNativeSpan = Schema.is(Schema.instanceOf(Tracer.NativeSpan));
 const requestOf = (signed: Signed, contentType = 'application/json') =>
   HttpClientRequest.post(`${WEBHOOK_PATH}/${signed.routeKey}`).pipe(
     HttpClientRequest.setHeaders(signedHeaders(signed)),
     HttpClientRequest.bodyUint8Array(signed.rawBody, contentType),
   );
 
-const harness = Effect.fnUntraced(function* harness() {
+// Observe the actual BFF tracer without replacing its OTLP spans or intercepting unrelated test runtimes.
+const observeSpans = (tracer: Tracer.Tracer, spans: Tracer.Span[]) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const start = tracer.span.bind(tracer);
+      return rs.spyOn(tracer, 'span').mockImplementation((options) => {
+        const span = start(options);
+        spans.push(span);
+        return span;
+      });
+    }),
+    (spy) => Effect.sync(() => spy.mockRestore()),
+  );
+
+const harness = Effect.fnUntraced(function* harness(spans?: Tracer.Span[]) {
   const { core, document, snapshot } = yield* publishComposition();
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
   const spiceDb = yield* loadSpiceDbConfig({ envPath: '/dev/null' });
@@ -168,7 +182,14 @@ const harness = Effect.fnUntraced(function* harness() {
       ? Effect.die(new Error('FICTIONAL-defect-detail delivered@resend.dev'))
       : values.load(path),
   );
-  const assemble = () => makeCommunicationsApiRuntime(configuration).createHandler();
+  const assemble = () => {
+    const definition = makeCommunicationsApiRuntime(configuration);
+    if (spans === undefined) {
+      return definition.createHandler();
+    }
+    const layer = Layer.tap(definition.layer, (context) => observeSpans(Context.get(context, Tracer.Tracer), spans));
+    return defineEffectBff({ ...definition, layer }).createHandler();
+  };
   // one assembly serves at a time; `reassemble` ends it and builds the next from the same configuration
   let runtime = assemble();
   const stop = Effect.suspend(() => Effect.promise(() => runtime.dispose())).pipe(Effect.orDie);
@@ -265,8 +286,8 @@ const harness = Effect.fnUntraced(function* harness() {
 
 type Harness = Effect.Success<ReturnType<typeof harness>>;
 
-const enrolled = Effect.fnUntraced(function* enrolledHarness() {
-  const context = yield* harness();
+const enrolled = Effect.fnUntraced(function* enrolledHarness(spans?: Tracer.Span[]) {
+  const context = yield* harness(spans);
   yield* context.operator.enrol;
   return context;
 });
@@ -834,7 +855,8 @@ describe('a signed callback over HTTP reaches the history through the protected 
     () =>
       scenario(
         Effect.gen(function* redacted() {
-          const context = yield* enrolled();
+          const observed: Tracer.Span[] = [];
+          const context = yield* enrolled(observed);
           const sent = yield* submitted(context);
           const accepted = yield* sent.request(sent.event({ type: 'email.delivered' }));
           const forged = yield* deliveryTo(
@@ -846,12 +868,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
             sent.event({ data: { bounce: { type: 'Transient' } }, type: 'email.bounced' }),
           );
 
-          // the assembly's own tracer makes native spans: every one it ends is read as an exporter could keep it
-          const ended = yield* Effect.acquireRelease(
-            Effect.sync(() => rs.spyOn(Tracer.NativeSpan.prototype, 'end')),
-            (spy) => Effect.sync(() => spy.mockRestore()),
-          );
-
+          observed.length = 0;
           const sink = diagnostics();
           const statuses = yield* sink.capture(
             Effect.gen(function* everyAnswer() {
@@ -871,12 +888,14 @@ describe('a signed callback over HTTP reaches the history through the protected 
           // What a span reports: its name, attributes, events and the printed failure. The route has no server span, whose
           // failure value on a 503 would be the whole request (Effect's HTTP tracer); the unit canary
           // `provider-webhook-ingress.test.ts` reads every exported span of a 503 as an exporter would.
-          const spans = ended.mock.contexts.flatMap((span, index) => {
-            const [, exit] = ended.mock.calls[index] ?? [];
-            const failure = exit !== undefined && Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '';
-            return isNativeSpan(span)
-              ? [`${span.name} ${rendered([...span.attributes])} ${rendered(span.events)} ${failure}`]
-              : [];
+          const spans = observed.map((span) => {
+            const failure =
+              Predicate.isTagged(span.status, 'Ended') && Exit.isFailure(span.status.exit)
+                ? Cause.pretty(span.status.exit.cause)
+                : '';
+            const events = Predicate.hasProperty(span, 'events') ? span.events : undefined;
+            expect(events).toBeDefined();
+            return `${span.name} ${rendered([...span.attributes])} ${rendered(events)} ${failure}`;
           });
           // control: the spans of the program were captured; the route makes no server span, failed or not
           expect(spans.some((span) => span.startsWith('ResendWebhook.receive'))).toBe(true);
