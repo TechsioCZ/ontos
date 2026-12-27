@@ -16,6 +16,4 @@ export const withRelayParent =
   };
 
 /** Inherit the handler's scoped telemetry instance when crossing the ManagedRuntime boundary. */
-export const relayMemoMap = Effect.context().pipe(
-  Effect.map((context) => Layer.CurrentMemoMap.forkOrCreate(context)),
-);
+export const relayMemoMap = Effect.context().pipe(Effect.map((context) => Layer.CurrentMemoMap.forkOrCreate(context)));
