@@ -763,5 +763,19 @@ export const verifyPurchaseCandidate = Effect.fn('cartCandidateVerification.veri
   }
   const checkoutChoices = yield* collectCheckoutEvidence(request, verified.checkoutAuthority, state.checkoutChoices);
   const answers = checkoutChoices === undefined ? judgement.answers : { ...judgement.answers, checkoutChoices };
+  // Only an owner-verified ordinary Guest decision can be carried into the immutable submission.
+  // Exclude the caller's previous-terms claim and the separate purchase-purpose bearer credential.
+  const priced = answers.pricing;
+  const requestPricing = request.ownerEvidence.pricing;
+  if (
+    checkoutChoices !== undefined &&
+    verified.checkoutAuthority === 'SUBMIT' &&
+    priced?.status === 'PRICED' &&
+    priced.terms?.authority.kind === 'ORDINARY_CURRENT' &&
+    requestPricing?.subject.kind === 'GUEST'
+  ) {
+    const { decision, subject } = requestPricing;
+    return yield* seal({ ...answers, currentDecision: { decision, subject } }, judgement.notAfter);
+  }
   return yield* seal(answers, judgement.notAfter);
 });

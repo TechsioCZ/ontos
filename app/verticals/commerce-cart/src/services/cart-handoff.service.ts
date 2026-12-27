@@ -48,6 +48,7 @@ import type { HeldDirectSubmission } from './cart-handoff-submission.ts';
 import { unavailableHandoffPorts } from './cart-handoff-ports.ts';
 import type { CartHandoffPortSet, HandoffRecipientPort } from './cart-handoff-ports.ts';
 import { cartLifecycleService } from './cart-lifecycle.service.ts';
+import { authorizeCheckout } from './checkout-authority.ts';
 import { ownersFromReceipt } from './cart-receipt-owners.ts';
 
 const NOT_READ = 'The Cart could not be read';
@@ -513,6 +514,41 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
     return result.kind === 'OUTPUT' ? { kind: 'OUTPUT' as const, output: result.output } : result;
   });
 
+  // A fresh Checkout scope receipt can recover an already closed Cart. It never authorizes
+  // disclosure of the purchase contents, which still needs the exact-revision proof below.
+  const recoverSubmission = Effect.fn('cartHandoff.recoverSubmission')(function* recoverSubmission(
+    request: CartHandoffRequest,
+    target: { readonly cartRef: CartRef; readonly revision: number; readonly submissionRef: string },
+  ) {
+    const { cartRef, revision, submissionRef } = target;
+    if (
+      cartRef.tenantId !== scope.tenantId ||
+      transaction.scope.tenantId !== scope.tenantId ||
+      transaction.scope.legalEntityId !== scope.legalEntityId
+    ) {
+      return yield* failure('cart_authority_denied', 'The submission is outside the acting scope');
+    }
+    yield* authorizeCheckout(
+      {
+        ...readRequestOf(request),
+        cartId: cartRef.resourceId,
+        intent: { kind: 'RECOVER', reviewId: submissionRef },
+        presentedRevision: revision,
+      },
+      scope,
+    );
+    const frozen = yield* frozenRecord(request, cartRef.resourceId);
+    if (frozen.kind !== 'DIRECT' || !submissionMatches(frozen.direct.submission, target)) {
+      return yield* failure('cart_not_found', 'The submitted Cart is unavailable');
+    }
+    const { closingRevision, orderCommitmentTime, reviewId, sourceRevision, submissionId } = frozen.direct.submission;
+    return {
+      cartRef,
+      recoveryOnly: true as const,
+      submission: { closingRevision, orderCommitmentTime, reviewId, sourceRevision, submissionId },
+    };
+  });
+
   const directSubmission = Effect.fn('cartHandoff.directSubmission')(function* orderSubmission(
     request: CartHandoffRequest,
     target: { readonly cartRef: CartRef; readonly revision: number; readonly submissionRef: string },
@@ -543,7 +579,9 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
       target.cartRef.resourceId,
       result.direct,
     );
-    return { cartRef: target.cartRef, choices, occurrences, pricing, submission };
+    const { currentDecision } = result.direct;
+    const purchase = { cartRef: target.cartRef, choices, occurrences, pricing, submission };
+    return currentDecision === undefined ? purchase : { ...purchase, currentDecision };
   });
 
   /**
@@ -612,5 +650,12 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
     } satisfies CartRevisionHandoff;
   });
 
-  return { checkoutEntry, commitmentContext, deliveryOfferInput, directPathOutput, directSubmission };
+  return {
+    checkoutEntry,
+    commitmentContext,
+    deliveryOfferInput,
+    directPathOutput,
+    directSubmission,
+    recoverSubmission,
+  };
 });

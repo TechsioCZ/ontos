@@ -161,7 +161,7 @@ const purchaseIdentityMatches = (bound: PricingQuotationBinding, evaluated: Pric
 
 /** What the permanent Order binding authority proves: the exact frozen Current request of the bound purchase. */
 export interface PricingCommitmentBoundCurrentPurchase {
-  readonly candidate: { readonly pricing: CurrentPricingDecisionRequest };
+  readonly candidate: { readonly candidateHash: string; readonly pricing: CurrentPricingDecisionRequest };
   readonly provenance: PreparedOrderPricingBindingResponse['provenance'];
   readonly quotationRef?: string | undefined;
 }
@@ -270,6 +270,7 @@ export const issueProductionCurrent = Effect.fn('PricingCommitmentConfirmation.i
           Effect.flatMap((final) =>
             final.provenance === 'commerce.order.prepared-pricing-binding.v2' &&
             final.quotationRef === undefined &&
+            final.candidate.candidateHash === bound.value.candidate.candidateHash &&
             sameRequest(final.candidate.pricing, frozen)
               ? Effect.void
               : Effect.fail(new PricingCurrentBackedConfirmationBindingRejected({ reason: 'PURCHASE_CHANGED' })),

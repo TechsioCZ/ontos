@@ -23,6 +23,7 @@ import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { ConfigProvider, Context, Effect, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
+import { cartHandoffReadService } from '../../src/api/cart-handoff-read-support.ts';
 import { cartRevisions, carts, populationCartHeads } from '../../src/database/schema.ts';
 import type { CartChange } from '../../src/services/cart-candidate.ts';
 import { catalogEntryKey, sealCartCandidateReceipt } from '../../src/services/cart-candidate-receipt.ts';
@@ -624,6 +625,45 @@ const checkout = Effect.fn('checkoutAcceptance.checkout')(function* runCheckout(
   ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, withKey));
 });
 
+interface RecoveryCall {
+  readonly actor: string;
+  readonly authority?: AuthorityPlan;
+  readonly cart: HeldCart;
+  readonly proof?: 'NONE' | 'NO_OPEN_CART';
+  readonly revision: number;
+  readonly scope: CartScope;
+  readonly submissionRef: string;
+}
+
+const recoverSubmission = Effect.fn('checkoutAcceptance.recoverSubmission')(function* recoverSubmission(
+  world: World,
+  call: RecoveryCall,
+) {
+  const candidateReceipt =
+    call.proof === 'NONE'
+      ? undefined
+      : yield* seal(
+          world,
+          yield* answersFor(world, call.cart.lines, guestPrice, { checkoutAuthority: 'SUBMIT', ...call.authority }),
+          readMaterial(world, call.scope, call.cart, 'NO_OPEN_CART'),
+        );
+  const target = {
+    cartRef: cartRefOf(world, call.cart.cartId),
+    revision: call.revision,
+    submissionRef: call.submissionRef,
+  };
+  return yield* inTransaction(world, call.actor, (executor, scope) =>
+    cartHandoffReadService(executor, scope, COMPOSITION).pipe(
+      Effect.flatMap((services) =>
+        services.handoff.recoverSubmission(
+          services.requestOf({ candidateReceipt, contextRef, scope: call.scope }),
+          target,
+        ),
+      ),
+    ),
+  ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, withKey));
+});
+
 /** What the Cart owner schema holds for one Cart, read as the table owner. */
 const stored = (world: World, cartId: string) =>
   Effect.all({
@@ -639,15 +679,19 @@ const stored = (world: World, cartId: string) =>
     submissions: world.admin<{
       readonly action_invocation_id: string;
       readonly closing_revision: number;
+      readonly closing_revision_id: string;
       readonly holder_guest_session_ref: string | null;
       readonly holder_principal_id: string | null;
       readonly order_commitment_time: Date;
       readonly payable: string | null;
       readonly review_id: string;
       readonly source_revision: number;
+      readonly source_revision_id: string;
+      readonly submission_id: string;
     }>`
-      select s.action_invocation_id::text, s.review_id::text, s.order_commitment_time,
+      select s.submission_id::text, s.action_invocation_id::text, s.review_id::text, s.order_commitment_time,
         s.holder_guest_session_ref, s.holder_principal_id::text, s.review #>> '{terms,payable}' as payable,
+        source.revision_id::text as source_revision_id, closing.revision_id::text as closing_revision_id,
         source.revision_number::int as source_revision, closing.revision_number::int as closing_revision
       from commerce_cart.cart_checkout_submissions s
       join commerce_cart.cart_revisions source
@@ -734,6 +778,7 @@ export const checkoutWorld = () =>
         }),
       openCart: (actor: string, scope: CartScope, price: PricePlan = guestPrice, amount = '1') =>
         openCart(world, actor, scope, price, amount),
+      recoverSubmission: (call: RecoveryCall) => recoverSubmission(world, call),
       /** A signed-in Retail Portal Principal acting for one of their Commerce Retail Customer Profiles. */
       retailScope: (principalId: string, profileResourceId: string) =>
         scopeOf(world, 'B2C', {

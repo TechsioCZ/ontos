@@ -22,7 +22,7 @@ import {
   refuseContext,
   reviewOf,
   scopeProof,
-  submissionOf,
+  recoverSubmission,
 } from './checkout-operations.ts';
 
 export const checkoutChangesChannelEntrypoint = defineTenantModuleEntrypoint({
@@ -131,13 +131,13 @@ const answerSubmit = Effect.fn('CheckoutIngress.submit')(function* submit(
     if (repeated.kind === 'REFUSED') {
       return yield* refuseCheckoutChange(channel, repeated.reason);
     }
-    const outcome = submissionOf(repeated, submission);
-    if (outcome !== undefined && outcome.submissionId !== payload.reviewId) {
+
+    if (repeated.kind !== 'REVIEW' && repeated.reviewId !== payload.reviewId) {
       return yield* channel.refuse({ code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 503 });
     }
-    return outcome === undefined
+    return repeated.kind === 'REVIEW'
       ? yield* channel.refuse({ code: 'ACTION_INVALID_INPUT', refusal: 'CART_CLOSED', status: 422 })
-      : answerChanged(outcome);
+      : answerChanged(yield* recoverSubmission(channel, current.basis, payload.reviewId));
   }
   const open = yield* openCartAt(channel, query, true, 'SAVED');
   if (open.basis.cartId !== payload.cartId) {
@@ -150,10 +150,12 @@ const answerSubmit = Effect.fn('CheckoutIngress.submit')(function* submit(
   if (result.kind === 'REVIEW') {
     return answerChanged(reviewOf(result, open.view), open.view.revision);
   }
-  const outcome = submissionOf(result, submission);
-  return outcome === undefined || outcome.submissionId !== payload.reviewId
-    ? yield* channel.refuse({ code: 'ACTION_SERVICE_UNAVAILABLE', retryable: outcome === undefined, status: 503 })
-    : answerChanged(outcome);
+  if (result.reviewId !== payload.reviewId) {
+    return yield* channel.refuse({ code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 503 });
+  }
+  return result.kind === 'SUBMITTED'
+    ? answerChanged({ ...submission, outcome: 'SUBMITTED' as const, submissionId: result.reviewId })
+    : answerChanged(yield* recoverSubmission(channel, current.basis, payload.reviewId));
 });
 
 export const checkoutChangesChannelIngressLive = HttpApiBuilder.group(

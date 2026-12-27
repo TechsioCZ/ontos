@@ -19,7 +19,8 @@ import type {
 } from '../../shared/domain/psp-configuration.ts';
 import { GATEWAY_WAIT_BUDGET_MS } from '../../shared/domain/psp-vocabulary.ts';
 import type { ProviderDispatchState, ProviderNotSentReason } from '../../shared/domain/psp-vocabulary.ts';
-import { paymentOperations, pspProviderDispatches, pspProviderEvidence } from '../database/schema.ts';
+import { paymentOperations, payments, pspProviderDispatches, pspProviderEvidence } from '../database/schema.ts';
+import { collectionDeadlineMs } from '../domain/gateway-collection-window.ts';
 
 /**
  * Read-side queries over the C17 provider dispatch ledger (#1156-#1158) for the gateway Reads, over the
@@ -96,17 +97,44 @@ const decodeReturnStatus = Schema.decodeUnknownEffect(GatewayReturnStatusViewSch
 const decodeDebtRow = Schema.decodeUnknownEffect(GatewayReconciliationDebtRowSchema);
 
 /** The customer action of an operation and its (possibly absent) dispatch row. */
-const customerActionOf = (row: {
-  readonly customerRedirectUrl: string | null;
-  readonly kind: string;
-  readonly outcome: string;
-  readonly state: string | null;
-}) => {
+export const customerActionOf = (
+  row: {
+    readonly customerRedirectUrl: string | null;
+    readonly kind: string;
+    readonly method: string;
+    readonly outcome: string;
+    readonly preparedAt: Date | null;
+    readonly providerFamily: string | null;
+    readonly replayExpiresAt: Date | null;
+    readonly requestBody: Uint8Array | null;
+    readonly state: string | null;
+  },
+  now: DateTime.Utc,
+) => {
   if (row.kind !== 'COLLECT' || row.outcome !== 'PENDING') {
     return { status: 'NOT_AVAILABLE' };
   }
   if (row.state === 'ACKNOWLEDGED' && row.customerRedirectUrl !== null) {
-    return { redirectUrl: row.customerRedirectUrl, status: 'REDIRECT_AVAILABLE' };
+    if (row.method !== 'ONLINE_GATEWAY' || row.preparedAt === null || row.providerFamily === null) {
+      return { status: 'NOT_AVAILABLE' };
+    }
+    const start = row.preparedAt.getTime();
+    const end = collectionDeadlineMs(
+      start,
+      row.replayExpiresAt?.getTime(),
+      row.providerFamily,
+      row.requestBody ?? undefined,
+    );
+    const current = DateTime.toEpochMillis(now);
+    if (current < start || current >= end) {
+      return { status: 'NOT_AVAILABLE' };
+    }
+    return {
+      expiresAt: DateTime.formatIso(DateTime.makeUnsafe(end)),
+      redirectUrl: row.customerRedirectUrl,
+      startsAt: DateTime.formatIso(DateTime.fromDateUnsafe(row.preparedAt)),
+      status: 'REDIRECT_AVAILABLE',
+    };
   }
   return row.state === null || AWAITING_PROVIDER_STATES.has(row.state)
     ? { status: 'AWAITING_PROVIDER' }
@@ -179,10 +207,23 @@ export const pspDispatchReadPersistenceForTransaction = (
         .select({
           customerRedirectUrl: pspProviderDispatches.customerRedirectUrl,
           kind: paymentOperations.kind,
+          method: payments.method,
           outcome: paymentOperations.outcome,
+          preparedAt: pspProviderDispatches.preparedAt,
+          providerFamily: pspProviderDispatches.providerFamily,
+          replayExpiresAt: pspProviderDispatches.replayExpiresAt,
+          requestBody: pspProviderDispatches.requestBody,
           state: pspProviderDispatches.state,
         })
         .from(paymentOperations)
+        .innerJoin(
+          payments,
+          and(
+            eq(payments.tenantId, paymentOperations.tenantId),
+            eq(payments.legalEntityId, paymentOperations.legalEntityId),
+            eq(payments.paymentId, paymentOperations.paymentId),
+          ),
+        )
         .leftJoin(
           pspProviderDispatches,
           and(
@@ -204,7 +245,7 @@ export const pspDispatchReadPersistenceForTransaction = (
       if (row === undefined) {
         return Option.none<GatewayCustomerActionView>();
       }
-      const view = yield* decodeCustomerAction(customerActionOf(row)).pipe(
+      const view = yield* decodeCustomerAction(customerActionOf(row, yield* DateTime.now)).pipe(
         Effect.mapError(readFailure('A stored gateway redirect is unreadable')),
       );
       return Option.some(view);

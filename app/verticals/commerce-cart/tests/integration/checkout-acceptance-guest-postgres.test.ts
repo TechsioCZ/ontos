@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
@@ -137,8 +139,50 @@ it.live(
         review_id: complete.reviewId,
         source_revision: 1,
       });
-      const committedAt = after.submissions[0]?.order_commitment_time;
+      const [frozen] = after.submissions;
+      if (frozen === undefined) {
+        expect.fail('Expected one frozen submission');
+      }
+      const committedAt = frozen.order_commitment_time;
       expect(committedAt).toBeInstanceOf(Date);
+
+      // Both references recover only the frozen identifiers, revisions and time under a fresh scope-only proof.
+      const recovery = { actor: guestActor, cart, revision: cart.revision, scope, submissionRef: complete.reviewId };
+      const expected = {
+        cartRef: {
+          moduleId: 'commerce.cart',
+          resourceId: cart.cartId,
+          resourceType: 'commerce.cart.cart',
+          tenantId: scope.tenantId,
+        },
+        recoveryOnly: true,
+        submission: {
+          closingRevision: { revision: frozen.closing_revision, revisionId: frozen.closing_revision_id },
+          orderCommitmentTime: committedAt.toISOString(),
+          reviewId: complete.reviewId,
+          sourceRevision: { revision: frozen.source_revision, revisionId: frozen.source_revision_id },
+          submissionId: frozen.submission_id,
+        },
+      };
+      for (const submissionRef of [complete.reviewId, frozen.submission_id]) {
+        expect(yield* w.recoverSubmission({ ...recovery, submissionRef })).toStrictEqual(expected);
+      }
+      for (const mismatch of [
+        { submissionRef: randomUUID() },
+        { revision: frozen.closing_revision },
+        { scope: w.guestScope() },
+      ]) {
+        expect(yield* Effect.flip(w.recoverSubmission({ ...recovery, ...mismatch }))).toMatchObject({
+          code: 'cart_not_found',
+        });
+      }
+      expect(yield* Effect.flip(w.recoverSubmission({ ...recovery, proof: 'NONE' }))).toMatchObject({
+        code: 'cart_authority_unavailable',
+      });
+      for (const checkoutAuthority of ['NONE', 'READ', 'PREPARE'] as const) {
+        const denied = yield* Effect.flip(w.recoverSubmission({ ...recovery, authority: { checkoutAuthority } }));
+        expect(denied).toMatchObject({ code: 'cart_authority_denied' });
+      }
 
       // The response was lost: the same Guest asks again with the scope-only proof after closure, and so does a retry.
       const recovered = yield* w.checkout({

@@ -4,6 +4,7 @@
 import { OutboxPayloadSchema as OrderAcceptedEventSchema } from './shared/outbox/commerce-order-accepted.ts';
 import {
   defineOntosModuleManifest,
+  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
   ShellPublicComponentContributionSchema,
@@ -34,6 +35,7 @@ import { MarketAffectedUseApi } from '@app/commerce-order-contracts/market-affec
 import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
 import { OrderCommitmentStateApi } from './shared/apis/order-commitment-state.ts';
 import { OrderDetailApi } from './shared/apis/order-detail.ts';
+import { orderCommitmentStateRead } from './src/api/order-commitment-state.read.ts';
 import { orderDetailRead } from './src/api/order-detail.read.ts';
 import { OrderFinalizationWorkApi } from './shared/apis/order-finalization-work.ts';
 import { orderResourceDescriptor } from './shared/resources/order.ts';
@@ -183,6 +185,11 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
         registration: importOrderInvoicesAction,
       },
       { apiKey: 'market-affected-use', operationKey: 'marketAffectedUse.execute', registration: marketAffectedUseRead },
+      {
+        apiKey: 'order-commitment-state',
+        operationKey: 'orderCommitmentState.execute',
+        registration: orderCommitmentStateRead,
+      },
       { apiKey: 'order-detail', operationKey: 'orderDetail.execute', registration: orderDetailRead },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -241,5 +248,24 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       orderWorkPart(finalizationIntentResourceDescriptor, 'intent-id'),
       orderWorkPart(proofRequestResourceDescriptor, 'proof-request-id'),
     ],
+  },
+  requirements: {
+    coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
+    intrinsic: [],
+    operations: [
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: 'commerce.order.condition.direct-submission-recovery',
+        entrypointKey: orderCommitmentStateRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.order.evidence.direct-submission'],
+        key: 'commerce.order.requirement.direct-submission',
+        provider: {
+          entrypointKey: 'commerce.cart.api.direct-submission',
+          moduleId: 'commerce.cart',
+          schemaVersion: '1',
+        },
+      },
+    ],
+    schemaVersion: '1',
   },
 });

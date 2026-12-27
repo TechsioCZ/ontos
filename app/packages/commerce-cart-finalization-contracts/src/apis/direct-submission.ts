@@ -11,17 +11,30 @@ import {
 } from '@app/commerce-cart-contracts/domain/cart-handoff';
 import { CheckoutChoicesSchema } from '@app/commerce-cart-contracts/domain/checkout';
 import { CartRefSchema } from '@app/commerce-cart-contracts/resources/cart';
+import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingProposedTermsSnapshotSchema } from '@app/pricing-contracts/domain/price-reconfirmation';
 
-export const DirectSubmissionRequestSchema = CartOrderCommitmentContextRequestSchema;
+export const DirectSubmissionRequestSchema = Schema.Struct({
+  ...CartOrderCommitmentContextRequestSchema.fields,
+  recoveryOnly: Schema.optionalKey(Schema.Literal(true)),
+});
 export type DirectSubmissionRequest = typeof DirectSubmissionRequestSchema.Type;
-export const DirectSubmissionResponseSchema = Schema.Struct({
+const { closingRevision, orderCommitmentTime, reviewId, sourceRevision, submissionId } =
+  CartHandoffSubmissionSchema.fields;
+export const DirectSubmissionRecoverySchema = Schema.Struct({
+  cartRef: CartRefSchema,
+  recoveryOnly: Schema.Literal(true),
+  submission: Schema.Struct({ closingRevision, orderCommitmentTime, reviewId, sourceRevision, submissionId }),
+});
+const purchase = Schema.Struct({
   cartRef: CartRefSchema,
   choices: CheckoutChoicesSchema,
+  currentDecision: Schema.optionalKey(CurrentPricingDecisionRequestSchema),
   occurrences: Schema.Array(CartHandoffOccurrenceSchema).check(Schema.isMinLength(1)),
   pricing: Schema.optionalKey(PricingProposedTermsSnapshotSchema),
   submission: CartHandoffSubmissionSchema,
 });
+export const DirectSubmissionResponseSchema = Schema.Union([DirectSubmissionRecoverySchema, purchase]);
 export type DirectSubmissionResponse = typeof DirectSubmissionResponseSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */

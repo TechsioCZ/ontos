@@ -1010,7 +1010,7 @@ it.live('#1156 Unsupported provider operation yields typed unsupported, no fallb
   ),
 );
 
-it.live('#1158 Stripe lost response recovered inside 24 h', () =>
+it.live('#1158 Stripe lost response recovered within the collection window', () =>
   Effect.scoped(
     Effect.gen(function* stripeLostResponse() {
       const harness = yield* harnessOf;
@@ -1021,7 +1021,7 @@ it.live('#1158 Stripe lost response recovered inside 24 h', () =>
       expect(yield* stateOf(harness, payload.operationId)).toEqual(Option.some(['OUTCOME_UNKNOWN', null]));
 
       harness.provider.failures.clear();
-      expect(Exit.isSuccess(yield* deliver(harness, payload, { atMs: createdAtMs(payload) + 3 * HOUR_MS }))).toBe(true);
+      expect(Exit.isSuccess(yield* deliver(harness, payload, { atMs: createdAtMs(payload) + 600_000 }))).toBe(true);
       expect([callsOf(harness, 'SEND'), callsOf(harness, 'REPLAY')]).toEqual([1, 1]);
       expect(yield* stateOf(harness, payload.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
     }),

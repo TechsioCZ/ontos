@@ -1,5 +1,14 @@
+import { OrderNumberSchema } from '../domain/order-invoice.ts';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+
+export const orderRecoveryRequest = <CartRequest extends Schema.Top>(recovery: CartRequest) =>
+  Schema.Struct({ recovery });
+
+export const SubmissionOutcomeSchema = Schema.Union([
+  Schema.Struct({ status: Schema.Literals(['SUBMITTED', 'PROCESSING', 'UNKNOWN']) }),
+  Schema.Struct({ orderNumber: OrderNumberSchema, status: Schema.Literal('ACCEPTED') }),
+]);
 
 const terminalRef = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(200));
 

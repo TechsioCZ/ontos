@@ -657,7 +657,7 @@ it.live('#1158 The replay guarantee is returned only for a Stripe dispatch insid
           Effect.provide(TestClock.layer()),
         );
 
-      const inside = yield* guaranteeAt(stripe, startsAt + 3_600_000);
+      const inside = yield* guaranteeAt(stripe, startsAt + 1_799_999);
       expect(
         inside.pipe(
           Option.map((guarantee) => [
@@ -674,12 +674,12 @@ it.live('#1158 The replay guarantee is returned only for a Stripe dispatch insid
           'stripe:POST:/v1/checkout/sessions',
           'a'.repeat(64),
           startsAt,
-          startsAt + 86_400_000,
+          startsAt + 1_800_000,
         ]),
       );
       // Before or after its window, for other material, or for a family without replay there is none.
       expect(Option.isNone(yield* guaranteeAt(stripe, startsAt - 1))).toBe(true);
-      expect(Option.isNone(yield* guaranteeAt(stripe, startsAt + 86_400_000))).toBe(true);
+      expect(Option.isNone(yield* guaranteeAt(stripe, startsAt + 1_800_000))).toBe(true);
       expect(Option.isNone(yield* guaranteeAt(stripe, startsAt + 1, 'f'.repeat(64)))).toBe(true);
       expect(Option.isNone(yield* guaranteeAt(gopay, startsAt + 1))).toBe(true);
 
@@ -873,9 +873,10 @@ it.live('#1158 Gateway Reads see redirect, return status and reconciliation debt
         payment: yield* providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_read' }),
         redirect: 'https://checkout.stripe.test/c/pay/cs_test_read',
       });
-      expect(yield* customerAction(answered)).toEqual(
-        Option.some({ redirectUrl: 'https://checkout.stripe.test/c/pay/cs_test_read', status: 'REDIRECT_AVAILABLE' }),
-      );
+      expect(Option.getOrThrow(yield* customerAction(answered))).toMatchObject({
+        redirectUrl: 'https://checkout.stripe.test/c/pay/cs_test_read',
+        status: 'REDIRECT_AVAILABLE',
+      });
       expect(yield* customerAction(foreign)).toEqual(Option.none());
 
       yield* inWorker(runtime, scope, ({ ledger, scope: worker, workerContext }) =>

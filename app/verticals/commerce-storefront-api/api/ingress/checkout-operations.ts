@@ -1,3 +1,5 @@
+import { CartOrderCommitmentContextRequestSchema } from '@app/commerce-cart-contracts/domain/cart-handoff';
+import { makeOrderRecoveryClient } from '@app/commerce-order-contracts/order-recovery/client';
 import { executeCheckoutWithAuthorization } from '@app/commerce-cart-contracts/checkout/client';
 import { CheckoutPayloadSchema } from '@app/commerce-cart-contracts/checkout';
 import type { CheckoutPayload, CheckoutResult } from '@app/commerce-cart-contracts/checkout';
@@ -276,25 +278,46 @@ export const reviewOf = (review: Review, view: OpenCartRead): StorefrontCheckout
   return projected;
 };
 
-/** The outcome of one submission, with what reading it again needs; `undefined` for an answer that is no outcome. */
-export const submissionOf = (
-  result: CheckoutResult,
-  submission: { readonly cartId: string; readonly revision: number },
-): StorefrontCheckoutSubmission | undefined => {
-  const fields = { cartId: submission.cartId, revision: submission.revision };
-  if (result.kind === 'ACCEPTED') {
-    return { ...fields, orderNumber: result.orderNumber, outcome: 'ACCEPTED', submissionId: result.reviewId };
-  }
-  if (
-    result.kind === 'SUBMITTED' ||
-    result.kind === 'PROCESSING' ||
-    result.kind === 'UNKNOWN' ||
-    result.kind === 'NOT_ACCEPTED'
-  ) {
-    return { ...fields, outcome: result.kind, submissionId: result.reviewId };
-  }
-  return undefined;
-};
+const readRecovery = makeOrderRecoveryClient(CartOrderCommitmentContextRequestSchema);
+
+/** Cart checks current access. Only Order can disclose a receipt, including on an exact repeat. */
+export const recoverSubmission = Effect.fn('CheckoutIngress.recoverSubmission')(function* recoverSubmission(
+  channel: ReadChannel,
+  basis: CheckoutBasis,
+  submissionRef: string,
+) {
+  const { cartId, contextRef, presentedRevision: revision, scope } = basis;
+  const recovery = {
+    cartRef: {
+      moduleId: 'commerce.cart',
+      resourceId: cartId,
+      resourceType: 'commerce.cart.cart',
+      tenantId: scope.tenantId,
+    },
+    contextRef,
+    revision,
+    scope,
+    submissionRef,
+  };
+  const selector = yield* Schema.decodeUnknownEffect(CartOrderCommitmentContextRequestSchema)(
+    basis.candidateReceipt === undefined ? recovery : { ...recovery, candidateReceipt: basis.candidateReceipt },
+  ).pipe(Effect.catchTag('SchemaError', () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' })));
+  const owner = yield* callerDelegation(channel, 'commerce-order');
+  const result = yield* callStorefrontOwner(
+    channel,
+    readRecovery(selector, owner.authorization, channel.correlationId, {
+      baseUrl: owner.apiBaseUrl,
+      compositionRevision: owner.compositionRevision,
+    }),
+    mapOwnerReadFailure,
+  );
+  const fields = { cartId, revision, submissionId: submissionRef };
+  const outcome: StorefrontCheckoutSubmission =
+    result.status === 'ACCEPTED'
+      ? { ...fields, orderNumber: result.orderNumber, outcome: result.status }
+      : { ...fields, outcome: result.status };
+  return outcome;
+});
 
 type Refusal = Extract<CheckoutResult, { readonly kind: 'REFUSED' }>['reason'];
 

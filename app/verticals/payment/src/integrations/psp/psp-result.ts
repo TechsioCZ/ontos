@@ -124,7 +124,7 @@ export const PreparedProviderRequestSchema = Schema.Struct({
 export type PreparedProviderRequest = typeof PreparedProviderRequestSchema.Type;
 
 /**
- * The ledger's replay window of one dispatch: `startsAt` = ledger `preparedAt`, `expiresAt` =
+ * The permitted replay window starts at ledger `preparedAt` and ends no later than
  * `preparedAt + replayWindowMs`. A replay may be sent only while `startsAt <= now < expiresAt`.
  */
 export const ProviderReplayWindowSchema = Schema.Struct({

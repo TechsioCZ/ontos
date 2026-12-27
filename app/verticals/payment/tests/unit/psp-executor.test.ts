@@ -1023,7 +1023,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
     }),
   );
 
-  it.effect('#1158 Stripe lost response recovered inside 24 h', () =>
+  it.effect('#1158 Stripe lost response recovered just before the collection deadline', () =>
     Effect.gen(function* stripeLostResponse() {
       yield* at(0);
       const world = withOperations(newWorld(), collectSpec('STRIPE'));
@@ -1042,7 +1042,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       expect(deferredWake(first)).toEqual(Option.some(DateTime.toEpochMillis(REQUESTED_AT) + 60_000));
       expect(stateOf(world, COLLECT_ID)).toBe('OUTCOME_UNKNOWN');
 
-      yield* at(3 * HOUR_MS);
+      yield* at(1_799_999);
       expect(Exit.isSuccess(yield* deliver(world, collectSpec('STRIPE')))).toBe(true);
       expect([sends(world), sends(world, 'REPLAY')]).toEqual([1, 1]);
       expect(stateOf(world, COLLECT_ID)).toBe('ACKNOWLEDGED');
@@ -1056,7 +1056,7 @@ describe('#1156 #1158 Gateway operation executor', () => {
       world.failures.set('STRIPE:SEND', () => Effect.die('process crashed after the request left'));
       expect(Exit.isFailure(yield* deliver(world, collectSpec('STRIPE')))).toBe(true);
       world.failures.clear();
-      yield* at(25 * HOUR_MS);
+      yield* at(1_800_000);
       expect(Exit.isSuccess(yield* deliver(world, collectSpec('STRIPE')))).toBe(true);
       expect([sends(world), sends(world, 'REPLAY')]).toEqual([1, 0]);
       expect(stateOf(world, COLLECT_ID)).toBe('OUTCOME_UNKNOWN');

@@ -4,6 +4,7 @@ import {
 } from '@app/commerce-customer-context/portal-auth/contracts';
 import { CommercePortalAuthVerificationRequestSchema } from '@app/commerce-customer-context/portal-auth/verification';
 import {
+  defineTenantModuleEntrypoint,
   OperationContextUnavailable,
   PrincipalBindingInactiveError,
   PrincipalBindingMissingError,
@@ -97,6 +98,8 @@ const providerSubjectId = 'commerce-user-1';
 const sessionRef = `better-auth-session:${COMMERCE_AUTHENTICATION_NAMESPACE_ID}:session-1`;
 const otherSessionRef = `better-auth-session:${COMMERCE_AUTHENTICATION_NAMESPACE_ID}:session-2`;
 const customerContext = 'commerce-customer-context';
+const order = 'commerce-order';
+const cart = 'commerce-cart';
 const exchangeId = '90000000-0000-4000-8000-000000000001';
 
 const customer = {
@@ -133,6 +136,9 @@ const sourcedRevalidation = (destination: string, sourceAudience: string): Grant
   ...workloadGrant('delegation-revalidate', verifierPrincipalId, destination),
   sourceAudience,
 });
+const orderGrant = workloadGrant('gateway-context', storefrontPrincipalId, order);
+const recoveryGrant = sourcedRevalidation(cart, order);
+const recovery = { audience: cart, caller: order, grants: [orderGrant, recoveryGrant] } as const;
 const pricingRevalidation = (destination: string): Grant => sourcedRevalidation(destination, 'pricing');
 const storefrontGrant = workloadGrant('gateway-context', storefrontPrincipalId, 'pricing');
 /** Privacy's own opt-in for a customer's own Consent (#332): the storefront reaches Privacy, Privacy asks Customer Context. */
@@ -190,8 +196,14 @@ const alsoGranting = (destination: string) => [
 interface CustomerCase {
   readonly audience?: string;
   readonly authorityAbsent?: boolean;
-  /** The calling module: the one whose module key presents the request and whose audience the assertion carries. */
-  readonly caller?: 'assortment' | 'availability' | 'catalog' | 'commerce-customer-context' | 'pricing' | 'privacy';
+  readonly caller?:
+    | typeof order
+    | 'assortment'
+    | 'availability'
+    | 'catalog'
+    | 'commerce-customer-context'
+    | 'pricing'
+    | 'privacy';
   /** What the Commerce owner answers about the session. */
   readonly commerce?: 'mismatch' | 'rejected' | 'transport' | 'unavailable';
   readonly customerBinding?: 'revoked' | 'unavailable';
@@ -201,6 +213,8 @@ interface CustomerCase {
   readonly originator?: boolean;
   /** Principal claims to replace; `null` removes the claim. */
   readonly principal?: Readonly<Record<string, string | null>>;
+  readonly recoveryDeclared?: boolean;
+  readonly recoveryVersion?: string;
   /** The assertion presented as registered-workload evidence instead of a live request. */
   readonly registeredAssertion?: boolean;
   /** The admitted release moved on since the assertion was issued. */
@@ -251,6 +265,7 @@ const principalResolver = (input: CustomerCase, subjectReads: string[]): Princip
         'privacy-module-key',
         'commerce-customer-context-module-key',
         'catalog-module-key',
+        'commerce-order-module-key',
         'pricing-module-key',
       ];
       if (moduleKeys.includes(keyId)) {
@@ -393,6 +408,8 @@ const scopeResolver = (input: CustomerCase) =>
   );
 
 const modules = [
+  [order, 'commerce.order'],
+  [cart, 'commerce.cart'],
   ['privacy', 'privacy.core'],
   [customerContext, 'commerce.customer-context'],
   ['party-registry', 'party.registry'],
@@ -420,10 +437,59 @@ const subjectFor = (token: string, input: CustomerCase) => {
     : { _tag: 'Assertion', sourceAssertion: token };
 };
 
+const customerContract = (appId: string, moduleId: string, input: CustomerCase) => {
+  const base = makeModuleContractFixture({ appId, moduleId });
+  if (appId !== order && appId !== cart) {
+    return base;
+  }
+  const apiKey = appId === order ? 'commerce.order.api.order-commitment-state' : 'commerce.cart.api.direct-submission';
+  const operationKey = appId === order ? 'orderCommitmentState.execute' : 'directSubmission.execute';
+  const entrypoint = defineTenantModuleEntrypoint({
+    access: 'read',
+    authorization: { kind: 'protected' },
+    entrypointKey: apiKey,
+    moduleKey: moduleId,
+    role: 'api',
+  });
+  const requirements = {
+    coreCapabilities: [],
+    intrinsic: [],
+    operations: [
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: 'commerce.order.condition.direct-submission-recovery',
+        entrypointKey: apiKey,
+        evidence: ['commerce.order.evidence.direct-submission'],
+        key: 'commerce.order.requirement.direct-submission',
+        provider: {
+          entrypointKey: 'commerce.cart.api.direct-submission',
+          moduleId: 'commerce.cart',
+          schemaVersion: '1',
+        },
+      },
+    ],
+    schemaVersion: '1',
+  };
+  return {
+    ...base,
+    manifest: {
+      ...base.manifest,
+      ...(appId === order && input.recoveryDeclared !== false && { requirements }),
+      publicSurface: {
+        ...base.manifest.publicSurface,
+        api: [{ key: apiKey, operationKeys: [operationKey] }],
+        operationContracts: [
+          { apiKey, entrypoint, operationKey, schemaVersion: appId === cart ? (input.recoveryVersion ?? '1') : '1' },
+        ],
+      },
+    },
+  };
+};
+
 const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customerCase(input: CustomerCase = {}) {
   yield* TestClock.setTime(delegationUnitNow * 1000);
   const snapshot = yield* makeCompositionSnapshot(
-    modules.map(([appId, moduleId]) => makeModuleContractFixture({ appId, moduleId })),
+    modules.map(([appId, moduleId]) => customerContract(appId, moduleId, input)),
   );
   const { revision } = snapshot.composition;
   const { privateKey, publicKey } = yield* Effect.promise(() =>
@@ -521,6 +587,7 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
         ['privacy-module-key', 'privacy'],
         ['commerce-customer-context-module-key', customerContext],
         ['catalog-module-key', 'catalog'],
+        ['commerce-order-module-key', order],
         ['pricing-module-key', 'pricing'],
         ...(input.verifier?.moduleCredential === true ? [['revalidation-key', 'catalog']] : []),
       ].map(([providerKeyId, appId]) => ({
@@ -562,6 +629,7 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
       'privacy',
       'catalog',
       'pricing',
+      order,
       customerContext,
       'assortment',
       'availability',
@@ -668,6 +736,7 @@ const expectRefusals = Effect.fn(function* expectRefusals(
 it.effect('relays a signed-in shop customer once, over each allowlisted owner pair, unchanged', () =>
   Effect.gen(function* relaysCustomer() {
     const pairs = [
+      recovery,
       { audience: 'payment-term-catalog', caller: customerContext, grants: customerContextGrants },
       { audience: customerContext, caller: 'privacy', grants: privacyGrants },
       { audience: customerContext, caller: 'pricing', grants: pricingGrants },
@@ -746,6 +815,26 @@ it.effect('refuses the pairs withdrawn from the reviewed list although an operat
       { commerceAsked: false },
     );
   }),
+);
+
+it.effect('requires the exact Order recovery contract and source-specific Cart opt-in before revalidation', () =>
+  expectRefusals(
+    {
+      'ambiguous opt-in': { ...recovery, grants: [orderGrant, recoveryGrant, recoveryGrant] },
+      'another destination': {
+        ...recovery,
+        audience: 'catalog',
+        grants: [orderGrant, sourcedRevalidation('catalog', order)],
+      },
+      'another source': { ...recovery, grants: [orderGrant, pricingRevalidation(cart)] },
+      'different Cart version': { ...recovery, recoveryVersion: '2' },
+      'missing declaration': { ...recovery, recoveryDeclared: false },
+      'missing opt-in': { ...recovery, grants: [orderGrant] },
+      'tenant scope': { ...recovery, legalEntityScope: 'tenant' },
+    },
+    'forbidden',
+    { commerceAsked: false },
+  ),
 );
 
 it.effect('relays Customer Context to Party Registry only, and to no other destination or from no other source', () =>

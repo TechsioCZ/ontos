@@ -1,8 +1,9 @@
 // Public contract adapted from the generated commerce.order Action.
+import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { Schema } from 'effect';
 import { AcceptedCommercialSchema } from '../domain/accepted-commercial.ts';
 import { AcceptedPurchaseSchema } from '../domain/accepted-purchase.ts';
-import { DirectBindingSchema, DirectBundleSchema, DirectReceiptSchema } from '../domain/direct-order.ts';
+import { DirectBindingSchema, DirectBundleSchema } from '../domain/direct-order.ts';
 
 const ref = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(256));
 const { continuityId, legalEntityId, submissionId, tenantId } = DirectBindingSchema.fields;
@@ -37,6 +38,7 @@ export const ConfirmedOrderIntentSchema = Schema.Struct({
   confirmation: Schema.Struct({ evidence, recipientId }),
   contacts: Schema.Array(Schema.Struct({ evidence, purpose, recipientId, role })),
   continuityId,
+  currentDecision: Schema.optionalKey(CurrentPricingDecisionRequestSchema),
   delivery: Schema.Union([
     Schema.Null,
     Schema.Struct({
@@ -125,7 +127,4 @@ export const SubmissionLookupSchema = Schema.Struct({
 export type SubmissionLookup = typeof SubmissionLookupSchema.Type;
 // A closed Attempt alone does not establish that compensation finished. Only acceptance
 // has a customer-visible identifier, and it is always the original string including leading zeros.
-export const SubmissionOutcomeSchema = Schema.Union([
-  Schema.Struct({ status: Schema.Literals(['SUBMITTED', 'PROCESSING', 'UNKNOWN']) }),
-  Schema.Struct({ orderNumber: DirectReceiptSchema.fields.orderNumber, status: Schema.Literal('ACCEPTED') }),
-]);
+export { SubmissionOutcomeSchema } from '@app/commerce-order-contracts/order-terminal-non-commit';

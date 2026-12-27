@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import type { CheckoutPayload, CheckoutReview } from '@app/commerce-cart-contracts/domain/checkout';
-import { DateTime, Effect } from 'effect';
+import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
+import { makeHandoff } from '../support/cart-owner-wire.ts';
+import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { pricedTermsOf } from '../support/cart-owner-fixtures.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
@@ -94,6 +96,40 @@ const choiceEvidence = [
   'payment:ANSWERED',
 ];
 
+const guestDecision = (
+  h: Harness,
+  scope: CartScope,
+  holder: Extract<CartScope['holder'], { kind: 'GUEST' }>,
+  ids: readonly string[],
+) => {
+  const subject = { ...holder.continuity, kind: 'GUEST' };
+  const catalog = makeHandoff({ tenantId: h.tenantId, unitRef: h.unit }, h.selection(variant(1)), '1.5');
+  return Schema.decodeUnknownSync(CurrentPricingDecisionRequestSchema)({
+    decision: {
+      commercialScope: {
+        channelId: scope.channelId,
+        marketId: scope.marketId,
+        sellingLegalEntityId: scope.sellingLegalEntityId,
+      },
+      currencyCode: 'CZK',
+      lines: ids.map((occurrenceId) => ({ catalog, occurrenceId, pricingBasis: { quantity: '1', unitRef: h.unit } })),
+      monetaryBoundary: 'PRE_TAX',
+      operationTime: '2026-12-22T10:00:00.000Z',
+      purchasingContext: {
+        accessDecision: { decisionRef: 'access-decision:1', decisionRevision: '1' },
+        actor: subject,
+        commercialSettingsDecision: { decisionRef: 'commercial-settings:1', decisionRevision: '1' },
+        contextRef: 'pricing-purpose:submitted-cart',
+        contextRevision: '1',
+        currencyResolution: { currencyCode: 'CZK', resolutionRef: 'currency-resolution:1', resolutionRevision: '1' },
+        subject,
+      },
+      tenantId: h.tenantId,
+    },
+    subject,
+  });
+};
+
 /** Two value-identical occurrences of 1.5 at revision 2, then the real Checkout freeze of revision 2. */
 const submitted = (h: Harness, scope: CartScope, mode: 'FROZEN' | 'LEGACY_MATCH' | 'LEGACY_MISS' = 'FROZEN') =>
   Effect.gen(function* freezeDirectSubmission() {
@@ -107,6 +143,10 @@ const submitted = (h: Harness, scope: CartScope, mode: 'FROZEN' | 'LEGACY_MATCH'
     const view = yield* h.read(principalA, scope);
     const occurrenceIds = view.state === 'OPEN_CART' ? view.occurrences.map(({ occurrenceId }) => occurrenceId) : [];
     const review = reviewOf(occurrenceIds);
+    const currentDecision =
+      mode === 'FROZEN' && scope.holder.kind === 'GUEST'
+        ? guestDecision(h, scope, scope.holder, occurrenceIds)
+        : undefined;
     // Pricing may reissue unchanged terms under a reference absent from the confirmation history.
     const confirmed = pricedTermsOf(occurrenceIds);
     const pricing = mode === 'LEGACY_MATCH' ? confirmed : { ...confirmed, termsRef: 'terms:reissued' };
@@ -125,12 +165,14 @@ const submitted = (h: Harness, scope: CartScope, mode: 'FROZEN' | 'LEGACY_MATCH'
             .lock(payload)
             .pipe(
               Effect.andThen(store.save(payload, review, evidence)),
-              Effect.andThen(store.freeze(payload, review, randomUUID(), mode === 'FROZEN' ? pricing : undefined)),
+              Effect.andThen(
+                store.freeze(payload, review, randomUUID(), mode === 'FROZEN' ? pricing : undefined, currentDecision),
+              ),
             ),
         ),
       ),
     );
-    return { ack, evidence, frozen, pricing, review };
+    return { ack, currentDecision, evidence, frozen, pricing, review };
   });
 
 const holders = [
@@ -147,7 +189,7 @@ for (const holder of holders) {
         const h = yield* harness();
         yield* h.initialize;
         const scope = holder.scopeOf(h);
-        const { ack, evidence, frozen, pricing, review } = yield* submitted(h, scope);
+        const { ack, currentDecision, evidence, frozen, pricing, review } = yield* submitted(h, scope);
         expect(frozen).toMatchObject({ closingRevision: 3, sourceRevision: 2 });
         // the record is durable: one stored submission with the T fixed at the real submission
         const rows = yield* h.admin<{ order_commitment_time: Date; review_id: string; submission_id: string }>`
@@ -187,6 +229,7 @@ for (const holder of holders) {
           terms: review.terms,
         });
         expect(stored?.order_commitment_time.toISOString()).toBe(time);
+        expect(JSON.stringify(given)).not.toContain('currentDecision');
         expect(JSON.stringify(given)).not.toMatch(/jana|nováková|dlouhá|krátká|praha|brno|\+420|11000|60200/iu);
         if (stored === undefined) {
           expect.fail('Missing direct submission');
@@ -199,13 +242,14 @@ for (const holder of holders) {
             ),
           );
         const purchase = yield* recover(review.reviewId);
-        expect(purchase).toEqual({
+        const expected = {
           cartRef: ack.cartRef,
           choices: review.choices,
           occurrences: given.output.occurrences,
           pricing,
           submission: given.output.submission,
-        });
+        };
+        expect(purchase).toEqual(currentDecision === undefined ? expected : { ...expected, currentDecision });
         expect(yield* recover(stored.submission_id)).toEqual(purchase);
         expect(yield* Effect.flip(recover(randomUUID()))).toMatchObject({ code: 'cart_not_found' });
         expect(yield* Effect.flip(recover(review.reviewId, 1))).toMatchObject({ code: 'cart_not_found' });
