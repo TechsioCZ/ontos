@@ -1896,6 +1896,42 @@
         {
           "accessDeclaration": {
             "meaningVersion": "scope.required",
+            "key": "commerce.cart.direct-submission.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "direct-submission",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.cart.api.direct-submission",
+            "moduleKey": "commerce.cart",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-order"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.cart.final-candidate-output.read",
             "kind": "read",
             "modes": [

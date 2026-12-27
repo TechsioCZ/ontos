@@ -43,7 +43,7 @@ import { Effect, Option, Schema } from 'effect';
 import { carts, cartRevisions, finalCartCandidates } from '../database/schema.ts';
 import type { CartCustomerChangeService, CartOwnerPortsFactory } from './cart-customer-change.service.ts';
 import { heldReadMaterialOf } from './cart-commitment-evidence-port.ts';
-import { heldDirectSubmission } from './cart-handoff-submission.ts';
+import { confirmedSubmissionPricing, heldDirectSubmission } from './cart-handoff-submission.ts';
 import type { HeldDirectSubmission } from './cart-handoff-submission.ts';
 import { unavailableHandoffPorts } from './cart-handoff-ports.ts';
 import type { CartHandoffPortSet, HandoffRecipientPort } from './cart-handoff-ports.ts';
@@ -459,7 +459,7 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
    * revisions, so it is the same after the Cart closed and after anything later happened to the Cart. A direct
    * submission (#2152, #2155) adds its identity, T, the confirmed terms, the service choices and the evidence references.
    */
-  const directPathOutput = Effect.fn('cartHandoff.directPathOutput')(function* directPathCandidate(
+  const verifiedOutput = Effect.fn('cartHandoff.directPathOutput')(function* directPathCandidate(
     request: CartHandoffRequest,
     target: { readonly cartRef: CartRef; readonly closingRevision: number; readonly sourceRevision: number },
   ) {
@@ -502,7 +502,49 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
     if (frozen.kind === 'DIRECT') {
       yield* releaseDirect(disclosure, frozen.direct, output.occurrences);
     }
-    return { kind: 'OUTPUT', output } satisfies CartRevisionHandoff;
+    return { direct: frozen.kind === 'DIRECT' ? frozen.direct : undefined, kind: 'OUTPUT' as const, output };
+  });
+
+  const directPathOutput = Effect.fn('cartHandoff.publicOutput')(function* publicOutput(
+    request: CartHandoffRequest,
+    target: Parameters<typeof verifiedOutput>[1],
+  ) {
+    const result = yield* verifiedOutput(request, target);
+    return result.kind === 'OUTPUT' ? { kind: 'OUTPUT' as const, output: result.output } : result;
+  });
+
+  const directSubmission = Effect.fn('cartHandoff.directSubmission')(function* orderSubmission(
+    request: CartHandoffRequest,
+    target: { readonly cartRef: CartRef; readonly revision: number; readonly submissionRef: string },
+  ) {
+    if (
+      target.cartRef.tenantId !== scope.tenantId ||
+      transaction.scope.tenantId !== scope.tenantId ||
+      transaction.scope.legalEntityId !== scope.legalEntityId
+    ) {
+      return yield* failure('cart_authority_denied', 'The submission is outside the acting scope');
+    }
+    const result = yield* verifiedOutput(request, {
+      cartRef: target.cartRef,
+      closingRevision: target.revision + 1,
+      sourceRevision: target.revision,
+    });
+    if (
+      result.kind !== 'OUTPUT' ||
+      result.direct === undefined ||
+      !submissionMatches(result.direct.submission, target)
+    ) {
+      return yield* failure('cart_not_found', 'The submitted Cart is unavailable');
+    }
+    const { choices, occurrences, submission } = result.direct;
+    const pricing = yield* confirmedSubmissionPricing(
+      transaction,
+      request.scope,
+      target.cartRef.resourceId,
+      submission,
+    );
+    const purchase = { cartRef: target.cartRef, choices, occurrences, submission };
+    return Option.isNone(pricing) ? purchase : { ...purchase, pricing: pricing.value };
   });
 
   /**
@@ -571,5 +613,5 @@ export const cartHandoffService = Effect.fn('cartHandoff.make')(function* makeCa
     } satisfies CartRevisionHandoff;
   });
 
-  return { checkoutEntry, commitmentContext, deliveryOfferInput, directPathOutput };
+  return { checkoutEntry, commitmentContext, deliveryOfferInput, directPathOutput, directSubmission };
 });

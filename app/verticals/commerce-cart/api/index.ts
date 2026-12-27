@@ -67,6 +67,7 @@ import { confirmCartPriceTermsActionApiLive } from './confirm-cart-price-terms-a
 import { createCartDraftActionApiLive } from './create-cart-draft-action-server.ts';
 import { currentCartReadApiLive } from './current-cart-read-server.ts';
 import { deliveryOfferSourceReadApiLive } from './delivery-offer-source-read-server.ts';
+import { directSubmissionReadApiLive } from './direct-submission-read-server.ts';
 import { finalCandidateOutputReadApiLive } from './final-candidate-output-read-server.ts';
 import { finalCartCandidateReadApiLive } from './final-cart-candidate-read-server.ts';
 import { finalizeCartCandidateActionApiLive } from './finalize-cart-candidate-action-server.ts';
@@ -188,6 +189,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   createCartDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   currentCartReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   deliveryOfferSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  directSubmissionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   finalCandidateOutputReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   finalCartCandidateReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   finalizeCartCandidateActionApiLive.pipe(
@@ -217,6 +219,9 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(
+    GovernedReadLayer.mergeAll(GovernedActionPrincipalVerifierLive, GovernedGatewayAssertionRedemptionLive),
+  ),
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
       GovernedActionPrincipalVerifierLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

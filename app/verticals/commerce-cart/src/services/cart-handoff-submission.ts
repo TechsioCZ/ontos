@@ -13,10 +13,12 @@ import { CartChangeRejected } from '@app/commerce-cart-contracts/domain/cart-eva
 import type { CartHandoffOccurrence, CartHandoffSubmission } from '@app/commerce-cart-contracts/domain/cart-handoff';
 import { cartScopeKey } from '@app/commerce-cart-contracts/domain/cart-scope';
 import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
+import { PricingProposedTermsSnapshotSchema } from '@app/pricing-contracts/domain/price-reconfirmation';
+import type { CheckoutChoices } from '@app/commerce-cart-contracts/domain/checkout';
 import { CheckoutReviewSchema } from '@app/commerce-cart-contracts/domain/checkout';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
-import { cartCheckoutSubmissions } from '../database/schema.ts';
+import { cartCheckoutSubmissions, cartPriceConfirmations } from '../database/schema.ts';
 import { CheckoutSubmissionCandidateSchema } from './checkout-store.ts';
 
 const UNREADABLE = 'The frozen submission of the Cart could not be read';
@@ -43,6 +45,7 @@ const decodeStored = Schema.decodeUnknownEffect(
 
 /** The frozen direct submission and the exact occurrences it froze, for the handoff to compare with the revision. */
 export interface HeldDirectSubmission {
+  readonly choices: CheckoutChoices;
   readonly occurrences: readonly CartHandoffOccurrence[];
   readonly submission: CartHandoffSubmission;
 }
@@ -65,6 +68,7 @@ export const heldDirectSubmission = Effect.fn('cartHandoff.heldDirectSubmission'
   const { holder } = input.scope;
   if (
     row === undefined ||
+    row.legalEntityId !== input.scope.sellingLegalEntityId ||
     row.scopeKey !== cartScopeKey(input.scope) ||
     (holder.kind === 'GUEST'
       ? row.holderGuestSessionRef !== holder.continuity.guestSessionRef
@@ -74,6 +78,7 @@ export const heldDirectSubmission = Effect.fn('cartHandoff.heldDirectSubmission'
   }
   const { candidate, evidence, review } = yield* decodeStored(row).pipe(Effect.mapError(unreadable));
   if (
+    candidate.cartRef.tenantId !== tenantId ||
     candidate.cartRef.resourceId !== input.cartId ||
     candidate.sourceRevision.revisionId !== row.sourceRevisionId ||
     candidate.closingRevision.revisionId !== row.closingRevisionId ||
@@ -104,5 +109,44 @@ export const heldDirectSubmission = Effect.fn('cartHandoff.heldDirectSubmission'
     submissionId: row.submissionId,
   };
   const submission: CartHandoffSubmission = review.terms === undefined ? frozen : { ...frozen, terms: review.terms };
-  return Option.some<HeldDirectSubmission>({ occurrences: candidate.occurrences, submission });
+  return Option.some<HeldDirectSubmission>({ choices: review.choices, occurrences: candidate.occurrences, submission });
 });
+
+const samePricing = Schema.toEquivalence(PricingProposedTermsSnapshotSchema);
+
+// Checkout prefixes the choices evidence with the presented termsRef only when amounts were available.
+// A confirmation from another revision or with another reference cannot establish these terms.
+export const confirmedSubmissionPricing = Effect.fn('cartHandoff.confirmedSubmissionPricing')(
+  function* confirmedPricing(
+    transaction: ScopedTransactionExecutor,
+    scope: CartScope,
+    cartId: string,
+    submission: CartHandoffSubmission,
+  ) {
+    const [termsRef, marker] = submission.evidence;
+    if (marker !== 'checkout-choices.v1' || termsRef === undefined) {
+      return Option.none<typeof PricingProposedTermsSnapshotSchema.Type>();
+    }
+    const rows = yield* transaction
+      .select({ terms: cartPriceConfirmations.terms })
+      .from(cartPriceConfirmations)
+      .where(
+        and(
+          eq(cartPriceConfirmations.tenantId, scope.tenantId),
+          eq(cartPriceConfirmations.legalEntityId, scope.sellingLegalEntityId),
+          eq(cartPriceConfirmations.cartId, cartId),
+          eq(cartPriceConfirmations.revisionId, submission.sourceRevision.revisionId),
+        ),
+      )
+      .pipe(Effect.mapError(unreadable));
+    const confirmations = yield* Schema.decodeUnknownEffect(Schema.Array(PricingProposedTermsSnapshotSchema))(
+      rows.map((row) => row.terms),
+    ).pipe(Effect.mapError(unreadable));
+    const matches = confirmations.filter((terms) => terms.termsRef === termsRef);
+    const [first] = matches;
+    if (first !== undefined && matches.some((terms) => !samePricing(first, terms))) {
+      return yield* unreadable();
+    }
+    return Option.fromNullishOr(first);
+  },
+);

@@ -1,5 +1,6 @@
 import { expect, it } from 'effect-rstest';
 
+import { directSubmissionRead } from '../../src/api/direct-submission.read.ts';
 import { checkoutEntryRead } from '../../src/api/checkout-entry.read.ts';
 import { deliveryOfferSourceRead } from '../../src/api/delivery-offer-source.read.ts';
 import { finalCandidateOutputRead } from '../../src/api/final-candidate-output.read.ts';
@@ -36,6 +37,7 @@ it('registers every handoff Read in the manifest of the Cart', () => {
     ({ operationKey }) => operationKey,
   );
   for (const key of [
+    'directSubmission.execute',
     'deliveryOfferSource.execute',
     'checkoutEntry.execute',
     'finalCandidateOutput.execute',
@@ -44,4 +46,13 @@ it('registers every handoff Read in the manifest of the Cart', () => {
   ]) {
     expect(registered).toContain(key);
   }
+});
+
+it('restricts the confirmed personal choices to Order acting for the originating holder', () => {
+  expect(directSubmissionRead.descriptor.accessActor).toMatchObject({
+    callers: ['commerce-order'],
+    subject: 'identity',
+    subjectWorkloads: ['commerce.storefront-client'],
+  });
+  expect(directSubmissionRead.descriptor.accessDeclaration).toMatchObject({ risk: 'sensitive' });
 });

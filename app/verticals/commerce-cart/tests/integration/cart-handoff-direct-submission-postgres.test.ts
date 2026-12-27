@@ -4,6 +4,7 @@ import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import type { CheckoutPayload, CheckoutReview } from '@app/commerce-cart-contracts/domain/checkout';
 import { DateTime, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { pricedTermsOf } from '../support/cart-owner-fixtures.ts';
 import { cartHandoffService } from '../../src/services/cart-handoff.service.ts';
 import { unavailableHandoffPorts } from '../../src/services/cart-handoff-ports.ts';
 import type { CartHandoffPortSet } from '../../src/services/cart-handoff-ports.ts';
@@ -85,7 +86,7 @@ const reviewOf = (occurrenceIds: readonly string[]): CheckoutReview => ({
     shipping: '99',
   },
 });
-const evidence = [
+const choiceEvidence = [
   'checkout-choices.v1',
   'delivery-offer:offer-1@3',
   'delivery-charge:charge-1',
@@ -106,6 +107,8 @@ const submitted = (h: Harness, scope: CartScope) =>
     const view = yield* h.read(principalA, scope);
     const occurrenceIds = view.state === 'OPEN_CART' ? view.occurrences.map(({ occurrenceId }) => occurrenceId) : [];
     const review = reviewOf(occurrenceIds);
+    const pricing = pricedTermsOf(occurrenceIds);
+    const evidence = [pricing.termsRef, ...choiceEvidence];
     const payload: CheckoutPayload = {
       cartId: ack.cartRef.resourceId,
       contextRef,
@@ -125,7 +128,7 @@ const submitted = (h: Harness, scope: CartScope) =>
         ),
       ),
     );
-    return { ack, frozen, review };
+    return { ack, evidence, frozen, pricing, review };
   });
 
 const holders = [
@@ -142,7 +145,7 @@ for (const holder of holders) {
         const h = yield* harness();
         yield* h.initialize;
         const scope = holder.scopeOf(h);
-        const { ack, frozen, review } = yield* submitted(h, scope);
+        const { ack, evidence, frozen, pricing, review } = yield* submitted(h, scope);
         expect(frozen).toMatchObject({ closingRevision: 3, sourceRevision: 2 });
         // the record is durable: one stored submission with the T fixed at the real submission
         const rows = yield* h.admin<{ order_commitment_time: Date; review_id: string; submission_id: string }>`
@@ -183,6 +186,27 @@ for (const holder of holders) {
         });
         expect(stored?.order_commitment_time.toISOString()).toBe(time);
         expect(JSON.stringify(given)).not.toMatch(/jana|nováková|dlouhá|krátká|praha|brno|\+420|11000|60200/iu);
+        if (stored === undefined) {
+          expect.fail('Missing direct submission');
+        }
+        const recover = (submissionRef: string, revision = 2) =>
+          h.inHandoff(principalA, {}, (service) =>
+            service.directSubmission(
+              { compositionRevision: 'rev-1', contextRef, scope },
+              { cartRef: ack.cartRef, revision, submissionRef },
+            ),
+          );
+        const purchase = yield* recover(review.reviewId);
+        expect(purchase).toEqual({
+          cartRef: ack.cartRef,
+          choices: review.choices,
+          occurrences: given.output.occurrences,
+          pricing,
+          submission: given.output.submission,
+        });
+        expect(yield* recover(stored.submission_id)).toEqual(purchase);
+        expect(yield* Effect.flip(recover(randomUUID()))).toMatchObject({ code: 'cart_not_found' });
+        expect(yield* Effect.flip(recover(review.reviewId, 1))).toMatchObject({ code: 'cart_not_found' });
         // the customer's own first hop on the production default receives exactly the same, and a retry too
         expect(yield* output('PRODUCTION_DEFAULT')).toEqual(given);
         expect(yield* output(authorized)).toEqual(given);

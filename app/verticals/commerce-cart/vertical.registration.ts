@@ -17,6 +17,7 @@ import { confirmCartPriceTermsAction } from './src/actions/confirm-cart-price-te
 import { createCartDraftAction } from './src/actions/create-cart-draft.action.ts';
 import { currentCartRead } from './src/api/current-cart.read.ts';
 import { deliveryOfferSourceRead } from './src/api/delivery-offer-source.read.ts';
+import { directSubmissionRead } from './src/api/direct-submission.read.ts';
 import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
 import { finalCandidateOutputRead } from './src/api/final-candidate-output.read.ts';
 import { finalizeCartCandidateAction } from './src/actions/finalize-cart-candidate.action.ts';
@@ -62,6 +63,7 @@ export const commerceCartRegistration = defineVerticalRuntimeRegistration({
       'checkout-entry': () => import('@app/commerce-cart-contracts/checkout-entry/client'),
       'current-cart': () => import('@app/commerce-cart-contracts/current-cart/client'),
       'delivery-offer-source': () => import('@app/commerce-cart-contracts/delivery-offer-source/client'),
+      'direct-submission': () => import('@app/commerce-cart-finalization-contracts/direct-submission/client'),
       'final-candidate-output': () => import('@app/commerce-cart-contracts/final-candidate-output/client'),
       'final-cart-candidate': () => import('@app/commerce-cart-finalization-contracts/final-cart-candidate/client'),
       'market-affected-use': () => import('@app/commerce-cart-finalization-contracts/market-affected-use/client'),
@@ -99,15 +101,16 @@ export const commerceCartRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
-    cartDeliveryBasisRead,
-    marketAffectedUseRead,
-    openSelectionImpactBasisRead,
     cartChangeCommitRead,
+    cartDeliveryBasisRead,
     cartDiagnosticsRead,
     checkoutEntryRead,
     currentCartRead,
     deliveryOfferSourceRead,
+    directSubmissionRead,
     finalCandidateOutputRead,
+    marketAffectedUseRead,
+    openSelectionImpactBasisRead,
     openSelectionPopulationV2Read,
     orderCommitmentContextRead,
     restoreCartRead,
