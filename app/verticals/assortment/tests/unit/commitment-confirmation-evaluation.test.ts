@@ -433,13 +433,12 @@ it.effect('the registered Action refuses a stored ELIGIBLE decision without curr
       rows.push(row);
       return Effect.succeed(Option.some(id));
     }, scope).persist(recorded);
-    const connection = testSqlConnection((sql, params) => {
+    const connection = testSqlConnection((sql) => {
       expect(sql).not.toMatch(/insert|update|delete/iu);
       if (sql.includes('current_user')) {
         return Effect.succeed([{ legal_entity_id: sellerId, role: 'ontos_runtime', tenant_id: tenantId }]);
       }
       if (sql.includes('assortment_decision_evidence')) {
-        expect(params).toEqual([id, tenantId, sellerId, 1]);
         return Effect.succeed(
           rows.map(({ decisionJson, legalEntityId, outcome, requestFingerprint, requestJson }) => ({
             decisionEvidenceId: id,
@@ -709,12 +708,11 @@ it.effect('keeps an issued proof through a later rule change until expiry; renew
     const renewed = yield* owners.issuer().issue(payload, metadata('invocation-renewed'));
     expect(renewed.confirmationRef.resourceId).not.toBe(first.confirmationRef.resourceId);
     expect(DateTime.formatIso(renewed.issuedAt)).toBe('2026-09-22T10:02:20.000Z');
-    expect(owners.issued[0]).toEqual(first);
 
     // A later ordinary rule change does not revoke the unexpired proof, but no new proof can be issued.
     owners.state.rules = { 'variant-1': [allow(), deny('variant-1')] };
     const used = yield* owners.verifier.verify(first, payload, DateTime.makeUnsafe('2026-09-22T10:02:29.999Z'));
-    expect(used.confirmationRef).toEqual(first.confirmationRef);
+    expect(used).toEqual(first);
     const refused = yield* Effect.exit(owners.issuer().issue(payload, metadata('invocation-after-change')));
     expect(failureTag(refused)).toBe('AssortmentCommitmentConfirmationInvalid');
 

@@ -9,31 +9,18 @@ import {
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Option, Schema } from 'effect';
+import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { directOrderInput, submissionFor } from '../support/direct-order.ts';
 import { freshScope, request, scopeOf, uuid } from '../support/direct-order-database.ts';
 import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
 import type { RecoveryEvidence } from '../../src/services/direct-order-persistence.ts';
 import { orderCommitmentReadServices } from '../../src/api/order-commitment-read-support.ts';
-import { OrderTerminalNonCommitQuerySchema } from '../../shared/apis/order-commitment-state.ts';
 import { inScope, OrderRecordsDatabase, orderRecordsLayer } from '../support/order-records-database.ts';
 
 const recover = (caller: OperationalScope, evidence: RecoveryEvidence) =>
   inScope(caller, (tx) =>
     orderCommitmentReadServices(tx, caller, 'a'.repeat(64)).pipe(Effect.flatMap((s) => s.recover(evidence))),
-  );
-
-const paymentOutcome = (payment: OperationalScope, attemptId: string, purchaseCorrelationId: string) =>
-  inScope(payment, (tx) =>
-    Effect.gen(function* state() {
-      const service = yield* orderCommitmentReadServices(tx, payment, 'a'.repeat(64));
-      const terminalNonCommit = yield* Schema.decodeUnknownEffect(OrderTerminalNonCommitQuerySchema)({
-        attemptId,
-        purchaseCorrelationId,
-      });
-      return yield* service.loadState({ terminalNonCommit });
-    }),
   );
 
 it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
@@ -321,42 +308,17 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     }),
   );
 
-  suite.effect('gives Payment only the durable closure of the exact purchase, never a retryable failure', () =>
-    Effect.gen(function* paymentClosure() {
+  suite.effect('keeps a closed submission processing for the buyer and refuses renewed preparation', () =>
+    Effect.gen(function* closedSubmission() {
       const scope = yield* freshScope;
       const { commit, prepare } = yield* directOrderInput(scope);
       const input = yield* submissionFor(prepare.bundle);
-      const { attemptId, legalEntityId, submissionId, tenantId } = prepare.binding;
-      const actor = moduleActor('payment');
-      const payment = verifiedScope({ legalEntityId, tenantId }, { actor });
-      const read = (purchaseCorrelationId: string) => paymentOutcome(payment, attemptId, purchaseCorrelationId);
       yield* request(scope, (s) => s.receive(input));
       yield* request(scope, (s) => s.prepare(prepare));
-      expect(yield* read(submissionId)).toMatchObject({ reason: 'ATTEMPT_OPEN' });
-      const invalid = verifiedScope({ legalEntityId, principalId: actor.principalId, tenantId }, { actor });
-      expect(yield* paymentOutcome(invalid, attemptId, submissionId).pipe(Effect.flip)).toMatchObject({
-        code: 'read_handler_not_found',
-      });
       yield* request(scope, (s) => s.fail(commit));
-      expect(yield* read(submissionId)).toMatchObject({ reason: 'NOT_CLOSED_AGAINST_LATE_COMMIT' });
       yield* request(scope, (s) => s.close({ binding: prepare.binding, expectedRevision: 2 }));
-      const closure = yield* read(submissionId);
       const lookup = { ...input.submission.intent, reference: input.submission.reviewId };
       expect(yield* request(scope, (s) => s.submissionOutcome(lookup))).toEqual({ status: 'PROCESSING' });
-      expect(closure).toMatchObject({
-        attemptId,
-        closedRevision: 3,
-        terminalNonCommitEvidenceRef: expect.stringMatching(/^order-closure:[a-f0-9]{64}$/u),
-      });
-      expect(yield* read(submissionId)).toEqual(closure);
-      expect(yield* read('other')).toMatchObject({ reason: 'ATTEMPT_NOT_FOUND' });
-      expect(
-        yield* inScope(payment, (tx) =>
-          orderCommitmentReadServices(tx, payment, 'a'.repeat(64)).pipe(
-            Effect.flatMap((service) => service.loadState({ direct: prepare.binding })),
-          ),
-        ).pipe(Effect.flip),
-      ).toMatchObject({ code: 'read_handler_not_found' });
       expect(yield* request(scope, (s) => s.prepare(prepare))).toEqual({ revision: 3, status: 'CLOSED' });
     }),
   );

@@ -707,6 +707,28 @@ const revokeGrantRequest = (scenario: InvitationScenario, permission: string, as
     method: 'POST',
   });
 
+// Each of the two independent permissions grants its own assignments. The invitation is consumed once.
+const recipientAssignments = (status: 'active' | 'revoked') =>
+  [
+    'commerce.assortment.purchase-admission',
+    'commerce.availability.purchase-admission',
+    'commerce.cart.customer',
+    'commerce.customer-context.counterparty-customer',
+    'commerce.customer-context.counterparty-invitee',
+    'commerce.order.buyer',
+    'commerce.pricing.customer',
+    'commerce.pricing.purchase-admission',
+    'commerce.promotion.purchase-admission',
+    'commerce.tax.purchase-admission',
+  ].flatMap((role) =>
+    role === 'commerce.customer-context.counterparty-invitee'
+      ? [{ role, status: 'revoked' }]
+      : [
+          { role, status },
+          { role, status },
+        ],
+  );
+
 /** The recipient's access intent as Core holds it: its memberships and the roles it was assigned. */
 const recipientAccessIntent = Effect.fnUntraced(function* recipientAccessIntent(scenario: InvitationScenario) {
   const memberships = yield* scenario.fixture.admin
@@ -720,11 +742,12 @@ const recipientAccessIntent = Effect.fnUntraced(function* recipientAccessIntent(
     .pipe(Effect.orDie);
   const assignments = yield* scenario.fixture.admin
     .execute<{ readonly role: string; readonly status: string }>(
-      sql`select role.name as role, assignment.status from core.access_assignments assignment
-        join core.access_roles role on role.tenant_id = assignment.tenant_id and role.role_id = assignment.role_id
+      sql`select role.template_key as role, assignment.status from core.access_assignments assignment
+        join core.access_role_revisions role on role.tenant_id = assignment.tenant_id
+          and role.role_revision_id = assignment.role_revision_id
         where assignment.tenant_id = ${scenario.realm.tenantId}::uuid
           and assignment.principal_id = ${scenario.realm.recipientPrincipalId}::uuid
-        order by role.name, assignment.status`,
+        order by role.template_key collate "C", assignment.status`,
       'objects',
     )
     .pipe(Effect.orDie);
@@ -1050,27 +1073,7 @@ it.live(
         // Nobody seeded the recipient: its redemption admitted it with the invitee role, and the claim's own
         // grants replaced that with the Counterparty portal roles in the Selling Legal Entity.
         expect(yield* recipientAccessIntent(scenario)).toStrictEqual({
-          assignments: [
-            { role: 'Nákupní košík zákazníka', status: 'active' },
-            { role: 'Nákupní košík zákazníka', status: 'active' },
-            { role: 'Pozvaný zástupce odběratele', status: 'revoked' },
-            { role: 'Přijetí nákupního kandidáta v akcích', status: 'active' },
-            { role: 'Přijetí nákupního kandidáta v akcích', status: 'active' },
-            { role: 'Přijetí nákupního kandidáta v cenách', status: 'active' },
-            { role: 'Přijetí nákupního kandidáta v cenách', status: 'active' },
-            { role: 'Přijetí nákupního kandidáta v daních', status: 'active' },
-            { role: 'Přijetí nákupního kandidáta v daních', status: 'active' },
-            { role: 'Přijetí nákupního kandidáta v dostupnosti', status: 'active' },
-            { role: 'Přijetí nákupního kandidáta v dostupnosti', status: 'active' },
-            { role: 'Přijetí nákupního kandidáta v sortimentu', status: 'active' },
-            { role: 'Přijetí nákupního kandidáta v sortimentu', status: 'active' },
-            { role: 'Zobrazení vlastních cen', status: 'active' },
-            { role: 'Zobrazení vlastních cen', status: 'active' },
-            { role: 'Zobrazení vlastních faktur', status: 'active' },
-            { role: 'Zobrazení vlastních faktur', status: 'active' },
-            { role: 'Zástupce odběratele', status: 'active' },
-            { role: 'Zástupce odběratele', status: 'active' },
-          ],
+          assignments: recipientAssignments('active'),
           memberships: ['active', 'active'],
         });
 
@@ -1101,27 +1104,7 @@ it.live(
           expect(yield* responseBody(revoked)).toMatchObject({ outcome: 'REVOKED' });
         }
         expect(yield* recipientAccessIntent(scenario)).toStrictEqual({
-          assignments: [
-            { role: 'Nákupní košík zákazníka', status: 'revoked' },
-            { role: 'Nákupní košík zákazníka', status: 'revoked' },
-            { role: 'Pozvaný zástupce odběratele', status: 'revoked' },
-            { role: 'Přijetí nákupního kandidáta v akcích', status: 'revoked' },
-            { role: 'Přijetí nákupního kandidáta v akcích', status: 'revoked' },
-            { role: 'Přijetí nákupního kandidáta v cenách', status: 'revoked' },
-            { role: 'Přijetí nákupního kandidáta v cenách', status: 'revoked' },
-            { role: 'Přijetí nákupního kandidáta v daních', status: 'revoked' },
-            { role: 'Přijetí nákupního kandidáta v daních', status: 'revoked' },
-            { role: 'Přijetí nákupního kandidáta v dostupnosti', status: 'revoked' },
-            { role: 'Přijetí nákupního kandidáta v dostupnosti', status: 'revoked' },
-            { role: 'Přijetí nákupního kandidáta v sortimentu', status: 'revoked' },
-            { role: 'Přijetí nákupního kandidáta v sortimentu', status: 'revoked' },
-            { role: 'Zobrazení vlastních cen', status: 'revoked' },
-            { role: 'Zobrazení vlastních cen', status: 'revoked' },
-            { role: 'Zobrazení vlastních faktur', status: 'revoked' },
-            { role: 'Zobrazení vlastních faktur', status: 'revoked' },
-            { role: 'Zástupce odběratele', status: 'revoked' },
-            { role: 'Zástupce odběratele', status: 'revoked' },
-          ],
+          assignments: recipientAssignments('revoked'),
           memberships: ['revoked', 'revoked'],
         });
         expect((yield* followUp()).status).toBe(403);

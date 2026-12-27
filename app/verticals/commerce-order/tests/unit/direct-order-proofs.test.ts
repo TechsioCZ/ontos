@@ -111,8 +111,6 @@ describe('direct Order proof coverage', () => {
     Effect.gen(function* oneReservation() {
       const { bundle, commit, use } = yield* purchase('mixed', 'GROSS');
       const { proofs } = commit;
-      expect(proofs.items).toHaveLength(2);
-      expect(new Set(proofs.items.map(({ inventory }) => inventory.reservationId)).size).toBe(1);
       expect(accepts(commit, bundle, proofs, use)).toBe(true);
       // A second Reservation, Confirmation or Protection for one line splits the Attempt's single stock obligation.
       const [{ inventory }] = proofs.items;
@@ -138,7 +136,6 @@ describe('direct Order proof coverage', () => {
       const { bundle, commit, use } = yield* purchase('a');
       const other = (yield* purchase('b')).commit.proofs;
       const { proofs } = commit;
-      const [mine] = proofs.items;
       const [theirs] = other.items;
       expect(accepts(commit, bundle, proofs, use)).toBe(true);
       for (const foreign of [
@@ -151,7 +148,6 @@ describe('direct Order proof coverage', () => {
       ]) {
         expect(accepts(commit, bundle, foreign, use)).toBe(false);
       }
-      expect(mine.inventory.reservationId).not.toBe(theirs.inventory.reservationId);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 

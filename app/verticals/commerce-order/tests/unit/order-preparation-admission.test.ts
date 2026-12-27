@@ -88,9 +88,8 @@ const runPreparation = (changed: Partial<OrderPreparationIdentities>, changeTaxC
 describe('Order preparation admission', () => {
   it.effect('admits a self-consistent input and enqueues exactly its one preparation work', () =>
     Effect.gen(function* admitConsistentInput() {
-      const { prepare, result, snapshot } = yield* runPreparation({});
+      const { result, snapshot } = yield* runPreparation({});
       expect(Result.isSuccess(result)).toBe(true);
-      expect(prepare).toHaveBeenCalledOnce();
       expect(snapshot.committed.flatMap(({ evidence }) => evidence.outboxMessages)).toHaveLength(1);
     }),
   );

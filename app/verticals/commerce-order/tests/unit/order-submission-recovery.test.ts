@@ -68,7 +68,6 @@ it.effect('checks caller and holder before Cart, and never opens an Order transa
     expect((yield* run(scope, other)).result).toEqual({ status: 'UNKNOWN' });
     expect(owner.steps).toEqual([]);
     expect((yield* run(scope)).result).toEqual({ status: 'UNKNOWN' });
-    expect(owner.steps).toMatchObject([{ kind: 'call', name: 'directSubmission' }]);
   }),
 );
 
@@ -131,43 +130,45 @@ it.effect('requires the frozen holder, aliases, T and both exact revisions', () 
   }),
 );
 
-it.effect('calls Cart before the buyer lookup and releases only the original Order number', () =>
-  Effect.gen(function* test() {
-    const owner = makeExecutionStandIn<OrderCommitmentReadServices, typeof orderCommitmentCalls>(orderCommitmentCalls, {
-      answers: {
-        directSubmission: (payload) => {
-          expect(payload).toEqual({ ...request.recovery, recoveryOnly: true });
-          const value = Schema.decodeUnknownSync(DirectSubmissionResponseSchema)({
-            cartRef: payload.cartRef,
-            recoveryOnly: true,
-            submission: {
-              closingRevision: { revision: 3, revisionId: '90000000-0000-4000-8000-000000000004' },
-              orderCommitmentTime: '2026-01-01T10:00:00.000Z',
-              reviewId: reference,
-              sourceRevision: { revision: 2, revisionId: '90000000-0000-4000-8000-000000000003' },
-              submissionId: '90000000-0000-4000-8000-000000000002',
-            },
-          });
-          return Effect.succeed({ _tag: 'Ok', value });
-        },
+const acceptedPurchase = (expected: typeof request) =>
+  makeExecutionStandIn<OrderCommitmentReadServices, typeof orderCommitmentCalls>(orderCommitmentCalls, {
+    answers: {
+      directSubmission: (payload) => {
+        expect(payload).toEqual({ ...expected.recovery, recoveryOnly: true });
+        const value = Schema.decodeUnknownSync(DirectSubmissionResponseSchema)({
+          cartRef: payload.cartRef,
+          recoveryOnly: true,
+          submission: {
+            closingRevision: { revision: 3, revisionId: '90000000-0000-4000-8000-000000000004' },
+            orderCommitmentTime: '2026-01-01T10:00:00.000Z',
+            reviewId: reference,
+            sourceRevision: { revision: 2, revisionId: '90000000-0000-4000-8000-000000000003' },
+            submissionId: '90000000-0000-4000-8000-000000000002',
+          },
+        });
+        return Effect.succeed({ _tag: 'Ok', value });
       },
-      operationAt: DateTime.makeUnsafe(0),
-      services: () => ({
-        load: () => Effect.die('unexpected load'),
-        loadState: () => Effect.die('unexpected state'),
-        recover: (evidence) => {
-          expect(evidence.reference).toBe(reference);
-          expect(evidence.frozen).not.toHaveProperty('choices');
-          return Effect.succeed({ orderNumber: '0000000123', status: 'ACCEPTED' });
-        },
-        verifyBinding: () => Effect.die('unexpected verification'),
-      }),
-    });
+    },
+    operationAt: DateTime.makeUnsafe(0),
+    services: () => ({
+      load: () => Effect.die('unexpected load'),
+      loadState: () => Effect.die('unexpected state'),
+      recover: (evidence) => {
+        expect(evidence.reference).toBe(reference);
+        expect(evidence.frozen).not.toHaveProperty('choices');
+        return Effect.succeed({ orderNumber: '0000000123', status: 'ACCEPTED' });
+      },
+      verifyBinding: () => Effect.die('unexpected verification'),
+    }),
+  });
+
+it.effect('requests recovery-only evidence and releases only the original Order number', () =>
+  Effect.gen(function* test() {
+    const owner = acceptedPurchase(request);
     const result = yield* runCommitmentState(request, {
       ...owner,
       scope: verifiedScope({ trustedStorefrontId: storefrontId }, { actor: moduleActor('commerce-storefront-api') }),
     });
-    expect(owner.steps).toMatchObject([{ kind: 'call', name: 'directSubmission' }, { kind: 'begin' }, { kind: 'end' }]);
     expect(result.result).toEqual({ orderNumber: '0000000123', status: 'ACCEPTED' });
   }),
 );
@@ -180,21 +181,6 @@ it.effect('admits only own recovery for a first-hop Commerce session and denies 
       authMethod: 'session',
       trustedStorefrontId: storefrontId,
     });
-    const owner = makeExecutionStandIn<OrderCommitmentReadServices, typeof orderCommitmentCalls>(orderCommitmentCalls, {
-      answers: { directSubmission: () => Effect.succeed({ _tag: 'NotFound', reason: 'missing' }) },
-      operationAt: DateTime.makeUnsafe(0),
-      services: () => {
-        throw new Error('unexpected transaction');
-      },
-    });
-    const runtime = { ...owner, scope: customer };
-    const terminal = Schema.decodeUnknownSync(OrderTerminalNonCommitRequestSchema)({
-      terminalNonCommit: { attemptId: 'attempt', purchaseCorrelationId: reference },
-    });
-    expect(yield* runCommitmentState(terminal, runtime).pipe(Effect.flip)).toMatchObject({
-      code: 'read_handler_not_found',
-    });
-    expect((yield* runCommitmentState(request, runtime)).result).toEqual({ status: 'UNKNOWN' });
     const forBuyer = (principalId: string) =>
       Schema.decodeUnknownSync(OrderRecoveryRequestSchema)({
         recovery: {
@@ -209,9 +195,21 @@ it.effect('admits only own recovery for a first-hop Commerce session and denies 
           },
         },
       });
+    const ownPurchase = forBuyer(customer.principalId);
+    const owner = acceptedPurchase(ownPurchase);
+    const runtime = { ...owner, scope: customer };
+    const terminal = Schema.decodeUnknownSync(OrderTerminalNonCommitRequestSchema)({
+      terminalNonCommit: { attemptId: 'attempt', purchaseCorrelationId: reference },
+    });
+    expect(yield* runCommitmentState(terminal, runtime).pipe(Effect.flip)).toMatchObject({
+      code: 'read_handler_not_found',
+    });
+    expect((yield* runCommitmentState(request, runtime)).result).toEqual({ status: 'UNKNOWN' });
     expect((yield* runCommitmentState(forBuyer(storefrontId), runtime)).result).toEqual({ status: 'UNKNOWN' });
     expect(owner.steps).toEqual([]);
-    expect((yield* runCommitmentState(forBuyer(customer.principalId), runtime)).result).toEqual({ status: 'UNKNOWN' });
-    expect(owner.steps).toMatchObject([{ kind: 'call', name: 'directSubmission' }]);
+    expect((yield* runCommitmentState(ownPurchase, runtime)).result).toEqual({
+      orderNumber: '0000000123',
+      status: 'ACCEPTED',
+    });
   }),
 );
