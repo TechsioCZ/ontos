@@ -39,7 +39,10 @@ import {
   AssortmentOrdinaryResolutionInputSchema,
   resolveAssortmentOrdinary,
 } from '../../shared/domain/ordinary-resolution.ts';
-import { makeAssortmentCommitmentConfirmationService } from '../../src/services/assortment-commitment-confirmation.service.ts';
+import {
+  assortmentCommitmentConfirmationVerifierForScope,
+  makeAssortmentCommitmentConfirmationService,
+} from '../../src/services/assortment-commitment-confirmation.service.ts';
 import { assortmentCommitmentConfirmationRepositoryForScope } from '../../src/services/assortment-commitment-confirmation.repository.ts';
 import { assortmentDecisionEvidenceRepositoryForScope } from '../../src/services/decision-evidence.repository.ts';
 
@@ -299,6 +302,19 @@ it.live('persists immutable confirmations with replay, RLS isolation, and append
         ),
       );
       expect(persisted).toEqual(confirmation);
+      // Verify through the owner lookup in a new transaction, independent of the issuing process.
+      const verify = (claim: typeof confirmation, at: DateTime.Utc) =>
+        runRepositoryScoped(runtime, scope, (transaction) =>
+          assortmentCommitmentConfirmationVerifierForScope(transaction, scope).verify(claim, payload, at),
+        );
+      expect(yield* verify(confirmation, confirmation.issuedAt)).toEqual(confirmation);
+      const forged = { ...confirmation, expiresAt: DateTime.add(confirmation.expiresAt, { seconds: 1 }) };
+      expect(yield* verify(forged, confirmation.issuedAt).pipe(Effect.flip)).toMatchObject({
+        code: 'assortment_confirmation_invalid',
+      });
+      expect(yield* verify(confirmation, confirmation.expiresAt).pipe(Effect.flip)).toMatchObject({
+        code: 'assortment_confirmation_expired',
+      });
 
       yield* admin.transaction((transaction) =>
         transaction.execute(

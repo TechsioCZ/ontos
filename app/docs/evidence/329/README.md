@@ -31,7 +31,10 @@ records an earlier installed Guest stop with zero submissions. No run result tra
 
 The four Order, Payment, Assortment and Pricing unit suites passed 2,500 tests. The Cart unit suite passed another 307.
 PostgreSQL and SpiceDB ran locally with separate migrated databases. Order passed 73 integration tests, Payment passed 407 and Assortment passed 52.
-The Cart run covered Checkout storage, Guest, retail, company, changes and direct-submission recovery. The final focused handoff suite passed all six cases.
+Cart passed 29 PostgreSQL cases across Checkout storage, Guest, retail, company, changes and direct-submission recovery.
+Pricing passed 107 of 108 cases together. One bulk-intent test timed out after 30 seconds. All four tests in that file passed when rerun alone on a fresh migrated database. The separately run Market proof passed.
+The workspace build passed at `45ddb3206bad1712c3bec081d3eb2e2a826f7ab7`. The [installed Guest test](../../../apps/shell-super-app/tests/integration/checkout-guest.test.ts) on that build passed its refusal and replay assertions. Invoice, destination, delivery and payment were unavailable. The Cart stayed open with zero submission rows.
+The [Assortment persistence test](../../../verticals/assortment/tests/integration/commitment-confirmation-persistence-postgres.test.ts) also verified the scoped lookup in a separate transaction and rejected an altered expiry and use at the exact end of validity.
 The database migration check and Order schema verifier passed.
 
 - [Cart recovery](../../../verticals/commerce-cart/tests/integration/cart-handoff-direct-submission-postgres.test.ts) exercises both names, one frozen time, reissued price references and legacy confirmation lookup. The [protected read](../../../verticals/commerce-cart/src/api/direct-submission.read.ts) limits the private result to Order, with separate rights for personal and financial fields. The service tests supply owner answers. They do not prove a delegated production request.
