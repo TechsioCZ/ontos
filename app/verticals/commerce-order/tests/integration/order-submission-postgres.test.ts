@@ -278,6 +278,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       expect(yield* read(submissionId)).toMatchObject({ reason: 'NOT_CLOSED_AGAINST_LATE_COMMIT' });
       yield* request(scope, (s) => s.close({ binding: prepare.binding, expectedRevision: 2 }));
       const closure = yield* read(submissionId);
+      const lookup = { ...input.submission.intent, reference: input.submission.reviewId };
+      expect(yield* request(scope, (s) => s.submissionOutcome(lookup))).toEqual({ status: 'PROCESSING' });
       expect(closure).toMatchObject({
         attemptId,
         closedRevision: 3,
@@ -363,6 +365,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         if (first === 'stop') {
           expect(loser).toMatchObject({ code: 'order_commitment_conflict' });
           expect(recovered).toMatchObject({ status: 'STOPPED' });
+          const lookup = { ...input.submission.intent, reference: input.reference };
+          expect(yield* request(scope, (s) => s.submissionOutcome(lookup))).toEqual({ status: 'PROCESSING' });
           expect(yield* request(scope, (s) => s.stopSubmission(input))).toEqual(recovered);
           yield* request(scope, (s) => s.prepare(prepare)).pipe(Effect.flip);
           expect(
