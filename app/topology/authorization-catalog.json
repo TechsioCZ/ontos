@@ -18064,7 +18064,8 @@
           },
           "actor": {
             "callers": [
-              "commerce-order"
+              "commerce-order",
+              "payment"
             ],
             "subject": "rights"
           }
@@ -18221,6 +18222,59 @@
             "moduleKey": "commerce.order",
             "role": "action",
             "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.order.order-submission.receive",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose"
+            ],
+            "placement": {
+              "group": "order-submission",
+              "level": "extended"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [
+            {
+              "meaningVersion": "scope.required",
+              "fieldClass": "financial_amounts",
+              "fields": [
+                "submission.intent"
+              ],
+              "key": "commerce.order.order-submission.confirmed-amounts",
+              "kind": "field_write",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "orders-preparation-amounts",
+                "level": "manage"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            }
+          ],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.order.receive-order-submission",
+            "moduleKey": "commerce.order",
+            "role": "action",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-order"
+            ],
+            "subject": "rights"
           }
         },
         {

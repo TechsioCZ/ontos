@@ -1,3 +1,4 @@
+import type { PaymentTermDefinitionSnapshotSchema } from '@app/payment-term-catalog-contracts/payment-term';
 import { Effect, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { AcceptedPurchaseSchema } from '../../shared/domain/accepted-purchase.ts';
@@ -321,4 +322,97 @@ it('replays the revision 1 payable only for a retained order', () => {
   });
   expect(accepts(legacy, purchase)).toBe(false);
   expect(isAcceptedCommercialValid(legacy, purchase, t, fixtureTrust(purchase, 'RETAINED'))).toBe(true);
+});
+
+const net14 = {
+  calculationRuleVersion: 2,
+  calendarRule: 'CALENDAR_DAYS',
+  days: 14,
+  dueDateAnchor: 'INVOICE_ISSUE_DATE',
+  kind: 'NET_DAYS',
+} as const;
+const withTerm = (
+  c: ReturnType<typeof acceptedCommercial>,
+  method: (typeof c)['payment']['method'],
+  definition: Partial<typeof PaymentTermDefinitionSnapshotSchema.Encoded>,
+) => {
+  const { resolution } = c.payment;
+  if (!('definition' in resolution)) {
+    return expect.fail('Expected resolved terms');
+  }
+  return Schema.decodeUnknownSync(AcceptedCommercialSchema)({
+    ...c,
+    payment: {
+      ...c.payment,
+      method,
+      resolution: { ...resolution, definition: { ...resolution.definition, ...definition } },
+    },
+  });
+};
+
+it('keeps a confirmed NET_DAYS term when the buyer pays earlier by card', () => {
+  const p = purchaseFor('COUNTERPARTY');
+  const c = acceptedCommercial(p);
+  const card = withTerm(c, 'ONLINE_GATEWAY', { code: 'NET14', name: '14 dní', semantics: net14 });
+  expect(accepts(card, p, t)).toBe(true);
+  const { resolution } = card.payment;
+  expect('definition' in resolution && resolution.definition.semantics).toEqual(net14);
+  expect(accepts(withTerm(c, 'DEFERRED_INVOICE', { code: 'NET14', semantics: net14 }), p, t)).toBe(true);
+  expect(accepts(withTerm(c, 'DEFERRED_INVOICE', {}), p, t)).toBe(false);
+});
+
+it('keeps a Payment Term Current at T until its scheduled end', () => {
+  const p = purchaseFor('RETAIL');
+  const c = acceptedCommercial(p);
+  const ending = (effectiveTo: string) =>
+    withTerm(c, 'ONLINE_GATEWAY', {
+      lifecycle: { effectiveFrom: '2026-01-01T00:00:00.000Z', effectiveTo, state: 'RETIRED' },
+    });
+  expect(accepts(ending('2027-01-01T00:00:00.000Z'), p, t)).toBe(true);
+  expect(accepts(ending(t), p, t)).toBe(false);
+  expect(accepts(ending('2026-12-20T09:59:59.999Z'), p, t)).toBe(false);
+  const future = withTerm(c, 'ONLINE_GATEWAY', {
+    lifecycle: { effectiveFrom: '2026-12-20T10:00:00.001Z', effectiveTo: null, state: 'ACTIVE' },
+  });
+  expect(accepts(future, p, t)).toBe(false);
+});
+
+it('rejects cheaper goods with dearer shipping even when the payable stays the same', () => {
+  const p = purchaseFor('GUEST');
+  const c = acceptedCommercial(p);
+  const { delivery, pricing, purchaseValue } = c;
+  if (delivery === null || !('shippingSourceRef' in delivery.shipping.source)) {
+    expect.fail('Expected a CURRENT delivery');
+    return;
+  }
+  const { source } = delivery.shipping;
+  const goods = (amount: string) => ({
+    pricing: {
+      ...pricing,
+      breakdown: { ...pricing.breakdown, baseLineTotal: { ...pricing.breakdown.baseLineTotal, amount } },
+      lines: pricing.lines.map((line) => ({ ...line, publishedLineValue: { ...line.publishedLineValue, amount } })),
+      pricingNetCommercialTotal: { ...pricing.pricingNetCommercialTotal, amount },
+    },
+    purchaseValue: { ...purchaseValue, monetaryAmount: { ...purchaseValue.monetaryAmount, amount } },
+  });
+  const shipping = (amount: string) => ({
+    delivery: {
+      ...delivery,
+      displayMinor: Number(amount) * 100,
+      price: { ...delivery.price, amount },
+      shipping: {
+        ...delivery.shipping,
+        source: { ...source, amount: { ...source.amount, amount: { denominator: '1', numerator: amount } } },
+      },
+    },
+  });
+  const changed = (...changes: object[]) =>
+    Schema.decodeUnknownSync(AcceptedCommercialSchema)(Object.assign({}, c, ...changes));
+  // Goods -50 and shipping +50: the customer still pays 1309, but under terms TAX never finalized.
+  const swapped = changed(goods('950'), shipping('149'));
+  expect(swapped.payable).toEqual(c.payable);
+  expect(accepts(swapped, p, t)).toBe(false);
+  expect(accepts(changed(goods('950'), { payable: { ...c.payable, amount: '1259' } }), p, t)).toBe(false);
+  expect(accepts(changed(shipping('149'), { payable: { ...c.payable, amount: '1359' } }), p, t)).toBe(false);
+  expect(accepts(changed(), p, t)).toBe(true);
 });

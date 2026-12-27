@@ -1,3 +1,4 @@
+import { PreparedDirectPricingBindingResponseSchema } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
 import { NodeCrypto } from '@effect/platform-node';
 import {
   OperationContextUnavailable,
@@ -11,7 +12,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { ConfigProvider, DateTime, Effect, Layer, Match, Redacted, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Layer, Match, Predicate, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -23,9 +24,11 @@ import {
 } from '../../src/integrations/commitment-confirmation-owner-proof.ts';
 import {
   commitmentConfirmationProductionForScope,
+  PricingCommitmentConfirmationCurrentAuthority,
   verifyRetainedQuotationValidity,
 } from '../../src/integrations/commitment-confirmation-production.ts';
 import { PricingFinalizationAuthorityUnavailable } from '../../src/integrations/order-finalization-owner-gateways.ts';
+import { issueProductionCurrent } from '../../src/integrations/commitment-confirmation-current-authority.ts';
 import {
   issue788IssuedAt,
   issue788ExpiresAt,
@@ -149,6 +152,43 @@ const production =
       Effect.flatMap((services) => probe(services, installedScope)),
     );
 
+/** An installed Current authority that must not be built before the permanent Order binding is verified. */
+const unexpectedEvaluation = () => Effect.die('The Current evaluation must not run without a verified Order binding');
+const productionWithCurrentAuthority =
+  (compositionRevision: string, probe: (forScopeCalls: () => number) => FactoryProbe) =>
+  (transaction: Parameters<typeof commitmentConfirmationProductionForScope>[0], installedScope: OperationalScope) => {
+    let forScopeCalls = 0;
+    return commitmentConfirmationProductionForScope(transaction, installedScope, compositionRevision).pipe(
+      Effect.provideService(PricingCommitmentConfirmationCurrentAuthority, {
+        forScope: () =>
+          Effect.sync(() => {
+            forScopeCalls += 1;
+            return unexpectedEvaluation;
+          }),
+        issue: (input, ports) => issueProductionCurrent(input).pipe(Effect.provide(ports)),
+      }),
+      Effect.orDie,
+      Effect.flatMap((services) => probe(() => forScopeCalls)(services, installedScope)),
+    );
+  };
+
+const probeOrderBinding: (calls: () => number) => FactoryProbe = (forScopeCalls) => (services) =>
+  Effect.gen(function* currentThroughOrderGateway() {
+    const before = orderTransport.requestsTo(preparedBindingPath).length;
+    const commercialTotal = yield* makeIssue788CommercialTotal().pipe(Effect.orDie);
+    expect(
+      Match.value(yield* services.issueCurrent({ binding: makeIssue788Binding(commercialTotal) })).pipe(
+        Match.tag('SOURCE_UNVERIFIABLE', ({ reason, retryable }) => ({ reason, retryable })),
+        Match.orElse(({ _tag }) => _tag),
+      ),
+    ).toEqual({
+      reason: 'PERMANENT_ORDER_BINDING_UNVERIFIABLE',
+      retryable: true,
+    });
+    const reads = orderTransport.requestsTo(preparedBindingPath).slice(before);
+    expect(reads.map((sent) => sent.headers.get('authorization'))).toEqual([ownerBearer]);
+    expect(forScopeCalls()).toBe(0);
+  });
 const checkFactory = (
   install: (
     transaction: Parameters<typeof commitmentConfirmationProductionForScope>[0],
@@ -230,6 +270,72 @@ const checkFactory = (
     expect(harness.snapshot().ownerQueries).toEqual([]);
   });
 
+const guestProbe =
+  (
+    binding: ReturnType<typeof makeIssue788Binding>,
+    quotation: ReturnType<typeof makeIssue788Quotation>,
+  ): ((calls: () => number) => FactoryProbe) =>
+  (calls) =>
+  (services) =>
+    Effect.gen(function* refuseGuest() {
+      const current = yield* services.issueCurrent({ binding });
+      const quoted = yield* services.issueQuotation({
+        binding,
+        materialEvidence: quotation.materialEvidence,
+        quotation,
+        requestedBinding: binding.purchase,
+      });
+      for (const outcome of [current, quoted]) {
+        expect(Predicate.isTagged(outcome, 'SOURCE_UNVERIFIABLE') && outcome.reason).toBe(
+          'PERMANENT_ORDER_BINDING_UNVERIFIABLE',
+        );
+      }
+      expect(calls()).toBe(0);
+    });
+
+const directGuest = () =>
+  Effect.gen(function* verifyDirectGuest() {
+    const total = yield* makeIssue788CommercialTotal();
+    const base = makeIssue788Binding(total);
+    const candidateId = '55555555-5555-4555-8555-555555555555';
+    const binding = {
+      ...base,
+      decisionBundleVersion: 'order-acceptance-bundle.v2',
+      purchase: { ...base.purchase, candidateRef: candidateId },
+    };
+    const now = yield* DateTime.now;
+    const response = {
+      binding,
+      cartCandidateHash: 'a'.repeat(64),
+      cartCandidateRef: {
+        moduleId: 'commerce.cart',
+        resourceId: candidateId,
+        resourceType: 'commerce.cart.final-cart-candidate',
+        tenantId: orderScope.tenantId,
+      },
+      legalEntityId,
+      observedAt: DateTime.formatIso(now),
+      provenance: 'commerce.order.prepared-pricing-binding.v2',
+      tenantId: orderScope.tenantId,
+      validUntil: now.pipe(DateTime.add({ minutes: 1 }), DateTime.formatIso),
+    };
+    const prepared = yield* Schema.decodeUnknownEffect(PreparedDirectPricingBindingResponseSchema)(response);
+    expect(prepared.binding.purchase.subject.kind).toBe('GUEST');
+    expect(prepared.buyerPrincipalId).toBeUndefined();
+    const transport = makeOwnerTransport(revision, [
+      { path: preparedBindingPath, respond: () => Response.json(response) },
+    ]);
+    yield* checkFactory(
+      productionWithCurrentAuthority(revision, guestProbe(binding, makeIssue788Quotation(total))),
+      orderScope,
+      revision,
+    ).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, (input, init) => Promise.resolve(transport.answer(input, init))),
+    );
+    expect(transport.requestsTo(preparedBindingPath)).toHaveLength(2);
+    expect(transport.delegations.map(({ audience }) => audience)).toEqual(['commerce-order', 'commerce-order']);
+  });
+
 const withOwnerProofConfiguration = (configuration: ConfigProvider.ConfigProvider) =>
   Layer.mergeAll(NodeCrypto.layer, ConfigProvider.layer(configuration));
 
@@ -296,6 +402,40 @@ it.layer(
       orderScope,
       revision,
     ),
+  );
+});
+
+it.layer(
+  Layer.mergeAll(
+    NodeCrypto.layer,
+    ownerProofConfiguration.pipe(ConfigProvider.orElse(ownerTransportConfiguration), ConfigProvider.layer),
+    Layer.succeed(FetchHttpClient.Fetch, (input, init) => Promise.resolve(orderTransport.answer(input, init))),
+  ),
+)('Pricing production Current-backed issuance composition (#902)', (suite) => {
+  suite.effect('stays unverifiable when no production Current authority is installed', () =>
+    checkFactory(
+      production(revision, (services) =>
+        Effect.gen(function* currentNotInstalled() {
+          const commercialTotal = yield* makeIssue788CommercialTotal().pipe(Effect.orDie);
+          expect(
+            Match.value(yield* services.issueCurrent({ binding: makeIssue788Binding(commercialTotal) })).pipe(
+              Match.tag('SOURCE_UNVERIFIABLE', ({ reason, retryable }) => ({ reason, retryable })),
+              Match.orElse(({ _tag }) => _tag),
+            ),
+          ).toEqual({
+            reason: 'CURRENT_CONFIRMATION_PRODUCTION_AUTHORITY_NOT_INSTALLED',
+            retryable: true,
+          });
+        }),
+      ),
+      orderScope,
+      revision,
+    ),
+  );
+  suite.effect('a verified direct guest cannot borrow the gateway principal or fall back to a Quotation', directGuest);
+
+  suite.effect('asks the actual Order owner for the permanent binding before any Current evaluation', () =>
+    checkFactory(productionWithCurrentAuthority(revision, probeOrderBinding), orderScope, revision),
   );
 });
 

@@ -35,16 +35,27 @@ import type { EffectBffDefinition, EffectBffRuntime, HttpRouter } from '@modern-
 import { PgClient } from '@effect/sql-pg';
 import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { Reactivity } from 'effect/reactivity';
-import type { SecureRandom } from 'effect/crypto';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { pricingApi, pricingOperationContexts } from '../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { pricingCurrentDecisionOwnerFinalFenceGatewaysLive } from '../src/integrations/current-pricing-decision-owner-final-fence.ts';
 import { pricingOrdinaryCurrentPublicationLive } from '../src/integrations/material-evidence-owner-final-fence.ts';
-import { manageQuotationFreshCurrentAuthorityLive } from '../src/actions/manage-quotation.action.ts';
+import {
+  captureFreshCurrentAuthorityInstallation,
+  manageQuotationFreshCurrentAuthorityLive,
+} from '../src/actions/manage-quotation.action.ts';
 import { currentPricingDecisionEvaluationFactoryLive } from '../src/services/current-pricing-decision-evaluation.service.ts';
 import { ExternalPriceInputBoundaryFactoryLive } from '../src/services/external-price-input-boundary.service.ts';
-import { pricingCommitmentConfirmationProductionLive } from '../src/integrations/commitment-confirmation-production.ts';
+import {
+  PricingCommitmentConfirmationCurrentAuthority,
+  pricingCommitmentConfirmationProductionLive,
+} from '../src/integrations/commitment-confirmation-production.ts';
+import { PricingExternalOwnerEvidenceValidation } from '../src/services/external-owner-evidence-validation.service.ts';
+import {
+  commitmentCurrentResolverForScope,
+  issueProductionCurrent,
+} from '../src/integrations/commitment-confirmation-current-authority.ts';
 import { pricingFinalizationCustomerContextGatewayIssuerLive } from '../src/integrations/order-finalization-owner-gateways.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -171,9 +182,26 @@ const pricingActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit, 
   // Scoped owner factories execute after receiving; their Crypto requirement must stay visible in the runtime context.
   Layer.provideMerge(nodeCryptoLayer),
 );
+const pricingCommitmentConfirmationCurrentAuthorityLive = Layer.effect(
+  PricingCommitmentConfirmationCurrentAuthority,
+  Effect.gen(function* currentAuthority() {
+    const installation = yield* captureFreshCurrentAuthorityInstallation;
+    const crypto = yield* SecureRandom.SecureRandom;
+    const validation = yield* PricingExternalOwnerEvidenceValidation;
+    return {
+      forScope: (transaction, scope, revision) =>
+        commitmentCurrentResolverForScope(installation, transaction, scope, revision).pipe(
+          Effect.provideService(PricingExternalOwnerEvidenceValidation, validation),
+          Effect.provideService(SecureRandom.SecureRandom, crypto),
+        ),
+      issue: (input, ports) => issueProductionCurrent(input).pipe(Effect.provide(ports)),
+    };
+  }),
+);
 /** Production Action composition with server-owned owner-client credential issuers. */
 export const productionActionRuntimeLive = pricingActionRuntimeLive.pipe(
   Layer.provideMerge(pricingCommitmentConfirmationProductionLive),
+  Layer.provideMerge(pricingCommitmentConfirmationCurrentAuthorityLive.pipe(Layer.provide(nodeCryptoLayer))),
   Layer.provideMerge(ExternalPriceInputBoundaryFactoryLive),
   Layer.provideMerge(manageQuotationFreshCurrentAuthorityLive),
   Layer.provideMerge(pricingFinalizationCustomerContextGatewayIssuerLive),

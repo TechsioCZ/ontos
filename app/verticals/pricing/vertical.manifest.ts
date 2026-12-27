@@ -71,6 +71,7 @@ import { pricingMcpContribution } from './shared/mcp/contribution.ts';
 import {
   currentPricingAlternativesRequirements,
   currentPricingDecisionRequirements,
+  manageCommitmentConfirmationRequirements,
   manageQuotationRequirements,
   purchasePurposePricingRequirements,
   purchasePurposePricingVerificationRequirements,
@@ -535,6 +536,11 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       ...evaluationOperations(
         manageQuotationAction.descriptor.entrypoint.entrypointKey,
         manageQuotationRequirements,
+        displayOwners,
+      ),
+      ...evaluationOperations(
+        manageCommitmentConfirmationAction.descriptor.entrypoint.entrypointKey,
+        manageCommitmentConfirmationRequirements,
         displayOwners,
       ),
       {

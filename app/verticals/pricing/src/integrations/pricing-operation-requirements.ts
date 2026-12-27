@@ -44,6 +44,18 @@ export const manageQuotationRequirements = {
   quantityBasis: 'commerce.pricing.requirement.manage-quotation-quantity-basis',
 } as const;
 
+/** Fixed by the genuine commitment Action factory: a Current-backed Confirmation reruns the whole evaluation (#902). */
+export const manageCommitmentConfirmationRequirements = {
+  assignedGroupCompatibility:
+    'commerce.pricing.requirement.manage-commitment-confirmation-assigned-group-compatibility',
+  marketFinalFence: 'commerce.pricing.requirement.manage-commitment-confirmation-market-final-fence',
+  profilePriceGroup: 'commerce.pricing.requirement.manage-commitment-confirmation-profile-price-group',
+  promotionReplay: 'commerce.pricing.requirement.manage-commitment-confirmation-promotion-replay',
+  purchaseContext: 'commerce.pricing.requirement.manage-commitment-confirmation-purchase-context',
+  purposeEquivalence: 'commerce.pricing.requirement.manage-commitment-confirmation-purpose-equivalence',
+  quantityBasis: 'commerce.pricing.requirement.manage-commitment-confirmation-quantity-basis',
+} as const;
+
 /**
  * The whole-candidate Reads of the Storefront API edge price a purchase with the same owner evidence as the current
  * decision; a requirement belongs to exactly one entrypoint of the manifest, so each of them states its own set. The
@@ -73,6 +85,7 @@ export const purchasePurposePricingVerificationRequirements = {
 export type PricingWholeEvaluationRequirements =
   | typeof currentPricingAlternativesRequirements
   | typeof currentPricingDecisionRequirements
+  | typeof manageCommitmentConfirmationRequirements
   | typeof manageQuotationRequirements
   | typeof purchasePurposePricingRequirements
   | typeof purchasePurposePricingVerificationRequirements;

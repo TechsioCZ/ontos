@@ -273,7 +273,11 @@ const paymentMatches = ({ delivery, payment }: AcceptedCommercial, p: AcceptedPu
     return false;
   }
   const {
-    definition: { lifecycle, paymentTermRef, semantics },
+    definition: {
+      lifecycle: { effectiveFrom, effectiveTo },
+      paymentTermRef,
+      semantics,
+    },
   } = r;
   return (
     payment.profileId === p.buyer.profileId &&
@@ -281,11 +285,12 @@ const paymentMatches = ({ delivery, payment }: AcceptedCommercial, p: AcceptedPu
     (p.buyer.kind !== 'GUEST' ||
       (r.customerPaymentTermsRevision === null && !Predicate.isTagged(r, 'PREFERRED_ENTITLEMENT'))) &&
     r.resolvedAt <= t &&
-    lifecycle.state === 'ACTIVE' &&
-    Option.exists(DateTime.make(lifecycle.effectiveFrom), (from) => DateTime.formatIso(from) <= t) &&
-    lifecycle.effectiveTo === null &&
+    // Current at T over the owner's half-open interval: a scheduled end after T keeps the term Current.
+    Option.exists(DateTime.make(effectiveFrom), (from) => DateTime.formatIso(from) <= t) &&
+    (effectiveTo === null || Option.exists(DateTime.make(effectiveTo), (to) => t < DateTime.formatIso(to))) &&
     semantics.calculationRuleVersion === 2 &&
-    (method === 'DEFERRED_INVOICE') === (semantics.kind === 'NET_DAYS') &&
+    // Only a deferred invoice needs NET_DAYS. Paying earlier keeps the confirmed NET_DAYS term unchanged (#2141).
+    (method !== 'DEFERRED_INVOICE' || semantics.kind === 'NET_DAYS') &&
     (method === 'CASH_ON_DELIVERY' || method === 'PAY_ON_PICKUP_OR_ON_SITE') === (collectionRef !== undefined) &&
     (method !== 'PAY_ON_PICKUP_OR_ON_SITE' ||
       (p.deliveryDestination.result === 'DELIVERY_DESTINATION_RESOLVED' &&

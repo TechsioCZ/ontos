@@ -7,6 +7,7 @@ import {
   shellRecordViewContribution,
 } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
+import { commitmentOutcomeRequirement } from './src/integrations/commitment-outcome-evidence.ts';
 import { paymentTermRequirements } from './src/integrations/payment-term-evidence.ts';
 import { processProviderNotificationWorker } from './src/workers/process-provider-notification.worker.ts';
 import { recoverGatewayOperationWorker } from './src/workers/recover-gateway-operation.worker.ts';
@@ -63,6 +64,12 @@ const profilePaymentTermProvider = {
 const guestPaymentTermProvider = {
   ...profilePaymentTermProvider,
   entrypointKey: 'commerce.customer-context.api.guest-payment-terms-resolution',
+} as const;
+/** #2188: Order's own terminal non-commit answer for one exact Attempt of the Payment's purchase. */
+const orderTerminalNonCommitProvider = {
+  entrypointKey: 'commerce.order.api.order-commitment-state',
+  moduleId: 'commerce.order',
+  schemaVersion: '1',
 } as const;
 /**
  * C17 workers submit provider evidence through the public A8 Action of this same module, only for
@@ -295,6 +302,13 @@ export const paymentManifest: OntosModuleManifestInput = defineOntosModuleManife
         evidence: profilePaymentTermEvidence,
         key: paymentTermRequirements.VALIDATE.PROFILE,
         provider: profilePaymentTermProvider,
+      },
+      {
+        condition: 'payment.core.condition.refund-failed-commitment-compensation',
+        entrypointKey: requestPaymentRefundAction.descriptor.entrypoint.entrypointKey,
+        evidence: ['payment.core.evidence.order-terminal-non-commit'],
+        key: commitmentOutcomeRequirement,
+        provider: orderTerminalNonCommitProvider,
       },
       {
         condition: 'payment.core.condition.gateway-evidence-notification',

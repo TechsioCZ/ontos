@@ -163,7 +163,12 @@ export const pricingFinalizationOwnerGateways = Effect.fn('PricingFinalization.o
     ) {
       return yield* unavailable('Order and Cart disagree about the final buyer or purchase context');
     }
-    return candidate;
+    // Only a direct prepared binding states its pricing source; an Order Quotation is never repriced as Current.
+    return {
+      candidate,
+      provenance: prepared.provenance,
+      quotationRef: 'quotationRef' in prepared ? prepared.quotationRef : undefined,
+    };
   });
   return { credentialFor, readCandidate, verifyBinding };
 });

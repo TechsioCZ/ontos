@@ -3747,6 +3747,9 @@ importers:
       '@app/commerce-customer-context':
         specifier: workspace:*
         version: link:../commerce-customer-context
+      '@app/commerce-order-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-order-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime

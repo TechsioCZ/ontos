@@ -1,6 +1,12 @@
+import type { SubmissionOutcomeSchema } from '../../shared/actions/receive-order-submission.ts';
 import type { DirectOutcome } from '../../shared/domain/direct-order.ts';
 import { directOrderPersistence } from '../services/direct-order-persistence.ts';
-import { ReadHandlerNotFound, ReadHandlerUnavailable, ReadPolicyDenied } from '@app/core-runtime';
+import {
+  readVerifiedGatewayActor,
+  ReadHandlerNotFound,
+  ReadHandlerUnavailable,
+  ReadPolicyDenied,
+} from '@app/core-runtime';
 import type { ReadServiceFactory } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
 import type {
@@ -13,8 +19,13 @@ import type { VerifiedOrderBinding } from '@app/commerce-order-contracts/verify-
 import { verifyOrderAttemptSources } from '../services/order-final-source-verification.service.ts';
 import { callAs } from '../services/order-module-call.ts';
 import { OrderPreparationIntentDataSchema } from '../../shared/domain/order-commitment.ts';
-import { OrderCommitmentStateRequestSchema } from '../../shared/apis/order-commitment-state.ts';
-import type { OrderCommitmentStateRequest } from '../../shared/apis/order-commitment-state.ts';
+import {
+  OrderCommitmentStateRequestSchema,
+  OrderSubmissionStateRequestSchema,
+  OrderTerminalNonCommitRequestSchema,
+} from '../../shared/apis/order-commitment-state.ts';
+import type { OrderCommitmentStateRequest, OrderTerminalNonCommit } from '../../shared/apis/order-commitment-state.ts';
+import { loadTerminalNonCommit } from './order-commitment-state-terminal-non-commit.ts';
 import { makeOrderCommitmentPersistence } from '../services/order-commitment-persistence.ts';
 import type {
   OrderPreparationProgressRecord,
@@ -22,6 +33,7 @@ import type {
 } from '../services/order-commitment-persistence.ts';
 
 const isPreparationRequest = Schema.is(OrderCommitmentStateRequestSchema.members[1]);
+const isTerminalNonCommitRequest = Schema.is(OrderTerminalNonCommitRequestSchema);
 const retainedPreparationUnavailable = (cause: unknown) => {
   const failure = new ReadHandlerUnavailable({
     code: 'read_handler_unavailable',
@@ -55,8 +67,10 @@ export interface OrderCommitmentReadServices {
     input: OrderCommitmentStateRequest,
   ) => Effect.Effect<
     | OrderCommitmentState
+    | typeof SubmissionOutcomeSchema.Type
     | DirectOutcome
     | OrderPreparationProgressRecord
+    | OrderTerminalNonCommit
     | (OrderCommitmentState & { readonly recoveredRevalidation: OrderProofProgressRecord }),
     OrderCommitmentReadFailure
   >;
@@ -72,6 +86,21 @@ export const orderCommitmentReadServices: ReadServiceFactory<OrderCommitmentRead
     loadState: Effect.fn('OrderCommitmentReadServices.loadState')(function* loadOrderState(
       input: OrderCommitmentStateRequest,
     ) {
+      // Payment is admitted only for its bounded terminal non-commit question.
+      if (readVerifiedGatewayActor(scope)?.appId === 'payment' && !isTerminalNonCommitRequest(input)) {
+        return yield* new ReadHandlerNotFound({
+          code: 'read_handler_not_found',
+          reason: 'Order commitment was not found',
+        });
+      }
+      if (Schema.is(OrderSubmissionStateRequestSchema)(input)) {
+        return yield* directOrderPersistence(transaction, { operationId: scope.correlationId, scope })
+          .submissionOutcome(input.submission)
+          .pipe(Effect.mapError(readFailure));
+      }
+      if (isTerminalNonCommitRequest(input)) {
+        return yield* loadTerminalNonCommit(transaction, scope, input.terminalNonCommit);
+      }
       if (Schema.is(OrderCommitmentStateRequestSchema.members[2])(input)) {
         return yield* directOrderPersistence(transaction, {
           operationId: scope.correlationId,

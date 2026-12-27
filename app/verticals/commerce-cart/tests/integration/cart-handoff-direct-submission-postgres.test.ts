@@ -231,7 +231,16 @@ it.live(
             },
           ),
         );
-      const ready = yield* context(review.reviewId);
+      const [stored] = yield* h.admin<{ submission_id: string }>`
+        select submission_id from commerce_cart.cart_checkout_submissions
+        where tenant_id = ${h.tenantId} and cart_id = ${ack.cartRef.resourceId}`;
+      if (stored === undefined) {
+        expect.fail('Checkout did not persist the submission');
+      }
+      // Concurrent recovery through either alias must return the entire same frozen purchase (#2120).
+      const [ready, bySubmission] = yield* Effect.all([context(review.reviewId), context(stored.submission_id)], {
+        concurrency: 2,
+      });
       expect(ready).toMatchObject({
         context: {
           evidenceRef: 'evidence-1',
@@ -243,18 +252,12 @@ it.live(
         },
         kind: 'CONTEXT',
       });
-      // the stored submission's own identity names the same submission and the same T
-      const [stored] = yield* h.admin<{ submission_id: string }>`
-        select submission_id from commerce_cart.cart_checkout_submissions
-        where tenant_id = ${h.tenantId} and cart_id = ${ack.cartRef.resourceId}`;
-      expect(ready).toMatchObject({ context: { submission: { submissionId: stored?.submission_id } } });
-      expect(yield* context(stored?.submission_id ?? randomUUID())).toMatchObject({
-        context: {
-          kind: 'CONTEXT_READY',
-          orderCommitmentTime: DateTime.formatIso(frozen.orderCommitmentTime),
-          submission: { reviewId: review.reviewId, submissionId: stored?.submission_id },
-          submissionRef: stored?.submission_id,
-        },
+      if (ready.kind !== 'CONTEXT' || ready.context.kind !== 'CONTEXT_READY') {
+        expect.fail('The reviewed purchase was unavailable');
+      }
+      expect(ready.context.submission?.submissionId).toBe(stored.submission_id);
+      expect(bySubmission).toEqual({
+        context: { ...ready.context, submissionRef: stored.submission_id },
         kind: 'CONTEXT',
       });
       // another purchase's reference, the closing revision or an unavailable producer never yield a positive context

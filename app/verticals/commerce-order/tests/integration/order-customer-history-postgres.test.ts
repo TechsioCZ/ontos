@@ -6,7 +6,7 @@ import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { orderCustomerHistory } from '../../src/services/order-customer-history.ts';
-import { directOrderInput } from '../support/direct-order.ts';
+import { directOrderInput, submissionFor } from '../support/direct-order.ts';
 import { orderRecordsLayer } from '../support/order-records-database.ts';
 
 import { freshScope, history, request } from '../support/direct-order-database.ts';
@@ -20,6 +20,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       const scope = yield* freshScope;
       for (const kind of ['GUEST', 'RETAIL'] as const) {
         const { commit, prepare } = yield* directOrderInput(scope, kind, kind);
+        const submission = yield* submissionFor(prepare.bundle);
+        yield* request(scope, (s) => s.receive(submission));
         yield* request(scope, (s) => s.prepare(prepare));
         yield* request(scope, (s) => s.record(commit.proofs));
         yield* request(scope, (s) => s.commit(commit));

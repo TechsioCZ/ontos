@@ -39,7 +39,11 @@ import {
 } from '@app/pricing-contracts/domain/exact-price-resolution';
 import { PricingLineCompositionRequestSchema } from '@app/pricing-contracts/domain/line-composition';
 import { PRICING_ALLOCATION_CONTRACT_VERSION } from '@app/pricing-contracts/domain/discount-fee-allocation';
-import { PRICING_ALLOCATION_PROFILE } from '@app/pricing-contracts/domain/exact-decimal';
+import {
+  PRICING_ALLOCATION_PROFILE,
+  PRICING_ARITHMETIC_PROFILE_VERSION,
+  PRICING_CZK_PUBLICATION_PROFILE_VERSION,
+} from '@app/pricing-contracts/domain/exact-decimal';
 import { PricingEvaluationAttemptSchema } from '@app/pricing-contracts/domain/material-change';
 import type {
   PricingExactPriceOwnerReadReceipt,
@@ -582,10 +586,11 @@ export const makeCurrentPricingDecisionAttemptSource = (
         runId,
         snapshot: {
           attemptId,
+          // The calculation contract the commercial total of this attempt is computed with, as the total records it.
           calculationVersions: {
             allocationContractVersions: [PRICING_ALLOCATION_CONTRACT_VERSION],
-            arithmeticProfileVersions: ['pricing-arithmetic:v1'],
-            publicationProfileVersions: ['pricing-publication:v1'],
+            arithmeticProfileVersions: [PRICING_ARITHMETIC_PROFILE_VERSION],
+            publicationProfileVersions: [PRICING_CZK_PUBLICATION_PROFILE_VERSION],
           },
           candidateRef,
           capturedAt: completedAt,

@@ -16,9 +16,7 @@ import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
 import { acceptanceBundleResourceDescriptor } from './shared/resources/acceptance-bundle.ts';
 import { AcceptedOrdersApi } from './shared/apis/accepted-orders.ts';
-import { OrderSummariesApi } from './shared/apis/order-summaries.ts';
 import { acceptedOrdersRead } from './src/api/accepted-orders.read.ts';
-import { orderSummariesRead } from './src/api/order-summaries.read.ts';
 import { BuyerInvoicesApi } from '@app/commerce-order-contracts/buyer-invoices';
 import { buyerInvoicesRead } from './src/api/buyer-invoices.read.ts';
 import { cancelOrderCommitmentAction } from './src/actions/cancel-order-commitment.action.ts';
@@ -39,10 +37,13 @@ import { OrderDetailApi } from './shared/apis/order-detail.ts';
 import { orderDetailRead } from './src/api/order-detail.read.ts';
 import { OrderFinalizationWorkApi } from './shared/apis/order-finalization-work.ts';
 import { orderResourceDescriptor } from './shared/resources/order.ts';
+import { OrderSummariesApi } from './shared/apis/order-summaries.ts';
+import { orderSummariesRead } from './src/api/order-summaries.read.ts';
 import { PreparedOrderApprovalBindingApi } from '@app/commerce-order-contracts/prepared-order-approval-binding';
 import { PreparedOrderPricingBindingApi } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
 import { prepareOrderCommitmentAction } from './src/actions/prepare-order-commitment.action.ts';
 import { proofRequestResourceDescriptor } from './shared/resources/proof-request.ts';
+import { receiveOrderSubmissionAction } from './src/actions/receive-order-submission.action.ts';
 import { reconcileOrderApprovalAction } from './src/actions/reconcile-order-approval.action.ts';
 import { recordOrderProofSetAction } from './src/actions/record-order-proof-set.action.ts';
 import { recordPrecommitFailureAction } from './src/actions/record-precommit-failure.action.ts';
@@ -130,6 +131,7 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
       completeOrderPreparationAction,
       importOrderInvoicesAction,
       prepareOrderCommitmentAction,
+      receiveOrderSubmissionAction,
       reconcileOrderApprovalAction,
       recordOrderProofSetAction,
       recordPrecommitFailureAction,

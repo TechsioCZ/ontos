@@ -1,5 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { DateTime, Duration, Effect, Schema } from 'effect';
+import { DateTime, Duration, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import {
@@ -44,8 +44,13 @@ import {
   AssortmentSetCompletenessEvidenceSchema,
   AssortmentTrustedCommerceContextSchema,
 } from '../../shared/domain/decision-contracts.ts';
-import type { AssortmentDecisionEvidence } from '../../shared/domain/decision-contracts.ts';
-import { assortmentCommitmentConfirmationRepositoryForScope } from './assortment-commitment-confirmation.repository.ts';
+import type { AssortmentCandidate, AssortmentDecisionEvidence } from '../../shared/domain/decision-contracts.ts';
+import type { AssortmentOwnerEvidencePort } from '../../shared/domain/ports/owner-evidence.ts';
+import { assortmentCommitmentConfirmationEvaluationForScope } from './assortment-commitment-confirmation-evaluation.ts';
+import {
+  assortmentCommitmentConfirmationRepositoryForScope,
+  confirmationLookupForScope,
+} from './assortment-commitment-confirmation.repository.ts';
 
 const candidateEquivalence = Schema.toEquivalence(AssortmentCandidateSchema);
 const candidateListEquivalence = Schema.toEquivalence(Schema.Array(AssortmentCandidateSchema));
@@ -169,6 +174,23 @@ const exactEvaluationMatchesScope = (
   );
 };
 
+const refKey = (reference: {
+  readonly moduleId: string;
+  readonly resourceId: string;
+  readonly resourceType: string;
+  readonly tenantId: string;
+}) => `${reference.tenantId}/${reference.moduleId}/${reference.resourceType}/${reference.resourceId}`;
+
+/** The Assortment facts a participating Candidate rests on: its Binding, Rule Revision and stable Rule. */
+const participatingFactKeys = (candidates: readonly AssortmentCandidate[]): ReadonlySet<string> =>
+  new Set(
+    candidates.flatMap((candidate) => [
+      refKey(candidate.bindingRef),
+      refKey(candidate.ruleRevision.sourceRef),
+      ...(candidate.stableRuleRef === undefined ? [] : [refKey(candidate.stableRuleRef)]),
+    ]),
+  );
+
 const ordinaryEvidenceIsAuthoritative = (
   ordinaryResolution: AssortmentOrdinaryResolution,
   decisionEvidence: AssortmentDecisionEvidence,
@@ -190,9 +212,12 @@ const ordinaryEvidenceIsAuthoritative = (
     decisionEvidence.setCompleteness.some((evidence) =>
       completenessEquivalence(evidence, ordinaryResolution.evidence.completeness),
     ) &&
-    ordinaryResolution.evidence.factCurrentness.every((currentness) =>
-      decisionEvidence.factCurrentness.some((evidence) => currentnessEquivalence(evidence, currentness)),
-    )
+    // Every fact a participating Candidate rests on is retained exactly as the complete Current set stated it.
+    ordinaryResolution.evidence.factCurrentness
+      .filter(({ factRef }) => participatingFactKeys(ordinaryResolution.evidence.candidates).has(refKey(factRef)))
+      .every((currentness) =>
+        decisionEvidence.factCurrentness.some((evidence) => currentnessEquivalence(evidence, currentness)),
+      )
   );
 };
 
@@ -236,6 +261,38 @@ export const validateAssortmentCommitmentConfirmation = (
         }),
       );
 };
+
+const sameConfirmation = Schema.toEquivalence(AssortmentCommitmentConfirmationResultSchema);
+
+export const makeAssortmentCommitmentConfirmationVerifier = (
+  scope: OperationalScope,
+  lookup: (
+    reference: AssortmentCommitmentConfirmationResult['confirmationRef'],
+  ) => Effect.Effect<
+    Option.Option<AssortmentCommitmentConfirmationResult>,
+    AssortmentCommitmentConfirmationUnavailable
+  >,
+) => ({
+  verify: Effect.fn('AssortmentCommitmentConfirmationService.verify')(function* verify(
+    confirmation: AssortmentCommitmentConfirmationResult,
+    expected: AssortmentCommitmentConfirmationPayload,
+    at: DateTime.Utc,
+  ) {
+    if (
+      !Schema.is(AssortmentCommitmentConfirmationResultSchema)(confirmation) ||
+      scope.legalEntityId === undefined ||
+      confirmation.confirmationRef.tenantId !== scope.tenantId ||
+      !scopeMatches(expected, scope)
+    ) {
+      return yield* invalid('The Confirmation is invalid in this scope');
+    }
+    const recorded = yield* lookup(confirmation.confirmationRef);
+    if (Option.isNone(recorded) || !sameConfirmation(recorded.value, confirmation)) {
+      return yield* invalid('The Confirmation does not match an issued record');
+    }
+    return yield* validateAssortmentCommitmentConfirmation(recorded.value, expected, at);
+  }),
+});
 
 const issue = Effect.fn('AssortmentCommitmentConfirmationService.issue')(function* issueConfirmation(
   payload: AssortmentCommitmentConfirmationPayload,
@@ -302,12 +359,25 @@ export const makeAssortmentCommitmentConfirmationService = (
   ),
 });
 
+/**
+ * The PURCHASE reads call Customer Context verify-purchase-purpose-context with a claim and contextRef.
+ * This Action has only a decision reference. The issuance binding stores a context digest, which cannot
+ * recover the claim or the reference. Core's preflight permit grants no owner evidence.
+ * Issuance needs a declared, scoped owner operation resolving the current holder from that binding
+ * and authority for the Catalog and membership reads. Until then the default port refuses issuance.
+ */
 export const assortmentCommitmentConfirmationServiceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
+  ownerEvidence?: AssortmentOwnerEvidencePort,
 ) =>
   makeAssortmentCommitmentConfirmationService(
     scope,
-    unavailableEvaluation,
+    assortmentCommitmentConfirmationEvaluationForScope(transaction, scope, ownerEvidence),
     assortmentCommitmentConfirmationRepositoryForScope(transaction, scope),
   );
+
+export const assortmentCommitmentConfirmationVerifierForScope = (
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+) => makeAssortmentCommitmentConfirmationVerifier(scope, confirmationLookupForScope(transaction, scope));
