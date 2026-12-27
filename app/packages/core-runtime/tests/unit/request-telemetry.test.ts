@@ -18,7 +18,7 @@ import { observeOperation } from '../../src/actions/operation-telemetry.ts';
 import { databaseTracer } from '../../src/db/database-telemetry.ts';
 import { requestTelemetryMiddleware } from '../../src/observability/request-telemetry.ts';
 
-const fixture = (enabled: boolean) => {
+const fixture = (settings: Record<string, string> = {}) => {
   const events: { readonly outcome: unknown; readonly serialized: string; readonly status: unknown }[] = [];
   const metricContext = Context.make(Metric.MetricRegistry, new Map());
   const metrics = () => Metric.snapshotUnsafe(metricContext);
@@ -32,11 +32,7 @@ const fixture = (enabled: boolean) => {
       });
     }
   });
-  const config = ConfigProvider.layer(
-    ConfigProvider.fromUnknown(
-      enabled ? { ONTOS_MAPLE_ENDPOINT: 'https://example.invalid', ONTOS_MAPLE_INGEST_KEY: 'synthetic-key' } : {},
-    ),
-  );
+  const config = ConfigProvider.layer(ConfigProvider.fromUnknown(settings));
   const statement = Effect.yieldNow.pipe(
     Effect.withSpan('private database target', {
       attributes: { 'db.system.name': 'postgresql', 'effect.sql.method': 'execute' },
@@ -85,9 +81,9 @@ const fixture = (enabled: boolean) => {
 };
 
 describe('request telemetry middleware', () => {
-  it.effect('records one safe completion per response or cause', () =>
+  it.effect('records one safe completion per response or cause without exporter settings', () =>
     Effect.gen(function* recordCompletions() {
-      const { dispose, events, handler, metrics } = fixture(true);
+      const { dispose, events, handler, metrics } = fixture();
       const send = (path: string) => Effect.promise(() => handler(new Request(`https://example.invalid${path}`)));
       try {
         const response = yield* send('/ok?secret=private');
@@ -134,7 +130,7 @@ describe('request telemetry middleware', () => {
 
   it.effect('keeps parallel SQL calls, governed operations and the route template local to each request', () =>
     Effect.gen(function* verifySummaries() {
-      const { dispose, events, handler } = fixture(true);
+      const { dispose, events, handler } = fixture();
       try {
         yield* Effect.forEach(
           ['/people/private-person?search=secret', '/denied'],
@@ -160,7 +156,7 @@ describe('request telemetry middleware', () => {
 
   it.effect('preserves the streamed body and reports completion once', () =>
     Effect.gen(function* readStream() {
-      const { dispose, events, handler } = fixture(true);
+      const { dispose, events, handler } = fixture();
       try {
         const response = yield* Effect.promise(() => handler(new Request('https://example.invalid/stream')));
         expect(yield* Effect.promise(() => response.text())).toBe('A');
@@ -173,7 +169,7 @@ describe('request telemetry middleware', () => {
 
   it.effect('reports a canceled body as interrupted after sending its status', () =>
     Effect.gen(function* cancelStream() {
-      const { dispose, events, handler } = fixture(true);
+      const { dispose, events, handler } = fixture();
       try {
         const response = yield* Effect.promise(() => handler(new Request('https://example.invalid/pending-stream')));
         expect(events).toHaveLength(0);
@@ -190,7 +186,7 @@ describe('request telemetry middleware', () => {
 
   it.effect('respects the router tracing exclusion for telemetry intake', () =>
     Effect.gen(function* skipIntake() {
-      const { dispose, events, handler, metrics } = fixture(true);
+      const { dispose, events, handler, metrics } = fixture();
       try {
         const response = yield* Effect.promise(() =>
           handler(new Request('https://example.invalid/telemetry/enabled', { method: 'POST' })),
@@ -204,14 +200,14 @@ describe('request telemetry middleware', () => {
     }),
   );
 
-  it.effect('emits no event with telemetry disabled', () =>
-    Effect.gen(function* runDisabled() {
-      const { dispose, events, handler, metrics } = fixture(false);
+  it.effect('isolates request observation from invalid exporter settings', () =>
+    Effect.gen(function* recordWithoutExporter() {
+      const { dispose, events, handler, metrics } = fixture({ ONTOS_MAPLE_ENDPOINT: 'invalid' });
       try {
         const response = yield* Effect.promise(() => handler(new Request('https://example.invalid/ok')));
         expect(response.status).toBe(200);
-        expect(events).toHaveLength(0);
-        expect(metrics()).toHaveLength(0);
+        expect(events).toMatchObject([{ outcome: 'success', status: 200 }]);
+        expect(metrics().filter(({ id }) => id === 'http.server.request.count')).toHaveLength(1);
       } finally {
         yield* Effect.promise(dispose);
       }

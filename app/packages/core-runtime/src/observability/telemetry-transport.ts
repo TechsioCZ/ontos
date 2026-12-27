@@ -89,7 +89,11 @@ export const telemetryTransport = (config: TelemetryConfig) =>
       const fetchContext = yield* Layer.build(FetchHttpClient.layer);
       const client = Context.get(fetchContext, HttpClient.HttpClient);
       return client.pipe(
-        HttpClient.mapRequest(HttpClientRequest.bearerToken(config.key)),
+        HttpClient.mapRequest(
+          config.key === undefined
+            ? HttpClientRequest.removeHeader('authorization')
+            : HttpClientRequest.bearerToken(config.key),
+        ),
         HttpClient.transform((send, request) => {
           const { body } = request;
           if (
@@ -108,7 +112,7 @@ export const telemetryTransport = (config: TelemetryConfig) =>
             Effect.flatMap(accepted),
             Effect.updateContext((context: Context.Context<never>) => Context.merge(context, transportSettings)),
             Effect.withTracerEnabled(false),
-            Effect.timeout('2 seconds'),
+            Effect.timeout('4 seconds'),
             Effect.matchCauseEffect({
               onFailure: (cause) => (Cause.hasInterruptsOnly(cause) ? Effect.interrupt : rejected),
               onSuccess: (ok) => (ok ? Effect.succeed(acknowledged()) : rejected),
@@ -123,16 +127,16 @@ export const telemetryTransport = (config: TelemetryConfig) =>
 export const postTelemetry = Effect.fnUntraced(
   function* postBrowserTelemetry<Payload>(signal: Signal, payload: Payload) {
     const config = yield* telemetryConfig;
-    if (Option.isNone(config) || !signals.includes(signal)) {
+    if (!signals.includes(signal)) {
       return false;
     }
     const body = yield* HttpBody.json(projectOtlp(signal, payload, 'browser'));
     if (emptyBatch(body)) {
       return false;
     }
-    const transport = yield* Layer.build(telemetryTransport(config.value));
+    const transport = yield* Layer.build(telemetryTransport(config));
     const client = Context.get(transport, HttpClient.HttpClient);
-    yield* client.post(`${config.value.endpoint}/v1/${signal}`, { body }).pipe(Effect.timeout('2 seconds'));
+    yield* client.post(`${config.endpoint}/v1/${signal}`, { body });
     return true;
   },
   Effect.scoped,

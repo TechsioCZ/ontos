@@ -1,6 +1,4 @@
-import { Cause, Clock, Effect, Exit, Metric, Option, References, Schema } from 'effect';
-
-import { telemetryConfig } from './telemetry-config.ts';
+import { Cause, Clock, Effect, Exit, Metric, References, Schema } from 'effect';
 
 const JobSchema = Schema.Literals(['outbox-delivery', 'outbox-match', 'outbox-poll']);
 const isJob = Schema.is(JobSchema);
@@ -109,7 +107,7 @@ export const observeJob = Effect.fnUntraced(function* observeJob<A, E, R>(
   job: Job,
   details: JobDetails<A> = {},
 ) {
-  if (!isJob(job) || Option.isNone(yield* telemetryConfig)) {
+  if (!isJob(job)) {
     return yield* effect;
   }
   const start = yield* Clock.monotonicTimeNanos;

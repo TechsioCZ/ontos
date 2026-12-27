@@ -3,21 +3,37 @@ import { expect, it } from 'effect-rstest';
 
 import { backendTelemetryEnvironment, withoutTelemetryEnvironment } from './telemetry-environment.mts';
 
-it.live('requires both host telemetry settings before passing either to a backend child', () =>
-  Effect.gen(function* verifyEnvironment() {
-    const endpoint = 'https://example.invalid';
-    const incomplete = yield* backendTelemetryEnvironment.pipe(
-      Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_MAPLE_ENDPOINT: endpoint }))),
+const environmentFor = (values: Record<string, string>) =>
+  backendTelemetryEnvironment.pipe(
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(values)),
+  );
+
+it.live('passes the project key alone so backends can use the built-in Maple destination', () =>
+  Effect.gen(function* verifyProjectKey() {
+    const keyOnly = yield* environmentFor({ ONTOS_MAPLE_INGEST_KEY: 'synthetic' });
+    expect(keyOnly.ONTOS_MAPLE_ENDPOINT).toBeUndefined();
+    expect(keyOnly.ONTOS_MAPLE_INGEST_KEY).toEqual(Redacted.make('synthetic'));
+    expect(JSON.stringify(keyOnly)).not.toContain('synthetic');
+  }),
+);
+
+it.live('preserves independent resource metadata and lets the backend handle zero settings', () =>
+  Effect.gen(function* verifyDefaults() {
+    expect(yield* environmentFor({})).toStrictEqual(withoutTelemetryEnvironment);
+    const metadata = { OTEL_DEPLOYMENT_ENVIRONMENT: 'local', OTEL_SERVICE_VERSION: 'abcdef1' };
+    expect(yield* environmentFor(metadata)).toStrictEqual({ ...withoutTelemetryEnvironment, ...metadata });
+  }),
+);
+
+it.live('only passes endpoint overrides alongside a project key', () =>
+  Effect.gen(function* verifyOverride() {
+    const override = { ONTOS_MAPLE_ENDPOINT: 'https://example.invalid' };
+    expect(yield* environmentFor(override)).toStrictEqual(withoutTelemetryEnvironment);
+    expect(yield* environmentFor({ ...override, ONTOS_MAPLE_INGEST_KEY: '   ' })).toStrictEqual(
+      withoutTelemetryEnvironment,
     );
-    expect(incomplete).toEqual(withoutTelemetryEnvironment);
-    const complete = yield* backendTelemetryEnvironment.pipe(
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown({ ONTOS_MAPLE_ENDPOINT: endpoint, ONTOS_MAPLE_INGEST_KEY: 'synthetic' }),
-        ),
-      ),
-    );
-    expect(complete.ONTOS_MAPLE_ENDPOINT).toEqual(Redacted.make(endpoint));
+    const complete = yield* environmentFor({ ...override, ONTOS_MAPLE_INGEST_KEY: 'synthetic' });
+    expect(complete.ONTOS_MAPLE_ENDPOINT).toEqual(Redacted.make(override.ONTOS_MAPLE_ENDPOINT));
     expect(complete.ONTOS_MAPLE_INGEST_KEY).toEqual(Redacted.make('synthetic'));
   }),
 );

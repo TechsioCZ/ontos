@@ -9,8 +9,9 @@
   ],
   "type": "module",
   "scripts": {
-    "dev": "pnpm run \"/^dev:(?:applications|outbox-worker-host)$/\"",
+    "dev": "pnpm run \"/^dev:(?:applications|maple|outbox-worker-host)$/\"",
     "dev:applications": "pnpm --parallel --filter @app/shell-super-app --filter './verticals/*' run dev",
+    "dev:maple": "sh ./scripts/dev-maple.sh || echo 'Maple Local stopped. OntOS continues to export to loopback.' >&2",
     "dev:outbox-worker-host": "node ./scripts/dev-outbox-worker-host.mts",
     "dev:shell": "pnpm --filter @app/shell-super-app dev",
     "dev:storefront-reference": "pnpm --filter @app/storefront-reference dev",

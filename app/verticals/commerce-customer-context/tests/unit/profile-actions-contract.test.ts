@@ -669,19 +669,19 @@ describe('customer profile Actions', () => {
   );
 });
 
-// Pin export off even if the host running the test has collector credentials.
+// Isolate the test from the host's collector credentials.
 const observationLayer = runtimeObservabilityLive.pipe(
   Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
 );
 
-it.effect('the actual API observation layer retains a supplied tracer and has a native default', () =>
+it.effect('the actual API observation layer retains a supplied tracer and installs an OTLP tracer by default', () =>
   Effect.gen(function* observationLayerInheritance() {
     const supplied = makeEnrollmentFailureTracer([], () => {});
     expect(
       yield* Tracer.Tracer.pipe(Effect.provide(observationLayer), Effect.provideService(Tracer.Tracer, supplied)),
     ).toBe(supplied);
     const fallback = yield* Tracer.Tracer.pipe(Effect.provide(observationLayer));
-    expect(fallback).toBe(Tracer.nativeTracer);
+    expect(fallback).not.toBe(Tracer.nativeTracer);
   }),
 );
 
