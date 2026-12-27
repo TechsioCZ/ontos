@@ -289,7 +289,7 @@ it.live(
       const client = yield* HttpClient.HttpClient;
       const humanHeaders = { origin: human.origin };
       const issuedCookies = Cookies.fromSetCookie(Redacted.value(human.cookie).split('; '));
-      expect(Object.hasOwn(issuedCookies.cookies, '__Secure-better-auth.session_token')).toBe(true);
+      expect(Object.hasOwn(Cookies.toRecord(issuedCookies), '__Secure-better-auth.session_token')).toBe(true);
       // The fixture supplies a Cookie header, not domain-scoped Set-Cookie records. Replay it only to this Shell.
       const humanCookies = yield* Ref.make(issuedCookies);
       const humanClient = client.pipe(
