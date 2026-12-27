@@ -15,6 +15,7 @@ const upstream = Effect.fn('upstream')(function* serve(name: string) {
     return HttpServerResponse.text(`${name} ${request.method} ${request.url} ${yield* request.text}`, {
       headers: {
         'set-cookie': 'session=example; HttpOnly',
+        'x-browser-origin': headers['origin'] ?? 'none',
         'x-origin': `${headers['x-forwarded-proto']}://${headers['host']}`,
         'x-revision': headers['x-ontos-composition-revision'] ?? 'none',
         'x-session': headers['cookie'] ?? 'none',
@@ -69,6 +70,23 @@ it.live('serves readiness locally and exposes only Shell, browser assets and pub
     expect(response.headers['x-session']).toBe(headers.cookie);
     expect(response.headers['set-cookie']).toContain('session=example');
     expect(yield* response.text).toBe(`shell POST ${api} payload`);
+
+    const intake = '/shell-super-app-api/telemetry';
+    for (const suffix of ['enabled', 'v1/logs', 'v1/metrics', 'v1/traces']) {
+      const path = `${intake}/${suffix}`;
+      const batch = yield* HttpClient.post(base + path, {
+        body: HttpBody.text('{}'),
+        headers: { ...headers, origin: publicOrigin },
+      });
+      expect(batch.status, path).toBe(201);
+      expect(batch.headers['x-session']).toBe(headers.cookie);
+      expect(batch.headers['x-browser-origin']).toBe(publicOrigin);
+      expect(yield* batch.text).toBe(`shell POST ${path} {}`);
+      expect((yield* HttpClient.get(base + path)).status).toBe(404);
+    }
+    for (const path of ['/telemetry/enabled', `${intake}/v1/profiles`, `${intake}/v1/logs/extra`]) {
+      expect((yield* HttpClient.post(base + path)).status, path).toBe(404);
+    }
 
     for (const file of [
       '/mf-manifest.json',

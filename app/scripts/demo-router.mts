@@ -16,12 +16,13 @@ const shellPage = /^\/(?:$|(?:cs|en)(?:\/|$)|favicon\.ico$|robots\.txt$|site\.we
 const paymentNotification = /^\/api\/payment\/v1\/notifications\/(?:gopay|stripe|comgate)\/[^/]+\/[^/]+$/u;
 
 // Keep release dispatch on Shell: it checks the composition revision, build and owner before forwarding.
-const publicShellApi = (path: string) => {
+const publicShellApi = (path: string, method: string | undefined) => {
   if (!path.startsWith('/shell-super-app-api/')) {
     return paymentNotification.test(path);
   }
   const api = path.slice('/shell-super-app-api'.length);
   return (
+    (method === 'POST' && /^\/telemetry\/(?:enabled|v1\/(?:traces|logs|metrics))$/u.test(api)) ||
     /^\/(?:shell|module-api|core\/(?:actions|reads|media))\//u.test(api) ||
     /^\/auth\/(?:session|sign-in|sign-out|tenants|tenant\/switch|legal-entities|legal-entity\/switch|gateway-context|oauth2\/token)$/u.test(
       api,
@@ -48,7 +49,8 @@ export const demoHttpServer = ({ modules, publicOrigin, shellPort }: DemoHost, r
   const origin = new URL(publicOrigin);
   const owners = new Map(modules.map((owner) => [owner.appId, owner]));
 
-  const route = (path: string, read: boolean) => {
+  const route = (path: string, method: string | undefined) => {
+    const read = method === 'GET' || method === 'HEAD';
     // Check the raw target before any URL parser can fold traversal into an allowed route.
     if (!path.startsWith('/') || /\/\/|\/\.|[\\#]|%(?:2f|5c|2e|25|00)/iu.test(path)) {
       return null;
@@ -63,7 +65,7 @@ export const demoHttpServer = ({ modules, publicOrigin, shellPort }: DemoHost, r
       const owner = owners.get('commerce-storefront-api');
       return owner && { path, port: owner.port };
     }
-    return (read && (shellPage.test(path) || asset(path))) || publicShellApi(path)
+    return (read && (shellPage.test(path) || asset(path))) || publicShellApi(path, method)
       ? { path, port: shellPort }
       : undefined;
   };
@@ -75,7 +77,7 @@ export const demoHttpServer = ({ modules, publicOrigin, shellPort }: DemoHost, r
       outgoing.writeHead(200, { 'cache-control': 'no-store' }).end('ready');
       return;
     }
-    const target = route(path, method === 'GET' || method === 'HEAD');
+    const target = route(path, method);
     if (!target) {
       outgoing.writeHead(404).end();
       return;
