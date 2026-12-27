@@ -196,7 +196,7 @@ const driveCycles = (loop: ObservedLoop, minimum: number): Effect.Effect<void> =
 
 const hostEnvironment = (
   values: Record<string, string>,
-  send: typeof globalThis.fetch = () => Promise.resolve(new Response('{}')),
+  send: typeof globalThis.fetch = () => Promise.resolve(Response.json({})),
 ) =>
   Effect.provide(
     Layer.merge(
@@ -915,9 +915,12 @@ it.live('flushes by default after both owner loops release, including a failed p
     const batches: string[] = [];
     const send: typeof globalThis.fetch = (_input, init) => {
       if (ArrayBuffer.isView(init?.body)) {
-        batches.push(new TextDecoder().decode(init.body));
+        const body = new TextDecoder().decode(init.body);
+        if (body !== '{}') {
+          batches.push(body);
+        }
       }
-      return Promise.resolve(new Response('{}'));
+      return Promise.resolve(Response.json({}));
     };
     const host = yield* runOutboxWorkerHost({
       entries: [entryFor('private-first', first), entryFor('private-second', second)],

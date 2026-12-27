@@ -1,4 +1,4 @@
-import { Config, Effect, Redacted } from 'effect';
+import { Config, ConfigProvider, Context, Effect, Redacted } from 'effect';
 
 export interface TelemetryConfig {
   readonly endpoint: string;
@@ -30,7 +30,15 @@ export const telemetryConfig: Effect.Effect<TelemetryConfig> = Effect.gen(functi
     return localCollector;
   }
   return { endpoint: url.href.replace(/\/$/u, ''), key };
-}).pipe(Effect.orElseSucceed(() => localCollector));
+}).pipe(
+  // Only an absent override can select the managed gateway. Effect normally treats "" as absent.
+  Effect.updateService(ConfigProvider.ConfigProvider, (provider) =>
+    provider === Context.get(Context.empty(), ConfigProvider.ConfigProvider)
+      ? ConfigProvider.fromEnv({ preserveEmptyStrings: true })
+      : provider,
+  ),
+  Effect.orElseSucceed(() => localCollector),
+);
 
 const environments = new Set(['local', 'development', 'test', 'preview', 'stage', 'staging', 'production']);
 

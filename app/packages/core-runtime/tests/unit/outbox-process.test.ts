@@ -1,6 +1,8 @@
-import { NodeServices } from '@effect/platform-node';
+import { NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { NetAddress } from 'effect/net';
 import { ChildProcess } from 'effect/process';
 
 class WorkerProcessTestFailure extends Schema.TaggedError<WorkerProcessTestFailure>()('WorkerProcessTestFailure', {
@@ -123,12 +125,37 @@ it.live(
 );
 
 const failFastProcess = Effect.gen(function* failFastProcessEffect() {
+  const traces: string[] = [];
+  const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('node:http').createServer(), {
+    host: '127.0.0.1',
+    port: 0,
+  });
+  const { address } = server;
+  const port = NetAddress.isInetAddress(address) ? address.port : yield* Effect.die('Expected a TCP collector');
+  yield* server.serve(
+    HttpServerRequest.HttpServerRequest.use((request) =>
+      request.text.pipe(
+        Effect.map((body) => {
+          if (request.url === '/v1/traces') {
+            traces.push(body);
+          }
+          return HttpServerResponse.jsonUnsafe({});
+        }),
+        Effect.orDie,
+      ),
+    ),
+  );
   const child = yield* ChildProcess.make(
     process.execPath,
     ['--experimental-strip-types', 'tests/fixtures/outbox-worker-host-fail-fast.fixture.ts'],
     {
       cwd: new URL('../..', import.meta.url).pathname,
-      env: { OUTBOX_WORKER_POLL_INTERVAL_MS: '10' },
+      env: {
+        ONTOS_MAPLE_ENDPOINT: `http://127.0.0.1:${port}`,
+        ONTOS_MAPLE_INGEST_KEY: 'synthetic-key',
+        OTEL_DEPLOYMENT_ENVIRONMENT: 'test',
+        OUTBOX_WORKER_POLL_INTERVAL_MS: '10',
+      },
       extendEnv: true,
       forceKillAfter: '1 second',
       stderr: 'pipe',
@@ -150,12 +177,16 @@ const failFastProcess = Effect.gen(function* failFastProcessEffect() {
   expect(output).toMatch(/cycle:ledger:ledger-outbox-worker/u);
   expect(output).toMatch(/disposed:billing/u);
   expect(output).toMatch(/disposed:ledger/u);
+  const payload = traces.join('');
+  expect(payload).toContain('"name":"worker.job"');
+  expect(payload).toContain('outbox-poll');
+  expect(payload).not.toMatch(/fixture loop defect|synthetic-key/u);
   expect(errors).toContain('Defect');
   expect(errors).not.toMatch(/fixture loop defect/u);
 });
 
 it.live(
-  'one failing hosted loop exits the host non-zero after disposing every hosted runtime',
+  'a failing host disposes every runtime, exports polling spans and exits non-zero',
   () =>
     Layer.build(NodeServices.layer).pipe(
       Effect.flatMap((nodeServices) => failFastProcess.pipe(Effect.provide(nodeServices))),

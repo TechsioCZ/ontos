@@ -54,6 +54,9 @@ const setup = Effect.fn('TelemetryTest.setup')(function* setup(
     messages.push(entry.message);
   });
   const collector: typeof globalThis.fetch = (input, init) => {
+    if (ArrayBuffer.isView(init?.body) && new TextDecoder().decode(init.body) === '{}') {
+      return Promise.resolve(Response.json({}));
+    }
     calls.push(new Request(input, init));
     return Promise.resolve(
       new Response(options.status === undefined ? '{}' : 'collector-private-text', {

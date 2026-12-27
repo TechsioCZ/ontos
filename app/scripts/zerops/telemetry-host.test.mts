@@ -5,7 +5,10 @@ import { backendTelemetryEnvironment, withoutTelemetryEnvironment } from './tele
 
 const environmentFor = (values: Record<string, string>) =>
   backendTelemetryEnvironment.pipe(
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(values)),
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown(values, { preserveEmptyStrings: true }),
+    ),
   );
 
 it.live('passes the project key alone so backends can use the built-in Maple destination', () =>
@@ -35,5 +38,17 @@ it.live('only passes endpoint overrides alongside a project key', () =>
     const complete = yield* environmentFor({ ...override, ONTOS_MAPLE_INGEST_KEY: 'synthetic' });
     expect(complete.ONTOS_MAPLE_ENDPOINT).toEqual(Redacted.make(override.ONTOS_MAPLE_ENDPOINT));
     expect(complete.ONTOS_MAPLE_INGEST_KEY).toEqual(Redacted.make('synthetic'));
+  }),
+);
+
+it.live('preserves explicit blank endpoint overrides for the runtime to reject', () =>
+  Effect.gen(function* blankOverride() {
+    for (const endpoint of ['', '   ']) {
+      const environment = yield* environmentFor({
+        ONTOS_MAPLE_ENDPOINT: endpoint,
+        ONTOS_MAPLE_INGEST_KEY: 'synthetic',
+      });
+      expect(environment.ONTOS_MAPLE_ENDPOINT).toEqual(Redacted.make(endpoint));
+    }
   }),
 );
