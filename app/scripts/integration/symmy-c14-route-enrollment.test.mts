@@ -239,8 +239,12 @@ it.live(
           'commerce.assortment.symmy-fixture-rule-import',
           'commerce.assortment.symmy-product-visibility',
           'commerce.order.symmy-invoice-import',
+          'commerce.tax.symmy-buyer-vat-status',
           'commerce.tax.symmy-seller-vat-fixture-import',
         ]);
+        for (const { workloadKey } of enrollment.pending) {
+          expect(held).not.toContain(workloadKey);
+        }
         const systemBindings =
           yield* admin`select workload_key from core.access_workload_bindings where tenant_id=${tenantId} and principal_id=${enrollment.principalId} and status='active'`.pipe(
             Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ workload_key: Schema.String })))),
