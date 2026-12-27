@@ -768,7 +768,7 @@ export type {
 export { CoreReadReceiverBindings, makeCoreReadReceiverBindings } from './reads/receiver-bindings.ts';
 export type { CoreReadReceiverBinding, CoreReadReceiverBindingRegistry } from './reads/receiver-bindings.ts';
 export { READ_RUNTIME_STAGES, ReadRuntime, ReadRuntimeLive, makeReadRuntimeLive } from './reads/runtime.ts';
-export type { ReadRuntimeOptions, ReadRuntimeService, ReadRuntimeStage } from './reads/runtime.ts';
+export type { ReadRequest, ReadRuntimeOptions, ReadRuntimeService, ReadRuntimeStage } from './reads/runtime.ts';
 export {
   ReadEvidencePersistenceError,
   ReadEvidenceValidationError,
