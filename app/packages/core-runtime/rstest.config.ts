@@ -1,11 +1,13 @@
 import { defineConfig } from '@rstest/core';
 
+import { rstestBuildCache } from '../../scripts/ci/rstest-build-cache.mts';
 import { jsonReportConfig } from '../../scripts/ci/rstest-json-report.mts';
 
 export default defineConfig({
   ...jsonReportConfig,
   projects: [
     {
+      ...rstestBuildCache(),
       include: ['tests/unit/**/*.test.ts'],
       name: 'unit',
       testEnvironment: 'node',
@@ -15,6 +17,7 @@ export default defineConfig({
       testTimeout: 2856,
     },
     {
+      ...rstestBuildCache(),
       include: ['tests/component/**/*.test.tsx'],
       name: 'component',
       testEnvironment: 'happy-dom',
@@ -22,6 +25,7 @@ export default defineConfig({
       tools: { swc: { jsc: { transform: { react: { runtime: 'automatic' } } } } },
     },
     {
+      ...rstestBuildCache(),
       include: ['tests/integration/**/*.test.ts'],
       name: 'integration',
       setupFiles: ['../../scripts/ci/integration-worker-setup.mts'],

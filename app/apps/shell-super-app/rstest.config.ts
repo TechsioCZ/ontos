@@ -6,10 +6,13 @@ import { defineConfig } from '@rstest/core';
 import type { Rspack } from '@rstest/core';
 import { Result, Schema } from 'effect';
 
+import { rstestBuildCache } from '../../scripts/ci/rstest-build-cache.mts';
 import { jsonReportConfig } from '../../scripts/ci/rstest-json-report.mts';
 
 Object.assign(globalThis, { require: createRequire(import.meta.url) });
 
+const modernConfigPath = './modern.rstest.config.ts';
+const unitCache = rstestBuildCache([modernConfigPath]);
 const encodedSiteUrl = Result.getOrThrow(
   Schema.encodeResult(Schema.fromJsonString(Schema.String))('http://localhost:3020'),
 );
@@ -48,9 +51,10 @@ export default defineConfig({
   ...jsonReportConfig,
   projects: [
     {
+      ...unitCache,
       clearMocks: true,
       extends: withModernConfig({
-        configPath: './modern.rstest.config.ts',
+        configPath: modernConfigPath,
       }),
       include: ['tests/unit/**/*.{test,spec}.?(c|m)[jt]s?(x)'],
       name: 'unit',
@@ -77,6 +81,7 @@ export default defineConfig({
       testEnvironment: 'happy-dom',
     },
     {
+      ...rstestBuildCache(),
       include: ['tests/integration/**/*.test.ts'],
       name: 'integration',
       setupFiles: ['../../scripts/ci/integration-worker-setup.mts'],

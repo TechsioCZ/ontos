@@ -10,6 +10,7 @@ import {
 import type { QuantityPreparationRequest } from '../../shared/apis/quantity-preparation.ts';
 import { readQuantityPreparation, quantityPreparationRead } from '../../src/api/quantity-preparation.read.ts';
 
+const mustNotRead = () => Effect.die('must not read');
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const selection = {
   productRef: {

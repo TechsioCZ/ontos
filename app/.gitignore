@@ -28,3 +28,6 @@ build/
 **/.tsgo.*.resolved.json
 # TypeScript incremental state
 *.tsbuildinfo
+
+# Local task results and logs
+.turbo/

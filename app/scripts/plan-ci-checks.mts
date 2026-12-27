@@ -108,7 +108,7 @@ class WorkspaceUnreadable extends Schema.TaggedError<WorkspaceUnreadable>()('Wor
   reason: Schema.String,
 }) {}
 
-const readWorkspace = Effect.gen(function* readCiWorkspace() {
+export const readWorkspace = Effect.gen(function* readCiWorkspace() {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const app = yield* path.fromFileUrl(new URL('..', import.meta.url));

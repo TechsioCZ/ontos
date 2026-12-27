@@ -38,6 +38,7 @@ import type {
   PropertyKey,
 } from 'oxc-parser';
 
+import { cachedDatabaseRuntimeImports } from './database-runtime-import-cache.mts';
 import {
   bindingContains,
   cachedNativeImportProof,
@@ -3495,10 +3496,11 @@ export const buildNativeSqlRuntimeProofEnvironment = (
         realPaths,
         root,
       });
+    const cachedImports = yield* cachedDatabaseRuntimeImports(root, sources, nativeRuntimeSpecifiers);
     const imports = new Map<string, ReadonlyMap<string, PgDecoderImportEdge>>();
     for (const [file, source] of sources) {
       const edges = new Map<string, PgDecoderImportEdge>();
-      for (const specifier of nativeRuntimeSpecifiers(file, source)) {
+      for (const specifier of cachedImports?.get(file) ?? nativeRuntimeSpecifiers(file, source)) {
         let files = publicSources.get(specifier);
         if (specifier.startsWith('#')) {
           const owners = EffectArray.sort(

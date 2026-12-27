@@ -1,5 +1,6 @@
 import { defineConfig } from '@rstest/core';
 
+import { rstestBuildCache } from './scripts/ci/rstest-build-cache.mts';
 import { jsonReportConfig } from './scripts/ci/rstest-json-report.mts';
 
 // SWC rejects every generic arrow function in `.mts` files (even `<T,>(...)`) under its
@@ -9,6 +10,7 @@ const swc = {
 } as const;
 
 const shared = {
+  ...rstestBuildCache(),
   testEnvironment: 'node',
   testTimeout: 120_000,
   tools: { swc },

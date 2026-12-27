@@ -15,6 +15,50 @@ Promote releases from `main` to the protected `stage` branch. Feature sandboxes 
 
 Do not copy versions, current package inventory, or generated skill state into prose.
 
+## Reusing work across local Git worktrees
+
+In a fresh trusted checkout, run these from `app/`. Keep the same mise profile for the
+lifetime of the checkout, including Git commands that run hooks.
+
+```sh
+mise -E worktree exec -- pnpm install --frozen-lockfile
+mise -E worktree exec -- pnpm worktree:unit --filter @app/payment
+mise -E worktree exec -- pnpm worktree:unit --filter @app/payment --dry-run
+mise -E worktree exec -- pnpm check:local --scope scripts
+```
+
+The profile uses pnpm's [automatic package import method](https://pnpm.io/settings#packageimportmethod).
+Each checkout keeps its own local virtual store and workspace links. On filesystems without
+copy-on-write support, pnpm can hardlink package files from its content-addressed store.
+Treat installed dependencies as read-only. In-place edits can affect other worktrees.
+Use the normal profile for CI, releases, deployment proofs and tools that edit installed
+files. The normal profile keeps the repository's clone-or-copy policy.
+
+`worktree:unit` also works with a normal local install. Omit the filter to warm package
+unit tests. Turbo shares successful results and logs under `ontos-turbo` in the common Git
+directory. Each package hashes its files, transitive workspace and federation dependencies,
+workspace configuration, scripts, topology, patches, runtime and lockfile. Unknown dependency
+edges disable reuse. Use `--dry-run` to inspect the task hashes and input files. Cold misses
+execute independently, so simultaneous first runs may repeat some work.
+
+Use cached runs for local feedback. Run the required uncached checks and task-specific tests
+before handoff. The command excludes component, type, integration and browser suites.
+Use the ordinary test commands for coverage, evidence reports and tests that read external
+state. Cache hits replay the original log, which may contain the first checkout's paths.
+
+The profile also enables Rstest compilation caching in the root, Core Runtime and Shell
+projects, and reuses import extraction in the database access checker. Rspack's writable
+files stay in each checkout. Never copy them between absolute paths. The checker resolves
+the imports again against the current sources and package exports. To reuse Node compilation
+for another script, run `mise -E worktree exec -- bash scripts/worktree-node-cache.sh pnpm database-access:check`.
+The Node and analysis caches live under `ontos/` in the user's XDG cache directory.
+
+Remote reuse is off by default. Only use `--remote` with a trusted [Turbo remote cache](https://turborepo.dev/docs/core-concepts/remote-caching)
+authorized to receive test logs. Configure `TURBO_API` (HTTPS), `TURBO_TEAM`, `TURBO_TOKEN`
+and `TURBO_REMOTE_CACHE_SIGNATURE_KEY` through the local environment. Keep credentials
+out of the repository. Remote artifacts require signatures. The normal CI gates do not
+publish or consume these results.
+
 ## Locki
 
 [Locki](https://github.com/JanPokorny/locki) creates isolated development sandboxes backed by Git worktrees and containers. Each feature gets its own branch, dependencies, services, database, and AI session without changing the primary checkout.
