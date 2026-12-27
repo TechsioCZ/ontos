@@ -14,6 +14,7 @@ import { completeOrderPreparationAction } from './src/actions/complete-order-pre
 import { finalizeOrderWorkWorker } from './src/workers/finalize-order-work.worker.ts';
 import { importOrderInvoicesAction } from './src/actions/import-order-invoices.action.ts';
 import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
+import { orderCommitmentStateRead } from './src/api/order-commitment-state.read.ts';
 import { orderDetailRead } from './src/api/order-detail.read.ts';
 import { orderSummariesRead } from './src/api/order-summaries.read.ts';
 import { prepareOrderCommitmentAction } from './src/actions/prepare-order-commitment.action.ts';
@@ -90,6 +91,7 @@ export const commerceOrderRegistration = defineVerticalRuntimeRegistration({
     orderSummariesRead,
     buyerInvoicesRead,
     marketAffectedUseRead,
+    orderCommitmentStateRead,
     orderDetailRead,
     // </generated-module-registration-reads>
   ],

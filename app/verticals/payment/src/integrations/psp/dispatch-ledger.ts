@@ -28,6 +28,7 @@ import {
   ProviderNotSentReasonSchema,
 } from '../../../shared/domain/psp-vocabulary.ts';
 import type { ProviderNotSentReason } from '../../../shared/domain/psp-vocabulary.ts';
+import { collectionDeadlineMs } from '../../domain/gateway-collection-window.ts';
 import { deriveProviderCorrelation, GatewayOrderReferenceSchema } from './psp-correlation.ts';
 import type { GatewayIdempotencyKey, GatewayOrderReference } from './psp-correlation.ts';
 import type { GatewayCorrelationConflictError, GatewayLedgerUnavailableError } from './psp-errors.ts';
@@ -263,6 +264,23 @@ export class ProviderDispatchLedger extends Context.Service<ProviderDispatchLedg
 export const idempotencyKeyHashOf = (key: GatewayIdempotencyKey): typeof PaymentMaterialHashSchema.Type =>
   PaymentMaterialHashSchema.make(Hex.encode(sha256(utf8ToBytes(key))));
 
+/** Bound a gateway COLLECT by the original dispatch even when provider idempotency lasts longer. */
+export const replayDeadlineOf = (record: ProviderDispatchRecord) => {
+  if (record.operationKind !== 'COLLECT') {
+    return record.replayExpiresAt;
+  }
+  return Option.map(Option.all([record.preparedAt, record.replayExpiresAt]), ([start, end]) =>
+    DateTime.makeUnsafe(
+      collectionDeadlineMs(
+        DateTime.toEpochMillis(start),
+        DateTime.toEpochMillis(end),
+        record.providerFamily,
+        Option.getOrUndefined(record.requestBody),
+      ),
+    ),
+  );
+};
+
 /**
  * The exact persisted request of a dispatch with a replay window, rebuilt for `adapter.replay`. The key
  * is re-derived from the operation id and must hash to the stored `idempotencyKeyHash`. `None` when the
@@ -273,14 +291,18 @@ export const replayRequestOf = (record: ProviderDispatchRecord): Option.Option<P
   return Option.all({
     body: record.requestBody,
     endpointRef: record.endpointRef,
-    expiresAt: record.replayExpiresAt,
+    expiresAt: replayDeadlineOf(record),
     headers: record.requestHeaders,
     keyHash: record.idempotencyKeyHash,
+    providerEnd: record.replayExpiresAt,
     requestHash: record.requestHash,
     startsAt: record.replayStartsAt,
   }).pipe(
-    Option.filter(({ keyHash }) => keyHash === idempotencyKeyHashOf(idempotencyKey)),
-    Option.flatMap(({ body, endpointRef, expiresAt, headers, requestHash, startsAt }) =>
+    Option.filter(
+      ({ expiresAt, keyHash, startsAt }) =>
+        DateTime.isLessThan(startsAt, expiresAt) && keyHash === idempotencyKeyHashOf(idempotencyKey),
+    ),
+    Option.flatMap(({ body, endpointRef, expiresAt, headers, providerEnd, requestHash, startsAt }) =>
       Schema.decodeUnknownOption(ProviderReplayRequestSchema)({
         prepared: {
           body,
@@ -290,7 +312,7 @@ export const replayRequestOf = (record: ProviderDispatchRecord): Option.Option<P
           idempotencyKey: Option.some(idempotencyKey),
           orderReference: record.orderReference,
           refundBaseline: record.refundBaseline,
-          replayWindowMs: Option.some(DateTime.toEpochMillis(expiresAt) - DateTime.toEpochMillis(startsAt)),
+          replayWindowMs: Option.some(DateTime.toEpochMillis(providerEnd) - DateTime.toEpochMillis(startsAt)),
           requestHash,
         },
         window: { expiresAt, startsAt },

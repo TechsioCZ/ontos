@@ -1,6 +1,11 @@
+import type {
+  DirectSubmissionRequest,
+  DirectSubmissionResponse,
+} from '@app/commerce-cart-finalization-contracts/direct-submission';
 import {
   ConfirmedOrderIntentSchema,
   FrozenOrderSubmissionSchema,
+  SubmissionLookupSchema,
 } from '../../shared/actions/receive-order-submission.ts';
 import type {
   ConfirmedOrderIntent,
@@ -112,6 +117,76 @@ const frozenJson = Schema.toCodecJson(FrozenOrderSubmissionSchema);
 const sameSubmission = Schema.toEquivalence(FrozenOrderSubmissionSchema);
 const sameIntent = Schema.toEquivalence(ConfirmedOrderIntentSchema);
 const samePurchaser = Schema.toEquivalence(ConfirmedOrderIntentSchema.fields.buyer);
+export interface RecoveryEvidence {
+  readonly cartId: string;
+  readonly frozen: Pick<
+    DirectSubmissionResponse['submission'],
+    'sourceRevision' | 'closingRevision' | 'orderCommitmentTime' | 'reviewId' | 'submissionId'
+  >;
+  readonly legalEntityId: string;
+  readonly reference: string;
+  readonly scope: DirectSubmissionRequest['scope'];
+  readonly tenantId: string;
+}
+
+const matchesRecoveryHolder = (buyer: ConfirmedOrderIntent['buyer'], holder: RecoveryEvidence['scope']['holder']) => {
+  if (holder.kind === 'GUEST') {
+    return (
+      buyer.kind === 'GUEST' &&
+      buyer.guestId === holder.continuity.guestSessionRef &&
+      buyer.guestEvidenceRef.id === holder.continuity.guestEvidenceRef
+    );
+  }
+  if (buyer.kind === 'GUEST' || buyer.principalId !== holder.principalId) {
+    return false;
+  }
+  const subject = holder.purchasingSubject;
+  return subject.kind === 'RETAIL_PROFILE'
+    ? buyer.kind === 'RETAIL' && buyer.profileId === subject.profileResourceId
+    : buyer.kind === 'COUNTERPARTY' && buyer.counterpartyId === subject.counterpartyResourceId;
+};
+export const matchesRecovery = (stored: typeof FrozenOrderSubmissionSchema.Type, input: RecoveryEvidence) => {
+  const { intent } = stored;
+  const { buyer } = intent;
+  const { frozen, scope } = input;
+  const { holder } = scope;
+  if (
+    intent.tenantId !== scope.tenantId ||
+    intent.legalEntityId !== scope.sellingLegalEntityId ||
+    intent.storefrontId !== scope.storefrontId ||
+    intent.channel.id !== scope.channelId ||
+    intent.market.id !== scope.marketId ||
+    intent.cartId !== input.cartId ||
+    stored.reviewId !== frozen.reviewId ||
+    intent.submissionId !== frozen.submissionId ||
+    intent.orderCommitmentTime !== frozen.orderCommitmentTime ||
+    intent.cartRevision !== frozen.sourceRevision.revision ||
+    stored.sourceRevisionId !== frozen.sourceRevision.revisionId ||
+    intent.closedCartRevision !== frozen.closingRevision.revision ||
+    stored.closingRevisionId !== frozen.closingRevision.revisionId
+  ) {
+    return false;
+  }
+  return matchesRecoveryHolder(buyer, holder);
+};
+const isLookup = Schema.is(SubmissionLookupSchema);
+const matchesIntentPricing = (intent: ConfirmedOrderIntent) => {
+  const { buyer, currentDecision } = intent;
+  if (currentDecision === undefined) {
+    return true;
+  }
+  const { decision, subject } = currentDecision;
+  return (
+    buyer.kind === 'GUEST' &&
+    subject.kind === 'GUEST' &&
+    subject.guestSessionRef === buyer.guestId &&
+    subject.guestEvidenceRef === buyer.guestEvidenceRef.id &&
+    decision.tenantId === intent.tenantId &&
+    decision.commercialScope.sellingLegalEntityId === intent.legalEntityId &&
+    decision.commercialScope.channelId === intent.channel.id &&
+    decision.commercialScope.marketId === intent.market.id
+  );
+};
 const sameSubmissionHolder = (intent: ConfirmedOrderIntent, input: SubmissionLookup) =>
   intent.tenantId === input.tenantId &&
   intent.legalEntityId === input.legalEntityId &&
@@ -120,6 +195,8 @@ const sameSubmissionHolder = (intent: ConfirmedOrderIntent, input: SubmissionLoo
   intent.cartRevision === input.cartRevision &&
   intent.continuityId === input.continuityId &&
   samePurchaser(intent.buyer, input.buyer);
+const matchesLookup = (stored: typeof FrozenOrderSubmissionSchema.Type, input: SubmissionLookup | RecoveryEvidence) =>
+  isLookup(input) ? sameSubmissionHolder(stored.intent, input) : matchesRecovery(stored, input);
 const bindingFor = (intent: ConfirmedOrderIntent, attempt: Attempt) =>
   Schema.decodeUnknownEffect(DirectBindingSchema)({
     attemptId: attempt.attemptId,
@@ -157,6 +234,9 @@ export const confirmedIntentOf = Effect.fn('Order.confirmedIntentOf')(function* 
     confirmation: purchase.confirmation,
     contacts: purchase.contacts,
     continuityId: purchase.authority.proof.id,
+    ...(bundle.preparedPricing?.currentDecision !== undefined && {
+      currentDecision: bundle.preparedPricing.currentDecision,
+    }),
     delivery:
       delivery === null
         ? null
@@ -270,11 +350,17 @@ export const directOrderPersistence = (
     readonly scope: OperationalScope;
   },
 ) => {
-  const authorize = (binding: Scope) => {
+  const authorize = (binding: Scope, recovery?: RecoveryEvidence) => {
     const actor = readVerifiedGatewayActor(scope);
     if (
       !isVerifiedGatewayPrincipalContext(scope) ||
-      actor?.appId !== 'commerce-order' ||
+      (actor?.appId !== 'commerce-order' &&
+        !(
+          actor?.appId === 'commerce-storefront-api' &&
+          recovery !== undefined &&
+          recovery.scope.storefrontId === scope.trustedStorefrontId &&
+          (recovery.scope.holder.kind === 'GUEST' || recovery.scope.holder.principalId === scope.principalId)
+        )) ||
       actor.principalId === scope.principalId ||
       scope.tenantId !== binding.tenantId ||
       scope.legalEntityId !== binding.legalEntityId ||
@@ -322,8 +408,12 @@ export const directOrderPersistence = (
     }
     return proofs;
   });
-  const load = Effect.fn('Order.loadDirect')(function* load(binding: DirectBinding, lock: boolean) {
-    yield* authorize(binding);
+  const load = Effect.fn('Order.loadDirect')(function* load(
+    binding: DirectBinding,
+    lock: boolean,
+    recovery?: RecoveryEvidence,
+  ) {
+    yield* authorize(binding, recovery);
     const query = transaction
       .select({ attempt: attempts, bundle: bundles, order: orders })
       .from(attempts)
@@ -414,8 +504,11 @@ export const directOrderPersistence = (
   });
   // The lookup does not claim either name or start work. A concurrent change can only
   // leave the reader with an earlier nonterminal view, never a false definitive closure.
-  const submissionOutcome = Effect.fn('Order.submissionOutcome')(function* submissionOutcome(input: SubmissionLookup) {
-    const owner = yield* authorize(input);
+  const submissionOutcome = Effect.fn('Order.submissionOutcome')(function* submissionOutcome(
+    input: SubmissionLookup | RecoveryEvidence,
+  ) {
+    const recovery = isLookup(input) ? undefined : input;
+    const owner = yield* authorize(input, recovery);
     const [alias] = yield* transaction
       .select({ submissionId: submissions.submissionId })
       .from(submissions)
@@ -433,11 +526,10 @@ export const directOrderPersistence = (
     if (row === undefined || row.cartId !== input.cartId || row.submissionId !== alias.submissionId) {
       return unknown;
     }
-    const { intent, reviewId } = yield* Schema.decodeUnknownEffect(frozenJson)(row.intent).pipe(
-      Effect.mapError(inconsistent),
-    );
+    const stored = yield* Schema.decodeUnknownEffect(frozenJson)(row.intent).pipe(Effect.mapError(inconsistent));
+    const { intent, reviewId } = stored;
     if (
-      !sameSubmissionHolder(intent, input) ||
+      !matchesLookup(stored, input) ||
       intent.submissionId !== alias.submissionId ||
       (input.reference !== reviewId && input.reference !== intent.submissionId)
     ) {
@@ -448,7 +540,7 @@ export const directOrderPersistence = (
       // A stop excludes late preparation. It cannot certify settlement by the other owners.
       return { status: row.stoppedBy === null ? 'SUBMITTED' : 'PROCESSING' } as const;
     }
-    const state = yield* load(yield* bindingFor(intent, attempt), false);
+    const state = yield* load(yield* bindingFor(intent, attempt), false, recovery);
     if (
       row.stoppedBy !== null ||
       Option.isNone(state) ||
@@ -488,6 +580,7 @@ export const directOrderPersistence = (
     const owner = yield* authorize(intent);
     const { cartId, lines, orderCommitmentTime, submissionId } = intent;
     if (
+      !matchesIntentPricing(intent) ||
       (reference !== submissionId && reference !== reviewId) ||
       sourceRevisionId === closingRevisionId ||
       intent.closedCartRevision !== intent.cartRevision + 1 ||

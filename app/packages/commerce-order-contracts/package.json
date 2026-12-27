@@ -7,6 +7,7 @@
   "exports": {
     "./order-terminal-non-commit": "./src/apis/order-terminal-non-commit.ts",
     "./order-terminal-non-commit/client": "./src/api/order-terminal-non-commit-client.ts",
+    "./order-recovery/client": "./src/api/order-recovery-client.ts",
     "./order-invoice": "./src/domain/order-invoice.ts",
     "./import-order-invoices": "./src/actions/import-order-invoices.ts",
     "./import-order-invoices/api": "./src/apis/import-order-invoices-action.ts",

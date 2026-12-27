@@ -1914,7 +1914,8 @@
               "fieldClass": "financial_amounts",
               "fields": [
                 "pricing",
-                "submission.terms"
+                "submission.terms",
+                "currentDecision"
               ],
               "key": "commerce.cart.direct-submission.amounts.read",
               "kind": "field_read",
@@ -1934,7 +1935,8 @@
               "fields": [
                 "choices.contact",
                 "choices.invoice",
-                "choices.destination"
+                "choices.destination",
+                "currentDecision"
               ],
               "key": "commerce.cart.direct-submission.personal.read",
               "kind": "field_read",
@@ -18141,9 +18143,13 @@
           "actor": {
             "callers": [
               "commerce-order",
+              "commerce-storefront-api",
               "payment"
             ],
-            "subject": "rights"
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {

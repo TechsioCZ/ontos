@@ -118,6 +118,7 @@ interface Script {
   readonly cart?: Schema.Json;
   /** Customer Context answers that the presented Guest session is no longer Current. */
   readonly guestLost?: boolean;
+  readonly recovery?: Schema.Json;
 }
 
 const guestEvidenceRef = `ccc:guest-evidence:${guestSessionRef.slice('ccc:guest-session:'.length)}`;
@@ -166,6 +167,9 @@ const owners =
       return evidence;
     }
     const { body, pathname } = request;
+    if (pathname.endsWith('/reads/order-commitment-state')) {
+      return json(200, script.recovery ?? { status: 'UNKNOWN' });
+    }
     if (pathname.endsWith(path.checkout)) {
       return action(decodeAsked(body));
     }
@@ -255,7 +259,10 @@ const visitor = (session?: string) =>
     ? { 'ontos-customer-session': null }
     : { 'ontos-customer-session': null, 'ontos-guest-session': session };
 /** The Cart closed by its submission: the caller's scope holds no open Cart now. */
-const closed = { cart: { state: 'NO_OPEN_CART' } } satisfies Script;
+const closed = {
+  cart: { state: 'NO_OPEN_CART' },
+  recovery: { orderNumber: '0000000123', status: 'ACCEPTED' },
+} satisfies Script;
 const accepted = { kind: 'ACCEPTED', orderNumber: 'OBJ-2026-0001', reviewId };
 const submissionPath = `/checkouts/${cartId}/submissions/${reviewId}?${queryOf}&revision=3`;
 
@@ -565,14 +572,62 @@ describe('Checkout of a visitor (D24)', () => {
 });
 
 describe('GET /storefront/v1/checkouts/{cartId}/submissions/{submissionId}', () => {
-  it.live('recovers the named submission after its Cart closed, on the scope-only proof of the caller now', () =>
-    Effect.gen(function* recovers() {
-      const wire = yield* checkoutWire(owners(() => json(200, accepted), closed));
+  it.live('binds the Order lookup to the verified Guest and original submission', () =>
+    Effect.gen(function* guestRecovery() {
+      const wire = yield* checkoutWire(owners(() => json(200, { kind: 'SUBMITTED', reviewId }), closed));
+      const answer = yield* wire.send({
+        channel: 'B2C',
+        headers: visitor(guestSessionRef),
+        method: 'GET',
+        path: submissionPath,
+      });
+      expect(answer.status, answer.text).toBe(200);
+      expect(JSON.parse(answer.text)).toMatchObject({ orderNumber: '0000000123', outcome: 'ACCEPTED' });
+      expect(askedAt(wire.calls, '/reads/order-commitment-state')).toMatchObject([
+        {
+          body: {
+            recovery: {
+              candidateReceipt: expect.any(String),
+              cartRef,
+              contextRef: expect.any(String),
+              revision: 3,
+              scope: {
+                holder: { continuity: { guestEvidenceRef, guestSessionRef }, kind: 'GUEST' },
+                marketId,
+                tenantId,
+              },
+              submissionRef: reviewId,
+            },
+          },
+        },
+      ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live('withholds a Cart receipt when Order cannot establish the outcome', () =>
+    Effect.gen(function* uncertain() {
+      const wire = yield* checkoutWire(
+        owners(() => json(200, accepted), { ...closed, recovery: { status: 'UNKNOWN' } }),
+      );
       const answer = yield* wire.send({ channel: 'B2C', method: 'GET', path: submissionPath });
       expect(answer.status, answer.text).toBe(200);
       expect(JSON.parse(answer.text)).toStrictEqual({
         cartId,
-        orderNumber: 'OBJ-2026-0001',
+        outcome: 'UNKNOWN',
+        revision: 3,
+        submissionId: reviewId,
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live('recovers the named submission after its Cart closed, on the scope-only proof of the caller now', () =>
+    Effect.gen(function* recovers() {
+      const wire = yield* checkoutWire(owners(() => json(200, { kind: 'SUBMITTED', reviewId }), closed));
+      const answer = yield* wire.send({ channel: 'B2C', method: 'GET', path: submissionPath });
+      expect(answer.status, answer.text).toBe(200);
+      expect(JSON.parse(answer.text)).toStrictEqual({
+        cartId,
+        orderNumber: '0000000123',
         outcome: 'ACCEPTED',
         revision: 3,
         submissionId: reviewId,
@@ -592,6 +647,7 @@ describe('GET /storefront/v1/checkouts/{cartId}/submissions/{submissionId}', () 
       const answer = yield* wire.send({ channel: 'B2C', method: 'GET', path: submissionPath });
       expect(answer.status, answer.text).toBe(404);
       expect(answer.text).toContain('CUSTOMER_DATA_NOT_FOUND');
+      expect(askedAt(wire.calls, '/reads/order-commitment-state')).toStrictEqual([]);
       expect(checkoutAsks(wire.calls).map(({ intent }) => intent?.kind)).toStrictEqual(['RECOVER']);
     }).pipe(Effect.scoped),
   );
@@ -610,7 +666,7 @@ describe('GET /storefront/v1/checkouts/{cartId}/submissions/{submissionId}', () 
 describe('POST /storefront/v1/checkouts/current/submissions after its Cart closed', () => {
   it.live('asks only the exact repeat of the named submission, on the scope-only proof, and answers its outcome', () =>
     Effect.gen(function* repeats() {
-      const wire = yield* checkoutWire(owners(() => json(200, accepted), closed));
+      const wire = yield* checkoutWire(owners(() => json(200, { kind: 'SUBMITTED', reviewId }), closed));
       const answer = yield* wire.send({
         body: { cartId, reviewId },
         channel: 'B2C',
@@ -621,7 +677,7 @@ describe('POST /storefront/v1/checkouts/current/submissions after its Cart close
       expect(answer.status, answer.text).toBe(200);
       expect(JSON.parse(answer.text)).toStrictEqual({
         cartId,
-        orderNumber: 'OBJ-2026-0001',
+        orderNumber: '0000000123',
         outcome: 'ACCEPTED',
         revision: 3,
         submissionId: reviewId,
@@ -638,7 +694,9 @@ describe('POST /storefront/v1/checkouts/current/submissions after its Cart close
   it.live('never submits a Cart opened since: another open Cart is answered by the repeat of the named one', () =>
     Effect.gen(function* openedSince() {
       const other = ref('commerce.cart', 'commerce.cart.cart', '15000000-0000-4000-8000-000000000002');
-      const wire = yield* checkoutWire(owners(() => json(200, accepted), { cart: { ...openCart(1), cartRef: other } }));
+      const wire = yield* checkoutWire(
+        owners(() => json(200, accepted), { ...closed, cart: { ...openCart(1), cartRef: other } }),
+      );
       const answer = yield* wire.send({
         body: { cartId, reviewId },
         channel: 'B2C',

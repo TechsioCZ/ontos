@@ -185,7 +185,7 @@ export const checkoutService = Effect.fn('Checkout.make')(function* makeCheckout
       if (pricing === undefined) {
         return refuse('UNAVAILABLE');
       }
-      yield* store.freeze(payload, review, actionInvocationId, pricing);
+      yield* store.freeze(payload, review, actionInvocationId, pricing, answers.currentDecision);
       return { kind: 'SUBMITTED', reviewId: review.reviewId } as const satisfies CheckoutResult;
     }
     if (decision.kind === 'CONFIRMED' && current.pricingChanged) {

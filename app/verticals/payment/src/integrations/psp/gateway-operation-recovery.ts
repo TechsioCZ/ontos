@@ -18,7 +18,12 @@ import { pspReadOperationForExecution } from '../../persistence/psp-worker-routi
 import type { PspOperationForExecution } from '../../persistence/psp-worker-routines.ts';
 import { GatewayBindingResolver } from './binding-resolver.ts';
 import { ledgerUnavailable, routineUnavailable } from './dispatch-ledger-live.ts';
-import { acknowledgedRefundBaselineOf, ProviderDispatchLedger, replayRequestOf } from './dispatch-ledger.ts';
+import {
+  acknowledgedRefundBaselineOf,
+  ProviderDispatchLedger,
+  replayDeadlineOf,
+  replayRequestOf,
+} from './dispatch-ledger.ts';
 import type { ProviderDispatchRecord } from './dispatch-ledger.ts';
 import { ProviderEvidenceStore } from './evidence-store.ts';
 import type {
@@ -222,7 +227,7 @@ export const recordedLookupRefOf = (record: ProviderDispatchRecord): Option.Opti
 export const lookupTargetOf = (record: ProviderDispatchRecord, now: DateTime.Utc): Option.Option<GatewayLookupTarget> =>
   Option.match(recordedLookupRefOf(record), {
     onNone: () => {
-      const windowClosed = Option.match(record.replayExpiresAt, {
+      const windowClosed = Option.match(replayDeadlineOf(record), {
         onNone: () => true,
         onSome: (expiresAt) => DateTime.toEpochMillis(now) >= DateTime.toEpochMillis(expiresAt),
       });

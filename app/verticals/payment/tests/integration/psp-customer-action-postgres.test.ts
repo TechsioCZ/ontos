@@ -1,7 +1,8 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
 import type { PgClient } from '@effect/sql-pg';
-import { DateTime, Effect, Layer, Option, Predicate, Schema } from 'effect';
+import { DateTime, Effect, Layer, Match, Option, Predicate, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
@@ -361,7 +362,17 @@ it.live('#1156 The customer redirect appears only after the provider acknowledge
       expect(yield* customerAction(stripe)).toEqual({ status: 'AWAITING_PROVIDER' });
 
       // Prepared but not yet acknowledged: still awaiting, and no redirect URL.
-      yield* prepareThroughLedger(runtime, stripe, 'STRIPE', 'customer-action-stripe-1');
+      const prepared = yield* prepareThroughLedger(runtime, stripe, 'STRIPE', 'customer-action-stripe-1');
+      const startsAt = yield* Match.value(prepared).pipe(
+        Match.tag('PREPARED', ({ record }) => Effect.succeed(Option.getOrThrow(record.preparedAt))),
+        Match.orElse(() => Effect.die('Expected the original dispatch')),
+      );
+      const expiresAt = DateTime.add(startsAt, { minutes: 30 });
+      const readAt = (offsetMs: number) =>
+        TestClock.setTime(DateTime.toEpochMillis(expiresAt) + offsetMs).pipe(
+          Effect.andThen(customerAction(stripe)),
+          Effect.provide(TestClock.layer()),
+        );
       expect(yield* customerAction(stripe)).toEqual({ status: 'AWAITING_PROVIDER' });
 
       // Acknowledged with a redirect URL: the redirect is shown.
@@ -369,7 +380,14 @@ it.live('#1156 The customer redirect appears only after the provider acknowledge
         payment: yield* providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_customer_action' }),
         redirect: CHECKOUT_URL,
       });
-      expect(yield* customerAction(stripe)).toEqual({ redirectUrl: CHECKOUT_URL, status: 'REDIRECT_AVAILABLE' });
+      expect(yield* readAt(-1)).toEqual({
+        expiresAt,
+        redirectUrl: CHECKOUT_URL,
+        startsAt,
+        status: 'REDIRECT_AVAILABLE',
+      });
+      expect(yield* readAt(0)).toEqual({ status: 'NOT_AVAILABLE' });
+      expect(yield* readAt(1)).toEqual({ status: 'NOT_AVAILABLE' });
 
       // Acknowledged without a redirect URL: nothing to show, and no redirect URL is invented.
       yield* prepareThroughLedger(runtime, gopay, 'GOPAY', 'customer-action-gopay-1');

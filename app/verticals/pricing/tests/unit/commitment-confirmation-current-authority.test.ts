@@ -1,4 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
+import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
 import type {
   PricingCommitmentConfirmationBinding,
@@ -6,7 +7,7 @@ import type {
 } from '@app/pricing-contracts/domain/commitment-confirmation';
 import type { PricingEvaluationAttempt } from '@app/pricing-contracts/domain/material-change';
 import type { PricingQuotationIssuanceRequest } from '@app/pricing-contracts/domain/quotation';
-import { ConfigProvider, DateTime, Effect, Layer, Match, Option, Predicate } from 'effect';
+import { ConfigProvider, DateTime, Effect, Layer, Match, Option, Predicate, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -115,7 +116,10 @@ const issue = Effect.fn('test.issueCurrent')(function* issueCurrent(
   const calls: Calls = { bindings: [], resolutions: [] };
   const proof = yield* pricingCommitmentOwnerProof;
   const answers: readonly (PricingCommitmentBoundCurrentPurchase | 'unavailable')[] = overrides.bound ?? [
-    { candidate: { pricing: given.frozen }, provenance: 'commerce.order.prepared-pricing-binding.v2' },
+    {
+      candidate: { candidateHash: 'a'.repeat(64), pricing: given.frozen },
+      provenance: 'commerce.order.prepared-pricing-binding.v2',
+    },
   ];
   const resolve: PricingCommitmentCurrentResolver =
     overrides.resolve ?? (() => Effect.succeed({ acceptedAttempt: given.acceptedAttempt, issuance: given.issuance }));
@@ -239,10 +243,56 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
     Effect.gen(function* legacyBinding() {
       const given = yield* scenario();
       const { calls, outcome } = yield* issue(given, {
-        bound: [{ candidate: { pricing: given.frozen }, provenance: 'commerce.order.prepared-pricing-binding.v1' }],
+        bound: [
+          {
+            candidate: { candidateHash: 'a'.repeat(64), pricing: given.frozen },
+            provenance: 'commerce.order.prepared-pricing-binding.v1',
+          },
+        ],
       });
       expect(Predicate.isTagged(outcome, 'SOURCE_UNVERIFIABLE')).toBe(true);
       expect(calls.resolutions).toEqual([]);
+    }),
+  );
+
+  suite.effect('refreshes only operation time for the prepared guest and respects owner refusal', () =>
+    Effect.gen(function* guestCurrent() {
+      const given = yield* scenario();
+      const { purchase } = makeIssue788Binding(given.commercialTotal);
+      const { guestEvidenceRef, guestSessionRef } = purchase.subject;
+      const subject = { guestEvidenceRef, guestSessionRef, kind: 'GUEST' };
+      const { decision } = given.frozen;
+      const pricing = yield* Schema.decodeUnknownEffect(CurrentPricingDecisionRequestSchema)({
+        decision: {
+          ...decision,
+          purchasingContext: { ...decision.purchasingContext, actor: subject, subject },
+        },
+        subject,
+      });
+      const { calls, outcome } = yield* issue(
+        { ...given, binding: { ...given.binding, purchase } },
+        {
+          bound: [
+            {
+              candidate: { candidateHash: 'a'.repeat(64), pricing },
+              provenance: 'commerce.order.prepared-pricing-binding.v2',
+            },
+          ],
+          resolve: () =>
+            Effect.fail(
+              new ManageQuotationUnavailable({
+                code: 'manage_quotation_current_authority_unavailable',
+                reason: 'Customer Context subject authority is unavailable',
+              }),
+            ),
+        },
+      );
+      expect(calls.resolutions).toHaveLength(1);
+      expect(calls.resolutions[0]?.currentDecision).toEqual({
+        decision: { ...pricing.decision, operationTime: DateTime.formatIso(issuanceInstant) },
+        subject,
+      });
+      expect(Predicate.isTagged(outcome, 'SOURCE_UNVERIFIABLE')).toBe(true);
     }),
   );
 
@@ -269,7 +319,7 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
       const { calls, outcome } = yield* issue(given, {
         bound: [
           {
-            candidate: { pricing: given.frozen },
+            candidate: { candidateHash: 'a'.repeat(64), pricing: given.frozen },
             provenance: 'commerce.order.prepared-pricing-binding.v2',
             quotationRef: 'pricing:quotation:prepared',
           },
@@ -425,14 +475,14 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
     Effect.gen(function* finalBinding() {
       const given = yield* scenario();
       const first: PricingCommitmentBoundCurrentPurchase = {
-        candidate: { pricing: given.frozen },
+        candidate: { candidateHash: 'a'.repeat(64), pricing: given.frozen },
         provenance: 'commerce.order.prepared-pricing-binding.v2',
       };
       const changed = yield* issue(given, {
         bound: [
           first,
           {
-            candidate: { pricing: given.frozen },
+            candidate: { candidateHash: 'a'.repeat(64), pricing: given.frozen },
             provenance: 'commerce.order.prepared-pricing-binding.v2',
             quotationRef: 'pricing:quotation:later',
           },
@@ -444,6 +494,10 @@ it.layer(withProof)('Production Current-backed Pricing Confirmation (#902)', (su
           Match.orElse(({ _tag }) => _tag),
         ),
       ).toEqual({ reason: 'PURCHASE_CHANGED', retryable: false });
+      const replaced = yield* issue(given, {
+        bound: [first, { ...first, candidate: { ...first.candidate, candidateHash: 'b'.repeat(64) } }],
+      });
+      expect(Predicate.isTagged(replaced.outcome, 'BINDING_MISMATCH')).toBe(true);
       const lost = yield* issue(given, { bound: [first, 'unavailable'] });
       expect(
         Match.value(lost.outcome).pipe(

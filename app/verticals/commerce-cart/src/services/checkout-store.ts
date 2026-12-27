@@ -9,6 +9,8 @@
  * store proves that the payload names this operation's Tenant, Selling Legal Entity and Storefront and the exact Cart
  * held by the stated holder in the stated Cart Scope. A Cart of another holder or scope is answered as missing.
  */
+import { CatalogSelectionSchema, CatalogResourceRefSchema } from '@app/catalog-selection-contracts';
+import { amountIsSame } from './cart-candidate.ts';
 import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import type { CartDraftRejected, CartHeldSelection } from '@app/commerce-cart-contracts/domain/cart-draft';
@@ -19,9 +21,11 @@ import { cartScopeKey } from '@app/commerce-cart-contracts/domain/cart-scope';
 import { CheckoutReviewSchema } from '@app/commerce-cart-contracts/domain/checkout';
 import type { CheckoutPayload, CheckoutReview } from '@app/commerce-cart-contracts/domain/checkout';
 import { CartRefSchema, CartRevisionIdSchema } from '@app/commerce-cart-contracts/resources/cart';
+import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingProposedTermsSnapshotSchema } from '@app/pricing-contracts/domain/price-reconfirmation';
 import { and, eq, sql } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
+import type { Types } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { cartCheckoutReviews, cartCheckoutSubmissions, cartRevisions, carts } from '../database/schema.ts';
 import { cartPopulationService } from './cart-population.service.ts';
@@ -64,10 +68,44 @@ const RevisionSchema = Schema.Struct({
 export const CheckoutSubmissionCandidateSchema = Schema.Struct({
   cartRef: CartRefSchema,
   closingRevision: RevisionSchema,
+  currentDecision: Schema.optionalKey(CurrentPricingDecisionRequestSchema),
   occurrences: Schema.Array(CartHandoffOccurrenceSchema).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   pricing: Schema.optionalKey(PricingProposedTermsSnapshotSchema),
   sourceRevision: RevisionSchema,
 });
+
+const sameSelection = Schema.toEquivalence(CatalogSelectionSchema);
+const sameUnit = Schema.toEquivalence(CatalogResourceRefSchema);
+
+const matchesSubmittedGuest = (
+  { decision, subject }: typeof CurrentPricingDecisionRequestSchema.Type,
+  scope: CheckoutPayload['scope'],
+  occurrences: readonly CartHandoffOccurrence[],
+  currencyCode: string,
+) => {
+  const { commercialScope, lines } = decision;
+  return (
+    scope.holder.kind === 'GUEST' &&
+    subject.kind === 'GUEST' &&
+    subject.guestSessionRef === scope.holder.continuity.guestSessionRef &&
+    subject.guestEvidenceRef === scope.holder.continuity.guestEvidenceRef &&
+    decision.tenantId === scope.tenantId &&
+    commercialScope.marketId === scope.marketId &&
+    commercialScope.channelId === scope.channelId &&
+    commercialScope.sellingLegalEntityId === scope.sellingLegalEntityId &&
+    decision.currencyCode === currencyCode &&
+    lines.length === occurrences.length &&
+    occurrences.every(({ occurrenceId, resulting, selection }) => {
+      const line = lines.find((entry) => entry.occurrenceId === occurrenceId);
+      return (
+        line !== undefined &&
+        sameSelection(line.catalog.selection, selection) &&
+        sameUnit(line.catalog.unitRef, resulting.unitRef) &&
+        amountIsSame(line.catalog.quantity.resulting, resulting.amount)
+      );
+    })
+  );
+};
 
 const EvidenceSchema = Schema.Array(
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_EVIDENCE_LENGTH)),
@@ -334,6 +372,7 @@ export const checkoutStore = (transaction: ScopedTransactionExecutor, scope: Ope
     review: CheckoutReview,
     actionInvocationId: string,
     pricing?: typeof PricingProposedTermsSnapshotSchema.Type,
+    currentDecision?: typeof CurrentPricingDecisionRequestSchema.Type,
   ) {
     const current = yield* openAt(payload);
     const saved = yield* savedReview(current.legalEntityId, payload.cartId);
@@ -383,9 +422,23 @@ export const checkoutStore = (transaction: ScopedTransactionExecutor, scope: Ope
       occurrences: closed.cart.entries.map(occurrenceOf),
       sourceRevision: { revision: current.revision, revisionId: current.revisionId },
     };
-    const candidate = yield* Schema.encodeEffect(CheckoutSubmissionCandidateSchema)(
-      pricing === undefined ? source : { ...source, pricing },
-    ).pipe(Effect.mapError(unavailable));
+    if (
+      currentDecision !== undefined &&
+      (pricing?.authority.kind !== 'ORDINARY_CURRENT' ||
+        !matchesSubmittedGuest(currentDecision, payload.scope, source.occurrences, pricing.result.currencyCode))
+    ) {
+      return yield* failure('cart_revision_conflict', 'Guest pricing does not match the submitted Cart');
+    }
+    const snapshot: Types.Mutable<typeof CheckoutSubmissionCandidateSchema.Type> = { ...source };
+    if (pricing !== undefined) {
+      snapshot.pricing = pricing;
+    }
+    if (currentDecision !== undefined) {
+      snapshot.currentDecision = currentDecision;
+    }
+    const candidate = yield* Schema.encodeEffect(CheckoutSubmissionCandidateSchema)(snapshot).pipe(
+      Effect.mapError(unavailable),
+    );
     const holder = holderOf(payload);
     const submissionId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
     yield* transaction

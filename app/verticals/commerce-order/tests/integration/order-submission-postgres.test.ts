@@ -14,9 +14,15 @@ import { expect, it } from 'effect-rstest';
 import { directOrderInput, submissionFor } from '../support/direct-order.ts';
 import { freshScope, request, scopeOf, uuid } from '../support/direct-order-database.ts';
 import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
+import type { RecoveryEvidence } from '../../src/services/direct-order-persistence.ts';
 import { orderCommitmentReadServices } from '../../src/api/order-commitment-read-support.ts';
 import { OrderTerminalNonCommitQuerySchema } from '../../shared/apis/order-commitment-state.ts';
 import { inScope, OrderRecordsDatabase, orderRecordsLayer } from '../support/order-records-database.ts';
+
+const recover = (caller: OperationalScope, evidence: RecoveryEvidence) =>
+  inScope(caller, (tx) =>
+    orderCommitmentReadServices(tx, caller, 'a'.repeat(64)).pipe(Effect.flatMap((s) => s.recover(evidence))),
+  );
 
 const paymentOutcome = (payment: OperationalScope, attemptId: string, purchaseCorrelationId: string) =>
   inScope(payment, (tx) =>
@@ -102,6 +108,63 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       }),
     );
   }
+  suite.effect('recovers the original Order through either alias only with exact frozen Cart evidence', () =>
+    Effect.gen(function* recoverAcceptedOrder() {
+      const scope = yield* freshScope;
+      const { commit, prepare } = yield* directOrderInput(scope, 'GUEST', 'one', 'card', 'B2C');
+      const input = yield* submissionFor(prepare.bundle);
+      const { closingRevisionId, intent, reviewId, sourceRevisionId } = input.submission;
+      const { buyer, cartId, legalEntityId, orderCommitmentTime, storefrontId, submissionId, tenantId } = intent;
+      if (buyer.kind !== 'GUEST') {
+        expect.fail('Expected a guest submission');
+      }
+      const continuity = { guestEvidenceRef: buyer.guestEvidenceRef.id, guestSessionRef: buyer.guestId };
+      const cart = {
+        channelId: 'B2C',
+        holder: { continuity, kind: 'GUEST' },
+        marketId: intent.market.id,
+        sellingLegalEntityId: legalEntityId,
+        storefrontId,
+        tenantId,
+      } as const;
+      const frozen = {
+        closingRevision: { revision: intent.closedCartRevision, revisionId: closingRevisionId },
+        orderCommitmentTime,
+        reviewId,
+        sourceRevision: { revision: intent.cartRevision, revisionId: sourceRevisionId },
+        submissionId,
+      };
+      const caller = verifiedScope(
+        { legalEntityId, tenantId, trustedStorefrontId: storefrontId },
+        { actor: moduleActor('commerce-storefront-api') },
+      );
+      yield* request(scope, (s) => s.receive(input));
+      yield* request(scope, (s) => s.prepare(prepare));
+      yield* request(scope, (s) => s.record(commit.proofs));
+      const { result } = yield* request(scope, (s) => s.commit(commit));
+      const accepted = { orderNumber: result.orderNumber, status: 'ACCEPTED' };
+      for (const reference of [submissionId, reviewId]) {
+        const evidence = { cartId, frozen, legalEntityId, reference, scope: cart, tenantId };
+        expect(yield* recover(caller, evidence)).toEqual(accepted);
+        for (const change of [
+          { closingRevision: { ...frozen.closingRevision, revisionId: yield* uuid } },
+          { sourceRevision: { ...frozen.sourceRevision, revisionId: yield* uuid } },
+          { orderCommitmentTime: new Date(Date.parse(orderCommitmentTime) + 1).toISOString() },
+        ]) {
+          expect(yield* recover(caller, { ...evidence, frozen: { ...frozen, ...change } })).toEqual({
+            status: 'UNKNOWN',
+          });
+        }
+        const holder = { ...cart.holder, continuity: { ...continuity, guestSessionRef: 'other-guest' } };
+        expect(yield* recover(caller, { ...evidence, scope: { ...cart, holder } })).toEqual({ status: 'UNKNOWN' });
+        expect(yield* request(scope, (s) => s.receive({ ...input, reference }))).toMatchObject({
+          binding: prepare.binding,
+          status: 'ATTEMPT_EXISTS',
+        });
+        expect(yield* recover(caller, evidence)).toEqual(accepted);
+      }
+    }),
+  );
   suite.effect('rejects both names of a new receipt when either would claim a pre-migration Attempt', () =>
     Effect.gen(function* historicalAttempt() {
       const { admin } = yield* OrderRecordsDatabase;

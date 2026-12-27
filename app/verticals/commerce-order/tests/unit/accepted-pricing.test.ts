@@ -1,7 +1,7 @@
 import { DirectBindingSchema, DirectBundleSchema } from '../../shared/domain/direct-order.ts';
 import { PreparedOrderPricingBindingResponseSchema } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
 import { PricingAcceptedOrderHandoffWireSchema } from '@app/pricing-contracts/domain/accepted-order-handoff';
-import { Option, Schema } from 'effect';
+import { DateTime, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   preparedPricingOf,
@@ -376,5 +376,60 @@ it('binds prepared pricing to the exact package content, set composition, quanti
     { ...packed, unit: 'other' },
   ]) {
     expect(match(selected)).toBeUndefined();
+  }
+});
+
+it('retains the exact Guest Current request through a bundle round trip and rejects conflicting evidence', () => {
+  const { bundle, handoff } = quotedOrder();
+  const { buyer } = acceptedPurchase('GUEST');
+  if (buyer.kind !== 'GUEST') {
+    throw new Error('Expected guest buyer');
+  }
+  const subject = { guestEvidenceRef: buyer.guestEvidenceRef.id, guestSessionRef: buyer.guestId, kind: buyer.kind };
+  const { decision } = handoff.terms;
+  const purchasingContext = { ...decision.purchasingContext, actor: subject, subject };
+  const currentDecision = { decision: { ...decision, purchasingContext }, subject };
+  const candidate = bundle.preparedPricing.purchase;
+  const frozen = Schema.decodeUnknownSync(PreparedPricingSchema)({
+    cartCandidateHash: bundle.candidateHash,
+    currentDecision,
+    purchase: { ...candidate, subject: { ...subject, purchaseContext: candidate.subject.purchaseContext } },
+    validUntil: bundle.preparedPricing.validUntil,
+  });
+  const guest = {
+    ...bundle,
+    preparedPricing: frozen,
+    purchase: { ...bundle.purchase, buyer, operationTime: DateTime.makeUnsafe(bundle.orderCommitmentTime) },
+  };
+  const codec = Schema.fromJsonString(DirectBundleSchema);
+  const retained = Schema.decodeSync(codec)(Schema.encodeSync(codec)(guest));
+  expect(preparedPricingOf(retained)?.currentDecision).toEqual(currentDecision);
+  const reviewed = {
+    ...currentDecision,
+    decision: {
+      ...currentDecision.decision,
+      operationTime: new Date(Date.parse(bundle.orderCommitmentTime) - 1000).toISOString(),
+    },
+  };
+  expect(
+    preparedPricingOf({ ...guest, preparedPricing: { ...frozen, currentDecision: reviewed } })?.currentDecision,
+  ).toEqual(reviewed);
+  expect(preparedPricingOf({ ...guest, preparedPricing: { ...frozen, quotationRef: 'quote' } })).toBeUndefined();
+  for (const change of [
+    { operationTime: '2026-09-28T12:00:01.000Z' },
+    {
+      commercialScope: {
+        ...decision.commercialScope,
+        channelId: decision.commercialScope.channelId === 'B2C' ? 'B2B' : 'B2C',
+      },
+    },
+    { purchasingContext: { ...purchasingContext, contextRevision: 'other' } },
+    { lines: decision.lines.map((line) => ({ ...line, occurrenceId: 'different' })) },
+  ]) {
+    const preparedPricing = Schema.decodeUnknownSync(PreparedPricingSchema)({
+      ...frozen,
+      currentDecision: { decision: { ...currentDecision.decision, ...change }, subject },
+    });
+    expect(preparedPricingOf({ ...guest, preparedPricing })).toBeUndefined();
   }
 });

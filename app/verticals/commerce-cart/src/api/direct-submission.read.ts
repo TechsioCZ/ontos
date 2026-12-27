@@ -39,7 +39,7 @@ export const directSubmissionRead = defineRead(
     accessFieldGroups: [
       {
         fieldClass: 'personal_data',
-        fields: ['choices.contact', 'choices.invoice', 'choices.destination'],
+        fields: ['choices.contact', 'choices.invoice', 'choices.destination', 'currentDecision'],
         key: 'commerce.cart.direct-submission.personal.read',
         kind: 'field_read',
         meaningVersion,
@@ -50,7 +50,7 @@ export const directSubmissionRead = defineRead(
       },
       {
         fieldClass: 'financial_amounts',
-        fields: ['pricing', 'submission.terms'],
+        fields: ['pricing', 'submission.terms', 'currentDecision'],
         key: 'commerce.cart.direct-submission.amounts.read',
         kind: 'field_read',
         meaningVersion,
@@ -74,13 +74,17 @@ export const directSubmissionRead = defineRead(
     resultSchema: DirectSubmissionResponseSchema,
     schemaVersion: '1',
   },
-  (
+  Effect.fn('DirectSubmissionRead.directSubmissionRead')(function* readSubmission(
     input: DirectSubmissionRequest,
     context: ReadHandlerContext<Effect.Success<ReturnType<typeof cartHandoffReadService>>>,
-  ) =>
-    context.services.handoff.directSubmission(context.services.requestOf(input), input).pipe(
-      Effect.mapError(readFailureOf),
-      Effect.map((result) => ({ evidence: { resultCount: 1 }, result })),
-    ),
+  ) {
+    const { handoff, requestOf } = context.services;
+    const request = requestOf(input);
+    const result =
+      input.recoveryOnly === true
+        ? yield* handoff.recoverSubmission(request, input)
+        : yield* handoff.directSubmission(request, input);
+    return { evidence: { resultCount: 1 }, result };
+  }, Effect.mapError(readFailureOf)),
   cartHandoffReadService,
 );

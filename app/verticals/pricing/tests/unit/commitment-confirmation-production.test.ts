@@ -27,7 +27,10 @@ import {
   PricingCommitmentConfirmationCurrentAuthority,
   verifyRetainedQuotationValidity,
 } from '../../src/integrations/commitment-confirmation-production.ts';
-import { PricingFinalizationAuthorityUnavailable } from '../../src/integrations/order-finalization-owner-gateways.ts';
+import {
+  PricingFinalizationAuthorityUnavailable,
+  preparedGuestCurrentRequest,
+} from '../../src/integrations/order-finalization-owner-gateways.ts';
 import { issueProductionCurrent } from '../../src/integrations/commitment-confirmation-current-authority.ts';
 import {
   issue788IssuedAt,
@@ -322,6 +325,32 @@ const directGuest = () =>
     const prepared = yield* Schema.decodeUnknownEffect(PreparedDirectPricingBindingResponseSchema)(response);
     expect(prepared.binding.purchase.subject.kind).toBe('GUEST');
     expect(prepared.buyerPrincipalId).toBeUndefined();
+    const aligned = yield* Schema.decodeUnknownEffect(PreparedDirectPricingBindingResponseSchema)({
+      ...response,
+      cartCandidateRef: { ...response.cartCandidateRef, tenantId: total.decision.tenantId },
+      legalEntityId: total.decision.commercialScope.sellingLegalEntityId,
+      tenantId: total.decision.tenantId,
+    });
+    const guest = {
+      guestEvidenceRef: 'guest-evidence:788:a',
+      guestSessionRef: 'guest-session:788:a',
+      kind: 'GUEST' as const,
+    };
+    const withGuest = (subject: typeof guest) => ({
+      ...aligned,
+      currentDecision: {
+        decision: {
+          ...total.decision,
+          purchasingContext: { ...total.decision.purchasingContext, actor: subject, subject },
+        },
+        subject,
+      },
+    });
+    const exact = withGuest(guest);
+    expect(preparedGuestCurrentRequest(exact)).toEqual(exact.currentDecision);
+    expect(preparedGuestCurrentRequest(withGuest({ ...guest, guestEvidenceRef: 'other' }))).toBeUndefined();
+    expect(preparedGuestCurrentRequest(withGuest({ ...guest, guestSessionRef: 'other' }))).toBeUndefined();
+    expect(preparedGuestCurrentRequest({ ...exact, quotationRef: 'quoted' })).toBeUndefined();
     const transport = makeOwnerTransport(revision, [
       { path: preparedBindingPath, respond: () => Response.json(response) },
     ]);

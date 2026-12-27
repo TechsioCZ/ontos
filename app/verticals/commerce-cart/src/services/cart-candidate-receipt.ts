@@ -32,6 +32,7 @@ import {
 } from '@app/commerce-cart-contracts/domain/cart-evaluation';
 import { CartSelectionIdSchema, CartTenantIdSchema } from '@app/commerce-cart-contracts/resources/cart';
 import { PricingMaterialChangeClassificationSchema } from '@app/pricing-contracts/domain/material-change';
+import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingProposedTermsSnapshotSchema } from '@app/pricing-contracts/domain/price-reconfirmation';
 import { Clock, Config, Duration, Effect, Option, Redacted, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -163,6 +164,7 @@ export const CartCandidateAnswersSchema = Schema.Struct({
   catalog: Schema.Array(CatalogEntrySchema),
   checkoutAuthority: Schema.optionalKey(Schema.Literals(['READ', 'PREPARE', 'SUBMIT'])),
   checkoutChoices: Schema.optionalKey(CheckoutChoiceEvidenceSchema),
+  currentDecision: Schema.optionalKey(CurrentPricingDecisionRequestSchema),
   /** The right the verified purchasing context proved; it decides what the write may show of the Cart. */
   disclosure: Schema.Literals(['ACKNOWLEDGEMENT_ONLY', 'CONTENT']),
   /** The Catalog equivalence of each historical Selection of a Repeat Order the candidate was judged on; absent otherwise. */

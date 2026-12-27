@@ -1,8 +1,9 @@
-import { Effect, Option, Predicate } from 'effect';
+import { DateTime, Effect, Option, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { readGatewayCustomerAction } from '../../src/api/gateway-customer-action.read.ts';
 import { readGatewayReturnStatus } from '../../src/api/gateway-return-status.read.ts';
+import { customerActionOf } from '../../src/persistence/psp-dispatch-read-persistence.ts';
 import type { PspDispatchReadPersistence } from '../../src/persistence/psp-dispatch-read-persistence.ts';
 import { paymentUnavailable } from '../../shared/domain/payment-unavailable.ts';
 
@@ -101,3 +102,41 @@ it.effect('#1157 A failed return status read is typed unavailable', () =>
     expect(Predicate.isTagged(failure, 'ReadHandlerUnavailable')).toBe(true);
   }),
 );
+
+it('#2166 #2196 Only the original acknowledged redirect is available before its exclusive deadline', () => {
+  const preparedAt = new Date('2026-11-12T10:00:00.000Z');
+  const row = {
+    customerRedirectUrl: 'https://checkout.stripe.test/c/pay/cs_1',
+    kind: 'COLLECT',
+    method: 'ONLINE_GATEWAY',
+    outcome: 'PENDING',
+    preparedAt,
+    providerFamily: 'STRIPE',
+    replayExpiresAt: new Date('2026-11-13T10:00:00.000Z'),
+    requestBody: null,
+    state: 'ACKNOWLEDGED',
+  };
+  const at = (offset: number) => DateTime.makeUnsafe(preparedAt.getTime() + offset);
+  const original = {
+    expiresAt: '2026-11-12T10:30:00.000Z',
+    redirectUrl: row.customerRedirectUrl,
+    startsAt: preparedAt.toISOString(),
+    status: 'REDIRECT_AVAILABLE',
+  };
+  expect(customerActionOf(row, at(0))).toEqual(original);
+  expect(customerActionOf(row, at(1_799_999))).toEqual(original);
+  for (const offset of [-1, 1_800_000, 1_800_001]) {
+    expect(customerActionOf(row, at(offset))).toEqual({ status: 'NOT_AVAILABLE' });
+  }
+  const shorter = {
+    ...row,
+    requestBody: new TextEncoder().encode(`expires_at=${preparedAt.getTime() / 1000 + 60}`),
+  };
+  expect(customerActionOf(shorter, at(59_999))).toEqual({ ...original, expiresAt: '2026-11-12T10:01:00.000Z' });
+  expect(customerActionOf(shorter, at(60_000))).toEqual({ status: 'NOT_AVAILABLE' });
+  expect(customerActionOf({ ...row, preparedAt: null }, at(0))).toEqual({ status: 'NOT_AVAILABLE' });
+  expect(customerActionOf({ ...row, outcome: 'EFFECT_CONFIRMED' }, at(0))).toEqual({ status: 'NOT_AVAILABLE' });
+  expect(customerActionOf({ ...row, method: 'BANK_TRANSFER_ADVANCE', state: null }, at(2_000_000))).toEqual({
+    status: 'AWAITING_PROVIDER',
+  });
+});

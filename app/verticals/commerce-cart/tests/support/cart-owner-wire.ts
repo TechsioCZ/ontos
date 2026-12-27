@@ -73,7 +73,11 @@ const unavailable = { _tag: 'Unavailable', reason: 'scripted outage', retryable:
 const ok = <Value>(value: Value) => Effect.succeed({ _tag: 'Ok', value } as const);
 const outage = () => Effect.succeed(unavailable);
 
-const makeHandoff = (world: OwnerWorld, selection: CatalogSelection, amount: string) => {
+export const makeHandoff = (
+  world: Pick<OwnerWorld, 'tenantId' | 'unitRef'>,
+  selection: CatalogSelection,
+  amount: string,
+) => {
   const { productRef, variantRef } = selection;
   const catalogSelection = { productRef, variantRef };
   const quantityBasis = {

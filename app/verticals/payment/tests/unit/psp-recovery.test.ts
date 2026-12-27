@@ -527,7 +527,7 @@ const comgateStatementRow = (orderReference: string) => ({
 describe('#1158 gateway operation recovery', () => {
   it.effect('#1158 A lost Stripe response is looked up by order reference after the window and submitted', () =>
     Effect.gen(function* lostStripeResponse() {
-      yield* at(25 * HOUR_MS);
+      yield* at(1_800_000);
       const record = dispatchRecord();
       const { calls, exit, rows } = yield* recoverWith(
         {
@@ -535,7 +535,7 @@ describe('#1158 gateway operation recovery', () => {
           operations: [operationRow()],
           record: Option.some(record),
         },
-        recoveryMessage('AUTHORITATIVE_LOOKUP'),
+        recoveryMessage('PROVIDER_IDEMPOTENT_REPLAY', { record }),
       );
       const report = reportOf(exit);
       expect([report.mode, report.providerCall, Option.getOrNull(report.indeterminate)]).toEqual([
@@ -546,6 +546,7 @@ describe('#1158 gateway operation recovery', () => {
       expect(calls.lookups.map(({ dispatchedAt, target }) => [target, Option.getOrNull(dispatchedAt)])).toEqual([
         [{ _tag: 'ORDER_REFERENCE', orderReference: record.orderReference }, PREPARED_AT],
       ]);
+      expect(calls.replays).toEqual([]);
       // The provider ref found by the search is correlated before the evidence is appended.
       expect(calls.ledger).toEqual(['correlateUnknown:STRIPE_PAYMENT_INTENT']);
       expect(calls.appended.map(({ bindingId: id, notificationId, origin }) => [id, origin, notificationId])).toEqual([
@@ -566,7 +567,7 @@ describe('#1158 gateway operation recovery', () => {
 
   it.effect('#1158 Inside the window the exact retained Stripe request is replayed and recorded', () =>
     Effect.gen(function* exactReplay() {
-      yield* at(HOUR_MS);
+      yield* at(1_799_999);
       const record = dispatchRecord();
       const { calls, exit } = yield* recoverWith(
         {
@@ -592,7 +593,7 @@ describe('#1158 gateway operation recovery', () => {
 
   it.effect('#1158 A lost replay response records OUTCOME_UNKNOWN and fails retryably', () =>
     Effect.gen(function* lostReplay() {
-      yield* at(HOUR_MS);
+      yield* at(1_799_999);
       const record = dispatchRecord({ state: 'PREPARED' });
       const { calls, exit } = yield* recoverWith(
         {

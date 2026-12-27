@@ -18,7 +18,7 @@ import {
   refuseContext,
   reviewOf,
   scopeProof,
-  submissionOf,
+  recoverSubmission,
 } from './checkout-operations.ts';
 import { guestOrCustomerRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 
@@ -95,11 +95,11 @@ const answerSubmission = Effect.fn('CheckoutIngress.submission')(function* readS
   if (result.kind === 'REFUSED') {
     return yield* refuseCheckoutRead(channel, result.reason, 'submission');
   }
-  const outcome = submissionOf(result, submission);
+
   // An outcome of another submission than the one named is never stated as this one's.
-  return outcome === undefined || outcome.submissionId !== params.submissionId
+  return result.kind === 'REVIEW' || result.reviewId !== params.submissionId
     ? yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' })
-    : outcome;
+    : yield* recoverSubmission(channel, proof.basis, params.submissionId);
 });
 
 export const checkoutChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'checkout', (handlers) =>

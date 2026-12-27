@@ -46,6 +46,7 @@ const decodeStored = Schema.decodeUnknownEffect(
 /** The frozen direct submission and the exact occurrences it froze, for the handoff to compare with the revision. */
 export interface HeldDirectSubmission {
   readonly choices: CheckoutChoices;
+  readonly currentDecision: typeof CheckoutSubmissionCandidateSchema.Type.currentDecision;
   readonly occurrences: readonly CartHandoffOccurrence[];
   readonly pricing: typeof PricingProposedTermsSnapshotSchema.Type | undefined;
   readonly submission: CartHandoffSubmission;
@@ -112,6 +113,7 @@ export const heldDirectSubmission = Effect.fn('cartHandoff.heldDirectSubmission'
   const submission: CartHandoffSubmission = review.terms === undefined ? frozen : { ...frozen, terms: review.terms };
   return Option.some<HeldDirectSubmission>({
     choices: review.choices,
+    currentDecision: candidate.currentDecision,
     occurrences: candidate.occurrences,
     pricing: candidate.pricing,
     submission,

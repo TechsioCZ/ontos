@@ -1,3 +1,9 @@
+import type { RecoveryEvidence } from '../services/direct-order-persistence.ts';
+import type {
+  OrderRecoveryRequestSchema,
+  OrderCommitmentStateRequest,
+  OrderTerminalNonCommit,
+} from '../../shared/apis/order-commitment-state.ts';
 import type { SubmissionOutcomeSchema } from '../../shared/actions/receive-order-submission.ts';
 import type { DirectOutcome } from '../../shared/domain/direct-order.ts';
 import { directOrderPersistence } from '../services/direct-order-persistence.ts';
@@ -24,7 +30,6 @@ import {
   OrderSubmissionStateRequestSchema,
   OrderTerminalNonCommitRequestSchema,
 } from '../../shared/apis/order-commitment-state.ts';
-import type { OrderCommitmentStateRequest, OrderTerminalNonCommit } from '../../shared/apis/order-commitment-state.ts';
 import { loadTerminalNonCommit } from './order-commitment-state-terminal-non-commit.ts';
 import { makeOrderCommitmentPersistence } from '../services/order-commitment-persistence.ts';
 import type {
@@ -32,6 +37,7 @@ import type {
   OrderProofProgressRecord,
 } from '../services/order-commitment-persistence.ts';
 
+type LocalRequest = Exclude<OrderCommitmentStateRequest, typeof OrderRecoveryRequestSchema.Type>;
 const isPreparationRequest = Schema.is(OrderCommitmentStateRequestSchema.members[1]);
 const isTerminalNonCommitRequest = Schema.is(OrderTerminalNonCommitRequestSchema);
 const retainedPreparationUnavailable = (cause: unknown) => {
@@ -64,7 +70,7 @@ type OrderCommitmentReadFailure = ReadHandlerNotFound | ReadPolicyDenied | ReadH
 export interface OrderCommitmentReadServices {
   readonly load: (binding: OrderFinalBinding) => Effect.Effect<OrderCommitmentState, OrderCommitmentReadFailure>;
   readonly loadState: (
-    input: OrderCommitmentStateRequest,
+    input: LocalRequest,
   ) => Effect.Effect<
     | OrderCommitmentState
     | typeof SubmissionOutcomeSchema.Type
@@ -74,6 +80,9 @@ export interface OrderCommitmentReadServices {
     | (OrderCommitmentState & { readonly recoveredRevalidation: OrderProofProgressRecord }),
     OrderCommitmentReadFailure
   >;
+  readonly recover: (
+    input: RecoveryEvidence,
+  ) => Effect.Effect<typeof SubmissionOutcomeSchema.Type, OrderCommitmentReadFailure>;
   readonly verifyBinding: (
     input: VerifyOrderBindingInput,
   ) => Effect.Effect<VerifiedOrderBinding, OrderCommitmentReadFailure>;
@@ -83,9 +92,7 @@ export const orderCommitmentReadServices: ReadServiceFactory<OrderCommitmentRead
   const persistence = makeOrderCommitmentPersistence(transaction, { operationId: scope.correlationId, scope });
   return Effect.succeed({
     load: (binding: OrderFinalBinding) => persistence.load(binding).pipe(Effect.mapError(readFailure)),
-    loadState: Effect.fn('OrderCommitmentReadServices.loadState')(function* loadOrderState(
-      input: OrderCommitmentStateRequest,
-    ) {
+    loadState: Effect.fn('OrderCommitmentReadServices.loadState')(function* loadOrderState(input: LocalRequest) {
       // Payment is admitted only for its bounded terminal non-commit question.
       if (readVerifiedGatewayActor(scope)?.appId === 'payment' && !isTerminalNonCommitRequest(input)) {
         return yield* new ReadHandlerNotFound({
@@ -150,6 +157,10 @@ export const orderCommitmentReadServices: ReadServiceFactory<OrderCommitmentRead
         recoveredRevalidation: yield* persistence.proofProgress(row.value).pipe(Effect.mapError(readFailure)),
       };
     }),
+    recover: (input: RecoveryEvidence) =>
+      directOrderPersistence(transaction, { operationId: scope.correlationId, scope })
+        .submissionOutcome(input)
+        .pipe(Effect.mapError(readFailure)),
     verifyBinding: Effect.fn('OrderCommitmentReadServices.verifyBinding')(function* verifyOrderBinding(
       input: VerifyOrderBindingInput,
     ) {

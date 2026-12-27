@@ -56,7 +56,10 @@ it('restricts the confirmed personal choices to Order acting for the originating
   });
   expect(directSubmissionRead.descriptor.accessDeclaration).toMatchObject({ risk: 'sensitive' });
   expect(directSubmissionRead.descriptor.accessFieldGroups).toMatchObject([
-    { fieldClass: 'personal_data', fields: ['choices.contact', 'choices.invoice', 'choices.destination'] },
-    { fieldClass: 'financial_amounts', fields: ['pricing', 'submission.terms'] },
+    {
+      fieldClass: 'personal_data',
+      fields: ['choices.contact', 'choices.invoice', 'choices.destination', 'currentDecision'],
+    },
+    { fieldClass: 'financial_amounts', fields: ['pricing', 'submission.terms', 'currentDecision'] },
   ]);
 });
