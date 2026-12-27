@@ -318,11 +318,19 @@
     },
     {
       "suite": "integration",
+      "name": "Owner Integration (Retail search metrics)",
+      "native-composition": true,
+      "lanes": 2,
+      "tasks": [
+        "root:46/56"
+      ]
+    },
+    {
+      "suite": "integration",
       "name": "Owner Integration (7/13)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "root:46/56",
         "./packages/core-runtime#7/8",
         "./apps/shell-super-app#5/35",
         "./apps/shell-super-app#22/35",
