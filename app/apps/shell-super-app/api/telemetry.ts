@@ -1,6 +1,6 @@
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { postTelemetry, telemetryConfig } from '@app/core-runtime/observability/telemetry';
-import { ByteSize, Clock, Context, Effect, Layer, Option, Predicate, Semaphore } from 'effect';
+import { ByteSize, Clock, Config, Context, Effect, Layer, Option, Predicate, Semaphore } from 'effect';
 import { HttpMiddleware, HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
 import { AuthenticationService } from './auth/service.ts';
@@ -13,9 +13,9 @@ const empty = (status: number) => HttpServerResponse.empty({ headers: { 'cache-c
 
 export const browserTelemetryEnabled = telemetryConfig.pipe(Effect.map(Option.isSome));
 
-const sameOrigin = (request: HttpServerRequest.HttpServerRequest) => {
-  // The BFF preserves the Web request origin when stripping the Shell prefix. Never trust forwarding headers.
-  const target = URL.parse(request.originalUrl);
+const sameOrigin = (request: HttpServerRequest.HttpServerRequest, publicUrl: string) => {
+  // The host terminates TLS before the internal HTTP hop. Only server configuration may change the origin.
+  const target = URL.parse(publicUrl);
   const site = request.headers['sec-fetch-site'];
   return (
     target !== null &&
@@ -102,7 +102,11 @@ export const TelemetryTransportLive = Layer.unwrap(
       request: HttpServerRequest.HttpServerRequest,
       signal?: BrowserSignal,
     ) {
-      if (!sameOrigin(request)) {
+      const publicUrl = yield* Config.String('BETTER_AUTH_URL').pipe(
+        Config.withDefault(request.originalUrl),
+        Effect.orElseSucceed(() => ''),
+      );
+      if (!sameOrigin(request, publicUrl)) {
         return empty(403);
       }
       if (request.url.includes('?')) {
