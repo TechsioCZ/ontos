@@ -52,6 +52,15 @@ const sameBreakdown = Schema.toEquivalence(PricingCommercialTotalBreakdownSchema
 const sameLine = Schema.toEquivalence(PricingPublishedCommercialLineSchema);
 const millis = (value: string) =>
   Option.match(DateTime.make(value), { onNone: () => Number.NaN, onSome: DateTime.toEpochMillis });
+export const pricingExpiryMs = (pricing: typeof AcceptedPricingSchema.Type) => {
+  if (Schema.is(gateCurrent)(pricing)) {
+    return millis(pricing.expiresAt);
+  }
+  return Option.match(decodeHandoff(pricing), {
+    onNone: () => Number.NaN,
+    onSome: (handoff) => millis(handoff.commitmentVerification.confirmation.expiresAt),
+  });
+};
 const timely = (issued: string, verified: string, expires: string, time: string, now: string) =>
   millis(time) <= millis(issued) &&
   millis(issued) <= millis(verified) &&

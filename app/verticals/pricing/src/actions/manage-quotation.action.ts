@@ -37,6 +37,7 @@ import {
 import { pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope } from '../integrations/current-pricing-decision-owner-final-fence.ts';
 import { currentPricingDecisionWholeEvaluationForScope } from '../integrations/current-pricing-decision-whole-evaluation-adapters.ts';
 import {
+  manageCommitmentConfirmationRequirements,
   manageQuotationRequirements,
   verifyPricingSubjectForRequirement,
 } from '../integrations/pricing-operation-requirements.ts';
@@ -56,6 +57,7 @@ import {
   CurrentPricingDecisionSubjectAuthority,
 } from '../services/current-pricing-decision-subject-authority.service.ts';
 import type {
+  CurrentPricingDecisionCustomerContextGatewayIssuerService,
   CurrentPricingDecisionSubjectAuthorityFailure,
   CurrentPricingDecisionSubjectAuthorityService,
 } from '../services/current-pricing-decision-subject-authority.service.ts';
@@ -109,7 +111,8 @@ export interface ManageQuotationFreshCurrentAuthorityService {
 export type ManageQuotationFreshCurrentResolver = (input: {
   readonly candidateRef: string;
   readonly currentDecision: CurrentPricingDecisionRequest;
-  readonly trusted: ManageQuotationTrustedContext;
+  /** Fresh evaluation reads only the trusted actor, scope and time; it never needs an Action invocation. */
+  readonly trusted: Omit<ManageQuotationTrustedContext, 'actionInvocationId'>;
 }) => Effect.Effect<PricingQuotationIssuanceRequest, ManageQuotationRejected | ManageQuotationUnavailable>;
 
 export class ManageQuotationFreshCurrentAuthority extends Context.Service<
@@ -126,7 +129,7 @@ export interface ManageQuotationActionServices {
 
 const sameDecision = Schema.toEquivalence(PricingDecisionSchema);
 
-const quotationSubjectMatchesRequest = (
+export const quotationSubjectMatchesRequest = (
   request: CurrentPricingDecisionRequest,
   binding: PricingQuotationBinding,
 ): boolean => {
@@ -282,12 +285,12 @@ export const makeFreshCurrentResolver = (
       sellingLegalEntityId: legalEntityId,
       tenantId: scope.tenantId,
     };
-    // A final Cart Quotation is bound to the Cart candidate it prices, which `verifyFinalCandidate` proved before this
-    // evaluation: Order, Cart and Pricing's confirmation all read the Quotation by that candidate.
+    // Finalization verifies the Cart candidate before evaluation, including direct purchases without a Quotation.
     const result = yield* evaluation
       .evaluate(
         input.currentDecision,
-        isOrderFinalizationPricingContext(input.currentDecision.decision.purchasingContext.contextRef)
+        dependencies.requirements === manageCommitmentConfirmationRequirements ||
+          isOrderFinalizationPricingContext(input.currentDecision.decision.purchasingContext.contextRef)
           ? { ...trustedScope, candidateRef: input.candidateRef }
           : trustedScope,
       )
@@ -357,75 +360,103 @@ export const makeFreshCurrentResolver = (
   });
 };
 
+/** The installed owner services a fresh Current resolver is composed from, captured once by its layer. */
+export interface FreshCurrentAuthorityInstallation {
+  readonly evaluationFactory: CurrentPricingDecisionEvaluationFactoryService;
+  readonly gatewayIssuer: Option.Option<CurrentPricingDecisionCustomerContextGatewayIssuerService>;
+  readonly subjectAuthority: Option.Option<CurrentPricingDecisionSubjectAuthorityService>;
+}
+
+export const captureFreshCurrentAuthorityInstallation = Effect.gen(function* captureInstallation() {
+  return {
+    evaluationFactory: yield* CurrentPricingDecisionEvaluationFactory,
+    gatewayIssuer: yield* Effect.serviceOption(CurrentPricingDecisionCustomerContextGatewayIssuer),
+    subjectAuthority: yield* Effect.serviceOption(CurrentPricingDecisionSubjectAuthority),
+  } satisfies FreshCurrentAuthorityInstallation;
+});
+
+/**
+ * Fresh #790 evaluation plus Customer Context subject proof, under the fixed owner requirements of the one entrypoint
+ * that runs it. `observeSource` may only watch the owner's whole attempts; it must return the same attempts unchanged.
+ */
+export const freshCurrentResolverForScope = (
+  installation: FreshCurrentAuthorityInstallation,
+  requirements: PricingWholeEvaluationRequirements,
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  compositionRevision: string,
+  observeSource: (source: CurrentPricingDecisionWholeSource) => CurrentPricingDecisionWholeSource = (source) => source,
+) => {
+  // The verified scope object is passed on unchanged: a copy would drop the gateway provenance owners require.
+  const { legalEntityId } = scope;
+  if (legalEntityId === undefined) {
+    return Effect.fail(
+      new OperationContextUnavailable({
+        code: 'operation_context_unavailable',
+        reason: 'Fresh Current Pricing authority requires a trusted Selling Legal Entity',
+      }),
+    );
+  }
+  const authority = Option.match(installation.subjectAuthority, {
+    onNone: () => {
+      const fromEnvironment = currentPricingDecisionCustomerContextSubjectAuthorityFromEnvironment(
+        scope.correlationId,
+        compositionRevision,
+      );
+      return Option.match(installation.gatewayIssuer, {
+        onNone: () => fromEnvironment,
+        onSome: (issuer) =>
+          fromEnvironment.pipe(Effect.provideService(CurrentPricingDecisionCustomerContextGatewayIssuer, issuer)),
+      });
+    },
+    onSome: Effect.succeed,
+  });
+  return Effect.all(
+    {
+      authority,
+      pricingOwnerFinalFence: pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope(
+        transaction,
+        scope,
+        compositionRevision,
+      ),
+      source: currentPricingDecisionWholeEvaluationForScope(transaction, scope, compositionRevision, requirements),
+    },
+    { concurrency: 3 },
+  ).pipe(
+    Effect.map(({ authority: subjectAuthority, pricingOwnerFinalFence, source }) =>
+      makeFreshCurrentResolver({
+        compositionRevision,
+        evaluationFactory: installation.evaluationFactory,
+        legalEntityId,
+        pricingOwnerFinalFence,
+        requirements,
+        scope,
+        source: observeSource(source),
+        subjectAuthority: {
+          verify: (input) =>
+            verifyPricingSubjectForRequirement(requirements.purchaseContext, input).pipe(
+              Effect.provideService(CurrentPricingDecisionSubjectAuthority, subjectAuthority),
+            ),
+        },
+      }),
+    ),
+  );
+};
+
 /** Production adapter: fresh #790 evaluation plus Customer Context subject proof for exact #797 issuance. */
 export const manageQuotationFreshCurrentAuthorityLive = Layer.effect(
   ManageQuotationFreshCurrentAuthority,
   Effect.gen(function* makeManageQuotationFreshCurrentAuthority() {
-    const evaluationFactory = yield* CurrentPricingDecisionEvaluationFactory;
-    const installedSubjectAuthority = yield* Effect.serviceOption(CurrentPricingDecisionSubjectAuthority);
-    const gatewayIssuer = yield* Effect.serviceOption(CurrentPricingDecisionCustomerContextGatewayIssuer);
+    const installation = yield* captureFreshCurrentAuthorityInstallation;
     return {
-      forScope: (transaction, scope, compositionRevision) => {
-        // The verified scope object is passed on unchanged: a copy would drop the gateway provenance owners require.
-        const { legalEntityId } = scope;
-        if (legalEntityId === undefined) {
-          return Effect.fail(
-            new OperationContextUnavailable({
-              code: 'operation_context_unavailable',
-              reason: 'Fresh Quotation authority requires a trusted Selling Legal Entity',
-            }),
-          );
-        }
-        const authority = Option.match(installedSubjectAuthority, {
-          onNone: () => {
-            const fromEnvironment = currentPricingDecisionCustomerContextSubjectAuthorityFromEnvironment(
-              scope.correlationId,
-              compositionRevision,
-            );
-            return Option.match(gatewayIssuer, {
-              onNone: () => fromEnvironment,
-              onSome: (issuer) =>
-                fromEnvironment.pipe(Effect.provideService(CurrentPricingDecisionCustomerContextGatewayIssuer, issuer)),
-            });
-          },
-          onSome: Effect.succeed,
-        });
-        return Effect.all(
-          {
-            authority,
-            pricingOwnerFinalFence: pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope(
-              transaction,
-              scope,
-              compositionRevision,
-            ),
-            source: currentPricingDecisionWholeEvaluationForScope(
-              transaction,
-              scope,
-              compositionRevision,
-              manageQuotationRequirements,
-            ),
-          },
-          { concurrency: 3 },
-        ).pipe(
-          Effect.map(({ authority: subjectAuthority, pricingOwnerFinalFence, source }) =>
-            makeFreshCurrentResolver({
-              compositionRevision,
-              evaluationFactory,
-              legalEntityId,
-              pricingOwnerFinalFence,
-              requirements: manageQuotationRequirements,
-              scope,
-              source,
-              subjectAuthority: {
-                verify: (input) =>
-                  verifyPricingSubjectForRequirement(manageQuotationRequirements.purchaseContext, input).pipe(
-                    Effect.provideService(CurrentPricingDecisionSubjectAuthority, subjectAuthority),
-                  ),
-              },
-            }),
-          ),
-        );
-      },
+      forScope: (transaction, scope, compositionRevision) =>
+        freshCurrentResolverForScope(
+          installation,
+          manageQuotationRequirements,
+          transaction,
+          scope,
+          compositionRevision,
+        ),
     } satisfies ManageQuotationFreshCurrentAuthorityService;
   }),
 );

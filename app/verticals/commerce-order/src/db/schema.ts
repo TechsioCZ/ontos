@@ -45,6 +45,33 @@ const scopeColumns = () => ({
   tenantId: uuid('tenant_id').notNull(),
 });
 
+/** One namespace for the public review ref and Cart's canonical submission ref.
+ * Only the canonical row holds the frozen intent and serializes closure with first preparation. */
+export const orderSubmissions = commerceOrderSchema.table.withRLS(
+  'order_submissions',
+  {
+    ...scopeColumns(),
+    cartId: text('cart_id'),
+    intent: jsonb('intent').$type<Schema.Json>(),
+    receivedAt: timestamp('received_at', { withTimezone: true }).defaultNow().notNull(),
+    receivedBy: text('received_by').notNull(),
+    reference: text('reference').notNull(),
+    stoppedBy: text('stopped_by'),
+    submissionId: text('submission_id').notNull(),
+  },
+  (table) => [
+    unique('order_submission_reference_uk').on(table.tenantId, table.legalEntityId, table.reference),
+    unique('order_submission_cart_uk').on(table.tenantId, table.legalEntityId, table.cartId),
+    check(
+      'order_submission_shape_ck',
+      sql`case when ${table.reference} = ${table.submissionId}
+      then ${table.cartId} is not null and ${table.intent} is not null
+      else ${table.cartId} is null and ${table.intent} is null and ${table.stoppedBy} is null end`,
+    ),
+    ...tenantLegalEntityRlsPolicies('order_submission', table.tenantId, table.legalEntityId),
+  ],
+);
+
 /** The exact accepted snapshot is append-only; mutable attempts never rewrite it. */
 export const acceptanceBundles = commerceOrderSchema.table.withRLS(
   'acceptance_bundles',
@@ -341,6 +368,7 @@ export const COMMERCE_ORDER_TABLES = [
   orderNumberSequences,
   orderCancellations,
   orderInvoices,
+  orderSubmissions,
 ] as const;
 export const COMMERCE_ORDER_TABLE_INVENTORY = [
   'gateway_assertion_redemptions',
@@ -353,6 +381,7 @@ export const COMMERCE_ORDER_TABLE_INVENTORY = [
   'order_number_sequences',
   'order_cancellations',
   'order_invoices',
+  'order_submissions',
 ] as const;
 export const commerceOrderRelations = defineRelations({
   acceptanceBundles,
@@ -365,5 +394,6 @@ export const commerceOrderRelations = defineRelations({
   orderCancellations,
   orderInvoices,
   orderNumberSequences,
+  orderSubmissions,
 });
 export { orderCancellations } from './order-cancellations.ts';

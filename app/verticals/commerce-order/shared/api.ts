@@ -9,7 +9,6 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-e
 
 // <generated-governed-http-api-imports>
 import { AcceptedOrdersApi } from './apis/accepted-orders.ts';
-import { OrderSummariesApi } from './apis/order-summaries.ts';
 import { BuyerInvoicesApi } from '@app/commerce-order-contracts/buyer-invoices';
 import { CancelOrderCommitmentActionApi } from './apis/cancel-order-commitment-action.ts';
 import { CommitOrderActionApi } from './apis/commit-order-action.ts';
@@ -21,9 +20,11 @@ import { MarketAffectedUseApi } from '@app/commerce-order-contracts/market-affec
 import { OrderCommitmentStateApi } from './apis/order-commitment-state.ts';
 import { OrderDetailApi } from './apis/order-detail.ts';
 import { OrderFinalizationWorkApi } from './apis/order-finalization-work.ts';
+import { OrderSummariesApi } from './apis/order-summaries.ts';
 import { PreparedOrderApprovalBindingApi } from '@app/commerce-order-contracts/prepared-order-approval-binding';
 import { PreparedOrderPricingBindingApi } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
 import { PrepareOrderCommitmentActionApi } from './apis/prepare-order-commitment-action.ts';
+import { ReceiveOrderSubmissionActionApi } from './apis/receive-order-submission-action.ts';
 import { ReconcileOrderApprovalActionApi } from './apis/reconcile-order-approval-action.ts';
 import { RecordOrderProofSetActionApi } from './apis/record-order-proof-set-action.ts';
 import { RecordPrecommitFailureActionApi } from './apis/record-precommit-failure-action.ts';
@@ -56,7 +57,6 @@ export const commerceOrderApi = HttpApi.make('CommerceOrderApi')
   .addHttpApi(commerceOrderFoundationApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(AcceptedOrdersApi)
-  .addHttpApi(OrderSummariesApi)
   .addHttpApi(BuyerInvoicesApi)
   .addHttpApi(CancelOrderCommitmentActionApi)
   .addHttpApi(CommitOrderActionApi)
@@ -68,9 +68,11 @@ export const commerceOrderApi = HttpApi.make('CommerceOrderApi')
   .addHttpApi(OrderCommitmentStateApi)
   .addHttpApi(OrderDetailApi)
   .addHttpApi(OrderFinalizationWorkApi)
+  .addHttpApi(OrderSummariesApi)
   .addHttpApi(PreparedOrderApprovalBindingApi)
   .addHttpApi(PreparedOrderPricingBindingApi)
   .addHttpApi(PrepareOrderCommitmentActionApi)
+  .addHttpApi(ReceiveOrderSubmissionActionApi)
   .addHttpApi(ReconcileOrderApprovalActionApi)
   .addHttpApi(RecordOrderProofSetActionApi)
   .addHttpApi(RecordPrecommitFailureActionApi)

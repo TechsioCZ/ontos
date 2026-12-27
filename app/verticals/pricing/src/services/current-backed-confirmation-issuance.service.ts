@@ -270,10 +270,11 @@ const expiresAtFor = (
  * Current-backed issuance only. Quotation-backed issuance, renewal, persistence, and Order commit
  * verification are separate paths. Once issued, ordinary source changes do not revoke this proof.
  */
-export const makePricingCurrentBackedConfirmationIssuanceService = (
-  dependencies: PricingCurrentBackedConfirmationIssuanceDependencies,
-): PricingCurrentBackedConfirmationIssuanceService => ({
-  issue: Effect.fn('PricingCurrentBackedConfirmationIssuance.issue')(function* issueCurrentBackedConfirmation(input) {
+export const issueCurrentBackedConfirmation = Effect.fn('PricingCurrentBackedConfirmationIssuance.issue')(
+  function* issueCurrentBacked(
+    input: Parameters<PricingCurrentBackedConfirmationIssuanceService['issue']>[0],
+    dependencies: PricingCurrentBackedConfirmationIssuanceDependencies,
+  ): Effect.fn.Return<PricingCommitmentConfirmationIssuanceOutcome> {
     const requestOption = Schema.decodeUnknownOption(PricingCurrentBackedConfirmationIssuanceRequestSchema, {
       onExcessProperty: 'error',
     })(input);
@@ -423,5 +424,11 @@ export const makePricingCurrentBackedConfirmationIssuanceService = (
     return Option.isSome(confirmationOption)
       ? { _tag: 'ISSUED', confirmation: confirmationOption.value }
       : sourceUnverifiable('The owner could not mint a valid immutable Pricing Confirmation');
-  }),
+  },
+);
+
+export const makePricingCurrentBackedConfirmationIssuanceService = (
+  dependencies: PricingCurrentBackedConfirmationIssuanceDependencies,
+): PricingCurrentBackedConfirmationIssuanceService => ({
+  issue: (input) => issueCurrentBackedConfirmation(input, dependencies),
 });

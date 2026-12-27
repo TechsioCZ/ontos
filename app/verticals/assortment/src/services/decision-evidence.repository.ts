@@ -32,6 +32,7 @@ import {
 import type { AssortmentOwnerEvidencePort, AssortmentOwnerFailure } from '../../shared/domain/ports/owner-evidence.ts';
 import { readAssortmentDecisionSetV1 } from './decision-set-reader.ts';
 import { AssortmentPurchaseDecisionSets, makeAssortmentPurchaseDecisionSource } from './purchase-decision-source.ts';
+import type { AssortmentPurchaseSourceContext } from './purchase-decision-source.ts';
 import { verifyPurchaseDecisionEvidence } from './purchase-evidence-verification.ts';
 import { assortmentDecisionMatchesRequest } from '../../shared/domain/decision-evidence.ts';
 import { assortmentMeaningFingerprint } from './policy-administration.service.ts';
@@ -472,6 +473,15 @@ const decisionSetsForTransaction = (transaction: ScopedTransactionExecutor) =>
       ),
   });
 
+/** The PURCHASE source's environment in one transaction: Assortment's own decision sets and the owner evidence given. */
+export const assortmentPurchaseSourceContextForTransaction = (
+  transaction: ScopedTransactionExecutor,
+  ownerEvidence: AssortmentOwnerEvidencePort = makeUnavailableAssortmentOwnerEvidencePort(),
+): AssortmentPurchaseSourceContext =>
+  Context.make(AssortmentOwnerEvidence, ownerEvidence).pipe(
+    Context.add(AssortmentPurchaseDecisionSets, decisionSetsForTransaction(transaction)),
+  );
+
 /**
  * The generic Assortment decision evaluation of one governed execution. PURCHASE is decided by the live source over
  * Assortment's own decision sets and the owner evidence given. Until every owner's evidence can be asked in this
@@ -485,9 +495,7 @@ export const assortmentDecisionEvaluationForScope = (
   makeAssortmentDecisionEvaluation({
     evidenceStore: assortmentDecisionEvidenceRepositoryForScope(transaction, scope),
     source: makeAssortmentPurchaseDecisionSource(
-      Context.make(AssortmentOwnerEvidence, ownerEvidence).pipe(
-        Context.add(AssortmentPurchaseDecisionSets, decisionSetsForTransaction(transaction)),
-      ),
+      assortmentPurchaseSourceContextForTransaction(transaction, ownerEvidence),
     ),
   });
 
@@ -511,11 +519,7 @@ export const assortmentPurchaseEvidenceAnswerForScope = (
     }).pipe(Effect.mapError(unavailable));
     const stored = yield* assortmentDecisionEvidenceRepositoryForScope(transaction, scope).resolve(reference);
     return yield* verifyPurchaseDecisionEvidence(evidenceId, stored).pipe(
-      Effect.provideContext(
-        Context.make(AssortmentOwnerEvidence, ownerEvidence).pipe(
-          Context.add(AssortmentPurchaseDecisionSets, decisionSetsForTransaction(transaction)),
-        ),
-      ),
+      Effect.provideContext(assortmentPurchaseSourceContextForTransaction(transaction, ownerEvidence)),
     );
   });
 

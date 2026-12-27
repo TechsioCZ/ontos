@@ -1,3 +1,5 @@
+import { ReceiveOrderSubmissionPayloadSchema } from '../../shared/actions/receive-order-submission.ts';
+import { receiveOrderSubmissionAction } from '../../src/actions/receive-order-submission.action.ts';
 import { loadDatabaseConnectionPair, makeActiveApplicationCompositionService } from '@app/core-runtime';
 import { CoreSearchStaffWriters, CORE_SEARCH_STAFF_NO_EPOCH } from '@app/core-runtime/search/foundation/contracts';
 import {
@@ -49,7 +51,7 @@ import { orderAuthorizationOverlay } from '../../src/services/order-authorizatio
 import { ApprovalOwnerGateway } from '../../src/services/approval-owner-gateway.ts';
 import { commerceOrderStaffSearchDeployment } from '../../src/staff-search.registrations.ts';
 import { commerceOrderRegistration } from '../../vertical.registration.ts';
-import { directOrderInput } from '../support/direct-order.ts';
+import { directOrderInput, submissionFor } from '../support/direct-order.ts';
 import { actor, uuid } from '../support/direct-order-database.ts';
 import { makeOrderSnapshot } from '../support/order-composition.ts';
 import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
@@ -74,7 +76,7 @@ const denied = (reason: string) => ({
   reasons: expect.arrayContaining([reason]),
 });
 
-// The simulated Gate uses the same principal as its verified actor. Only a human subject can
+// Gateway v3 keeps the calling module and the rights holder distinct. Only a human subject can
 // exercise Core grants. The service control must fail even when the fixture supplies cells.
 // The grants are fixed witnesses. The principal lookup, access decision and runtime fences are Core's.
 const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scenario: 'card' | 'NET' | 'service') {
@@ -90,7 +92,7 @@ const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scena
   const executor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
   const owner = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
   const principal = verifiedScope(
-    { legalEntityId: yield* uuid, principalId: actor.principalId, tenantId: tenant },
+    { legalEntityId: yield* uuid, tenantId: tenant },
     { actor, revision: snapshot.composition.revision },
   );
   const { authBindingId, authenticationNamespaceId, principalId, tenantId } = principal;
@@ -160,8 +162,19 @@ const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scena
   const preparePayload = yield* Schema.encodeEffect(Schema.toCodecJson(PrepareDirectSchema))(prepare);
   const proofs = yield* Schema.encodeEffect(Schema.toCodecJson(DirectProofsSchema))(commit.proofs);
   const encodeCommit = Schema.encodeEffect(Schema.toCodecJson(CommitDirectSchema));
+  const submission = yield* submissionFor(prepare.bundle);
   const seed = (runner: typeof actions) =>
     Effect.gen(function* prepareAndRecord() {
+      yield* granted([
+        'commerce.order.order-submission.receive',
+        'commerce.order.order-submission.confirmed-amounts',
+      ]).runAction({
+        payload: yield* Schema.encodeEffect(Schema.toCodecJson(ReceiveOrderSubmissionPayloadSchema))(submission),
+        principal,
+        registration: receiveOrderSubmissionAction,
+        savedReply: 'answer',
+        transport: transport('receive'),
+      });
       yield* runner.runAction({
         payload: preparePayload,
         principal,
@@ -196,6 +209,24 @@ const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scena
       registration: orderCommitmentStateRead,
       transport: { correlationId: 'recover' },
     });
+  const recoverSubmission = (reference: string, continuityId: string) =>
+    reads.runRead({
+      input: {
+        submission: {
+          buyer: submission.submission.intent.buyer,
+          cartId: prepare.bundle.purchase.cartId,
+          cartRevision: prepare.bundle.purchase.cartRevision,
+          continuityId,
+          legalEntityId,
+          reference,
+          storefrontId: prepare.bundle.purchase.storefrontId,
+          tenantId,
+        },
+      },
+      principal,
+      registration: orderCommitmentStateRead,
+      transport: { correlationId: 'recover-submission' },
+    });
   const provision = Effect.gen(function* provision() {
     yield* owner.transaction((tx) => provisionOntosSearchStaffCorpus(tx, { moduleKey, registrations, tenantId }));
     const scope = yield* staffFirstBuildScope(moduleKey, principalId, tenantId);
@@ -217,7 +248,7 @@ const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scena
       appId === undefined
         ? { revision: snapshot.composition.revision }
         : {
-            actor: moduleActor(appId, principalId),
+            actor: moduleActor(appId),
             revision: snapshot.composition.revision,
           },
     );
@@ -234,6 +265,7 @@ const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scena
     principal,
     provision,
     recover,
+    recoverSubmission,
     seed,
   };
 });
@@ -256,8 +288,10 @@ it.live('refuses a service subject even when given the same purchase cells', () 
 
 it.live('commits a guest Order, staff entry, event and outbox atomically and recovers one receipt across retries', () =>
   Effect.gen(function* guestAcceptance() {
-    const { accept, actions, admin, commit, prepare, principal, provision, recover, seed } =
+    const { accept, actions, admin, commit, prepare, principal, provision, recover, recoverSubmission, seed } =
       yield* orderFixture('card');
+    const alias = (yield* submissionFor(prepare.bundle)).submission.reviewId;
+    expect(yield* recoverSubmission(alias, commit.binding.continuityId)).toEqual({ status: 'UNKNOWN' });
     yield* seed(actions);
     const { continuityId, legalEntityId, tenantId } = commit.binding;
     const empty = Effect.gen(function* noAcceptance() {
@@ -300,6 +334,10 @@ it.live('commits a guest Order, staff entry, event and outbox atomically and rec
     expect(original).toHaveLength(1);
     expect(yield* Effect.flip(accept('outbox-failure'))).toMatchObject({ code: 'action_permission_denied' });
     expect(yield* Effect.flip(accept('outbox-failure', 2))).toMatchObject({ code: 'action_request_hash_conflict' });
+    expect(yield* recoverSubmission(alias, 'other-guest')).toEqual({ status: 'UNKNOWN' });
+    const visible = { orderNumber: receipt.orderNumber, status: 'ACCEPTED' };
+    expect(yield* recoverSubmission(alias, continuityId)).toEqual(visible);
+    expect(yield* recoverSubmission(commit.binding.submissionId, continuityId)).toEqual(visible);
     expect(yield* recover('other-guest')).toEqual({ status: 'UNKNOWN' });
     expect(yield* recover(continuityId)).toEqual(receipt);
     expect(yield* accept('again')).toEqual(receipt);
@@ -372,6 +410,17 @@ it.live('commits a guest Order, staff entry, event and outbox atomically and rec
           kind: 'result',
         },
         idempotency_key: 'proofs',
+      },
+      {
+        committed_reply_json: {
+          encoded: {
+            orderCommitmentTime: prepare.bundle.orderCommitmentTime,
+            status: 'RECEIVED',
+            submissionId: prepare.binding.submissionId,
+          },
+          kind: 'result',
+        },
+        idempotency_key: 'receive',
       },
     ]);
     const audit = yield* admin`select principal_id, tenant_id, legal_entity_id, evidence_json from core.audit_events

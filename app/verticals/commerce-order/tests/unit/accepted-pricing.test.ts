@@ -300,3 +300,81 @@ it('binds prepared pricing to the exact market, channel and configured choices',
     expect(match([changed, { ...finish, definition: changed.definition }])).toBeUndefined();
   }
 });
+
+it('binds prepared pricing to the exact package content, set composition, quantity and unit', () => {
+  const { bundle } = quotedOrder();
+  const { preparedPricing, purchase } = bundle;
+  const [line] = purchase.lines;
+  const [item] = preparedPricing.purchase.lines;
+  if (!item) {
+    throw new Error('Expected a quoted line');
+  }
+  const packageId = '44444444-4444-4444-8444-444444444444';
+  const setId = '55555555-5555-4555-8555-555555555555';
+  const owned = (resourceType: string, resourceId: string) => ({
+    ...item.selection.productRef,
+    resourceId,
+    resourceType,
+  });
+  const frozen = Schema.decodeUnknownSync(PreparedPricingSchema)({
+    ...preparedPricing,
+    purchase: {
+      ...preparedPricing.purchase,
+      lines: [
+        {
+          ...item,
+          selection: {
+            ...item.selection,
+            packageOption: {
+              contentRevision: { resourceRef: owned('commerce.catalog.package-definition', packageId), revision: 3 },
+              optionRef: owned('commerce.catalog.package-definition', packageId),
+            },
+            setComposition: { resourceRef: owned('commerce.catalog.set-composition', setId), revision: 4 },
+          },
+        },
+      ],
+    },
+  });
+  const catalog = <K extends string>(kind: K, id: string, revision: number) => ({
+    ...line.product,
+    id,
+    kind,
+    revision,
+  });
+  const packageOption = {
+    content: catalog('PackageContent', 'content-1', 3),
+    option: catalog('PackageOption', packageId, 2),
+    quantity: '10',
+    unit: 'pcs',
+  };
+  const component = {
+    membership: line.membership,
+    product: line.product,
+    quantity: '1',
+    unit: line.unit,
+    variant: line.variant,
+  };
+  const set = { components: [component], composition: catalog('SetComposition', setId, 4) };
+  const unpacked = { ...line, set };
+  const packed = { ...unpacked, packageOption };
+  const match = (selected: typeof unpacked & Partial<Pick<typeof packed, 'packageOption'>>) =>
+    preparedPricingOf({
+      ...bundle,
+      preparedPricing: frozen,
+      purchase: Schema.decodeUnknownSync(Schema.toType(AcceptedPurchaseSchema))({ ...purchase, lines: [selected] }),
+    });
+  expect(match(packed)).toBe(frozen);
+  for (const selected of [
+    // A new Catalog content revision (10 -> 8 pieces) is not the confirmed package.
+    { ...packed, packageOption: { ...packageOption, content: { ...packageOption.content, revision: 2 } } },
+    { ...packed, packageOption: { ...packageOption, option: { ...packageOption.option, id: 'other' } } },
+    // Loose pieces are not the confirmed package, and a later Set composition is not the pinned one.
+    unpacked,
+    { ...packed, set: { ...set, composition: { ...set.composition, revision: 5 } } },
+    { ...packed, set: { ...set, composition: { ...set.composition, id: 'other' } } },
+    { ...packed, quantity: '2' },
+    { ...packed, unit: 'other' },
+  ]) {
+    expect(match(selected)).toBeUndefined();
+  }
+});

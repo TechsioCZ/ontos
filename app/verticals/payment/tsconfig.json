@@ -27,6 +27,9 @@
       "path": "../commerce-customer-context"
     },
     {
+      "path": "../../packages/commerce-order-contracts"
+    },
+    {
       "path": "../../packages/core-runtime"
     },
     {

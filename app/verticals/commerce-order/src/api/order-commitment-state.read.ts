@@ -21,8 +21,9 @@ const orderCommitmentStateEntrypoint = defineTenantModuleEntrypoint({
 export const orderCommitmentStateRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-order'],
-      reason: 'The Order Gate must hold the subject rights for this purchase and seller.',
+      callers: ['commerce-order', 'payment'],
+      reason:
+        'The Order Gate, and Payment for failed-commitment compensation, must hold the subject rights for this purchase and seller.',
       subject: 'rights',
     },
     accessDeclaration: {

@@ -27,6 +27,7 @@ import type {
   AssortmentTrustedCommerceContext,
 } from '../../shared/domain/decision-contracts.ts';
 import { constructAssortmentSuccessfulAttemptEvidence } from '../../shared/domain/decision-evidence.ts';
+import type { AssortmentSuccessfulAttemptDecisionEvidence } from '../../shared/domain/decision-evidence.ts';
 import {
   ASSORTMENT_ORDINARY_CANDIDATE_SET,
   AssortmentApplicableBoundaryQueryV1Schema,
@@ -44,6 +45,7 @@ import {
   AssortmentOrdinaryResolutionInputSchema,
   resolveAssortmentOrdinary,
 } from '../../shared/domain/ordinary-resolution.ts';
+import type { AssortmentOrdinaryResolutionInput } from '../../shared/domain/ordinary-resolution.ts';
 import { assortmentPurchaseConstituentRequest } from '../../shared/domain/ports/decision-evaluation.ts';
 import type {
   AssortmentDecisionSourcePort,
@@ -388,20 +390,31 @@ const boundaryStage = Effect.fn('AssortmentPurchaseSource.boundaryStage')(functi
   return { boundaryPath: Option.some(resolution), classification };
 });
 
+/** A decision and, when ordinary resolution decided it, the exact input that resolution was given. */
+interface Built {
+  readonly decision: AssortmentGovernedDecision;
+  readonly ordinaryInput: Option.Option<AssortmentOrdinaryResolutionInput>;
+}
+
+const withoutOrdinaryInput = (decision: AssortmentGovernedDecision): Built => ({
+  decision,
+  ordinaryInput: Option.none(),
+});
+
 /**
  * One constituent through Boundary then ordinary resolution. Only a proven outcome is ELIGIBLE or INELIGIBLE: a missing,
  * conflicting or unprovable rule set, membership, classification or proof is INDETERMINATE, never an allow by default.
  */
 const buildDecision = Effect.fn('AssortmentPurchaseSource.buildDecision')(function* buildDecision(
   attempt: Attempt,
-): Effect.fn.Return<AssortmentGovernedDecision, AssortmentOwnerFailure, PurchaseEnvironment> {
+): Effect.fn.Return<Built, AssortmentOwnerFailure, PurchaseEnvironment> {
   const { constituent, queries, request } = attempt;
   const ownerEvidence = yield* AssortmentOwnerEvidence;
   const sets = yield* AssortmentPurchaseDecisionSets;
   const { trustedContext } = request;
   const boundary = yield* boundaryStage(attempt);
   if ('decision' in boundary) {
-    return boundary.decision;
+    return withoutOrdinaryInput(boundary.decision);
   }
   const { boundaryPath } = boundary;
   let { classification } = boundary;
@@ -443,21 +456,20 @@ const buildDecision = Effect.fn('AssortmentPurchaseSource.buildDecision')(functi
     onNone: () => withClassification,
     onSome: (found) => ({ ...withClassification, memberships: found }),
   });
-  const resolution = resolveAssortmentOrdinary(
-    yield* decode(Schema.toType(AssortmentOrdinaryResolutionInputSchema), input),
-  );
+  const ordinaryInput = yield* decode(Schema.toType(AssortmentOrdinaryResolutionInputSchema), input);
+  const resolution = resolveAssortmentOrdinary(ordinaryInput);
   if (resolution.kind === 'INDETERMINATE') {
-    return indeterminate(cannotVerify());
+    return withoutOrdinaryInput(indeterminate(cannotVerify()));
   }
   if (resolution.kind === 'MISSING_CONFIGURATION' || resolution.kind === 'CONFIGURATION_CONFLICT') {
-    return indeterminate(resolution.failure);
+    return withoutOrdinaryInput(indeterminate(resolution.failure));
   }
   const { candidates } = resolution.evidence;
   // A group Candidate that did not match (a DENY for a group the customer is not in) still rests on the membership
   // proof: the proof must stay in the evidence so revalidation re-asks it, whatever the participating Candidates are.
   const groupAudience = set.candidates.some(({ audience }) => audience.kind === 'COMMERCE_CUSTOMER_GROUP');
   const classified = classificationParts(classification);
-  return yield* decided(resolution.outcome, attempt, {
+  const decision = yield* decided(resolution.outcome, attempt, {
     boundaryPath,
     candidates: Option.some(candidates),
     factCurrentness: [...participatingFacts(candidates, set), ...classified.currentness],
@@ -471,6 +483,7 @@ const buildDecision = Effect.fn('AssortmentPurchaseSource.buildDecision')(functi
       ...classified.completeness,
     ],
   });
+  return { decision, ordinaryInput: Option.some(ordinaryInput) } satisfies Built;
 });
 
 /**
@@ -564,6 +577,11 @@ export const revalidationRequests = (
   };
 };
 
+/** One constituent's decision and the ordinary input of the attempt that was published, if one was. */
+interface DecidedConstituent extends Built {
+  readonly constituent: AssortmentPurchaseConstituent;
+}
+
 /** One constituent's attempt: built, then rebuilt only while a proof under it changes, up to the attempt limit. */
 const decideConstituent = Effect.fn('AssortmentPurchaseSource.decideConstituent')(function* decideConstituent(
   request: AssortmentPurchaseRequest,
@@ -576,13 +594,16 @@ const decideConstituent = Effect.fn('AssortmentPurchaseSource.decideConstituent'
   const environment = yield* Effect.context<PurchaseEnvironment>();
   const { productRef } = constituent.catalogSelection;
   const { tenantId } = request.trustedContext;
+  // Every built attempt in order: the published decision is the one of the attempt number revalidation reports.
+  const builtAttempts: Built[] = [];
   const result = yield* revalidateAssortmentAttempt({
     buildAttempt: Effect.fn('AssortmentPurchaseSource.attempt')(function* attempt() {
-      const decision = yield* buildDecision({ constituent, queries, request }).pipe(Effect.provideContext(environment));
-      const { evidence } = decision;
+      const built = yield* buildDecision({ constituent, queries, request }).pipe(Effect.provideContext(environment));
+      builtAttempts.push(built);
+      const { decision } = built;
       const attempted = {
         decision,
-        ...revalidationRequests(request, productRef, evidence),
+        ...revalidationRequests(request, productRef, decision.evidence),
       } satisfies AssortmentRevalidationAttempt;
       // A Set's root also re-asks its pinned composition: a changed composition discards the attempt.
       return composition === undefined
@@ -596,7 +617,12 @@ const decideConstituent = Effect.fn('AssortmentPurchaseSource.decideConstituent'
     maxAttempts: PURCHASE_REVALIDATION_ATTEMPTS,
     ownerEvidence,
   }).pipe(Effect.mapError(cannotVerify));
-  return result.decision;
+  const published = result.kind === 'PUBLISHED' ? builtAttempts[result.attempts - 1] : undefined;
+  return {
+    constituent,
+    decision: result.decision,
+    ordinaryInput: published?.decision === result.decision ? published.ordinaryInput : Option.none(),
+  } satisfies DecidedConstituent;
 });
 
 const ownedConstituent = (
@@ -608,17 +634,44 @@ const ownedConstituent = (
   request: assortmentPurchaseConstituentRequest(request, constituent),
 });
 
+/**
+ * One Current PURCHASE decision as its owner made it: the owned decision, the successful-attempt evidence it was
+ * accepted as (absent when INDETERMINATE), and the ordinary input of every constituent ordinary resolution decided.
+ */
+export interface AssortmentCurrentPurchaseDecision {
+  readonly accepted: Option.Option<AssortmentSuccessfulAttemptDecisionEvidence>;
+  readonly ordinaryInputs: readonly Readonly<{
+    readonly constituent: AssortmentPurchaseConstituent;
+    readonly ordinaryInput: AssortmentOrdinaryResolutionInput;
+  }>[];
+  readonly owned: AssortmentOwnedPurchaseDecision;
+}
+
+const ordinaryInputsOf = (
+  constituents: readonly DecidedConstituent[],
+): AssortmentCurrentPurchaseDecision['ordinaryInputs'] =>
+  constituents.flatMap(({ constituent, ordinaryInput }) =>
+    Option.match(ordinaryInput, {
+      onNone: () => [],
+      onSome: (input) => [{ constituent, ordinaryInput: input }],
+    }),
+  );
+
 /** A decision an owner could not complete has no evidence; it is still immutable and still an outcome, INDETERMINATE. */
 const indeterminateOwned = (
   request: AssortmentPurchaseRequest,
   decision: Extract<AssortmentGovernedDecision, { outcome: 'INDETERMINATE' }>,
-): AssortmentOwnedPurchaseDecision =>
-  deepFreeze({ constituents: [], decision, request, safeReasonCode: decision.failure.safeReasonCode });
+): AssortmentCurrentPurchaseDecision => ({
+  accepted: Option.none(),
+  ordinaryInputs: [],
+  owned: deepFreeze({ constituents: [], decision, request, safeReasonCode: decision.failure.safeReasonCode }),
+});
 
 const resolveSingle = Effect.fn('AssortmentPurchaseSource.resolveSingle')(function* resolveSingle(
   request: AssortmentPurchaseRequest,
 ) {
-  const decision = yield* decideConstituent(request, request.constituent);
+  const single = yield* decideConstituent(request, request.constituent);
+  const { decision } = single;
   if (decision.outcome === 'INDETERMINATE') {
     return indeterminateOwned(request, decision);
   }
@@ -626,13 +679,15 @@ const resolveSingle = Effect.fn('AssortmentPurchaseSource.resolveSingle')(functi
     Effect.mapError(cannotVerify),
   );
   return {
-    constituents: [{ constituent: request.constituent, decision: accepted.decision, request }],
-    decision: accepted.decision,
-    request,
-  } satisfies AssortmentOwnedPurchaseDecision;
+    accepted: Option.some(accepted),
+    ordinaryInputs: ordinaryInputsOf([single]),
+    owned: {
+      constituents: [{ constituent: request.constituent, decision: accepted.decision, request }],
+      decision: accepted.decision,
+      request,
+    },
+  } satisfies AssortmentCurrentPurchaseDecision;
 });
-
-type Evaluated = readonly (readonly [AssortmentPurchaseConstituent, AssortmentGovernedDecision])[];
 
 /**
  * A pinned Set: the Set itself and every required component, each its own PURCHASE in this one context, composed by
@@ -656,9 +711,9 @@ const resolveSet = Effect.fn('AssortmentPurchaseSource.resolveSet')(function* re
   }
   const evaluated = yield* Effect.reduce(
     constituentsFrom(request, composition),
-    (): Evaluated => [],
+    (): readonly DecidedConstituent[] => [],
     (done, constituent) =>
-      done.some(([, decision]) => decision.outcome === 'INELIGIBLE')
+      done.some(({ decision }) => decision.outcome === 'INELIGIBLE')
         ? Effect.succeed(done)
         : decideConstituent(
             request,
@@ -666,11 +721,11 @@ const resolveSet = Effect.fn('AssortmentPurchaseSource.resolveSet')(function* re
             selectionEquivalence(constituent.catalogSelection, request.constituent.catalogSelection)
               ? composition
               : undefined,
-          ).pipe(Effect.map((decision): Evaluated => [...done, [constituent, decision]])),
+          ).pipe(Effect.map((next): readonly DecidedConstituent[] => [...done, next])),
   );
   const resolution = resolveAssortmentSetPurchase({ composition, request }, (asked) => {
-    const found = evaluated.find(([constituent]) => constituentEquivalence(constituent, asked.constituent));
-    return found === undefined ? indeterminate(cannotVerify()) : found[1];
+    const found = evaluated.find(({ constituent }) => constituentEquivalence(constituent, asked.constituent));
+    return found === undefined ? indeterminate(cannotVerify()) : found.decision;
   });
   if (resolution.kind === 'INDETERMINATE') {
     const reason = resolution.reason === 'CONSTITUENT_INDETERMINATE' ? undefined : resolution.reason;
@@ -692,10 +747,29 @@ const resolveSet = Effect.fn('AssortmentPurchaseSource.resolveSet')(function* re
     setResolution: resolution,
   }).pipe(Effect.mapError(cannotVerify));
   return {
-    constituents: resolution.evidence.evaluated.map((item) => ownedConstituent(request, item)),
-    decision: accepted.decision,
-    request,
-  } satisfies AssortmentOwnedPurchaseDecision;
+    accepted: Option.some(accepted),
+    ordinaryInputs: ordinaryInputsOf(evaluated),
+    owned: {
+      constituents: resolution.evidence.evaluated.map((item) => ownedConstituent(request, item)),
+      decision: accepted.decision,
+      request,
+    },
+  } satisfies AssortmentCurrentPurchaseDecision;
+});
+
+/**
+ * Assortment's own Current PURCHASE decision of a canonical request whose trusted context is already established: the
+ * subject and the Selection are asked of their owners, then the Selection is decided simply or as its pinned Set.
+ */
+export const decideAssortmentPurchaseNow = Effect.fn('AssortmentPurchaseSource.decideNow')(function* decideNow(
+  request: AssortmentPurchaseRequest,
+) {
+  yield* establishSubject(request.subject, request.trustedContext.tenantId);
+  // The kind (simple or Set) is the confirmed one's: a Set offered as atomic must not skip its components.
+  yield* confirmSelection(request.constituent.catalogSelection, request.trustedContext.tenantId);
+  return yield* request.constituent.catalogSelection.variantKind === 'SET'
+    ? resolveSet(request)
+    : resolveSingle(request);
 });
 
 const canonicalRequest = Effect.fn('AssortmentPurchaseSource.canonicalRequest')(function* canonicalRequest(
@@ -734,12 +808,8 @@ export const makeAssortmentPurchaseDecisionSource = (
 ): AssortmentDecisionSourcePort => ({
   resolvePurchase: Effect.fn('AssortmentPurchaseSource.resolvePurchase')(function* resolvePurchase(evaluation, scope) {
     const request = yield* canonicalRequest(evaluation, scope);
-    yield* establishSubject(request.subject, request.trustedContext.tenantId);
-    // The kind (simple or Set) is the confirmed one's: a Set offered as atomic must not skip its components.
-    yield* confirmSelection(request.constituent.catalogSelection, request.trustedContext.tenantId);
-    return yield* request.constituent.catalogSelection.variantKind === 'SET'
-      ? resolveSet(request)
-      : resolveSingle(request);
+    const current = yield* decideAssortmentPurchaseNow(request);
+    return current.owned;
   }, Effect.provideContext(environment)),
   resolveVisibility: () => Effect.fail(cannotVerify()),
 });

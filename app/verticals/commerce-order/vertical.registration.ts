@@ -5,7 +5,6 @@ import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { commerceOrderManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
 import { acceptedOrdersRead } from './src/api/accepted-orders.read.ts';
-import { orderSummariesRead } from './src/api/order-summaries.read.ts';
 import { buyerInvoicesRead } from './src/api/buyer-invoices.read.ts';
 import { cancelOrderCommitmentAction } from './src/actions/cancel-order-commitment.action.ts';
 import { cancelUnshippedAction } from './src/actions/cancel-unshipped.action.ts';
@@ -16,7 +15,9 @@ import { finalizeOrderWorkWorker } from './src/workers/finalize-order-work.worke
 import { importOrderInvoicesAction } from './src/actions/import-order-invoices.action.ts';
 import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
 import { orderDetailRead } from './src/api/order-detail.read.ts';
+import { orderSummariesRead } from './src/api/order-summaries.read.ts';
 import { prepareOrderCommitmentAction } from './src/actions/prepare-order-commitment.action.ts';
+import { receiveOrderSubmissionAction } from './src/actions/receive-order-submission.action.ts';
 import { reconcileOrderApprovalAction } from './src/actions/reconcile-order-approval.action.ts';
 import { recordOrderProofSetAction } from './src/actions/record-order-proof-set.action.ts';
 import { recordPrecommitFailureAction } from './src/actions/record-precommit-failure.action.ts';
@@ -33,6 +34,7 @@ export const commerceOrderRegistration = defineVerticalRuntimeRegistration({
     completeOrderPreparationAction,
     importOrderInvoicesAction,
     prepareOrderCommitmentAction,
+    receiveOrderSubmissionAction,
     reconcileOrderApprovalAction,
     recordOrderProofSetAction,
     recordPrecommitFailureAction,

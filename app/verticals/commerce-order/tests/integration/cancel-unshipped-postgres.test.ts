@@ -15,7 +15,7 @@ import { makeCancellationService, orderCancellationService } from '../../src/ser
 import { orderDetailRows, orderStaffRecordsOf } from '../../src/services/order-staff-records.ts';
 import { commercialScenario } from '../support/accepted-commercial.ts';
 import { acceptedPricing } from '../support/accepted-pricing.ts';
-import { directOrderInput } from '../support/direct-order.ts';
+import { directOrderInput, submissionFor } from '../support/direct-order.ts';
 import { inScope, orderRecordsLayer } from '../support/order-records-database.ts';
 import { moduleActor, verifiedScope } from '../support/verified-gateway-scope.ts';
 
@@ -91,11 +91,15 @@ const race = (refresh: boolean) =>
   Effect.gen(function* test() {
     const tenantId = yield* uuid;
     const legalEntityId = yield* uuid;
-    const owner = verifiedScope({ legalEntityId, principalId: actor.principalId, tenantId }, { actor });
+    const owner = verifiedScope({ legalEntityId, tenantId }, { actor });
     const scope = staff(tenantId, legalEntityId);
     const { commit, prepare } = yield* tenUnits(owner);
     const preparationId = yield* uuid;
     const commitmentId = yield* uuid;
+    const submission = yield* submissionFor(prepare.bundle);
+    yield* inScope(owner, (tx) =>
+      directOrderPersistence(tx, { operationId: preparationId, scope: owner }).receive(submission),
+    );
     yield* inScope(owner, (tx) =>
       directOrderPersistence(tx, { operationId: preparationId, scope: owner })
         .prepare(prepare)
