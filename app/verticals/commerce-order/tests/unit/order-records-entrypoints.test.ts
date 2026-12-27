@@ -8,6 +8,7 @@ import { ImportOrderInvoicesPayloadSchema } from '../../shared/actions/import-or
 import { AcceptedOrdersRequestSchema } from '../../shared/apis/accepted-orders.ts';
 import { importOrderInvoicesAction } from '../../src/actions/import-order-invoices.action.ts';
 import { acceptedOrdersRead } from '../../src/api/accepted-orders.read.ts';
+import { orderCommitmentStateRead } from '../../src/api/order-commitment-state.read.ts';
 import { buyerInvoicesRead } from '../../src/api/buyer-invoices.read.ts';
 
 const row = {
@@ -29,10 +30,11 @@ describe('Order records entrypoints', () => {
       'commerce.order.symmy-invoice-import',
     ]);
     expect(acceptedOrdersRead.descriptor.entrypoint.authorization.kind).toBe('protected');
-    // A buyer asks under the Order buyer portal role, whose one capability is this Read's; the owner narrows the
-    // list to the Principal.
     expect(buyerInvoicesRead.descriptor.entrypoint.authorization.kind).toBe('protected');
-    expect(ORDER_BUYER_PORTAL_ROLE.capabilities).toEqual([buyerInvoicesRead.descriptor.accessDeclaration?.key]);
+    expect(ORDER_BUYER_PORTAL_ROLE.capabilities).toEqual([
+      buyerInvoicesRead.descriptor.accessDeclaration?.key,
+      orderCommitmentStateRead.descriptor.accessDeclaration?.key,
+    ]);
     for (const descriptor of [
       acceptedOrdersRead.descriptor,
       buyerInvoicesRead.descriptor,

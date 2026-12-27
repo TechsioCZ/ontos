@@ -19,6 +19,7 @@ export const CART_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
     'commerce.cart.checkout-entry.read',
     'commerce.cart.checkout.run',
     'commerce.cart.current-cart.read',
+    'commerce.cart.direct-submission.read',
     'commerce.cart.guest-cart.adopt',
     'commerce.cart.order-into-cart.repeat',
   ],

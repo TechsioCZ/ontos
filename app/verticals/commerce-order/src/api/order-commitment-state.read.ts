@@ -3,12 +3,11 @@ import { Effect, Option, Schema } from 'effect';
 import {
   defineRead,
   defineTenantModuleEntrypoint,
-  isVerifiedGatewayPrincipalContext,
   readVerifiedGatewayActor,
   ReadHandlerNotFound,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import type { DirectSubmissionRequest } from '@app/commerce-cart-finalization-contracts/direct-submission';
+import { canRecoverSubmission, isPortalSession, storefrontCaller } from '../services/submission-recovery-authority.ts';
 import { callAnswer, declaredCall } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
@@ -44,25 +43,9 @@ type RunContext = ReadRunContext<OrderCommitmentReadServices, typeof orderCommit
 const unknown = readAnswer({ status: 'UNKNOWN' } as const, { resultCount: 0 });
 
 type RecoveryContext = Pick<RunContext, 'transaction' | 'scope' | 'call'>;
-const storefront = 'commerce-storefront-api';
 const isRecovery = Schema.is(OrderRecoveryRequestSchema);
 const isTerminal = Schema.is(OrderTerminalNonCommitRequestSchema);
 const isRecoveryAnswer = Schema.is(DirectSubmissionRecoverySchema);
-const canRecover = (scope: RunContext['scope'], request: DirectSubmissionRequest) => {
-  const actor = readVerifiedGatewayActor(scope);
-  const { holder } = request.scope;
-  return (
-    isVerifiedGatewayPrincipalContext(scope) &&
-    (actor?.appId === 'commerce-order' || actor?.appId === storefront) &&
-    actor.principalId !== scope.principalId &&
-    request.scope.tenantId === scope.tenantId &&
-    request.cartRef.tenantId === scope.tenantId &&
-    request.scope.sellingLegalEntityId === scope.legalEntityId &&
-    request.scope.storefrontId === scope.trustedStorefrontId &&
-    (holder.kind === 'GUEST' || holder.principalId === scope.principalId)
-  );
-};
-
 const wrongOperation = (scope: RunContext['scope'], input: OrderCommitmentStateRequest) => {
   const storefrontWorkload =
     scope.trustedStorefrontId !== undefined &&
@@ -70,7 +53,8 @@ const wrongOperation = (scope: RunContext['scope'], input: OrderCommitmentStateR
     scope.authenticationNamespaceId === STAFF_AUTHENTICATION_NAMESPACE_ID;
   const actor = readVerifiedGatewayActor(scope);
   return (
-    ((storefrontWorkload || actor?.appId === storefront) && !isRecovery(input)) ||
+    ((storefrontWorkload || actor?.appId === storefrontCaller || (actor === undefined && isPortalSession(scope))) &&
+      !isRecovery(input)) ||
     (actor?.appId === 'payment' && !isTerminal(input))
   );
 };
@@ -87,7 +71,7 @@ export const runCommitmentState = Effect.fn('Order.commitmentState')(function* r
     return readAnswer(result, { resultCount: 1 });
   }
   const request = input.recovery;
-  if (!canRecover(scope, request)) {
+  if (request.cartRef.tenantId !== scope.tenantId || !canRecoverSubmission(scope, request.scope)) {
     return unknown;
   }
   const answer = callAnswer(yield* context.call('directSubmission', { ...request, recoveryOnly: true }));
@@ -122,7 +106,7 @@ export const runCommitmentState = Effect.fn('Order.commitmentState')(function* r
 export const orderCommitmentStateRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-order', storefront, 'payment'],
+      callers: ['commerce-order', storefrontCaller, 'payment'],
       reason:
         'Order checks the purchase, Storefront recovers its outcome, and Payment verifies closure before compensation.',
       subject: 'rights',
