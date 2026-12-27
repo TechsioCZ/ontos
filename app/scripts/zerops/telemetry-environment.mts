@@ -1,4 +1,4 @@
-import { Config, Effect, Option, Record as EffectRecord, Redacted } from 'effect';
+import { Config, ConfigProvider, Context, Effect, Option, Record as EffectRecord, Redacted } from 'effect';
 
 const telemetryEnvironmentKeys = [
   'ONTOS_MAPLE_ENDPOINT',
@@ -30,9 +30,17 @@ export const backendTelemetryEnvironment = Effect.gen(function* readBackendTelem
   const values = yield* TelemetryEnvironment;
   const key = nonBlank(values.ONTOS_MAPLE_INGEST_KEY);
   return {
-    ONTOS_MAPLE_ENDPOINT: key === undefined ? undefined : nonBlank(values.ONTOS_MAPLE_ENDPOINT),
+    ONTOS_MAPLE_ENDPOINT: key === undefined ? undefined : Option.getOrUndefined(values.ONTOS_MAPLE_ENDPOINT),
     ONTOS_MAPLE_INGEST_KEY: key,
     OTEL_DEPLOYMENT_ENVIRONMENT: Option.getOrUndefined(values.OTEL_DEPLOYMENT_ENVIRONMENT),
     OTEL_SERVICE_VERSION: Option.getOrUndefined(values.OTEL_SERVICE_VERSION),
   };
-}).pipe(Effect.orElseSucceed(() => withoutTelemetryEnvironment));
+}).pipe(
+  // Only an absent override can select the managed gateway. Effect normally treats "" as absent.
+  Effect.updateService(ConfigProvider.ConfigProvider, (provider) =>
+    provider === Context.get(Context.empty(), ConfigProvider.ConfigProvider)
+      ? ConfigProvider.fromEnv({ preserveEmptyStrings: true })
+      : provider,
+  ),
+  Effect.orElseSucceed(() => withoutTelemetryEnvironment),
+);

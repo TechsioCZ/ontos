@@ -16,8 +16,8 @@ import {
   Order,
   Random,
   References,
-  Schema,
   Tracer,
+  Schema,
 } from 'effect';
 
 import {
@@ -241,14 +241,9 @@ const healthPortConfig = Config.option(Config.Port('OUTBOX_WORKER_HEALTH_PORT'))
 export const OutboxWorkerInfrastructureLive = Layer.merge(OutboxRuntimeLive, OutboxWakeLive);
 
 // One scope across all owners. Owner loops drain before the exporter is released.
-
 const withWorkerTelemetry = Effect.fnUntraced(function* withWorkerTelemetry<A, E, R>(host: Effect.Effect<A, E, R>) {
   const telemetry = yield* Layer.build(OutboxWorkerTelemetryLive);
   return yield* host.pipe(Effect.provideContext(telemetry));
-});
-
-const processTracer = Tracer.make({
-  span: (options) => new Tracer.NativeSpan(options),
 });
 
 interface OutboxWorkerHealthApi {
@@ -365,8 +360,9 @@ const describeWorkerFailure = <E extends { readonly _tag: string }>(cause: Cause
 export const startOutboxWorkerHost = (input: RunOutboxWorkerHostInput<{ readonly _tag: string }>): void => {
   Effect.runCallback(
     runOutboxWorkerHost(input).pipe(
+      // A custom tracer here would take precedence over the scoped OTLP tracer.
+      Effect.withTracer(Tracer.nativeTracer),
       Effect.withLogger(Logger.defaultLogger),
-      Effect.withTracer(processTracer),
       Effect.provideService(References.MinimumLogLevel, 'Info'),
     ),
     {

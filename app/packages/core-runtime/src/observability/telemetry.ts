@@ -10,7 +10,7 @@ import { telemetryConfig, telemetryResource } from './telemetry-config.ts';
 import { telemetryTransport } from './telemetry-transport.ts';
 
 export { telemetryConfig } from './telemetry-config.ts';
-export { postTelemetry } from './telemetry-transport.ts';
+export { developmentCollectorMode, postTelemetry } from './telemetry-transport.ts';
 
 const dropped = Metric.counter('ontos.telemetry.dropped', { incremental: true });
 

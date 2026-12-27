@@ -34,11 +34,17 @@ const decodeAck = Schema.decodeUnknownOption(
   { onExcessProperty: 'error' },
 );
 
-const accepted = Effect.fnUntraced(function* readAcknowledgement(response: HttpClientResponse.HttpClientResponse) {
-  const ok = response.status >= 200 && response.status < 300;
+const accepted = Effect.fnUntraced(function* readAcknowledgement(
+  response: HttpClientResponse.HttpClientResponse,
+  probe: boolean,
+) {
+  const ok = probe
+    ? response.status === 200 &&
+      response.headers['content-type']?.split(';')[0]?.trim().toLowerCase() === 'application/json'
+    : response.status >= 200 && response.status < 300;
   const source = HttpClientResponse.toWeb(response);
   if (Option.isSome(source) && source.value.body === null) {
-    return ok;
+    return ok && !probe;
   }
   let bytes = 0;
   const body = yield* response.stream.pipe(
@@ -48,7 +54,9 @@ const accepted = Effect.fnUntraced(function* readAcknowledgement(response: HttpC
     }),
     Stream.mkUint8Array,
   );
-  return ok && bytes <= maxResponseBytes && (bytes === 0 || Option.isSome(decodeAck(new TextDecoder().decode(body))));
+  return (
+    ok && bytes <= maxResponseBytes && (bytes === 0 ? !probe : Option.isSome(decodeAck(new TextDecoder().decode(body))))
+  );
 });
 
 // The gateway rejects empty envelopes. A fully filtered batch is a local no-op, not an outage.
@@ -80,6 +88,34 @@ const transportSettings = Context.make(FetchHttpClient.RequestInit, {
   referrerPolicy: 'no-referrer',
 }).pipe(Context.add(HttpClient.TracerPropagationEnabled, false));
 
+// A health page on the standard port does not establish that it accepts OTLP.
+// Use the raw client so this empty request cannot recurse into the exporter.
+const probeReceiver = (client: HttpClient.HttpClient, url: string) =>
+  client.post(url, { body: HttpBody.text('{}', 'application/json') }).pipe(
+    Effect.flatMap((response) => accepted(response, true)),
+    Effect.timeout('2 seconds'),
+  );
+
+const acceptedBatch = (response: HttpClientResponse.HttpClientResponse) => accepted(response, false);
+
+export const developmentCollectorMode = Effect.gen(function* checkReceiver() {
+  const config = yield* telemetryConfig;
+  if (config.key !== undefined) {
+    return 'configured';
+  }
+  const client = Context.get(yield* Layer.build(FetchHttpClient.layer), HttpClient.HttpClient);
+  const checks = yield* Effect.forEach(signals, (signal) => probeReceiver(client, `${config.endpoint}/v1/${signal}`), {
+    concurrency: 3,
+  });
+  return checks.every(Boolean) ? 'reuse' : 'local';
+}).pipe(
+  Effect.scoped,
+  Effect.updateContext((context: Context.Context<never>) => Context.merge(context, transportSettings)),
+  Effect.withTracerEnabled(false),
+  Effect.timeout('2 seconds'),
+  Effect.orElseSucceed(() => 'local'),
+);
+
 const isJsonBody = Schema.is(Schema.instanceOf(HttpBody.Uint8Array));
 
 export const telemetryTransport = (config: TelemetryConfig) =>
@@ -108,8 +144,9 @@ export const telemetryTransport = (config: TelemetryConfig) =>
           if (emptyBatch(body)) {
             return Effect.succeed(acknowledged());
           }
-          return send.pipe(
-            Effect.flatMap(accepted),
+          const ready = config.key === undefined ? probeReceiver(client, request.url) : Effect.succeed(true);
+          return ready.pipe(
+            Effect.flatMap((ok) => (ok ? send.pipe(Effect.flatMap(acceptedBatch)) : Effect.succeed(false))),
             Effect.updateContext((context: Context.Context<never>) => Context.merge(context, transportSettings)),
             Effect.withTracerEnabled(false),
             Effect.timeout('4 seconds'),

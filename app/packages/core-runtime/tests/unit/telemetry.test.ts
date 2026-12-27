@@ -3,7 +3,12 @@ import { FetchHttpClient, HttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { makeTelemetryLive, postTelemetry, telemetryConfig } from '../../src/observability/telemetry.ts';
+import {
+  developmentCollectorMode,
+  makeTelemetryLive,
+  postTelemetry,
+  telemetryConfig,
+} from '../../src/observability/telemetry.ts';
 
 const endpoint = 'https://collector.example.test/ingest';
 const settings = {
@@ -14,7 +19,10 @@ const settings = {
   OTEL_SERVICE_VERSION: '0123abcd',
 };
 const configured = (values: Record<string, string>) =>
-  Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(values));
+  Effect.provideService(
+    ConfigProvider.ConfigProvider,
+    ConfigProvider.fromUnknown(values, { preserveEmptyStrings: true }),
+  );
 
 // Close each simulated service before checking the final requests sent by its exporters.
 const withRuntime =
@@ -29,6 +37,9 @@ const capture = () => {
   const calls: { body: string; headers: Headers; redirect: RequestRedirect | undefined; url: string }[] = [];
   const send: typeof globalThis.fetch = (input, init) => {
     const body = ArrayBuffer.isView(init?.body) ? new TextDecoder().decode(init.body) : '';
+    if (body === '{}') {
+      return Promise.resolve(Response.json({}));
+    }
     calls.push({
       body,
       headers: new Headers(init?.headers),
@@ -78,6 +89,8 @@ it.effect('keeps unsafe overrides on loopback without credentials and rejects in
       { ...settings, ONTOS_MAPLE_ENDPOINT: 'http://localhost:4318', OTEL_DEPLOYMENT_ENVIRONMENT: 'production' },
       { ...settings, ONTOS_MAPLE_INGEST_KEY: 'key\r\ncanary' },
       ...[
+        '',
+        '   ',
         'http://insecure.test',
         'http://localhost.example.test',
         'https://user:pass@example.test',
@@ -182,6 +195,46 @@ const browserTrace = {
     },
   ],
 };
+
+it.effect('checks all local OTLP routes only when the runtime selects loopback', () =>
+  Effect.gen(function* checkDevelopmentCollector() {
+    const urls: string[] = [];
+    const collector: typeof globalThis.fetch = (input) => {
+      urls.push(new Request(input).url);
+      return Promise.resolve(Response.json({}));
+    };
+    const mode = developmentCollectorMode.pipe(Effect.provideService(FetchHttpClient.Fetch, collector));
+    expect(yield* mode.pipe(configured(settings))).toBe('configured');
+    expect(urls).toHaveLength(0);
+    for (const values of [{}, { ...settings, ONTOS_MAPLE_ENDPOINT: '' }, { ONTOS_MAPLE_INGEST_KEY: 'bad key' }]) {
+      urls.length = 0;
+      expect(yield* mode.pipe(configured(values))).toBe('reuse');
+      expect(urls.toSorted()).toEqual(
+        ['logs', 'metrics', 'traces'].map((signal) => `http://127.0.0.1:4318/v1/${signal}`),
+      );
+    }
+  }),
+);
+
+it.effect('never sends projected records to a health-only listener', () =>
+  Effect.gen(function* checkUnrelatedListener() {
+    const requests: Request[] = [];
+    const listener: typeof globalThis.fetch = (input, init) => {
+      requests.push(new Request(input, init));
+      return Promise.resolve(new Response('OK'));
+    };
+    const useListener = Effect.provideService(FetchHttpClient.Fetch, listener);
+    expect(yield* developmentCollectorMode.pipe(configured({}), useListener)).toBe('local');
+    expect(yield* postTelemetry('traces', browserTrace).pipe(configured({}), useListener)).toBe(false);
+    expect(requests).toHaveLength(4);
+    for (const probe of requests) {
+      expect(probe.headers.has('authorization')).toBe(false);
+      expect(probe.headers.has('traceparent')).toBe(false);
+      expect(probe.redirect).toBe('error');
+      expect(yield* Effect.promise(() => probe.text())).toBe('{}');
+    }
+  }),
+);
 
 it.effect('reprojects browser data and fails closed on redirects, HTTP errors or invalid acknowledgements', () =>
   Effect.gen(function* intake() {

@@ -3,12 +3,21 @@
 set -eu
 umask 077
 
-if [ -n "${ONTOS_MAPLE_INGEST_KEY:-}" ]; then
-  exit 0
-fi
-if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:4318/health >/dev/null 2>&1; then
-  echo 'Using the existing OTLP receiver on 127.0.0.1:4318.'
-  exit 0
+cd "$(dirname "$0")/.."
+destination=$(node --input-type=module -e '
+  import { Effect } from "effect";
+  import { developmentCollectorMode } from "@app/core-runtime/observability/telemetry";
+  process.stdout.write(await Effect.runPromise(developmentCollectorMode));
+')
+case "$destination" in
+  configured) exit 0 ;;
+  reuse)
+    echo 'Using the existing OTLP receiver on 127.0.0.1:4318.'
+    exit 0 ;;
+esac
+if curl -q --noproxy '*' -s --max-time 2 http://127.0.0.1:4318/health >/dev/null 2>&1; then
+  echo 'Port 4318 is occupied by a service that failed the OTLP checks. Free the port to start Maple Local.' >&2
+  exit 1
 fi
 
 version=v0.7.1
