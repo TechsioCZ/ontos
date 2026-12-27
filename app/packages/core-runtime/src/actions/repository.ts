@@ -1028,7 +1028,10 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
         yield* transaction
           .insert(outboxMessages)
           .values(persistedOutboxMessages)
-          .pipe(Effect.mapError((cause) => transactionFailure(failureReason, cause)));
+          .pipe(
+            Effect.mapError((cause) => transactionFailure(failureReason, cause)),
+            Effect.withSpan('outbox.publish', { kind: 'producer' }),
+          );
       }
 
       const completedAt = yield* DateTime.nowAsDate;

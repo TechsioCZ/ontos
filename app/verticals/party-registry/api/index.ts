@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
@@ -24,6 +26,7 @@ import { Reactivity } from 'effect/reactivity';
 import { FetchHttpClient } from 'effect/http';
 
 import { partyRegistryApi } from '../shared/api.ts';
+import { ultramodernApiMarker } from '../shared/ultramodern-build.ts';
 import type { PartySearchProjectionGateway } from '../shared/domain/search-projection-gateway.ts';
 import type { AresSubjectService } from '../src/integrations/ares/ares-subject.service.ts';
 import {
@@ -141,10 +144,13 @@ const gatewayAssertionRedemptionLive = GatewayAssertionRedemptionLive.pipe(
   Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
   Layer.provide(Layer.mergeAll(partyRegistryDatabaseConfigLive, Reactivity.layer)),
 );
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 
 const accessEnforcementLive = AccessDecisionLive.pipe(
@@ -300,7 +306,7 @@ export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArgum
     ),
   );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
-    Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nodeCryptoLayer)),
+    Layer.provide(Layer.mergeAll(RequestSchemaProblemLive, nodeCryptoLayer)),
     Layer.provide(
       ActiveApplicationCompositionSourceLive.pipe(
         Layer.provide(
@@ -310,6 +316,7 @@ export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArgum
         ),
       ),
     ),
+    Layer.provide(runtimeObservabilityLive),
     Layer.orDie,
   );
   const transportLive = HttpRouter.cors({
@@ -322,7 +329,9 @@ export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArgum
   return assembleEffectBffRuntime({
     api: partyRegistryApi,
     handlers: resolvedApiHandlersLive,
-    transport: transportLive,
+    transport: Layer.mergeAll(transportLive, requestTelemetryMiddleware).pipe(
+      Layer.provideMerge(runtimeObservabilityLive),
+    ),
   });
 };
 

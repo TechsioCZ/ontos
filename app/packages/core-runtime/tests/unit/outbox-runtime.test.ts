@@ -1,11 +1,24 @@
-import { Context, DateTime, Deferred, Effect, Fiber, Option, Schema } from 'effect';
+import {
+  ConfigProvider,
+  Context,
+  DateTime,
+  Deferred,
+  Effect,
+  Fiber,
+  Logger,
+  Metric,
+  Option,
+  References,
+  Schema,
+  Tracer,
+} from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { defineOutboxWorker } from '../../src/outbox/definition.ts';
 import type { OutboxWorkerHandler, OutboxWorkerRegistration } from '../../src/outbox/definition.ts';
-import { OutboxClaimLostError, OutboxWorkerDescriptorError } from '../../src/outbox/errors.ts';
+import { OutboxClaimLostError, OutboxWorkerDeferred, OutboxWorkerDescriptorError } from '../../src/outbox/errors.ts';
 import type { OutboxClaim, OutboxFailureStatus, OutboxRepositoryService } from '../../src/outbox/repository.ts';
 import { makeOutboxRuntime } from '../../src/outbox/runtime.ts';
 
@@ -592,18 +605,166 @@ it.effect('rejects an invalid explicit clock override before repository operatio
   }),
 );
 
+const jobConfig = ConfigProvider.fromUnknown({
+  ONTOS_MAPLE_ENDPOINT: 'https://example.invalid',
+  ONTOS_MAPLE_INGEST_KEY: 'synthetic-key',
+});
+
+const jobCapture = () => {
+  const events: Effect.Success<typeof References.CurrentLogAnnotations>[] = [];
+  const spans: Tracer.Span[] = [];
+  const logger = Logger.make(({ fiber, message }) => {
+    if (Array.isArray(message) && message.includes('ontos.job.completed')) {
+      events.push(fiber.getRef(References.CurrentLogAnnotations));
+    }
+  });
+  const tracer = Tracer.make({
+    span(options) {
+      const span = new Tracer.NativeSpan(options);
+      if (span.name === 'outbox.consume' || span.name === 'worker.job') {
+        spans.push(span);
+      }
+      return span;
+    },
+  });
+  return { events, logger, spans, tracer };
+};
+
 it.effect('leaves an interrupted handler unfinalized for lease recovery', () =>
   Effect.gen(function* interruptedHandler() {
+    const { events, logger } = jobCapture();
     const controlled = repository({ claims: [claim()] });
     const entered = yield* Deferred.make<null>();
     const running = yield* run(
       controlled.service,
       worker(() => Deferred.succeed(entered, null).pipe(Effect.andThen(Effect.never))),
-    ).pipe(Effect.forkChild);
+    ).pipe(Effect.withLogger(logger), Effect.forkChild);
     yield* Deferred.await(entered);
     yield* TestClock.adjust('1 second');
     yield* Fiber.interrupt(running);
     expect(controlled.probe.completed).toEqual([]);
     expect(controlled.probe.failed).toEqual([]);
-  }),
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ 'ontos.duration_ms': 1000, 'ontos.outcome': 'interrupted' });
+  }).pipe(
+    Effect.provideService(ConfigProvider.ConfigProvider, jobConfig),
+    Effect.provideService(Metric.MetricRegistry, new Map()),
+  ),
+);
+
+it.effect('observes one independent attempt per claim including retry, exhaustion, and old messages', () =>
+  Effect.gen(function* observeDeliveries() {
+    const { events, logger, spans, tracer } = jobCapture();
+    const controlled = repository({
+      claims: [
+        { ...claim(), messageCreatedAt: DateTime.toDateUtc(DateTime.makeUnsafe(-2500)), tenantId: 'private-a' },
+        { ...claim(1, { messageKey: 42 }), tenantId: 'private-b' },
+        { ...claim(2), tenantId: 'private-b' },
+      ],
+      failureStatuses: ['pending', 'dead'],
+    });
+    let calls = 0;
+    const registration = worker(() => {
+      calls += 1;
+      return calls === 1 ? Effect.void : Effect.die(new Error('private-defect'));
+    });
+    const cycle = yield* run(controlled.service, registration).pipe(
+      Effect.annotateLogs('claimOwner', 'private-owner'),
+      Effect.withLogger(logger),
+      Effect.withTracer(tracer),
+      Effect.provideService(Metric.CurrentMetricAttributes, { tenant: 'private-tenant' }),
+    );
+    expect(calls).toBe(2);
+    expect(controlled.probe.completed).toHaveLength(1);
+    expect(controlled.probe.failed).toHaveLength(2);
+    expect(cycle).toMatchObject({ claimed: 3, dead: 1, retried: 1, succeeded: 1 });
+    expect(events).toHaveLength(3);
+    expect(events[0]).toMatchObject({
+      'ontos.job': 'outbox-delivery',
+      'ontos.job.attempt': 1,
+      'ontos.job.lag_ms': 2500,
+      'ontos.outcome': 'success',
+    });
+    expect(events[1]).toMatchObject({ 'ontos.job.error': 'decode', 'ontos.outcome': 'retry' });
+    expect(events[1]).not.toHaveProperty(['ontos.job.lag_ms']);
+    expect(events[2]).toMatchObject({ 'ontos.job.attempt': 2, 'ontos.job.error': 'defect', 'ontos.outcome': 'dead' });
+    expect(spans.map((span) => span.attributes.get('ontos.outcome'))).toEqual(['success', 'retry', 'dead']);
+    expect(spans.every((span) => span.kind === 'consumer' && Option.isNone(span.parent))).toBe(true);
+    expect(new Set(spans.map((span) => span.traceId)).size).toBe(3);
+    const metrics = (yield* Metric.snapshot).filter((metric) => metric.id.startsWith('ontos.job.'));
+    expect(metrics.filter((metric) => metric.id === 'ontos.job.attempts')).toHaveLength(3);
+    expect(metrics.find((metric) => metric.id === 'ontos.job.lag')?.state).toMatchObject({ count: 1, sum: 2.5 });
+    for (const fields of [...events, ...metrics.map((metric) => metric.attributes)]) {
+      expect(Object.values(fields ?? {}).join(' ')).not.toMatch(/private|message-1|consumer.logger/u);
+    }
+    for (const metric of metrics) {
+      expect(
+        Object.keys(metric.attributes ?? {}).every((key) => ['unit', 'ontos.job', 'ontos.outcome'].includes(key)),
+      ).toBe(true);
+    }
+  }).pipe(
+    Effect.provideService(ConfigProvider.ConfigProvider, jobConfig),
+    Effect.provideService(Metric.MetricRegistry, new Map()),
+  ),
+);
+
+it.effect('leaves settlement failure intact and reports the matched batch only once', () =>
+  Effect.gen(function* observeSettlementFailure() {
+    const { events, logger } = jobCapture();
+    const lost = new OutboxClaimLostError({ code: 'outbox_claim_lost', reason: 'private' });
+    const controlled = repository({
+      claims: [claim()],
+      completeError: lost,
+      match: { deliveriesCreated: 4, messagesMatched: 2 },
+    });
+    expect(yield* run(controlled.service).pipe(Effect.withLogger(logger), Effect.flip)).toBe(lost);
+    expect(controlled.probe.failed).toHaveLength(0);
+    yield* makeOutboxRuntime(controlled.service)
+      .matchMessages({ compositionRevision: 'a'.repeat(64) })
+      .pipe(Effect.withLogger(logger));
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({ 'ontos.outcome': 'failure' });
+    expect(events[1]).toMatchObject({
+      'ontos.job': 'outbox-match',
+      'ontos.job.batch_size': 2,
+      'ontos.outcome': 'success',
+    });
+  }).pipe(
+    Effect.provideService(ConfigProvider.ConfigProvider, jobConfig),
+    Effect.provideService(Metric.MetricRegistry, new Map()),
+  ),
+);
+
+it.effect('runs the same delivery without job signals when telemetry is disabled', () =>
+  Effect.gen(function* disabledJobTelemetry() {
+    const { events, logger, spans, tracer } = jobCapture();
+    const controlled = repository({ claims: [claim()] });
+    yield* run(controlled.service).pipe(Effect.withLogger(logger), Effect.withTracer(tracer));
+    expect(controlled.probe.completed).toHaveLength(1);
+    expect(events).toHaveLength(0);
+    expect(spans).toHaveLength(0);
+    expect((yield* Metric.snapshot).filter((metric) => metric.id.startsWith('ontos.job.'))).toHaveLength(0);
+  }).pipe(
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+    Effect.provideService(Metric.MetricRegistry, new Map()),
+  ),
+);
+
+it.effect('records an owner-requested wake separately from failed deliveries', () =>
+  Effect.gen(function* observeDeferral() {
+    const { events, logger } = jobCapture();
+    const controlled = repository({ claims: [claim()] });
+    const registration = defineOutboxWorker({ ...worker(() => Effect.void).descriptor, maxDeferralMs: 2000 }, () =>
+      Effect.fail(new OutboxWorkerDeferred({ wakeAtMs: 1000 })),
+    );
+    const cycle = yield* run(controlled.service, registration).pipe(Effect.withLogger(logger));
+    expect(cycle).toMatchObject({ claimed: 1, failed: 0, retried: 1, succeeded: 0 });
+    expect(controlled.probe.failed).toHaveLength(1);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.['ontos.outcome']).toBe('deferred');
+    expect(events[0]?.['ontos.job.error']).toBeUndefined();
+  }).pipe(
+    Effect.provideService(ConfigProvider.ConfigProvider, jobConfig),
+    Effect.provideService(Metric.MetricRegistry, new Map()),
+  ),
 );

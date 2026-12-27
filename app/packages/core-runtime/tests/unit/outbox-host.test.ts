@@ -885,3 +885,59 @@ it.effect('accepts the complete approved owner subscription catalog in a differe
     expect(yield* Ref.get(loop.disposed)).toBe(true);
   }),
 );
+
+it.live('flushes a shared exporter after both owner loops release, including a failed poll', () =>
+  Effect.gen(function* observeHostShutdown() {
+    const first = yield* observedLoop;
+    const second = yield* observedLoop;
+    yield* Ref.set(second.outcome, 'fail');
+    const success = yield* Deferred.make<null>();
+    const failure = yield* Deferred.make<null>();
+    const entryFor = (prefix: string, loop: ObservedLoop) => {
+      const entry = observedEntry(prefix, loop);
+      return {
+        ...entry,
+        runLoop: (input: Parameters<typeof entry.runLoop>[0]) =>
+          entry.runLoop({
+            ...input,
+            health: {
+              cycleFailed: Deferred.succeed(failure, null).pipe(Effect.asVoid),
+              cycleSucceeded: Deferred.succeed(success, null).pipe(Effect.asVoid),
+            },
+          }),
+      };
+    };
+    const batches: string[] = [];
+    const send: typeof globalThis.fetch = (_input, init) => {
+      if (ArrayBuffer.isView(init?.body)) {
+        batches.push(new TextDecoder().decode(init.body));
+      }
+      return Promise.resolve(new Response('{}'));
+    };
+    const host = yield* runOutboxWorkerHost({
+      entries: [entryFor('private-first', first), entryFor('private-second', second)],
+    }).pipe(
+      hostEnvironment({
+        ONTOS_MAPLE_ENDPOINT: 'https://example.invalid',
+        ONTOS_MAPLE_INGEST_KEY: 'synthetic-key',
+        OUTBOX_WORKER_POLL_INTERVAL_MS: '60000',
+      }),
+      Effect.provideService(FetchHttpClient.Fetch, send),
+      Effect.forkChild,
+    );
+    yield* Deferred.await(success);
+    yield* Deferred.await(failure);
+    yield* Fiber.interrupt(host);
+    expect(yield* Ref.get(first.disposed)).toBe(true);
+    expect(yield* Ref.get(second.disposed)).toBe(true);
+    expect(batches).toHaveLength(3);
+    const payload = batches.join('');
+    expect(batches.find((body) => body.includes('resourceLogs'))?.match(/ontos\.job\.completed/gu)).toHaveLength(2);
+    expect(payload.match(/worker\.job/gu)).toHaveLength(2);
+    expect(payload).toContain('outbox-worker-host');
+    expect(payload).toContain('ontos.job.batch_size');
+    expect(payload).toContain('ontos.job.attempts');
+    expect(payload).toContain('failure');
+    expect(payload).not.toMatch(/private-first|private-second|controlled|synthetic-key/u);
+  }),
+);

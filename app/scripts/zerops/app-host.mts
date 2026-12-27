@@ -16,6 +16,7 @@ import {
   heapLimitMiB,
   readContainerMemoryBytes,
 } from './heap-limits.mts';
+import { backendTelemetryEnvironment, withoutTelemetryEnvironment } from './telemetry-environment.mts';
 import { withKeepAlive } from './http-keep-alive.mts';
 import {
   MAX_OWNER_PROCESSES,
@@ -368,6 +369,7 @@ const REQUEST_SERVICE_ONLY_KEYS: readonly string[] = OWNER_RUNTIME_CONFIGURATION
 );
 /** Host-derived settings that a stored owner secret must not override (the bundle predates this topology). */
 const HOST_CONTROLLED_KEYS: ReadonlySet<string> = new Set([
+  ...Object.keys(withoutTelemetryEnvironment),
   'BETTER_AUTH_TRUSTED_ORIGINS',
   'BETTER_AUTH_URL',
   'DATABASE_URL',
@@ -576,12 +578,17 @@ const startChild = Effect.fn('AppHost.startChild')(function* startChild(
 ) {
   const additionalFds =
     channel === undefined ? undefined : { fd3: { stream: Stream.fromQueue(channel), type: 'input' as const } };
+  const childEnv: ChildEnvironment = { ...env, ...(yield* backendTelemetryEnvironment) };
+  if (channel !== undefined) {
+    childEnv[MODULE_CREDENTIAL_HANDOVER_VARIABLE] = 'fd3-lifetime';
+  }
   const handle = yield* ChildProcess.make(command, [...args], {
     additionalFds,
     cwd,
     // The channel lives as long as this host: its end tells the child the host is gone, so it never runs orphaned.
-    env: channel === undefined ? { ...env } : { ...env, [MODULE_CREDENTIAL_HANDOVER_VARIABLE]: 'fd3-lifetime' },
+    env: childEnv,
     extendEnv: true,
+    forceKillAfter: name === OUTBOX_HOST_ID ? undefined : Duration.seconds(4),
     stderr: 'inherit',
     stdin: 'ignore',
     stdout: 'inherit',
@@ -763,7 +770,7 @@ const runChild = (
     Effect.gen(function* runFiniteChild() {
       const handle = yield* ChildProcess.make(command, [...args], {
         cwd,
-        env: finiteProcessEnvironment(env, yield* containerCompileCache),
+        env: { ...finiteProcessEnvironment(env, yield* containerCompileCache), ...withoutTelemetryEnvironment },
         extendEnv,
         forceKillAfter: FINITE_CHILD_FORCE_KILL_AFTER,
         stderr: output,
@@ -993,7 +1000,7 @@ export const captureChannel = (name: string, args: readonly string[], env: Child
       const handle = yield* ChildProcess.make(process.execPath, [...args], {
         additionalFds: { fd3: { type: 'output' } },
         cwd: workspaceRoot,
-        env: finiteProcessEnvironment(env, yield* containerCompileCache),
+        env: { ...finiteProcessEnvironment(env, yield* containerCompileCache), ...withoutTelemetryEnvironment },
         extendEnv: true,
         stderr: 'inherit',
         stdin: 'ignore',
@@ -1857,7 +1864,7 @@ export const stopAccepting = (server: Server) =>
  * all of that time, to answer (2.5 s cut a relayed Symmy read the new release answered a moment later with 502); then
  * what still runs is cut, so its 502 is sent before the kill would only reset its connection. Connections that hold a
  * half-sent request get `PUBLIC_PORT_FORCE_CLOSE_AFTER` more, then are closed; the server's graceful close is capped
- * at 10 s whatever happens. The units get no time of their own: the kill ends them.
+ * at 10 s whatever happens. Unit disposal can use the time left before the platform kill.
  */
 export const PUBLIC_PORT_FINISH_BUDGET = Duration.seconds(4);
 export const PUBLIC_PORT_FORCE_CLOSE_AFTER = Duration.seconds(1);

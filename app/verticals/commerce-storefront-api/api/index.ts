@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { Effect, HttpApiBuilder, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
@@ -91,17 +93,14 @@ const operationAttributes = (operationContext: OperationContext) => {
     : { ...attributes, 'modernjs.trace.id': operationContext.traceId };
 };
 
-/** No exporter is composed here: the native tracer keeps spans in the process; a host dependency that supplies a tracer replaces it. */
-const nativeTracerLive = Layer.succeed(
-  Tracer.Tracer,
-  Tracer.make({ span: (options) => new Tracer.NativeSpan(options) }),
-);
-
 /** The native assembly installs handlers; the owner composes actual logging and span services here. */
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
-  nativeTracerLive,
+  Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 
 const commerceStorefrontApiReadinessLayer = HttpApiBuilder.group(commerceStorefrontApiApi, 'foundation', (handlers) =>
@@ -234,7 +233,6 @@ export const makeCommerceStorefrontApiApiRuntime = (
         apiHandlersLive.pipe(
           Layer.provide(
             Layer.mergeAll(
-              runtimeObservabilityLive,
               RequestSchemaProblemLive,
               channelGatewayDependencies,
               ChannelClientSlotsLive,
@@ -242,9 +240,12 @@ export const makeCommerceStorefrontApiApiRuntime = (
               storefrontDocumentationLive(commerceStorefrontApiApi, commerceStorefrontApiApiContract.apiPrefix),
             ),
           ),
+          Layer.provide(runtimeObservabilityLive),
           Layer.orDie,
         ),
       ),
+      Layer.merge(requestTelemetryMiddleware),
+      Layer.provideMerge(runtimeObservabilityLive),
     ),
     // Consent IDs are the longest path parameter. Let the endpoint schemas reject shorter fields such as useKey.
     routerConfig: { maxParamLength: STOREFRONT_CONSENT_ID_MAX_LENGTH },

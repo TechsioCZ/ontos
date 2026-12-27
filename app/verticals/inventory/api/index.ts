@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { PgClient } from '@effect/sql-pg';
 import {
   OwnerActionApprovalSchemaErrorLive,
@@ -143,10 +145,13 @@ const inventoryReadinessLayer = HttpApiBuilder.group(inventoryApi, 'foundation',
   ),
 );
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
-  Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 
 const compositionHttpClientLive = FetchHttpClient.layer.pipe(
@@ -344,15 +349,15 @@ export const makeInventoryApiRuntime = (
     InventoryApiGroups,
     InventoryHandlerRequirements
   >['handlers'] = apiHandlersLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nodeCryptoLayer, databaseIdentitiesLive),
-    ),
+    Layer.provide(Layer.mergeAll(RequestSchemaProblemLive, nodeCryptoLayer, databaseIdentitiesLive)),
+    Layer.provide(runtimeObservabilityLive),
     Layer.orDie,
   );
 
   return assembleEffectBffRuntime({
     api: inventoryApi,
     handlers: resolvedApiHandlersLive,
+    transport: requestTelemetryMiddleware.pipe(Layer.provideMerge(runtimeObservabilityLive)),
   });
 };
 

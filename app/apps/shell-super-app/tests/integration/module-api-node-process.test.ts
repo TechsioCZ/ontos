@@ -9,7 +9,7 @@ import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime/mod
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION } from '@app/shared-contracts';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
-import { Clock, DateTime, Effect, Layer, Option, Predicate, Schema, Stream } from 'effect';
+import { Clock, DateTime, Effect, Layer, Option, Predicate, Schema, Stream, Tracer } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 import { HttpApi } from 'effect/http-api';
@@ -606,5 +606,116 @@ it.live('requires the independent owner to verify the signed revision even when 
     const response = yield* fixture.server.handler(fixture.request('records', authorization));
     expect(response.status).toBe(403);
     expect(fixture.owner.events.filter((event) => event.event === 'business')).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
+it.live('relays each concurrent server trace through its own client span on the owner wire', () =>
+  Effect.gen(function* relayWireParents() {
+    const owner = yield* startShellServer((request) =>
+      Promise.resolve(
+        Response.json({
+          auditTrace: request.headers.get('x-trace-id'),
+          b3: request.headers.get('b3'),
+          correlation: request.headers.get('x-correlation-id'),
+          traceparent: request.headers.get('traceparent'),
+        }),
+      ),
+    );
+    const original = yield* makeCompositionSnapshot([
+      makeModuleContractFixture({ appId, buildMarker, moduleId: 'test.native.owner' }),
+    ]);
+    const snapshot = {
+      ...original,
+      composition: sealComposition({
+        ...original.composition,
+        modules: original.composition.modules.map((module) => ({
+          ...module,
+          backend: { baseUrl: new URL(owner.origin).href, transport: 'node-http' as const },
+        })),
+      }),
+    };
+    const authority = makeActiveApplicationCompositionLayer(Effect.succeed(snapshot));
+    const spans: Tracer.Span[] = [];
+    const tracer = Tracer.make({
+      span(...args) {
+        const span = Tracer.nativeTracer.span(...args);
+        spans.push(span);
+        return span;
+      },
+    });
+    const router = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        assembleEffectBffRuntime({
+          api: HttpApi.make('RelayTraceProofApi'),
+          handlers: Layer.empty,
+          transport: ModuleApiTransportLive.pipe(
+            Layer.provide(authority),
+            Layer.provideMerge(Layer.succeed(Tracer.Tracer, tracer)),
+          ),
+        }).createHandler({ dataPlatform: { batch: { enabled: false }, enabled: false }, openapi: false }),
+      ),
+      (handler) => Effect.promise(() => handler.dispose()),
+    );
+    const request = (traceparent: string, competingB3?: string) => {
+      const headers = new Headers({
+        [MODULE_API_REVISION_HEADER]: snapshot.composition.revision,
+        traceparent,
+        'x-correlation-id': 'relay-correlation',
+        'x-trace-id': 'relay-audit-trace',
+      });
+      if (competingB3 !== undefined) {
+        headers.set('b3', competingB3);
+      }
+      return new Request(
+        `https://shell.ontos.test/module-api/${appId}/${encodeURIComponent(buildMarker)}/${appId}-api/records`,
+        { headers },
+      );
+    };
+    const traceIds = ['a'.repeat(32), 'b'.repeat(32)];
+    yield* Effect.forEach(
+      traceIds,
+      (traceId) =>
+        Effect.gen(function* assertWireParent() {
+          const upstreamId = 'c'.repeat(16);
+          const response = yield* Effect.promise(() =>
+            router.handler(request(`00-${traceId}-${upstreamId}-01`, `${'e'.repeat(32)}-${upstreamId}-1`)),
+          );
+          expect(response.status).toBe(200);
+          const body: unknown = yield* Effect.promise(() => response.json());
+          const clients = spans.filter((span) => span.kind === 'client' && span.traceId === traceId);
+          expect(clients).toHaveLength(1);
+          const [client] = clients;
+          const server = spans.find((span) => span.kind === 'server' && span.traceId === traceId);
+          expect(server).toBeDefined();
+          expect(client?.parent.pipe(Option.getOrUndefined)).toBe(server);
+          expect(server?.parent.pipe(Option.map((span) => span.spanId))).toEqual(Option.some(upstreamId));
+          expect(body).toEqual({
+            auditTrace: 'relay-audit-trace',
+            b3: null,
+            correlation: 'relay-correlation',
+            traceparent: `00-${traceId}-${client?.spanId}-01`,
+          });
+        }),
+      { concurrency: 'unbounded' },
+    );
+
+    const validParent = `00-${traceIds[0]}-${'d'.repeat(16)}-00`;
+    for (const [incoming, expected] of [
+      [validParent, validParent],
+      ['malformed', null],
+    ] as const) {
+      const response = yield* dispatchModuleApiRequest(request(incoming)).pipe(
+        Effect.withSpan('disabled-server', { kind: 'server' }),
+        Effect.withTracerEnabled(false),
+        Effect.provide(authority),
+      );
+      const body: unknown = yield* Effect.promise(() => response.json());
+      expect(body).toEqual({
+        auditTrace: 'relay-audit-trace',
+        b3: null,
+        correlation: 'relay-correlation',
+        traceparent: expected,
+      });
+    }
   }).pipe(Effect.scoped),
 );

@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 import {
   pinDocumentCompositionRevision,
   pinDocumentDeniedApps,
@@ -95,6 +96,7 @@ export const useShellControls = (model: AuthenticatedHomePageModel | undefined) 
     setLogoutFailed(false);
     void browserRuntime.runPromise(
       signOut({ locale: language }).pipe(
+        withBrowserTelemetry,
         Effect.andThen(endBrowserSession),
         Effect.andThen(
           Effect.tryPromise(() => navigate({ reloadDocument: true, to: `/${language}/login` })).pipe(
@@ -124,6 +126,7 @@ export const useShellControls = (model: AuthenticatedHomePageModel | undefined) 
     setFailed(false);
     void browserRuntime.runPromise(
       switching.pipe(
+        withBrowserTelemetry,
         Effect.matchEffect({
           onFailure: (error) => Effect.succeed(switchFailureState(error)),
           onSuccess: () => Effect.succeed('switched' as const),

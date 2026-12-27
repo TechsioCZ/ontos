@@ -1,7 +1,9 @@
 import { Effect, Schema, makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-client';
 import type { EffectHttpApiClientOptions, HttpApi, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
-import { Context, Option, Predicate, Redacted, Tracer } from 'effect';
+import { Option, Redacted } from 'effect';
 import { Headers as HttpHeaders, HttpClient } from 'effect/http';
+
+import { withCallerPropagation } from './browser-propagation.ts';
 
 const EffectBffOperationContextSchema = Schema.Struct({
   method: Schema.String,
@@ -39,23 +41,13 @@ export interface EffectBffClientOptionsConfig extends EffectBffClientOptions {
 
 const encodeOperationContext = Schema.encodeResult(Schema.fromJsonString(EffectBffOperationContextSchema));
 
-const hasPropagatingParent = (span: Tracer.AnySpan): boolean =>
-  !Context.get(span.annotations, Tracer.DisablePropagation) ||
-  (Predicate.isTagged(span, 'Span') && Option.isSome(span.parent) && hasPropagatingParent(span.parent.value));
-
 // Decide at dispatch, since one client can be used by concurrent fibers. Effect injects its HTTP
 // client span after request transforms. Keep explicit parents and the caller's propagation opt-out.
 const withCallerTraceContext = (client: HttpClient.HttpClient): HttpClient.HttpClient =>
   HttpClient.transform(client, (effect, request) =>
-    Effect.serviceOption(Tracer.ParentSpan).pipe(
-      Effect.flatMap((parent) =>
-        Option.isSome(parent) &&
-        hasPropagatingParent(parent.value) &&
-        !('traceparent' in request.headers || 'b3' in request.headers || 'x-b3-traceid' in request.headers)
-          ? effect
-          : Effect.provideService(effect, HttpClient.TracerPropagationEnabled, false),
-      ),
-    ),
+    'traceparent' in request.headers || 'b3' in request.headers || 'x-b3-traceid' in request.headers
+      ? Effect.provideService(effect, HttpClient.TracerPropagationEnabled, false)
+      : withCallerPropagation(effect),
   );
 
 /**

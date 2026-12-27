@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { taskStaffIndexUnit } from '../src/search/task.staff-index.ts';
@@ -229,10 +231,13 @@ const workTasksReadinessLayer = HttpApiBuilder.group(workTasksApi, 'foundation',
 );
 
 const apiHandlersLive = workTasksReadinessLayer;
-const runtimeObservabilityLive = GovernedReadLayer.mergeAll(
+const localObservabilityLive = GovernedReadLayer.mergeAll(
   Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
-  GovernedReadLayer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  GovernedReadLayer.effect(Tracer.Tracer, Tracer.Tracer),
   GovernedReadLayer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  GovernedReadLayer.provideMerge(localObservabilityLive),
 );
 const governedResolvedApiHandlersLive = GovernedReadLayer.mergeAll(apiHandlersLive, governedReadApiHandlersLive).pipe(
   GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
@@ -247,6 +252,7 @@ export const makeWorkTasksApiRuntime = () =>
   assembleEffectBffRuntime({
     api: workTasksApi,
     handlers: governedResolvedApiHandlersLive,
+    transport: requestTelemetryMiddleware.pipe(GovernedReadLayer.provideMerge(runtimeObservabilityLive)),
   });
 const apiRuntime = makeWorkTasksApiRuntime();
 

@@ -471,6 +471,20 @@ describe('finiteProcessEnvironment', () => {
 });
 
 describe('processEnvironment', () => {
+  it('reserves telemetry settings for the host', () => {
+    const { conflicts, environment } = processEnvironment(
+      ['crm', 'party-registry'],
+      {
+        crm: { ONTOS_MAPLE_ENDPOINT: 'https://example.invalid', ONTOS_MAPLE_INGEST_KEY: 'synthetic' },
+        'party-registry': { ONTOS_MAPLE_INGEST_KEY: 'other-synthetic' },
+      },
+      {},
+    );
+    expect(conflicts).toEqual([]);
+    expect(environment['ONTOS_MAPLE_ENDPOINT']).toBeUndefined();
+    expect(environment['ONTOS_MAPLE_INGEST_KEY']).toBeUndefined();
+  });
+
   const derived = { ONTOS_GATEWAY_ISSUER: ORIGIN };
 
   it('always removes the migration admin URL and the owner secrets bundle', () => {

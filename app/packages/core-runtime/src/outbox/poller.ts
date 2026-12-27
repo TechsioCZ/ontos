@@ -5,7 +5,7 @@ import { OutboxPollerConfigError } from './errors.ts';
 import type { OutboxWorkerDescriptorError } from './errors.ts';
 import type { ActiveApplicationCompositionUnavailableError } from '../modules/active-application-composition-errors.ts';
 import type { OutboxWorkerHealth } from './health.ts';
-import { observeRuntimeJob } from '../observability/runtime-jobs.ts';
+import { observeJob, observeRuntimeJob } from '../observability/runtime-jobs.ts';
 import { runOutboxCycle } from './runtime.ts';
 import type { OutboxCycleError, OutboxCycleResult, OutboxRuntime, RunOutboxCycleInput } from './runtime.ts';
 
@@ -226,7 +226,7 @@ export function runOutboxPollingLoop<Registration extends AnyOutboxWorkerRegistr
       },
     ),
   );
-  const tick = cycle.pipe(
+  const tick = observeJob(cycle, 'outbox-poll', { result: (result) => ({ batchSize: result.result.claimed }) }).pipe(
     Effect.tap(() => input.health?.cycleSucceeded ?? Effect.void),
     Effect.tap(({ compositionRevision }) => input.admitted?.(compositionRevision) ?? Effect.void),
     Effect.tap(({ result }) =>

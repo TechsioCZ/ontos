@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 // Create a Project: typing and Enter change only the form, the shared Save button ("Uložit", last in the form) sends
 // the create once, and leaving the page with typed input asks Uložit / Zahodit změny / Zůstat.
 import {
@@ -169,7 +170,8 @@ const createProjectForm = FormReact.make(
       prefix: TextField,
       shortText: OptionalTextAreaField,
     },
-    onSubmit: (_submit, { decoded: { ownerQuery, ...payload }, get }) => createProject({ ownerQuery, payload }, get),
+    onSubmit: (_submit, { decoded: { ownerQuery, ...payload }, get }) =>
+      withBrowserTelemetry(createProject({ ownerQuery, payload }, get)),
     runtime: browserAtomRuntime,
     submitErrors: ({ reason }) =>
       Match.value(reason).pipe(

@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 import {
   FormScope,
   FormRoot,
@@ -74,7 +75,7 @@ const tariffForm = ({ configuration, saved, tariff }: Omit<RowProps, 'writable'>
   });
   const form = FormReact.make(fromPayload(Schema.Struct({ amount: Schema.String })), {
     fields: { amount: TextField },
-    onSubmit: (_submit, { decoded, get }) => save(decoded.amount, get),
+    onSubmit: (_submit, { decoded, get }) => withBrowserTelemetry(save(decoded.amount, get)),
     runtime: Atom.runtime(Layer.empty),
     submitErrors: ({ reason }) => [
       { message: `delivery.${reason}`, path: reason === 'invalidAmount' ? ('amount' as const) : ('' as const) },

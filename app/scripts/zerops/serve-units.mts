@@ -32,6 +32,7 @@ import { SHELL_ID, SHELL_PORT, UNIT_ENTRY, readHostedUnits, workspaceRoot } from
 import { SEARCH_UNIT_IDS, processPort } from './http-processes.mts';
 import type { HostedUnit } from './hosted-units.mts';
 import { keepConnectionsAlive } from './http-keep-alive.mts';
+import { drainAndDisposeHttpServer, httpShutdownPlugin } from './http-shutdown.mjs';
 import { API_BUNDLE, ENTRY_CLAIM_EXPORT, storeCopiesIn } from './hosted-credential-claim.mts';
 import {
   holdUnitStoreCopy,
@@ -54,8 +55,12 @@ export class ServeUnitsError extends Schema.TaggedError<ServeUnitsError>()('Serv
  */
 const isUnitStart = (
   cause: unknown,
-): cause is (port: number, configureServer: (server: Server) => Server, reusePort: boolean) => Promise<void> =>
-  Predicate.isFunction(cause);
+): cause is (
+  port: number,
+  configureServer: (server: Server) => Server,
+  reusePort: boolean,
+  hostPlugin: typeof httpShutdownPlugin,
+) => Promise<void> => Predicate.isFunction(cause);
 
 /**
  * How many processes of the app host serve these units (scripts/zerops/app-host.mts). Several share each unit's
@@ -76,7 +81,7 @@ const ProcessReplicaConfig = Config.option(Config.Int('ONTOS_PROCESS_REPLICA'));
  * connections too, from the moment it listens until it closes.
  */
 const alsoServingOn =
-  (port: number) =>
+  (port: number, stopAccepting: (() => void)[]) =>
   (server: Server): Server => {
     const own = createConnectionServer({ noDelay: true }, (connection) => {
       server.emit('connection', connection);
@@ -84,9 +89,11 @@ const alsoServingOn =
     server.once('listening', () => {
       own.listen({ host: '127.0.0.1', port });
     });
-    server.once('close', () => {
+    const close = () => {
       own.close();
-    });
+    };
+    stopAccepting.push(close);
+    server.once('close', close);
     return keepConnectionsAlive(server);
   };
 
@@ -120,20 +127,26 @@ const startUnitServer = (
   start: (typeof UnitModuleSchema.Type)['start'],
   reusePort: boolean,
   replica: Option.Option<number>,
+  servers: Server[],
+  stopAccepting: (() => void)[],
 ) =>
   Effect.tryPromise({
     catch: () => new ServeUnitsError({ reason: `${unit.id} server failed to start` }),
     try: async () => {
       await start(
         unit.port,
-        Option.match(replica, {
-          onNone: () => keepConnectionsAlive,
-          onSome: (own) => alsoServingOn(processPort(unit.port, own)),
-        }),
+        (server) => {
+          servers.push(server);
+          return Option.match(replica, {
+            onNone: () => keepConnectionsAlive(server),
+            onSome: (own) => alsoServingOn(processPort(unit.port, own), stopAccepting)(server),
+          });
+        },
         reusePort,
+        httpShutdownPlugin,
       );
     },
-  });
+  }).pipe(Effect.uninterruptible);
 
 /**
  * Claims the unit's own credential store copy before it serves. A unit whose API bundle carries a copy but whose
@@ -164,14 +177,21 @@ const holdUnitCredentials = (
   });
 
 const serveUnit =
-  (holders: HostedCredentialHolders, reusePort: boolean, replica: Option.Option<number>, portOffset: number) =>
+  (
+    holders: HostedCredentialHolders,
+    reusePort: boolean,
+    replica: Option.Option<number>,
+    portOffset: number,
+    servers: Server[],
+    stopAccepting: (() => void)[],
+  ) =>
   (unit: HostedUnit) =>
     Effect.gen(function* startUnit() {
       ownerWarmState.register(unit.id);
       const loaded = yield* loadUnitModule(unit);
       yield* holdUnitCredentials(holders, unit, loaded[ENTRY_CLAIM_EXPORT]);
       const port = unit.port + portOffset;
-      yield* startUnitServer({ ...unit, port }, loaded.start, reusePort, replica);
+      yield* startUnitServer({ ...unit, port }, loaded.start, reusePort, replica, servers, stopAccepting);
       return yield* Console.log(`[serve-units] ${unit.id} on 127.0.0.1:${String(port)}`);
     });
 
@@ -197,6 +217,25 @@ export const startBootWarmUp = Effect.fn('ServeUnits.startBootWarmUp')(function*
 ) {
   yield* Effect.forkScoped(warmUp.pipe(Effect.annotateLogs({ process: served })));
 });
+
+const retireUnitServers = (servers: readonly Server[], stopAccepting: readonly (() => void)[]) =>
+  Effect.sync(() => {
+    for (const close of stopAccepting) {
+      close();
+    }
+  }).pipe(
+    Effect.andThen(
+      Effect.forEach(
+        servers,
+        (server) =>
+          drainAndDisposeHttpServer(server).pipe(
+            Effect.tapError(() => Console.error('[serve-units] HTTP runtime disposal failed')),
+            Effect.ignore,
+          ),
+        { concurrency: 'unbounded', discard: true },
+      ),
+    ),
+  );
 
 const command = Command.make(
   'serve-units',
@@ -251,9 +290,12 @@ const command = Command.make(
         shellPort: SHELL_PORT,
         shellProcesses,
       });
+      const servers: Server[] = [];
+      const stopAccepting: (() => void)[] = [];
+      yield* Effect.addFinalizer(() => retireUnitServers(servers, stopAccepting));
       yield* Effect.forEach(
         selected.filter(Predicate.isNotUndefined),
-        serveUnit(holders, processes > 1, replica, portOffset),
+        serveUnit(holders, processes > 1, replica, portOffset, servers, stopAccepting),
         { discard: true },
       );
       // The listening servers keep serving; this process ends when the host stops it, or when its module credential

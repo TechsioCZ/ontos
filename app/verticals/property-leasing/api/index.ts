@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import {
   OwnerActionApprovalSchemaErrorLive,
@@ -235,19 +237,22 @@ const propertyLeasingReadinessLayer = HttpApiBuilder.group(propertyLeasingApi, '
 );
 
 const apiHandlersLive = propertyLeasingReadinessLayer;
+const localObservabilityLive = GovernedReadLayer.mergeAll(
+  Logger.layer([Logger.defaultLogger]),
+  GovernedReadLayer.effect(Tracer.Tracer, Tracer.Tracer),
+  GovernedReadLayer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  GovernedReadLayer.provideMerge(localObservabilityLive),
+);
+
 const governedResolvedApiHandlersLive = GovernedReadLayer.mergeAll(apiHandlersLive, governedReadApiHandlersLive).pipe(
   GovernedReadLayer.provide(governedCorePersistenceLive),
   GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
   GovernedReadLayer.provide(databaseIdentitiesLive),
   GovernedReadLayer.provide(nodeCryptoLayer),
-  GovernedReadLayer.provide(
-    GovernedReadLayer.mergeAll(
-      Logger.layer([Logger.defaultLogger]),
-      GovernedReadLayer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
-      GovernedReadLayer.succeed(References.MinimumLogLevel, 'Info'),
-    ),
-  ),
+  GovernedReadLayer.provide(runtimeObservabilityLive),
   GovernedReadLayer.orDie,
 );
 
@@ -255,6 +260,7 @@ export const makePropertyLeasingApiRuntime = () =>
   assembleEffectBffRuntime({
     api: propertyLeasingApi,
     handlers: governedResolvedApiHandlersLive,
+    transport: requestTelemetryMiddleware.pipe(GovernedReadLayer.provideMerge(runtimeObservabilityLive)),
   });
 const apiRuntime = makePropertyLeasingApiRuntime();
 

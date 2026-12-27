@@ -1,3 +1,4 @@
+import { observeOperation } from './operation-telemetry.ts';
 import { lockRegisteredSourceExecutionFence } from '../access/workloads/source-execution-fence.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
@@ -4423,7 +4424,22 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
    * before anything is written.
    */
   const runAction: ActionRuntimeService['runAction'] = (input) =>
-    withoutModuleOperationExecution(runActionBoundary(input));
+    observeOperation(
+      {
+        isCoreFailure: Schema.is(ActionCoreErrorSchema),
+        isProposal: Schema.is(ActionProposalAcceptedSchema),
+        key: input.registration.descriptor.actionKey,
+        kind: 'action',
+        module: input.registration.descriptor.owningModuleKey,
+      },
+      (markReplay) =>
+        withoutModuleOperationExecution(
+          runActionBoundary({
+            ...input,
+            onReplay: (replay) => markReplay.pipe(Effect.andThen(() => input.onReplay?.(replay) ?? Effect.void)),
+          }),
+        ),
+    );
 
   /**
    * Exact caller-owned execution state. A caller that only knows the original key resolves through the

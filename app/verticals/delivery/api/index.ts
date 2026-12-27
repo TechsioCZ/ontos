@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import {
   OwnerActionApprovalSchemaErrorLive,
   makeOwnerActionApproveHandler,
@@ -91,10 +93,13 @@ const deliveryReadinessLayer = HttpApiBuilder.group(deliveryApi, 'foundation', (
   ),
 );
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
-  Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
@@ -200,17 +205,16 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   // </generated-governed-http-handler-support-layers>
   Layer.provide(gatewayAssertionRedemptionDatabaseLive),
   Layer.provide(compositionSourceLive),
-  Layer.provide(
-    Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nodeCryptoLayer, databaseIdentitiesLive),
-  ),
+  Layer.provide(Layer.mergeAll(RequestSchemaProblemLive, nodeCryptoLayer, databaseIdentitiesLive)),
 );
-const resolvedApiHandlersLive = governedReadApiHandlersLive.pipe(Layer.orDie);
+const resolvedApiHandlersLive = governedReadApiHandlersLive.pipe(Layer.provide(runtimeObservabilityLive), Layer.orDie);
 
 export const makeDeliveryApiRuntime = (): EffectBffDefinition<typeof deliveryApi> &
   EffectBffRuntime<typeof deliveryApi> =>
   assembleEffectBffRuntime({
     api: deliveryApi,
     handlers: resolvedApiHandlersLive,
+    transport: requestTelemetryMiddleware.pipe(Layer.provideMerge(runtimeObservabilityLive)),
   });
 
 const apiRuntime: EffectBffDefinition<typeof deliveryApi> & EffectBffRuntime<typeof deliveryApi> =

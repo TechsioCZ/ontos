@@ -1,5 +1,6 @@
 import { Effect, flow, Schema } from 'effect';
 import type { ActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
+import { withRelayParent } from '../relay-parent.ts';
 import { dispatchModuleApiRequest } from '../../src/module-api/transport.ts';
 
 class CurrencyRequestDenied extends Schema.TaggedError<CurrencyRequestDenied>()('CurrencyRequestDenied', {}) {}
@@ -36,5 +37,5 @@ const forward = Effect.fn('Currency.forward')(function* forward(input: RequestIn
   return yield* dispatchModuleApiRequest(request);
 });
 export const currencyFetch = Effect.map(Effect.context<ActiveApplicationCompositionService>(), (services) =>
-  flow(forward, Effect.runPromiseWith(services)),
+  flow(withRelayParent(forward), Effect.runPromiseWith(services)),
 );

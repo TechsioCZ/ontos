@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import {
   OwnerActionApprovalSchemaErrorLive,
@@ -219,10 +221,13 @@ const salesInsightsReadinessLayer = HttpApiBuilder.group(salesInsightsApi, 'foun
 );
 
 const apiHandlersLive = salesInsightsReadinessLayer;
-const runtimeObservabilityLive = GovernedReadLayer.mergeAll(
+const localObservabilityLive = GovernedReadLayer.mergeAll(
   Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
-  GovernedReadLayer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  GovernedReadLayer.effect(Tracer.Tracer, Tracer.Tracer),
   GovernedReadLayer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  GovernedReadLayer.provideMerge(localObservabilityLive),
 );
 const governedResolvedApiHandlersLive = GovernedReadLayer.mergeAll(apiHandlersLive, governedReadApiHandlersLive).pipe(
   GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
@@ -237,6 +242,7 @@ export const makeSalesInsightsApiRuntime = () =>
   assembleEffectBffRuntime({
     api: salesInsightsApi,
     handlers: governedResolvedApiHandlersLive,
+    transport: requestTelemetryMiddleware.pipe(GovernedReadLayer.provideMerge(runtimeObservabilityLive)),
   });
 const apiRuntime = makeSalesInsightsApiRuntime();
 

@@ -1676,7 +1676,11 @@ const isCryptoReadProtectedReference = (
   return false;
 };
 
+const inheritedTracerLayer = 'Layer.effect(Tracer.Tracer, Tracer.Tracer)';
+const inheritedTracerLength = tokenizeGovernedClient(inheritedTracerLayer).length;
+
 const hasClosedCryptoReadReferences = (
+  source: string,
   remaining: string,
   protectedNames: ReadonlySet<string>,
   providerArguments: ReadonlySet<string>,
@@ -1692,6 +1696,16 @@ const hasClosedCryptoReadReferences = (
       protectedNames.has(token.value) &&
       !isCryptoReadProtectedReference(tokens, index, stack.at(-1), providerArguments)
     ) {
+      // Only the native tracer may be re-exposed here. Other Layer.effect calls can capture protected bindings.
+      if (
+        token.value === 'Layer' &&
+        isCryptoReadLayerConsumer(tokens, stack.at(-1)) &&
+        [SyntaxKind.OpenParenToken, SyntaxKind.CommaToken].includes(tokens[index - 1]?.kind ?? SyntaxKind.Unknown) &&
+        hasExactSourceTokens(tokens.slice(index, index + inheritedTracerLength), inheritedTracerLayer) &&
+        hasExactValueImport(source, 'Tracer', 'effect', true)
+      ) {
+        continue;
+      }
       return false;
     }
     if (token.kind === SyntaxKind.OpenParenToken) {
@@ -1759,7 +1773,8 @@ const hasCryptoMergedReadInjection = (
     argumentProof.declarations,
   );
   return (
-    remaining !== null && hasClosedCryptoReadReferences(remaining, protectedNames, argumentProof.providerArguments)
+    remaining !== null &&
+    hasClosedCryptoReadReferences(source, remaining, protectedNames, argumentProof.providerArguments)
   );
 };
 

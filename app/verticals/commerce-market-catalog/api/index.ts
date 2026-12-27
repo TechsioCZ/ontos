@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   OwnerActionApprovalSchemaErrorLive,
@@ -182,10 +184,13 @@ const readShellOrigin = () => {
   );
 };
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
-  Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
@@ -702,7 +707,6 @@ export const makeCommerceMarketCatalogApiRuntime = (
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(
       Layer.mergeAll(
-        runtimeObservabilityLive,
         nodeCryptoLayer,
         RequestSchemaProblemLive,
         ActiveApplicationCompositionSourceLive.pipe(
@@ -714,6 +718,7 @@ export const makeCommerceMarketCatalogApiRuntime = (
         ),
       ),
     ),
+    Layer.provide(runtimeObservabilityLive),
     Layer.orDie,
   );
   const transportLive = HttpRouter.cors({
@@ -726,7 +731,9 @@ export const makeCommerceMarketCatalogApiRuntime = (
   return assembleEffectBffRuntime({
     api: commerceMarketCatalogApi,
     handlers: resolvedApiHandlersLive,
-    transport: transportLive,
+    transport: Layer.mergeAll(transportLive, requestTelemetryMiddleware).pipe(
+      Layer.provideMerge(runtimeObservabilityLive),
+    ),
   });
 };
 

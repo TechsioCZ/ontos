@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 import {
   SaveBar,
   UnsavedChangesDialog,
@@ -112,7 +113,7 @@ const createRoleForm = FormReact.make(
       name: TextField,
       templateKey: TextField,
     },
-    onSubmit: (_submit, { decoded, get }) => createRole(decoded, get),
+    onSubmit: (_submit, { decoded, get }) => withBrowserTelemetry(createRole(decoded, get)),
     runtime: browserAtomRuntime,
     submitErrors: ({ path, status }) => [
       path === 'companyId'

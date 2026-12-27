@@ -1,48 +1,47 @@
 import type { PAYMENT_GATEWAY_RELAY_PATH_PREFIX } from '@app/payment/payment-gateway-relay';
 import type { problemDetailsContentType } from '@app/shared-contracts/problem-details';
 import type { SYMMY_REST_PREFIX } from '@app/shared-contracts/symmy/route-catalog';
+import type { dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
 import { DEFAULT_DATA_BATCH_ENDPOINT } from '@modern-js/bff-effect/data-platform';
 import type effectServerPlugin from '@modern-js/plugin-bff-extensions/effect-server';
-import { Data, Effect, Function as Fn, Option } from 'effect';
-import type { Schema } from 'effect';
+import { Data, Effect, Function as Fn, Option, Predicate, Schema } from 'effect';
 import { make as makeRouter } from 'effect/http/FindMyWay';
 import { Literal, String as SchemaString, TaggedStruct } from 'effect/Schema';
 
 import { documentSecurityHeaders, serveRootMetadataAlias, serveRootRoute, viaModule } from './root-routes.ts';
 import type { MiddlewareContext } from './root-routes.ts';
 import { guardCredentialSubmission } from './credential-submission.ts';
+import { isTelemetryRequest } from './telemetry-route.ts';
 import { symmyRouteNotFoundPayload } from '../shared/symmy-route-not-found.ts';
 
-import { SHELL_HTTP_BUDGET, shellBff, shellServerRuntime } from '../src/runtime/shell-server-runtime.ts';
+import { SHELL_HTTP_BUDGET, registerShellRuntime } from '../src/runtime/shell-server-runtime.ts';
 
 const ShellBffRequestError = Data.TaggedError('ShellBffRequestError')<{ readonly cause: Schema.Defect['Type'] }>;
 
-process.once('beforeExit', () => {
-  void shellServerRuntime.dispose();
-});
-shellServerRuntime.runFork(
-  shellBff.pipe(
-    Effect.tapError((failure) => Effect.logWarning('Shell BFF startup import failed; a request can retry', failure)),
-    Effect.ignore,
-  ),
+// ServerBase is installed by Modern before onPrepare. Its handle method dispatches in-process.
+type Dispatch = Parameters<typeof dispatchEffectBffRequest>[0];
+const decodeDispatch = Schema.decodeUnknownEffect(
+  Schema.declare<Dispatch>((value): value is Dispatch => Predicate.isFunction(value)),
 );
 
-const metadata = serveRootMetadataAlias(
-  viaModule(shellBff, (bff, request) =>
+export const shellAliasRoutes = (server: Schema.Defect['Type']) => {
+  const handle = decodeDispatch(Predicate.hasProperty(server, 'handle') ? server.handle : undefined);
+  const dispatch = viaModule(handle, (serve, request) =>
     Effect.tryPromise({
       catch: (cause) => new ShellBffRequestError({ cause }),
-      try: bff.handleOAuthMetadata.bind(bff, request),
+      try: (signal): PromiseLike<Response> =>
+        Promise.resolve(serve(new Request(request, { signal: AbortSignal.any([request.signal, signal]) }))),
     }).pipe(Effect.timeout(SHELL_HTTP_BUDGET)),
-  ),
-);
-const rootRoute = serveRootRoute(
-  viaModule(shellBff, (bff, request) =>
-    Effect.tryPromise({
-      catch: (cause) => new ShellBffRequestError({ cause }),
-      try: bff.handleRootRoute.bind(bff, request),
-    }).pipe(Effect.timeout(SHELL_HTTP_BUDGET)),
-  ),
-);
+  );
+  return {
+    metadata: serveRootMetadataAlias(dispatch),
+    rootRoute: serveRootRoute((request) => {
+      const target = new URL(request.url);
+      target.pathname = `/shell-super-app-api${target.pathname}`;
+      return dispatch(new Request(target, request));
+    }),
+  };
+};
 
 // Modern's unbundled Node server config keeps these imports type-only.
 const symmyRestPrefix = '/api/symmy/v1' satisfies typeof SYMMY_REST_PREFIX;
@@ -130,12 +129,14 @@ const isPlainForm = (contentType: string | null) => {
  * A form is left alone: the framework does not read it first, so the boundary's own size limit covers it.
  */
 export const withoutPrebufferedTokenBody = (request: Request, prefix: string): Request => {
-  if (
-    request.method === 'GET' ||
-    request.method === 'HEAD' ||
-    !routesToToken(new URL(request.url).pathname.slice(prefix.length)) ||
-    isPlainForm(request.headers.get('content-type'))
-  ) {
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    return request;
+  }
+  const url = new URL(request.url).pathname.slice(prefix.length);
+  const contentType = request.headers.get('content-type');
+  // Only application/otlp+json can reach the bounded intake reader without framework pre-buffering.
+  const prebufferedTelemetry = isTelemetryRequest({ url }) && contentType?.toLowerCase().includes('application/json');
+  if (prebufferedTelemetry !== true && (!routesToToken(url) || isPlainForm(contentType))) {
     return request;
   }
   const headers = new Headers(request.headers);
@@ -176,72 +177,83 @@ const boundStorefrontTokenBodies: ReturnType<typeof effectServerPlugin> = {
   },
 };
 
+const shellRuntimeLifecycle: ReturnType<typeof effectServerPlugin> = {
+  name: 'ontos:shell-runtime',
+  setup(api) {
+    const shellServerRuntime = registerShellRuntime(api);
+    api.onPrepare(() => {
+      const serverContext = api.getServerContext();
+      const { metadata, rootRoute } = shellAliasRoutes(serverContext['serverBase']);
+      serverContext.middlewares.push(
+        {
+          handler: Fn.flow(
+            (context: MiddlewareContext, next: () => Promise<void>) =>
+              (shellServerRuntime.runPromise<
+                Response | undefined,
+                Effect.Error<ReturnType<typeof guardCredentialSubmission>>
+              >).bind(
+                shellServerRuntime,
+                guardCredentialSubmission(context, Effect.promise(next).pipe(Effect.timeout(SHELL_HTTP_BUDGET))).pipe(
+                  Effect.map(Option.getOrUndefined),
+                ),
+                { signal: context.req.raw?.signal },
+              ),
+            Fn.apply({}),
+          ),
+          name: 'ontos-credential-submission',
+          order: 'pre',
+        },
+        {
+          handler: Fn.flow(
+            (context: MiddlewareContext, next: () => Promise<void>) =>
+              (shellServerRuntime.runPromise<Response | undefined, Effect.Error<ReturnType<typeof metadata>>>).bind(
+                shellServerRuntime,
+                metadata(context, Effect.promise(next).pipe(Effect.timeout(SHELL_HTTP_BUDGET))).pipe(
+                  Effect.map(Option.getOrUndefined),
+                ),
+                { signal: context.req.raw?.signal },
+              ),
+            Fn.apply({}),
+          ),
+          name: 'ontos-oauth-root-metadata',
+          order: 'pre',
+        },
+        {
+          handler: Fn.flow(
+            (context: MiddlewareContext, next: () => Promise<void>) =>
+              (shellServerRuntime.runPromise<Response | undefined, Effect.Error<ReturnType<typeof rootRoute>>>).bind(
+                shellServerRuntime,
+                rootRoute(context, Effect.promise(next).pipe(Effect.timeout(SHELL_HTTP_BUDGET))).pipe(
+                  Effect.map(Option.getOrUndefined),
+                ),
+                { signal: context.req.raw?.signal },
+              ),
+            Fn.apply({}),
+          ),
+          name: 'ontos-bff-root-routes',
+          order: 'pre',
+        },
+        {
+          handler: Fn.flow(
+            (context: MiddlewareContext, next: () => Promise<void>) =>
+              (shellServerRuntime.runPromise<
+                Effect.Success<ReturnType<typeof documentSecurityHeaders>>,
+                Effect.Error<ReturnType<typeof documentSecurityHeaders>>
+              >).bind(
+                shellServerRuntime,
+                documentSecurityHeaders(context, Effect.promise(next).pipe(Effect.timeout(SHELL_HTTP_BUDGET))),
+                { signal: context.req.raw?.signal },
+              ),
+            Fn.apply({}),
+          ),
+          name: 'ontos-document-headers',
+          order: 'pre',
+        },
+      );
+    });
+  },
+};
+
 export default {
-  middlewares: [
-    {
-      handler: Fn.flow(
-        (context: MiddlewareContext, next: () => Promise<void>) =>
-          (shellServerRuntime.runPromise<
-            Response | undefined,
-            Effect.Error<ReturnType<typeof guardCredentialSubmission>>
-          >).bind(
-            shellServerRuntime,
-            guardCredentialSubmission(context, Effect.promise(next).pipe(Effect.timeout(SHELL_HTTP_BUDGET))).pipe(
-              Effect.map(Option.getOrUndefined),
-            ),
-            { signal: context.req.raw?.signal },
-          ),
-        Fn.apply({}),
-      ),
-      name: 'ontos-credential-submission',
-      order: 'pre',
-    },
-    {
-      handler: Fn.flow(
-        (context: MiddlewareContext, next: () => Promise<void>) =>
-          (shellServerRuntime.runPromise<Response | undefined, Effect.Error<ReturnType<typeof metadata>>>).bind(
-            shellServerRuntime,
-            metadata(context, Effect.promise(next).pipe(Effect.timeout(SHELL_HTTP_BUDGET))).pipe(
-              Effect.map(Option.getOrUndefined),
-            ),
-            { signal: context.req.raw?.signal },
-          ),
-        Fn.apply({}),
-      ),
-      name: 'ontos-oauth-root-metadata',
-      order: 'pre',
-    },
-    {
-      handler: Fn.flow(
-        (context: MiddlewareContext, next: () => Promise<void>) =>
-          (shellServerRuntime.runPromise<Response | undefined, Effect.Error<ReturnType<typeof rootRoute>>>).bind(
-            shellServerRuntime,
-            rootRoute(context, Effect.promise(next).pipe(Effect.timeout(SHELL_HTTP_BUDGET))).pipe(
-              Effect.map(Option.getOrUndefined),
-            ),
-            { signal: context.req.raw?.signal },
-          ),
-        Fn.apply({}),
-      ),
-      name: 'ontos-bff-root-routes',
-      order: 'pre',
-    },
-    {
-      handler: Fn.flow(
-        (context: MiddlewareContext, next: () => Promise<void>) =>
-          (shellServerRuntime.runPromise<
-            Effect.Success<ReturnType<typeof documentSecurityHeaders>>,
-            Effect.Error<ReturnType<typeof documentSecurityHeaders>>
-          >).bind(
-            shellServerRuntime,
-            documentSecurityHeaders(context, Effect.promise(next).pipe(Effect.timeout(SHELL_HTTP_BUDGET))),
-            { signal: context.req.raw?.signal },
-          ),
-        Fn.apply({}),
-      ),
-      name: 'ontos-document-headers',
-      order: 'pre',
-    },
-  ],
-  plugins: [rejectIntegrationBatchAliases, boundStorefrontTokenBodies],
+  plugins: [shellRuntimeLifecycle, rejectIntegrationBatchAliases, boundStorefrontTokenBodies],
 };

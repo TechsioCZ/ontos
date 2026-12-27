@@ -5,6 +5,12 @@ import type { Redacted } from 'effect';
 import { guardedPgClientLayer } from './client.ts';
 import { DATABASE_POOLS } from './pool-configuration.ts';
 
+// Reserved connections bypass Statement, so these two driver calls have no native SQL span.
+const traceLockStatement = Effect.withSpan('postgres', {
+  attributes: { 'db.system.name': 'postgresql', 'effect.sql.method': 'executeValues' },
+  kind: 'client',
+});
+
 const SessionAdvisoryLockUnavailable = Schema.TaggedError<Error>()('SessionAdvisoryLockUnavailable', {
   cause: Schema.optionalKey(Schema.Defect()),
   reason: Schema.String,
@@ -43,19 +49,18 @@ export const withPostgresSessionAdvisoryLock = <Value, Failure, Requirements>(
         ),
       );
       const acquired = yield* Effect.acquireRelease(
-        connection
-          .executeValues('select pg_try_advisory_lock(hashtextextended($1, 0))', [lockKey])
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new SessionAdvisoryLockUnavailable({ cause, reason: 'Unable to acquire the session advisory lock' }),
-            ),
+        connection.executeValues('select pg_try_advisory_lock(hashtextextended($1, 0))', [lockKey]).pipe(
+          traceLockStatement,
+          Effect.mapError(
+            (cause) =>
+              new SessionAdvisoryLockUnavailable({ cause, reason: 'Unable to acquire the session advisory lock' }),
           ),
+        ),
         (result) =>
           result[0]?.[0] === true
             ? connection
                 .executeValues('select pg_advisory_unlock(hashtextextended($1, 0))', [lockKey])
-                .pipe(Effect.asVoid, Effect.orDie)
+                .pipe(traceLockStatement, Effect.asVoid, Effect.orDie)
             : Effect.void,
       );
       if (acquired[0]?.[0] !== true) {

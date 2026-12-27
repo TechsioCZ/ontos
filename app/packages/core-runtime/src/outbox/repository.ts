@@ -49,6 +49,7 @@ export interface OutboxClaim {
   readonly correlationId?: string;
   readonly deliveryId: string;
   readonly domainEventId: string;
+  readonly messageCreatedAt?: Date;
   readonly messageId: string;
   readonly originatorInvocationId?: string;
   /** The company (Legal Entity) the event's action invocation acted in; absent for a tenant-level event. */
@@ -377,6 +378,7 @@ export const makeOutboxRepository = (
                     deliveryId: outboxDeliveries.outboxDeliveryId,
                     domainEventId: domainEvents.domainEventId,
                     legalEntityId: domainEvents.legalEntityId,
+                    messageCreatedAt: outboxMessages.createdAt,
                     messageId: outboxMessages.outboxMessageId,
                     payloadJson: outboxMessages.payloadJson,
                     producerModuleKey: outboxMessages.producerModuleKey,
@@ -493,6 +495,7 @@ export const makeOutboxRepository = (
                     deliveryId: candidate.deliveryId,
                     domainEventId: candidate.domainEventId,
                     ...eventEvidence,
+                    messageCreatedAt: candidate.messageCreatedAt,
                     messageId: candidate.messageId,
                     payloadJson: candidate.payloadJson,
                     producerModuleKey: candidate.producerModuleKey,

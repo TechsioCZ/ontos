@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import {
   OwnerActionApprovalSchemaErrorLive,
   makeOwnerActionApproveHandler,
@@ -295,17 +297,24 @@ const projectsReadinessLayer = HttpApiBuilder.group(projectsApi, 'foundation', (
   ),
 );
 
+const localObservabilityLive = Layer.mergeAll(
+  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Layer.effect(Tracer.Tracer, Tracer.Tracer),
+  Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
+);
+
 const projectsApiHandlersLive = Layer.mergeAll(projectsReadinessLayer, governedReadApiHandlersLive).pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
-      Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
-      Layer.succeed(References.MinimumLogLevel, 'Info'),
-    ),
-  ),
   Layer.provide(Layer.mergeAll(governedApplicationCompositionSourceLive, RequestSchemaProblemLive)),
   Layer.provide(Layer.mergeAll(GovernedDatabaseConfigLive, nodeCryptoLayer, databaseIdentitiesLive)),
+  Layer.provide(runtimeObservabilityLive),
   Layer.orDie,
 );
 
-export default assembleEffectBffRuntime({ api: projectsApi, handlers: projectsApiHandlersLive });
+export default assembleEffectBffRuntime({
+  api: projectsApi,
+  handlers: projectsApiHandlersLive,
+  transport: requestTelemetryMiddleware.pipe(Layer.provideMerge(runtimeObservabilityLive)),
+});

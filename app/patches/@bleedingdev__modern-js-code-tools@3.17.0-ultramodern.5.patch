@@ -1,12 +1,71 @@
 diff --git a/dist/cjs/strict-effect-runtime.cjs b/dist/cjs/strict-effect-runtime.cjs
-index 9d22e211ac0fb245d0c9315ee5ba5524c852df60..53b4d29b50aef586c91b4f810508757c92564374 100644
 --- a/dist/cjs/strict-effect-runtime.cjs
 +++ b/dist/cjs/strict-effect-runtime.cjs
-@@ -487,6 +487,18 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+@@ -310,7 +310,7 @@
+         };
+         const pipe = (node, check, requestProvisioning = false)=>types_namespaceObject.isMemberExpression(node.callee) && !node.callee.computed && types_namespaceObject.isIdentifier(node.callee.property, {
+                 name: 'pipe'
+-            }) && check(node.callee.object) && node.arguments.every((argument)=>method(argument, 'Layer', 'orDie', layerSources) || types_namespaceObject.isCallExpression(argument) && (method(argument.callee, 'Layer', 'provide', layerSources) && argument.arguments.length > 0 || requestProvisioning && method(argument.callee, 'HttpRouter', 'provideRequest') && 1 === argument.arguments.length));
++            }) && check(node.callee.object) && node.arguments.every((argument)=>method(argument, 'Layer', 'orDie', layerSources) || types_namespaceObject.isCallExpression(argument) && (method(argument.callee, 'Layer', 'provide', layerSources) && argument.arguments.length > 0 && argument.arguments.every((layer)=>!native(layer, 'TelemetryTransportLive', ['./telemetry.ts']) || telemetryRoutes(layer)) || requestProvisioning && telemetryProvision(argument) || requestProvisioning && method(argument.callee, 'HttpRouter', 'provideRequest') && 1 === argument.arguments.length));
+         const handled = (node)=>{
+             node = unwrap(node);
+             if (!types_namespaceObject.isArrowFunctionExpression(node) && !types_namespaceObject.isFunctionExpression(node)) return false;
+@@ -474,7 +474,50 @@
+                 const map = unwrap(node.arguments[0]);
+                 return types_namespaceObject.isCallExpression(map) && method(map.callee, 'Effect', 'map', effectSources) && 1 === map.arguments.length && capturedRouteFactory(map.arguments[0]);
+             });
++        // Ontos allows a scoped telemetry provider only with the native runtime and its local references.
++        const layerCall = (value, member, count)=>types_namespaceObject.isCallExpression(value) && method(value.callee, 'Layer', member, layerSources) && value.arguments.length === count;
++        const requestTelemetry = (node)=>native(node, 'requestTelemetryMiddleware', ['@app/core-runtime/observability/request-telemetry']);
++        const localReference = (node)=>{
++            if (types_namespaceObject.isCallExpression(node) && method(node.callee, 'Logger', 'layer', ['effect', 'effect/Logger'])) return node.arguments.length === 1;
++            if (layerCall(node, 'effect', 2)) return node.arguments.every((key)=>method(key, 'Tracer', 'Tracer', ['effect', 'effect/Tracer']));
++            if (!layerCall(node, 'succeed', 2)) return false;
++            const key = node.arguments[0];
++            return method(key, 'References', 'MinimumLogLevel', ['effect', 'effect/References']) || method(key, 'HttpMiddleware', 'TracerDisabledWhen', ['effect/http', edge]) || method(key, 'UrlParams', 'CurrentRedactedNames', ['effect/http']);
++        };
++        const telemetryProvision = (argument)=>{
++            if (!layerCall(argument, 'provideMerge', 1)) return false;
++            const value = initialized(argument.arguments[0]);
++            if (!types_namespaceObject.isCallExpression(value) || !types_namespaceObject.isMemberExpression(value.callee) || value.callee.computed || !types_namespaceObject.isIdentifier(value.callee.property, { name: 'pipe' })) return false;
++            const factory = value.callee.object;
++            if (!types_namespaceObject.isCallExpression(factory) || !native(factory.callee, 'makeTelemetryLive', ['@app/core-runtime/observability/telemetry']) || factory.arguments.length !== 1) return false;
++            const [provide] = value.arguments;
++            if (!layerCall(provide, 'provideMerge', 1) || value.arguments.length !== 1) return false;
++            const local = initialized(provide.arguments[0]);
++            return types_namespaceObject.isCallExpression(local) && method(local.callee, 'Layer', 'mergeAll', layerSources) && local.arguments.length > 0 && local.arguments.every(localReference);
++        };
++        // Require the four literal POST routes and their local handler factory in the scoped browser intake.
++        const telemetryRoutes = (node)=>{
++            if (!native(node, 'TelemetryTransportLive', ['./telemetry.ts'])) return false;
++            const layer = initialized(externalValue(node));
++            if (!layerCall(layer, 'unwrap', 1)) return false;
++            const build = layer.arguments[0];
++            if (!types_namespaceObject.isCallExpression(build) || !method(build.callee, 'Effect', 'gen', effectSources) || build.arguments.length !== 1) return false;
++            const fn = build.arguments[0];
++            if (!types_namespaceObject.isFunctionExpression(fn) || !fn.generator || fn.async) return false;
++            const routes = returned(fn.body);
++            if (!layerCall(routes, 'mergeAll', 4)) return false;
++            return ['enabled', 'traces', 'logs', 'metrics'].every((name, i)=>{
++                const route = routes.arguments[i];
++                if (!types_namespaceObject.isCallExpression(route) || !method(route.callee, 'HttpRouter', 'add') || route.arguments.length !== 3) return false;
++                const [verb, path, handler] = route.arguments;
++                if (!types_namespaceObject.isStringLiteral(verb, { value: 'POST' }) || !types_namespaceObject.isStringLiteral(path, { value: '/telemetry/' + (i ? 'v1/' : '') + name })) return false;
++                if (!types_namespaceObject.isCallExpression(handler) || !(i ? handler.arguments.length === 1 && types_namespaceObject.isStringLiteral(handler.arguments[0], { value: name }) : handler.arguments.length === 0)) return false;
++                const factory = initialized(handler.callee);
++                return types_namespaceObject.isArrowFunctionExpression(factory) && types_namespaceObject.isArrowFunctionExpression(factory.body) && types_namespaceObject.isCallExpression(factory.body.body);
++            });
++        };
+         const transport = (node, provided = false)=>guarded(node, (node)=>{
++                if (requestTelemetry(node) || provided && telemetryRoutes(node)) return true;
+                 const init = initialized(node) ?? externalValue(node);
+                 if (init) return transport(init, provided);
+                 if (!types_namespaceObject.isCallExpression(node)) return method(node, 'Layer', 'empty', layerSources);
+@@ -484,6 +527,18 @@
                      'effect/Logger'
                  ]) && 1 === node.arguments.length || method(node.callee, 'Layer', 'mergeAll', layerSources) && node.arguments.length > 0 && node.arguments.every((argument)=>transport(argument, provided));
              });
-+        // ontos local patch: a merged Layer.succeed(HttpMiddleware.TracerDisabledWhen)(<function>) Reference layer is the one extra pipe step directLayer accepts.
++        // ontos local patch: keep tracer exclusions separate from request telemetry.
 +        const untracedReference = (node)=>guarded(node, (node)=>{
 +                const init = initialized(node) ?? externalValue(node);
 +                if (init) return untracedReference(init);
@@ -21,24 +80,91 @@ index 9d22e211ac0fb245d0c9315ee5ba5524c852df60..53b4d29b50aef586c91b4f810508757c
          const directLayer = (node, api)=>guarded(node, (node)=>{
                  const init = initialized(node);
                  if (init) return directLayer(init, api);
-@@ -494,7 +506,7 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+@@ -491,7 +546,15 @@
                      name: 'pipe'
                  })) return false;
                  const base = unwrap(node.callee.object);
 -                return types_namespaceObject.isCallExpression(base) && method(base.callee, 'HttpApiBuilder', 'layer') && 1 === base.arguments.length && apiIdentity(base.arguments[0]) === api && node.arguments.length > 0 && node.arguments.every((argument)=>types_namespaceObject.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length && handlers(argument.arguments[0], api));
-+                return types_namespaceObject.isCallExpression(base) && method(base.callee, 'HttpApiBuilder', 'layer') && 1 === base.arguments.length && apiIdentity(base.arguments[0]) === api && node.arguments.length > 0 && node.arguments.every((argument)=>(types_namespaceObject.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length && handlers(argument.arguments[0], api) || untracedMerge(argument)));
++                if (!types_namespaceObject.isCallExpression(base) || !method(base.callee, 'HttpApiBuilder', 'layer') || 1 !== base.arguments.length || apiIdentity(base.arguments[0]) !== api) return false;
++                const steps = node.arguments.slice();
++                if (telemetryProvision(steps.at(-1))) {
++                    steps.pop();
++                    const merge = steps.pop();
++                    if (!layerCall(merge, 'merge', 1) || !requestTelemetry(merge.arguments[0])) return false;
++                }
++                if (untracedMerge(steps.at(-1))) steps.pop();
++                return steps.length > 0 && steps.every((argument)=>layerCall(argument, 'provide', 1) && handlers(argument.arguments[0], api));
              });
          const rpc = (values)=>{
              const api = values.get('api');
 diff --git a/dist/esm/strict-effect-runtime.js b/dist/esm/strict-effect-runtime.js
-index 7a76782a34e98989ab0ff62f807d87c870121108..e4f44058eb5aa8dd6f7f8c8521a62fc7b8b5eba5 100644
 --- a/dist/esm/strict-effect-runtime.js
 +++ b/dist/esm/strict-effect-runtime.js
-@@ -441,6 +441,18 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+@@ -267,7 +267,7 @@
+         };
+         const pipe = (node, check, requestProvisioning = false)=>__rspack_external__babel_types_6e8337dd.isMemberExpression(node.callee) && !node.callee.computed && __rspack_external__babel_types_6e8337dd.isIdentifier(node.callee.property, {
+                 name: 'pipe'
+-            }) && check(node.callee.object) && node.arguments.every((argument)=>method(argument, 'Layer', 'orDie', layerSources) || __rspack_external__babel_types_6e8337dd.isCallExpression(argument) && (method(argument.callee, 'Layer', 'provide', layerSources) && argument.arguments.length > 0 || requestProvisioning && method(argument.callee, 'HttpRouter', 'provideRequest') && 1 === argument.arguments.length));
++            }) && check(node.callee.object) && node.arguments.every((argument)=>method(argument, 'Layer', 'orDie', layerSources) || __rspack_external__babel_types_6e8337dd.isCallExpression(argument) && (method(argument.callee, 'Layer', 'provide', layerSources) && argument.arguments.length > 0 && argument.arguments.every((layer)=>!native(layer, 'TelemetryTransportLive', ['./telemetry.ts']) || telemetryRoutes(layer)) || requestProvisioning && telemetryProvision(argument) || requestProvisioning && method(argument.callee, 'HttpRouter', 'provideRequest') && 1 === argument.arguments.length));
+         const handled = (node)=>{
+             node = unwrap(node);
+             if (!__rspack_external__babel_types_6e8337dd.isArrowFunctionExpression(node) && !__rspack_external__babel_types_6e8337dd.isFunctionExpression(node)) return false;
+@@ -431,7 +431,50 @@
+                 const map = unwrap(node.arguments[0]);
+                 return __rspack_external__babel_types_6e8337dd.isCallExpression(map) && method(map.callee, 'Effect', 'map', effectSources) && 1 === map.arguments.length && capturedRouteFactory(map.arguments[0]);
+             });
++        // Ontos allows a scoped telemetry provider only with the native runtime and its local references.
++        const layerCall = (value, member, count)=>__rspack_external__babel_types_6e8337dd.isCallExpression(value) && method(value.callee, 'Layer', member, layerSources) && value.arguments.length === count;
++        const requestTelemetry = (node)=>native(node, 'requestTelemetryMiddleware', ['@app/core-runtime/observability/request-telemetry']);
++        const localReference = (node)=>{
++            if (__rspack_external__babel_types_6e8337dd.isCallExpression(node) && method(node.callee, 'Logger', 'layer', ['effect', 'effect/Logger'])) return node.arguments.length === 1;
++            if (layerCall(node, 'effect', 2)) return node.arguments.every((key)=>method(key, 'Tracer', 'Tracer', ['effect', 'effect/Tracer']));
++            if (!layerCall(node, 'succeed', 2)) return false;
++            const key = node.arguments[0];
++            return method(key, 'References', 'MinimumLogLevel', ['effect', 'effect/References']) || method(key, 'HttpMiddleware', 'TracerDisabledWhen', ['effect/http', edge]) || method(key, 'UrlParams', 'CurrentRedactedNames', ['effect/http']);
++        };
++        const telemetryProvision = (argument)=>{
++            if (!layerCall(argument, 'provideMerge', 1)) return false;
++            const value = initialized(argument.arguments[0]);
++            if (!__rspack_external__babel_types_6e8337dd.isCallExpression(value) || !__rspack_external__babel_types_6e8337dd.isMemberExpression(value.callee) || value.callee.computed || !__rspack_external__babel_types_6e8337dd.isIdentifier(value.callee.property, { name: 'pipe' })) return false;
++            const factory = value.callee.object;
++            if (!__rspack_external__babel_types_6e8337dd.isCallExpression(factory) || !native(factory.callee, 'makeTelemetryLive', ['@app/core-runtime/observability/telemetry']) || factory.arguments.length !== 1) return false;
++            const [provide] = value.arguments;
++            if (!layerCall(provide, 'provideMerge', 1) || value.arguments.length !== 1) return false;
++            const local = initialized(provide.arguments[0]);
++            return __rspack_external__babel_types_6e8337dd.isCallExpression(local) && method(local.callee, 'Layer', 'mergeAll', layerSources) && local.arguments.length > 0 && local.arguments.every(localReference);
++        };
++        // Require the four literal POST routes and their local handler factory in the scoped browser intake.
++        const telemetryRoutes = (node)=>{
++            if (!native(node, 'TelemetryTransportLive', ['./telemetry.ts'])) return false;
++            const layer = initialized(externalValue(node));
++            if (!layerCall(layer, 'unwrap', 1)) return false;
++            const build = layer.arguments[0];
++            if (!__rspack_external__babel_types_6e8337dd.isCallExpression(build) || !method(build.callee, 'Effect', 'gen', effectSources) || build.arguments.length !== 1) return false;
++            const fn = build.arguments[0];
++            if (!__rspack_external__babel_types_6e8337dd.isFunctionExpression(fn) || !fn.generator || fn.async) return false;
++            const routes = returned(fn.body);
++            if (!layerCall(routes, 'mergeAll', 4)) return false;
++            return ['enabled', 'traces', 'logs', 'metrics'].every((name, i)=>{
++                const route = routes.arguments[i];
++                if (!__rspack_external__babel_types_6e8337dd.isCallExpression(route) || !method(route.callee, 'HttpRouter', 'add') || route.arguments.length !== 3) return false;
++                const [verb, path, handler] = route.arguments;
++                if (!__rspack_external__babel_types_6e8337dd.isStringLiteral(verb, { value: 'POST' }) || !__rspack_external__babel_types_6e8337dd.isStringLiteral(path, { value: '/telemetry/' + (i ? 'v1/' : '') + name })) return false;
++                if (!__rspack_external__babel_types_6e8337dd.isCallExpression(handler) || !(i ? handler.arguments.length === 1 && __rspack_external__babel_types_6e8337dd.isStringLiteral(handler.arguments[0], { value: name }) : handler.arguments.length === 0)) return false;
++                const factory = initialized(handler.callee);
++                return __rspack_external__babel_types_6e8337dd.isArrowFunctionExpression(factory) && __rspack_external__babel_types_6e8337dd.isArrowFunctionExpression(factory.body) && __rspack_external__babel_types_6e8337dd.isCallExpression(factory.body.body);
++            });
++        };
+         const transport = (node, provided = false)=>guarded(node, (node)=>{
++                if (requestTelemetry(node) || provided && telemetryRoutes(node)) return true;
+                 const init = initialized(node) ?? externalValue(node);
+                 if (init) return transport(init, provided);
+                 if (!__rspack_external__babel_types_6e8337dd.isCallExpression(node)) return method(node, 'Layer', 'empty', layerSources);
+@@ -441,6 +484,18 @@
                      'effect/Logger'
                  ]) && 1 === node.arguments.length || method(node.callee, 'Layer', 'mergeAll', layerSources) && node.arguments.length > 0 && node.arguments.every((argument)=>transport(argument, provided));
              });
-+        // ontos local patch: a merged Layer.succeed(HttpMiddleware.TracerDisabledWhen)(<function>) Reference layer is the one extra pipe step directLayer accepts.
++        // ontos local patch: keep tracer exclusions separate from request telemetry.
 +        const untracedReference = (node)=>guarded(node, (node)=>{
 +                const init = initialized(node) ?? externalValue(node);
 +                if (init) return untracedReference(init);
@@ -53,24 +179,91 @@ index 7a76782a34e98989ab0ff62f807d87c870121108..e4f44058eb5aa8dd6f7f8c8521a62fc7
          const directLayer = (node, api)=>guarded(node, (node)=>{
                  const init = initialized(node);
                  if (init) return directLayer(init, api);
-@@ -448,7 +460,7 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+@@ -448,7 +503,15 @@
                      name: 'pipe'
                  })) return false;
                  const base = unwrap(node.callee.object);
 -                return __rspack_external__babel_types_6e8337dd.isCallExpression(base) && method(base.callee, 'HttpApiBuilder', 'layer') && 1 === base.arguments.length && apiIdentity(base.arguments[0]) === api && node.arguments.length > 0 && node.arguments.every((argument)=>__rspack_external__babel_types_6e8337dd.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length && handlers(argument.arguments[0], api));
-+                return __rspack_external__babel_types_6e8337dd.isCallExpression(base) && method(base.callee, 'HttpApiBuilder', 'layer') && 1 === base.arguments.length && apiIdentity(base.arguments[0]) === api && node.arguments.length > 0 && node.arguments.every((argument)=>(__rspack_external__babel_types_6e8337dd.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length && handlers(argument.arguments[0], api) || untracedMerge(argument)));
++                if (!__rspack_external__babel_types_6e8337dd.isCallExpression(base) || !method(base.callee, 'HttpApiBuilder', 'layer') || 1 !== base.arguments.length || apiIdentity(base.arguments[0]) !== api) return false;
++                const steps = node.arguments.slice();
++                if (telemetryProvision(steps.at(-1))) {
++                    steps.pop();
++                    const merge = steps.pop();
++                    if (!layerCall(merge, 'merge', 1) || !requestTelemetry(merge.arguments[0])) return false;
++                }
++                if (untracedMerge(steps.at(-1))) steps.pop();
++                return steps.length > 0 && steps.every((argument)=>layerCall(argument, 'provide', 1) && handlers(argument.arguments[0], api));
              });
          const rpc = (values)=>{
              const api = values.get('api');
 diff --git a/dist/esm-node/strict-effect-runtime.js b/dist/esm-node/strict-effect-runtime.js
-index 0f585dd858f20f73f32bd72785ffd26db6c1105d..703a6494dc877f4e26d250b13a689350c7a81441 100644
 --- a/dist/esm-node/strict-effect-runtime.js
 +++ b/dist/esm-node/strict-effect-runtime.js
-@@ -442,6 +442,18 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+@@ -268,7 +268,7 @@
+         };
+         const pipe = (node, check, requestProvisioning = false)=>__rspack_external__babel_types_6e8337dd.isMemberExpression(node.callee) && !node.callee.computed && __rspack_external__babel_types_6e8337dd.isIdentifier(node.callee.property, {
+                 name: 'pipe'
+-            }) && check(node.callee.object) && node.arguments.every((argument)=>method(argument, 'Layer', 'orDie', layerSources) || __rspack_external__babel_types_6e8337dd.isCallExpression(argument) && (method(argument.callee, 'Layer', 'provide', layerSources) && argument.arguments.length > 0 || requestProvisioning && method(argument.callee, 'HttpRouter', 'provideRequest') && 1 === argument.arguments.length));
++            }) && check(node.callee.object) && node.arguments.every((argument)=>method(argument, 'Layer', 'orDie', layerSources) || __rspack_external__babel_types_6e8337dd.isCallExpression(argument) && (method(argument.callee, 'Layer', 'provide', layerSources) && argument.arguments.length > 0 && argument.arguments.every((layer)=>!native(layer, 'TelemetryTransportLive', ['./telemetry.ts']) || telemetryRoutes(layer)) || requestProvisioning && telemetryProvision(argument) || requestProvisioning && method(argument.callee, 'HttpRouter', 'provideRequest') && 1 === argument.arguments.length));
+         const handled = (node)=>{
+             node = unwrap(node);
+             if (!__rspack_external__babel_types_6e8337dd.isArrowFunctionExpression(node) && !__rspack_external__babel_types_6e8337dd.isFunctionExpression(node)) return false;
+@@ -432,7 +432,50 @@
+                 const map = unwrap(node.arguments[0]);
+                 return __rspack_external__babel_types_6e8337dd.isCallExpression(map) && method(map.callee, 'Effect', 'map', effectSources) && 1 === map.arguments.length && capturedRouteFactory(map.arguments[0]);
+             });
++        // Ontos allows a scoped telemetry provider only with the native runtime and its local references.
++        const layerCall = (value, member, count)=>__rspack_external__babel_types_6e8337dd.isCallExpression(value) && method(value.callee, 'Layer', member, layerSources) && value.arguments.length === count;
++        const requestTelemetry = (node)=>native(node, 'requestTelemetryMiddleware', ['@app/core-runtime/observability/request-telemetry']);
++        const localReference = (node)=>{
++            if (__rspack_external__babel_types_6e8337dd.isCallExpression(node) && method(node.callee, 'Logger', 'layer', ['effect', 'effect/Logger'])) return node.arguments.length === 1;
++            if (layerCall(node, 'effect', 2)) return node.arguments.every((key)=>method(key, 'Tracer', 'Tracer', ['effect', 'effect/Tracer']));
++            if (!layerCall(node, 'succeed', 2)) return false;
++            const key = node.arguments[0];
++            return method(key, 'References', 'MinimumLogLevel', ['effect', 'effect/References']) || method(key, 'HttpMiddleware', 'TracerDisabledWhen', ['effect/http', edge]) || method(key, 'UrlParams', 'CurrentRedactedNames', ['effect/http']);
++        };
++        const telemetryProvision = (argument)=>{
++            if (!layerCall(argument, 'provideMerge', 1)) return false;
++            const value = initialized(argument.arguments[0]);
++            if (!__rspack_external__babel_types_6e8337dd.isCallExpression(value) || !__rspack_external__babel_types_6e8337dd.isMemberExpression(value.callee) || value.callee.computed || !__rspack_external__babel_types_6e8337dd.isIdentifier(value.callee.property, { name: 'pipe' })) return false;
++            const factory = value.callee.object;
++            if (!__rspack_external__babel_types_6e8337dd.isCallExpression(factory) || !native(factory.callee, 'makeTelemetryLive', ['@app/core-runtime/observability/telemetry']) || factory.arguments.length !== 1) return false;
++            const [provide] = value.arguments;
++            if (!layerCall(provide, 'provideMerge', 1) || value.arguments.length !== 1) return false;
++            const local = initialized(provide.arguments[0]);
++            return __rspack_external__babel_types_6e8337dd.isCallExpression(local) && method(local.callee, 'Layer', 'mergeAll', layerSources) && local.arguments.length > 0 && local.arguments.every(localReference);
++        };
++        // Require the four literal POST routes and their local handler factory in the scoped browser intake.
++        const telemetryRoutes = (node)=>{
++            if (!native(node, 'TelemetryTransportLive', ['./telemetry.ts'])) return false;
++            const layer = initialized(externalValue(node));
++            if (!layerCall(layer, 'unwrap', 1)) return false;
++            const build = layer.arguments[0];
++            if (!__rspack_external__babel_types_6e8337dd.isCallExpression(build) || !method(build.callee, 'Effect', 'gen', effectSources) || build.arguments.length !== 1) return false;
++            const fn = build.arguments[0];
++            if (!__rspack_external__babel_types_6e8337dd.isFunctionExpression(fn) || !fn.generator || fn.async) return false;
++            const routes = returned(fn.body);
++            if (!layerCall(routes, 'mergeAll', 4)) return false;
++            return ['enabled', 'traces', 'logs', 'metrics'].every((name, i)=>{
++                const route = routes.arguments[i];
++                if (!__rspack_external__babel_types_6e8337dd.isCallExpression(route) || !method(route.callee, 'HttpRouter', 'add') || route.arguments.length !== 3) return false;
++                const [verb, path, handler] = route.arguments;
++                if (!__rspack_external__babel_types_6e8337dd.isStringLiteral(verb, { value: 'POST' }) || !__rspack_external__babel_types_6e8337dd.isStringLiteral(path, { value: '/telemetry/' + (i ? 'v1/' : '') + name })) return false;
++                if (!__rspack_external__babel_types_6e8337dd.isCallExpression(handler) || !(i ? handler.arguments.length === 1 && __rspack_external__babel_types_6e8337dd.isStringLiteral(handler.arguments[0], { value: name }) : handler.arguments.length === 0)) return false;
++                const factory = initialized(handler.callee);
++                return __rspack_external__babel_types_6e8337dd.isArrowFunctionExpression(factory) && __rspack_external__babel_types_6e8337dd.isArrowFunctionExpression(factory.body) && __rspack_external__babel_types_6e8337dd.isCallExpression(factory.body.body);
++            });
++        };
+         const transport = (node, provided = false)=>guarded(node, (node)=>{
++                if (requestTelemetry(node) || provided && telemetryRoutes(node)) return true;
+                 const init = initialized(node) ?? externalValue(node);
+                 if (init) return transport(init, provided);
+                 if (!__rspack_external__babel_types_6e8337dd.isCallExpression(node)) return method(node, 'Layer', 'empty', layerSources);
+@@ -442,6 +485,18 @@
                      'effect/Logger'
                  ]) && 1 === node.arguments.length || method(node.callee, 'Layer', 'mergeAll', layerSources) && node.arguments.length > 0 && node.arguments.every((argument)=>transport(argument, provided));
              });
-+        // ontos local patch: a merged Layer.succeed(HttpMiddleware.TracerDisabledWhen)(<function>) Reference layer is the one extra pipe step directLayer accepts.
++        // ontos local patch: keep tracer exclusions separate from request telemetry.
 +        const untracedReference = (node)=>guarded(node, (node)=>{
 +                const init = initialized(node) ?? externalValue(node);
 +                if (init) return untracedReference(init);
@@ -85,12 +278,20 @@ index 0f585dd858f20f73f32bd72785ffd26db6c1105d..703a6494dc877f4e26d250b13a689350
          const directLayer = (node, api)=>guarded(node, (node)=>{
                  const init = initialized(node);
                  if (init) return directLayer(init, api);
-@@ -449,7 +461,7 @@ function strictEffectRuntimeTopologyViolation(source, resolveImport) {
+@@ -449,7 +504,15 @@
                      name: 'pipe'
                  })) return false;
                  const base = unwrap(node.callee.object);
 -                return __rspack_external__babel_types_6e8337dd.isCallExpression(base) && method(base.callee, 'HttpApiBuilder', 'layer') && 1 === base.arguments.length && apiIdentity(base.arguments[0]) === api && node.arguments.length > 0 && node.arguments.every((argument)=>__rspack_external__babel_types_6e8337dd.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length && handlers(argument.arguments[0], api));
-+                return __rspack_external__babel_types_6e8337dd.isCallExpression(base) && method(base.callee, 'HttpApiBuilder', 'layer') && 1 === base.arguments.length && apiIdentity(base.arguments[0]) === api && node.arguments.length > 0 && node.arguments.every((argument)=>(__rspack_external__babel_types_6e8337dd.isCallExpression(argument) && method(argument.callee, 'Layer', 'provide', layerSources) && 1 === argument.arguments.length && handlers(argument.arguments[0], api) || untracedMerge(argument)));
++                if (!__rspack_external__babel_types_6e8337dd.isCallExpression(base) || !method(base.callee, 'HttpApiBuilder', 'layer') || 1 !== base.arguments.length || apiIdentity(base.arguments[0]) !== api) return false;
++                const steps = node.arguments.slice();
++                if (telemetryProvision(steps.at(-1))) {
++                    steps.pop();
++                    const merge = steps.pop();
++                    if (!layerCall(merge, 'merge', 1) || !requestTelemetry(merge.arguments[0])) return false;
++                }
++                if (untracedMerge(steps.at(-1))) steps.pop();
++                return steps.length > 0 && steps.every((argument)=>layerCall(argument, 'provide', 1) && handlers(argument.arguments[0], api));
              });
          const rpc = (values)=>{
              const api = values.get('api');

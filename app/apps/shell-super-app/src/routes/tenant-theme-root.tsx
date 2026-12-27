@@ -3,6 +3,7 @@ import { AppThemeProvider } from '@techsio/ui-kit/theme/theme-provider';
 import type { ReactNode } from 'react';
 
 import { isThemedPageModel, themeOfPageModel } from './tenant-theme.ts';
+import { useBrowserTelemetry } from './use-browser-telemetry.ts';
 import { useLiveTenantTheme } from './use-live-tenant-theme.ts';
 
 /**
@@ -17,6 +18,7 @@ export const TenantThemeRoot = ({ children }: { readonly children: ReactNode }) 
       return isThemedPageModel(pageModel) ? themeOfPageModel(pageModel) : undefined;
     },
   });
+  useBrowserTelemetry(loaded !== undefined);
   const { brand } = useLiveTenantTheme(loaded);
   return (
     <AppThemeProvider brand={brand.key} brands={[brand]}>

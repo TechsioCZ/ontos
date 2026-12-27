@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 import type { SaveState } from '@app/admin-ui';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Effect } from 'effect';
@@ -69,6 +70,7 @@ export const RoleEditorFeature = ({
     setDraft((current) => ({ ...current, preview: null, status: 'loading' }));
     browserRuntime.runFork(
       prepareRolePreview(payloadOf(cells), language).pipe(
+        withBrowserTelemetry,
         Effect.match({
           onFailure: (error) => setDraft((current) => ({ ...current, status: roleErrorStatus(error) })),
           onSuccess: previewSucceeded(cells),
@@ -101,6 +103,7 @@ export const RoleEditorFeature = ({
     setDraft((current) => ({ ...current, status: 'saving' }));
     browserRuntime.runFork(
       commitRolePreview(payloadOf(draft.cells), draft.preview, idempotencyKey.current, language).pipe(
+        withBrowserTelemetry,
         Effect.match({
           onFailure: (error) => {
             saveFailed(error);

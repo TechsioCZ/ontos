@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { PgClient } from '@effect/sql-pg';
 import type { OwnerActionApprovals } from '@app/core-runtime/access/approvals/owner-runtime';
 import { makeOwnerActionApprovalsLive } from '@app/core-runtime/access/approvals/owner-runtime';
@@ -291,10 +293,13 @@ const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedempt
   Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient)),
   Layer.provide(Layer.mergeAll(assortmentDatabaseConfigLive, Reactivity.layer)),
 );
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
-  Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 
 type AssortmentApiRuntimeArguments = readonly [
@@ -360,7 +365,6 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(
       Layer.mergeAll(
-        runtimeObservabilityLive,
         RequestSchemaProblemLive,
         compositionSourceLive,
         databaseIdentitiesLive,
@@ -369,12 +373,14 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
         assortmentStaffWritersLive,
       ),
     ),
+    Layer.provide(runtimeObservabilityLive),
     Layer.orDie,
   );
 
   return assembleEffectBffRuntime({
     api: assortmentApi,
     handlers: resolvedApiHandlersLive,
+    transport: requestTelemetryMiddleware.pipe(Layer.provideMerge(runtimeObservabilityLive)),
   });
 };
 

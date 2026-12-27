@@ -15,6 +15,11 @@ import {
   ActiveApplicationCompositionService,
   InstalledModuleCatalogServiceLive,
 } from '@app/core-runtime/modules/active-application-composition';
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
+import { withRelayParent } from './relay-parent.ts';
+import { isTelemetryRequest } from '../server/telemetry-route.ts';
+import { TelemetryTransportLive } from './telemetry.ts';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { AuthenticationNamespaceRegistry } from '@app/core-runtime/auth/external-identity-admission';
 import { logDelegationRefusal } from './auth/gateway-delegation-errors.ts';
@@ -146,7 +151,6 @@ import {
 } from '@app/core-runtime/access/enforcement';
 
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
-import { runEffectRequest } from '@modern-js/bff-effect/effect-client';
 import { Cookies, HttpApiBuilder, HttpEffect, HttpServerResponse, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
 import {
@@ -164,7 +168,6 @@ import {
   Predicate,
   Random,
   Redacted,
-  Ref,
   References,
   Result,
   Schema,
@@ -173,7 +176,7 @@ import {
   Logger,
 } from 'effect';
 import type { Types } from 'effect';
-import { FetchHttpClient, HttpClient, HttpRouter, HttpServerRequest, UrlParams } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpMiddleware, HttpRouter, HttpServerRequest, UrlParams } from 'effect/http';
 import { authenticationQueryRedactions } from '@app/shared-contracts/credential-url';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Hex } from 'effect/encoding';
@@ -509,8 +512,6 @@ import { BetterAuthRuntimeLive } from './auth/better-auth-runtime.ts';
 import { AuthenticationService, AuthenticationServiceLive } from './auth/service.ts';
 import { OAuthEndpointGuardsLive } from './auth/oauth-server/endpoint-guards.ts';
 import { OAuthAccessTokensLive } from './mcp/connection.ts';
-import { forwardOAuthRequest } from './auth/oauth-server/forward.ts';
-import { oauthNotFoundResponse } from './auth/oauth-server/policy.ts';
 import type { ShellContextResult } from './auth/service.ts';
 import type { AgentPlatformCaller } from './agent-platform/caller.ts';
 import { decideAgentItems, revertAgentBatch } from './agent-platform/service-decide.ts';
@@ -6069,11 +6070,15 @@ const coreActionUploadAssetHandlersLive = coreActionUploadAssetGroupLive.pipe(
 );
 // @ontos-codesmith-core-action-server-handlers:end
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
+  Layer.succeed(HttpMiddleware.TracerDisabledWhen, isTelemetryRequest),
   Logger.layer(redactingRuntimeLoggers),
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
   Layer.succeed(UrlParams.CurrentRedactedNames, authenticationQueryRedactions),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernDeliveryUnit.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 
 /** The scoped Fetch edge for the generated Storefront Registry clients: the client's binding. */
@@ -6081,7 +6086,7 @@ const storefrontRegistryReleaseFetchLive = Layer.effect(
   FetchHttpClient.Fetch,
   Effect.gen(function* storefrontRegistryReleaseFetchLayer() {
     const services = yield* Effect.context<ActiveApplicationCompositionService>();
-    return flow(forwardStorefrontRegistryRelease, Effect.runPromiseWith(services));
+    return flow(withRelayParent(forwardStorefrontRegistryRelease), Effect.runPromiseWith(services));
   }),
 );
 /** The scoped Fetch edge for the generated Payment route Read, capture and recovery clients. */
@@ -6089,7 +6094,7 @@ const paymentOwnerReleaseFetchLive = Layer.effect(
   FetchHttpClient.Fetch,
   Effect.gen(function* paymentOwnerReleaseFetchLayer() {
     const services = yield* Effect.context<ActiveApplicationCompositionService>();
-    return flow(forwardPaymentOwnerRelease, Effect.runPromiseWith(services));
+    return flow(withRelayParent(forwardPaymentOwnerRelease), Effect.runPromiseWith(services));
   }),
 );
 
@@ -6735,7 +6740,6 @@ export const makeShellAuthenticationApiRuntime = (
     subjectInspectionLayer,
     shellGovernedReadsLayer,
     readRuntimeLayer,
-    runtimeObservabilityLive,
     externalIdentityWorkloadAuthorizationLive.pipe(Layer.provide(moduleCredentialEnrolmentLayer)),
     externalIdentityDeploymentLayer,
     OAuthFlowLive.pipe(Layer.provide(runtimeAuthPersistenceLive)),
@@ -6935,12 +6939,14 @@ export const makeShellAuthenticationApiRuntime = (
     Layer.provide(apiServicesLive),
     Layer.provide(shellSearchNoStoreLayer),
     Layer.provide(NoServerTimingLive),
+    Layer.provide(runtimeObservabilityLive),
   );
 
   return assembleEffectBffRuntime({
     api: ShellAuthenticationApi,
     handlers: apiHandlersLive,
     transport: Layer.mergeAll(
+      TelemetryTransportLive,
       ShellTransportLive,
       LiveChangesRouteLive,
       SymmyIngressTransportLive.pipe(Layer.provide(SymmyHostMountLive)),
@@ -6952,6 +6958,8 @@ export const makeShellAuthenticationApiRuntime = (
       Layer.provide(SymmyDocsLive),
       Layer.provide(shellTransportServicesLive),
       Layer.provide(apiServicesLive),
+      Layer.provide(requestTelemetryMiddleware),
+      Layer.provideMerge(runtimeObservabilityLive),
     ),
   });
 };
@@ -7023,41 +7031,3 @@ const apiRuntime: ShellAuthenticationApiRuntimeDefinition = makeShellAuthenticat
 );
 
 export default apiRuntime;
-
-// The Cloudflare entry calls these optional BFF hooks before its normal prefix dispatch.
-
-const rootRouteHandler = Ref.makeUnsafe<Option.Option<ReturnType<typeof apiRuntime.createHandler>>>(Option.none());
-
-/**
- * Node: the root `/mcp` and `/.well-known/oauth-protected-resource[/mcp]` middleware serves the canonical BFF route
- * in-process (the request path is already rewritten to the BFF route without its prefix).
- */
-export const handleRootRoute = Effect.fn('Shell.handleRootRoute')(
-  function* serveRootRoute(request: Request) {
-    const resolved = yield* Ref.modify(rootRouteHandler, (handler) => {
-      const instance = Option.getOrElse(handler, () => apiRuntime.createHandler());
-      return [instance, Option.some(instance)] as const;
-    });
-    // The BFF owns the request scope; the Node edge forwards cancellation and never retries a request.
-    return yield* Effect.promise((signal): PromiseLike<Response> =>
-      resolved.handler(new Request(request, { signal: AbortSignal.any([request.signal, signal]) })),
-    );
-  },
-  Effect.timeout('30 seconds'),
-  runEffectRequest,
-);
-
-/** The Node root aliases use the same scoped Better Auth service as the canonical BFF route. */
-export const handleOAuthMetadata = Effect.fn('Shell.handleOAuthMetadata')(function* serveOAuthMetadata(
-  request: Request,
-) {
-  return yield* Effect.scoped(
-    Effect.gen(function* forwardOAuthMetadata() {
-      const services = yield* Layer.build(authenticationServiceLive);
-      const service = Context.get(services, AuthenticationService);
-      return yield* service.oauth === undefined
-        ? Effect.succeed(oauthNotFoundResponse())
-        : forwardOAuthRequest(service.oauth)(request);
-    }),
-  );
-}, runEffectRequest);

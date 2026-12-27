@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import type { OwnerActionApprovals } from '@app/core-runtime/access/approvals/owner-runtime';
 import {
   OwnerActionApprovalSchemaErrorLive,
@@ -847,10 +849,13 @@ const readShellOrigin = () => {
   }
 };
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer(redactingRuntimeLoggers),
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(corePersistenceLive));
 const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
@@ -1872,7 +1877,6 @@ export const makeCommerceCustomerContextApiRuntime = (
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(
       Layer.mergeAll(
-        runtimeObservabilityLive,
         RequestSchemaProblemLive,
         compositionSourceLive,
         compositionHttpClientLive,
@@ -1883,6 +1887,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     // The deployment configuration belongs to the whole assembly: source HTTP, admission and
     // gateway verification capture the same configuration and transport references.
     Layer.provide(gatewayVerification),
+    Layer.provide(runtimeObservabilityLive),
     Layer.orDie,
   );
   const transportLive = HttpRouter.cors({
@@ -1895,7 +1900,9 @@ export const makeCommerceCustomerContextApiRuntime = (
   return assembleEffectBffRuntime({
     api: commerceCustomerContextApi,
     handlers: resolvedApiHandlersLive,
-    transport: transportLive,
+    transport: Layer.mergeAll(transportLive, requestTelemetryMiddleware).pipe(
+      Layer.provideMerge(runtimeObservabilityLive),
+    ),
   });
 };
 

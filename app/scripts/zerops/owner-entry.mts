@@ -101,16 +101,22 @@ export const ownerEntrySource = (
       specifier.startsWith('node:') ? _match : `require(${relativeImport(distDirectory, resolvePackage(specifier))})`,
     );
   const commonJs = isCommonJsEntry(generated);
+  const serverSetup = [
+    'if (hostPlugin) prodServerOptions.plugins = [...(prodServerOptions.plugins ?? []), hostPlugin];',
+    CREATE_SERVER,
+    'configureServer(app);',
+    AWAIT_LISTENING,
+  ].join('\n    ');
   return (
     relocated
       .replace(
         MAIN,
         commonJs
-          ? 'async function start(port, configureServer, reusePort = false) {'
-          : 'export async function start(port, configureServer, reusePort = false) {',
+          ? 'async function start(port, configureServer, reusePort = false, hostPlugin) {'
+          : 'export async function start(port, configureServer, reusePort = false, hostPlugin) {',
       )
       .replace(PORT, '')
-      .replace(CREATE_SERVER, `${CREATE_SERVER}\n    configureServer(app);\n${AWAIT_LISTENING}`)
+      .replace(CREATE_SERVER, serverSetup)
       // Owners answer only the host's loopback relay, never the container's private network.
       .replace('app.listen({', "app.listen({ host: '127.0.0.1', reusePort,")
       .replace(MAIN_END, `\n    await listening;\n}${commonJs ? '\nmodule.exports = { start };\n' : '\n'}`)

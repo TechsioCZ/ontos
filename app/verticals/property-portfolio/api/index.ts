@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import {
   OwnerActionApprovalSchemaErrorLive,
@@ -200,10 +202,13 @@ const operationAttributes = (operationContext: OperationContext) => ({
   'modernjs.operation.source': operationContext.source,
   'modernjs.trace.id': operationContext.traceId,
 });
-const telemetryLive = GovernedReadLayer.mergeAll(
+const localObservabilityLive = GovernedReadLayer.mergeAll(
   Logger.layer([Logger.defaultLogger]),
+  GovernedReadLayer.effect(Tracer.Tracer, Tracer.Tracer),
   GovernedReadLayer.succeed(References.MinimumLogLevel, 'Info'),
-  GovernedReadLayer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  GovernedReadLayer.provideMerge(localObservabilityLive),
 );
 
 const propertyPortfolioReadinessLayer = HttpApiBuilder.group(propertyPortfolioApi, 'foundation', (handlers) =>
@@ -235,7 +240,7 @@ const governedResolvedApiHandlersLive = GovernedReadLayer.mergeAll(apiHandlersLi
   GovernedReadLayer.provide(GovernedDatabaseConfigLive),
   GovernedReadLayer.provide(databaseIdentitiesLive),
   GovernedReadLayer.provide(nodeCryptoLayer),
-  GovernedReadLayer.provide(telemetryLive),
+  GovernedReadLayer.provide(runtimeObservabilityLive),
   GovernedReadLayer.orDie,
 );
 
@@ -243,6 +248,7 @@ export const makePropertyPortfolioApiRuntime = () =>
   assembleEffectBffRuntime({
     api: propertyPortfolioApi,
     handlers: governedResolvedApiHandlersLive,
+    transport: requestTelemetryMiddleware.pipe(GovernedReadLayer.provideMerge(runtimeObservabilityLive)),
   });
 const apiRuntime = makePropertyPortfolioApiRuntime();
 

@@ -1,3 +1,4 @@
+import { withBrowserTelemetry } from '@app/shared-contracts/browser-telemetry';
 // Browser data access for every CRM page (owned by crm-scaffold). One governed records read returns the
 // ACL-projected aggregate; one governed apply-command Action changes it. Pages never filter for security.
 import { makeReferenceGatewayCredentials } from '@app/shared-contracts';
@@ -163,13 +164,14 @@ export const useCrmRecords = (clientId?: string) => {
   const [busy, setBusy] = useState(false);
   useEffect(() => crmRecordsData.ensure(recordsInput(clientId)), [clientId]);
   const load = () => {
-    browserRuntime.runFork(crmRecordsData.refresh(recordsInput(clientId)));
+    browserRuntime.runFork(withBrowserTelemetry(crmRecordsData.refresh(recordsInput(clientId))));
   };
   const revision = snapshot.state === 'ready' ? snapshot.value.revision : 0;
   const submit: CrmCommandSubmit = (input: CrmCommandInput) =>
     Effect.suspend(() => {
       setBusy(true);
       return runCrmCommandOutcome(input, revision, t).pipe(
+        withBrowserTelemetry,
         Effect.match({
           onFailure: (error): CrmCommandOutcome => {
             const message = commandErrorMessage(error);

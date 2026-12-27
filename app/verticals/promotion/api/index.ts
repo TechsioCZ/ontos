@@ -1,3 +1,5 @@
+import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
+import { makeTelemetryLive } from '@app/core-runtime/observability/telemetry';
 import {
   OwnerActionApprovalSchemaErrorLive,
   makeOwnerActionApproveHandler,
@@ -227,10 +229,13 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   GovernedReadLayer.provide(promotionStaffFirstBuildLive),
 );
 
-const runtimeObservabilityLive = Layer.mergeAll(
+const localObservabilityLive = Layer.mergeAll(
   Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
-  Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+  Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
+);
+const runtimeObservabilityLive = makeTelemetryLive(ultramodernApiMarker.appId).pipe(
+  Layer.provideMerge(localObservabilityLive),
 );
 const operationAttributes = (operationContext: OperationContext) => {
   const base = {
@@ -283,7 +288,6 @@ export const makePromotionApiRuntime = (
           GovernedReadLayer.provide(Reactivity.layer),
         ),
       ),
-      GovernedReadLayer.provide(runtimeObservabilityLive),
       GovernedReadLayer.provide(
         PromotionExternalFactSourceLive.pipe(
           Layer.provide(Layer.succeed(PromotionBasisPartyFactSource, basisPartyFacts)),
@@ -294,8 +298,10 @@ export const makePromotionApiRuntime = (
         GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, databaseIdentitiesLive, nodeCryptoLayer),
       ),
       GovernedReadLayer.provide(configuration === undefined ? Layer.empty : ConfigProvider.layer(configuration)),
+      GovernedReadLayer.provide(runtimeObservabilityLive),
       GovernedReadLayer.orDie,
     ),
+    transport: requestTelemetryMiddleware.pipe(Layer.provideMerge(runtimeObservabilityLive)),
   });
 
 const apiRuntime = makePromotionApiRuntime();

@@ -1,5 +1,6 @@
 import { Effect, Predicate, Redacted, Schema } from 'effect';
 import { FetchHttpClient, HttpClientError } from 'effect/http';
+import { withGatewaySpan } from './browser-propagation.ts';
 import { ReferenceGatewayCredentialsSchema } from './reference-gateway.ts';
 
 import {
@@ -201,7 +202,7 @@ const makeOperationGatewayWithIssuer = <Audience extends string, IssuerFailure>(
             ),
           ),
         ),
-      ).pipe(Effect.withSpan('OperationGateway.invoke')),
+      ).pipe(withGatewaySpan),
   };
 };
 

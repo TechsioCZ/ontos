@@ -2,6 +2,7 @@ import type { ActiveApplicationCompositionService } from '@app/core-runtime/modu
 import { Effect, Layer, flow } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
+import { withRelayParent } from '../relay-parent.ts';
 import { dispatchModuleApiRequest } from '../../src/module-api/transport.ts';
 import { symmyUnavailableProblem } from './contract.ts';
 
@@ -106,6 +107,6 @@ export const symmyOwnerReleaseFetchLive = Layer.effect(
   FetchHttpClient.Fetch,
   Effect.gen(function* symmyOwnerReleaseFetchLayer() {
     const services = yield* Effect.context<ActiveApplicationCompositionService>();
-    return flow(forwardSymmyOwnerRelease, Effect.runPromiseWith(services));
+    return flow(withRelayParent(forwardSymmyOwnerRelease), Effect.runPromiseWith(services));
   }),
 );

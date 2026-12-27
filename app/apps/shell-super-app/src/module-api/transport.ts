@@ -4,18 +4,89 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import type { ActiveApplicationCompositionServiceContract } from '@app/core-runtime/modules/active-application-composition';
 import { moduleReleaseFetch } from '@app/core-runtime/unit-service-fetch';
-import { Effect, Layer, Predicate } from 'effect';
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { Context, Effect, Layer, Option, Predicate, References, Tracer } from 'effect';
+import {
+  Headers as HttpHeaders,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+  HttpTraceContext,
+} from 'effect/http';
 
 import { admitModuleApiRequest } from './admission.ts';
 import { ownerServerTimings } from './owner-timing.ts';
 import { relayModuleResponse } from './response-relay.ts';
 
+const forwardModuleRequest = Effect.fnUntraced(function* forwardModuleRequest(
+  original: Request,
+  request: Request,
+  module: Parameters<typeof moduleReleaseFetch>[1],
+) {
+  let parent: Tracer.AnySpan | undefined = yield* Effect.currentParentSpan.pipe(
+    Effect.option,
+    Effect.map(Option.getOrUndefined),
+  );
+  while (
+    Predicate.isTagged(parent, 'Span') &&
+    parent.kind !== 'server' &&
+    !Context.get(parent.annotations, Tracer.DisablePropagation)
+  ) {
+    parent = Option.getOrUndefined(parent.parent);
+  }
+  const tracingEnabled = yield* References.TracerEnabled;
+  const propagationDisabled = yield* Tracer.DisablePropagation;
+  const connectionHeaders = original.headers
+    .get('connection')
+    ?.toLowerCase()
+    .split(',')
+    .map((name) => name.trim());
+  const traceparent = request.headers.get('traceparent');
+  if (traceparent !== null && Option.isNone(HttpTraceContext.w3c(HttpHeaders.fromRecordUnsafe({ traceparent })))) {
+    request.headers.delete('traceparent');
+    request.headers.delete('tracestate');
+  }
+  if (
+    !tracingEnabled ||
+    propagationDisabled ||
+    !Predicate.isTagged(parent, 'Span') ||
+    parent.kind !== 'server' ||
+    Context.get(parent.annotations, Tracer.DisablePropagation) ||
+    connectionHeaders?.some((name) => name === 'traceparent' || name === 'b3' || name.startsWith('x-b3-')) === true
+  ) {
+    return yield* moduleReleaseFetch(request, module);
+  }
+  return yield* Effect.gen(function* sendTracedRequest() {
+    for (const name of [
+      'traceparent',
+      'tracestate',
+      'baggage',
+      'b3',
+      'x-b3-traceid',
+      'x-b3-spanid',
+      'x-b3-parentspanid',
+      'x-b3-sampled',
+      'x-b3-flags',
+    ]) {
+      request.headers.delete(name);
+    }
+    const client = yield* Effect.option(Effect.currentSpan);
+    if (Option.isSome(client) && !Context.get(client.value.annotations, Tracer.DisablePropagation)) {
+      const headers = HttpTraceContext.toHeaders(client.value);
+      const outboundParent = headers['traceparent'];
+      if (outboundParent !== undefined && Option.isSome(HttpTraceContext.w3c(headers))) {
+        request.headers.set('traceparent', outboundParent);
+      }
+    }
+    // The release transport sends this Request directly and performs no trace injection.
+    return yield* moduleReleaseFetch(request, module);
+  }).pipe(Effect.withSpan('http.client', { kind: 'client', parent }));
+});
+
 const dispatchApprovedModuleApiRequest = Effect.fn('ModuleApi.dispatchApprovedRequest')(
   function* dispatchApprovedRequest(request: Request, authority: ActiveApplicationCompositionServiceContract) {
     const snapshot = yield* loadActiveApplicationComposition(authority);
     const target = yield* admitModuleApiRequest(request, snapshot.composition);
-    const response = yield* moduleReleaseFetch(target.forwardedRequest, target.module);
+    const response = yield* forwardModuleRequest(request, target.forwardedRequest, target.module);
     // The owner and the phases it reports itself (fixed names and numbers only), so a request that waits on owners
     // can say which one took the time and on what.
     yield* Effect.annotateCurrentSpan({
