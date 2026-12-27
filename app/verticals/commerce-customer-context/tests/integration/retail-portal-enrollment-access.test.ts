@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
 import { ContextAccessLive, DatabaseConfigLive } from '@app/core-runtime';
-import { PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE } from '@app/pricing-contracts/portal-roles';
 import { sql } from 'drizzle-orm';
 import { Array as EffectArray, Effect, Layer, Match, Order, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -434,8 +433,9 @@ const customerAccessIntent = Effect.fnUntraced(function* customerAccessIntent(sc
     .pipe(Effect.orDie);
   const assignments = yield* scenario.fixture.admin
     .execute<{ readonly role: string; readonly status: string }>(
-      sql`select role.name as role, assignment.status from core.access_assignments assignment
-        join core.access_roles role on role.tenant_id = assignment.tenant_id and role.role_id = assignment.role_id
+      sql`select role.template_key as role, assignment.status from core.access_assignments assignment
+        join core.access_role_revisions role on role.tenant_id = assignment.tenant_id
+          and role.role_revision_id = assignment.role_revision_id
         where assignment.tenant_id = ${scenario.realm.tenantId}::uuid
           and assignment.principal_id = ${scenario.customerId}::uuid`,
       'objects',
@@ -483,19 +483,18 @@ it.live(
         expect(bound.status).toBe(200);
         expect(bound.body).toMatchObject({ outcome: 'BINDING_ACTIVATED', state: 'ACTIVE' });
         const expectedAssignments = [
-          { role: 'Zákazník e-shopu', status: 'active' },
-          { role: 'Zobrazení vlastních cen', status: 'active' },
-          { role: PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE.name, status: 'active' },
-          { role: 'Správa vlastních souhlasů', status: 'active' },
-          { role: 'Zobrazení vlastních faktur', status: 'active' },
-          // The Cart journey: the Cart's own role and the purchase admission of each admitting owner.
-          { role: 'Nákupní košík zákazníka', status: 'active' },
-          { role: 'Přijetí nákupního kandidáta v akcích', status: 'active' },
-          { role: 'Přijetí nákupního kandidáta v cenách', status: 'active' },
-          { role: 'Přijetí nákupního kandidáta v daních', status: 'active' },
-          { role: 'Přijetí nákupního kandidáta v dostupnosti', status: 'active' },
-          { role: 'Přijetí nákupního kandidáta v sortimentu', status: 'active' },
-        ];
+          'commerce.assortment.purchase-admission',
+          'commerce.availability.purchase-admission',
+          'commerce.cart.customer',
+          'commerce.customer-context.retail-customer',
+          'commerce.order.buyer',
+          'commerce.pricing.customer',
+          'commerce.pricing.customer-alternatives',
+          'commerce.pricing.purchase-admission',
+          'commerce.promotion.purchase-admission',
+          'commerce.tax.purchase-admission',
+          'privacy.core.consent-subject',
+        ].map((role) => ({ role, status: 'active' }));
         expect(yield* customerAccessIntent(scenario)).toStrictEqual({
           assignments: EffectArray.sort(expectedAssignments, byRole),
           memberships: [

@@ -36,7 +36,7 @@ const prepareGuest = Effect.gen(function* prepareGuest() {
         return yield* service.loadState({ terminalNonCommit });
       }),
     );
-  return { actor, binding: prepare.binding, commit, read, scope };
+  return { actor, binding: prepare.binding, commit, payment, read, scope };
 });
 
 it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
@@ -46,12 +46,19 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   suite.effect('Payment can replay only the exact frozen Guest closure after authority expires', () =>
     Effect.gen(function* closedGuest() {
       yield* TestClock.setTime(Date.parse('2026-12-27T00:00:00Z'));
-      const { actor, binding, commit, read, scope } = yield* prepareGuest;
+      const { actor, binding, commit, payment, read, scope } = yield* prepareGuest;
       const { attemptId, legalEntityId, submissionId, tenantId } = binding;
       expect(yield* read()).toMatchObject({ attemptId, reason: 'ATTEMPT_OPEN' });
+      expect(
+        yield* inScope(payment, (tx) =>
+          orderCommitmentReadServices(tx, payment, 'a'.repeat(64)).pipe(
+            Effect.flatMap((service) => service.loadState({ direct: binding })),
+          ),
+        ).pipe(Effect.flip),
+      ).toMatchObject({ code: 'read_handler_not_found' });
       yield* request(scope, (store) => store.fail(commit));
+      expect(yield* read()).toMatchObject({ reason: 'NOT_CLOSED_AGAINST_LATE_COMMIT' });
       yield* request(scope, (store) => store.close({ binding, expectedRevision: 2 }));
-      yield* TestClock.adjust('3 minutes');
       const closure = yield* read();
       expect(Schema.is(OrderTerminalNonCommitSchema.members[0])(closure)).toBe(true);
       expect(closure).toMatchObject({
@@ -59,10 +66,13 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         closedRevision: 3,
         terminalNonCommitEvidenceRef: expect.stringMatching(/^order-closure:[a-f0-9]{64}$/u),
       });
+      yield* TestClock.adjust('3 minutes');
+      expect(yield* read()).toEqual(closure);
       expect(yield* read('submission-other')).toMatchObject({ attemptId, reason: 'ATTEMPT_NOT_FOUND' });
       const otherSeller = verifiedScope({ legalEntityId: yield* uuid, tenantId }, { actor });
       const otherTenant = verifiedScope({ legalEntityId, tenantId: yield* uuid }, { actor });
-      for (const caller of [otherSeller, otherTenant]) {
+      const withPrincipal = verifiedScope({ legalEntityId, principalId: actor.principalId, tenantId }, { actor });
+      for (const caller of [otherSeller, otherTenant, withPrincipal]) {
         expect(yield* read(submissionId, caller).pipe(Effect.flip)).toMatchObject({ code: 'read_handler_not_found' });
       }
       yield* TestClock.adjust('1 day');

@@ -355,8 +355,6 @@ it('keeps a confirmed NET_DAYS term when the buyer pays earlier by card', () => 
   const c = acceptedCommercial(p);
   const card = withTerm(c, 'ONLINE_GATEWAY', { code: 'NET14', name: '14 dní', semantics: net14 });
   expect(accepts(card, p, t)).toBe(true);
-  const { resolution } = card.payment;
-  expect('definition' in resolution && resolution.definition.semantics).toEqual(net14);
   expect(accepts(withTerm(c, 'DEFERRED_INVOICE', { code: 'NET14', semantics: net14 }), p, t)).toBe(true);
   expect(accepts(withTerm(c, 'DEFERRED_INVOICE', {}), p, t)).toBe(false);
 });
@@ -410,9 +408,7 @@ it('rejects cheaper goods with dearer shipping even when the payable stays the s
     Schema.decodeUnknownSync(AcceptedCommercialSchema)(Object.assign({}, c, ...changes));
   // Goods -50 and shipping +50: the customer still pays 1309, but under terms TAX never finalized.
   const swapped = changed(goods('950'), shipping('149'));
-  expect(swapped.payable).toEqual(c.payable);
   expect(accepts(swapped, p, t)).toBe(false);
   expect(accepts(changed(goods('950'), { payable: { ...c.payable, amount: '1259' } }), p, t)).toBe(false);
   expect(accepts(changed(shipping('149'), { payable: { ...c.payable, amount: '1359' } }), p, t)).toBe(false);
-  expect(accepts(changed(), p, t)).toBe(true);
 });

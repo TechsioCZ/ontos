@@ -101,13 +101,8 @@ describe('#2188 Order terminal non-commit for Payment compensation', () => {
       reason: 'ATTEMPT_OPEN',
     };
     const decodeAnswer = Schema.decodeUnknownSync(Schema.toType(OrderCommitmentStateResponseSchema));
-    const decodedClosed = decodeAnswer(closed);
-    const decodedOpen = decodeAnswer(open);
-    expect(Schema.is(OrderTerminalNonCommitSchema)(decodedClosed)).toBe(true);
-    expect(Schema.is(OrderTerminalNonCommitSchema)(decodedOpen)).toBe(true);
-    expect(Schema.is(OrderTerminalNonCommitSchema)(decodedClosed) && answerOf(decodedClosed)).toBe(
-      closed.terminalNonCommitEvidenceRef,
-    );
-    expect(Schema.is(OrderTerminalNonCommitSchema)(decodedOpen) && answerOf(decodedOpen)).toBe('ATTEMPT_OPEN');
+    const terminal = Schema.decodeUnknownSync(Schema.toType(OrderTerminalNonCommitSchema));
+    expect(answerOf(terminal(decodeAnswer(closed)))).toBe(closed.terminalNonCommitEvidenceRef);
+    expect(answerOf(terminal(decodeAnswer(open)))).toBe('ATTEMPT_OPEN');
   });
 });
