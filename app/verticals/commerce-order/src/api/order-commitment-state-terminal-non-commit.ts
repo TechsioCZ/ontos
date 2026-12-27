@@ -8,7 +8,7 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { and, eq, ne, or } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
 import type { OrderTerminalNonCommit, OrderTerminalNonCommitQuery } from '../../shared/apis/order-commitment-state.ts';
-import { DirectBindingSchema, validDirectPurchase } from '../../shared/domain/direct-order.ts';
+import { DirectBindingSchema, verifyDirectPurchase } from '../../shared/domain/direct-order.ts';
 import {
   acceptanceBundles as bundles,
   commitmentAttempts as attempts,
@@ -147,7 +147,7 @@ const verifyBundle = (
       submissionId: attempt.submissionId,
       tenantId: owner.tenantId,
     });
-    return validDirectPurchase(bundle, binding);
+    return yield* verifyDirectPurchase(bundle, binding, 'RETAINED');
   }).pipe(
     Effect.catchIf(
       (error) => Schema.isSchemaError(error) || ('code' in error && error.code === 'order_commitment_conflict'),

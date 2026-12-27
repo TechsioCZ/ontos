@@ -443,9 +443,10 @@ export const directOrderPersistence = (
     ) {
       return unknown;
     }
-    const attempt = yield* submissionAttempt(intent);
+    const attempt = yield* submissionAttempt(intent, reviewId);
     if (attempt === undefined) {
-      return { status: row.stoppedBy === null ? 'SUBMITTED' : 'UNKNOWN' } as const;
+      // A stop excludes late preparation. It cannot certify settlement by the other owners.
+      return { status: row.stoppedBy === null ? 'SUBMITTED' : 'PROCESSING' } as const;
     }
     const state = yield* load(yield* bindingFor(intent, attempt), false);
     if (
@@ -459,7 +460,25 @@ export const directOrderPersistence = (
     if (order !== null) {
       return { orderNumber: order.orderNumber, status: 'ACCEPTED' } as const;
     }
-    return { status: current.status === 'CANCELLED' ? 'UNKNOWN' : 'PROCESSING' } as const;
+    if (current.status === 'CANCELLED') {
+      const [closing] = yield* transaction
+        .select({ kind: history.kind })
+        .from(history)
+        .where(
+          and(
+            eq(history.tenantId, owner.tenantId),
+            eq(history.legalEntityId, owner.legalEntityId),
+            eq(history.attemptId, current.attemptId),
+            eq(history.revision, current.revision),
+          ),
+        )
+        .pipe(Effect.mapError(unavailable));
+      if (current.orderId !== null || closing?.kind !== 'CANCELLED') {
+        return unknown;
+      }
+    }
+    // A verified closure still awaits proof of refund and release (#2196).
+    return { status: 'PROCESSING' } as const;
   });
   const resolveSubmission = Effect.fn('Order.resolveSubmission')(function* resolveSubmission(
     { reference, submission }: ReceiveOrderSubmissionPayload,
