@@ -1,7 +1,7 @@
 import { NodeHttpServer, NodeServices } from '@effect/platform-node';
-import { Deferred, Effect, Fiber, Layer, Schema, Stream } from 'effect';
+import { Context, Deferred, Effect, Fiber, Layer, Schema, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
 import { ChildProcess } from 'effect/process';
 
@@ -124,10 +124,7 @@ it.live(
 
 const failFastProcess = Effect.gen(function* failFastProcessEffect() {
   const traces: string[] = [];
-  const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('node:http').createServer(), {
-    host: '127.0.0.1',
-    port: 0,
-  });
+  const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
   const { address } = server;
   const port = NetAddress.isInetAddress(address) ? address.port : yield* Effect.die('Expected a TCP collector');
   yield* server.serve(
