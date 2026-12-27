@@ -719,15 +719,16 @@ it.effect('leaves settlement failure intact and reports the matched batch only o
   ),
 );
 
-it.effect('runs the same delivery without job signals when telemetry is disabled', () =>
-  Effect.gen(function* disabledJobTelemetry() {
+it.effect('observes exactly one successful delivery without any exporter settings', () =>
+  Effect.gen(function* defaultJobTelemetry() {
     const { events, logger, spans, tracer } = jobCapture();
     const controlled = repository({ claims: [claim()] });
     yield* run(controlled.service).pipe(Effect.withLogger(logger), Effect.withTracer(tracer));
     expect(controlled.probe.completed).toHaveLength(1);
-    expect(events).toHaveLength(0);
-    expect(spans).toHaveLength(0);
-    expect((yield* Metric.snapshot).filter((metric) => metric.id.startsWith('ontos.job.'))).toHaveLength(0);
+    expect(events).toMatchObject([{ 'ontos.job': 'outbox-delivery', 'ontos.outcome': 'success' }]);
+    expect(spans.map((span) => span.name)).toEqual(['outbox.consume']);
+    const attempts = (yield* Metric.snapshot).filter((metric) => metric.id === 'ontos.job.attempts');
+    expect(attempts).toMatchObject([{ state: { count: 1 } }]);
   }).pipe(
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
     Effect.provideService(Metric.MetricRegistry, new Map()),

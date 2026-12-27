@@ -10,7 +10,6 @@ import {
 } from 'effect/http';
 
 import { captureRoute, startSummary, RequestSummary, summaryFields } from './request-summary.ts';
-import { telemetryConfig } from './telemetry-config.ts';
 
 const withoutAmbientAttributes = Effect.updateService(Metric.CurrentMetricAttributes, () => ({}));
 
@@ -152,10 +151,6 @@ const observeResponse = Effect.fnUntraced(function* observeRequestResponse(
 const observeRequest = Effect.fnUntraced(function* observeHttpRequest(
   next: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>,
 ) {
-  const config = yield* telemetryConfig;
-  if (Option.isNone(config)) {
-    return yield* next;
-  }
   const request = yield* HttpServerRequest.HttpServerRequest;
   if ((yield* HttpMiddleware.TracerDisabledWhen)(request)) {
     return yield* next;

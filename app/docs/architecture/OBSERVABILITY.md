@@ -1,17 +1,14 @@
 # Effect telemetry and Maple
 
-## Enable one deployment
+## Default behavior
 
-Set both settings on the backend host. A missing or invalid pair disables application export. Never put a write key in a public build variable, document bootstrap, repository file or browser request.
+Effect starts traces, logs and metrics automatically. There is no enable flag. Each service root shares one scoped `makeTelemetryLive(appId)` across initialization and serving. The Shell uses this exporter in place of UltraModern's parallel exporters. Application loggers and platform log forwarding continue independently.
 
-| Host setting                  | Value                                                                                                                                                       |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ONTOS_MAPLE_ENDPOINT`        | HTTPS collector base URL without a signal suffix, credentials, query or fragment. HTTP is allowed only on loopback with `OTEL_DEPLOYMENT_ENVIRONMENT=test`. |
-| `ONTOS_MAPLE_INGEST_KEY`      | Secret bearer value for this project, without the scheme. Use separate credentials for Main and Sales Stable.                                               |
-| `OTEL_SERVICE_VERSION`        | Optional lowercase Git revision, 7 to 64 hexadecimal characters.                                                                                            |
-| `OTEL_DEPLOYMENT_ENVIRONMENT` | Optional `local`, `development`, `test`, `preview`, `stage`, `staging` or `production`.                                                                     |
+**Development.** Run `pnpm dev` and open [Maple Local](http://127.0.0.1:4318). On Linux and macOS (x64 or ARM64), the first run downloads Maple Local 0.7.1, verifies the archive against its pinned SHA-256 digest and caches the executable and data under `$XDG_CACHE_HOME/ontos` or `~/.cache/ontos`. The server binds to loopback and runs alongside the application. An existing healthy receiver on port 4318 is reused. Processes launched separately also export there by default, without Authorization. Run `pnpm dev:maple` for the receiver alone. Collector downtime can lose batches without blocking business operations.
 
-The host passes the pair to backend HTTP and Outbox workers. Each service root shares one scoped `makeTelemetryLive(appId)` across initialization and serving. It sends uncompressed OTLP/HTTP JSON to `/v1/traces`, `/v1/logs` and `/v1/metrics`. The Shell disables UltraModern's separate exporters. Existing application loggers and platform log forwarding have independent lifecycles.
+**Main and Sales Stable.** The Zerops `app` service holds a different sensitive `ONTOS_MAPLE_INGEST_KEY` for each project. This credential selects the built-in Internal Infra Maple gateway. No endpoint setting or per-owner setup is needed. The host passes the credential only to backend HTTP and Outbox workers. Keep it out of builds, browser requests and source control. A missing or malformed credential falls back to local delivery without forwarding the key.
+
+The exporter sends uncompressed OTLP/HTTP JSON to `/v1/traces`, `/v1/logs` and `/v1/metrics`. An explicit `ONTOS_MAPLE_ENDPOINT` with a key overrides the managed destination for controlled tests. It must use HTTPS except for loopback with `OTEL_DEPLOYMENT_ENVIRONMENT=test`. Invalid overrides fall back to unauthenticated loopback. `OTEL_SERVICE_VERSION` and `OTEL_DEPLOYMENT_ENVIRONMENT` supply optional resource metadata.
 
 The shared Maple gateway qualifies `service.name` with `main.` or `sales-stable.` using the credential. It replaces the resource, including optional version and environment attributes. This separates service names in a shared dataset. Anyone with access to that dataset may see both projects.
 
@@ -29,10 +26,10 @@ The serializer reconstructs resources, spans, links, log events and metric point
 
 Shell intake requires the same origin and an authenticated session. Set the existing `BETTER_AUTH_URL` to the public Shell URL when TLS terminates at the host. The router otherwise checks its own request origin. Forwarded headers cannot change this decision. It checks size, freshness and signal structure, replaces identity with `browser`, and projects again before authenticated export. Per router, limits are 32 KiB and 32 records or points per batch, 16 concurrent requests, 600 attempts per minute and 30 batches per session per minute. Intake is excluded from request observation to avoid feedback.
 
-## Verify and roll back
+## Verify delivery
 
 Check HTTP count, duration and active requests against a controlled workload. Compare statement and transaction counts, checkout waits, operation outcomes and worker lag against the same interval. Browser timings depend on PerformanceObserver support. INP is an approximation. Inspect `ontos.telemetry.dropped` and `ontos.telemetry.export.failures` for queue pressure and rejected batches. Neither can prove absence of loss during outages or process termination.
 
-Use synthetic data to check successful, denied and failed requests. Verify the parent IDs across services and look for forbidden values in serialized bytes. Validate both service prefixes in Maple after activation. Repeat with the ingest key absent and expect unchanged application responses and zero application exports.
+Use synthetic data to check successful, denied and failed requests. Verify the parent IDs across services and look for forbidden values in serialized bytes. Check both project prefixes in Maple. Without a project credential, verify the same signals in Maple Local and check that no request carries a bearer token. A successful handshake proves session admission only. Check stored spans to confirm delivery.
 
-For rollback, remove either setting, restart only the affected backend and reload the page. Rotate a compromised key at the gateway. The runtime bounds each send to two seconds and requests a five-second final flush. Host drain deadlines can end that flush early.
+The backend bounds each send to four seconds and requests a five-second final flush. Browser batch requests allow seven seconds for session validation and forwarding. Host drain deadlines can end the final flush early. Rotate a compromised credential at the gateway and replace it on the affected backend.

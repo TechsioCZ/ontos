@@ -9,6 +9,7 @@ import { readOutboxWorkerReleaseMembership } from './generate-outbox-worker-depl
 import { normalizeAndSealNodeRuntime } from './materialize-node-runtime-envelope.mts';
 import { OUTBOX_WORKER_BUNDLE, OUTBOX_WORKER_HOST } from './outbox-worker-delivery.mjs';
 import { stageHttpShutdown } from './zerops/stage-http-shutdown.mts';
+import { withoutTelemetryEnvironment } from './zerops/telemetry-environment.mts';
 
 class DemoBuildError extends Schema.TaggedError<DemoBuildError>()('DemoBuildError', { message: Schema.String }) {}
 
@@ -64,7 +65,13 @@ const run = Effect.fn('Demo.run')(function* run(
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const code = yield* spawner.exitCode(
-    ChildProcess.make(command, args, { env, extendEnv: true, stderr: 'inherit', stdin: 'ignore', stdout: 'inherit' }),
+    ChildProcess.make(command, args, {
+      env: { ...env, ...withoutTelemetryEnvironment },
+      extendEnv: true,
+      stderr: 'inherit',
+      stdin: 'ignore',
+      stdout: 'inherit',
+    }),
   );
   if (code !== 0) {
     yield* new DemoBuildError({ message: `${command} ${args.join(' ')} exited with ${String(code)}` });

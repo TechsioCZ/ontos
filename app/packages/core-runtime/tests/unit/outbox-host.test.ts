@@ -190,10 +190,15 @@ const driveCycles = (loop: ObservedLoop, minimum: number): Effect.Effect<void> =
     ),
   );
 
-const hostEnvironment = (values: Record<string, string>) =>
-  Effect.provideService(
-    ConfigProvider.ConfigProvider,
-    ConfigProvider.fromUnknown({ OUTBOX_WORKER_POLL_INTERVAL_MS: '10', ...values }),
+const hostEnvironment = (
+  values: Record<string, string>,
+  send: typeof globalThis.fetch = () => Promise.resolve(new Response('{}')),
+) =>
+  Effect.provide(
+    Layer.merge(
+      ConfigProvider.layer(ConfigProvider.fromUnknown({ OUTBOX_WORKER_POLL_INTERVAL_MS: '10', ...values })),
+      Layer.succeed(FetchHttpClient.Fetch, send),
+    ),
   );
 
 const freeHealthPort = Effect.scoped(
@@ -710,7 +715,7 @@ it.effect('accepts the complete approved owner subscription catalog in a differe
   }),
 );
 
-it.live('flushes a shared exporter after both owner loops release, including a failed poll', () =>
+it.live('flushes by default after both owner loops release, including a failed poll', () =>
   Effect.gen(function* observeHostShutdown() {
     const first = yield* observedLoop;
     const second = yield* observedLoop;
@@ -740,15 +745,7 @@ it.live('flushes a shared exporter after both owner loops release, including a f
     };
     const host = yield* runOutboxWorkerHost({
       entries: [entryFor('private-first', first), entryFor('private-second', second)],
-    }).pipe(
-      hostEnvironment({
-        ONTOS_MAPLE_ENDPOINT: 'https://example.invalid',
-        ONTOS_MAPLE_INGEST_KEY: 'synthetic-key',
-        OUTBOX_WORKER_POLL_INTERVAL_MS: '60000',
-      }),
-      Effect.provideService(FetchHttpClient.Fetch, send),
-      Effect.forkChild,
-    );
+    }).pipe(hostEnvironment({ OUTBOX_WORKER_POLL_INTERVAL_MS: '60000' }, send), Effect.forkChild);
     yield* Deferred.await(success);
     yield* Deferred.await(failure);
     yield* Fiber.interrupt(host);
@@ -762,6 +759,6 @@ it.live('flushes a shared exporter after both owner loops release, including a f
     expect(payload).toContain('ontos.job.batch_size');
     expect(payload).toContain('ontos.job.attempts');
     expect(payload).toContain('failure');
-    expect(payload).not.toMatch(/private-first|private-second|controlled|synthetic-key/u);
+    expect(payload).not.toMatch(/private-first|private-second|controlled/u);
   }),
 );
