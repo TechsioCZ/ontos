@@ -18,7 +18,7 @@
     "@app/core-runtime": "workspace:*",
     "@app/storefront-foundation": "workspace:*",
     "@app/storefront-url-contracts": "workspace:*",
-    "@effect/platform-node": "4.2.1",
+    "@effect/platform-node": "4.2.2",
     "@modern-js/plugin-i18n": "catalog:ultramodern",
     "@modern-js/plugin-tanstack": "catalog:ultramodern",
     "@modern-js/runtime": "catalog:ultramodern",
@@ -27,7 +27,7 @@
     "@tanstack/react-router": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/tanstack-react-router-1.170.46.tgz",
     "@tanstack/router-core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz",
     "@techsio/ui-kit": "0.67.0",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "i18next": "26.4.2",
     "react": "19.3.1",
     "react-dom": "19.3.1"

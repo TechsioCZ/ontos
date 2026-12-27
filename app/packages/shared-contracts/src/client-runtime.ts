@@ -1,6 +1,6 @@
 import { Effect, Schema, makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-client';
 import type { EffectHttpApiClientOptions, HttpApi, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
-import { Redacted, Option } from 'effect';
+import { Context, Option, Predicate, Redacted, Tracer } from 'effect';
 import { Headers as HttpHeaders, HttpClient } from 'effect/http';
 
 const EffectBffOperationContextSchema = Schema.Struct({
@@ -34,11 +34,23 @@ export interface EffectBffClientOptionsConfig extends EffectBffClientOptions {
 
 const encodeOperationContext = Schema.encodeResult(Schema.fromJsonString(EffectBffOperationContextSchema));
 
-// Effect injects fresh trace headers after request transforms. OntOS clients instead make the caller's
-// request context authoritative, so explicit traceparent values survive and absent tracing stays absent.
+const hasPropagatingParent = (span: Tracer.AnySpan): boolean =>
+  !Context.get(span.annotations, Tracer.DisablePropagation) ||
+  (Predicate.isTagged(span, 'Span') && Option.isSome(span.parent) && hasPropagatingParent(span.parent.value));
+
+// Decide at dispatch, since one client can be used by concurrent fibers. Effect injects its HTTP
+// client span after request transforms. Keep explicit parents and the caller's propagation opt-out.
 const withCallerTraceContext = (client: HttpClient.HttpClient): HttpClient.HttpClient =>
-  client.pipe(
-    HttpClient.transform((effect) => Effect.provideService(effect, HttpClient.TracerPropagationEnabled, false)),
+  HttpClient.transform(client, (effect, request) =>
+    Effect.serviceOption(Tracer.ParentSpan).pipe(
+      Effect.flatMap((parent) =>
+        Option.isSome(parent) &&
+        hasPropagatingParent(parent.value) &&
+        !('traceparent' in request.headers || 'b3' in request.headers || 'x-b3-traceid' in request.headers)
+          ? effect
+          : Effect.provideService(effect, HttpClient.TracerPropagationEnabled, false),
+      ),
+    ),
   );
 
 /**

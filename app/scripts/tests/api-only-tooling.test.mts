@@ -609,7 +609,7 @@ it.live(
           ? require(modulePath)
           : yield* Effect.promise(() => import(pathToFileURL(modulePath).href));
       const generator = yield* Schema.decodeUnknownEffect(PackageGeneratorModuleSchema)(source);
-      const packageSource = { modernPackageVersion: '3.17.0-ultramodern.1', strategy: 'install' } as const;
+      const packageSource = { modernPackageVersion: '3.17.0-ultramodern.5', strategy: 'install' } as const;
       const root = yield* Schema.decodeUnknownEffect(GeneratedRootPackageSchema)(
         generator.createRootPackageJson('fixture', packageSource),
       );
@@ -619,15 +619,15 @@ it.live(
       // resolves @typescript/native/{ast,sync} from fresh scaffolds. tsrs exposes different subpaths.
       expect(root.devDependencies['typescript'], moduleFormat).toBe('7.1.2');
       expect(root.devDependencies['@typescript/native'], moduleFormat).toBe('npm:typescript@7.1.2');
-      expect(root.devDependencies['effect'], moduleFormat).toBe('4.2.1');
-      expect(root.devDependencies['@effect/opentelemetry'], moduleFormat).toBe('4.2.1');
+      expect(root.devDependencies['effect'], moduleFormat).toBe('4.2.2');
+      expect(root.devDependencies['@effect/opentelemetry'], moduleFormat).toBe('4.2.2');
       expect(root.scripts['postinstall'], moduleFormat).toBe(
         'ultramodern-create ultramodern skills install --postinstall',
       );
       const shared = generator.createSharedPackage('fixture', 'shared-contracts', 'fixture contracts', packageSource);
       expect(shared.dependencies['@modern-js/plugin-bff'], moduleFormat).toBe('catalog:ultramodern');
-      expect(shared.dependencies['effect'], moduleFormat).toBe('4.2.1');
-      expect(shared.dependencies['@effect/opentelemetry'], moduleFormat).toBe('4.2.1');
+      expect(shared.dependencies['effect'], moduleFormat).toBe('4.2.2');
+      expect(shared.dependencies['@effect/opentelemetry'], moduleFormat).toBe('4.2.2');
     }
     const compilerVersion = yield* Effect.sync(() =>
       execFileSync(effectCompilerPath, [`tsrs@${workspacePackage.devDependencies.tsrs}`, '--version'], {

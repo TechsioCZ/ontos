@@ -2,12 +2,21 @@ import { StorefrontCorrelationIdSchema } from '@app/commerce-storefront-api-cont
 import { Context, Effect, Exit, Fiber, Layer, Logger, Metric, Schema, Tracer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
-import { Headers, HttpClient, HttpClientResponse, HttpMiddleware, HttpRouter, HttpServerResponse } from 'effect/http';
+import {
+  FetchHttpClient,
+  Headers,
+  HttpClient,
+  HttpClientResponse,
+  HttpMiddleware,
+  HttpRouter,
+  HttpServerResponse,
+} from 'effect/http';
 
 import {
   ChannelHeaderRedactionLive,
   ChannelRequestIdentity,
   channelPropagationHeaders,
+  channelTracePropagation,
   resolveChannelRequestIdentity,
 } from '../../api/ingress/request-identity-seam.ts';
 import { channelRoutes } from '../../api/ingress/channel-routes.ts';
@@ -59,6 +68,9 @@ const captureSpans = () => {
 
 // The platform records no headers by default; recording all of them is the worst configuration.
 const recordEveryHeader = () => true;
+
+const echoHeaders: typeof fetch = (_, init) =>
+  Promise.resolve(new Response(null, { headers: new globalThis.Headers(init?.headers) }));
 
 describe('Commerce Storefront correlation', () => {
   it.effect('keeps a safe supplied correlation and trace context', () =>
@@ -120,6 +132,27 @@ describe('Commerce Storefront correlation', () => {
         'x-correlation-id': 'support-42',
       });
     }),
+  );
+
+  it.effect('skips disabled spans for both the owner traceparent and the Core audit ID', () =>
+    Effect.gen(function* disabledTrace() {
+      const call = Effect.gen(function* ownerHeaders() {
+        const transport = yield* channelTracePropagation;
+        const response = yield* HttpClient.get('https://owner.invalid/probe').pipe(
+          Effect.provide(FetchHttpClient.layer),
+          Effect.provideContext(transport),
+        );
+        return response.headers;
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, echoHeaders));
+      const annotations = Context.make(Tracer.DisablePropagation, true);
+      const disabled = yield* call.pipe(Effect.withSpan('disabled.root', { annotations, root: true }));
+      expect(disabled['traceparent']).toBeUndefined();
+      expect(disabled['x-trace-id']).toBeUndefined();
+      const ancestor = yield* Effect.currentSpan;
+      const nested = yield* call.pipe(Effect.withSpan('disabled.child', { annotations }));
+      expect(nested['traceparent']).toBe(`00-${ancestor.traceId}-${ancestor.spanId}-01`);
+      expect(nested['x-trace-id']).toBe(ancestor.traceId);
+    }).pipe(Effect.withSpan('request', { root: true })),
   );
 
   it.effect('keeps credentials and query values out of the inbound request span', () =>

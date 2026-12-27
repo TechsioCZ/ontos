@@ -1,25 +1,25 @@
 catalogs:
   ultramodern:
-    '@modern-js/adapter-rstest': 'npm:@bleedingdev/modern-js-adapter-rstest@3.17.0-ultramodern.1'
-    '@modern-js/app-tools': 'npm:@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.1'
-    '@modern-js/app-tools-extensions': 'npm:@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1'
-    '@modern-js/backend-federation-contracts': 'npm:@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.1'
-    '@modern-js/bff-effect': 'npm:@bleedingdev/modern-js-bff-effect@3.17.0-ultramodern.1'
-    '@modern-js/boundary-debugger': 'npm:@bleedingdev/modern-js-boundary-debugger@3.17.0-ultramodern.1'
-    '@modern-js/code-tools': 'npm:@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.1'
-    '@modern-js/federation-runtime': 'npm:@bleedingdev/modern-js-federation-runtime@3.17.0-ultramodern.1'
-    '@modern-js/i18n-integration': 'npm:@bleedingdev/modern-js-i18n-integration@3.17.0-ultramodern.1'
-    '@modern-js/plugin-bff': 'npm:@bleedingdev/modern-js-plugin-bff@3.17.0-ultramodern.1'
-    '@modern-js/plugin-bff-build-extensions': 'npm:@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.1'
-    '@modern-js/plugin-bff-extensions': 'npm:@bleedingdev/modern-js-plugin-bff-extensions@3.17.0-ultramodern.1'
-    '@modern-js/plugin-i18n': 'npm:@bleedingdev/modern-js-plugin-i18n@3.17.0-ultramodern.1'
-    '@modern-js/plugin-tanstack': 'npm:@bleedingdev/modern-js-plugin-tanstack@3.17.0-ultramodern.1'
-    '@modern-js/runtime': 'npm:@bleedingdev/modern-js-runtime@3.17.0-ultramodern.1'
-    '@modern-js/runtime-extensions': 'npm:@bleedingdev/modern-js-runtime-extensions@3.17.0-ultramodern.1'
-    '@modern-js/runtime-renderer-extensions': 'npm:@bleedingdev/modern-js-runtime-renderer-extensions@3.17.0-ultramodern.1'
-    '@modern-js/server-runtime': 'npm:@bleedingdev/modern-js-server-runtime@3.17.0-ultramodern.1'
-    '@modern-js/ultramodern-app-tools': 'npm:@bleedingdev/modern-js-ultramodern-app-tools@3.17.0-ultramodern.1'
-    '@modern-js/ultramodern-create': 'npm:@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.1'
+    '@modern-js/adapter-rstest': 'npm:@bleedingdev/modern-js-adapter-rstest@3.17.0-ultramodern.5'
+    '@modern-js/app-tools': 'npm:@bleedingdev/modern-js-app-tools@3.17.0-ultramodern.5'
+    '@modern-js/app-tools-extensions': 'npm:@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.5'
+    '@modern-js/backend-federation-contracts': 'npm:@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
+    '@modern-js/bff-effect': 'npm:@bleedingdev/modern-js-bff-effect@3.17.0-ultramodern.5'
+    '@modern-js/boundary-debugger': 'npm:@bleedingdev/modern-js-boundary-debugger@3.17.0-ultramodern.5'
+    '@modern-js/code-tools': 'npm:@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.5'
+    '@modern-js/federation-runtime': 'npm:@bleedingdev/modern-js-federation-runtime@3.17.0-ultramodern.5'
+    '@modern-js/i18n-integration': 'npm:@bleedingdev/modern-js-i18n-integration@3.17.0-ultramodern.5'
+    '@modern-js/plugin-bff': 'npm:@bleedingdev/modern-js-plugin-bff@3.17.0-ultramodern.5'
+    '@modern-js/plugin-bff-build-extensions': 'npm:@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.5'
+    '@modern-js/plugin-bff-extensions': 'npm:@bleedingdev/modern-js-plugin-bff-extensions@3.17.0-ultramodern.5'
+    '@modern-js/plugin-i18n': 'npm:@bleedingdev/modern-js-plugin-i18n@3.17.0-ultramodern.5'
+    '@modern-js/plugin-tanstack': 'npm:@bleedingdev/modern-js-plugin-tanstack@3.17.0-ultramodern.5'
+    '@modern-js/runtime': 'npm:@bleedingdev/modern-js-runtime@3.17.0-ultramodern.5'
+    '@modern-js/runtime-extensions': 'npm:@bleedingdev/modern-js-runtime-extensions@3.17.0-ultramodern.5'
+    '@modern-js/runtime-renderer-extensions': 'npm:@bleedingdev/modern-js-runtime-renderer-extensions@3.17.0-ultramodern.5'
+    '@modern-js/server-runtime': 'npm:@bleedingdev/modern-js-server-runtime@3.17.0-ultramodern.5'
+    '@modern-js/ultramodern-app-tools': 'npm:@bleedingdev/modern-js-ultramodern-app-tools@3.17.0-ultramodern.5'
+    '@modern-js/ultramodern-create': 'npm:@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.5'
 
 packages:
   - apps/*
@@ -59,6 +59,13 @@ verifyDepsBeforeRun: error
 strictDepBuilds: true
 peerDependencyRules:
   allowedVersions:
+    # Remove when the three UltraModern BFF packages declare the workspace Effect and telemetry patches.
+    '@bleedingdev/modern-js-bff-effect@3.17.0-ultramodern.5>@effect/opentelemetry': '4.2.2'
+    '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.5>@effect/opentelemetry': '4.2.2'
+    '@bleedingdev/modern-js-plugin-bff-extensions@3.17.0-ultramodern.5>@effect/opentelemetry': '4.2.2'
+    '@bleedingdev/modern-js-bff-effect@3.17.0-ultramodern.5>effect': '4.2.2'
+    '@bleedingdev/modern-js-plugin-bff-build-extensions@3.17.0-ultramodern.5>effect': '4.2.2'
+    '@bleedingdev/modern-js-plugin-bff-extensions@3.17.0-ultramodern.5>effect': '4.2.2'
     react: '>=19.0.0'
 overrides:
   '@rspack/core@>=2.3.2 <2.3.7': 2.3.7
@@ -68,7 +75,7 @@ overrides:
   '@effect/tsgo': 0.78.0
   tsrs: 7.1.0-rc.3
   '@tanstack/router-core': 'https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz'
-  '@effect/platform-node-shared': 4.2.1
+  '@effect/platform-node-shared': 4.2.2
   node-fetch: ^3.3.2
   '@tanstack/history': 1.162.5
   zod: 4.6.7
@@ -107,21 +114,20 @@ allowBuilds:
   workerd: true
 patchedDependencies:
   # upstream: https://github.com/ultramodernjs/ultramodern.js (load only the selected app's route metadata and share imports across its routes).
-  '@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.1': patches/@bleedingdev__modern-js-ultramodern-create@3.17.0-ultramodern.1.patch
+  # The generator still pins Effect 4.2.1. Keep generated contracts, manifests and validation on the workspace version.
+  '@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.5': patches/@bleedingdev__modern-js-ultramodern-create@3.17.0-ultramodern.5.patch
   # upstream: https://github.com/TechsioCZ/new-engine/tree/main/libs/ui (OverlayPortal must hydrate its inline server content before moving it to the portal).
   '@techsio/ui-kit@0.67.0': patches/@techsio__ui-kit@0.67.0.patch
-  # upstream: https://github.com/ultramodernjs/ultramodern.js (Redact abandons hydration on streamed theme resources).
-  '@bleedingdev/tanstack-redact@0.3.2': patches/@bleedingdev__tanstack-redact@0.3.2.patch
   # upstream: https://github.com/lucas-barake/effect-form (Initialize waits for useEffect, even on the server).
   '@lucas-barake/effect-form-react@1.1.0': patches/@lucas-barake__effect-form-react@1.1.0.patch
   # upstream: https://github.com/web-infra-dev/nde/tree/main
   ndepe@0.1.13: patches/ndepe@0.1.13.patch
   # upstream: https://github.com/ultramodernjs/ultramodern.js (avoid rendering a discarded discovery bundle for every server source).
-  '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.1': patches/@bleedingdev__modern-js-app-tools-extensions@3.17.0-ultramodern.1.patch
+  '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.5': patches/@bleedingdev__modern-js-app-tools-extensions@3.17.0-ultramodern.5.patch
   # upstream: https://github.com/web-infra-dev/modern.js (no upstream change exists yet; temporary local patch until the tool supports a Reference-only merged layer (Layer.merge(Layer.succeed(HttpMiddleware.TracerDisabledWhen)(fn)) after the handler Layer.provide steps of a defineEffectBff layer))
   # upstream: https://github.com/ultramodernjs/ultramodern.js/tree/main/packages/toolkit/code-tools
   # Reuse imports in batches of 100 API source files to bound Babel memory. Keep package boundaries distinct for nested manifests.
-  '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.1': patches/@bleedingdev__modern-js-code-tools@3.17.0-ultramodern.1.patch
+  '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.5': patches/@bleedingdev__modern-js-code-tools@3.17.0-ultramodern.5.patch
   # upstream: https://github.com/drizzle-team/drizzle-orm/pull/6380 (optional policy/role fields)
   # upstream: https://github.com/drizzle-team/drizzle-orm/pull/6429 (Effect 4.0.0 SqlError path and Schema.isBetweenLength; merged on rc5, unreleased)
   # TS 7.1: https://github.com/microsoft/TypeScript/pull/64307; share the unchanged distributive returning conditional across base/derived declarations.

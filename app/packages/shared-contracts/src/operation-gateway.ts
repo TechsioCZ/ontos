@@ -53,6 +53,7 @@ const makeOperationGatewayWithIssuer = <Audience extends string, IssuerFailure>(
           ),
         ),
       ),
+      Effect.withSpan('OperationGateway.invoke'),
     ),
 });
 

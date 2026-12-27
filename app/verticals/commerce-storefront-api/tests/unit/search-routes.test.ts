@@ -937,6 +937,7 @@ describe('Commerce Search routes: the question', () => {
             expect(headerOf(sent, 'x-trace-id')).toBe(traceId);
             expect(headerOf(sent, 'x-correlation-id')).toBe(correlationId);
             expect(headerOf(sent, 'baggage')).toBeUndefined();
+            expect(headerOf(sent, 'b3')).toBeUndefined();
             const outbound = JSON.stringify([url, sent, kind === 'search' ? '' : body]);
             for (const caller of [traceQuestion, callerSpanId, callerCorrelation]) {
               expect(outbound).not.toContain(caller);
