@@ -163,7 +163,7 @@ it('allows the transfer and the repeat Action only inside the selected Legal Ent
 
 it('requires a redeemed Order caller and selected seller for the personal submission read', () => {
   const key = 'commerce.cart.api.direct-submission';
-  const plan = (appId: string, selected: OperationalScope) => {
+  const plan = (appId: string, selected: OperationalScope, actorId = '55555555-5555-4555-8555-555555555556') => {
     const trusted = trustVerifiedGatewayPrincipalContext(
       Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
         ...selected,
@@ -172,12 +172,13 @@ it('requires a redeemed Order caller and selected seller for the personal submis
       }),
       'c'.repeat(64),
       undefined,
-      { appId, buildMarker: 'test-build', principalId },
+      { appId, buildMarker: 'test-build', principalId: actorId },
     );
     const verified = preserveSystemPrincipalContextTrust(trusted, { ...trusted, correlationId: scope.correlationId });
     return cartOwnerAuthorityPlan(ownerInput(key, 'read', { scope: verified }));
   };
   expect(plan('commerce-order', scope)).toEqual({ kind: 'allowed' });
+  expect(plan('commerce-order', scope, principalId)).toEqual({ kind: 'denied' });
   expect(plan('commerce-storefront-api', scope)).toEqual({ kind: 'denied' });
   expect(plan('commerce-order', tenantScope)).toEqual({ kind: 'denied' });
   expect(cartOwnerAuthorityPlan(ownerInput(key, 'read'))).toEqual({ kind: 'denied' });

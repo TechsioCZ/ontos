@@ -9,6 +9,8 @@ import {
   DirectSubmissionResponseSchema,
 } from '@app/commerce-cart-finalization-contracts/direct-submission';
 
+const meaningVersion = 'scope.required';
+
 const directSubmissionEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
   authorization: { kind: 'protected' },
@@ -22,18 +24,42 @@ export const directSubmissionRead = defineRead(
     accessActor: {
       callers: ['commerce-order'],
       reason: 'Order recovers the confirmed purchase for the verified holder of the exact submitted Cart revision.',
-      subject: 'identity',
+      subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.cart.direct-submission.read',
       kind: 'read',
-      meaningVersion: 'scope.required',
+      meaningVersion,
       modes: ['run'],
       placement: { group: 'direct-submission', level: 'basic' },
       risk: 'sensitive',
       selectors: [],
     },
+    accessFieldGroups: [
+      {
+        fieldClass: 'personal_data',
+        fields: ['choices.contact', 'choices.invoice', 'choices.destination'],
+        key: 'commerce.cart.direct-submission.personal.read',
+        kind: 'field_read',
+        meaningVersion,
+        modes: ['run'],
+        placement: { group: 'sensitive-fields', level: 'extended' },
+        risk: 'sensitive',
+        selectors: [],
+      },
+      {
+        fieldClass: 'financial_amounts',
+        fields: ['pricing', 'submission.terms'],
+        key: 'commerce.cart.direct-submission.amounts.read',
+        kind: 'field_read',
+        meaningVersion,
+        modes: ['run'],
+        placement: { group: 'sensitive-fields', level: 'extended' },
+        risk: 'sensitive',
+        selectors: [],
+      },
+    ],
     accessKind: 'detail',
     entrypoint: directSubmissionEntrypoint,
     evidencePolicy: {

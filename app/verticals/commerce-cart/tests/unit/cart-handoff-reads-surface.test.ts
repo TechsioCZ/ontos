@@ -51,8 +51,12 @@ it('registers every handoff Read in the manifest of the Cart', () => {
 it('restricts the confirmed personal choices to Order acting for the originating holder', () => {
   expect(directSubmissionRead.descriptor.accessActor).toMatchObject({
     callers: ['commerce-order'],
-    subject: 'identity',
+    subject: 'rights',
     subjectWorkloads: ['commerce.storefront-client'],
   });
   expect(directSubmissionRead.descriptor.accessDeclaration).toMatchObject({ risk: 'sensitive' });
+  expect(directSubmissionRead.descriptor.accessFieldGroups).toMatchObject([
+    { fieldClass: 'personal_data', fields: ['choices.contact', 'choices.invoice', 'choices.destination'] },
+    { fieldClass: 'financial_amounts', fields: ['pricing', 'submission.terms'] },
+  ]);
 });

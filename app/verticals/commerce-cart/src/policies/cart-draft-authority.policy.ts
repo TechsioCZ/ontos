@@ -380,7 +380,11 @@ const allowedPlan: CartOwnerAuthorityPlan = { kind: 'allowed' };
  */
 const planReadAuthority = (input: OwnerAuthorizationInput): CartOwnerAuthorityPlan => {
   if (input.operationKey === 'commerce.cart.api.direct-submission') {
-    return input.scope.legalEntityId !== undefined && readVerifiedGatewayActor(input.scope)?.appId === 'commerce-order'
+    const actor = readVerifiedGatewayActor(input.scope);
+    return input.scope.legalEntityId !== undefined &&
+      isVerifiedGatewayPrincipalContext(input.scope) &&
+      actor?.appId === 'commerce-order' &&
+      actor.principalId !== input.scope.principalId
       ? allowedPlan
       : deniedPlan;
   }

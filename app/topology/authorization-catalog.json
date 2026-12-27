@@ -1908,7 +1908,47 @@
             "risk": "sensitive",
             "selectors": []
           },
-          "accessFieldGroups": [],
+          "accessFieldGroups": [
+            {
+              "meaningVersion": "scope.required",
+              "fieldClass": "financial_amounts",
+              "fields": [
+                "pricing",
+                "submission.terms"
+              ],
+              "key": "commerce.cart.direct-submission.amounts.read",
+              "kind": "field_read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "sensitive-fields",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            {
+              "meaningVersion": "scope.required",
+              "fieldClass": "personal_data",
+              "fields": [
+                "choices.contact",
+                "choices.invoice",
+                "choices.destination"
+              ],
+              "key": "commerce.cart.direct-submission.personal.read",
+              "kind": "field_read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "sensitive-fields",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            }
+          ],
           "entrypoint": {
             "access": "read",
             "authorization": {
@@ -1923,7 +1963,7 @@
             "callers": [
               "commerce-order"
             ],
-            "subject": "identity",
+            "subject": "rights",
             "subjectWorkloads": [
               "commerce.storefront-client"
             ]
