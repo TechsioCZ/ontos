@@ -29,6 +29,7 @@ export const STOREFRONT_ORIGIN = 'https://shop.example.cz';
 const shellBaseUrl = `${issuer}/shell-super-app-api`;
 const portalBaseUrl = 'https://customer-context.example.test/commerce-customer-context-api';
 const defaultDeadlineMillis = 20_000;
+const collectorUrls = new Set(['logs', 'metrics', 'traces'].map((signal) => `http://127.0.0.1:4318/v1/${signal}`));
 /** Epoch seconds of 1 January 2100: the credentials Shell issues here outlive every test. */
 const delegationExpiresAt = 4_102_444_800;
 
@@ -209,12 +210,18 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
   const bearer = yield* bearerFor(options.holder ?? client, '60000000-0000-4000-8000-000000000001');
 
   const calls: OwnerRequest[] = [];
+  const telemetryBodies: string[] = [];
   /** Every credential the edge asked Shell for, as it asked. */
   const delegations: Schema.Json[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const { pathname } = new URL(request.url);
     const text = await request.text();
+    // The BFF shares this transport with its exporter, including the final flush during disposal.
+    if (request.method === 'POST' && collectorUrls.has(request.url)) {
+      telemetryBodies.push(text);
+      return json(200, {});
+    }
     const body = text === '' ? undefined : decodeJson(text);
     if (pathname.endsWith('/gateway-context')) {
       delegations.push(body ?? null);
@@ -324,5 +331,5 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
         text: await response.text(),
       };
     });
-  return { bearer, bearerFor, calls, delegations, send };
+  return { bearer, bearerFor, calls, delegations, send, telemetryBodies };
 });
