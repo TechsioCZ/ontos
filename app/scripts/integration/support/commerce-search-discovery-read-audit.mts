@@ -84,6 +84,58 @@ const validRecord = (record: string, input: Binding, correlation: string) => {
   }
   return latency && owners && expected.size === 0;
 };
+
+// Each Guest listing also emits one native HTTP completion. Validate the entire record so
+// telemetry cannot smuggle an unrelated log, a query, or a credential past the edge audit.
+const validCompletion = (record: string) => {
+  const expected = new Set([
+    "'http.request.method': 'POST'",
+    "'http.response.status_class': '2xx'",
+    "'http.response.status_code': 200",
+    "'http.route': '/storefront/v1/product-searches'",
+    "'ontos.outcome': 'success'",
+    "'ontos.schema.version': 1",
+    "'ontos.operation.count': 0",
+    "'ontos.cause.defects': 0",
+    "'ontos.cause.failures': 0",
+    "'ontos.cause.interruptions': 0",
+  ]);
+  const measures = new Set(['db.calls', 'db.total_ms', 'duration_ms']);
+  for (const line of record.split(',\n')) {
+    const field = line.trim();
+    if (expected.delete(field)) {
+      continue;
+    }
+    const match = /^'ontos\.(?<name>db\.calls|db\.total_ms|duration_ms)': (?<value>\d+(?:\.\d+)?)$/u.exec(
+      field,
+    )?.groups;
+    const name = match?.['name'];
+    const value = Number(match?.['value']);
+    if (
+      name === undefined ||
+      !measures.delete(name) ||
+      String(value) !== match?.['value'] ||
+      (name === 'db.calls' ? !Number.isInteger(value) || value > 1_000_000 : value > 86_400_000)
+    ) {
+      return false;
+    }
+  }
+  return expected.size === 0 && measures.size === 0;
+};
+
+const validPair = (edge: string, completion: string, input: Binding, correlation: string) => {
+  const request = /^\[\d{2}:\d{2}:\d{2}\.\d{3}\] INFO \(#(?<fiber>\d+)\): Commerce storefront request \{\n/u.exec(edge);
+  const summary = /^\[\d{2}:\d{2}:\d{2}\.\d{3}\] INFO \(#(?<fiber>\d+)\): ontos\.request\.completed \{\n/u.exec(
+    completion,
+  );
+  return (
+    request !== null &&
+    summary !== null &&
+    request.groups?.['fiber'] === summary.groups?.['fiber'] &&
+    validRecord(edge.slice(request[0].length), input, correlation) &&
+    validCompletion(completion.slice(summary[0].length))
+  );
+};
 const invalid = () => new Error('D26 Guest: missing or unsafe edge request records');
 
 export const verifyDiscoveryReadAudit = Effect.fnUntraced(function* verifyDiscoveryReadAudit(input: Input) {
@@ -101,18 +153,16 @@ export const verifyDiscoveryReadAudit = Effect.fnUntraced(function* verifyDiscov
   // records and never log, persist or return the raw transcript, even on a failed assertion.
   const output = yield* input.transcript.pipe(
     Effect.map(stripVTControlCharacters),
-    Effect.repeat({ schedule: Schedule.spaced('20 millis'), until: (text) => text.split('\n}\n').length >= 3 }),
+    Effect.repeat({ schedule: Schedule.spaced('20 millis'), until: (text) => text.split('\n}\n').length >= 5 }),
     Effect.timeoutOrElse({ duration: '3 seconds', orElse: () => Effect.fail(invalid()) }),
   );
-  const records = output.split(/\[\d{2}:\d{2}:\d{2}\.\d{3}\] INFO \(#\d+\): Commerce storefront request \{\n/u);
-  const [prefix, sku, title] = records;
+  const records = output.split('\n}\n');
+  const [sku = '', skuCompletion = '', title = '', titleCompletion = '', tail] = records;
   if (
-    prefix !== '' ||
-    records.length !== 3 ||
-    sku?.endsWith('\n}\n') !== true ||
-    title?.endsWith('\n}\n') !== true ||
-    !validRecord(sku.slice(0, -3), input, correlations[0]) ||
-    !validRecord(title.slice(0, -3), input, correlations[1])
+    records.length !== 5 ||
+    tail !== '' ||
+    !validPair(sku, skuCompletion, input, correlations[0]) ||
+    !validPair(title, titleCompletion, input, correlations[1])
   ) {
     return yield* Effect.fail(invalid());
   }
