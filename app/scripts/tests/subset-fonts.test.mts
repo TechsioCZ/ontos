@@ -57,15 +57,17 @@ const runFixture = (options: {
       if ((probe ? options.probeSpawnFails : options.childSpawnFails) === true) {
         return Effect.fail(spawnFailure);
       }
-      const exitCode =
-        (probe ? options.probeSignal : options.childSignal) === true
-          ? Effect.fail(signalFailure)
-          : Effect.succeed(ChildProcessSpawner.ExitCode((probe ? options.probeCode : options.childCode) ?? 0));
+      const signaled = (probe ? options.probeSignal : options.childSignal) === true;
+      const code = ChildProcessSpawner.ExitCode((probe ? options.probeCode : options.childCode) ?? 0);
+      const exitStatus: ChildProcessSpawner.ExitStatus = signaled
+        ? { _tag: 'Signaled', signal: 'SIGTERM' }
+        : { _tag: 'Exited', code };
       return Effect.acquireRelease(
         Effect.succeed(
           ChildProcessSpawner.makeHandle({
             all: Stream.empty,
-            exitCode,
+            exitCode: signaled ? Effect.fail(signalFailure) : Effect.succeed(code),
+            exitStatus: Effect.succeed(exitStatus),
             getInputFd: () => Sink.drain,
             getOutputFd: () => Stream.empty,
             isRunning: Effect.succeed(false),
