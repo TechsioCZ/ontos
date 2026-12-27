@@ -1405,14 +1405,24 @@ never opens a shared cross-module business transaction, silently modifies custom
 recomputes the Bundle's commitment-time Tax Decision/Result; an edited purchase uses a new Bundle and
 new commitment.
 
-**Order Commitment Reconciliation** — Owner-governed recovery that first proves whether Order commit
-occurred, then converges the exact Attempt's proof/preparation state and provisional
-reservation/Payment effects without duplicating Orders or provider operations. Definite pre-commit
-failure permits compensation or replacement only once the absence of an **Order** is proven and
-late commitment of the original Attempt is ruled out. A timeout alone proves neither condition.
-A proven committed **Order** survives recovery. Where the issuing owner permits renewal, a renewed
-proof preserves the Attempt's Bundle identity. The Inventory **Reservation Confirmation**
-cannot be renewed in Launch.
+**Order Commitment Reconciliation** — Owner-governed recovery of one confirmed purchase that first
+establishes whether Order acceptance has occurred. Before an **Order Commitment Attempt** exists,
+recovery follows the original **Final Cart Candidate**, its submission identity and **Order Commitment
+Time**, preserving the original confirmed terms and any finalized Tax result. Definitive closure of
+that submission before its first Attempt and creation of that Attempt are mutually exclusive. If
+closure succeeds, late work cannot create an Attempt for that submission. If Attempt creation
+succeeds, recovery follows its permanent **Order Acceptance Decision Bundle** binding.
+
+Recovery converges the original preparation state and provisional reservation/Payment effects
+without duplicating Orders or provider operations. Definite pre-commit failure permits compensation
+or replacement only once the absence of an **Order** is proven and late commitment of the original
+submission or Attempt is ruled out. Replacement also requires safe reconciliation of blocking
+owner effects. A timeout or the absence of an observable Attempt alone proves neither absence of an
+Order nor definitive closure. A proven committed **Order** survives recovery. Where the issuing
+owner permits renewal, a renewed proof preserves the Attempt's Bundle identity. The Inventory
+**Reservation Confirmation** cannot be renewed in Launch.
+_Avoid_: creating an Attempt merely to recover a submission, treating Cart closure as proof of
+non-commit, or using a new request key to bypass an unresolved or definitively closed submission.
 
 ## History, archive, and repeat purchase
 
