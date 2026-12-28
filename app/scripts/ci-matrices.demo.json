@@ -145,7 +145,7 @@
       "tasks": [
         "./verticals/work-tasks",
         "./verticals/workforce",
-        "whole:shell-cart-resilience-owner-faults",
+        "whole:shell-cart-pricing-journeys-guest",
         "whole:shell-commerce-storefront-cart-signin-browser"
       ]
     },
@@ -168,7 +168,7 @@
       "lanes": 2,
       "tasks": [
         "whole:storefront-acceptance",
-        "whole:shell-cart-pricing-journeys-guest"
+        "whole:shell-cart-resilience-owner-faults"
       ]
     }
   ],

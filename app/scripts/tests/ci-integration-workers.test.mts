@@ -252,6 +252,8 @@ it('launches package and root suites with the assigned lane and propagates failu
       '--exclude',
       'scripts/integration/symmy-c14-pricing-routes-conformance.test.mts',
       '--exclude',
+      'scripts/integration/commerce-search-metrics.test.mts',
+      '--exclude',
       'scripts/integration/scoped-owner-migrations.test.mts',
       '--exclude',
       'scripts/integration/migrator-runtime-owner-access.test.mts',
@@ -448,6 +450,7 @@ it('launches package and root suites with the assigned lane and propagates failu
       ['whole:customer-readback', 'symmy-c14-customer-owner-conformance'],
       ['whole:customer-roundtrip', 'symmy-c14-customer-roundtrip-conformance'],
       ['whole:pricing-routes', 'symmy-c14-pricing-routes-conformance'],
+      ['whole:retail-search-metrics', 'commerce-search-metrics'],
       ['whole:migrator-owner-access', 'migrator-runtime-owner-access'],
       ['whole:stage-recovery', 'stage-recovery-lifecycle'],
       ['whole:vat-deploy-sequence', 'vat-deploy-sequence'],
@@ -703,7 +706,7 @@ it('refuses a missing database archive before writing into any worker cluster', 
   }
 });
 
-it('runs the reviewed role file first and the numbered Shell shards serially', () => {
+it('runs the reviewed role and Retail search proofs exclusively before the numbered Shell shards', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-reviewed-role-lane-'));
   const commands = path.join(directory, 'commands');
   const mise = path.join(directory, 'mise');
@@ -717,8 +720,12 @@ case " $* " in
     sleep 0.05
     printf 'reviewed-end %s\n' "$ONTOS_CI_WORKER_SLOT" >>"$COMMANDS"
     ;;
-  *" --exclude tests/integration/reviewed-people-apply.test.ts "*)
+  *" integration scripts/integration/commerce-search-metrics.test.mts --pool.maxWorkers 1 "*)
     grep -qx 'reviewed-end 1' "$COMMANDS" || exit 47
+    printf 'metrics %s\n' "$ONTOS_CI_WORKER_SLOT" >>"$COMMANDS"
+    ;;
+  *" --exclude tests/integration/reviewed-people-apply.test.ts "*)
+    grep -qx 'metrics 1' "$COMMANDS" || exit 50
     grep -q ' --exclude tests/integration/channel-publication-sitemap.test.ts ' <<<" $* " || exit 49
     sleep 0.05
     printf 'numbered %s\n' "$ONTOS_CI_WORKER_SLOT" >>"$COMMANDS"
@@ -736,6 +743,7 @@ esac
           './apps/shell-super-app#20/30',
           'whole:reviewed-people-apply',
           './apps/shell-super-app#21/30',
+          'whole:retail-search-metrics',
         ]),
         PATH: `${directory}:${testPath}`,
       },
@@ -743,6 +751,7 @@ esac
     expect(readFileSync(commands, 'utf-8').trimEnd().split('\n')).toEqual([
       'reviewed-start 1',
       'reviewed-end 1',
+      'metrics 1',
       'numbered 1',
       'numbered 1',
     ]);

@@ -378,6 +378,7 @@ const rootWholeTasks = new Set([
   'whole:customer-readback',
   'whole:customer-roundtrip',
   'whole:pricing-routes',
+  'whole:retail-search-metrics',
 ]);
 /** The whole-owner tasks that run one file or project of a package's suite, by that package's directory. */
 const packageWholeTasks = new Map([

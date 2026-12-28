@@ -183,6 +183,9 @@ if [[ "${1:-}" == --execute ]]; then
     whole:pricing-routes)
       exec mise exec -- pnpm exec rstest --project integration \
         scripts/integration/symmy-c14-pricing-routes-conformance.test.mts --pool.maxWorkers 1 "$@" ;;
+    whole:retail-search-metrics)
+      exec mise exec -- pnpm exec rstest --project integration \
+        scripts/integration/commerce-search-metrics.test.mts --pool.maxWorkers 1 "$@" ;;
     whole:migrator-owner-access)
       exec mise exec -- pnpm exec rstest --project integration \
         scripts/integration/migrator-runtime-owner-access.test.mts --pool.maxWorkers 1 "$@" ;;
@@ -245,6 +248,7 @@ if [[ "${1:-}" == --execute ]]; then
       --exclude scripts/integration/symmy-c14-customer-owner-conformance.test.mts \
       --exclude scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts \
       --exclude scripts/integration/symmy-c14-pricing-routes-conformance.test.mts \
+      --exclude scripts/integration/commerce-search-metrics.test.mts \
       --exclude scripts/integration/scoped-owner-migrations.test.mts \
       --exclude scripts/integration/migrator-runtime-owner-access.test.mts \
       --exclude scripts/integration/stage-recovery-lifecycle.test.mts \
@@ -346,7 +350,8 @@ status=0
 # under load again after moving between hash shards. Isolate that file, not a mutable Shell shard number.
 # D25 runs for minutes, but each real storefront page still has an 8 s read budget. Keep it off the parallel lanes
 # regardless of Shell's file sharding.
-exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 whole:reviewed-people-apply)
+# Retail search hit its 10 s request deadline alongside other owners when a new file shifted its root shard.
+exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 whole:reviewed-people-apply whole:retail-search-metrics)
 # Demo mixes Shell shards with owner tasks. Run Shell worlds alone after the exclusive proofs: two Cart
 # worlds can exhaust a 16 GB runner. Only the remaining owner tasks may use both lanes.
 shell_tasks=()

@@ -28,6 +28,7 @@ const WHOLE_TASKS = new Set([
   'customer-readback',
   'customer-roundtrip',
   'pricing-routes',
+  'retail-search-metrics',
   'privacy',
   'privacy-recovery',
   'pricing',

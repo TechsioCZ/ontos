@@ -379,6 +379,7 @@ it('selects the root suites for a change confined to app/scripts and keeps the r
   expect(scripts.integration.filter(({ suite }) => suite === 'browser')).toEqual([]);
   const selected = ownerTasks(scripts.integration);
   expect(selected).toEqual(expect.arrayContaining(rootTasks));
+  expect(selected.filter((task) => task === 'whole:retail-search-metrics')).toHaveLength(1);
   expect(selected.every((task) => task.startsWith('root:') || task.startsWith('whole:'))).toBe(true);
   expect(selected.some((task) => task.startsWith('whole:privacy') || task === 'whole:pricing')).toBe(false);
   // The root package is in no unit row (`--filter '!.'`), and app/scripts/check-ci-gates.sh requires the workspace
@@ -510,6 +511,7 @@ const ROOT_TASKS = [
   'whole:organization',
   'whole:organization-identity',
   'whole:pricing-routes',
+  'whole:retail-search-metrics',
 ];
 const MIGRATION_PROOF_TASKS = [
   'whole:migrator-owner-access',

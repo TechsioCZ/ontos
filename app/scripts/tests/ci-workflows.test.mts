@@ -949,6 +949,7 @@ const WHOLE_FILES = {
     'scripts/integration/symmy-c14-customer-owner-conformance.test.mts',
     'scripts/integration/symmy-c14-customer-roundtrip-conformance.test.mts',
     'scripts/integration/symmy-c14-pricing-routes-conformance.test.mts',
+    'scripts/integration/commerce-search-metrics.test.mts',
     'scripts/integration/migrator-runtime-owner-access.test.mts',
     'scripts/integration/stage-recovery-lifecycle.test.mts',
     'scripts/integration/vat-deploy-sequence.test.mts',
@@ -1008,6 +1009,7 @@ const WHOLE_PROOFS = [
   ...SHELL_CART_WORLDS.map((world) => `whole:shell-${world}`),
   'whole:shell-hosted-native',
   'whole:reviewed-people-apply',
+  'whole:retail-search-metrics',
 ];
 /** These tasks start `serve-units` on the checked-in topology ports and cannot share a runner with each other. */
 const HOSTED_PORT_PROOFS = new Set([
