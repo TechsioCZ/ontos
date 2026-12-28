@@ -9,7 +9,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { runQualityCli } from '../quality-cli-lifecycle.mts';
 import { addedLines, diagnosticLedger } from './typecheck-diagnostics.mts';
-import { partitionSources, projectFiles } from './typecheck-inventory.mts';
+import { partitionSources, projectFiles, sourceDiffArgs } from './typecheck-inventory.mts';
 import { auditOptions, buildOutputs, PluginSettings } from './typecheck-policy.mts';
 
 class TypecheckFailed extends Schema.TaggedError<TypecheckFailed, { readonly brand: unique symbol }>()(
@@ -221,24 +221,7 @@ const command = Command.make(
     if (base !== '' && !/^[0-9a-f]{40}$/u.test(base)) {
       return yield* failure('Expected a full comparison commit');
     }
-    const diff =
-      base === ''
-        ? ''
-        : yield* capture('git', [
-            '-c',
-            'core.quotePath=false',
-            'diff',
-            '--no-relative',
-            '--src-prefix=a/',
-            '--dst-prefix=b/',
-            '--no-renames',
-            '--no-ext-diff',
-            '--no-color',
-            '-U0',
-            base,
-            '--',
-            ':/',
-          ]);
+    const diff = base === '' ? '' : yield* capture('git', sourceDiffArgs(base));
     const { inventory, output, probe, projects, targets } = yield* configure(mode, compiler);
     const { fixtures, owned, sources, unowned } = inventory;
     const heading = `${projects.length} projects · ${sources.length} tracked inputs = ${owned.length} project roots + ${unowned.length} unowned + ${fixtures.length} lint fixtures`;

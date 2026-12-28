@@ -1,10 +1,18 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { describe, expect, it } from 'effect-rstest';
 
-import { partitionSources, projectFiles } from '../ci/typecheck-inventory.mts';
+import { addedLines } from '../ci/typecheck-diagnostics.mts';
+import { partitionSources, projectFiles, sourceDiffArgs } from '../ci/typecheck-inventory.mts';
 
 const fixture = 'tools/oxlint/effect-native/tests/fixtures/rule/invalid/example.ts';
 const shared = 'pkg/shared.ts';
 const project = 'pkg/tsconfig.json';
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('/usr/bin/git', args, { cwd, encoding: 'utf-8', env: { PATH: '/usr/bin:/bin' } });
 
 describe('typecheck inventory', () => {
   it('selects leaf configs including root variants, excluding only the root solution and base', () => {
@@ -72,6 +80,37 @@ describe('typecheck inventory', () => {
       sources: ['../.github/workflows/test.mjs', externalTool, localTool],
       unowned: ['../.github/workflows/test.mjs', localTool],
     });
+  });
+
+  it('diffs every inventoried source from app without buffering unrelated migration snapshots', () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'ontos-typecheck-diff-'));
+    try {
+      git(root, 'init', '--quiet');
+      const base = git(root, 'write-tree').trim();
+      const files = [
+        'tool.TS',
+        'app/a.d.ts',
+        'app/b.tsx',
+        'app/demo space/c.MTS',
+        'app/owner/d.cts',
+        'ops/run.cjs',
+        '.github/workflows/test.mjs',
+        'app/view.jsx',
+        'ops/tool.js',
+        'app/owner/drizzle/20261228/snapshot.json',
+        'app/guide.ts/README.md',
+      ];
+      for (const file of files) {
+        const target = path.join(root, file);
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, 'example\n');
+      }
+      git(root, 'add', '--', ...files);
+      const diff = git(path.join(root, 'app'), ...sourceDiffArgs(base));
+      expect([...addedLines(diff).keys()].toSorted()).toEqual(partitionSources(files, new Map()).sources);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
   });
 
   it('rejects absent and unexpected project resolutions', () => {
