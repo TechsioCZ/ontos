@@ -293,7 +293,7 @@ const manual = new Map([
   ]),
   [
     'scripts/integration/support/channel-publication-deployment.spec.mts',
-    'Support world of channel-publication-owner-admission.test.mts; it declares no test of its own, but its default node:path import keeps the census from crediting it as a supporting module.',
+    'Support world of channel-publication-owner-admission.test.mts; it declares no test of its own and its host is not collected on demo trunk.',
   ],
   [
     'apps/shell-super-app/tests/integration/commerce-storefront-price.test.ts',
@@ -327,10 +327,6 @@ const manual = new Map([
       'Composed browser row the D25 storefront acceptance (whole:storefront-acceptance) starts itself through playwright-storefront-composed.config.mts over the deployments it built; not a suite of its own.',
     ],
   ),
-  ...['product-page', 'real-server'].map((name): [string, string] => [
-    `apps/storefront-reference/tests/served/${name}.test.ts`,
-    "Run by @app/storefront-reference's own build (test:served against the packaged server) in the build shard that lists it under storefronts; the census does not model build shards.",
-  ]),
   [
     'apps/shell-super-app/tests/integration/person-invitation-runtime.test.ts',
     'Operator acceptance requires a people_model_scratch database, Mailpit, and local SpiceDB.',
@@ -685,7 +681,9 @@ const stepEnabled = (step: WorkflowStep, allowed: readonly string[] = []) => {
 const ciPlanReady = "!cancelled() && needs.ci-plan.result == 'success'";
 const nodeBuildReady = " && needs.node-artifact-build.result == 'success'";
 const expectedGate = (job: string) => ` && fromJSON(needs.ci-plan.outputs.expected)['${job}'] == 'success'`;
+const artifactBuild = 'node-artifact-build';
 const jobConditions = new Map([
+  [artifactBuild, ciPlanReady + expectedGate(artifactBuild)],
   [sourceJob, ciPlanReady + expectedGate(sourceJob)],
   [unitJob, ciPlanReady + expectedGate(unitJob)],
   [artifactUnitJob, ciPlanReady + nodeBuildReady + expectedGate(artifactUnitJob)],
@@ -1252,11 +1250,12 @@ const browserInvocation = (input: readonly string[], directory: string, packages
     ? { root, ...playwrightArguments(tokens.slice(2)) }
     : null;
 };
-const collectPlaywright = (invocation: NonNullable<ReturnType<typeof browserInvocation>>, inputs: BrowserInputs) => {
+type BrowserInvocation = NonNullable<ReturnType<typeof browserInvocation>>;
+const playwrightFiles = (
+  invocation: Omit<BrowserInvocation, 'nameFiltered'>,
+  inputs: Pick<BrowserInputs, 'read' | 'tests' | 'appRoot'>,
+) => {
   const { config, filters, names, root } = invocation;
-  if (invocation.nameFiltered) {
-    return [];
-  }
   const configFile = path.posix.join(root, config);
   const projects = playwrightProjects(configFile, inputs.read(configFile));
   for (const name of names) {
@@ -1282,6 +1281,168 @@ const collectPlaywright = (invocation: NonNullable<ReturnType<typeof browserInvo
       });
     });
 };
+const collectPlaywright = (invocation: BrowserInvocation, inputs: BrowserInputs) =>
+  invocation.nameFiltered ? [] : playwrightFiles(invocation, inputs);
+
+// This is a file census. A nested, title-filtered run needs a concrete test registration in that
+// file and a matching journey call, not merely a config whose testDir contains the file.
+const cartRoot = 'apps/shell-super-app';
+const cartConfig = 'playwright-cart-browser.config.mts';
+const cartHost = (suffix: string) => `${cartRoot}/tests/integration/commerce-storefront-cart-${suffix}.test.ts`;
+const cartSupport = (name: string) => `${cartRoot}/tests/support/storefront-acceptance/cart/browser-${name}.ts`;
+const cartSpec = (name: string) => `${cartRoot}/tests/cart-browser/cart-${name}.spec.ts`;
+const cartSource = (file: string, readInput: typeof read) => {
+  const text = readInput(file);
+  const source = parseSync(file, text);
+  expect(source.errors, file).toEqual([]);
+  const calls = new Set<string>();
+  new Visitor({
+    CallExpression(node) {
+      calls.add(text.slice(node.start, node.end));
+    },
+  }).visit(source.program);
+  let code = text;
+  for (const comment of source.comments.toReversed()) {
+    code = code.slice(0, comment.start) + code.slice(comment.end);
+  }
+  return { calls, code };
+};
+const marketJourneys = 'journeys-market';
+const buyerJourneys = 'journeys-buyer';
+const cartRunner = (name: string, readInput: typeof read) => {
+  const { calls, code } = cartSource(cartSupport(name), readInput);
+  const market = name === marketJourneys;
+  const buyer = name === buyerJourneys;
+  const args = market
+    ? "['test', '--config', 'playwright-cart-browser.config.mts', '--grep', String.raw`(^|\\s)market\\.choice$`]"
+    : `['test', '--config', CONFIG, '--grep', pattern${buyer ? ", 'cart-journeys-buyer.spec.ts'" : ''}]`;
+  const directory = market ? `'${cartRoot}'` : 'SHELL_DIRECTORY';
+  return (
+    (market ||
+      (code.includes(`const CONFIG = '${cartConfig}';`) &&
+        code.includes(`const SHELL_DIRECTORY = '${cartRoot}';`) &&
+        code.includes(
+          "const pattern = [String.raw`(^|\\s)`, id.replaceAll(/[.-]/gu, String.raw`\\$&`), '$'].join('');",
+        ))) &&
+    [...calls].some(
+      (call) =>
+        call.startsWith('runCommand({') &&
+        call.includes(`args: ${args},`) &&
+        call.includes(`directory: path.join(appDirectory, ${directory}),`) &&
+        call.includes("executable: './node_modules/.bin/playwright',"),
+    )
+  );
+};
+const collectSharedCartJourneys = (
+  host: (suffix: string, module: string, call: string) => boolean,
+  support: (name: string) => ReturnType<typeof cartSource>,
+  dispatch: (name: string, runner: string, title: string) => void,
+) => {
+  const buyer = host('buyer-browser', 'journeys', 'runJourneys(withBuyer, yield* signIn(world))');
+  if (
+    buyer ||
+    ['browser', 'w68-browser'].some((suffix) => host(suffix, 'journeys', 'runJourneys(browserWorld, session)'))
+  ) {
+    const journeys = support('journeys');
+    if (
+      buyer &&
+      journeys.calls.has('buyerJourneys({ bw, directory, journey })') &&
+      journeys.code.includes("from './browser-journeys-buyer.ts'")
+    ) {
+      const b2b = support(buyerJourneys);
+      if (
+        b2b.calls.has("run('buyer.path')") &&
+        b2b.code.includes('const run = (id: string) => buyerSpec(bw, directory, id);')
+      ) {
+        dispatch(buyerJourneys, buyerJourneys, 'buyer.path');
+      }
+    }
+    if (journeys.code.includes('const run = (id: string) => spec(bw, directory, id);')) {
+      if (journeys.calls.has("run('i1.browse')")) {
+        dispatch('journeys', 'journeys', 'i1.browse');
+      }
+      if (
+        journeys.code.includes("from './browser-journeys-i3.ts'") &&
+        journeys.code.includes('const guestI3 = { bw, directory, journey, run };') &&
+        journeys.calls.has('guestVoucherJourney(guestI3)') &&
+        support('journeys-i3').calls.has("context.run('voucher.code')")
+      ) {
+        dispatch('journeys-i3', 'journeys', 'voucher.code');
+      }
+    }
+  }
+};
+const cartCollection = (inputs: Pick<BrowserInputs, 'appRoot' | 'tests' | 'read'>, collected: ReadonlySet<string>) => {
+  const files = playwrightFiles(
+    { config: cartConfig, filters: [], names: ['cart-javascript'], root: cartRoot },
+    inputs,
+  );
+  const result = new Set<string>();
+  const support = (name: string) => cartSource(cartSupport(name), inputs.read);
+  const host = (suffix: string, module: string, call: string) => {
+    const file = cartHost(suffix);
+    if (!collected.has(file)) {
+      return false;
+    }
+    const { calls, code } = cartSource(file, inputs.read);
+    return (
+      code.includes(`from '../support/storefront-acceptance/cart/browser-${module}.ts'`) &&
+      calls.has(call) &&
+      code.includes(`yield* ${call}`)
+    );
+  };
+  const dispatch = (name: string, runner: string, title: string) => {
+    const file = cartSpec(name);
+    if (
+      files.includes(file) &&
+      cartRunner(runner, inputs.read) &&
+      [...cartSource(file, inputs.read).calls].some((call) => call.startsWith(`test('${title}',`))
+    ) {
+      result.add(file);
+    }
+  };
+  if (
+    host('browser-market', marketJourneys, 'marketChoiceJourney(browserWorld)') &&
+    support(marketJourneys).code.includes('yield* runSpec(bw, deployment.port,')
+  ) {
+    dispatch('journey-market', marketJourneys, 'market.choice');
+  }
+  for (const [name, entry, title] of [
+    ['a11y', 'cartPagesAreAccessible(browserWorld)', 'a11y.states'],
+    ['concurrency', 'twoPagesChangeTheSameLine(browserWorld)', 'concurrent.pages'],
+    ['guest', 'run(browserWorld)', 'guest.same-key'],
+  ] as const) {
+    const module = `journeys-${name}`;
+    if (!host(`${name}-browser`, module, entry)) {
+      continue;
+    }
+    const journey = support(module);
+    const selected =
+      name !== 'guest' ||
+      (inputs.read(cartHost('guest-browser')).includes('of GUEST_JOURNEYS)') &&
+        journey.code.includes('run: sameKeyVisits'));
+    if (
+      selected &&
+      journey.code.includes("from './browser-spec.ts'") &&
+      journey.calls.has(`runBrowserSpec(bw, directory, '${title}')`)
+    ) {
+      dispatch(module, 'spec', title);
+    }
+  }
+  if (host('signin-browser', 'signin', 'runSignInJourneys(bw, kit)')) {
+    const signin = support('signin');
+    if (
+      signin.calls.has("ctx.run('signin.lifecycle')") &&
+      signin.calls.has("journey('i2.signin.lifecycle', lifecycleJourney(ctx))") &&
+      signin.code.includes('const ctx: Context = { bw, kit, run };')
+    ) {
+      dispatch('signin', 'signin', 'signin.lifecycle');
+    }
+  }
+  collectSharedCartJourneys(host, support, dispatch);
+  return result;
+};
+
 const hasRunnerToken = (step: WorkflowInputStep, token: string) =>
   Schema.is(Schema.String)(step['run']) && step['run'].split(/\s+/u).includes(token);
 const browserRunners = new Set(['test:e2e', 'test:e2e:storefront', 'test:browser']);
@@ -1336,9 +1497,68 @@ const declaresTests = (text: string, file: string) => {
     statement.entries.some(
       (entry) =>
         !entry.isType &&
-        (entry.importName.name === null || ['it', 'test', 'describe'].includes(entry.importName.name ?? '')),
+        statement.moduleRequest.value !== 'node:path' &&
+        (entry.importName.name === null || ['it', 'test', 'describe'].includes(entry.importName.name)),
     ),
   );
+};
+
+// The handoff test deliberately kills this worker, so it must run as a separate Node process.
+// A URL reference alone, an unexecuted command or a worker declaring a suite is not collection.
+const handoffHost = 'verticals/communications/tests/integration/provider-callback-handoff.test.ts';
+const handoffWorker = 'verticals/communications/tests/support/provider-handoff-worker.spec.ts';
+const importsBinding = (source: ReturnType<typeof parseSync>, provider: string, name: string) =>
+  source.module.staticImports.some(
+    (statement) =>
+      statement.moduleRequest.value === provider &&
+      statement.entries.some(
+        (entry) => !entry.isType && entry.importName.name === name && entry.localName.value === name,
+      ),
+  );
+const launchesHandoffWorker = (host: string, worker: string) => {
+  const source = parseSync(handoffHost, host);
+  const child = parseSync(handoffWorker, worker);
+  if (
+    source.errors.length > 0 ||
+    declaresTests(worker, handoffWorker) ||
+    !importsBinding(source, 'effect/process', 'ChildProcess') ||
+    !importsBinding(source, 'node:url', 'fileURLToPath') ||
+    !importsBinding(child, '@effect/platform-node', 'NodeRuntime') ||
+    !child.program.body.some(
+      (node) =>
+        node.type === 'ExpressionStatement' &&
+        node.expression.type === 'CallExpression' &&
+        worker.slice(node.expression.callee.start, node.expression.callee.end) === 'NodeRuntime.runMain',
+    )
+  ) {
+    return false;
+  }
+  const relative = path.posix.relative(path.posix.dirname(handoffHost), handoffWorker);
+  const invocation = `[fileURLToPath(new URL('${relative}', import.meta.url))]`;
+  let spawned = false;
+  let called = false;
+  new Visitor({
+    YieldExpression(node) {
+      const call = node.argument;
+      if (!node.delegate || call?.type !== 'CallExpression') {
+        return;
+      }
+      if (host.slice(call.start, call.end) === 'workerStep(tenantId, intentId)') {
+        called = true;
+      }
+      const [executable, args] = call.arguments;
+      if (
+        executable &&
+        args &&
+        host.slice(call.callee.start, call.callee.end) === 'ChildProcess.make' &&
+        host.slice(executable.start, executable.end) === 'process.execPath' &&
+        host.slice(args.start, args.end) === invocation
+      ) {
+        spawned = true;
+      }
+    },
+  }).visit(source.program);
+  return called && spawned;
 };
 
 const missingExecutableTests = (
@@ -1348,6 +1568,13 @@ const missingExecutableTests = (
 ) => {
   // Supporting assertion modules are imports, not suites. A URL literal never grants an executable file credit.
   const supporting = new Set<string>();
+  if (
+    collected.has(handoffHost) &&
+    tests.includes(handoffWorker) &&
+    launchesHandoffWorker(readInput(handoffHost), readInput(handoffWorker))
+  ) {
+    supporting.add(handoffWorker);
+  }
   for (const file of collected) {
     const source = parseSync(file, readInput(file));
     for (const dependency of source.module.staticImports) {
@@ -1365,6 +1592,45 @@ const missingExecutableTests = (
     }
   }
   return tests.filter((file) => !collected.has(file) && !supporting.has(file));
+};
+
+const storefront = 'apps/storefront-reference';
+const servesReferenceStorefront = (workflow: Workflow, packages: BrowserInputs['packages']) => {
+  const build = workflow.jobs[artifactBuild];
+  const rows = build?.strategy?.matrix.include;
+  if (
+    build === undefined ||
+    !jobEnabled(build, artifactBuild) ||
+    rows === undefined ||
+    Schema.is(Schema.String)(rows) ||
+    !rows.some((row) => Predicate.isObject(row) && row['storefronts'] === storefront)
+  ) {
+    return false;
+  }
+  const input = build.steps?.find(
+    (candidate) =>
+      Predicate.isObject(candidate['env']) && candidate['env']['SHARD_STOREFRONTS'] === `\${{ matrix.storefronts }}`,
+  );
+  if (input === undefined) {
+    return false;
+  }
+  const step = modelStep(workflow, build, input);
+  if (step.directory !== '' || !stepEnabled(step, ["matrix.storefronts != ''"])) {
+    return false;
+  }
+  expect(step.run?.trim()).toBe(`read -ra storefronts <<<"$SHARD_STOREFRONTS"
+for storefront in "\${storefronts[@]}"; do
+  mise exec -- pnpm --filter "./$storefront" run build
+done`);
+  const script = packages.get(storefront)?.scripts?.['build'];
+  expect(script?.split(' && ')).toEqual([
+    `export ONTOS_STOREFRONT_CLIENT_ID="\${ONTOS_STOREFRONT_CLIENT_ID:-build-canary-client-id}" ONTOS_STOREFRONT_CLIENT_SECRET="\${ONTOS_STOREFRONT_CLIENT_SECRET:-build-canary-client-secret}"`,
+    'modern build --deploy-target node',
+    'modern deploy --skip-build --deploy-target node',
+    'pnpm scan:client-bundle',
+    'pnpm test:served',
+  ]);
+  return true;
 };
 
 const testFilename = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
@@ -1760,6 +2026,17 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
   })) {
     collected.add(file);
   }
+  if (tests.some((file) => file.startsWith(`${cartRoot}/tests/cart-browser/`))) {
+    for (const file of cartCollection({ appRoot: root, read: readInput, tests }, collected)) {
+      collected.add(file);
+    }
+  }
+  if (
+    tests.some((file) => file.startsWith(`${storefront}/tests/served/`)) &&
+    servesReferenceStorefront(workflow, packages)
+  ) {
+    commands.runScript(storefront, 'test:served', [], []);
+  }
   for (const [file, reason] of manualSuites) {
     expect(tests, `Stale manual census entry: ${file}`).toContain(file);
     expect(reason.length).toBeGreaterThan(0);
@@ -1770,6 +2047,54 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     rejectCollection(uncollectedCensus, { censusScope, missing });
   }
 };
+
+it('recognizes path utilities in support files but not potential test registrations', () => {
+  const file = 'support.spec.mts';
+  const utility = "import path from 'node:path';";
+  expect(declaresTests(utility, file)).toBe(false);
+  for (const registration of [
+    "import test from 'node:test';",
+    "import suite from 'unknown-runner';",
+    "import * as suite from 'unknown-runner';",
+    "import { it as register } from 'effect-rstest';",
+  ]) {
+    expect(declaresTests(utility + registration, file)).toBe(true);
+  }
+});
+
+it('credits the handoff worker only through the collected process launch', () => {
+  const host = read(handoffHost);
+  const child = read(handoffWorker);
+  const missing = (parent: string, worker: string, collected = [handoffHost]) =>
+    missingExecutableTests([handoffWorker], new Set(collected), (file) => (file === handoffHost ? parent : worker));
+  expect(missing(host, child)).toEqual([]);
+  expect(missing(host, child, [])).toEqual([handoffWorker]);
+  expect(missing(host.replace('yield* ChildProcess.make(', 'ChildProcess.make('), child)).toEqual([handoffWorker]);
+  expect(missing(host.replace('process.execPath', 'anotherExecutable'), child)).toEqual([handoffWorker]);
+  expect(missing(host, child.replace('NodeRuntime.runMain(', 'other('))).toEqual([handoffWorker]);
+  expect(missing(host, `import { test } from 'node:test';\n${child}`)).toEqual([handoffWorker]);
+});
+
+it('requires a collected Cart host, the actual Playwright selection and a dispatched title', () => {
+  const file = cartSpec('journeys-a11y');
+  const host = cartHost('a11y-browser');
+  const collect = (hosts: string[], changed = '', before = '', after = '') =>
+    cartCollection(
+      {
+        appRoot: app,
+        read: (name) => (name === changed ? read(name).replace(before, after) : read(name)),
+        tests: [file],
+      },
+      new Set(hosts),
+    ).has(file);
+  expect(collect([host])).toBe(true);
+  expect(collect([])).toBe(false);
+  expect(collect([host], host, 'cartPagesAreAccessible(browserWorld)', 'other(browserWorld)')).toBe(false);
+  expect(collect([host], cartSupport('spec'), cartConfig, 'other.config.mts')).toBe(false);
+  expect(collect([host], `${cartRoot}/${cartConfig}`, './tests/cart-browser', './tests/other')).toBe(false);
+  expect(collect([host], cartSupport('journeys-a11y'), "'a11y.states'", "'a11y.other'")).toBe(false);
+  expect(collect([host], file, "test('a11y.states'", "test('a11y.other'")).toBe(false);
+});
 
 it('separates the Shell replay files into one bounded whole task, outside every ordinary shard', () => {
   const task = 'whole:shell-agent-entities-replay';

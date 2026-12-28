@@ -6,18 +6,16 @@ import {
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { makeGatewayPrincipalVerifierLayer } from '@app/gateway-principal-verifier/server';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
-import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { ConfigProvider, Effect, Layer, Schema, Struct } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
-import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
-import { handOverEdgeModuleCredential } from './storefront-wire-edge.ts';
+import { client, handOverEdgeModuleCredential, issuer, makeWireSigner, portalSession } from './storefront-wire-edge.ts';
 
 /*
  * THESE TESTS PIN FROZEN BEHAVIOUR (srar lane 01, audit T3-27). The Storefront REST interface cannot change, so each
@@ -47,26 +45,11 @@ import { handOverEdgeModuleCredential } from './storefront-wire-edge.ts';
  *   other revisions and the repeat).
  */
 
-const issuer = 'https://shell.example.test';
 const shellBaseUrl = `${issuer}/shell-super-app-api`;
 const portalBaseUrl = 'https://customer-context.example.test/commerce-customer-context-api';
 const defaultDeadlineMillis = 20_000;
 /** Epoch seconds of 1 January 2100: the credentials Shell issues here outlive every test. */
 const delegationExpiresAt = 4_102_444_800;
-
-const client = {
-  principalId: '40000000-0000-4000-8000-000000000001',
-  sellingLegalEntityId: '70000000-0000-4000-8000-000000000001',
-  storefrontAppId: 'shop-a',
-  tenantId: '50000000-0000-4000-8000-000000000001',
-};
-
-const portalSession = {
-  authenticationNamespaceId: 'ontos.commerce.portal.better-auth.v1',
-  providerSubjectId: 'portal-subject-1',
-  sessionRef: 'better-auth-session:ontos.commerce.portal.better-auth.v1:session-1',
-  subjectType: 'user',
-};
 
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeAsk = Schema.decodeUnknownSync(Schema.Struct({ audience: Schema.optionalKey(Schema.String) }));
@@ -128,13 +111,7 @@ const makeWire = Effect.fnUntraced(function* makeWire(owners: Owners, options: W
     ['commerce-storefront-api'],
     ultramodernApiMarker.buildMarker,
   );
-  const { privateKey, publicKey } = yield* Effect.promise(async () => await generateKeyPair('Ed25519'));
-  const jwk = {
-    ...(yield* Effect.promise(async () => await exportJWK(publicKey))),
-    alg: 'EdDSA',
-    kid: 'edge',
-    use: 'sig',
-  };
+  const { bearerFor, jwk } = yield* makeWireSigner(composition.composition.revision);
   const hostLive = Layer.mergeAll(
     ModuleStateGateLive.pipe(
       Layer.provide(
@@ -158,34 +135,7 @@ const makeWire = Effect.fnUntraced(function* makeWire(owners: Owners, options: W
     ),
     nodeCryptoLayer,
   );
-  const bearer = yield* Effect.promise(
-    async () =>
-      await new SignJWT({
-        compositionRevision: composition.composition.revision,
-        principal: {
-          authBindingId: '30000000-0000-4000-8000-000000000001',
-          authContextRef: 'storefront-key',
-          authenticationNamespaceId: 'ontos.identity.better-auth.v1',
-          authMethod: 'api_key',
-          legalEntityId: client.sellingLegalEntityId,
-          principalId: client.principalId,
-          tenantId: client.tenantId,
-          trustedStorefrontId: client.storefrontAppId,
-          trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
-        },
-        targetBuildMarker: ultramodernApiMarker.buildMarker,
-        tokenUse: STOREFRONT_ACCESS_TOKEN_USE,
-        ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
-      })
-        .setProtectedHeader({ alg: 'EdDSA', kid: 'edge', typ: 'JWT' })
-        .setIssuer(issuer)
-        .setAudience('commerce-storefront-api')
-        .setSubject(client.principalId)
-        .setIssuedAt()
-        .setExpirationTime('5m')
-        .setJti('60000000-0000-4000-8000-000000000001')
-        .sign(privateKey),
-  );
+  const bearer = yield* bearerFor(client, '60000000-0000-4000-8000-000000000001');
 
   const calls: OwnerRequest[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {

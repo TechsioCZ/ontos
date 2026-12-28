@@ -3449,7 +3449,27 @@ const statementExpressions = (statement: Node): readonly Node[] => {
   return statement.declarations.flatMap((binding) => (binding.init === null ? [] : [binding.init]));
 };
 
+const nativeLayerBinding = (facts: SourceFacts, layer: Node | undefined): boolean =>
+  layer?.type === 'Identifier' && immutableModelBinding(facts, layer.name) && facts.variables.has(layer.name);
+
 const nativeLayerArgument = (facts: SourceFacts, node: Node | undefined): boolean => {
+  if (node?.type === 'Identifier' && immutableModelBinding(facts, node.name)) {
+    const program = facts.variables.get(node.name);
+    if (program?.type !== 'CallExpression' || program.optional || program.arguments.length !== 2) {
+      return false;
+    }
+    const { callee } = program;
+    const [buildStage, scopeStage] = program.arguments;
+    return (
+      callee.type === 'MemberExpression' &&
+      !callee.computed &&
+      !callee.optional &&
+      propertyName(callee.property) === 'pipe' &&
+      nativeLayerBinding(facts, callee.object) &&
+      isConsumerFunction(facts, buildStage, 'effect', 'Layer.build', program.start) &&
+      isConsumerFunction(facts, scopeStage, 'effect', 'Effect.scoped', program.start)
+    );
+  }
   if (
     node?.type !== 'CallExpression' ||
     node.arguments.length !== 1 ||
@@ -3465,8 +3485,7 @@ const nativeLayerArgument = (facts: SourceFacts, node: Node | undefined): boolea
   ) {
     return false;
   }
-  const [layer] = build.arguments;
-  return layer?.type === 'Identifier' && immutableModelBinding(facts, layer.name) && facts.variables.has(layer.name);
+  return nativeLayerBinding(facts, build.arguments[0]);
 };
 const nativeEffectProgram = (facts: SourceFacts, node: Node | undefined, depth = 0): boolean => {
   if (node === undefined || depth > 12) {

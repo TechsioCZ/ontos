@@ -1195,9 +1195,10 @@ jobs:
 
       # The Chromium build is pinned by the Playwright version in the lockfile; its system libraries are not cached.
       # main's cache warmer saves it for main's lockfile; the demo trunk saves its own below, from its one browser row.
+      # Shell integration shards also launch Chromium for their Cart journeys.
       - name: Restore the Playwright Chromium build
         id: playwright-cache
-        if: matrix.suite == 'browser'
+        if: matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
@@ -1207,7 +1208,7 @@ jobs:
       # packages are cached by image OS and Playwright version, as in stage delivery. apt validates against its index.
       - name: Name the Chromium system-library package cache
         id: chromium-debs
-        if: matrix.suite == 'browser'
+        if: matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#')
         working-directory: app
         run: |
           version="$(mise exec -- pnpm --filter @app/shell-super-app exec playwright --version)"
@@ -1215,7 +1216,7 @@ jobs:
 
       - name: Restore the Chromium system-library packages
         id: chromium-debs-cache
-        if: matrix.suite == 'browser'
+        if: matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/playwright-apt-debs
@@ -1226,7 +1227,7 @@ jobs:
       - name: Install Chromium and its runtime dependencies
         id: chromium-install
         background: true
-        if: matrix.suite == 'browser'
+        if: matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#')
         timeout-minutes: 10
         working-directory: app
         env:
@@ -1462,6 +1463,10 @@ jobs:
           ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
         run: mise exec -- pnpm node:proof
 
+      # `wait` always runs, including on rows without browser tests where the install was skipped.
+      - name: Wait for the Chromium install
+        wait: chromium-install
+
       # The slowest successful lane's tests took 728 s; Owner Integration 10/13 hung past 2050 s in three of thirty
       # runs and lost its runner. Twenty minutes turns a hang into a red step that prints its diagnostics below.
       - name: Run database, RLS, Action, authorization, identity, Outbox, module-state, Shell, and Contacts integration tests, including Party Registry
@@ -1488,10 +1493,6 @@ jobs:
           path: ${{ runner.temp }}/owner-failures.txt
           if-no-files-found: ignore
           retention-days: 1
-
-      # `wait` always runs, including on non-browser rows where the install was skipped.
-      - name: Wait for the Chromium install
-        wait: chromium-install
 
       # A cache is readable from its own ref and the default branch only, and main's entry is keyed by main's lockfile,
       # so the demo trunk keeps its own Chromium build. Saved once installed, before the tests can fail.

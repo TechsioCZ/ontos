@@ -1819,12 +1819,7 @@ const ownSchemaOrigin = (module: SourceModule, node: SchemaNode): NativeSchemaOr
   return undefined;
 };
 
-const nativeSchemaUnionOrigin = (
-  state: BoundaryCheckState,
-  module: SourceModule,
-  node: SchemaNode,
-): NativeSchemaOrigin | undefined => {
-  const values = state.graph.evaluate(module, node);
+const uniqueSchemaOrigin = (values: readonly GraphValue[]): NativeSchemaOrigin | undefined => {
   const origins = values.flatMap((value) =>
     value.kind === 'node' || value.kind === 'unresolved'
       ? [ownSchemaOrigin(value.module, value.node)].filter((origin) => origin !== undefined)
@@ -1840,6 +1835,18 @@ const nativeSchemaUnionOrigin = (
         (value.node === origin.id || value.node === origin.expression),
     )
   ) {
+    return undefined;
+  }
+  return origin;
+};
+
+const nativeSchemaUnionOrigin = (
+  state: BoundaryCheckState,
+  module: SourceModule,
+  node: SchemaNode,
+): NativeSchemaOrigin | undefined => {
+  const origin = uniqueSchemaOrigin(state.graph.evaluate(module, node));
+  if (origin === undefined) {
     return undefined;
   }
   const { expression } = origin;
@@ -2271,6 +2278,77 @@ const isSchemaAnnotationCall = (state: BoundaryCheckState, module: SourceModule,
     );
 };
 
+const isPipeBinding = (bindings: readonly GraphValue[], provider: string, namespace: string, member: string): boolean =>
+  bindings.length > 0 &&
+  bindings.every(
+    (binding) =>
+      binding.kind === 'external' &&
+      binding.specifier === provider &&
+      binding.name === namespace &&
+      binding.members.length === 1 &&
+      binding.members[0] === member,
+  );
+
+const isPipeStage = (stage: SchemaNode | undefined, member: string): boolean =>
+  stage?.type === 'MemberExpression' && stage.property.type === 'Identifier' && stage.property.name === member;
+
+// A canonical receiver alone cannot establish what its eager transforms execute.
+// Reject unproven stages before the ordinary constructor check. A proven pair may use either
+// the normal receiver proof or the unique immutable binding recovered from a noisy graph.
+const optionalSchemaPipeProof = (
+  state: BoundaryCheckState,
+  module: SourceModule,
+  node: Extract<SchemaNode, { type: 'CallExpression' }>,
+  checkSource: ImmutableContractCheck,
+): boolean | undefined => {
+  const { arguments: transforms, callee } = node;
+  if (
+    callee.type !== 'MemberExpression' ||
+    callee.computed ||
+    callee.property.type !== 'Identifier' ||
+    callee.property.name !== 'pipe' ||
+    callee.object.type !== 'Identifier' ||
+    transforms.length !== 2
+  ) {
+    return undefined;
+  }
+  const [first, second] = transforms;
+  if (first?.type === 'Identifier' && isPipeStage(second, 'toEncoded')) {
+    return false;
+  }
+  if (!isPipeStage(first, 'OptionFromNullOr')) {
+    return undefined;
+  }
+  if (
+    !transforms.every((transform, index) => {
+      if (transform.type !== 'MemberExpression') {
+        return false;
+      }
+      const bindings = state.graph
+        .evaluate(module, transform)
+        .filter(
+          (value) => !(value.kind === 'unresolved' && value.module === module && value.node === transform.object),
+        );
+      return index === 0
+        ? isPipeBinding(bindings, 'effect', 'Schema', 'OptionFromNullOr')
+        : isPipeBinding(bindings, 'effect', 'Schema', 'toEncoded') ||
+            isPipeBinding(bindings, 'effect', 'Schema', 'optionalKey');
+    })
+  ) {
+    return false;
+  }
+  const origin = uniqueSchemaOrigin(
+    state.graph
+      .evaluate(module, callee.object)
+      .filter((value) => !(value.kind === 'unresolved' && value.module === module && value.node === callee.object)),
+  );
+  return origin !== undefined &&
+    hasCanonicalSchemaConstructor(state, origin.module, origin.expression) &&
+    hasImmutableSchemaOrigin(state, module, origin, checkSource)
+    ? true
+    : undefined;
+};
+
 const hasImmutableRuntimeCall = (
   state: BoundaryCheckState,
   module: SourceModule,
@@ -2284,6 +2362,10 @@ const hasImmutableRuntimeCall = (
   }
   if (isSchemaAnnotationCall(state, module, node) && !hasLiteralSchemaAnnotation(node)) {
     return false;
+  }
+  const pipeProof = optionalSchemaPipeProof(state, module, node, checkSource);
+  if (pipeProof !== undefined) {
+    return pipeProof;
   }
   const callees = state.graph.evaluate(module, node.callee);
   if (
@@ -2700,17 +2782,6 @@ const isCanonicalGovernedWrapperCall = (
   });
   return contained;
 };
-
-const isPipeBinding = (bindings: readonly GraphValue[], provider: string, namespace: string, member: string): boolean =>
-  bindings.length > 0 &&
-  bindings.every(
-    (binding) =>
-      binding.kind === 'external' &&
-      binding.specifier === provider &&
-      binding.name === namespace &&
-      binding.members.length === 1 &&
-      binding.members[0] === member,
-  );
 
 // The module graph leaves a factory used as a pipe receiver unresolved. Prove the
 // factory and both Effect transforms before inspecting all reachable API arguments.

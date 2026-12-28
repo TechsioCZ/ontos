@@ -3521,6 +3521,48 @@ export const OmittedSchema = Schema.Struct(Struct.omit(ProjectedSchema.fields, [
 
       ['native imported schema alias', aliasSource, aliasMarkers, true],
       [
+        'encoded optional schema',
+        `${aliasSource}\nconst OptionalSchema = Alias.pipe(Schema.OptionFromNullOr, Schema.toEncoded);`,
+        aliasMarkers,
+        true,
+      ],
+      [
+        'optional schema key',
+        `${aliasSource}\nconst OptionalSchema = Alias.pipe(Schema.OptionFromNullOr, Schema.optionalKey);`,
+        aliasMarkers,
+        true,
+      ],
+      [
+        'unverified pipe receiver',
+        `${aliasSource}\nconst OptionalSchema = unverified.pipe(Schema.OptionFromNullOr, Schema.optionalKey);`,
+        aliasMarkers,
+        false,
+      ],
+      [
+        'unverified first transform',
+        `${aliasSource}\nconst OptionalSchema = Alias.pipe(unverified, Schema.toEncoded);`,
+        aliasMarkers,
+        false,
+      ],
+      [
+        'local first transform',
+        `${aliasSource}\nconst localTransform = (schema) => schema; const OptionalSchema = Alias.pipe(localTransform, Schema.toEncoded);`,
+        aliasMarkers,
+        false,
+      ],
+      [
+        'arbitrary second transform',
+        `${aliasSource}\nconst OptionalSchema = Alias.pipe(Schema.OptionFromNullOr, Schema.String);`,
+        aliasMarkers,
+        false,
+      ],
+      [
+        'shadowed schema transform',
+        `import { Schema as Native } from 'effect';\n${aliasSource}\n{ const Schema = { optionalKey: (value) => value }; const OptionalSchema = Alias.pipe(Native.OptionFromNullOr, Schema.optionalKey); }`,
+        aliasMarkers,
+        false,
+      ],
+      [
         'importer fields mutation',
         `${aliasSource}\nconst { fields } = Alias; export const mutate = () => { fields.operation = foreign; };`,
         aliasMarkers,

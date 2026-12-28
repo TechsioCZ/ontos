@@ -360,7 +360,7 @@ const coreDatabaseExports = new Map([
 const reviewedCoreDatabaseGuardModules = new Map([
   ['database-client.ts', 'd3b6bb9f46edb3e9cb6cb0ad47c3e27c37bf1df1fe4304e683fab49790fc0075'],
   ['session-identity.ts', 'ce3f96c2390a56dd536cfa69fa5aeebc5b881326071931185bbcdd72f8602674'],
-  [transactionIoGuardModule, 'ca69c877624a0c9ec4022606219f0a53a0ec603ca3c8a85b81325e64b910948c'],
+  [transactionIoGuardModule, 'a1e4946f955a4eebb25aa750370293d15f2259ef02ad350590b75e873a360cec'],
 ]);
 /**
  * Security fence: guarded Core pool. Core's pool configuration decides every setting of the guarded pool (URL,

@@ -3,7 +3,7 @@
   // Mirror that relative module layout here, using the same public verifier entrypoint as the rehearsal.
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": {
-    "rootDirs": ["../..", "../../.."],
+    "rootDirs": ["../../packages", "../../../packages", "../../verticals", "../../../verticals"],
     "paths": {
       "@app/gateway-principal-verifier/server": ["../../../packages/gateway-principal-verifier/src/server.ts"]
     }

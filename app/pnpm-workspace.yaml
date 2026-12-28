@@ -139,7 +139,7 @@ patchedDependencies:
   oxlint-plugin-react-doctor@0.9.23: patches/oxlint-plugin-react-doctor@0.9.23.patch
   # upstream: https://github.com/web-infra-dev/nde/tree/main
   ndepe@0.1.13: patches/ndepe@0.1.13.patch
-  # upstream: https://github.com/ultramodernjs/ultramodern.js (avoid rendering a discarded discovery bundle for every server source).
+  # upstream: https://github.com/ultramodernjs/ultramodern.js (share discovery for CommonJS only; ESM roots need independent exports).
   '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.5': patches/@bleedingdev__modern-js-app-tools-extensions@3.17.0-ultramodern.5.patch
   # upstream: https://github.com/web-infra-dev/modern.js (no upstream change exists yet; temporary local patch until the tool supports a Reference-only merged layer (Layer.merge(Layer.succeed(HttpMiddleware.TracerDisabledWhen)(fn)) after the handler Layer.provide steps of a defineEffectBff layer))
   '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.5': patches/@bleedingdev__modern-js-code-tools@3.17.0-ultramodern.5.patch

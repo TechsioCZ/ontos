@@ -2679,7 +2679,16 @@ it.live(
       `${owner}/scripts/alias.mts`,
       source.replaceAll('NodeRuntime', 'Runtime').replace('{ Runtime }', '{ NodeRuntime as Runtime }'),
     );
+    const piped = source.replace(
+      main,
+      'const scopedProgram = runtimeLive.pipe(Layer.build, Effect.scoped); NodeRuntime.runMain(scopedProgram);',
+    );
+    write(root, `${owner}/scripts/piped.mts`, piped);
     const invalid = [
+      piped.replace('Layer.build', 'foreign.build'),
+      piped.replace('Effect.scoped', 'foreign.scoped'),
+      piped.replace('Layer.build, Effect.scoped', 'Effect.scoped, Layer.build'),
+      piped.replace('const scopedProgram', 'let scopedProgram'),
       source.replace(main, `function unused() { ${main} }`),
       source.replace(main, `const unused = () => { ${main} };`),
       source.replace(main, `// ${main}`),
@@ -2714,13 +2723,14 @@ it.live(
           .map((fact) => fact.target),
         Order.String,
       ),
-    ).toEqual(['scripts/alias.mts', operatorFile]);
+    ).toEqual(['scripts/alias.mts', operatorFile, 'scripts/piped.mts']);
     const run = yield* runPinnedKnip(root, consumerPath, model).pipe(Effect.provide(NodeServices.layer));
     expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(1);
     const report = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReportSchema))(run.stdout);
     const files = report.issues.filter((issue) => issue.files.length > 0).map((issue) => issue.file);
     expect(files).not.toContain(`${owner}/scripts/operator.mts`);
     expect(files).not.toContain(`${owner}/scripts/alias.mts`);
+    expect(files).not.toContain(`${owner}/scripts/piped.mts`);
     for (const [index] of invalid.entries()) {
       expect(files).toContain(`${owner}/scripts/invalid-${index}.mts`);
     }
