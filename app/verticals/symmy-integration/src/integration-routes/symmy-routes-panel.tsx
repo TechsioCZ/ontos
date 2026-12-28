@@ -31,7 +31,12 @@ import {
   ManageSymmyRoutesPayloadSchema,
   SymmyManagedRouteKeySchema,
 } from '../../shared/actions/manage-symmy-routes.ts';
-import type { ManageSymmyRoutesPayload, SymmyManagedRouteKey } from '../../shared/actions/manage-symmy-routes.ts';
+import type {
+  ManageSymmyRoutesPayload,
+  ManageSymmyRoutesResult,
+  SymmyManagedRouteKey,
+  SymmyRuntimePrerequisite,
+} from '../../shared/actions/manage-symmy-routes.ts';
 import { ManageSymmyRoutesActionIneligibleProblemSchema } from '../../shared/apis/manage-symmy-routes-action.ts';
 import { SymmyCompanyRoutesForbiddenProblemSchema } from '../../shared/apis/symmy-company-routes.ts';
 import type { SymmyCompanyRoutesResponse } from '../../shared/apis/symmy-company-routes.ts';
@@ -156,6 +161,7 @@ type ChangeState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'invalid' }
   | { readonly kind: 'refused'; readonly refusals: Refusals }
+  | { readonly kind: 'saved'; readonly prerequisites: readonly SymmyRuntimePrerequisite[] }
   | { readonly kind: 'saving' };
 
 const isInvalid = Schema.is(SymmyRoutesInputInvalid);
@@ -373,8 +379,8 @@ const SymmyRoutes = ({ integrationPrincipalId: principalId, writeCore }: Connect
   };
   const loadOnMount = useEffectEvent(load);
   useEffect(() => loadOnMount(), []);
-  const settled = () => {
-    setChange({ kind: 'idle' });
+  const settled = (result: ManageSymmyRoutesResult) => {
+    setChange({ kind: 'saved', prerequisites: result.routes.flatMap((route) => route.runtimePrerequisites ?? []) });
     setRouteKeys(SYMMY_INITIAL_ROUTE_CHOICE);
     load();
   };
@@ -390,7 +396,7 @@ const SymmyRoutes = ({ integrationPrincipalId: principalId, writeCore }: Connect
           onFailure: (problem) => setChange(failureState(problem)),
           onSuccess: (step) =>
             step.kind === 'done'
-              ? settled()
+              ? settled(step.result)
               : setChange({ attempt, kind: 'confirm', prerequisites: step.prerequisites }),
         }),
       ),
@@ -494,6 +500,12 @@ const SymmyRoutes = ({ integrationPrincipalId: principalId, writeCore }: Connect
           </div>
         </div>
       )}
+      {change.kind === 'saved' &&
+        change.prerequisites.map(({ configuration, sourceRouteId }) => (
+          <StatusText key={sourceRouteId} showIcon status="warning">
+            {t(`${copyKey}.buyerVatHandover`, { configuration, sourceRouteId })}
+          </StatusText>
+        ))}
       {change.kind === 'confirm' && (
         <ConfirmPrerequisites
           onCancel={() => setChange({ kind: 'idle' })}

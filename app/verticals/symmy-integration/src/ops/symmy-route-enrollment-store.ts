@@ -37,7 +37,10 @@ import { and, eq, inArray, isNull, ne, notExists, sql } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
-import { SymmyExecutorWorkloadChangeSchema } from '../../shared/actions/manage-symmy-routes.ts';
+import {
+  SymmyExecutorWorkloadChangeSchema,
+  SymmyRuntimePrerequisiteSchema,
+} from '../../shared/actions/manage-symmy-routes.ts';
 import type { SymmyExecutorWorkloadChange } from '../../shared/actions/manage-symmy-routes.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import { symmyCustomerExportHops } from '../../shared/domain/symmy-route-workload-policy.ts';
@@ -71,7 +74,6 @@ import type { SymmyRouteEnrollmentRefusal } from './symmy-route-enrollment-refus
 import { SymmyRouteEnrollmentUnavailable } from './symmy-route-enrollment-unavailable.ts';
 import {
   SYMMY_RETENTION_ACTION,
-  SymmyRuntimePrerequisiteSchema,
   symmyRuntimePrerequisites,
   SymmyOutstandingWorkSchema,
   SymmyRouteEnrollmentRequestSchema,

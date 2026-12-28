@@ -29,6 +29,7 @@ import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { Option, Schema } from 'effect';
 
+import type { SymmyRuntimePrerequisite } from '../../shared/actions/manage-symmy-routes.ts';
 import { SymmyRouteContextRequestSchema } from '../../shared/apis/symmy-route-context.ts';
 import {
   SYMMY_ERP_MEMBERSHIP_CONTRACT,
@@ -1256,22 +1257,14 @@ export const symmyRelatedRouteRefusals = (
 /** The governed Action that erases the intents of a route's outstanding work once its retention has elapsed. */
 export const SYMMY_RETENTION_ACTION = 'integration.symmy.execute-symmy-retention';
 
-/** TAX alone can verify the handover for this tenant and logical source route. */
-export const SymmyRuntimePrerequisiteSchema = Schema.Struct({
-  checked: Schema.Literal('not_checked'),
-  configuration: Schema.Literal('ONTOS_TAX_BUYER_VAT_STATUS_SOURCES'),
-  runtime: Schema.Literal('tax'),
-  whenMissing: Schema.String,
-});
-export const symmyRuntimePrerequisites = (
-  request: SymmyRouteEnrollmentRequest,
-): readonly (typeof SymmyRuntimePrerequisiteSchema.Type)[] =>
+export const symmyRuntimePrerequisites = (request: SymmyRouteEnrollmentRequest): readonly SymmyRuntimePrerequisite[] =>
   request.routeKey === 'customersBatch' && enrolls(request.configuration, buyerVatOperation)
     ? [
         {
           checked: 'not_checked',
           configuration: 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES',
           runtime: 'tax',
+          sourceRouteId: request.configuration.sourceRouteId ?? request.routeId,
           whenMissing: 'TAX refuses buyer VAT imports without an ERP_VIA_SYMMY handover for this source and route',
         },
       ]

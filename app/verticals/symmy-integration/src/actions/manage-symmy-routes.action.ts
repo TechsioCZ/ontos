@@ -211,7 +211,9 @@ export const handleManageSymmyRoutes = Effect.fn('ManageSymmyRoutesAction.handle
         Effect.catchTag('SymmyRouteEnrollmentRefused', (refusal: SymmyRouteEnrollmentRefused) =>
           Effect.fail(rejected(refusal.refusals)),
         ),
-        Effect.catchTag('SymmyRouteEnrollmentUnavailable', (failure) => Effect.fail(unavailableRejection(failure))),
+        Effect.catchTag('SymmyRouteEnrollmentUnavailable', (failure) =>
+          failure.pipe(unavailableRejection, Effect.fail),
+        ),
         Effect.map((receipt) => {
           granted.push(...receipt.executorWorkloads);
           const route: ManageSymmyRoutesResult['routes'][number] = {
@@ -223,7 +225,9 @@ export const handleManageSymmyRoutes = Effect.fn('ManageSymmyRoutesAction.handle
           if (change.kind !== variantGtinFeatureKind && change.routeCode !== undefined) {
             Object.assign(route, { routeCode: change.routeCode });
           }
-          return route;
+          return receipt.runtimePrerequisites === undefined
+            ? route
+            : { ...route, runtimePrerequisites: receipt.runtimePrerequisites };
         }),
         Effect.result,
       ),

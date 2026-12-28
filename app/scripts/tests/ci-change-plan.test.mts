@@ -866,6 +866,7 @@ it.live('compares a push without a merge queue with its newest green push, and r
         calls: readFileSync(calls, 'utf-8').split('\n').filter(Boolean),
         mode: /^mode=(?<mode>\w+)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.['mode'],
         paths: readFileSync(path.join(directory, 'paths'), 'utf-8').split('\0').filter(Boolean),
+        typecheckBase: outputLine(readFileSync(output, 'utf-8'), 'typecheck-base'),
       };
     };
     try {
@@ -905,6 +906,7 @@ it.live('compares a push without a merge queue with its newest green push, and r
       expect(mixed.paths).toEqual(unproven);
       // The build shards start from the outputs of the run that proved this commit (scripts/ci/seed-units.sh).
       expect(mixed.base).toBe(green);
+      expect(mixed.typecheckBase).toBe(green);
 
       // Of two eligible green pushes the newer one by creation time is the base, whatever order the list has.
       const newest = plan(
@@ -946,7 +948,15 @@ it.live('compares a push without a merge queue with its newest green push, and r
         expect(failed.mode).toBe('full');
         expect(failed.paths).toEqual([]);
         expect(failed.base).toBe('');
+        expect(failed.typecheckBase).toBe(cancelled);
       }
+
+      // The whole push, not just HEAD^1, must be checked. An unproven commit cannot seed unit reuse.
+      expect(plan(listed([]), { BASE_SHA: red })).toMatchObject({ base: '', mode: 'full', typecheckBase: red });
+      for (const before of ['0'.repeat(40), sibling, absent, head]) {
+        expect(plan(listed([]), { BASE_SHA: before })).toMatchObject({ base: '', mode: 'full', typecheckBase: green });
+      }
+      expect(plan(listed([]), { HEAD_SHA: sibling }).typecheckBase).toBe('');
 
       // A push to main (behind its merge queue) never enters the lookup: it compares with the commit before the push
       // as it always did, and calls no API.

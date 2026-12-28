@@ -6,7 +6,11 @@ import { SYMMY_ROUTES } from '@app/shared-contracts/symmy';
 import { Effect, Option, Schema } from 'effect';
 
 import { SYMMY_BULK_IMPORT_ROUTE_KEYS } from '../../shared/actions/manage-symmy-routes.ts';
-import type { SymmyManagedRouteKey, SymmyRouteChangeRequestSchema } from '../../shared/actions/manage-symmy-routes.ts';
+import type {
+  ManageSymmyRoutesResult,
+  SymmyManagedRouteKey,
+  SymmyRouteChangeRequestSchema,
+} from '../../shared/actions/manage-symmy-routes.ts';
 import { ManageSymmyRoutesActionIneligibleProblemSchema } from '../../shared/apis/manage-symmy-routes-action.ts';
 import type { SymmyCompanyRoutesResponse } from '../../shared/apis/symmy-company-routes.ts';
 
@@ -159,15 +163,17 @@ const isIneligible = Schema.is(ManageSymmyRoutesActionIneligibleProblemSchema);
 /** A submitted route change either went through or waits for the administrator to confirm the writes it needs. */
 export type SymmyChangeStep =
   | { readonly kind: 'confirm'; readonly prerequisites: SymmyPrerequisites }
-  | { readonly kind: 'done' };
+  | { readonly kind: 'done'; readonly result: ManageSymmyRoutesResult };
 
 /**
  * Submits a route change once. A refusal the panel can resolve comes back as the writes to confirm; nothing is enrolled
  * or registered here.
  */
-export const symmySubmitChange = <E, R>(submit: Effect.Effect<unknown, E, R>): Effect.Effect<SymmyChangeStep, E, R> =>
+export const symmySubmitChange = <E, R>(
+  submit: Effect.Effect<ManageSymmyRoutesResult, E, R>,
+): Effect.Effect<SymmyChangeStep, E, R> =>
   submit.pipe(
-    Effect.as<SymmyChangeStep>({ kind: 'done' }),
+    Effect.map((result): SymmyChangeStep => ({ kind: 'done', result })),
     Effect.catchIf(isIneligible, (problem) => {
       const prerequisites = symmyMissingPrerequisites(problem.refusals ?? []);
       return prerequisites === null
@@ -190,8 +196,8 @@ export class SymmyConfirmedRunFailed extends Schema.TaggedError<SymmyConfirmedRu
 export const symmyFulfilThenRetry = <E, R, ES, RS>(
   prerequisites: SymmyPrerequisites,
   fulfil: (prerequisite: SymmyPrerequisite) => Effect.Effect<unknown, E, R>,
-  submit: Effect.Effect<unknown, ES, RS>,
-): Effect.Effect<void, SymmyConfirmedRunFailed, R | RS> =>
+  submit: Effect.Effect<ManageSymmyRoutesResult, ES, RS>,
+): Effect.Effect<ManageSymmyRoutesResult, SymmyConfirmedRunFailed, R | RS> =>
   Effect.forEach(
     prerequisites,
     (prerequisite, index) =>

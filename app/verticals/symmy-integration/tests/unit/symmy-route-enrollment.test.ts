@@ -761,9 +761,10 @@ describe('Symmy route request refusals', () => {
     const prerequisite = expect.objectContaining({
       configuration: 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES',
       runtime: 'tax',
+      sourceRouteId: enrollment.routeId,
     });
     expect(symmyRuntimePrerequisites(enrollment)).toContainEqual(prerequisite);
-    expect(symmyRuntimePrerequisites(request('customersBatch'))).not.toContainEqual(prerequisite);
+    expect(symmyRuntimePrerequisites(request('customersBatch'))).toEqual([]);
     expect(
       symmyIntegrationManifest.requirements?.operations
         .filter(({ provider }) => provider.entrypointKey === vat.entrypointKey)
