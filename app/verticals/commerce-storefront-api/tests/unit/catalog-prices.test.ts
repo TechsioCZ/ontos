@@ -312,6 +312,21 @@ describe('exact page prices', () => {
   );
   it.live('asks every owner once per page for 1, 30 and 144 visible Variants', () =>
     Effect.gen(function* cost() {
+      // One edge serves every case, as in production; each case counts only what its own pages asked.
+      let current = items;
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (call) => {
+        if (call.pathname.endsWith('/catalog-page-prices')) {
+          const answer = page(true);
+          return json(200, {
+            ...answer,
+            prices: current.map(({ variantId: id }) => ({
+              ...answer.prices[0],
+              catalogSelection: { productRef: ref('product', productId), variantRef: ref('variant', id) },
+            })),
+          });
+        }
+        return ownersFor(current)(call);
+      });
       for (const customer of [false, true]) {
         for (const size of [1, 30, 144]) {
           const selected = Array.from({ length: size }, (_, i) => ({
@@ -319,20 +334,8 @@ describe('exact page prices', () => {
             unitId,
             variantId: `33333333-3333-4333-8333-${String(i).padStart(12, '0')}`,
           }));
-          let current = selected;
-          const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (call) => {
-            if (call.pathname.endsWith('/catalog-page-prices')) {
-              const answer = page(true);
-              return json(200, {
-                ...answer,
-                prices: current.map(({ variantId: id }) => ({
-                  ...answer.prices[0],
-                  catalogSelection: { productRef: ref('product', productId), variantRef: ref('variant', id) },
-                })),
-              });
-            }
-            return ownersFor(current)(call);
-          });
+          const callsBefore = wire.calls.length;
+          const delegationsBefore = wire.delegations.length;
           for (let offset = 0; offset < size; offset += 30) {
             current = selected.slice(offset, offset + 30);
             const answer = yield* wire.send(ask(customer, current));
@@ -342,8 +345,8 @@ describe('exact page prices', () => {
           }
           const pages = Math.ceil(size / 30);
           // The wire handles Registry separately.
-          expect(wire.calls.length).toBe((customer ? 8 : 7) * pages);
-          expect(wire.delegations.length).toBe((customer ? 9 : 8) * pages);
+          expect(wire.calls.length - callsBefore).toBe((customer ? 8 : 7) * pages);
+          expect(wire.delegations.length - delegationsBefore).toBe((customer ? 9 : 8) * pages);
         }
       }
     }),
@@ -436,6 +439,8 @@ it.live('matches the B2C single display for plain, tiered, reduced, absent and z
     const context = { channelId: 'B2C' as const, currencyCode: 'CZK', marketId, purchasingContext };
     const startedAt = '2026-11-20T00:00:00.000Z';
     const reduction = { charges: [{ from: '2026-10-21T00:00:00.000Z', netAmount: '250', to: startedAt }], startedAt };
+    let pageOwners: Owners;
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (call) => pageOwners(call));
     for (const [offer, tax, amount] of [
       [{ ...net, schedule: { ...net.schedule, tiers: [] } }, gross, '200'],
       [
@@ -461,7 +466,7 @@ it.live('matches the B2C single display for plain, tiered, reduced, absent and z
       ],
     ] as const) {
       const script = ownersFor(selected, [offer], tax);
-      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, script);
+      pageOwners = script;
       const response = yield* wire.send(ask(false, selected));
       const [pageItem] = Schema.decodeUnknownSync(StorefrontCatalogPricesSchema)(decodeJson(response.text)).items;
       const fetch: typeof globalThis.fetch = async (input, init) => {
