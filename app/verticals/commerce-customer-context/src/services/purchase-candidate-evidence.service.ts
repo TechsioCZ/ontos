@@ -75,6 +75,11 @@ export interface CandidateEvidenceIssue {
   readonly storefrontId: string;
 }
 
+/** Open the scoped write only once the owner has a complete, bindable answer. */
+export type CandidateEvidenceIssuer<Failure> = (
+  facts: CandidateEvidenceIssue,
+) => Effect.Effect<Option.Option<CandidateEvidence>, Failure>;
+
 /**
  * Binds one known answer to the candidate it was asked for. A binding that cannot be stored is no evidence: the answer
  * stays, unbound, and nothing is stated as verifiable.

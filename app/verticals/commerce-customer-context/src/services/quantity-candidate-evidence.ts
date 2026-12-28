@@ -20,11 +20,10 @@ import {
 import type { CommerceQuantityResolutionOutcome } from '../../shared/domain/commerce-quantity-resolution.ts';
 import type { CommerceQuantityResolutionRequest } from '../../shared/apis/commerce-quantity-resolution.ts';
 import type { PurchaseCandidateBinding } from '../../shared/domain/purchase-candidate-binding.ts';
-import type { CandidateEvidenceStore } from '../persistence/purchase-candidate-evidence-persistence.ts';
 import { candidateHolderOf } from './purchase-candidate-binding.ts';
 import type { PurchaseCandidateSubject } from './purchase-candidate-binding.ts';
-import { issueCandidateEvidence, outcomeDigestOf, undecidable } from './purchase-candidate-evidence.service.ts';
-import type { RedecidedEvidence } from './purchase-candidate-evidence.service.ts';
+import { outcomeDigestOf, undecidable } from './purchase-candidate-evidence.service.ts';
+import type { CandidateEvidenceIssuer, RedecidedEvidence } from './purchase-candidate-evidence.service.ts';
 
 const BasisSchema = Schema.Struct({
   catalogLines: Schema.Array(CurrentCommerceQuantityCatalogLineSchema),
@@ -105,14 +104,14 @@ export const candidateSubjectOf = (subject: CommerceQuantityResolutionRequest['s
     : { kind: 'COUNTERPARTY', profileResourceId: subject.profileRef.resourceId };
 };
 
-export const issueQuantityEvidence = Effect.fn('QuantityCandidateEvidence.issue')(function* issue(facts: {
+export const issueQuantityEvidence = Effect.fn('QuantityCandidateEvidence.issue')(function* issue<Failure>(facts: {
   readonly binding: PurchaseCandidateBinding;
   readonly catalogLines: readonly CurrentCommerceQuantityCatalogLine[];
+  readonly issueEvidence: CandidateEvidenceIssuer<Failure>;
   readonly outcome: CommerceQuantityResolutionOutcome;
   readonly principalId: string;
   readonly request: CommerceQuantityResolutionRequest;
-  readonly store: CandidateEvidenceStore;
-}): Effect.fn.Return<Option.Option<QuantityEvidence>> {
+}): Effect.fn.Return<Option.Option<QuantityEvidence>, Failure> {
   const { binding, outcome, principalId, request } = facts;
   if (!bindsAnswer(outcome)) {
     return Option.none();
@@ -134,7 +133,7 @@ export const issueQuantityEvidence = Effect.fn('QuantityCandidateEvidence.issue'
   if (holder === undefined || Option.isNone(basis)) {
     return Option.none();
   }
-  const issued = yield* issueCandidateEvidence(facts.store, {
+  return yield* facts.issueEvidence({
     basis: basis.value,
     candidateDigest: binding.candidateDigest,
     contextRef: binding.contextRef,
@@ -144,14 +143,6 @@ export const issueQuantityEvidence = Effect.fn('QuantityCandidateEvidence.issue'
     outcomeDigest: outcomeDigestOf(decisionOf(outcome)),
     storefrontId: purchasingContext.storefrontId,
   });
-  return issued.pipe(
-    Option.map(({ candidateDigest, evidenceRef, operation, validUntil }) => ({
-      candidateDigest,
-      evidenceRef,
-      operation,
-      validUntil,
-    })),
-  );
 });
 
 /**

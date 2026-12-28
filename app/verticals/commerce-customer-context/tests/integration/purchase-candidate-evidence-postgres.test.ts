@@ -385,10 +385,10 @@ it.live(
           issueQuantityEvidence({
             binding: { ...binding, continuity: guestContinuity },
             catalogLines: lines,
+            issueEvidence: (facts) => issueCandidateEvidence(store, facts),
             outcome: permitted,
             principalId,
             request: quantityRequest,
-            store,
           }).pipe(Effect.map(Option.getOrThrow)),
         );
         const quantityClaim = claimOf(holderOf('Guest', principalId), binding.candidateDigest);
@@ -427,10 +427,10 @@ it.live(
           issueQuantityEvidence({
             binding: { ...refusedBinding, continuity: guestContinuity },
             catalogLines: lines,
+            issueEvidence: (facts) => issueCandidateEvidence(store, facts),
             outcome: refused,
             principalId,
             request: quantityRequest,
-            store,
           }).pipe(Effect.map(Option.getOrThrow)),
         );
         const refusedAnswer = yield* inStore((store) =>

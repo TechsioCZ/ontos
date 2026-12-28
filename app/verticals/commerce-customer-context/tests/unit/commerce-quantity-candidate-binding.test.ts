@@ -4,7 +4,10 @@ import { Base64 } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { CommerceQuantityResolutionRequestSchema } from '../../shared/apis/commerce-quantity-resolution.ts';
+import {
+  CommerceQuantityResolutionRequestSchema,
+  CommerceQuantityResolutionResponseSchema,
+} from '../../shared/apis/commerce-quantity-resolution.ts';
 import { handleCommerceQuantityResolution } from '../../src/api/commerce-quantity-resolution.read.ts';
 import { purchaseCandidatePort } from '../../src/services/purchase-candidate-binding.ts';
 import {
@@ -144,6 +147,43 @@ it.effect('resolves for a candidate only after its purchase-purpose context is v
     );
     expect(labelOf((yield* result).result)).toBe('MISSING_COMMERCE_QUANTITY_POLICY');
     expect(resolvedCount()).toBe(1);
+  }).pipe(Effect.provide(platform)),
+);
+
+it.effect('skips evidence for an unverifiable Quantity but binds an actual rules refusal', () =>
+  Effect.gen(function* candidateIssuance() {
+    yield* TestClock.setTime(NOW);
+    const authority = authorityFor(guestRights(true));
+    const request = requestOf({ candidateDigest: digest, contextRef: yield* issued(authority), withContinuity: true });
+    const unverifiable = { _tag: 'COMMERCE_QUANTITY_POLICY_UNVERIFIABLE', reason: 'CATALOG_EVIDENCE_STALE' } as const;
+    const rejected = Schema.decodeUnknownSync(CommerceQuantityResolutionResponseSchema)({
+      _tag: 'COMMERCE_QUANTITY_REJECTED',
+      actualQuantity: '7',
+      limit: '5',
+      lineIds: ['line-1'],
+      reason: 'NOT_MULTIPLE',
+    });
+    let writes = 0;
+    const resolve = (outcome: typeof unverifiable | typeof rejected) =>
+      handleCommerceQuantityResolution(request, {
+        readKey: 'commerce.customer-context.api.commerce-quantity-resolution',
+        scope,
+        services: {
+          candidates: purchaseCandidatePort(authority, principalId),
+          issueEvidence: () => {
+            writes += 1;
+            return Effect.succeedNone;
+          },
+          resolve: () => Effect.die('Expected the Catalog basis'),
+          resolveBasis: () => Effect.succeed({ catalogLines: [], outcome }),
+        },
+      });
+    expect(labelOf((yield* resolve(unverifiable)).result)).toBe(
+      'COMMERCE_QUANTITY_POLICY_UNVERIFIABLE:CATALOG_EVIDENCE_STALE',
+    );
+    expect(writes).toBe(0);
+    expect(labelOf((yield* resolve(rejected)).result)).toBe('COMMERCE_QUANTITY_REJECTED:NOT_MULTIPLE');
+    expect(writes).toBe(1);
   }).pipe(Effect.provide(platform)),
 );
 

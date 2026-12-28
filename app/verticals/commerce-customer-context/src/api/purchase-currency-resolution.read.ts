@@ -53,6 +53,8 @@ import { purchaseCurrencyPolicyPortForRepository } from '../integrations/purchas
 import { purchaseCurrencyPricingPortFromEnvironment } from '../integrations/purchase-currency-pricing.ts';
 import { customerCommercePolicyRepositoryForScope } from '../persistence/customer-commerce-policy-persistence.ts';
 import { candidateEvidenceStoreForTransaction } from '../persistence/purchase-candidate-evidence-persistence.ts';
+import { issueCandidateEvidence } from '../services/purchase-candidate-evidence.service.ts';
+import type { CandidateEvidenceIssuer } from '../services/purchase-candidate-evidence.service.ts';
 import { issueCurrencyEvidence, withCurrencyEvidence } from '../services/currency-candidate-evidence.ts';
 import { purchaseCurrencyPortForCandidates } from '../services/purchase-currency-purchase-purpose-context.ts';
 import { purchaseResolutionPorts } from '../integrations/purchase-purpose-market-gateway.ts';
@@ -61,9 +63,7 @@ import { counterpartyOwnerFacts, retailOwnerFacts } from '../actions/owner-acces
 
 export interface PurchaseCurrencyResolutionServices {
   /** Keeps the evidence of a candidate-bound answer, append-only, under the trusted scope (#1959). */
-  readonly issueEvidence?: (
-    facts: Omit<Parameters<typeof issueCurrencyEvidence>[0], 'store'>,
-  ) => Effect.Effect<Effect.Success<ReturnType<typeof issueCurrencyEvidence>>, PurchaseCurrencyDependencyUnavailable>;
+  readonly issueEvidence?: CandidateEvidenceIssuer<PurchaseCurrencyDependencyUnavailable>;
   /** Resolves Current Commerce policy, pricing support, and trusted purchasing context. */
   readonly loadCurrent: (
     input: PurchaseCurrencyResolutionRequest,
@@ -275,7 +275,8 @@ export const handlePurchaseCurrencyResolution = Effect.fn(
   const bound =
     issueEvidence === undefined
       ? Option.none()
-      : yield* issueEvidence({
+      : yield* issueCurrencyEvidence({
+          issueEvidence,
           outcome,
           pricing: current.pricing,
           principalId: yield* evidenceHolderPrincipalOf(context.scope, input.contextRevision).pipe(
@@ -410,7 +411,7 @@ const finishCurrency = Effect.fn('PurchaseCurrencyResolutionRead.finish')(functi
         ),
     },
     (facts) =>
-      transaction((tx) => issueCurrencyEvidence({ ...facts, store: candidateEvidenceStoreForTransaction(tx) })).pipe(
+      transaction((tx) => issueCandidateEvidence(candidateEvidenceStoreForTransaction(tx), facts)).pipe(
         Effect.mapError(currencyOwnerUnavailable),
       ),
   );

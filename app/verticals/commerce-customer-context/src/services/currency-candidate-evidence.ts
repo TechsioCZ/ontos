@@ -22,10 +22,9 @@ import type {
   PurchaseCurrencyResolutionOutcome,
 } from '../../shared/domain/purchase-currency-resolution.ts';
 import { PurchaseCurrencyResolutionRequestSchema } from '../../shared/apis/purchase-currency-resolution.ts';
-import type { CandidateEvidenceStore } from '../persistence/purchase-candidate-evidence-persistence.ts';
 import { holderOf } from './purchase-currency-purchase-purpose-context.ts';
-import { issueCandidateEvidence, outcomeDigestOf, undecidable } from './purchase-candidate-evidence.service.ts';
-import type { RedecidedEvidence } from './purchase-candidate-evidence.service.ts';
+import { outcomeDigestOf, undecidable } from './purchase-candidate-evidence.service.ts';
+import type { CandidateEvidenceIssuer, RedecidedEvidence } from './purchase-candidate-evidence.service.ts';
 
 const BasisSchema = Schema.Struct({
   pricing: PricingCurrencySupportSchema,
@@ -71,13 +70,13 @@ const decisionOf = (outcome: PurchaseCurrencyResolutionOutcome) =>
     Match.orElse((other) => other),
   );
 
-export const issueCurrencyEvidence = Effect.fn('CurrencyCandidateEvidence.issue')(function* issue(facts: {
+export const issueCurrencyEvidence = Effect.fn('CurrencyCandidateEvidence.issue')(function* issue<Failure>(facts: {
+  readonly issueEvidence: CandidateEvidenceIssuer<Failure>;
   readonly outcome: PurchaseCurrencyResolutionOutcome;
   readonly pricing: PricingCurrencySupport;
   readonly principalId: string;
   readonly request: PurchaseCurrencyResolutionRequest;
-  readonly store: CandidateEvidenceStore;
-}): Effect.fn.Return<Option.Option<CurrencyEvidence>> {
+}): Effect.fn.Return<Option.Option<CurrencyEvidence>, Failure> {
   const { outcome, principalId, request } = facts;
   const { candidateDigest } = request.purchasingContext;
   if (!isResolved(outcome) || candidateDigest === undefined) {
@@ -88,7 +87,7 @@ export const issueCurrencyEvidence = Effect.fn('CurrencyCandidateEvidence.issue'
   if (holder === undefined || Option.isNone(basis)) {
     return Option.none();
   }
-  const issued = yield* issueCandidateEvidence(facts.store, {
+  return yield* facts.issueEvidence({
     basis: basis.value,
     candidateDigest,
     contextRef: request.contextRevision,
@@ -98,14 +97,6 @@ export const issueCurrencyEvidence = Effect.fn('CurrencyCandidateEvidence.issue'
     outcomeDigest: outcomeDigestOf(decisionOf(outcome)),
     storefrontId: request.purchasingContext.storefrontId,
   });
-  return issued.pipe(
-    Option.map(({ candidateDigest: digest, evidenceRef, operation, validUntil }) => ({
-      candidateDigest: digest,
-      evidenceRef,
-      operation,
-      validUntil,
-    })),
-  );
 });
 
 /** The same decision, made again now: the stored request over the stored Pricing support and the Current currency policy. */

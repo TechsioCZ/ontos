@@ -46,6 +46,8 @@ import {
   withQuantityEvidence,
 } from '../services/quantity-candidate-evidence.ts';
 import { candidateEvidenceStoreForTransaction } from '../persistence/purchase-candidate-evidence-persistence.ts';
+import { issueCandidateEvidence } from '../services/purchase-candidate-evidence.service.ts';
+import type { CandidateEvidenceIssuer } from '../services/purchase-candidate-evidence.service.ts';
 import {
   evidenceHolderPrincipalOf,
   purchaseCandidatePort,
@@ -69,9 +71,7 @@ export interface CommerceQuantityResolutionServices {
   /** Binds a candidate-bound request to the purchase-purpose context the owner issued for it (#1950). */
   readonly candidates?: PurchaseCandidatePort;
   /** Keeps the evidence of a candidate-bound answer, append-only, under the trusted scope (#1950). */
-  readonly issueEvidence?: (
-    facts: Omit<Parameters<typeof issueQuantityEvidence>[0], 'store'>,
-  ) => Effect.Effect<Effect.Success<ReturnType<typeof issueQuantityEvidence>>, ReadHandlerUnavailable>;
+  readonly issueEvidence?: CandidateEvidenceIssuer<ReadHandlerUnavailable>;
   readonly resolve: (
     request: CommerceQuantityResolutionRequest,
   ) => Effect.Effect<
@@ -186,9 +186,10 @@ export const handleCommerceQuantityResolution = Effect.fn(
     services.issueEvidence === undefined ||
     services.resolveBasis === undefined
       ? Option.none()
-      : yield* services.issueEvidence({
+      : yield* issueQuantityEvidence({
           binding: input.candidate,
           catalogLines: resolved.catalogLines,
+          issueEvidence: services.issueEvidence,
           outcome,
           principalId: holderPrincipal.value,
           request: asked,
@@ -394,7 +395,7 @@ const finishQuantity = Effect.fn('CommerceQuantityResolutionRead.finish')(functi
     },
     purchaseCandidatePort(authority, scope.principalId, counterpartyProfile, workload),
     (facts) =>
-      transaction((tx) => issueQuantityEvidence({ ...facts, store: candidateEvidenceStoreForTransaction(tx) })).pipe(
+      transaction((tx) => issueCandidateEvidence(candidateEvidenceStoreForTransaction(tx), facts)).pipe(
         Effect.mapError((cause) =>
           Object.defineProperty(
             new ReadHandlerUnavailable({

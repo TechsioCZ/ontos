@@ -16,7 +16,11 @@ import { PurchaseCurrencyDependencyUnavailable } from '../../shared/domain/purch
 import { PurchaseCurrencyPolicyPort } from '../../shared/domain/purchase-currency-policy-port.ts';
 import { PurchaseCurrencyPricingPort } from '../../shared/domain/purchase-currency-pricing-port.ts';
 import type { PurchaseCurrencyPricingPortService } from '../../shared/domain/purchase-currency-pricing-port.ts';
-import { ExplicitPurchaseCurrencyChoiceInvalid } from '../../shared/domain/purchase-currency-resolution.ts';
+import {
+  ExplicitPurchaseCurrencyChoiceInvalid,
+  InconsistentPurchaseCurrencyPolicy,
+  PricingCurrencySupportSchema,
+} from '../../shared/domain/purchase-currency-resolution.ts';
 import {
   handlePurchaseCurrencyResolution,
   purchaseCurrencyResolutionRead,
@@ -187,7 +191,7 @@ describe('Purchase Currency Pricing runtime proof', () => {
       const response = yield* handlePurchaseCurrencyResolution(request, {
         readKey: 'commerce.customer-context.api.purchase-currency-resolution',
         scope: handlerScope,
-        services,
+        services: { ...services, issueEvidence: () => Effect.die('A stored Cart needs no candidate write') },
       });
       const currentOwnerResponse = currentPricingResponse(observedAt);
       if (currentOwnerResponse.outcome !== 'SUPPORTED_CURRENCIES_CURRENT') {
@@ -259,6 +263,42 @@ describe('Purchase Currency Pricing runtime proof', () => {
         currencyCode: 'EUR',
         reason: 'PRICING_UNSUPPORTED',
       });
+    }),
+  );
+
+  it.effect('opens an evidence transaction only for a resolved candidate, not a 409 or 422', () =>
+    Effect.gen(function* candidateIssuance() {
+      const observedAt = '2026-09-22T10:01:00.000Z';
+      yield* TestClock.setTime(Date.parse(observedAt));
+      const pricing = Schema.decodeUnknownSync(PricingCurrencySupportSchema)(currentPricingResponse(observedAt));
+      const { cartId: _cartId, ...scope } = purchasingContext;
+      const candidate = {
+        ...request,
+        purchasingContext: { ...scope, candidateDigest: 'a'.repeat(64), channelId: 'B2C' },
+        subject: {
+          guestEvidenceRef: `ccc:guest-evidence:${supportRootId}`,
+          guestSessionRef: `ccc:guest-session:${supportRootId}`,
+          kind: 'GUEST' as const,
+        },
+      };
+      const outage = new PurchaseCurrencyDependencyUnavailable({
+        code: 'currency_policy_unavailable',
+        reason: 'evidence transaction unavailable',
+        retryable: true,
+      });
+      const context = {
+        readKey: purchaseCurrencyResolutionRead.descriptor.readKey,
+        scope: handlerScope,
+        services: {
+          issueEvidence: () => Effect.fail(outage),
+          loadCurrent: () => Effect.succeed({ ...candidate, policy, pricing }),
+        },
+      };
+      const resolve = (choices: { readonly contextRevision?: string; readonly explicitChoice?: 'EUR' }) =>
+        handlePurchaseCurrencyResolution({ ...candidate, ...choices }, context).pipe(Effect.flip);
+      expect(Schema.is(InconsistentPurchaseCurrencyPolicy)(yield* resolve({ contextRevision: 'stale' }))).toBe(true);
+      expect(Schema.is(ExplicitPurchaseCurrencyChoiceInvalid)(yield* resolve({ explicitChoice: 'EUR' }))).toBe(true);
+      expect(yield* resolve({})).toBe(outage);
     }),
   );
 
