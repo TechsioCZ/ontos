@@ -18,7 +18,7 @@ export interface EvidenceScript {
   readonly admission?: Partial<Record<AdmissionOwner, 'REFUSED' | 'UNAVAILABLE'>>;
   readonly assortment?: 'ELIGIBLE' | 'INDETERMINATE' | 'INELIGIBLE' | 'REJECTED' | 'UNAVAILABLE';
   readonly availability?: 'AVAILABLE' | 'NO_EVIDENCE';
-  readonly catalog?: 'READY' | 'NOT_READY';
+  readonly catalog?: 'READY' | 'NOT_READY' | 'SHORT' | 'REVERSED';
   /** What Promotion's confirmation of a signed-in holder's Voucher choices answers instead of `CONFIRMED`. */
   readonly confirmation?: 'REJECTED' | 'UNAVAILABLE';
   readonly currency?: 'RESOLVED' | 'UNAVAILABLE';
@@ -180,8 +180,7 @@ const paymentTermsAnswer = (script: EvidenceScript, body: Schema.Json) => {
   };
 };
 
-const readyQuantity = ({ tenantId }: Ids, body: Schema.Json, resulting?: string) => {
-  const asked = Schema.decodeUnknownSync(AskedQuantitySchema)(body);
+const readyQuantity = ({ tenantId }: Ids, asked: typeof AskedQuantitySchema.Type, resulting?: string) => {
   const productRef = refOf(tenantId, PRODUCT_TYPE, asked.selection.productRef.resourceId);
   const variantRef = refOf(tenantId, VARIANT_TYPE, asked.selection.variantRef.resourceId);
   const unitRef = refOf(tenantId, 'commerce.catalog.product-unit', UNIT_ID);
@@ -538,9 +537,18 @@ export const evidenceAnswer = (request: OwnerRequest, script: EvidenceScript, id
   }
   if (pathname.endsWith(EVIDENCE_PATH.catalog)) {
     askedOwners.push({ body, pathname });
-    return script.catalog === 'NOT_READY'
-      ? answer({ reason: 'EVIDENCE_UNAVAILABLE', status: 'UNVERIFIABLE' })
-      : answer(readyQuantity(ids, body, script.resulting));
+    const { items } = Schema.decodeUnknownSync(
+      Schema.Struct({ items: Schema.Array(AskedQuantitySchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)) }),
+    )(body);
+    const answers = items.map((item) =>
+      script.catalog === 'NOT_READY'
+        ? { reason: 'EVIDENCE_UNAVAILABLE', status: 'UNVERIFIABLE' }
+        : readyQuantity(ids, item, script.resulting),
+    );
+    if (script.catalog === 'SHORT') {
+      return answer({ items: answers.slice(1) });
+    }
+    return answer({ items: script.catalog === 'REVERSED' ? answers.toReversed() : answers });
   }
   if (pathname.endsWith(EVIDENCE_PATH.setComposition)) {
     askedOwners.push({ body, pathname });

@@ -61,7 +61,8 @@ import { commerceCartRegistration } from '../../verticals/commerce-cart/vertical
  *
  * Cart's Actions wait on the Tenant row that Core's module-state recheck holds for the Catalog Action. That
  * is a side effect of Core's lifecycle, not a Cart guarantee: the same service write outside the lifecycle
- * is not held. Whether Catalog must be able to rely on it is open on #1804.
+ * is not held. The remote population read runs before that lock. The owner accepted a recent snapshot, not
+ * a lease through commit (docs/evidence/1773/1804.md, part d). Exercise both intervals separately.
  */
 
 const catalogModule = 'commerce.catalog';
@@ -191,7 +192,7 @@ it.live(
       const observedGenerations: string[] = [];
       /** Alters Cart's real answer before Catalog verifies it. */
       const alteration = yield* Ref.make<(population: Population) => Population>((population) => population);
-      /** Holds the Catalog transaction after Cart answered and before Catalog writes. */
+      /** Pause the completed remote walk before Catalog opens its write transaction. */
       const hold = yield* Ref.make<Effect.Effect<unknown>>(Effect.void);
       /** The page size the port asks for; a small one makes a walk span pages. */
       const pageSize = yield* Ref.make(Option.none<number>());
@@ -385,60 +386,81 @@ it.live(
         expect(yield* variantState(target)).toEqual(before);
       });
 
-      /** Runs `during` while the Catalog transaction is open between its Cart read and its write. */
+      /** Hold the Product row until Catalog, already holding the Tenant row, blocks on this backend. */
       const interleave = Effect.fn('Patch1804.interleave')(function* interleave<Value, Failure, Requirements>(
         target: Target,
         expectedRevision: number,
-        during: Effect.Effect<Value, Failure, Requirements>,
+        during: (holderPid: number) => Effect.Effect<Value, Failure, Requirements>,
       ) {
-        const observed = yield* Deferred.make<null>();
-        const release = yield* Deferred.make<null>();
-        yield* Ref.set(hold, Deferred.succeed(observed, null).pipe(Effect.andThen(Deferred.await(release))));
+        const locked = yield* Deferred.make<number>();
+        const unlock = yield* Deferred.make<null>();
+        const holder = yield* inTenant((transaction) =>
+          Effect.gen(function* holdProductRow() {
+            const [row] = yield* transaction
+              .select({ pid: sql<number>`pg_backend_pid()` })
+              .from(products)
+              .where(and(eq(products.tenantId, tenantId), eq(products.productId, target.productRef.resourceId)))
+              .for('update');
+            assert(row !== undefined);
+            yield* Deferred.succeed(locked, row.pid);
+            yield* Deferred.await(unlock);
+          }),
+        ).pipe(Effect.forkScoped);
+        const holderPid = yield* Deferred.await(locked).pipe(
+          Effect.raceFirst(Fiber.join(holder).pipe(Effect.andThen(Effect.never))),
+        );
         const change = yield* changeVariant(target, expectedRevision).pipe(Effect.forkScoped);
         const outcome = yield* Effect.gen(function* whileCatalogHolds() {
-          yield* Deferred.await(observed).pipe(Effect.raceFirst(Fiber.join(change).pipe(Effect.andThen(Effect.never))));
-          const value = yield* during;
-          // Another backend still holds its transaction open: Catalog has not committed.
-          const open = yield* inTenant((transaction) =>
+          const waiting = inTenant((transaction) =>
             transaction
               .select({
-                transactions: sql<number>`(select count(*)::int from pg_stat_activity
-                  where datname = current_database() and pid <> pg_backend_pid() and state = 'idle in transaction')`,
+                blocked: sql<boolean>`exists(select 1 from pg_stat_activity
+                  where datname = current_database() and ${holderPid} = any(pg_blocking_pids(pid)))`,
               })
               .from(products)
-              .where(and(eq(products.tenantId, tenantId), eq(products.productId, target.productRef.resourceId))),
-          );
-          expect(open[0]?.transactions).toBe(1);
+              .where(eq(products.tenantId, tenantId))
+              .limit(1),
+          ).pipe(Effect.map(([row]) => row?.blocked === true));
+          yield* eventually(waiting).pipe(Effect.raceFirst(Fiber.join(change).pipe(Effect.andThen(Effect.never))));
+          const value = yield* during(holderPid);
           expect(change.pollUnsafe()).toBeUndefined();
           return { stateBeforeRelease: yield* variantState(target), value };
-        }).pipe(Effect.ensuring(Deferred.succeed(release, null)));
+        }).pipe(Effect.ensuring(Deferred.succeed(unlock, null)));
+        yield* Fiber.join(holder);
         return { ...outcome, result: yield* Fiber.join(change) };
       });
 
-      /** Some backend waits on the open Catalog transaction, in Core's Tenant-row recheck. */
-      const waitsOnTenantRow = inTenant((transaction) =>
-        transaction
-          .select({
-            waiting: sql<boolean>`exists(select 1 from pg_stat_activity as waiter
-              join pg_stat_activity as holder on holder.pid = any(pg_blocking_pids(waiter.pid))
-              where waiter.datname = current_database() and holder.state = 'idle in transaction'
+      /** Prove the whole wait chain: Cart's Tenant lock → Catalog's write → our Product lock. */
+      const waitsOnTenantRow = (holderPid: number) =>
+        inTenant((transaction) =>
+          transaction
+            .select({
+              waiting: sql<boolean>`exists(select 1 from pg_stat_activity as waiter
+              join pg_stat_activity as catalog on catalog.pid = any(pg_blocking_pids(waiter.pid))
+              where waiter.datname = current_database() and ${holderPid} = any(pg_blocking_pids(catalog.pid))
                 and waiter.query like '%"core"."tenants"%for no key update%')`,
-          })
-          .from(products)
-          .where(eq(products.tenantId, tenantId))
-          .limit(1),
-      ).pipe(Effect.map(([row]) => row?.waiting === true));
+            })
+            .from(products)
+            .where(eq(products.tenantId, tenantId))
+            .limit(1),
+        ).pipe(Effect.map(([row]) => row?.waiting === true));
 
       /** Submits Cart's Action while Catalog holds, and proves it has not committed. */
-      const submitHeldCartAction = <Value, Failure, Requirements>(
-        action: Effect.Effect<Value, Failure, Requirements>,
-      ) =>
-        Effect.gen(function* submitWhileCatalogHolds() {
-          const write = yield* action.pipe(Effect.forkScoped);
-          yield* eventually(waitsOnTenantRow);
-          expect(write.pollUnsafe()).toBeUndefined();
-          return { generationWhileHeld: (yield* readCart).generation, write };
-        });
+      const submitHeldCartAction =
+        <Value, Failure, Requirements>(action: Effect.Effect<Value, Failure, Requirements>) =>
+        (holderPid: number) =>
+          Effect.gen(function* submitWhileCatalogHolds() {
+            const write = yield* action.pipe(Effect.forkScoped);
+            yield* eventually(waitsOnTenantRow(holderPid)).pipe(
+              Effect.raceFirst(
+                Fiber.join(write).pipe(
+                  Effect.andThen(Effect.die(new Error('Cart committed while Catalog held the Tenant lock'))),
+                ),
+              ),
+            );
+            expect(write.pollUnsafe()).toBeUndefined();
+            return { generationWhileHeld: (yield* readCart).generation, write };
+          });
 
       const changed = yield* createProduct('Changed Product');
       const raced = yield* createProduct('Product raced outside the Action lifecycle');
@@ -500,7 +522,7 @@ it.live(
 
       // Control without Cart's Action lifecycle: nothing in either owner keeps g, and Catalog commits on it.
       observedGenerations.length = 0;
-      const unheld = yield* interleave(raced, 1, writeCartServiceOnly(raced));
+      const unheld = yield* interleave(raced, 1, () => writeCartServiceOnly(raced));
       expect(observedGenerations).toEqual(['3']);
       expect(unheld.value).toBe('4');
       expect(unheld.stateBeforeRelease).toEqual({ current: 1, history: [1] });
@@ -514,7 +536,7 @@ it.live(
 
       // Neither an unbound nor a failing Cart owner is an empty population, and neither stops an independent change.
       const outage = { read: () => Effect.fail(unavailable('Cart is down')) };
-      expect(yield* refusalReason(submitChange(quiet, 2))).toMatch(/population is unavailable/u);
+      expect(yield* refusalReason(submitChange(quiet, 2))).toBe('A complete Current Cart selection basis is required');
       const down = submitChange(quiet, 2).pipe(Effect.provideService(CartOpenSelectionPopulationService, outage));
       expect(yield* refusalReason(down)).toMatch(/authoritative Cart population read is unavailable/u);
       expect(yield* variantState(quiet)).toEqual({ current: 2, history: [1, 2] });
@@ -548,47 +570,20 @@ it.live(
       expect(yield* variantState(quiet)).toEqual({ current: 2, history: [1, 2] });
 
       // Product-then-Variant: while the Product row is held, the waiting change holds no Variant lock.
-      const locked = yield* Deferred.make<number>();
-      const unlock = yield* Deferred.make<null>();
-      const holder = yield* inTenant((transaction) =>
-        Effect.gen(function* holdProductRow() {
-          const [row] = yield* transaction
-            .select({ pid: sql<number>`pg_backend_pid()` })
-            .from(products)
-            .where(and(eq(products.tenantId, tenantId), eq(products.productId, quiet.productRef.resourceId)))
-            .for('update');
-          assert(row !== undefined);
-          yield* Deferred.succeed(locked, row.pid);
-          yield* Deferred.await(unlock);
+      yield* interleave(quiet, 2, () =>
+        Effect.gen(function* inspectLockOrder() {
+          const free = yield* inTenant((transaction) =>
+            transaction
+              .select({ variantId: productVariants.variantId })
+              .from(productVariants)
+              .where(
+                and(eq(productVariants.tenantId, tenantId), eq(productVariants.variantId, quiet.variantRef.resourceId)),
+              )
+              .for('update', { noWait: true }),
+          );
+          expect(free).toHaveLength(1);
         }),
-      ).pipe(Effect.forkScoped);
-      const holderPid = yield* Deferred.await(locked);
-      const blocked = yield* changeVariant(quiet, 2).pipe(Effect.forkScoped);
-      yield* Effect.gen(function* inspectLockOrder() {
-        const waiting = inTenant((transaction) =>
-          transaction
-            .select({
-              blocked: sql<boolean>`exists(select 1 from pg_stat_activity
-                where datname = current_database() and ${holderPid} = any(pg_blocking_pids(pid)))`,
-            })
-            .from(products)
-            .where(eq(products.tenantId, tenantId))
-            .limit(1),
-        ).pipe(Effect.map(([row]) => row?.blocked === true));
-        yield* eventually(waiting);
-        const free = yield* inTenant((transaction) =>
-          transaction
-            .select({ variantId: productVariants.variantId })
-            .from(productVariants)
-            .where(
-              and(eq(productVariants.tenantId, tenantId), eq(productVariants.variantId, quiet.variantRef.resourceId)),
-            )
-            .for('update', { noWait: true }),
-        );
-        expect(free).toHaveLength(1);
-      }).pipe(Effect.ensuring(Deferred.succeed(unlock, null)));
-      yield* Fiber.join(holder);
-      yield* Fiber.join(blocked);
+      );
       expect((yield* variantState(quiet)).current).toBe(3);
 
       // A revision of an existing Cart is held the same way, and it keeps the held selection as it was.
@@ -611,6 +606,26 @@ it.live(
       expect((yield* readCart).generation).toBe(String(beforeRevision + 1));
       // Control: the preparation Principal revises that same Cart.
       expect((yield* reviseOpenCart(afterRevision.cart, quiet)).populationGeneration).toBe(String(beforeRevision + 2));
+
+      // Preflight is not a lease: a public Cart Action can finish after the snapshot but before Catalog locks.
+      const snapshot = yield* createProduct('Product selected after the completed Cart walk');
+      const { generation: snapshotGeneration } = yield* readCart;
+      observedGenerations.length = 0;
+      const observed = yield* Deferred.make<null>();
+      const resumePreflight = yield* Deferred.make<null>();
+      yield* Ref.set(hold, Deferred.succeed(observed, null).pipe(Effect.andThen(Deferred.await(resumePreflight))));
+      const preparing = yield* changeVariant(snapshot, 1).pipe(Effect.forkScoped);
+      yield* Effect.gen(function* afterObservation() {
+        yield* Deferred.await(observed).pipe(
+          Effect.raceFirst(Fiber.join(preparing).pipe(Effect.andThen(Effect.never))),
+        );
+        expect((yield* addOpenCart(snapshot)).populationGeneration).toBe(String(Number(snapshotGeneration) + 1));
+        expect(yield* variantState(snapshot)).toEqual({ current: 1, history: [1] });
+      }).pipe(Effect.ensuring(Deferred.succeed(resumePreflight, null)));
+      yield* Fiber.join(preparing);
+      expect(observedGenerations).toEqual([snapshotGeneration]);
+      expect(yield* variantState(snapshot)).toEqual({ current: 2, history: [1, 2] });
+      yield* expectRefused(snapshot, 2, /affected open Catalog selection is not Current-VALID/u);
 
       // #1929: a walk of several pages that crosses a Cart change is read again from its start; a walk that keeps
       // crossing one is refused. No page set mixes two generations into evidence.

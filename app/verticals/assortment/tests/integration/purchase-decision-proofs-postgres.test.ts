@@ -1,22 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import {
-  ASSORTMENT_REQUEST_IDENTITY,
-  SHELL_GATEWAY_ISSUER_IDENTITY,
-  defineDatabaseIdentityEnrollment,
-  loadDatabaseIdentityConnections,
-} from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { count, sql } from 'drizzle-orm';
 import { Context, Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
-import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
-import {
-  makeTestDatabaseFromClient,
-  makeTestPgClient,
-} from '../../../../packages/core-runtime/tests/support/database.ts';
 import {
   CreateApplicabilityBindingPayloadSchema,
   CreateRulePayloadSchema,
@@ -56,28 +44,11 @@ import {
 import { getReadHandler, getReadServiceFactory } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import { purchaseRead } from '../../src/api/purchase.read.ts';
 import { decisionEvidence } from '../../src/database/schema.ts';
-import { guestVisibilityFixture, identityConnectionString } from '../support/guest-visibility-fixture.ts';
+import { guestVisibilityFixture, assortmentDatabases } from '../support/guest-visibility-fixture.ts';
 import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 
 const operationTime = '2030-02-01T00:00:00.000Z';
 const bindingStart = '2030-01-01T00:00:00.000Z';
-
-/** The administrative login (policy writes, raw reads) and the Assortment request login with its gateway grant. */
-const connections = Effect.gen(function* proofDatabases() {
-  const identities = yield* loadDatabaseIdentityConnections({
-    enrollment: defineDatabaseIdentityEnrollment([]),
-    envPath: '/dev/null',
-  });
-  const adminClient = yield* makeTestPgClient(identities.admin.connectionString);
-  const issuer = yield* makeTestPgClient(yield* identityConnectionString(identities, SHELL_GATEWAY_ISSUER_IDENTITY));
-  const request = yield* makeTestPgClient(yield* identityConnectionString(identities, ASSORTMENT_REQUEST_IDENTITY));
-  const [admin, runtime] = yield* Effect.all(
-    [makeTestDatabaseFromClient(adminClient, coreRelations), makeTestDatabaseFromClient(request, coreRelations)],
-    { concurrency: 1 },
-  );
-  const sealed: GuestVisibilityDatabases = { admin, gateway: { admin: adminClient, issuer }, runtime };
-  return sealed;
-});
 
 const subjectOf = (value: typeof AssortmentDecisionSubjectSchema.Encoded) =>
   Schema.decodeUnknownSync(Schema.toType(AssortmentDecisionSubjectSchema))(value);
@@ -136,13 +107,7 @@ const world = (databases: GuestVisibilityDatabases, identities?: { legalEntityId
     kind: 'GUEST_PURCHASE_CONTEXT',
   });
 
-  /** Policy writes always go through the owner's persistence as the administrative login. */
-  const asAdmin = <Value, Failure>(
-    operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure>,
-  ) =>
-    databases.admin.transaction((transaction) =>
-      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(Effect.flatMap(operation)),
-    );
+  const { legalEntityId: _seller, trustedStorefrontId: _storefront, ...ruleScope } = scope;
   const bind = Effect.fn('PurchaseProof.bind')(function* bind(input: {
     readonly audience?:
       | { readonly groupRef: typeof groupRef; readonly kind: 'COMMERCE_CUSTOMER_GROUP' }
@@ -160,8 +125,8 @@ const world = (databases: GuestVisibilityDatabases, identities?: { legalEntityId
       selector: input.selector,
       stableCode: `purchase-proofs.${randomUUID()}`,
     });
-    const created = yield* asAdmin((transaction) =>
-      assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+    const created = yield* fixture.asTenantRuntime((transaction) =>
+      assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
         ...rule,
         actionInvocationId: randomUUID(),
         actorPrincipalId: scope.principalId,
@@ -179,7 +144,7 @@ const world = (databases: GuestVisibilityDatabases, identities?: { legalEntityId
       reason: 'Purchase proof fixture',
       ruleRevisionRef: ruleRevisionRef(tenantId, created.initialRuleRevisionId, 1),
     });
-    return yield* asAdmin((transaction) =>
+    return yield* fixture.asRuntime((transaction) =>
       assortmentPolicyPersistenceForScope(transaction, scope).createBinding({
         ...binding,
         actionInvocationId: randomUUID(),
@@ -336,7 +301,6 @@ const world = (databases: GuestVisibilityDatabases, identities?: { legalEntityId
       .pipe(Effect.orDie);
 
   return {
-    asAdmin,
     bind,
     composition,
     evidenceRows,
@@ -388,7 +352,7 @@ const outcomeOf = (result: { readonly decision: { readonly outcome: string } }) 
 it.live('(a) decides an anonymous Guest PURCHASE and appends its evidence through the owner routine', () =>
   Effect.scoped(
     Effect.gen(function* guestPath() {
-      const databases = yield* connections;
+      const databases = yield* assortmentDatabases;
       const w = world(databases);
       const bought = w.variant();
       yield* w.bind({ effect: 'ALLOW', selector: { kind: 'VARIANT', variantRef: bought } });
@@ -471,7 +435,7 @@ const answerAsRuntime = (w: World, owners: AssortmentOwnerEvidencePort, evidence
 it.live('(b) stores a Set root and every component as evidence that satisfies the ledger constraints', () =>
   Effect.scoped(
     Effect.gen(function* setEvidence() {
-      const databases = yield* connections;
+      const databases = yield* assortmentDatabases;
       const w = world(databases);
       const [setVariant, componentA, componentB] = [w.variant(), w.variant(), w.variant()];
       // One shared ALLOW for everything of this Seller.
@@ -517,7 +481,7 @@ it.live('(b) stores a Set root and every component as evidence that satisfies th
 it.live('(c) keeps a group membership proof when a group DENY did not match, and a changed membership is STALE', () =>
   Effect.scoped(
     Effect.gen(function* groupMembership() {
-      const databases = yield* connections;
+      const databases = yield* assortmentDatabases;
       const w = world(databases);
       const bought = w.variant();
       const variantSelector = { kind: 'VARIANT', variantRef: bought } as const;
@@ -580,7 +544,7 @@ it.live('(c) keeps a group membership proof when a group DENY did not match, and
 it.live('(d) never reads, verifies or decides across legal entities of one tenant', () =>
   Effect.scoped(
     Effect.gen(function* legalEntityIsolation() {
-      const databases = yield* connections;
+      const databases = yield* assortmentDatabases;
       const tenantId = randomUUID();
       const sellerA = world(databases, { tenantId });
       const sellerB = world(databases, { legalEntityId: randomUUID(), tenantId });
@@ -603,8 +567,9 @@ it.live('(d) never reads, verifies or decides across legal entities of one tenan
       // The same tenant, another Seller (own legal entity scope): the record is invisible, not merely stale.
       const crossRead = yield* Effect.result(answerAsRuntime(sellerB, sellerB.owners(sellerB.retail), evidenceId));
       expect(Result.isFailure(crossRead)).toBe(true);
-      const asAdminOfB = yield* Effect.result(
-        sellerB.asAdmin((transaction) =>
+      // A can see the row through RLS; the repository must still reject it for B.
+      const crossRepositoryRead = yield* Effect.result(
+        sellerA.fixture.asRuntime((transaction) =>
           assortmentPurchaseEvidenceAnswerForScope(
             transaction,
             sellerB.scope,
@@ -612,7 +577,7 @@ it.live('(d) never reads, verifies or decides across legal entities of one tenan
           )(evidenceId),
         ),
       );
-      expect(Result.isFailure(asAdminOfB)).toBe(true);
+      expect(Result.isFailure(crossRepositoryRead)).toBe(true);
       // The raw ledger under B's scope shows no row of A either (row-level security, not only a repository filter).
       const visible = yield* asRuntime(sellerB.fixture, (transaction) =>
         transaction.select({ n: count() }).from(decisionEvidence).pipe(Effect.orDie),
@@ -642,7 +607,7 @@ it.live('(d) never reads, verifies or decides across legal entities of one tenan
 it.live('(e) records evidence inside the registered purchase read, and stays fail-closed with the shipped owners', () =>
   Effect.scoped(
     Effect.gen(function* readEntrypoint() {
-      const databases = yield* connections;
+      const databases = yield* assortmentDatabases;
       const w = world(databases);
       const bought = w.variant();
       yield* w.bind({ effect: 'ALLOW', selector: { kind: 'VARIANT', variantRef: bought } });

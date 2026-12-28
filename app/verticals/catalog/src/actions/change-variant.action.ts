@@ -163,18 +163,17 @@ export const handleChangeVariant = Effect.fn('ChangeVariantAction.handle')(funct
 const changeVariantActionServices = Effect.fn('ChangeVariantAction.makeServices')(function* makeChangeVariantServices(
   transaction: Parameters<ActionServiceFactory<never>>[0],
   {
-    population: preparedPopulation,
+    population,
     scope,
   }: {
-    readonly population?: CartOpenSelectionPopulationPort | undefined;
+    readonly population: CartOpenSelectionPopulationPort | undefined;
     readonly scope: Parameters<ActionServiceFactory<never>>[1];
   },
 ) {
-  const openSelections = preparedPopulation ?? Option.getOrUndefined(yield* cartOpenSelectionPopulationForScope(scope));
   return yield* variantPersistenceForScope(transaction, scope).pipe(
     Effect.map((services): ChangeVariantServices => ({
       ...services,
-      assessOpenSelectionImpact: catalogOpenSelectionImpactForScope(transaction, scope, openSelections).assess,
+      assessOpenSelectionImpact: catalogOpenSelectionImpactForScope(transaction, scope, population).assess,
       captureResult: (actionInvocationId, result) =>
         captureCatalogActionResult(
           transaction,
@@ -201,10 +200,13 @@ const changeVariantActionServices = Effect.fn('ChangeVariantAction.makeServices'
 });
 
 const prepareChangeVariantActionServices = Effect.fn('prepareChangeVariantActionServices')(function* prepareServices(
-  _payload: typeof ChangeVariantPayloadSchema.Type,
+  payload: typeof ChangeVariantPayloadSchema.Type,
   context: ActionServicePreparationContext,
 ) {
-  const population = yield* prepareCatalogOpenSelectionPopulation(context);
+  const population =
+    payload.classification === 'SAME_MEANING_RENAME'
+      ? undefined
+      : yield* prepareCatalogOpenSelectionPopulation(context);
   return (
     transaction: Parameters<ActionServiceFactory<never>>[0],
     scope: Parameters<ActionServiceFactory<never>>[1],
@@ -254,7 +256,12 @@ export const changeVariantAction = defineAction(
     schemaVersion: '2',
   },
   handleChangeVariant,
-  (transaction, scope) => changeVariantActionServices(transaction, { scope }),
+  (transaction, scope) =>
+    cartOpenSelectionPopulationForScope(scope).pipe(
+      Effect.flatMap((source) =>
+        changeVariantActionServices(transaction, { population: Option.getOrUndefined(source), scope }),
+      ),
+    ),
   {
     onDecodedSuccess: ({ actionInvocationId, result, services }) => services.captureResult(actionInvocationId, result),
     prepareServices: prepareChangeVariantActionServices,

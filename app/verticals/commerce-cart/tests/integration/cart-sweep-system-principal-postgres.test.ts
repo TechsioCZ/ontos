@@ -36,7 +36,7 @@ import { CorePersistenceLive, CoreDatabasePool, DatabaseConfigLive } from '@app/
 import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import type { PgClient } from '@effect/sql-pg';
+import { PgClient } from '@effect/sql-pg';
 import { Effect, FileSystem, Layer, Predicate, Schema } from 'effect';
 import { Digest, SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
@@ -207,7 +207,7 @@ it.live(
       values (${randomUUID()}, ${randomUUID()}, ${systemPrincipalId}, ${tenantId}, 'active', ${inactivitySweepWorkload.jobKey})`;
 
       // The Tenant's access fence the governed Action runs under; the workload itself holds no tuple, only its binding.
-      yield* writeTestTenantScopes(yield* makeTestDatabaseFromClient(admin, coreRelations), {
+      yield* writeTestTenantScopes(yield* makeTestDatabaseFromClient(yield* PgClient.PgClient, coreRelations), {
         legalEntityIds: [FIRST_ENTITY, SECOND_ENTITY],
         principalId: systemPrincipalId,
         tenantId,

@@ -251,7 +251,6 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#12/44",
         "whole:shell-agent-entities-replay",
         "./apps/shell-super-app#29/44",
         "root:54/56",
@@ -305,7 +304,6 @@
       "lanes": 2,
       "tasks": [
         "./verticals/channel-publication",
-        "whole:storefront-sitemap",
         "./verticals/content",
         "root:56/56",
         "whole:privacy-recovery",
@@ -339,6 +337,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "./apps/shell-super-app#12/44",
         "./packages/core-runtime#7/8",
         "./apps/shell-super-app#5/44",
         "./apps/shell-super-app#22/44",
@@ -389,6 +388,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "whole:storefront-sitemap",
         "./apps/shell-super-app#27/44",
         "./apps/shell-super-app#7/44",
         "./verticals/commerce-customer-context#49/56",
@@ -416,6 +416,7 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
+        "./apps/shell-super-app#24/44",
         "root:13/56",
         "root:14/56",
         "./apps/shell-super-app#34/44",
@@ -451,7 +452,6 @@
         "root:2/56",
         "./verticals/commerce-customer-context#25/56",
         "./packages/core-runtime#8/8",
-        "./apps/shell-super-app#24/44",
         "./verticals/privacy#1/8",
         "./apps/shell-super-app#23/44",
         "./verticals/commerce-customer-context#5/56",

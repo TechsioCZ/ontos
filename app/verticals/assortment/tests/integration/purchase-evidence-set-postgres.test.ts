@@ -19,17 +19,12 @@ import type {
 import { TransactionAborted } from '@app/core-runtime/sdk';
 import type { ForeignOwnerReaders } from '../../src/services/purchase-owner-snapshot.ts';
 
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
-import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
-import {
-  makeTestDatabaseFromClient,
-  testDatabaseClients,
-} from '../../../../packages/core-runtime/tests/support/database.ts';
+import { assortmentRequestTransactions, assortmentDatabases } from '../support/guest-visibility-fixture.ts';
+import type { GuestVisibilityDatabases } from '../support/guest-visibility-fixture.ts';
 import {
   CreateApplicabilityBindingPayloadSchema,
   CreateRulePayloadSchema,
@@ -255,29 +250,22 @@ const ruleFor = (variant: typeof variantRef, effect: 'ALLOW' | 'DENY', name: str
     stableCode: `purchase-evidence-set.${name}.${tenantId}`,
   });
 
-type OwnerDatabase = Effect.Success<ReturnType<typeof makeTestDatabaseFromClient<typeof coreRelations>>>;
-/** One scoped transaction of the owner's request login, as the Read runs its own. */
-const inTransactionOf =
-  (ownerDatabase: OwnerDatabase) =>
-  <Value, Failure>(body: (services: PurchaseEvidenceTransaction) => Effect.Effect<Value, Failure>) =>
-    ownerDatabase
-      .transaction((transaction) =>
-        Effect.gen(function* scoped() {
-          const installed = yield* installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([]));
-          return yield* body({ scope, transaction: installed });
-        }),
-      )
-      .pipe(Effect.mapError(() => new TransactionAborted({ reason: 'database_unavailable' })));
+const inTransactionOf = (databases: GuestVisibilityDatabases, transactionScope: OperationalScope) => {
+  const run = assortmentRequestTransactions(databases, { ...transactionScope });
+  return <Value, Failure>(body: (services: PurchaseEvidenceTransaction) => Effect.Effect<Value, Failure>) =>
+    run((transaction) => body({ scope: transactionScope, transaction })).pipe(
+      Effect.mapError(() => new TransactionAborted({ reason: 'database_unavailable' })),
+    );
+};
 
 /** The real Assortment decision sets, evidence and bindings over PostgreSQL, with the foreign owners' readers given. */
 const setFixture = (setReaders: ForeignOwnerReaders) =>
   Effect.gen(function* fixture() {
-    const { admin: adminClient } = yield* testDatabaseClients;
-    const ownerDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
-    const inTransaction = inTransactionOf(ownerDatabase);
-    const runScoped = <Value, Failure>(
-      operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure>,
-    ) => inTransaction(({ transaction }) => operation(transaction));
+    const databases = yield* assortmentDatabases;
+    const { legalEntityId: _seller, trustedStorefrontId: _storefront, ...ruleScope } = scope;
+    const writeRule = assortmentRequestTransactions(databases, ruleScope);
+    const runScoped = assortmentRequestTransactions(databases, scope);
+    const inTransaction = inTransactionOf(databases, scope);
     const context = { current: ContextState.make('VERIFIED') };
     const ports: PurchaseEvidencePorts = {
       inTransaction,
@@ -286,8 +274,8 @@ const setFixture = (setReaders: ForeignOwnerReaders) =>
       verifyContext: verifierFor(context),
     };
     const bind = Effect.fn('bind')(function* bind(variant: typeof variantRef, effect: 'ALLOW' | 'DENY', name: string) {
-      const created = yield* runScoped((transaction) =>
-        assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+      const created = yield* writeRule((transaction) =>
+        assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
           ...ruleFor(variant, effect, name),
           actionInvocationId: randomUUID(),
           actorPrincipalId: principalId,

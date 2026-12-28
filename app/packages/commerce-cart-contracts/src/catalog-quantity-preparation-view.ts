@@ -10,11 +10,18 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-export const CartQuantityPreparationViewRequestSchema = Schema.Struct({
+const question = Schema.Struct({
   amount: Schema.String.check(Schema.isMaxLength(1000)),
   /** The Cart's own purpose, and the PRICING purpose of the handoff Pricing is decided on (Catalog's equivalence accepts no other). */
   purpose: Schema.Literals(['CART_VALIDATION', 'PRICING']),
   selection: CatalogSelectionSchema,
+});
+/** Catalog v2 returns one independent answer per question, in the same order. */
+export const CartQuantityPreparationViewRequestSchema = Schema.Struct({
+  items: Schema.Array(question).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+});
+const response = Schema.Struct({
+  items: Schema.Array(CatalogQuantityHandoffSchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
 });
 export type CartQuantityPreparationViewRequest = typeof CartQuantityPreparationViewRequestSchema.Type;
 
@@ -34,7 +41,7 @@ export const CartQuantityPreparationViewApi = HttpApi.make('CartQuantityPreparat
     HttpApiEndpoint.post('execute', '/reads/quantity-preparation', {
       error: problems,
       payload: CartQuantityPreparationViewRequestSchema,
-      success: CatalogQuantityHandoffSchema,
+      success: response,
     }),
   ),
 );

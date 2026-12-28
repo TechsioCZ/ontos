@@ -14,8 +14,8 @@ import {
   PurchasePurposeContextRequestSchema,
 } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
 import type { PurchasePurposeScope } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { loadDatabaseConnectionPair, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import { CallUnavailableSchema, TransactionAborted } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
@@ -25,12 +25,10 @@ import { DateTime, Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { and, eq, sql } from 'drizzle-orm';
 
-import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
-import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+import { assortmentRequestTransactions, assortmentDatabases } from '../support/guest-visibility-fixture.ts';
 import {
   makeTestDatabaseFromClient,
-  testDatabaseClients,
+  makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { CatalogTransaction } from '../../../catalog/src/database/types.ts';
 import {
@@ -396,10 +394,11 @@ const catalogGraph = [
 it.live('decides PURCHASE for a Variant, Package Option and Set from the real Catalog Reads', () =>
   Effect.scoped(
     Effect.gen(function* purchaseThroughCatalog() {
-      const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
-      const admin = yield* makeTestDatabaseFromClient(adminClient, catalogRelations);
+      const databases = yield* assortmentDatabases;
+      const catalogConnections = yield* loadDatabaseConnectionPair();
+      const runtimeClient = yield* makeTestPgClient(catalogConnections.runtime.connectionString);
+      const admin = yield* makeTestDatabaseFromClient(databases.gateway.admin, catalogRelations);
       const catalogRuntime = yield* makeTestDatabaseFromClient(runtimeClient, catalogRelations);
-      const ownerDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
 
       // ---- seed Catalog: a Product with a Package Option, a Set of two component Products and a foreign Tenant row ----
       yield* admin.transaction((tx) =>
@@ -651,24 +650,15 @@ it.live('decides PURCHASE for a Variant, Package Option and Set from the real Ca
       expect(classification.productRef.resourceId).toBe(productId);
 
       // ---- Assortment's decisions over those answers ----
+      const { legalEntityId: _seller, trustedStorefrontId: _storefront, ...ruleScope } = scope;
+      const writeRule = assortmentRequestTransactions(databases, ruleScope);
+      const runScoped = assortmentRequestTransactions(databases, scope);
       const inTransaction = <Value, Failure>(
         body: (services: PurchaseEvidenceTransaction) => Effect.Effect<Value, Failure>,
       ) =>
-        ownerDatabase
-          .transaction((transaction) =>
-            Effect.gen(function* scoped() {
-              const installed = yield* installOperationalScope(
-                transaction,
-                scope,
-                defineDatabaseIdentityEnrollment([]),
-              );
-              return yield* body({ scope, transaction: installed });
-            }),
-          )
-          .pipe(Effect.mapError(() => new TransactionAborted({ reason: 'database_unavailable' })));
-      const runScoped = <Value, Failure>(
-        operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure>,
-      ) => inTransaction(({ transaction }) => operation(transaction));
+        runScoped((transaction) => body({ scope, transaction })).pipe(
+          Effect.mapError(() => new TransactionAborted({ reason: 'database_unavailable' })),
+        );
       const ports: PurchaseEvidencePorts = {
         inTransaction,
         readers,
@@ -680,8 +670,8 @@ it.live('decides PURCHASE for a Variant, Package Option and Set from the real Ca
         effect: 'ALLOW' | 'DENY',
         name: string,
       ) {
-        const created = yield* runScoped((transaction) =>
-          assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+        const created = yield* writeRule((transaction) =>
+          assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
             ...Schema.decodeUnknownSync(CreateRulePayloadSchema)({
               effect,
               provenanceRef: `purchase-catalog-readers:${name}`,

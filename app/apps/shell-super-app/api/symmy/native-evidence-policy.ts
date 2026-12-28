@@ -341,7 +341,6 @@ const requireOnwardReadEligibility = Effect.fn('GatewayDelegation.requireOnwardR
 });
 
 const intakeCallingReleaseMatches = (input: NativeReadAdmissionInput, source: VerifiedNativeReadSource): boolean =>
-  input.actor.appId === symmyAudience &&
   input.actor.appId === input.binding.sourceAppId &&
   input.actor.buildMarker === input.binding.sourceBuildMarker &&
   source.sourceAppId === input.binding.sourceAppId &&
@@ -375,8 +374,100 @@ const intakeDestinationContractAllows = (
   );
 };
 
+const membershipAdmission = 'privacy.core.admit-source-processing-subjects';
+const profileRead = 'commerce.customer-context.api.source-profile-subject';
+const profileWorkload = 'commerce.customer-context.source-profile-proof';
+
+const isMembershipProfileRule = (rule: GatewayRegisteredWorkloadRule): boolean =>
+  rule.audience === 'commerce-customer-context' &&
+  rule.entrypointKey === profileRead &&
+  rule.schemaVersion === '1' &&
+  rule.declarationKey === 'commerce.customer-context.source-profile-subject.read' &&
+  rule.legalEntityScope === 'required' &&
+  rule.workloadKey === profileWorkload &&
+  rule.sourceWorkloadKey === symmyIntakeReadWorkload &&
+  rule.jobKey === 'integration.symmy.execute-symmy-job' &&
+  rule.workerKey === undefined &&
+  rule.sourceActionKey === undefined &&
+  rule.recoveryOf === undefined &&
+  rule.allowRecoverySource !== true &&
+  rule.allowHistoricalDeliveryRecovery !== true;
+
+const publishesMembershipAdmission = (
+  symmy: InstalledContract | undefined,
+  actor: VerifiedNativeReadSource['sourceActor'],
+): boolean => {
+  const admissions =
+    symmy?.manifest.requirements?.operations.filter(
+      (requirement) => requirement.key === 'integration.symmy.requirement.customer-intake-subject-admission',
+    ) ?? [];
+  const [admission] = admissions;
+  return (
+    actor?.appId === symmyAudience &&
+    symmy?.manifest.module.id === symmyModule &&
+    actor.buildMarker === symmy.deployment.buildMarker &&
+    admissions.length === 1 &&
+    admission?.entrypointKey === intakeAction &&
+    admission.provider.moduleId === privacyModule &&
+    admission.provider.entrypointKey === membershipAdmission &&
+    admission.provider.schemaVersion === '1' &&
+    gatewayPublishedOperationAccess(symmy, intakeAction, '1') === 'write'
+  );
+};
+
+const isMembershipAdmissionRoute = (route: NativeReadRouteScope): boolean =>
+  route.routeKey === 'customerGroupCustomersBatch' &&
+  route.routeCode !== undefined &&
+  route.operations.length === 1 &&
+  route.operations[0]?.entrypointKey === membershipAdmission &&
+  route.operations[0].schemaVersion === '1';
+
+/** The connector's delegated Privacy Action has exactly one native prerequisite, never a generic onward grant. */
+const membershipProfileContractAllows = (
+  input: NativeReadAdmissionInput,
+  source: VerifiedNativeReadSource,
+  route: NativeReadRouteScope,
+  symmy: InstalledContract | undefined,
+  destination: InstalledContract | undefined,
+): boolean => {
+  const privacy = input.installed.contracts.find((contract) => contract.deployment.appId === 'privacy');
+  const rules = (input.binding.registeredWorkloads ?? []).filter(isMembershipProfileRule);
+  const [rule] = rules;
+  return (
+    isMembershipAdmissionRoute(route) &&
+    publishesMembershipAdmission(symmy, source.sourceActor) &&
+    input.actor.appId === 'privacy' &&
+    input.actor.principalId !== source.principal.principalId &&
+    privacy?.manifest.module.id === privacyModule &&
+    privacy.deployment.buildMarker === input.binding.sourceBuildMarker &&
+    input.audience === 'commerce-customer-context' &&
+    destination?.manifest.module.id === 'commerce.customer-context' &&
+    input.operationRequirementKey === 'privacy.core.requirement.admit-profile-subject' &&
+    gatewayPublishedOperationAccess(privacy, membershipAdmission, '1') === 'write' &&
+    gatewayPublishedOperationAccess(destination, profileRead, '1') === 'read' &&
+    rules.length === 1 &&
+    rule !== undefined &&
+    gatewayRegisteredOperationContractAllows(privacy, destination, rule, route.legalEntityId, {
+      requirementKey: input.operationRequirementKey,
+      sourceEntrypointKey: membershipAdmission,
+      sourceSchemaVersion: '1',
+    })
+  );
+};
+
 const isIntakeRoute = ({ routeCode, routeKey }: NativeReadRouteScope) =>
   routeCode === undefined ? routeKey === 'customersBatch' : routeKey === 'customerGroupCustomersBatch';
+
+const matchesIntakePrincipal = (source: VerifiedNativeReadSource, route: NativeReadRouteScope): boolean =>
+  source.workload === undefined &&
+  route.nativeReadReceiver === undefined &&
+  isIntakeRoute(route) &&
+  source.principal.authMethod === 'api_key' &&
+  source.principal.authenticationNamespaceId !== undefined &&
+  source.principal.legalEntityId !== undefined &&
+  route.legalEntityId === source.principal.legalEntityId &&
+  route.principalId === source.principal.principalId &&
+  route.tenantId === source.principal.tenantId;
 
 const requireIntakeReadEligibility = Effect.fn('GatewayDelegation.requireIntakeReadEligibility')(function* eligibility(
   input: NativeReadAdmissionInput,
@@ -392,20 +483,8 @@ const requireIntakeReadEligibility = Effect.fn('GatewayDelegation.requireIntakeR
   if (
     source === undefined ||
     signedRoute === undefined ||
-    source.workload !== undefined ||
-    signedRoute.nativeReadReceiver !== undefined ||
-    !isIntakeRoute(signedRoute) ||
-    source.principal.authMethod !== 'api_key' ||
-    source.principal.authenticationNamespaceId === undefined ||
-    source.principal.legalEntityId === undefined ||
-    signedRoute.legalEntityId !== source.principal.legalEntityId ||
-    signedRoute.principalId !== source.principal.principalId ||
-    signedRoute.tenantId !== source.principal.tenantId ||
-    !signedRoute.operations.some(
-      (operation) => operation.entrypointKey === intakeAction && operation.schemaVersion === '1',
-    ) ||
-    !intakeCallingReleaseMatches(input, source) ||
-    !intakeDestinationContractAllows(input, consumer, destination, requirements)
+    !matchesIntakePrincipal(source, signedRoute) ||
+    !intakeCallingReleaseMatches(input, source)
   ) {
     return yield* delegationForbidden('conditional_requirement_refused')();
   }
@@ -413,6 +492,32 @@ const requireIntakeReadEligibility = Effect.fn('GatewayDelegation.requireIntakeR
     signedRoute.routeCode === undefined
       ? { routeKey: 'customersBatch' }
       : { code: signedRoute.routeCode, routeKey: 'customerGroupCustomersBatch' };
+  if (source.sourceActor !== undefined) {
+    if (!membershipProfileContractAllows(input, source, signedRoute, consumer, destination)) {
+      return yield* delegationForbidden('conditional_requirement_refused')();
+    }
+    return {
+      destinationModuleId: 'commerce.customer-context',
+      entrypointKey: profileRead,
+      membershipProfile: true as const,
+      originalWorkloadKey: admissionWorkload,
+      routeRequest,
+      schemaVersion: '1',
+      signedRoute,
+      source,
+      sourceModuleId: privacyModule,
+      workloadKey: profileWorkload,
+    };
+  }
+  if (
+    input.actor.appId !== symmyAudience ||
+    !signedRoute.operations.some(
+      (operation) => operation.entrypointKey === intakeAction && operation.schemaVersion === '1',
+    ) ||
+    !intakeDestinationContractAllows(input, consumer, destination, requirements)
+  ) {
+    return yield* delegationForbidden('conditional_requirement_refused')();
+  }
   return {
     destinationModuleId: privacyModule,
     entrypointKey: privacyRead,

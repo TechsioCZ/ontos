@@ -154,64 +154,48 @@ const selectionKey = ({ selection }: CandidateOccurrence) => computeCanonicalVal
 /** The exact moment the owners are asked, in the canonical form their schemas state. */
 const nowText = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
-/** What the Catalog handoff of one occurrence states of its quantity, and the handoff Pricing is decided on. */
 interface CatalogLine {
-  readonly handoff: Effect.Success<ReturnType<typeof catalogHandoffOf>>;
+  readonly handoff: typeof PricingCatalogQuantityHandoffSchema.Type;
   readonly occurrence: CandidateOccurrence;
-  /** The handoff Catalog issued for the PRICING purpose: the only one Pricing's Catalog equivalence accepts. */
-  readonly pricingHandoff: Effect.Success<ReturnType<typeof pricingHandoffOf>>;
+  readonly pricingHandoff: typeof PricingCatalogQuantityHandoffSchema.Type;
 }
 
-/**
- * Catalog's quantity of one occurrence, asked for the Cart's own purpose with the whole Selection; a quantity Catalog
- * does not state ends the request. Pricing is decided on the very handoff the Cart prepares again.
- */
-const catalogHandoffOf = Effect.fn('CartEvidence.catalog')(function* handoffOf(
-  channel: Channel,
-  occurrence: CandidateOccurrence,
-) {
-  const delegation = yield* channel.delegate('catalog');
-  const prepared = yield* callStorefrontOwner(
-    channel,
-    executeCartQuantityPreparationViewWithAuthorization(
-      { amount: occurrence.requested.amount, purpose: 'CART_VALIDATION', selection: occurrence.selection },
-      delegation.authorization,
-      channel.correlationId,
-      ownerOptions(delegation),
-    ),
-    mapOwnerReadFailure,
-  );
-  const handoff =
-    prepared.status === 'READY'
-      ? Option.getOrUndefined(Schema.decodeUnknownOption(PricingCatalogQuantityHandoffSchema)(prepared))
-      : undefined;
-  return handoff ?? (yield* stop('CATALOG', 'UNAVAILABLE'));
-});
+const isPricingHandoff = Schema.is(PricingCatalogQuantityHandoffSchema);
 
-/**
- * Catalog's quantity of one occurrence for the PRICING purpose. Pricing re-reads every handoff it is decided on through
- * Catalog's equivalence, which accepts nothing but handoffs issued for that purpose; the Cart's own handoff is not one.
- */
-const pricingHandoffOf = Effect.fn('CartEvidence.catalogPricing')(function* handoffOf(
+/** Catalog answers both purposes for this exact occurrence in one ordered batch. Neither answer substitutes for the other. */
+const prepareCatalogLine = Effect.fn('CartEvidence.catalog')(function* prepareCatalogLine(
   channel: Channel,
   occurrence: CandidateOccurrence,
 ) {
   const delegation = yield* channel.delegate('catalog');
-  const prepared = yield* callStorefrontOwner(
+  const { amount } = occurrence.requested;
+  const { selection } = occurrence;
+  const { items } = yield* callStorefrontOwner(
     channel,
     executeCartQuantityPreparationViewWithAuthorization(
-      { amount: occurrence.requested.amount, purpose: 'PRICING', selection: occurrence.selection },
+      {
+        items: [
+          { amount, purpose: 'CART_VALIDATION', selection },
+          { amount, purpose: 'PRICING', selection },
+        ],
+      },
       delegation.authorization,
       channel.correlationId,
       ownerOptions(delegation),
     ),
     mapOwnerReadFailure,
   );
-  const handoff =
-    prepared.status === 'READY'
-      ? Option.getOrUndefined(Schema.decodeUnknownOption(PricingCatalogQuantityHandoffSchema)(prepared))
-      : undefined;
-  return handoff ?? (yield* stop('CATALOG', 'UNAVAILABLE'));
+  const [handoff, pricingHandoff] = items;
+  if (
+    items.length !== 2 ||
+    !isPricingHandoff(handoff) ||
+    handoff.evidence.purpose !== 'CART_VALIDATION' ||
+    !isPricingHandoff(pricingHandoff) ||
+    pricingHandoff.evidence.purpose !== 'PRICING'
+  ) {
+    return yield* stop('CATALOG', 'UNAVAILABLE');
+  }
+  return { handoff, occurrence, pricingHandoff } satisfies CatalogLine;
 });
 
 /** The holder the candidate binds the owner resolutions to: the Guest continuity or the Counterparty of the context. */
@@ -1028,14 +1012,9 @@ export const collectCandidateEvidence = Effect.fn('CartEvidence.collect')(functi
   input: CandidateEvidenceInput,
 ) {
   yield* admitCustomer(channel, input);
-  const lines = yield* Effect.forEach(
-    input.occurrences,
-    (occurrence) =>
-      Effect.all([catalogHandoffOf(channel, occurrence), pricingHandoffOf(channel, occurrence)], {
-        concurrency: 1,
-      }).pipe(Effect.map(([handoff, pricingHandoff]): CatalogLine => ({ handoff, occurrence, pricingHandoff }))),
-    { concurrency: 1 },
-  );
+  const lines = yield* Effect.forEach(input.occurrences, (occurrence) => prepareCatalogLine(channel, occurrence), {
+    concurrency: 1,
+  });
 
   const { evidenceRef: quantityRef, refusal: quantityRefusal } = yield* quantityEvidenceOf(channel, input, lines);
   const selections = [...new Map(input.occurrences.map((occurrence) => [selectionKey(occurrence), occurrence]))];

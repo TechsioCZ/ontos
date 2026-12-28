@@ -178,6 +178,11 @@ it.live(
           (folder) => fs.copy(`${ownerDirectory}${folder}`, `${directory}/${folder}`),
           { discard: true },
         );
+        // The pre-Cart branches both describe guest_sessions. Their snapshot-only join has no Cart ancestor.
+        // Supply its metadata for Drizzle's conflict check, leaving its SQL in journal order for the head run.
+        const join = '20261223090000_main-source-convergence';
+        yield* fs.makeDirectory(`${directory}/${join}`);
+        yield* fs.copyFile(`${ownerDirectory}${join}/snapshot.json`, `${directory}/${join}/snapshot.json`);
         yield* migrateOwnerFrom(directory, connections);
 
         const tenantId = yield* crypto.uuidV4();
@@ -198,12 +203,7 @@ it.live(
         expect(heldBefore).toStrictEqual(EffectArray.sort(RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1, Order.String));
 
         // The owner at head.
-        yield* Effect.forEach(
-          folders.filter((folder) => folder >= CART_CODES_MIGRATION),
-          (folder) => fs.copy(`${ownerDirectory}${folder}`, `${directory}/${folder}`),
-          { discard: true },
-        );
-        yield* migrateOwnerFrom(directory, connections);
+        yield* migrateOwnerFrom(ownerDirectory, connections);
 
         // 1. The pre-v2 Binding keeps exactly the grants it held: no Cart code is regranted.
         expect(yield* grantsOf(admin, tenantId, before)).toStrictEqual(heldBefore);

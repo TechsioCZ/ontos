@@ -69,6 +69,8 @@ import type { InstalledModuleCatalogUnavailableError } from '../modules/installe
 import { loadGatewayIssuerConfig } from './gateway-issuer-config.ts';
 import { GatewayIssuerConfig } from './gateway-issuer-config-service.ts';
 import type { GatewayIssuerConfigError, GatewayIssuerConfigValue } from './gateway-issuer-config.ts';
+import { readVerifiedGatewayAssertion } from './gateway-assertion-evidence.ts';
+import type { VerifiedGatewayAssertion } from './gateway-assertion-evidence.ts';
 import { readAdmittedPrivacyDispatch } from './gateway-privacy-dispatch-evidence.ts';
 import type { AdmittedPrivacyDispatch } from './gateway-privacy-dispatch-evidence.ts';
 import { readAdmittedOrganizationGovernanceRead } from './gateway-organization-governance-evidence.ts';
@@ -106,6 +108,7 @@ const SIGNING_CONFIGURATION_REFRESH = Duration.seconds(30);
 const DOCUMENT_GATEWAY_SIGNING_CONCURRENCY = 8;
 export const SYMMY_INGRESS_AUDIENCE = 'symmy-integration';
 const symmyIngressIssuance = Symbol('Symmy ingress issuance');
+const membershipAdmissionIssuance = Symbol('Verified Membership admission prerequisite');
 const routeScopedIssuance = Symbol('Verified route scoped issuance');
 const nativeReadRouteIssuance = Symbol('Verified native route Read issuance');
 const delegatedNativeReadIssuance = Symbol('Verified delegated native route Read issuance');
@@ -139,6 +142,8 @@ export interface IssueGatewayAssertionInput<Principal = GatewayTrustedPrincipalC
   readonly audience: string;
   readonly compositionRevision: string;
   readonly [delegatedNativeReadIssuance]?: true;
+  readonly membershipAdmission?: RegisteredGatewayRouteScope;
+  readonly [membershipAdmissionIssuance]?: true;
   readonly [nativeReadRouteIssuance]?: true;
   /** The one owner operation a customer assertion is restricted to; only the private wrapper below sets it. */
   readonly operation?: GatewayOperation;
@@ -592,6 +597,9 @@ const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(functio
     // Keep the retired audience reserved even if an old composition lists it.
     return yield* storefrontConsumerAudienceForbidden();
   }
+  if ((input.membershipAdmission !== undefined) !== (input[membershipAdmissionIssuance] === true)) {
+    return yield* unavailable('principal');
+  }
   const routeScope = Option.getOrUndefined(yield* decodeRouteScopedIssuance(input, principal));
   const workload =
     input.workload === undefined
@@ -734,7 +742,13 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
     };
     const claimsBase = withOptionalProperty(
       withOptionalProperty(
-        { compositionRevision: admission.revision },
+        withOptionalProperty(
+          { compositionRevision: admission.revision },
+          input[membershipAdmissionIssuance] === true,
+          'membershipAdmission',
+          input.membershipAdmission,
+          {},
+        ),
         operation !== undefined,
         'operation',
         operation,
@@ -965,6 +979,50 @@ export const issueStorefrontSearchReadGatewayContextAssertion = (
   >,
 ): Effect.Effect<GatewayContextResponse, GatewayIssuerError, GatewayIssuer> =>
   GatewayIssuer.pipe(Effect.flatMap((issuer) => issuer.issue({ ...input, [storefrontSearchReadIssuance]: true })));
+
+/** Preserve the connector as the Action subject. Only the authenticated selected route can source its nested Read. */
+export const issueMembershipAdmissionAssertion: (
+  actor: GatewayActorClaim,
+  assertion: VerifiedGatewayAssertion,
+) => Effect.Effect<GatewayContextResponse, GatewayIssuerError, GatewayIssuer> = Effect.fn(
+  'GatewayIssuer.issueMembershipAdmission',
+)(function* issueMembershipAdmission(actor: GatewayActorClaim, assertion: VerifiedGatewayAssertion) {
+  const source = readVerifiedGatewayAssertion(assertion);
+  const route = source?.routeScope;
+  if (
+    source === undefined ||
+    route === undefined ||
+    source.sourceAppId !== SYMMY_INGRESS_AUDIENCE ||
+    actor.appId !== source.sourceAppId ||
+    actor.buildMarker !== source.sourceBuildMarker ||
+    source.sourceActor !== undefined ||
+    source.workload !== undefined ||
+    source.principal.authMethod !== 'api_key' ||
+    source.principal.legalEntityId === undefined ||
+    route.legalEntityId !== source.principal.legalEntityId ||
+    route.nativeReadReceiver !== undefined ||
+    route.routeKey !== 'customerGroupCustomersBatch' ||
+    route.routeCode === undefined ||
+    !route.operations.some(
+      ({ entrypointKey, schemaVersion }) =>
+        entrypointKey === 'integration.symmy.admit-symmy-job' && schemaVersion === '1',
+    )
+  ) {
+    return yield* unavailable('principal');
+  }
+  return yield* (yield* GatewayIssuer).issue({
+    actor,
+    audience: 'privacy',
+    compositionRevision: source.compositionRevision,
+    membershipAdmission: {
+      ...route,
+      operations: [{ entrypointKey: 'privacy.core.admit-source-processing-subjects', schemaVersion: '1' }],
+    },
+    [membershipAdmissionIssuance]: true,
+    principal: source.principal,
+    sourceValidity: source.sourceValidity,
+  });
+});
 
 export const issueGatewayContextAssertion = Effect.fn('GatewayIssuer.issueGatewayContextAssertion')(
   function* issueGatewayContextAssertionEffect<Principal>(input: IssueGatewayAssertionInput<Principal>) {

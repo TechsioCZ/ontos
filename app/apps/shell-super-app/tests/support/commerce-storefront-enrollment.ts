@@ -77,6 +77,40 @@ const detailOf = (world: World, bearer: string, attemptId: string) =>
     })),
   );
 
+const startDiagnostic = (world: World) =>
+  world.accessCase.admin
+    .unsafe<{ readonly diagnostic: string }>(
+      `with actions as (
+         select distinct on (action_key) tenant_id, action_invocation_id, correlation_id, action_key, status, started_at
+           from core.action_invocations
+          where tenant_id = $1 and (legal_entity_id = $2 or legal_entity_id is null)
+            and action_key in ('commerce.customer-context.start-portal-enrollment',
+                               'commerce.customer-context.claim-portal-enrollment-transition')
+          order by action_key, started_at desc
+       )
+       select concat_ws(' ', i.action_key, i.status, a.outcome_stage, a.outcome_code,
+                        d.reasons_json -> 0 ->> 'code', o.transition_key, o.status, o.failure_code) as diagnostic
+         from actions i
+         left join core.audit_events a using (tenant_id, action_invocation_id)
+         left join core.access_decision_logs d on d.tenant_id = i.tenant_id and d.correlation_id = i.correlation_id
+          and d.capability_key = case i.action_key
+            when 'commerce.customer-context.start-portal-enrollment' then 'commerce.customer-context.portal-enrollment.start'
+            else 'commerce.customer-context.portal-enrollment-transition.claim' end
+         left join commerce_customer_context.portal_enrollment_attempts t
+           on t.tenant_id = i.tenant_id and t.originator_action_invocation_id = i.action_invocation_id
+         left join commerce_customer_context.portal_enrollment_owner_operations o
+           on o.tenant_id = t.tenant_id and o.portal_enrollment_attempt_id = t.portal_enrollment_attempt_id
+          and o.transition_key = 'provider.account.create'
+        order by i.started_at, a.occurred_at`,
+      [world.tenantA, world.companyA],
+    )
+    .pipe(
+      Effect.match({
+        onFailure: () => 'Enrollment diagnostics unavailable',
+        onSuccess: (rows) => rows.map(({ diagnostic }) => diagnostic).join('; ') || 'No enrollment actions recorded',
+      }),
+    );
+
 /** Enrolls one Retail customer of the world's seller through the public path and returns what the owners made. */
 export const enrollRetailCustomer = Effect.fn('Enrollment.enrollRetailCustomer')(function* enrollRetailCustomer(
   world: World,
@@ -91,7 +125,8 @@ export const enrollRetailCustomer = Effect.fn('Enrollment.enrollRetailCustomer')
     origin: PORTAL_TRUSTED_ORIGIN,
     path: 'customer-enrollments',
   });
-  expect(started.status, started.text).toBe(201);
+  const diagnostic = started.status === 201 ? undefined : yield* startDiagnostic(world);
+  expect(started.status, diagnostic).toBe(201);
   const calls = [`POST customer-enrollments -> ${String(started.status)}`];
   const { attemptId } = Schema.decodeUnknownSync(EnrollmentSchema)(JSON.parse(started.text));
 

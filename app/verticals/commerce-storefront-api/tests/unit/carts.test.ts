@@ -432,7 +432,6 @@ describe('GET /storefront/v1/carts/current', () => {
           '/reads/admit-purchase-candidate',
           '/reads/admit-purchase-candidate',
           '/reads/quantity-preparation',
-          '/reads/quantity-preparation',
           '/reads/commerce-quantity-resolution',
           '/reads/issue-purchase-eligibility',
           '/reads/current-availability',
@@ -604,7 +603,6 @@ describe('POST /storefront/v1/carts/current/lines', () => {
         '/reads/issue-purchase-purpose-context',
         // The holder's display context, every owner's first hop for the exact candidate, then the Cart verifies them.
         '/reads/storefront-purchasing-context',
-        '/reads/quantity-preparation',
         '/reads/quantity-preparation',
         '/reads/commerce-quantity-resolution',
         '/reads/issue-purchase-eligibility',
@@ -1289,6 +1287,8 @@ const addBody = (key: string, extra: Record<string, string | null> = {}) =>
 /** What stops at which owner: the calls made up to and including that owner, and nothing after it. */
 const stops = [
   { call: 'quantity-preparation', name: 'Catalog', script: { catalog: 'NOT_READY' } },
+  { call: 'quantity-preparation', name: 'Catalog (missing answer)', script: { catalog: 'SHORT' } },
+  { call: 'quantity-preparation', name: 'Catalog (reversed purposes)', script: { catalog: 'REVERSED' } },
   { call: 'issue-purchase-eligibility', name: 'Assortment', script: { assortment: 'INDETERMINATE' } },
   { call: 'issue-purchase-eligibility', name: 'Assortment (refused context)', script: { assortment: 'REJECTED' } },
   { call: 'current-availability', name: 'Availability', script: { availability: 'NO_EVIDENCE' } },
@@ -1340,7 +1340,6 @@ describe('the owner composition of a Cart change', () => {
           '/reads/admit-purchase-candidate',
           '/reads/admit-purchase-candidate',
           '/reads/quantity-preparation',
-          '/reads/quantity-preparation',
           '/reads/commerce-quantity-resolution',
           '/reads/issue-purchase-eligibility',
           '/reads/current-availability',
@@ -1376,7 +1375,6 @@ describe('the owner composition of a Cart change', () => {
           'commerce-cart:workload',
           'commerce-cart:customer',
           'commerce-customer-context:customer',
-          'catalog:workload',
           'catalog:workload',
           'commerce-customer-context:workload',
           'assortment:workload',
@@ -1557,8 +1555,7 @@ describe('the owner composition of a Cart change', () => {
       yield* wire.send(addBody('fresh-1'));
       const audiences = audiencesOf(wire.delegations);
       for (const owner of ['assortment', 'availability', 'pricing', 'catalog']) {
-        // Catalog is asked twice an add: for the Cart's own purpose and for the PRICING purpose Pricing is decided on.
-        expect(audiences.filter((entry) => entry === `${owner}:workload`)).toHaveLength(owner === 'catalog' ? 4 : 2);
+        expect(audiences.filter((entry) => entry === `${owner}:workload`)).toHaveLength(2);
         // Only the admitting owners get the customer's own credential, once per request, for the admission.
         expect(audiences.filter((entry) => entry === `${owner}:customer`)).toHaveLength(
           ADMITTING_OWNERS.includes(owner) ? 2 : 0,
@@ -1588,8 +1585,7 @@ describe('the owner composition of a Cart change', () => {
           ).toHaveLength(1);
         }
         expect(audiences.filter((entry) => entry === 'catalog:customer')).toHaveLength(0);
-        // Catalog is asked twice an add: for the Cart's own purpose and for the PRICING purpose Pricing is decided on.
-        expect(audiences.filter((entry) => entry === 'catalog:workload')).toHaveLength(2);
+        expect(audiences.filter((entry) => entry === 'catalog:workload')).toHaveLength(1);
         expect(customerCredentialOwners(audiences, true)).toStrictEqual([
           'assortment',
           'availability',
@@ -1722,7 +1718,7 @@ describe('the owner composition of a Cart change', () => {
         const answer = yield* wire.send(addBody('first-hops-1'));
         expect(answer.status, answer.text).toBe(200);
         const catalog = wire.calls.find(({ pathname }) => pathname.endsWith('quantity-preparation'));
-        expect(catalog?.body).toMatchObject({ purpose: 'CART_VALIDATION' });
+        expect(catalog?.body).toMatchObject({ items: [{ purpose: 'CART_VALIDATION' }, { purpose: 'PRICING' }] });
         // Pricing's Catalog equivalence accepts only the Quantity handoffs Catalog issued for the PRICING purpose.
         const priced = wire.calls.find(({ pathname }) => pathname.endsWith('/reads/purchase-purpose-pricing'));
         const pricedPurposes = Schema.decodeUnknownSync(
@@ -1821,9 +1817,12 @@ describe('the owner composition of a Cart change', () => {
         const wire = yield* cartWire(owners({ cart: packagedCart }));
         yield* wire.send({ channel: 'B2C', method: 'GET', path: `/carts/current?${queryOf}` });
         const catalog = wire.calls.find(({ pathname }) => pathname.endsWith('quantity-preparation'));
+        const selection = { packageOption: { optionRef: { resourceId: packageRef.resourceId } } };
         expect(catalog?.body).toMatchObject({
-          purpose: 'CART_VALIDATION',
-          selection: { packageOption: { optionRef: { resourceId: packageRef.resourceId } } },
+          items: [
+            { purpose: 'CART_VALIDATION', selection },
+            { purpose: 'PRICING', selection },
+          ],
         });
         const assortment = wire.calls.find(({ pathname }) => pathname.endsWith('/reads/issue-purchase-eligibility'));
         expect(assortment?.body).toMatchObject({
@@ -2143,8 +2142,7 @@ describe('POST /storefront/v1/carts/current/choices', () => {
         expect(answer.etag).toBe('"4"');
         // A candidate that holds a Voucher is priced for its goods, TAX states the GROSS basis of those terms, and Pricing is
         // asked again with the Voucher and that evidence; TAX's Tax is then asked for the terms that carry the discount.
-        expect(order(wire.calls).slice(-12)).toStrictEqual([
-          '/reads/quantity-preparation',
+        expect(order(wire.calls).slice(-11)).toStrictEqual([
           '/reads/quantity-preparation',
           '/reads/commerce-quantity-resolution',
           '/reads/issue-purchase-eligibility',
@@ -2857,7 +2855,6 @@ describe('POST /storefront/v1/carts/current/transfer', () => {
           '/reads/admit-purchase-candidate',
           '/reads/admit-purchase-candidate',
           '/reads/quantity-preparation',
-          '/reads/quantity-preparation',
           '/reads/commerce-quantity-resolution',
           '/reads/issue-purchase-eligibility',
           '/reads/current-availability',
@@ -3117,7 +3114,6 @@ describe('POST /storefront/v1/carts/current/repeat-order', () => {
           '/reads/admit-purchase-candidate',
           '/reads/admit-purchase-candidate',
           '/reads/admit-purchase-candidate',
-          '/reads/quantity-preparation',
           '/reads/quantity-preparation',
           '/reads/commerce-quantity-resolution',
           '/reads/issue-purchase-eligibility',

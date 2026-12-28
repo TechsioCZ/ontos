@@ -77,6 +77,7 @@ export const makeHandoff = (
   world: Pick<OwnerWorld, 'tenantId' | 'unitRef'>,
   selection: CatalogSelection,
   amount: string,
+  purpose: 'CART_VALIDATION' | 'PRICING' = 'PRICING',
 ) => {
   const { productRef, variantRef } = selection;
   const catalogSelection = { productRef, variantRef };
@@ -112,7 +113,7 @@ export const makeHandoff = (
         source: 'CATALOG_OWNER_CURRENT_READ',
         variant: { resourceRef: variantRef, revision: 2 },
       },
-      purpose: 'PRICING',
+      purpose,
       selection: catalogSelection,
       status: 'VALID',
       validUntil: FAR,
@@ -377,7 +378,8 @@ export const scriptedOwners = (
         }),
       );
     },
-    catalog: (request) => ok(makeHandoff(world, request.selection, request.amount)),
+    catalog: ({ items }) =>
+      ok({ items: items.map(({ amount, purpose, selection }) => makeHandoff(world, selection, amount, purpose)) }),
     context: (verifyRequest) => {
       const how = mode('context');
       if (how === 'UNAVAILABLE') {

@@ -32,12 +32,13 @@ import {
   ModuleEntrypointGatewayLive,
   ModuleStateGateLive,
   OperationalScopeResolverLive,
+  TenantIntentLoaderLive,
 } from '@app/core-runtime/actions/runtime-wiring';
 import {
   AccessDecisionGate,
   AccessDecisionLive,
   AccessDecisionLog,
-  AccessIntent,
+  AccessIntentLive,
   AccessPrincipalKindSourceLive,
   AccessWorkloadBindingSourceLive,
   DecisionCheck,
@@ -49,7 +50,7 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { ensureApprovedTestCatalog } from './support/approved-test-catalog.mts';
 import { accessCatalogOwnerPin } from '../../packages/core-runtime/src/access/catalog/approval.ts';
-import { AccessScopeIdSchema, PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
+import { PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import {
   preserveSystemPrincipalContextTrust,
   readVerifiedGatewayWorkload,
@@ -61,7 +62,7 @@ import {
   staffAuthenticationNamespaceRegistryLayer,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
-import { inertAccessEnforcementPorts, makeTestOperationalScopeAccess } from '@app/core-runtime/testing/access-gate';
+import { makeTestOperationalScopeAccess } from '@app/core-runtime/testing/access-gate';
 import { makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/gateway-scope-grant';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makePublishedApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
@@ -324,27 +325,9 @@ const connectAs = Effect.fn('OwnerAdmission.connectAs')(function* connectAs(
   return yield* connect(target.href);
 });
 
-const scopeOnlyIntent = Layer.succeed(AccessIntent, {
-  authorityFor: (scope) => ({
-    ...inertAccessEnforcementPorts().intent.authorityFor(scope),
-    readScope: ({ holders }) => {
-      const tenantId = TenantIdSchema.make(scope.tenantId);
-      return Effect.succeed(
-        Option.some({
-          deadlines: [],
-          holderDeadlines: holders.map((holder) => ({ deadlines: [], holder })),
-          scope: { _tag: 'TenantContext' as const, tenantId },
-          scopeId: AccessScopeIdSchema.make(randomUUID()),
-          tenantId,
-        }),
-      );
-    },
-  }),
-});
-
 /** Core's real access decision over the PostgreSQL principal kinds and workload bindings; consulting the grant engine fails. */
 const accessPorts = Layer.mergeAll(
-  scopeOnlyIntent,
+  AccessIntentLive.pipe(Layer.provide(TenantIntentLoaderLive)),
   Layer.succeed(AccessDecisionLog, { record: () => Effect.void, recordAll: () => Effect.void }),
   Layer.succeed(LegalEntityCandidates, { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) }),
   Layer.succeed(DecisionCheck, {

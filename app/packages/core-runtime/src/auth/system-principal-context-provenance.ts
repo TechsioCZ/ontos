@@ -33,6 +33,8 @@ const redeemedGatewayProvenance = Object.freeze({ kind: 'redeemed_gateway' });
 export interface GatewayScopeAssertion {
   readonly assertion: Redacted.Redacted;
   readonly audience: string;
+  /** Signed source for a nested evidence Read only. Never substitutes for the caller's own company authority. */
+  readonly prerequisiteRoute?: RegisteredGatewayRouteScope | undefined;
 }
 
 /**
@@ -333,6 +335,7 @@ export interface VerifiedStorefrontSearchRead {
 const GatewayScopeAssertionSchema = Schema.Struct({
   assertion: Schema.Redacted(Schema.String),
   audience: Schema.String.check(Schema.isMinLength(1)),
+  prerequisiteRoute: Schema.optionalKey(RegisteredGatewayRouteScopeSchema),
 });
 const VerifiedGatewayActorSchema = Schema.Struct({
   appId: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('GatewayActorAppId')),
@@ -576,6 +579,34 @@ const freezeRegisteredGatewayRouteScope = (routeScope: RegisteredGatewayRouteSco
   return Object.freeze(snapshot);
 };
 
+const freezeGatewayScopeAssertion = (
+  scopeAssertion: GatewayScopeAssertion | undefined,
+  context: TrustedPrincipalContext,
+  actor: VerifiedGatewayActor | undefined,
+  workload: RegisteredGatewayWorkload | undefined,
+  routeScope: RegisteredGatewayRouteScope | undefined,
+): GatewayScopeAssertion | undefined => {
+  if (scopeAssertion === undefined) {
+    return undefined;
+  }
+  const { assertion, audience, prerequisiteRoute: prerequisite } = scopeAssertion;
+  if (prerequisite === undefined) {
+    return Object.freeze({ assertion, audience });
+  }
+  if (
+    actor === undefined ||
+    actor.principalId === context.principalId ||
+    routeScope !== undefined ||
+    prerequisite.nativeReadReceiver !== undefined ||
+    prerequisite.legalEntityId === undefined ||
+    prerequisite.operations.length !== 1 ||
+    !routeScopeMatchesPrincipal(prerequisite, context, undefined, workload)
+  ) {
+    return failProvenanceInvariant('An evidence prerequisite requires the exact delegated API principal and company');
+  }
+  return Object.freeze({ assertion, audience, prerequisiteRoute: freezeRegisteredGatewayRouteScope(prerequisite) });
+};
+
 /**
  * Marks a context only after an audience-bound gateway assertion has been verified and redeemed. The
  * optional scope assertion is the redeemed token a trusted database scope is established from.
@@ -644,10 +675,7 @@ export const trustVerifiedGatewayPrincipalContext = <Context extends TrustedPrin
     originalAdmissionCustody,
     privacyDispatch: freezeFiniteGatewayMetadata(privacyDispatch),
     routeScope: freezeRegisteredGatewayRouteScope(routeScope),
-    scopeAssertion:
-      scopeAssertion === undefined
-        ? undefined
-        : Object.freeze({ assertion: scopeAssertion.assertion, audience: scopeAssertion.audience }),
+    scopeAssertion: freezeGatewayScopeAssertion(scopeAssertion, context, actor, workload, routeScope),
     workload: workload === undefined ? undefined : freezeRegisteredGatewayWorkload(workload),
   });
   return Object.freeze(

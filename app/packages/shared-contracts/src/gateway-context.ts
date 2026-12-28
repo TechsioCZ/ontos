@@ -268,8 +268,7 @@ const storefrontSearchReadHolds = (claims: {
     claims.principal.legalEntityId !== undefined &&
     claims.principal.trustedStorefrontId !== undefined);
 
-/** Version 3 names the subject in `sub`/`principal` and the calling module in `act`. */
-export const GatewayContextV3ClaimsSchema = Schema.Struct({
+const delegatedClaims = Schema.Struct({
   act: GatewayActorClaimSchema,
   aud: GatewayAudienceSchema,
   compositionRevision,
@@ -278,14 +277,44 @@ export const GatewayContextV3ClaimsSchema = Schema.Struct({
   iss: nonEmptyString,
   jti: uuid,
   principal: GatewayTrustedPrincipalContextSchema,
+  /** A prerequisite of the selected Membership intake, not company authority for the connector. */
+  membershipAdmission: Schema.optionalKey(RegisteredGatewayRouteScopeSchema),
   /** A storefront search read assertion (`STOREFRONT_SEARCH_READ_USE`); only Shell's delegation of one sets it. */
   readUse: Schema.optionalKey(Schema.Literal(STOREFRONT_SEARCH_READ_USE)),
   sub: uuid,
   targetBuildMarker,
   ver: Schema.Literal(DELEGATED_GATEWAY_ASSERTION_VERSION),
-}).check(
+});
+
+const membershipAdmissionHolds = (claims: typeof delegatedClaims.Type): boolean =>
+  claims.membershipAdmission === undefined ||
+  (claims.act.appId === 'symmy-integration' &&
+    claims.aud === 'privacy' &&
+    claims.readUse === undefined &&
+    claims.principal.authMethod === 'api_key' &&
+    claims.principal.legalEntityId !== undefined &&
+    claims.principal.legalEntityId === claims.membershipAdmission.legalEntityId &&
+    claims.principal.principalId === claims.membershipAdmission.principalId &&
+    claims.principal.tenantId === claims.membershipAdmission.tenantId &&
+    claims.membershipAdmission.nativeReadReceiver === undefined &&
+    claims.membershipAdmission.routeKey === 'customerGroupCustomersBatch' &&
+    claims.membershipAdmission.routeCode !== undefined &&
+    claims.membershipAdmission.operations.length === 1 &&
+    claims.membershipAdmission.operations[0]?.entrypointKey === 'privacy.core.admit-source-processing-subjects' &&
+    claims.membershipAdmission.operations[0].schemaVersion === '1');
+
+/** Version 3 names the subject in `sub`/`principal` and the calling module in `act`. */
+export const GatewayContextV3ClaimsSchema = delegatedClaims.check(
   Schema.makeFilter((claims) => [
     ...(delegatedLifetimeHolds(claims) ? [] : [{ issue: EXACT_LIFETIME_ISSUE, path: ['exp'] }]),
+    ...(membershipAdmissionHolds(claims)
+      ? []
+      : [
+          {
+            issue: 'Membership admission requires its original integration, company and Privacy Action',
+            path: ['membershipAdmission'],
+          },
+        ]),
     ...(storefrontSearchReadHolds(claims)
       ? []
       : [

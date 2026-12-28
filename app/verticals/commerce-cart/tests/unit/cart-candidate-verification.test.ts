@@ -262,6 +262,31 @@ it.effect(
     }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
+it.effect('asks one CART_VALIDATION question and accepts only one Catalog answer', () =>
+  Effect.gen(function* independentPreparation() {
+    const invalid = { reason: 'SELECTION_INVALID', status: 'INVALID' } as const;
+    for (const items of [[invalid], [], [invalid, invalid]]) {
+      const questions: Parameters<CandidateOwnerCalls['catalog']>[0][] = [];
+      const answer = yield* verifyPurchaseCandidate({
+        calls: {
+          ...callsWith(contextCalls(holder)),
+          catalog: (batch) => {
+            questions.push(batch);
+            return Effect.succeed({ _tag: 'Ok', value: { items } });
+          },
+        },
+        key,
+        request: request({ additions: [addition], kind: 'ADD' }),
+        state,
+      });
+      expect(questions).toEqual([
+        { items: [{ amount: '2', purpose: 'CART_VALIDATION', selection: addition.selection }] },
+      ]);
+      expect(answer).toEqual({ owner: 'CATALOG', status: items.length === 1 ? 'REJECTED' : 'UNVERIFIABLE' });
+    }
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
 it.effect('seals no receipt for an addition while an owner without a verification Read gives no answer', () =>
   Effect.gen(function* additionNeedsEveryOwner() {
     const answer = yield* verifyPurchaseCandidate({

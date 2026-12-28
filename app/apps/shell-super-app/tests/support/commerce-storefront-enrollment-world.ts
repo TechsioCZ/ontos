@@ -8,7 +8,7 @@ import { coreIdentityGrant, sqlOf } from './commerce-storefront-customer.ts';
 /*
  * What the composed world adds when its customers enroll through the owners' own public flow (E29 #1998, lane w93): the
  * service credential Customer Context presents to Core's identity API, the operator's grants of that credential, the
- * realm's questions it may be asked, and the process settings of the two transports the flow needs (`COMMERCE_CORE_IDENTITY_*`
+ * realm's questions it may be asked, and the process settings of the two transports the flow needs (`COMMERCE_CORE_IDENTITY_BASE_URL`, `COMMERCE_TENANT_CREDENTIALS`
  * and the realm's mail, `RESEND_API_URL`, which the suite captures).
  */
 
@@ -86,7 +86,10 @@ export const enrollmentEnvironment = (
   option === undefined || client === undefined
     ? {}
     : {
-        COMMERCE_CORE_IDENTITY_API_KEY: client.secret,
         COMMERCE_CORE_IDENTITY_BASE_URL: coreIdentityBaseUrl,
+        // Only this Tenant enrolls. The identity workload holds no Party authority: those calls use module delegation.
+        COMMERCE_TENANT_CREDENTIALS: JSON.stringify({
+          [client.tenantId]: { coreIdentityApiKey: client.secret, gatewayApiKey: client.secret },
+        }),
         NODE_EXTRA_CA_CERTS: option.mailCertificateFile,
       };

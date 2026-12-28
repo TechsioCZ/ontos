@@ -4,6 +4,7 @@ import { OperationContextUnavailable, requireModuleOperation } from '@app/core-r
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import {
   readVerifiedGatewayRecovery,
+  readVerifiedGatewayScopeAssertion,
   readVerifiedGatewayRouteScope,
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
@@ -65,7 +66,11 @@ export const profileSubjectDelegation = Effect.fn('Privacy.profileSubjectDelegat
   );
   const recovery = readVerifiedGatewayRecovery(scope);
   let subject: GatewayDelegationSubject;
-  if (readVerifiedGatewayRouteScope(scope)?.nativeReadReceiver !== undefined) {
+  if (
+    readVerifiedGatewayRouteScope(scope)?.nativeReadReceiver !== undefined ||
+    (requirement === 'privacy.core.requirement.admit-profile-subject' &&
+      readVerifiedGatewayScopeAssertion(scope)?.prerequisiteRoute !== undefined)
+  ) {
     subject = {
       _tag: 'NativeRouteRead',
       operationRequirementKey: requirement,

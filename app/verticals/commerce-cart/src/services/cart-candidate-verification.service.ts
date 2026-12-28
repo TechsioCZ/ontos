@@ -102,10 +102,12 @@ export interface CandidateOwnerCalls {
     request: VerifyCartAvailabilityEvidenceRequest,
   ) => Effect.Effect<CallOutcome<VerifyCartAvailabilityEvidenceResponse>>;
   readonly catalog: (request: {
-    readonly amount: string;
-    readonly purpose: 'CART_VALIDATION';
-    readonly selection: CatalogSelection;
-  }) => Effect.Effect<CallOutcome<CatalogQuantityHandoff>>;
+    readonly items: readonly {
+      readonly amount: string;
+      readonly purpose: 'CART_VALIDATION';
+      readonly selection: CatalogSelection;
+    }[];
+  }) => Effect.Effect<CallOutcome<{ readonly items: readonly CatalogQuantityHandoff[] }>>;
   readonly context: (
     request: VerifyPurchasePurposeContextRequest,
   ) => Effect.Effect<CallOutcome<VerifyPurchasePurposeContextResponse>>;
@@ -363,11 +365,11 @@ export const verifyingOwnerPorts = (
     readonly selection: CatalogSelection;
   }) {
     const { amount, selection } = request;
-    const outcome = yield* calls.catalog({ amount, purpose: 'CART_VALIDATION', selection });
-    const handoff = callAnswer(outcome);
-    const answer: CatalogPreparationAnswer = Option.isSome(handoff)
-      ? catalogPreparationOf(handoff.value)
-      : { status: 'UNAVAILABLE' };
+    const outcome = yield* calls.catalog({ items: [{ amount, purpose: 'CART_VALIDATION', selection }] });
+    const batch = callAnswer(outcome);
+    const handoff = Option.isSome(batch) && batch.value.items.length === 1 ? batch.value.items[0] : undefined;
+    const answer: CatalogPreparationAnswer =
+      handoff === undefined ? { status: 'UNAVAILABLE' } : catalogPreparationOf(handoff);
     preparations.set(yield* catalogEntryKey(amount, selection), answer);
     return answer;
   });

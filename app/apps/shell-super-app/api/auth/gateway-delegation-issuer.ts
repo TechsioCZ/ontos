@@ -1,4 +1,5 @@
-import { admitAssertionSubject } from './gateway-assertion-evidence.ts';
+import { admitAssertionSubject, readVerifiedGatewayAssertion } from './gateway-assertion-evidence.ts';
+import type { VerifiedGatewayAssertion } from './gateway-assertion-evidence.ts';
 import { admitRegisteredGatewayRecovery } from './gateway-recovery-evidence.ts';
 import {
   RegisteredGatewayWorkloadSchema,
@@ -59,6 +60,7 @@ import {
   issueOrganizationGovernanceReadGatewayContextAssertion,
   issueOrganizationProcessingReadGatewayContextAssertion,
   issueNativeRouteReadGatewayContextAssertion,
+  issueMembershipAdmissionAssertion,
   issueStorefrontSearchReadGatewayContextAssertion,
 } from './gateway-issuer.ts';
 import { admitNativeRouteRead, readAdmittedNativeRouteRead } from './gateway-native-route-read.ts';
@@ -158,6 +160,7 @@ interface AdmittedSubject {
   readonly sourceKey: string;
   /** The signed-in requester's own token window (kept exactly), or undefined for a fresh window. */
   readonly sourceValidity?: { readonly expiresAt: number; readonly issuedAt: number } | undefined;
+  readonly verifiedAssertion?: VerifiedGatewayAssertion;
 }
 
 /**
@@ -360,6 +363,19 @@ const isStorefrontSearchRead = (
   principal.legalEntityId !== undefined &&
   principal.trustedStorefrontId !== undefined;
 
+const selectedMembershipPrerequisite = (
+  actor: GatewayActorClaim,
+  payload: GatewayDelegationRequestPayload,
+  subject: AdmittedSubject,
+): VerifiedGatewayAssertion | undefined =>
+  payload.legalEntityScope === 'subject' &&
+  actor.appId === 'symmy-integration' &&
+  payload.audience === 'privacy' &&
+  subject.verifiedAssertion !== undefined &&
+  readVerifiedGatewayAssertion(subject.verifiedAssertion)?.routeScope?.routeKey === 'customerGroupCustomersBatch'
+    ? subject.verifiedAssertion
+    : undefined;
+
 /** The steps after the subject is admitted: scope, module states, replay ledger and issuance. */
 const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function* issueForSubject(
   input: {
@@ -463,6 +479,10 @@ const issueForSubject = Effect.fn('GatewayDelegation.issueForSubject')(function*
     sourceJti: subject.sourceKey,
   });
 
+  const membership = selectedMembershipPrerequisite(actor, payload, subject);
+  if (membership !== undefined) {
+    return yield* issueMembershipAdmissionAssertion(actor, membership);
+  }
   const issuer = yield* GatewayIssuer;
   return yield* issuer.issue({
     actor,

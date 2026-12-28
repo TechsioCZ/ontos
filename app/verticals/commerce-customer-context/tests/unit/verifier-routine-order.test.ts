@@ -72,8 +72,10 @@ const compareTriggers = (actual: readonly string[]): boolean =>
     JSON.parse(executeDeclarations(`sameStrings(${JSON.stringify(actual)}, EXPECTED_TRIGGER_NAMES)`)),
   );
 
-it('requires 49 distinct native Commerce triggers in catalog order', () => {
-  expect(expectedTriggers).toHaveLength(49);
+it('requires 50 distinct native Commerce triggers in catalog order', () => {
+  expect(expectedTriggers).toHaveLength(50);
+  expect(expectedTriggers).toContain('ccc_consent_receipts_append_only');
+  expect(expectedTriggers).toContain('ccc_purchase_candidate_evidence_append_only');
   expect(new Set(expectedTriggers).size).toBe(expectedTriggers.length);
   expect(expectedTriggers).toEqual(EffectArray.sort(expectedTriggers, Order.String));
   expect(expectedTriggers).not.toContain('symmy_demo_group_membership_route');

@@ -489,6 +489,42 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
       }
       const admit = yield* profileSubjectDelegation(scope, target, 'privacy.core.requirement.admit-profile-subject');
       expect(Predicate.isTagged(admit.subject, 'Assertion')).toBe(true);
+      const membershipScope = trustVerifiedGatewayPrincipalContext(
+        { ...scope },
+        'e'.repeat(64),
+        {
+          assertion: Redacted.make('fixture'),
+          audience: 'privacy',
+          prerequisiteRoute: {
+            ...ids,
+            ...selectedGroup,
+            operations: [{ entrypointKey: 'privacy.core.admit-source-processing-subjects', schemaVersion: '1' }],
+            routeId: '10000000-0000-4000-8000-000000000009',
+            routeRevision: '1',
+            sourceRouteId: routeRef,
+            sourceRouteRevision: '1',
+          },
+        },
+        { appId: 'symmy-integration', buildMarker: 'fixture', principalId: receiverId },
+      );
+      const prerequisite = yield* profileSubjectDelegation(
+        membershipScope,
+        target,
+        'privacy.core.requirement.admit-profile-subject',
+      );
+      expect(Predicate.isTagged(prerequisite.subject, 'NativeRouteRead')).toBe(true);
+      const { _tag: _admitTag, ...admissionBinding } = prerequisite.subject;
+      expect(admissionBinding).toEqual({
+        operationRequirementKey: 'privacy.core.requirement.admit-profile-subject',
+        requestHash: computeCanonicalValueHash(prerequisite.request),
+        scope: membershipScope,
+      });
+      const copy = yield* profileSubjectDelegation(
+        { ...membershipScope },
+        target,
+        'privacy.core.requirement.admit-profile-subject',
+      );
+      expect(Predicate.isTagged(copy.subject, 'Assertion')).toBe(true);
       const registered = yield* profileSubjectDelegation(worker('commerce-customer-context'), target, requirement);
       expect(Predicate.isTagged(registered.subject, 'RegisteredAssertion')).toBe(true);
       const organization = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({

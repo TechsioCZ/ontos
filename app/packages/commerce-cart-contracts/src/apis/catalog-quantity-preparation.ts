@@ -3,6 +3,12 @@ import { CatalogQuantityHandoffSchema } from '@app/catalog-selection-contracts/c
 import { moduleOperation } from '@app/core-runtime/sdk';
 import { Schema } from 'effect';
 
+const question = Schema.Struct({
+  amount: Schema.String.check(Schema.isMaxLength(1000)),
+  purpose: Schema.Literal('CART_VALIDATION'),
+  selection: CatalogSelectionSchema,
+});
+
 /** Catalog's Quantity Preparation, as the Cart asks for it: the CART_VALIDATION purpose, nothing else. */
 export const catalogQuantityPreparationOperation = moduleOperation({
   kind: 'read',
@@ -10,12 +16,12 @@ export const catalogQuantityPreparationOperation = moduleOperation({
   provider: {
     entrypointKey: 'commerce.catalog.api.quantity-preparation',
     moduleId: 'commerce.catalog',
-    schemaVersion: '1',
+    schemaVersion: '2',
   },
   request: Schema.Struct({
-    amount: Schema.String.check(Schema.isMaxLength(1000)),
-    purpose: Schema.Literal('CART_VALIDATION'),
-    selection: CatalogSelectionSchema,
+    items: Schema.Array(question).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
   }),
-  response: CatalogQuantityHandoffSchema,
+  response: Schema.Struct({
+    items: Schema.Array(CatalogQuantityHandoffSchema).check(Schema.isMinLength(1), Schema.isMaxLength(30)),
+  }),
 });

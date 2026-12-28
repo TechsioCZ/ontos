@@ -946,7 +946,9 @@ export const acquireDelegatedGatewayContext = Effect.fn('GatewayDelegation.acqui
         Effect.fn('GatewayDelegation.checkNativeReadRequirement')(function* checkNativeReadRequirement(
           subject: Extract<GatewayDelegationSubject, { readonly _tag: 'NativeRouteRead' }>,
         ) {
-          const route = readVerifiedGatewayRouteScope(subject.scope);
+          const route =
+            readVerifiedGatewayRouteScope(subject.scope) ??
+            readVerifiedGatewayScopeAssertion(subject.scope)?.prerequisiteRoute;
           const fact = yield* readModuleOperationRequirement(subject.operationRequirementKey, subject.scope).pipe(
             Effect.mapError(
               (cause) =>

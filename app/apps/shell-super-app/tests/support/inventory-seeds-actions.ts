@@ -6,13 +6,8 @@ import { OwnerActionFailure, capabilitiesOf, ownerActionRaw, resourceIdOf } from
 import type { OwnerActionStaff } from './owner-actions.ts';
 
 /*
- * Inventory's stock of the composed world, written by Inventory's own Actions as the Tenant's staff (E29 #1906, lane w95),
- * the way `owner-seeds.ts` does for the other owners. The Customer Configuration selects an EXTERNAL Business System as its one
- * Inventory Backend (`stockCorrectionCapability: SUPPORTED`), because that is the only backend whose ON_HAND quantity an
- * operator can state through a public Action: the source's absolute figure is imported as an assertion and then
- * applied to the Position by `correct-stock-position`. The OntOS WMS owner evidence that Action also accepts has no
- * writer in the tree (`stock-correction-source-evidence-repository.ts` only reads), so an `ontos_wms` Position
- * cannot be given a quantity by an Action.
+ * Staff can record an opening count for an OntOS WMS Position. Inventory writes its own evidence and applies the
+ * correction atomically. An initial ERP observation belongs to an enrolled source, never to the staff API key.
  *
  * NOT written by an Action: Stock Sharing Eligibility. `establish-stock-sharing-eligibility` answers 503 because no
  * Commerce scope validator exists in a deployed Inventory (`StockSharingCommerceScopeValidator` has only Inventory's own
@@ -32,10 +27,7 @@ const REGISTER = 'register-stock-item';
 const BIND = 'establish-catalog-to-stock-binding';
 const LOCATE = 'create-stock-location';
 const POSITION = 'establish-stock-position';
-const CORRELATE = 'establish-external-stock-correlation';
-const IMPORT = 'import-source-assertion';
-const CORRECT = 'correct-stock-position';
-const REASON = { code: 'E29_WORLD_SEED', reference: 'E29 composed world seed' } as const;
+const COUNT = 'record-opening-count';
 const uuid = () => globalThis.crypto.randomUUID();
 
 type Body = typeof Schema.JsonObject.Type;
@@ -46,7 +38,6 @@ const ConfigurationIdSchema = Schema.String.check(Schema.isUUID()).pipe(
 const SelectedSchema = Schema.Struct({
   configuration: Schema.Struct({
     configurationId: ConfigurationIdSchema,
-    selectedAt: Schema.toEncoded(Schema.DateTimeUtcFromString),
   }),
   outcome: Schema.String,
 });
@@ -54,7 +45,6 @@ const LocationSchema = Schema.Struct({ stockLocation: Schema.Struct({ ref: Schem
 const StockItemSchema = Schema.Struct({ stockItem: Schema.Struct({ stockItemRef: Schema.Json }) });
 const PositionSchema = Schema.Struct({ stockPosition: Schema.Struct({ ref: Schema.Json, revision: Schema.Number }) });
 const CorrectedSchema = Schema.Struct({ outcome: Schema.String });
-const ACCEPTED = /"status":"ACCEPTED"/u;
 const CODE = /"code":"(?<code>[^"]+)"/u;
 
 const unreadable = (label: string) => () =>
@@ -64,11 +54,11 @@ const read = <S extends Schema.Decoder<unknown>>(schema: S, value: Schema.Json, 
 const refused = (label: string, outcome: string) => new OwnerActionFailure({ reason: `${label} answered ${outcome}` });
 
 /** The Inventory Actions this seed calls, to name in the staff's role. */
-export const inventorySeedActions = [SELECT, REGISTER, BIND, LOCATE, POSITION, CORRELATE, IMPORT, CORRECT].map(
+export const inventorySeedActions = [SELECT, REGISTER, BIND, LOCATE, POSITION, COUNT].map(
   (slug) => `${MODULE}/${slug}` as const,
 );
 
-/** The staff Principal's role for the Inventory Actions, in the Tenant context (all eight forbid a Legal Entity). */
+/** The staff Principal's role for the Inventory Actions, in the Tenant context (all six forbid a Legal Entity). */
 export const assignInventoryStaffRole = (accessCase: AccessAdminCase) =>
   accessCase.assignRole({ capabilityKeys: capabilitiesOf(accessCase, inventorySeedActions), persona: 'member' });
 
@@ -92,7 +82,6 @@ const stockByActions = Effect.fn('InventorySeeds.stockByActions')(function* stoc
   input: InventoryStockInput,
 ) {
   const { customerConfigurationId, tenantId, unitId } = input;
-  const issuer = { backendId: 'e29-world-erp', backendKind: 'external_business_system' } as const;
   // Inventory's own answer in full: its refusals name the reason that the shared helper's 1500 characters cut off.
   const call = Effect.fn('InventorySeeds.call')(function* call(action: string, body: Body) {
     const answer = yield* ownerActionRaw(staff, { action, body, module: UNIT });
@@ -118,9 +107,9 @@ const stockByActions = Effect.fn('InventorySeeds.stockByActions')(function* stoc
     authorizationTargetRef: ref(BACKEND_TYPE, uuid()),
     customerConfigurationId,
     selection: {
-      backend: issuer.backendKind,
-      backendId: issuer.backendId,
-      exactReservationCapability: 'UNSUPPORTED',
+      backend: 'ontos_wms',
+      backendId: 'e29-world-warehouse',
+      exactReservationCapability: 'SUPPORTED',
       stockCorrectionCapability: 'SUPPORTED',
     },
   });
@@ -129,33 +118,14 @@ const stockByActions = Effect.fn('InventorySeeds.stockByActions')(function* stoc
     return yield* refused(SELECT, outcome);
   }
   const unitRef = catalogRef(UNIT_TYPE, unitId);
-  const key = (identifierKind: 'ITEM' | 'LOCATION', externalValue: string) => ({
-    customerConfigurationId,
-    externalScope: 'e29-world:main',
-    externalValue,
-    identifierKind,
-    issuer,
-    namespace: 'e29-world-stock',
-    tenantId,
-  });
-  const correlate = (externalKey: ReturnType<typeof key>, target: Body) =>
-    call(CORRELATE, {
-      correlationRef: ref('commerce.inventory.external-stock-correlation', uuid()),
-      effectiveFrom: configuration.selectedAt,
-      externalKey,
-      ownerEvidenceRef: `e29-world-stock:${externalKey.identifierKind}:${externalKey.externalValue}`,
-      target,
-    });
-
   const created = yield* call(LOCATE, {
     displayName: 'E29 world warehouse',
     operationalScope: { _tag: 'PHYSICAL_SITE', physicalSiteKeys: ['e29-world-site:main'] },
   });
   const locationRef = (yield* read(LocationSchema, created, LOCATE)).stockLocation.ref;
-  yield* correlate(key('LOCATION', 'WH-MAIN'), { _tag: 'STOCK_LOCATION', ref: locationRef });
 
   const positionIds: string[] = [];
-  for (const [index, variant] of input.variants.entries()) {
+  for (const variant of input.variants) {
     const exactSelectionMeaning = { id: `catalog-variant:${variant.variantId}`, kind: 'PRODUCT_VARIANT' } as const;
     const registered = yield* call(REGISTER, { exactSelectionMeaning, unitRef });
     const { stockItem } = registered;
@@ -177,59 +147,27 @@ const stockByActions = Effect.fn('InventorySeeds.stockByActions')(function* stoc
       scope: { customerConfigurationId, stockItemRef, stockLocationRef: locationRef, unitRef },
     });
     const { stockPosition } = yield* read(PositionSchema, established, POSITION);
-    const itemKey = key('ITEM', `SKU-${index}-${variant.variantId}`);
-    yield* correlate(itemKey, { _tag: 'STOCK_ITEM', ref: stockItemRef });
-
-    // The source states the absolute ON_HAND; Inventory accepts it as an assertion of the selected backend and the
-    // operator then applies it to the Position as a Stock Correction. The quantity never travels in a Position Action.
-    const observedAt = DateTime.formatIso(yield* DateTime.now);
-    const assertionId = uuid();
-    const imported = yield* call(IMPORT, {
-      authorizationTargetRef: stockPosition.ref,
-      items: [
-        {
-          assertionId,
-          businessObservedAt: observedAt,
-          coverage: [],
-          customerConfigurationId,
-          factMeaning: 'ABSOLUTE_PHYSICAL_ON_HAND',
-          issuer,
-          itemExternalKey: itemKey,
-          locationExternalKey: key('LOCATION', 'WH-MAIN'),
-          orderingEvidence: { _tag: 'SOURCE_REVISION', revision: '1' },
-          ownerEvidenceRef: `e29-world-stock:snapshot:${variant.variantId}`,
-          positionRef: stockPosition.ref,
-          quantity: { amount: variant.onHand, unitRef },
-          receivedAt: observedAt,
-          sourceReference: `e29-world-stock:snapshot:${variant.variantId}`,
-        },
-      ],
-    });
-    const outcomes = JSON.stringify(imported);
-    if (!ACCEPTED.test(outcomes)) {
-      return yield* refused(IMPORT, outcomes);
-    }
-    const corrected = yield* call(CORRECT, {
-      correctionId: uuid(),
+    const counted = yield* call(COUNT, {
+      countId: uuid(),
+      countReference: `e29-world-stock:opening:${variant.variantId}`,
       customerConfigurationId,
-      evidence: { _tag: 'EXTERNAL_SOURCE_ASSERTION', sourceAssertionId: assertionId },
       expectedPositionRevision: stockPosition.revision,
+      observedAt: DateTime.formatIso(yield* DateTime.now),
       positionRef: stockPosition.ref,
-      reason: REASON,
+      quantity: { amount: variant.onHand, unitRef },
+      stockItemRef,
+      stockLocationRef: locationRef,
     });
-    const correction = yield* read(CorrectedSchema, corrected, CORRECT);
+    const correction = yield* read(CorrectedSchema, counted, COUNT);
     if (correction.outcome !== 'APPLIED') {
-      return yield* refused(CORRECT, correction.outcome);
+      return yield* refused(COUNT, correction.outcome);
     }
     positionIds.push(yield* resourceIdOf(stockPosition.ref, 'the Position'));
   }
   return { configurationId: configuration.configurationId, positionIds };
 });
 
-/**
- * One external Inventory Backend and, per Variant, its Stock Item, binding, Location, Position, the source's item and location
- * keys and its accepted ON_HAND, all by Inventory's Actions. Returns the backend configuration and the Position ids.
- */
+/** One warehouse and, per Variant, its bound Stock Item, Position and opening count, all by Inventory Actions. */
 export const seedInventoryStockByActions = Effect.fn('InventorySeeds.stock')(function* seedInventoryStockByActions(
   world: Pick<World, 'accessCase' | 'staff'>,
   input: InventoryStockInput,

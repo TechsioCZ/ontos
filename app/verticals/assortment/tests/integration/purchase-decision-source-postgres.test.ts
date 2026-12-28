@@ -1,16 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import { DateTime, Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
-import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
-import {
-  makeTestDatabaseFromClient,
-  testDatabaseClients,
-} from '../../../../packages/core-runtime/tests/support/database.ts';
+import { assortmentRequestTransactions, assortmentDatabases } from '../support/guest-visibility-fixture.ts';
 import { CreateClosedAssortmentBoundaryPayloadSchema } from '../../shared/actions/boundary-administration.ts';
 import {
   CreateApplicabilityBindingPayloadSchema,
@@ -133,18 +127,10 @@ const requestFor = (subject: typeof retail, variant: typeof variantRef) =>
 it.live('decides PURCHASE over the real decision sets, stores and re-verifies its evidence, and isolates tenants', () =>
   Effect.scoped(
     Effect.gen(function* purchaseSourcePostgres() {
-      const { admin: adminClient } = yield* testDatabaseClients;
-      const ownerDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
-      const runScoped = <Value, Failure>(
-        operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure>,
-        as: OperationalScope = scope,
-      ) =>
-        ownerDatabase.transaction((transaction) =>
-          Effect.gen(function* scopedOperation() {
-            const scoped = yield* installOperationalScope(transaction, as, defineDatabaseIdentityEnrollment([]));
-            return yield* operation(scoped);
-          }),
-        );
+      const databases = yield* assortmentDatabases;
+      const { legalEntityId: _seller, ...ruleScope } = scope;
+      const writeRule = assortmentRequestTransactions(databases, ruleScope);
+      const runScoped = assortmentRequestTransactions(databases, scope);
       const evaluate = (subject: typeof retail, variant: typeof variantRef) =>
         runScoped((transaction) =>
           assortmentDecisionEvaluationForScope(transaction, scope, owners()).evaluatePurchase(
@@ -162,8 +148,8 @@ it.live('decides PURCHASE over the real decision sets, stores and re-verifies it
         selector: { kind: 'VARIANT', variantRef },
         stableCode: `purchase-source.allow.${tenantId}`,
       });
-      const created = yield* runScoped((transaction) =>
-        assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+      const created = yield* writeRule((transaction) =>
+        assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
           ...allowRule,
           actionInvocationId: randomUUID(),
           actorPrincipalId: principalId,
@@ -200,7 +186,10 @@ it.live('decides PURCHASE over the real decision sets, stores and re-verifies it
       }
       const evidenceId = first.decisionEvidence.evidenceRef.resourceId;
       const answerOf = (id: string, as: OperationalScope = scope) =>
-        runScoped((transaction) => assortmentPurchaseEvidenceAnswerForScope(transaction, as, owners())(id), as);
+        assortmentRequestTransactions(
+          databases,
+          as,
+        )((transaction) => assortmentPurchaseEvidenceAnswerForScope(transaction, as, owners())(id));
       expect(yield* answerOf(evidenceId)).toMatchObject({
         currentness: 'CURRENT',
         outcome: 'ELIGIBLE',
@@ -209,7 +198,12 @@ it.live('decides PURCHASE over the real decision sets, stores and re-verifies it
       });
 
       // Another tenant never reads this evidence.
-      const foreign = { ...scope, tenantId: randomUUID() } satisfies OperationalScope;
+      const foreign = {
+        ...scope,
+        legalEntityId: randomUUID(),
+        principalId: randomUUID(),
+        tenantId: randomUUID(),
+      } satisfies OperationalScope;
       expect(Result.isFailure(yield* Effect.result(answerOf(evidenceId, foreign)))).toBe(true);
       // Without the owners' evidence nothing is stated CURRENT.
       const failClosed = yield* Effect.result(
@@ -226,8 +220,8 @@ it.live('decides PURCHASE over the real decision sets, stores and re-verifies it
         selector: { kind: 'VARIANT', variantRef },
         stableCode: `purchase-source.deny.${tenantId}`,
       });
-      const denied = yield* runScoped((transaction) =>
-        assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+      const denied = yield* writeRule((transaction) =>
+        assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
           ...denyRule,
           actionInvocationId: randomUUID(),
           actorPrincipalId: principalId,

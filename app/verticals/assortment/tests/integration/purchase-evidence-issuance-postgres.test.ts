@@ -18,20 +18,14 @@ import { AssortmentPurchaseEvidenceRefSchema } from '@app/assortment-contracts/p
 import { TransactionAborted } from '@app/core-runtime/sdk';
 import type { ForeignOwnerReaders } from '../../src/services/purchase-owner-snapshot.ts';
 
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
-import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
-import {
-  makeTestDatabaseFromClient,
-  testDatabaseClients,
-} from '../../../../packages/core-runtime/tests/support/database.ts';
-import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { assortmentRequestTransactions, assortmentDatabases } from '../support/guest-visibility-fixture.ts';
+import type { GuestVisibilityDatabases } from '../support/guest-visibility-fixture.ts';
 import {
   CreateApplicabilityBindingPayloadSchema,
   CreateRulePayloadSchema,
@@ -250,26 +244,21 @@ const readers = (state: { classificationRevision: string; selectionKnown: boolea
   resolveSetComposition: () => Effect.fail(cannotVerify()),
 });
 
-const inTransactionOf =
-  (ownerDatabase: TestDatabaseFromClient<typeof coreRelations>, transactionScope: OperationalScope) =>
-  <Value, Failure>(body: (services: PurchaseEvidenceTransaction) => Effect.Effect<Value, Failure>) =>
-    ownerDatabase
-      .transaction((transaction) =>
-        installOperationalScope(transaction, transactionScope, defineDatabaseIdentityEnrollment([])).pipe(
-          Effect.flatMap((installed) => body({ scope: transactionScope, transaction: installed })),
-        ),
-      )
-      .pipe(Effect.mapError(() => new TransactionAborted({ reason: 'database_unavailable' })));
+const inTransactionOf = (databases: GuestVisibilityDatabases, transactionScope: OperationalScope) => {
+  const run = assortmentRequestTransactions(databases, { ...transactionScope });
+  return <Value, Failure>(body: (services: PurchaseEvidenceTransaction) => Effect.Effect<Value, Failure>) =>
+    run((transaction) => body({ scope: transactionScope, transaction })).pipe(
+      Effect.mapError(() => new TransactionAborted({ reason: 'database_unavailable' })),
+    );
+};
 
 const flowThrough = () =>
   Effect.scoped(
     Effect.gen(function* issueAndVerify() {
-      const clients = yield* testDatabaseClients;
-      const ownerDatabase = yield* makeTestDatabaseFromClient(clients.admin, coreRelations);
-      const inTransaction = inTransactionOf(ownerDatabase, scope);
-      const runScoped = <Value, Failure>(
-        operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure>,
-      ) => inTransaction(({ transaction }) => operation(transaction));
+      const databases = yield* assortmentDatabases;
+      const { legalEntityId: _seller, trustedStorefrontId: _storefront, ...ruleScope } = scope;
+      const writeRule = assortmentRequestTransactions(databases, ruleScope);
+      const runScoped = assortmentRequestTransactions(databases, scope);
       const context = { current: ContextState.make('VERIFIED') };
       const owners = { classificationRevision: 'assignments:1;hierarchy:1', selectionKnown: true };
       const contextReads = { count: 0 };
@@ -278,7 +267,7 @@ const flowThrough = () =>
         return verifierFor(context)(...asked);
       };
       const ports = (overrides: Partial<PurchaseEvidencePorts> = {}): PurchaseEvidencePorts => ({
-        inTransaction: inTransactionOf(ownerDatabase, workloadScope),
+        inTransaction: inTransactionOf(databases, workloadScope),
         readers: readers(owners),
         scope: workloadScope,
         verifyContext,
@@ -307,8 +296,8 @@ const flowThrough = () =>
         selector: { kind: 'VARIANT', variantRef },
         stableCode: `purchase-evidence.allow.${tenantId}`,
       });
-      const created = yield* runScoped((transaction) =>
-        assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+      const created = yield* writeRule((transaction) =>
+        assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
           ...allowRule,
           actionInvocationId: randomUUID(),
           actorPrincipalId: principalId,
@@ -368,7 +357,7 @@ const flowThrough = () =>
       // A customer's own session is refused before the context is read, even for the holder's own claim.
       const readsBefore = contextReads.count;
       const sessionPorts = {
-        inTransaction: inTransactionOf(ownerDatabase, customerSessionScope),
+        inTransaction: inTransactionOf(databases, customerSessionScope),
         scope: customerSessionScope,
       };
       expect(yield* issue(retailClaim, sessionPorts)).toEqual({ reason: 'CONTEXT_MISMATCH', status: 'REJECTED' });
@@ -402,9 +391,10 @@ const flowThrough = () =>
       const foreignScope = {
         ...scope,
         legalEntityId: randomUUID(),
+        principalId: randomUUID(),
         tenantId: foreignTenant,
       } satisfies OperationalScope;
-      const foreignInTransaction = inTransactionOf(ownerDatabase, foreignScope);
+      const foreignInTransaction = inTransactionOf(databases, foreignScope);
       const otherTenantClaim = Schema.decodeUnknownSync(PurchasePurposeContextRequestSchema)({
         ...retailClaim,
         scope: { ...retailClaim.scope, sellingLegalEntityId: foreignScope.legalEntityId, tenantId: foreignTenant },
@@ -501,8 +491,8 @@ const flowThrough = () =>
         selector: { kind: 'VARIANT', variantRef },
         stableCode: `purchase-evidence.deny.${tenantId}`,
       });
-      const denied = yield* runScoped((transaction) =>
-        assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+      const denied = yield* writeRule((transaction) =>
+        assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
           ...denyRule,
           actionInvocationId: randomUUID(),
           actorPrincipalId: principalId,
@@ -538,8 +528,8 @@ const flowThrough = () =>
         selector: { kind: 'VARIANT', variantRef: otherVariantRef },
         stableCode: `purchase-evidence.deny-other.${tenantId}`,
       });
-      const otherCreated = yield* runScoped((transaction) =>
-        assortmentPolicyPersistenceForScope(transaction, scope).createRule({
+      const otherCreated = yield* writeRule((transaction) =>
+        assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
           ...otherDeny,
           actionInvocationId: randomUUID(),
           actorPrincipalId: principalId,

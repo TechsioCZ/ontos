@@ -99,7 +99,11 @@ it.effect('Core admits only the storefront edge relaying its enrolled workload',
       const scope = yield* scopeOf({ ...owner, caller });
       const company = yield* Schema.decodeUnknownEffect(LegalEntityIdSchema)(scope.legalEntityId);
       const gate = makeAccessDecisionService({
-        authorityFor: intent.authorityFor,
+        authorityFor: (requestScope) => ({
+          ...intent.authorityFor(requestScope),
+          readCompanyOwnership: ({ legalEntityId, tenantId }) =>
+            Effect.succeed(tenantId === owner.tenantId && legalEntityId === company),
+        }),
         check,
         decisionLog,
         legalEntities: candidates,

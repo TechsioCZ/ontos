@@ -811,13 +811,8 @@ export const seedPurchasableByActions = Effect.fn('OwnerSeeds.purchasable')(func
     tenantId,
     variants: [{ amount: options.amount ?? '100', productId, unitId, variantId }],
   });
-  // SUBSTITUTED (inventory stock): Inventory's Actions can set a Position up (`select-inventory-backend`,
-  // `register-stock-item`, `establish-catalog-to-stock-binding`, `create-stock-location`, `establish-stock-position`,
-  // `establish-external-stock-correlation`, `import-source-assertion` all answered 200 for an external backend), but no
-  // public operation yields a quantity Availability can buy against: the OntOS WMS owner evidence of
-  // `correct-stock-position` has no Action, `establish-stock-sharing-eligibility` answers 503 (no Commerce scope validator
-  // provider in a deployed Inventory), and the external-backend Position read back INDETERMINATE (CONFLICT, UNKNOWN,
-  // REUSABLE_QUANTITY_UNPROVEN). The stock stays Inventory's own fixture.
+  // This general seed uses Inventory's fixture. The dedicated stock journey exercises the native WMS opening
+  // count and substitutes only the sharing relation (see `inventory-seeds-actions.ts`).
   yield* seedStock(world.accessCase, {
     legalEntityId,
     marketId,

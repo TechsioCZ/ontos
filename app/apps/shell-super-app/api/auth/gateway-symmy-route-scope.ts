@@ -167,7 +167,7 @@ const selectNativeReadReceiver = Effect.fn('GatewayNativeEvidence.selectNativeRe
 
 /** The intake handoff uses the same current native enrollment proof, never an invocation-shaped substitute. */
 export const selectSymmyIntakePrivacyReceiver = Effect.fn('SymmyRouteScope.selectIntakePrivacyReceiver')(
-  function* selectIntakePrivacyReceiver(proof: SymmyRouteScopeProof) {
+  function* selectIntakePrivacyReceiver(proof: SymmyRouteScopeProof, membershipProfile?: true) {
     const facts = yield* proofFacts(proof);
     if (
       facts.sourcePurpose !== 'admit' ||
@@ -175,7 +175,26 @@ export const selectSymmyIntakePrivacyReceiver = Effect.fn('SymmyRouteScope.selec
     ) {
       return yield* delegationForbidden('symmy_route_not_admitted')();
     }
-    return yield* selectNativeReadReceiver(facts, yield* readSymmyRouteScope(proof), symmyIntakeReadWorkload);
+    const route = yield* readSymmyRouteScope(proof);
+    const privacy = yield* selectNativeReadReceiver(facts, route, symmyIntakeReadWorkload);
+    if (membershipProfile !== true) {
+      return privacy;
+    }
+    if (
+      facts.routeKey !== 'customerGroupCustomersBatch' ||
+      facts.routeCode === undefined ||
+      route.legalEntityId === undefined
+    ) {
+      return yield* delegationForbidden('symmy_route_not_admitted')();
+    }
+    const receiver = yield* selectNativeReadReceiver(facts, route, 'commerce.customer-context.source-profile-proof');
+    if (
+      privacy.originalWorkloadKey !== receiver.originalWorkloadKey ||
+      privacy.originalWorkloadBindingIncarnation !== receiver.originalWorkloadBindingIncarnation
+    ) {
+      return yield* delegationForbidden('workload_binding_not_active')();
+    }
+    return receiver;
   },
 );
 /**

@@ -168,9 +168,8 @@ const anotherMarketAndAVoucherSeededByActions = withAccessAdminCase((accessCase:
 /*
  * The Inventory stock written by Inventory's own Actions (E29 #1906, lane w95): the same purchasable Product as above, but its stock
  * is no SQL fixture. The world's other facts are called exactly as `seedPurchasableByActions` does, minus its SQL stock,
- * and `seedInventoryStockByActions` selects the Customer Configuration's external backend, registers the Stock Item, binds
- * it to the Variant, creates the Location and the Position, correlates the source's keys, imports the source's ON_HAND
- * and applies it with `correct-stock-position`. Availability then answers from those owners' facts alone.
+ * and `seedInventoryStockByActions` selects OntOS WMS, registers the Stock Item, binds it to the Variant, creates
+ * the Location and Position, and records the warehouse opening count. Availability reads Inventory's applied count.
  */
 const guestBuysAProductWhoseStockInventoryActionsWrote = withAccessAdminCase((accessCase: AccessAdminCase) =>
   Effect.scoped(
@@ -243,14 +242,22 @@ const guestBuysAProductWhoseStockInventoryActionsWrote = withAccessAdminCase((ac
       // Every Inventory fact but the sharing relation is Inventory's own Action invocation of the staff Principal, and no
       // Reservation was made by the Availability decision.
       const staffPrincipalId = (yield* accessCase.scopeFor('member')).principalId;
-      const [actions] = yield* accessCase.admin
-        .unsafe<{ readonly total: number }>(
-          `select count(distinct action_key)::int as total from core.action_invocations
-           where principal_id = '${staffPrincipalId}' and action_key like 'commerce.inventory.%'`,
+      const actions = yield* accessCase.admin
+        .unsafe<{ readonly action_key: string }>(
+          `select action_key from core.action_invocations
+           where principal_id = '${staffPrincipalId}' and action_key like 'commerce.inventory.%' and status = 'succeeded'
+           order by action_key`,
         )
         .pipe(Effect.orDie);
-      expect(actions?.total ?? 0).toBe(8);
-      // The quantity is the source's, applied by `correct-stock-position`: CURRENT, exactly the 5 the source stated.
+      expect(actions.map(({ action_key }) => action_key)).toEqual([
+        'commerce.inventory.create-stock-location',
+        'commerce.inventory.establish-catalog-to-stock-binding',
+        'commerce.inventory.establish-stock-position',
+        'commerce.inventory.record-opening-count',
+        'commerce.inventory.register-stock-item',
+        'commerce.inventory.select-inventory-backend',
+      ]);
+      // Inventory has applied the warehouse count to the Position, not just recorded evidence.
       const [position] = yield* accessCase.admin
         .unsafe<{ readonly amount: string; readonly state: string }>(
           `select on_hand_state as state, trim_scale(on_hand_amount)::text as amount from inventory.stock_positions`,

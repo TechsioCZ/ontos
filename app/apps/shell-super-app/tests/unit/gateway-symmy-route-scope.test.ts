@@ -15,6 +15,7 @@ import { AccessDecisionGate, makeAccessDecisionService } from '@app/core-runtime
 import {
   preserveSystemPrincipalContextTrust,
   readVerifiedGatewayRouteScope,
+  readVerifiedGatewayScopeAssertion,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { inertAccessEnforcementPorts } from '@app/core-runtime/testing/access-gate';
@@ -45,6 +46,7 @@ import {
   issueRouteScopedGatewayContextAssertion,
   issueNativeReadRouteScopedGatewayContextAssertion,
   issueNativeRouteReadGatewayContextAssertion,
+  issueMembershipAdmissionAssertion,
   makeGatewayIssuerLayer,
   issueSymmyRouteScopeAssertion,
 } from '../../api/auth/gateway-issuer.ts';
@@ -449,6 +451,7 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
           [
             'party.registry.source-read',
             'commerce.customer-context.source-read',
+            'commerce.customer-context.source-profile-proof',
             'commerce.customer-context.customer-export',
             'party.registry.customer-export',
             'pricing.price-group-catalog.source-read',
@@ -571,6 +574,14 @@ it.effect(
         buildMarker: 'native-route-build',
         moduleId: 'privacy.core',
       });
+      const admission = 'privacy.core.admit-source-processing-subjects';
+      const profile = 'commerce.customer-context.api.source-profile-subject';
+      const profileRequirement = 'privacy.core.requirement.admit-profile-subject';
+      const commerce = makeModuleContractFixture({
+        appId: 'commerce-customer-context',
+        buildMarker: 'native-route-build',
+        moduleId: 'commerce.customer-context',
+      });
       const snapshot = yield* makeCompositionSnapshot([
         {
           ...symmy,
@@ -608,6 +619,13 @@ it.effect(
                   key: requirementKey,
                   provider: { entrypointKey: privacyRead, moduleId: 'privacy.core', schemaVersion: '2' },
                 },
+                {
+                  condition: 'integration.symmy.condition.personal-customer-source-intake',
+                  entrypointKey: intakeAction,
+                  evidence: ['integration.symmy.evidence.qualified-customer-source'],
+                  key: 'integration.symmy.requirement.customer-intake-subject-admission',
+                  provider: { entrypointKey: admission, moduleId: 'privacy.core', schemaVersion: '1' },
+                },
               ],
               schemaVersion: '1',
             },
@@ -619,6 +637,27 @@ it.effect(
             ...privacy.manifest,
             publicSurface: {
               ...privacy.manifest.publicSurface,
+              actions: [
+                {
+                  accessWorkload: {
+                    reason: 'Source integration',
+                    workloads: ['privacy.core.source-processing-intake'],
+                  },
+                  actionKey: admission,
+                  auditProfile: 'standard',
+                  entrypoint: defineTenantModuleEntrypoint({
+                    access: 'write',
+                    authorization: { kind: 'protected' },
+                    entrypointKey: admission,
+                    moduleKey: 'privacy.core',
+                    role: 'action',
+                  }),
+                  idempotency: 'required',
+                  legalEntityScope: 'required',
+                  owningModuleId: 'privacy.core',
+                  schemaVersion: '1',
+                },
+              ],
               api: [{ key: 'privacy.core.api.processing', operationKeys: ['eligibility.execute'] }],
               operationContracts: [
                 {
@@ -632,6 +671,44 @@ it.effect(
                   }),
                   operationKey: 'eligibility.execute',
                   schemaVersion: '2',
+                },
+              ],
+            },
+            requirements: {
+              coreCapabilities: [],
+              intrinsic: [],
+              operations: [
+                {
+                  condition: 'privacy.core.condition.current-person',
+                  entrypointKey: admission,
+                  evidence: ['privacy.core.evidence.current-person'],
+                  key: profileRequirement,
+                  provider: { entrypointKey: profile, moduleId: 'commerce.customer-context', schemaVersion: '1' },
+                },
+              ],
+              schemaVersion: '1',
+            },
+          },
+        },
+        {
+          ...commerce,
+          manifest: {
+            ...commerce.manifest,
+            publicSurface: {
+              ...commerce.manifest.publicSurface,
+              api: [{ key: 'commerce.customer-context.api.source', operationKeys: ['profile.execute'] }],
+              operationContracts: [
+                {
+                  apiKey: 'commerce.customer-context.api.source',
+                  entrypoint: defineTenantModuleEntrypoint({
+                    access: 'read',
+                    authorization: { kind: 'protected' },
+                    entrypointKey: profile,
+                    moduleKey: 'commerce.customer-context',
+                    role: 'api',
+                  }),
+                  operationKey: 'profile.execute',
+                  schemaVersion: '1',
                 },
               ],
             },
@@ -765,6 +842,138 @@ it.effect(
             { ...input, binding: { ...binding, sourceBuildMarker: 'stale-source-build' } },
           ]) {
             expect(yield* admitNativeRouteRead(invalid).pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
+          }
+          if (routeKey === 'customersBatch') {
+            expect(yield* issueMembershipAdmissionAssertion(actor, input.source).pipe(Effect.flip)).toMatchObject({
+              stage: 'principal',
+            });
+          } else {
+            const delegated = yield* issueMembershipAdmissionAssertion(actor, input.source);
+            const delegatedClaims = yield* decodeSupportedGatewayContextClaims(decodeJwt(delegated.token));
+            if (delegatedClaims.ver !== 3 || delegatedClaims.membershipAdmission === undefined) {
+              throw new Error('Expected the signed Membership prerequisite');
+            }
+            const route = delegatedClaims.membershipAdmission;
+            expect(
+              yield* issueGatewayContextAssertion({
+                actor,
+                audience: 'privacy',
+                compositionRevision: snapshot.composition.revision,
+                membershipAdmission: route,
+                principal: delegatedClaims.principal,
+              }).pipe(Effect.flip),
+            ).toMatchObject({ stage: 'principal' });
+            for (const altered of [
+              { ...delegatedClaims, aud: 'party-registry' },
+              { ...delegatedClaims, act: { ...actor, appId: 'commerce-customer-context' } },
+              { ...delegatedClaims, membershipAdmission: { ...route, legalEntityId: actor.principalId } },
+              { ...delegatedClaims, membershipAdmission: { ...route, routeKey: 'customersBatch' } },
+              {
+                ...delegatedClaims,
+                membershipAdmission: { ...route, operations: [{ entrypointKey: privacyRead, schemaVersion: '2' }] },
+              },
+            ]) {
+              expect(yield* Effect.isFailure(decodeSupportedGatewayContextClaims(altered))).toBe(true);
+            }
+            const admitted = yield* bindGatewayPrincipalVerifier('privacy', privacy.deployment)
+              .verifyAndRedeem(Redacted.make(`Bearer ${delegated.token}`), {
+                currentTimeSeconds: Effect.succeed(1_700_000_001),
+                environment: {
+                  ONTOS_GATEWAY_ISSUER: 'https://shell.test',
+                  ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
+                    keys: [{ ...publicJwk, alg: 'EdDSA', kid: 'route-test', use: 'sig' }],
+                  }),
+                },
+                redemption: { consume: () => Effect.void },
+              })
+              .pipe(Effect.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))));
+            expect(admitted).toMatchObject({ ...principal, legalEntityId });
+            expect(readVerifiedGatewayRouteScope(admitted)).toBeUndefined();
+            expect(readVerifiedGatewayScopeAssertion(admitted)?.prerequisiteRoute).toMatchObject({
+              operations: [{ entrypointKey: admission, schemaVersion: '1' }],
+              routeCode,
+              routeKey,
+            });
+            const privacyBinding = Schema.decodeUnknownSync(GatewayModuleBindingSchema)({
+              ...binding,
+              providerKeyId: 'privacy-module-key',
+              registeredWorkloads: [
+                {
+                  audience: 'commerce-customer-context',
+                  declarationKey: 'commerce.customer-context.source-profile-subject.read',
+                  entrypointKey: profile,
+                  jobKey: 'integration.symmy.execute-symmy-job',
+                  legalEntityScope: 'required',
+                  schemaVersion: '1',
+                  sourceWorkloadKey: 'privacy.core.source-processing-check',
+                  workloadKey: 'commerce.customer-context.source-profile-proof',
+                },
+              ],
+              sourceAppId: 'privacy',
+            });
+            const proofInput = {
+              assertion: Redacted.make(delegated.token),
+              binding: privacyBinding,
+              currentDate: new Date(1_700_000_001_000),
+              now: 1_700_000_001,
+              requestedCompositionRevision: snapshot.composition.revision,
+            };
+            expect(yield* admitAssertionSubject(proofInput).pipe(Effect.flip)).toMatchObject({
+              reason: 'subject_assertion_finite',
+            });
+            const privacySource = yield* admitAssertionSubject({ ...proofInput, nativeRouteRead: true });
+            const profileInput = {
+              ...input,
+              actor: Schema.decodeUnknownSync(GatewayActorClaimSchema)({
+                ...actor,
+                appId: 'privacy',
+                principalId: '60000000-0000-4000-8000-000000000005',
+              }),
+              audience: 'commerce-customer-context',
+              binding: privacyBinding,
+              operationRequirementKey: profileRequirement,
+              requestHash: 'c'.repeat(64),
+              source: privacySource.verifiedAssertion,
+            };
+            const answer = yield* issueNativeRouteReadGatewayContextAssertion(
+              yield* admitNativeRouteRead(profileInput),
+            );
+            const proof = yield* decodeSupportedGatewayContextClaims(decodeJwt(answer.token));
+            expect(proof).toMatchObject({
+              act: profileInput.actor,
+              aud: profileInput.audience,
+              exp: claims.exp,
+              iat: claims.iat,
+              principal: {
+                authMethod: 'system',
+                principalId: nativeTestReceiverPrincipal(receiver, 'commerce.customer-context.source-profile-proof'),
+              },
+              routeScope: {
+                nativeReadReceiver: {
+                  originalPrincipalId: principal.principalId,
+                  requestHash: profileInput.requestHash,
+                  workloadKey: 'commerce.customer-context.source-profile-proof',
+                },
+                operations: [{ entrypointKey: profile, schemaVersion: '1' }],
+                routeCode,
+                routeKey,
+              },
+              ver: DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION,
+            });
+            for (const refused of [
+              {
+                ...profileInput,
+                operationRequirementKey: 'privacy.core.requirement.source-processing-profile-subject',
+              },
+              { ...profileInput, source: input.source },
+              { ...profileInput, binding: { ...privacyBinding, registeredWorkloads: [] } },
+              { ...profileInput, audience: 'party-registry' },
+              { ...profileInput, actor },
+            ]) {
+              expect(yield* admitNativeRouteRead(refused).pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
+            }
+            current.nativeState.originalReadActive = false;
+            expect(yield* admitNativeRouteRead(profileInput).pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
           }
           const copied = Object.assign(Object.create(Object.getPrototypeOf(witness)), witness);
           expect(readAdmittedNativeRouteRead(copied)).toBeUndefined();

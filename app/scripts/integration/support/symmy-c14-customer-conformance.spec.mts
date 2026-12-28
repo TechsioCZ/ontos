@@ -467,13 +467,19 @@ const customerCalls = (owners: ReadonlyMap<string, OwnerRuntime>) => {
 
 const verifyMissingProfileReader = Effect.fn('SymmyC14Customer.verifyMissingProfileReader')(function* missingReader(
   input: PublicCustomersInput,
+  sourceRouteId: string,
 ) {
-  // The demo builds customer writes from the request, without a prior Commerce lookup. Exercise the reader on GET.
+  // GET runs as the native source-read receiver, not the connector. A writer may also read, so start with
+  // the previous writer still on the route and no explicit reader. Change only the writer for the control.
+  const { admin, legalEntityId, systemId, tenantId } = input;
   const before = yield* customerImportRows(input);
-  const response = yield* input.client.get(`${input.shell.baseUrl}/api/symmy/v1/admin/customers?limit=1`, {
+  const page = input.client.get(`${input.shell.baseUrl}/api/symmy/v1/admin/customers?limit=1`, {
     headers: input.headers,
   });
-  expect(response.status).toBe(403);
+  expect((yield* page).status).toBe(403);
+  yield* admin`update commerce_customer_context.customer_profile_source_routes set principal_id=${systemId}
+    where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and route_id=${sourceRouteId}`;
+  expect((yield* page).status).toBe(200);
   expect(yield* customerImportRows(input)).toEqual(before);
 });
 
@@ -957,8 +963,9 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     expect((yield* symmyRouteIdentityWorkloads(contracts, [person, pageRoute])).integration).toEqual(
       (yield* symmyRouteIdentityWorkloads(contracts, [both, pageRoute])).integration,
     );
+    const previousWriterId = yield* uuid;
     yield* admin`insert into commerce_customer_context.customer_profile_source_routes(tenant_id,legal_entity_id,route_id,route_revision,principal_id,issuer,namespace,record_type,mapping_revision,active)
-          values(${tenantId},${legalEntityId},${sourceRouteId},${internalCustomerSource.routeRevision},${systemId},${sourceIdentity.issuer},${sourceIdentity.namespace},${sourceIdentity.recordType},${internalCustomerSource.mappingVersion},true)`;
+          values(${tenantId},${legalEntityId},${sourceRouteId},${internalCustomerSource.routeRevision},${previousWriterId},${sourceIdentity.issuer},${sourceIdentity.namespace},${sourceIdentity.recordType},${internalCustomerSource.mappingVersion},true)`;
     // The Shell compares the saved addresses of an existing customer through the source's saved address route.
     yield* admin`insert into commerce_customer_context.saved_address_source_routes
           (tenant_id,legal_entity_id,route_ref,route_revision,principal_id,issuer,namespace,record_type,mapping_revision,active)
@@ -1082,8 +1089,8 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     expect(
       yield* admin`select principal_id,source_reader_principal_ids from commerce_customer_context.customer_profile_source_routes
         where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and route_id=${sourceRouteId} and active`,
-    ).toEqual([{ principal_id: systemId, source_reader_principal_ids: [] }]);
-    yield* verifyMissingProfileReader(publicInput);
+    ).toEqual([{ principal_id: previousWriterId, source_reader_principal_ids: [] }]);
+    yield* verifyMissingProfileReader(publicInput, sourceRouteId);
     const enrolledReader = yield* enrollCustomerProfileSourceReaderNativeFixture(readerEnrollment);
     expect(yield* enrollCustomerProfileSourceReaderNativeFixture(readerEnrollment)).toEqual(enrolledReader);
     yield* Effect.forEach(

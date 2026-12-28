@@ -308,7 +308,7 @@ it.effect(
         code: 'operation_not_published',
         detail: expect.stringContaining(`${admission}@1`),
       });
-      // The relayed requirement is shared by admission and CURRENT. Registered live/worker calls are separate.
+      // The integration carries intake authority; the native receiver runs the eligibility Read.
       const customer = symmyRouteInventoryOf('customersBatch');
       if (!Option.isOption(customer) || Option.isNone(customer)) {
         return yield* Effect.die('Missing customers inventory');
@@ -319,9 +319,19 @@ it.effect(
         enrolled: customer.value.operations.filter(({ caller }) => caller === 'integration'),
         inventory: customer.value,
       });
-      expect(relayed.bindings.filter(({ purpose }) => purpose === `${eligibility}@2`)).toHaveLength(1);
-      expect(relayed.bindings.filter(({ purpose }) => purpose === `${eligibility}@2`)).toMatchObject([
-        { workloads: ['privacy.core.source-processing-intake'] },
+      expect(relayed.bindings.filter(({ purpose }) => purpose === `${eligibility}@2`)).toEqual([
+        {
+          companyScoped: true,
+          identity: 'integration',
+          purpose: `${eligibility}@2`,
+          workloads: ['privacy.core.source-processing-intake'],
+        },
+        {
+          companyScoped: true,
+          identity: 'executor',
+          purpose: `${eligibility}@2`,
+          workloads: [subject],
+        },
       ]);
       const exportedReads = Option.getOrThrow(symmyRouteInventoryOf('adminCustomers')).operations.map(
         symmyOperationName,
