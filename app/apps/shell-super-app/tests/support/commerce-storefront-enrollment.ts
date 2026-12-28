@@ -13,8 +13,8 @@ import type { World } from './commerce-storefront-world.ts';
  * A Retail customer made by the owners' own public enrollment (E29 #1906, #1998; lane w93): `POST /customer-enrollments`
  * of the Commerce Storefront API (D24) starts Customer Context's enrollment, the portal realm creates the account and
  * mails its verification link, the shopper follows the link, and the owner's continuation runs Party Registry's candidate
- * submission, Customer Context's own Retail profile and its binding of the profile to the Principal, from which Core
- * assigns the portal roles. Nothing of those is written by the test.
+ * submission and customer enrollment, then Customer Context's Retail profile and its binding to the Principal, from
+ * which Core assigns the portal roles. None of those is written by the test.
  *
  * SUBSTITUTED, by SQL (owner Core identity, #337 / enrollment gap below): the Principal and its Principal Auth Binding of
  * the new account. Core's identity API refuses the continuation's reservation: the Shell's admission asks the portal realm
@@ -51,6 +51,7 @@ export const RETAIL_ENROLLMENT_OPERATIONS = [
   'commerce.customer-context commerce.customer-context.ensure-retail-customer-profile SUCCEEDED',
   'commerce.portal-auth provider.account.create SUCCEEDED',
   'party.registry party.candidate.submit SUCCEEDED',
+  'party.registry party.customer.enroll SUCCEEDED',
 ] as const;
 
 export interface EnrolledCustomer {
@@ -64,8 +65,6 @@ export interface EnrolledCustomer {
   /** The owner transitions of the Attempt, as `owner transition status`, sorted. */
   readonly operations: readonly string[];
   readonly password: string;
-  /** The customer's own Core binding of the portal account (written by SQL, see the note above). */
-  readonly portalAuthBindingId: ReturnType<typeof randomUUID>;
   readonly principalId: ReturnType<typeof randomUUID>;
   readonly profileId: typeof ResourceIdSchema.Type;
 }
@@ -218,8 +217,7 @@ export const enrollRetailCustomer = Effect.fn('Enrollment.enrollRetailCustomer')
 
   calls.push(...(yield* completeEnrollment(world, bearer, email, attemptId)));
 
-  // Every transition of the journey was made by its owner: the realm's account, Party Registry's Party, Customer Context's
-  // Retail profile and its binding.
+  // Require each owner transition exactly once, including the customer role after Party candidate submission.
   const operations = yield* world.accessCase.admin
     .unsafe<{ readonly owner: string; readonly status: string; readonly transition: string }>(
       `select owner_module_key as owner, status, transition_key as transition
@@ -242,17 +240,16 @@ export const enrollRetailCustomer = Effect.fn('Enrollment.enrollRetailCustomer')
     return yield* Effect.die('The owner bound no Retail profile to the enrolled Principal');
   }
   expect(facts.principal_id).toBe(principalId);
-  // The owner's binding row records the Auth Binding of the identity that ran the continuation (a service actor of the
-  // seller), not the customer's own portal binding written above; the owner's REVOKE and RECOVER routines compare against
-  // exactly the stored one. It must be an active Core binding of the Tenant and not the customer's.
+  // The continuation acts for the customer. The binding must name the verified target, not the service requester.
+  expect(facts.auth_binding_id).toBe(authBindingId);
   const [stored] = yield* world.accessCase.admin
     .unsafe<{ readonly principal_id: string; readonly status: string }>(
       `select principal_id, status from core.principal_auth_bindings
         where tenant_id = '${world.tenantA}' and principal_auth_binding_id = '${facts.auth_binding_id}'`,
     )
     .pipe(Effect.orDie);
+  expect(stored?.principal_id).toBe(principalId);
   expect(stored?.status).toBe('active');
-  expect(facts.auth_binding_id).not.toBe(authBindingId);
   return {
     attemptId,
     authBindingId: facts.auth_binding_id,
@@ -261,7 +258,6 @@ export const enrollRetailCustomer = Effect.fn('Enrollment.enrollRetailCustomer')
     email,
     operations: made,
     password: PORTAL_PASSWORD,
-    portalAuthBindingId: authBindingId,
     principalId,
     profileId: facts.profile_id,
   } satisfies EnrolledCustomer;
