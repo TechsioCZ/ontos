@@ -20,8 +20,9 @@ jq -e '
   ($proof.result == "success" or $proof.result == "skipped") and
   $plan.result == "success" and
   (($expected | keys | sort) == ($gates | sort)) and
-  (($needs | keys | sort) == (["queue-proof", "ci-plan", "workspace-source-contracts", "node-topology-proof"] + [$planned[][0]] + $gates | sort)) and
+  (($needs | keys | sort) == (["queue-proof", "ci-plan", "workspace-source-contracts", "whole-repo-typecheck", "node-topology-proof"] + [$planned[][0]] + $gates | sort)) and
   ($needs["workspace-source-contracts"].result == $expected["workspace-gate"]) and
+  ($needs["whole-repo-typecheck"].result == $expected["format-and-lint"]) and
   ($needs["node-topology-proof"].result == $expected["service-integration"]) and
   all($planned[]; . as [$job, $output] |
     ($plan.outputs[$output] | fromjson) as $rows |
