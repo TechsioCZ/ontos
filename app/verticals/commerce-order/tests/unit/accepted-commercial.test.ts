@@ -104,7 +104,6 @@ it('requires a current source and all affected occurrences even at a zero tariff
   const { delivery } = c;
   if (delivery === null || !('shippingSourceRef' in delivery.shipping.source)) {
     expect.fail('Expected a CURRENT delivery');
-    return;
   }
   const { shipping } = delivery;
   const { source } = delivery.shipping;
@@ -161,7 +160,6 @@ it('preserves a deferred definition and rejects substituted purchase values', ()
   const { resolution } = c.payment;
   if (!('definition' in resolution)) {
     expect.fail('Expected resolved terms');
-    return;
   }
   const semantics = {
     calculationRuleVersion: 2,
@@ -211,7 +209,6 @@ describe('Guest purchaser of the final TAX', () => {
       const guest = purchaseFor('GUEST');
       if (guest.buyer.kind !== 'GUEST') {
         expect.fail('Expected a Guest');
-        return;
       }
       const expected = yield* guestPurchaseRefOf({
         guestSessionRef: guest.buyer.guestId,
@@ -381,7 +378,6 @@ it('rejects cheaper goods with dearer shipping even when the payable stays the s
   const { delivery, pricing, purchaseValue } = c;
   if (delivery === null || !('shippingSourceRef' in delivery.shipping.source)) {
     expect.fail('Expected a CURRENT delivery');
-    return;
   }
   const { source } = delivery.shipping;
   const goods = (amount: string) => ({

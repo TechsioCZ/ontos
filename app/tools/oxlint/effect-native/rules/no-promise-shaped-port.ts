@@ -59,16 +59,16 @@ type AnyNode = ESTree.Node & { readonly parent?: ESTree.Node | null };
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    includeTests: boolean(record.includeTests, true),
-    includeTsx: boolean(record.includeTsx, true),
-    allowPaths: stringArray(record.allowPaths, DEFAULT_ALLOW_PATHS),
-    driverCallbacks: stringArray(record.driverCallbacks, DEFAULT_DRIVER_CALLBACKS),
-    allowNames: stringArray(record.allowNames, DEFAULT_ALLOW_NAMES),
-    effectModules: stringArray(record.effectModules, DEFAULT_EFFECT_MODULES),
-    promiseTypes: stringArray(record.promiseTypes, DEFAULT_PROMISE_TYPES),
-    includeFunctionDeclarations: boolean(record.includeFunctionDeclarations, true),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    includeTests: boolean(record['includeTests'], true),
+    includeTsx: boolean(record['includeTsx'], true),
+    allowPaths: stringArray(record['allowPaths'], DEFAULT_ALLOW_PATHS),
+    driverCallbacks: stringArray(record['driverCallbacks'], DEFAULT_DRIVER_CALLBACKS),
+    allowNames: stringArray(record['allowNames'], DEFAULT_ALLOW_NAMES),
+    effectModules: stringArray(record['effectModules'], DEFAULT_EFFECT_MODULES),
+    promiseTypes: stringArray(record['promiseTypes'], DEFAULT_PROMISE_TYPES),
+    includeFunctionDeclarations: boolean(record['includeFunctionDeclarations'], true),
   };
 }
 

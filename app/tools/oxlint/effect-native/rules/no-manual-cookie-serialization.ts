@@ -97,13 +97,13 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    paths: stringArray(record.paths, DEFAULT_PATHS),
-    allowPaths: stringArray(record.allowPaths, []),
-    exclude: stringArray(record.exclude, DEFAULT_EXCLUDE),
-    ignoreTestFiles: record.ignoreTestFiles !== false,
-    cookieNamespaces: stringArray(record.cookieNamespaces, DEFAULT_COOKIE_NAMESPACES),
-    flagCookieStringContracts: record.flagCookieStringContracts === true,
-    contractNames: stringArray(record.contractNames, DEFAULT_CONTRACT_NAMES),
+    paths: stringArray(record['paths'], DEFAULT_PATHS),
+    allowPaths: stringArray(record['allowPaths'], []),
+    exclude: stringArray(record['exclude'], DEFAULT_EXCLUDE),
+    ignoreTestFiles: record['ignoreTestFiles'] !== false,
+    cookieNamespaces: stringArray(record['cookieNamespaces'], DEFAULT_COOKIE_NAMESPACES),
+    flagCookieStringContracts: record['flagCookieStringContracts'] === true,
+    contractNames: stringArray(record['contractNames'], DEFAULT_CONTRACT_NAMES),
   };
 }
 

@@ -175,10 +175,10 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    allowPaths: stringArray(record.allowPaths, DEFAULT_ALLOW_PATHS),
-    codecMembers: stringArray(record.codecMembers, DEFAULT_CODEC_MEMBERS),
-    ignoreTestFiles: boolean(record.ignoreTestFiles, true),
-    jsonMembers: stringArray(record.jsonMembers, DEFAULT_JSON_MEMBERS),
+    allowPaths: stringArray(record['allowPaths'], DEFAULT_ALLOW_PATHS),
+    codecMembers: stringArray(record['codecMembers'], DEFAULT_CODEC_MEMBERS),
+    ignoreTestFiles: boolean(record['ignoreTestFiles'], true),
+    jsonMembers: stringArray(record['jsonMembers'], DEFAULT_JSON_MEMBERS),
   };
 }
 
@@ -443,6 +443,7 @@ export const rule = defineRule({
       // Only actual Effect pipe, with the codec immediately following the schema.
       if (node.arguments.length < 2 || !isEffectPipe(node.callee)) return;
       const [subject, next] = node.arguments;
+      if (subject === undefined || next === undefined) return;
       if (subject.type === 'SpreadElement' || next.type === 'SpreadElement') return;
       const codec = schemaReference(next);
       const shape = describe(subject);
@@ -521,7 +522,7 @@ export const rule = defineRule({
 
     const returnedValue = (node: ESTree.Node | null | undefined): ESTree.Node | null => {
       if (node?.type === 'ReturnStatement') return node.argument;
-      if (node?.type !== 'BlockStatement' || node.body.length !== 1 || node.body[0].type !== 'ReturnStatement')
+      if (node?.type !== 'BlockStatement' || node.body.length !== 1 || node.body[0]?.type !== 'ReturnStatement')
         return null;
       return node.body[0].argument;
     };
@@ -548,8 +549,8 @@ export const rule = defineRule({
       if (fn?.type !== 'ArrowFunctionExpression' || fn.async || fn.params.length !== 2) return false;
       const [leftTuple, rightTuple] = fn.params;
       if (
-        leftTuple.type !== 'ArrayPattern' ||
-        rightTuple.type !== 'ArrayPattern' ||
+        leftTuple?.type !== 'ArrayPattern' ||
+        rightTuple?.type !== 'ArrayPattern' ||
         leftTuple.elements.length !== 1 ||
         rightTuple.elements.length !== 1
       )
@@ -562,7 +563,7 @@ export const rule = defineRule({
         if (fn.body.body.length !== 2) return false;
         const [first, last] = fn.body.body;
         if (
-          first.type !== 'IfStatement' ||
+          first?.type !== 'IfStatement' ||
           first.alternate !== null ||
           !comparesKeys(first.test, '<', left, right) ||
           !numericResult(returnedValue(first.consequent), -1)
@@ -596,7 +597,7 @@ export const rule = defineRule({
       )
         return false;
       const [tuple] = node.params;
-      if (tuple.type !== 'ArrayPattern' || tuple.elements.length !== 2) return false;
+      if (tuple?.type !== 'ArrayPattern' || tuple.elements.length !== 2) return false;
       const [keyBinding, valueBinding] = tuple.elements;
       if (keyBinding?.type !== 'Identifier' || valueBinding?.type !== 'Identifier') return false;
       const [key, nested] = node.body.elements;
@@ -626,9 +627,11 @@ export const rule = defineRule({
         return false;
       const record = constantValue(codec.arguments[0]) ?? codec.arguments[0];
       if (
-        record.type !== 'CallExpression' ||
+        record?.type !== 'CallExpression' ||
         schemaReference(record.callee) !== 'Record' ||
         record.arguments.length !== 2 ||
+        record.arguments[0] === undefined ||
+        record.arguments[1] === undefined ||
         schemaReference(record.arguments[0]) !== 'String' ||
         !isBareJson(record.arguments[1])
       )
@@ -642,13 +645,13 @@ export const rule = defineRule({
       )
         return false;
       const [value] = invocation.arguments;
-      if (value.type !== 'Identifier') return false;
+      if (value?.type !== 'Identifier') return false;
       const fn = lookupVariable(context, value)?.defs.find((definition) => definition.type === 'Parameter')?.node;
       if (
         fn?.type !== 'ArrowFunctionExpression' ||
         fn.async ||
         fn.params.length !== 1 ||
-        fn.params[0].type !== 'Identifier' ||
+        fn.params[0]?.type !== 'Identifier' ||
         !isJsonAnnotation(fn.params[0].typeAnnotation) ||
         !isJsonAnnotation(fn.returnType) ||
         fn.body.type !== 'BlockStatement' ||
@@ -665,9 +668,9 @@ export const rule = defineRule({
       const self = declaration.id;
       const [arrayBranch, recordBranch, scalarBranch] = fn.body.body;
       if (
-        arrayBranch.type !== 'IfStatement' ||
+        arrayBranch?.type !== 'IfStatement' ||
         arrayBranch.alternate !== null ||
-        recordBranch.type !== 'IfStatement' ||
+        recordBranch?.type !== 'IfStatement' ||
         recordBranch.alternate !== null ||
         recordBranch.test !== invocation ||
         !sameBinding(returnedValue(scalarBranch), value)

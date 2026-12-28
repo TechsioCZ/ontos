@@ -97,19 +97,19 @@ const PIPE_MEMBER = 'pipe';
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    ignoreTests: boolean(record.ignoreTests, false),
-    allowSuspend: boolean(record.allowSuspend, true),
-    codecTypes: stringArray(record.codecTypes, DEFAULT_CODEC_TYPES),
-    ignoreTypeArguments: stringArray(record.ignoreTypeArguments, DEFAULT_IGNORE_TYPE_ARGUMENTS),
-    requireTypeArguments: boolean(record.requireTypeArguments, true),
-    allowDerivedTypeArguments: boolean(record.allowDerivedTypeArguments, true),
-    requireSchemaInitializer: boolean(record.requireSchemaInitializer, false),
-    checkSatisfies: boolean(record.checkSatisfies, true),
-    checkAsExpressions: boolean(record.checkAsExpressions, true),
-    checkClassProperties: boolean(record.checkClassProperties, true),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    ignoreTests: boolean(record['ignoreTests'], false),
+    allowSuspend: boolean(record['allowSuspend'], true),
+    codecTypes: stringArray(record['codecTypes'], DEFAULT_CODEC_TYPES),
+    ignoreTypeArguments: stringArray(record['ignoreTypeArguments'], DEFAULT_IGNORE_TYPE_ARGUMENTS),
+    requireTypeArguments: boolean(record['requireTypeArguments'], true),
+    allowDerivedTypeArguments: boolean(record['allowDerivedTypeArguments'], true),
+    requireSchemaInitializer: boolean(record['requireSchemaInitializer'], false),
+    checkSatisfies: boolean(record['checkSatisfies'], true),
+    checkAsExpressions: boolean(record['checkAsExpressions'], true),
+    checkClassProperties: boolean(record['checkClassProperties'], true),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
   };
 }
 

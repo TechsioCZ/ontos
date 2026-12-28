@@ -132,20 +132,20 @@ interface RuleOptions {
 
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
-  const minimum = record.minJustificationLength;
-  const pattern = record.expiryPattern;
+  const minimum = record['minJustificationLength'];
+  const pattern = record['expiryPattern'];
   return {
-    effectSeamRules: stringArray(record.effectSeamRules, DEFAULT_EFFECT_SEAM_RULES),
-    effectSeamRulesAlwaysReport: boolean(record.effectSeamRulesAlwaysReport, true),
+    effectSeamRules: stringArray(record['effectSeamRules'], DEFAULT_EFFECT_SEAM_RULES),
+    effectSeamRulesAlwaysReport: boolean(record['effectSeamRulesAlwaysReport'], true),
     expiryPattern: typeof pattern === 'string' ? pattern : DEFAULT_EXPIRY_PATTERN,
-    ignorePaths: stringArray(record.ignorePaths, DEFAULT_IGNORE_PATHS),
-    includeEffectDiagnosticsDirectives: boolean(record.includeEffectDiagnosticsDirectives, true),
-    includeTsNocheck: boolean(record.includeTsNocheck, true),
+    ignorePaths: stringArray(record['ignorePaths'], DEFAULT_IGNORE_PATHS),
+    includeEffectDiagnosticsDirectives: boolean(record['includeEffectDiagnosticsDirectives'], true),
+    includeTsNocheck: boolean(record['includeTsNocheck'], true),
     minJustificationLength:
       typeof minimum === 'number' && Number.isFinite(minimum) && minimum >= 0
         ? minimum
         : DEFAULT_MIN_JUSTIFICATION_LENGTH,
-    paths: stringArray(record.paths, DEFAULT_PATHS),
+    paths: stringArray(record['paths'], DEFAULT_PATHS),
   };
 }
 
@@ -206,7 +206,7 @@ function parseDirective(value: string): Directive | null {
   const trimmed = value.trim();
   const match = DIRECTIVE.exec(trimmed);
   if (match === null) return null;
-  const rest = match.groups?.rest ?? '';
+  const rest = match.groups?.['rest'] ?? '';
   // `-disable-next-line`, `-disable-line` and any other `-disable-…` suffix are not file-wide.
   if (rest.startsWith('-')) return null;
   const parsed = splitDescription(rest);
@@ -240,7 +240,7 @@ function unboundedRules(directive: Directive, laterComments: readonly Comment[])
   for (const later of laterComments) {
     const enable = ENABLE.exec(later.value.trim());
     if (enable === null) continue;
-    const rules = parseRuleList(splitDescription(enable.groups?.rest ?? '').head);
+    const rules = parseRuleList(splitDescription(enable.groups?.['rest'] ?? '').head);
     if (rules.length === 0) return null;
     for (const name of rules) remaining.delete(normaliseRuleName(name));
     if (directive.rules.length > 0 && remaining.size === 0) return null;
@@ -325,7 +325,7 @@ export const rule = defineRule({
 
     const inspectEffectDiagnostics = (comment: Comment, effectDiagnostics: RegExpExecArray): void => {
       if (!options.includeEffectDiagnosticsDirectives) return;
-      const body = effectDiagnostics.groups?.rest ?? '';
+      const body = effectDiagnostics.groups?.['rest'] ?? '';
       const parsed = splitDescription(body);
       const silenced = parseRuleList(parsed.head).filter((token) =>
         SILENCED_SEVERITY.has((token.split(':')[1] ?? '').toLowerCase()),

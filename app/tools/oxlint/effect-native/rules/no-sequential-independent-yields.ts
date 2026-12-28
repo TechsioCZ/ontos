@@ -122,15 +122,15 @@ type RuleOptions = Readonly<ReturnType<typeof readOptions>>;
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    includeTests: boolean(record.includeTests, false),
-    includeScripts: boolean(record.includeScripts, false),
-    includeFunctionCallees: boolean(record.includeFunctionCallees, true),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    includeTests: boolean(record['includeTests'], false),
+    includeScripts: boolean(record['includeScripts'], false),
+    includeFunctionCallees: boolean(record['includeFunctionCallees'], true),
     orderingCalleePattern:
-      typeof record.orderingCalleePattern === 'string' ? record.orderingCalleePattern : DEFAULT_ORDERING_PATTERN,
-    genMembers: stringArray(record.genMembers, DEFAULT_GEN_MEMBERS),
-    effectModules: stringArray(record.effectModules, DEFAULT_EFFECT_MODULES),
+      typeof record['orderingCalleePattern'] === 'string' ? record['orderingCalleePattern'] : DEFAULT_ORDERING_PATTERN,
+    genMembers: stringArray(record['genMembers'], DEFAULT_GEN_MEMBERS),
+    effectModules: stringArray(record['effectModules'], DEFAULT_EFFECT_MODULES),
   };
 }
 
@@ -152,16 +152,16 @@ function unwrap(value: unknown): AnyNode | null {
   let current = asNode(value);
   for (let depth = 0; depth < 16 && current !== null; depth += 1) {
     if (!WRAPPER_TYPES.has(current.type)) break;
-    const child = asNode(current.expression);
+    const child = asNode(current['expression']);
     if (child === null) break;
     current = child;
   }
   return current;
 }
 function memberName(node: AnyNode): string | null {
-  const property = asNode(node.property);
+  const property = asNode(node['property']);
   if (property === null) return null;
-  if (node.computed !== true) return property.type === 'Identifier' ? (property.name as string) : null;
+  if (node['computed'] !== true) return property.type === 'Identifier' ? (property['name'] as string) : null;
   return sharedMemberName(node, { templates: true, babelStrings: true });
 }
 
@@ -178,19 +178,19 @@ function isGenCallee(callee: AnyNode | null, matcher: GeneratorMatcher): boolean
 
 /** `true` when `fn` is a generator function handed to `Effect.gen` / `Effect.fn` / `Effect.fnUntraced`. */
 function isEffectGenerator(fn: AnyNode, matcher: GeneratorMatcher): boolean {
-  if (fn.generator !== true) return false;
+  if (fn['generator'] !== true) return false;
   let outer = fn;
   while (parentOf(outer) !== null && WRAPPER_TYPES.has(parentOf(outer)!.type)) outer = parentOf(outer)!;
   const call = parentOf(outer);
   if (call === null || call.type !== 'CallExpression') return false;
-  const args = call.arguments;
+  const args = call['arguments'];
   if (!Array.isArray(args)) return false;
   const present = args.some((argument) => {
     const node = unwrap(argument);
     return node !== null && node.start === fn.start && node.end === fn.end;
   });
   if (!present) return false;
-  return isGenCallee(asNode(call.callee), matcher);
+  return isGenCallee(asNode(call['callee']), matcher);
 }
 
 type Walker = (node: AnyNode) => boolean;
@@ -211,12 +211,12 @@ function walk(node: AnyNode, visitorKeys: Readonly<Record<string, readonly strin
 /** Peel method and imported pipe calls down to their subject. */
 function pipeSubject(current: AnyNode, context: Context, modules: readonly string[]): AnyNode | null {
   if (current.type !== 'CallExpression') return current;
-  const callee = unwrap(current.callee);
+  const callee = unwrap(current['callee']);
   if (callee === null) return current;
-  if (MEMBER_TYPES.has(callee.type) && memberName(callee) === 'pipe') return unwrap(callee.object);
+  if (MEMBER_TYPES.has(callee.type) && memberName(callee) === 'pipe') return unwrap(callee['object']);
   const path = bindingPath(context, callee as unknown as ESTree.Node, modules)?.join('.') ?? '';
   if (!['pipe', 'Function.pipe'].includes(path)) return current;
-  const first = Array.isArray(current.arguments) ? unwrap(current.arguments[0]) : null;
+  const first = Array.isArray(current['arguments']) ? unwrap(current['arguments'][0]) : null;
   return first ?? current;
 }
 function unwrapPipe(value: unknown, context: Context, modules: readonly string[]): AnyNode | null {
@@ -238,27 +238,27 @@ function collectPatternNames(
   if (pattern === null) return names;
   walk(pattern, visitorKeys, (node) => {
     if (node.type === 'Identifier') {
-      names.add(node.name as string);
+      names.add(node['name'] as string);
       return false;
     }
     if (node.type === 'Property' || node.type === 'ObjectProperty' || node.type === 'PropertyDefinition') {
       // `{ key: local }` binds `local`; `{ key }` is shorthand and binds `key` via the same node.
-      if (node.computed === true) {
-        const key = asNode(node.key);
+      if (node['computed'] === true) {
+        const key = asNode(node['key']);
         if (key !== null)
           walk(key, visitorKeys, (inner) => {
             if (inner.type === 'Identifier') {
-              names.add(inner.name as string);
+              names.add(inner['name'] as string);
               return false;
             }
             return true;
           });
       }
-      const value = asNode(node.value);
+      const value = asNode(node['value']);
       if (value !== null) {
         walk(value, visitorKeys, (inner) => {
           if (inner.type === 'Identifier') {
-            names.add(inner.name as string);
+            names.add(inner['name'] as string);
             return false;
           }
           return true;
@@ -285,17 +285,17 @@ function collectInto(
   visitorKeys: Readonly<Record<string, readonly string[]>>,
 ): boolean {
   if (current.type === 'Identifier') {
-    names.add(current.name as string);
+    names.add(current['name'] as string);
     return false;
   }
-  if (MEMBER_TYPES.has(current.type) && current.computed !== true) {
-    const object = asNode(current.object);
+  if (MEMBER_TYPES.has(current.type) && current['computed'] !== true) {
+    const object = asNode(current['object']);
     if (object !== null) walk(object, visitorKeys, (inner) => collectInto(inner, names, visitorKeys));
     return false;
   }
-  if ((current.type === 'Property' || current.type === 'ObjectProperty') && current.computed !== true) {
-    if (current.shorthand === true) return true;
-    const value = asNode(current.value);
+  if ((current.type === 'Property' || current.type === 'ObjectProperty') && current['computed'] !== true) {
+    if (current['shorthand'] === true) return true;
+    const value = asNode(current['value']);
     if (value !== null) walk(value, visitorKeys, (inner) => collectInto(inner, names, visitorKeys));
     return false;
   }
@@ -322,14 +322,14 @@ function inScope(filename: string, options: RuleOptions): boolean {
 }
 function singleDeclarator(statement: AnyNode): AnyNode | null {
   if (statement.type !== 'VariableDeclaration') return null;
-  const declarations = statement.declarations;
+  const declarations = statement['declarations'];
   return Array.isArray(declarations) && declarations.length === 1 ? asNode(declarations[0]) : null;
 }
 const TRANSPARENT_MEMBERS = new Set(['withSpan', 'annotateLogs', 'timeout', 'timeoutOption', 'retry']);
 function transparentArguments(subject: AnyNode, context: Context, modules: readonly string[]): unknown[] | null {
-  const path = bindingPath(context, subject.callee as unknown as ESTree.Node, modules);
+  const path = bindingPath(context, subject['callee'] as unknown as ESTree.Node, modules);
   if (path?.length !== 2 || path[0] !== 'Effect' || !TRANSPARENT_MEMBERS.has(path[1] ?? '')) return null;
-  return Array.isArray(subject.arguments) && subject.arguments.length >= 2 ? subject.arguments : null;
+  return Array.isArray(subject['arguments']) && subject['arguments'].length >= 2 ? subject['arguments'] : null;
 }
 /** Only known data-first wrappers preserve the effect; constructors and callbacks remain opaque. */
 function readSubject(value: unknown, context: Context, modules: readonly string[]): AnyNode | null {
@@ -348,10 +348,11 @@ function readSubject(value: unknown, context: Context, modules: readonly string[
 const LOCAL_VALUE_GENERATORS: ReadonlySet<string> = new Set(['randomUUIDv4', 'randomUUIDv7']);
 function readCallee(subject: AnyNode | null, includeFunctions: boolean): AnyNode | null {
   if (subject?.type !== 'CallExpression') return null;
-  const callee = unwrap(subject.callee);
+  const callee = unwrap(subject['callee']);
   if (callee === null) return null;
   if (MEMBER_TYPES.has(callee.type)) {
-    const generator = Array.isArray(subject.arguments) && subject.arguments.length === 0 ? memberName(callee) : null;
+    const generator =
+      Array.isArray(subject['arguments']) && subject['arguments'].length === 0 ? memberName(callee) : null;
     return generator !== null && LOCAL_VALUE_GENERATORS.has(generator) ? null : callee;
   }
   return includeFunctions && callee.type === 'Identifier' ? callee : null;
@@ -429,18 +430,18 @@ export const rule = defineRule({
     const candidateOf = (statement: AnyNode): Candidate | null => {
       const declarator = singleDeclarator(statement);
       if (declarator === null) return null;
-      const init = unwrap(declarator.init);
-      if (init === null || init.type !== 'YieldExpression' || init.delegate !== true) return null;
-      const subject = readSubject(init.argument, context, options.effectModules);
+      const init = unwrap(declarator['init']);
+      if (init === null || init.type !== 'YieldExpression' || init['delegate'] !== true) return null;
+      const subject = readSubject(init['argument'], context, options.effectModules);
       const calleeNode = readCallee(subject, options.includeFunctionCallees);
       if (calleeNode === null) return null;
       // `Effect.all(...)`, `Schema.decodeUnknown(...)`, … are the target shape, never the anti-pattern.
       if (bindingPath(context, calleeNode as unknown as ESTree.Node, options.effectModules) !== null) return null;
-      const calleeName = calleeNode.type === 'Identifier' ? (calleeNode.name as string) : memberName(calleeNode);
+      const calleeName = calleeNode.type === 'Identifier' ? (calleeNode['name'] as string) : memberName(calleeNode);
       if (calleeName === null) return null;
 
       return {
-        bound: collectPatternNames(asNode(declarator.id), visitorKeys),
+        bound: collectPatternNames(asNode(declarator['id']), visitorKeys),
         calleeName,
         calleeNode,
         ordering: ordering.test(calleeName),
@@ -453,8 +454,8 @@ export const rule = defineRule({
       let seen = new Set<string>();
       const entries = statements.flatMap((entry) => {
         const statement = asNode(entry);
-        return statement?.type === 'VariableDeclaration' && Array.isArray(statement.declarations)
-          ? statement.declarations.map((declaration) => ({
+        return statement?.type === 'VariableDeclaration' && Array.isArray(statement['declarations'])
+          ? statement['declarations'].map((declaration) => ({
               ...statement,
               declarations: [declaration],
             }))
@@ -498,19 +499,19 @@ export const rule = defineRule({
     };
 
     const analyseGenerator = (generator: AnyNode): void => {
-      const body = asNode(generator.body);
+      const body = asNode(generator['body']);
       if (body === null) return;
       walk(body, visitorKeys, (node) => {
         if (node !== body && FUNCTION_TYPES.has(node.type)) return false;
-        if (node.type === 'BlockStatement' && Array.isArray(node.body)) analyseStatements(node.body);
-        else if (node.type === 'SwitchCase' && Array.isArray(node.consequent)) analyseStatements(node.consequent);
+        if (node.type === 'BlockStatement' && Array.isArray(node['body'])) analyseStatements(node['body']);
+        else if (node.type === 'SwitchCase' && Array.isArray(node['consequent'])) analyseStatements(node['consequent']);
         return true;
       });
     };
 
     const visitFunction = (node: ESTree.Node): void => {
       const fn = asNode(node);
-      if (fn === null || fn.generator !== true) return;
+      if (fn === null || fn['generator'] !== true) return;
       if (analysed.has(fn.start)) return;
       if (!isEffectGenerator(fn, matcher)) return;
       analysed.add(fn.start);

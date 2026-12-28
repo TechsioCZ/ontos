@@ -88,16 +88,16 @@ type RuleOptions = Readonly<ReturnType<typeof readOptions>>;
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    seamFiles: stringArray(record.seamFiles, DEFAULT_SEAM_FILES),
-    identityKeys: stringArray(record.identityKeys, DEFAULT_IDENTITY_KEYS),
-    annotationMembers: stringArray(record.annotationMembers, DEFAULT_ANNOTATION_MEMBERS),
-    spanMembers: stringArray(record.spanMembers, DEFAULT_SPAN_MEMBERS),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
-    flagSpreadHelpers: record.flagSpreadHelpers === true,
-    includeTests: record.includeTests === true,
-    includeScripts: record.includeScripts === true,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    seamFiles: stringArray(record['seamFiles'], DEFAULT_SEAM_FILES),
+    identityKeys: stringArray(record['identityKeys'], DEFAULT_IDENTITY_KEYS),
+    annotationMembers: stringArray(record['annotationMembers'], DEFAULT_ANNOTATION_MEMBERS),
+    spanMembers: stringArray(record['spanMembers'], DEFAULT_SPAN_MEMBERS),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
+    flagSpreadHelpers: record['flagSpreadHelpers'] === true,
+    includeTests: record['includeTests'] === true,
+    includeScripts: record['includeScripts'] === true,
   };
 }
 

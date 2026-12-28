@@ -183,7 +183,8 @@ it.live(
         const key = yield* shell.issueFixtureProviderKey({ ...integration, issuerPrincipalId: issuer.principalId });
         yield* bindAuth(admin, integration, 'api_key', key.providerKeyId);
         yield* key.acknowledgeBinding;
-        assert.isOk(shell.relaySourceProviderUserId);
+        assert.isDefined(shell.relaySourceProviderUserId);
+        assert.isTrue(shell.relaySourceProviderUserId !== shell.providerUserId);
         const moduleIssuer = yield* seedPrincipal(admin, tenantId, 'human');
         yield* bindAuth(admin, moduleIssuer, 'user', shell.relaySourceProviderUserId);
         const modulePrincipal = yield* seedPrincipal(admin, tenantId, 'service');

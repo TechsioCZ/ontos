@@ -116,14 +116,14 @@ type RuleOptions = Readonly<ReturnType<typeof readOptions>>;
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    discriminantKeys: stringArray(record.discriminantKeys, DEFAULT_DISCRIMINANT_KEYS),
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    ignoreTests: record.ignoreTests === true,
-    wrapperTypes: stringArray(record.wrapperTypes, DEFAULT_WRAPPER_TYPES),
-    includeNestedTypes: record.includeNestedTypes !== false,
-    includeClassFields: record.includeClassFields !== false,
-    ignoreAmbient: record.ignoreAmbient !== false,
+    discriminantKeys: stringArray(record['discriminantKeys'], DEFAULT_DISCRIMINANT_KEYS),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    ignoreTests: record['ignoreTests'] === true,
+    wrapperTypes: stringArray(record['wrapperTypes'], DEFAULT_WRAPPER_TYPES),
+    includeNestedTypes: record['includeNestedTypes'] !== false,
+    includeClassFields: record['includeClassFields'] !== false,
+    ignoreAmbient: record['ignoreAmbient'] !== false,
   };
 }
 

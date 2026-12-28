@@ -117,13 +117,13 @@ type RuleOptions = Readonly<ReturnType<typeof readOptions>>;
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    seamPaths: stringArray(record.seamPaths, DEFAULT_SEAM_PATHS),
-    members: stringArray(record.members, DEFAULT_MEMBERS),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
-    includeTests: record.includeTests === true,
-    includeScripts: record.includeScripts === true,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    seamPaths: stringArray(record['seamPaths'], DEFAULT_SEAM_PATHS),
+    members: stringArray(record['members'], DEFAULT_MEMBERS),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
+    includeTests: record['includeTests'] === true,
+    includeScripts: record['includeScripts'] === true,
   };
 }
 

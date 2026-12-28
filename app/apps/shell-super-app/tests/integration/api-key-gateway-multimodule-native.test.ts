@@ -135,7 +135,8 @@ it.live(
           })
           .pipe(Effect.flip);
         expect(Schema.is(ApiKeyGatewayNativeFixtureError)(pending)).toBe(true);
-        assert.isOk(shell.relaySourceProviderUserId);
+        assert.isDefined(shell.relaySourceProviderUserId);
+        assert.isTrue(shell.relaySourceProviderUserId !== shell.providerUserId);
         const primary = yield* bindUser(admin, tenantId, shell.relaySourceProviderUserId, 'service');
         const primaryKey = yield* shell.issueFixtureRelaySourceProviderKey(primary);
         yield* bindKey(admin, primary, primaryKey.providerKeyId);
@@ -328,7 +329,8 @@ it.live(
               const originalKey = yield* refused.issueFixtureProviderKey(original);
               yield* bindKey(admin, original, originalKey.providerKeyId);
               yield* originalKey.acknowledgeBinding;
-              assert.isOk(refused.relaySourceProviderUserId);
+              assert.isDefined(refused.relaySourceProviderUserId);
+              assert.isTrue(refused.relaySourceProviderUserId !== refused.providerUserId);
               const primaryTarget = yield* bindUser(
                 admin,
                 tenantId,

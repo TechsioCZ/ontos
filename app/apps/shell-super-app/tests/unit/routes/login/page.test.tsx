@@ -112,26 +112,17 @@ it.effect('the back link resolves Czech from the same canonical target', () =>
   }),
 );
 
-/**
- * Spies on the browser runtime the page hands its navigation home to; `navigation` resolves with
- * that run as soon as the page starts it, once the sign-in the form submitted has been answered.
- */
+/** Follow the page's actual runtime result, including any unexpected rejection. */
 const observePageRuns = () => {
-  const started = Promise.withResolvers<Promise<unknown>>();
+  const navigation = Promise.withResolvers<unknown>();
   const run = browserRuntime.runPromise.bind(browserRuntime);
   const runs = rstest.spyOn(browserRuntime, 'runPromise').mockImplementation((effect, options) => {
     const running = run(effect, options);
-    started.resolve(running);
+    navigation.resolve(running);
     return running;
   });
-  return { navigation: started.promise, runs };
+  return { navigation: Effect.promise(() => navigation.promise), runs };
 };
-
-/** The sign-in the form submitted, answered, and the navigation home the page started, settled. */
-const signInSettled = (navigation: Promise<Promise<unknown>>) =>
-  Effect.promise(() => navigation).pipe(
-    Effect.flatMap((running) => Effect.promise(() => Promise.allSettled([running]))),
-  );
 
 /**
  * Renders the login route and submits the given values. The page's own Effects are observed, so a
@@ -230,7 +221,7 @@ it.effect.each(validationCases)(
         // Only a complete submission reaches the authentication client.
         yield* answered.open;
         if (incompleteToasts === 0) {
-          yield* signInSettled(navigation);
+          yield* navigation;
         }
         expect(bff.requests).toHaveLength(incompleteToasts === 0 ? 1 : 0);
       }).pipe(Effect.provide(bff.browser));
@@ -262,7 +253,7 @@ it.effect('clears stale errors after both fields are corrected', () =>
       expect(screen.queryByText('Enter your login.')).toBeNull();
       expect(screen.queryByText('Enter your password.')).toBeNull();
       yield* answered.open;
-      yield* signInSettled(navigation);
+      yield* navigation;
       expect(bff.requests.map((received) => received.endpoint)).toEqual(['signIn']);
     }).pipe(Effect.provide(bff.browser));
   }),
@@ -289,7 +280,7 @@ it.effect('submits valid values through the Shell authentication client and navi
     const invalidations = rstest.spyOn(router, 'invalidate');
     const navigations = rstest.spyOn(router, 'navigate');
     const { navigation, runs } = yield* submitLogin('admin', 'secret', router);
-    yield* signInSettled(navigation);
+    yield* navigation;
 
     expect(runs).toHaveBeenCalledTimes(1);
     expect(bff.requests).toHaveLength(1);
@@ -330,7 +321,7 @@ it.effect('reports navigation failure and restores the login form after authenti
     const router = loginRouter();
     const navigations = rstest.spyOn(router, 'navigate').mockRejectedValueOnce('Navigation failed');
     const { navigation } = yield* submitLogin('admin', 'secret', router);
-    yield* signInSettled(navigation);
+    yield* navigation;
 
     expect(navigations).toHaveBeenCalledWith(expect.objectContaining({ to: '/en/' }));
     expect(router.state.location.pathname).toBe('/en/login');
@@ -351,7 +342,7 @@ it.effect('keeps navigation on the login route when auth cache refresh fails', (
     const invalidations = rstest.spyOn(router, 'invalidate').mockRejectedValueOnce('Route refresh failed');
     const navigations = rstest.spyOn(router, 'navigate');
     const { navigation } = yield* submitLogin('admin', 'secret', router);
-    yield* signInSettled(navigation);
+    yield* navigation;
 
     expect(invalidations).toHaveBeenCalledWith({ sync: true });
     expect(navigations).not.toHaveBeenCalled();

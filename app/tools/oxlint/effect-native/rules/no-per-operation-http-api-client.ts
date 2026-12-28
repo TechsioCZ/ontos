@@ -134,17 +134,17 @@ function resolveOptions(context: Context): ResolvedOptions {
   const option: Record<string, unknown> =
     typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   return {
-    accessorMembers: new Set(readStringArray(option.accessorMembers, DEFAULT_ACCESSOR_MEMBERS)),
-    clientModuleFiles: readStringArray(option.clientModuleFiles, DEFAULT_CLIENT_MODULE_FILES),
-    constructorMembers: new Set(readStringArray(option.constructorMembers, DEFAULT_CONSTRUCTOR_MEMBERS)),
-    constructorNames: new Set(readStringArray(option.constructorNames, DEFAULT_CONSTRUCTOR_NAMES)),
-    effectReexportModules: readStringArray(option.effectReexportModules, DEFAULT_EFFECT_REEXPORT_MODULES),
-    include: readStringArray(option.include, DEFAULT_INCLUDE),
-    includeTests: option.includeTests === true,
+    accessorMembers: new Set(readStringArray(option['accessorMembers'], DEFAULT_ACCESSOR_MEMBERS)),
+    clientModuleFiles: readStringArray(option['clientModuleFiles'], DEFAULT_CLIENT_MODULE_FILES),
+    constructorMembers: new Set(readStringArray(option['constructorMembers'], DEFAULT_CONSTRUCTOR_MEMBERS)),
+    constructorNames: new Set(readStringArray(option['constructorNames'], DEFAULT_CONSTRUCTOR_NAMES)),
+    effectReexportModules: readStringArray(option['effectReexportModules'], DEFAULT_EFFECT_REEXPORT_MODULES),
+    include: readStringArray(option['include'], DEFAULT_INCLUDE),
+    includeTests: option['includeTests'] === true,
     layerConstructorMembers: new Set(
-      readStringArray(option.layerConstructorMembers, DEFAULT_LAYER_CONSTRUCTOR_MEMBERS),
+      readStringArray(option['layerConstructorMembers'], DEFAULT_LAYER_CONSTRUCTOR_MEMBERS),
     ),
-    transparentMembers: new Set(readStringArray(option.transparentMembers, DEFAULT_TRANSPARENT_MEMBERS)),
+    transparentMembers: new Set(readStringArray(option['transparentMembers'], DEFAULT_TRANSPARENT_MEMBERS)),
   };
 }
 

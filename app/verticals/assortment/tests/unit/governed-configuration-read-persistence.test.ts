@@ -25,18 +25,14 @@ const resource = (resourceType: string, resourceId: string, ownerTenant = tenant
   Schema.decodeUnknownSync(AssortmentConfigurationRequestSchema)({
     resource: { moduleId: 'commerce.assortment', resourceId, resourceType, tenantId: ownerTenant },
   }).resource;
-const query = <Rows extends readonly object[]>(rows: Rows | Effect.Effect<Rows, unknown>) => {
-  const effect = (Effect.isEffect(rows) ? rows : Effect.succeed(rows)) as Effect.Effect<Rows> & {
-    from: () => typeof effect;
-    limit: () => typeof effect;
-    where: () => typeof effect;
-  };
-  effect.from = () => effect;
-  effect.limit = () => effect;
-  effect.where = () => effect;
-  return effect;
+type QueryRows = readonly object[] | Effect.Effect<readonly object[], Error>;
+
+const query = (rows: QueryRows) => {
+  const effect = Effect.isEffect(rows) ? rows : Effect.succeed(rows);
+  const chain = () => effect;
+  return Object.assign(effect, { from: chain, limit: chain, where: chain });
 };
-const transaction = (selects: readonly (readonly object[] | Effect.Effect<readonly object[], unknown>)[]) => {
+const transaction = (selects: readonly QueryRows[]) => {
   let index = 0;
   return {
     select: () => {
