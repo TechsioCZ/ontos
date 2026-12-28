@@ -866,7 +866,9 @@ it.live('compares a push without a merge queue with its newest green push, and r
         calls: readFileSync(calls, 'utf-8').split('\n').filter(Boolean),
         mode: /^mode=(?<mode>\w+)$/mu.exec(readFileSync(output, 'utf-8'))?.groups?.['mode'],
         paths: readFileSync(path.join(directory, 'paths'), 'utf-8').split('\0').filter(Boolean),
-        typecheckBase: outputLine(readFileSync(output, 'utf-8'), 'typecheck-base'),
+        typecheckBase:
+          outputLine(readFileSync(output, 'utf-8'), 'typecheck-base') ??
+          expect.unreachable('Missing typecheck-base output'),
       };
     };
     try {
@@ -948,12 +950,12 @@ it.live('compares a push without a merge queue with its newest green push, and r
         expect(failed.mode).toBe('full');
         expect(failed.paths).toEqual([]);
         expect(failed.base).toBe('');
-        expect(failed.typecheckBase).toBe(cancelled);
+        expect(failed.typecheckBase).toBe(green);
+        expect(git('diff', '--name-only', failed.typecheckBase, head).split('\n')).toEqual(unproven);
       }
 
-      // The whole push, not just HEAD^1, must be checked. An unproven commit cannot seed unit reuse.
-      expect(plan(listed([]), { BASE_SHA: red })).toMatchObject({ base: '', mode: 'full', typecheckBase: red });
-      for (const before of ['0'.repeat(40), sibling, absent, head]) {
+      // Even a valid push predecessor may have failed. No unproven push may shorten the check or seed unit reuse.
+      for (const before of [red, '0'.repeat(40), sibling, absent, head]) {
         expect(plan(listed([]), { BASE_SHA: before })).toMatchObject({ base: '', mode: 'full', typecheckBase: green });
       }
       expect(plan(listed([]), { HEAD_SHA: sibling }).typecheckBase).toBe('');

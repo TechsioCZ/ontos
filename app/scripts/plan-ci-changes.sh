@@ -13,7 +13,6 @@ reason='This event requires the complete suite.'
 # The commit the diff was taken against, when there is one: the build shards start from the unit outputs of the run
 # that proved it (scripts/ci/seed-units.sh).
 compared=''
-push_before="${BASE_SHA:-}"
 if [[ "${QUEUE_PROVEN:-false}" == true && "${FORCE_FULL:-false}" != true ]]; then
   mode=proven
   reason="Run ${PROOF_RUN:-} already proved this exact commit."
@@ -96,19 +95,13 @@ fi
 typecheck_base="$compared"
 case "${GITHUB_EVENT_NAME:-}" in
   push)
-    # A missing green run still requires every job and supplies no unit seed. Only the
-    # added-line check may use the verified start of the entire push. For a new branch
-    # or rewritten history use the oldest first-parent commit, never just HEAD^1.
+    # No green ancestor: the commit before the push may itself be red or cancelled.
+    # Check all additions since the first-parent root, without seeding from that commit.
     if [[ -z "$typecheck_base" && "$mode" == full && "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] &&
       [[ "$(git rev-parse HEAD)" == "$HEAD_SHA" && "$(git rev-parse --is-shallow-repository)" == false ]]; then
-      if [[ "$push_before" =~ ^[0-9a-f]{40}$ && "$push_before" != "$HEAD_SHA" ]] &&
-        git merge-base --is-ancestor "$push_before" "$HEAD_SHA" 2>/dev/null; then
-        typecheck_base="$push_before"
-      else
-        root="$(git rev-list --first-parent --max-parents=0 "$HEAD_SHA")"
-        if [[ "$root" =~ ^[0-9a-f]{40}$ && "$root" != "$HEAD_SHA" ]]; then
-          typecheck_base="$root"
-        fi
+      root="$(git rev-list --first-parent --max-parents=0 "$HEAD_SHA")"
+      if [[ "$root" =~ ^[0-9a-f]{40}$ && "$root" != "$HEAD_SHA" ]]; then
+        typecheck_base="$root"
       fi
     fi
     ;;
