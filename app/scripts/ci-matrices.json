@@ -297,7 +297,8 @@
         "root:49/56",
         "./apps/shell-super-app#40/44",
         "./apps/shell-super-app#27/44",
-        "./apps/shell-super-app#35/44"
+        "./apps/shell-super-app#35/44",
+        "./apps/shell-super-app#9/44"
       ]
     },
     {
@@ -412,7 +413,7 @@
         "root:45/56",
         "whole:party-worker",
         "./verticals/facility-operations",
-        "./apps/shell-super-app#44/44"
+        "./apps/shell-super-app#34/44"
       ]
     },
     {
@@ -424,7 +425,7 @@
         "./apps/shell-super-app#24/44",
         "root:13/56",
         "root:14/56",
-        "./apps/shell-super-app#34/44",
+        "./apps/shell-super-app#44/44",
         "root:24/56",
         "./verticals/pricing#2/4",
         "root:28/56",
@@ -527,8 +528,7 @@
         "./verticals/crm-activities",
         "root:25/56",
         "./verticals/tax#3/4",
-        "./verticals/commerce-customer-context#51/56",
-        "./apps/shell-super-app#9/44"
+        "./verticals/commerce-customer-context#51/56"
       ]
     },
     {
