@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { expect, it } from 'effect-rstest';
 
-import { auditOptions } from '../ci/typecheck-policy.mts';
+import { auditOptions, buildOutputs } from '../ci/typecheck-policy.mts';
 
 const readme = readFileSync(new URL('../../node_modules/@effect/tsgo/README.md', import.meta.url), 'utf-8');
 const plugin = {
@@ -88,4 +88,10 @@ it('rejects disabled diagnostics and malformed overrides rather than silently dr
   ]) {
     expect(() => auditOptions('maximum', { ...plugin, ...change }, readme)).toThrow();
   }
+});
+
+it('isolates build state without constraining sibling imports in no-emit test projects', () => {
+  const tsBuildInfoFile = 'cache/build.tsbuildinfo';
+  expect(buildOutputs('cache', true)).toEqual({ tsBuildInfoFile });
+  expect(buildOutputs('cache', false)).toEqual({ outDir: 'cache/declarations', tsBuildInfoFile });
 });
