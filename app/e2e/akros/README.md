@@ -68,7 +68,8 @@ These are independent checks of the requirements, not snapshots in which one sho
 
 ### Private release ledger
 
-The Node 24.8+ ledger runs without the browser or a package install. Keep the approved source, reviewed cards,
+The Node 24.8+ ledger runs without the browser or a package install. The workspace's Storefront Artifact Native Tests
+run its synthetic tests in memory, without connecting to a shop or using private data. Keep the approved source, reviewed cards,
 release settings, proofs, SQLite file and generated report together in a **private directory outside Git**.
 
 ```sh

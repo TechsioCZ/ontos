@@ -10,7 +10,7 @@ import {
   nativeScriptAppRoot,
   validateNativeScriptRegistration,
 } from '../shared/native-script-test-registration.ts';
-import { nativeScriptTestGlob, isNativeScriptTest } from '../shared/native-script-test-filenames.ts';
+import { nativeScriptTestGlobs, isNativeScriptTest } from '../shared/native-script-test-filenames.ts';
 import { testRestrictedImports } from '../shared/test-restricted-imports.ts';
 import { testEffectNativeRule } from './rule-tester.mts';
 import { withTemporaryWorkspace } from './temporary-workspace.mts';
@@ -100,7 +100,7 @@ it('a genuine structurally registered native test is authorized without evaluati
 
 it('shares the .spec.mts policy across census and registration, without authorizing an unregistered spec', () =>
   fixture((root) => {
-    expect(path.matchesGlob(specFile, nativeScriptTestGlob)).toBe(true);
+    expect(nativeScriptTestGlobs.some((pattern) => path.matchesGlob(specFile, pattern))).toBe(true);
     expect(isNativeScriptTest(specFile)).toBe(true);
     write(root, specFile, nativeSource);
     expect(importsNativeScriptTestRunner(specFile, read(root, specFile))).toBe(true);
