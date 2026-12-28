@@ -54,10 +54,18 @@ export const startPortalEnrollment = (
     ),
   );
 
-/** One read of an Attempt the relayed Storefront client started. */
-export const readPortalEnrollment = (request: PortalEnrollmentRequest & { readonly attemptId: string }) =>
+/** The realm checks both the originating Storefront and the shopper who owns the Attempt. */
+export const readPortalEnrollment = (
+  request: PortalEnrollmentRequest & {
+    readonly attemptId: string;
+    readonly portalSession: Redacted.Redacted | undefined;
+  },
+) =>
   portalEnrollmentClient(request).pipe(
     Effect.flatMap((client) =>
-      client.portalAuthEnrollment.readEnrollment({ params: { attemptId: request.attemptId } }),
+      client.portalAuthEnrollment.readEnrollment({
+        headers: request.portalSession === undefined ? {} : { cookie: Redacted.value(request.portalSession) },
+        params: { attemptId: request.attemptId },
+      }),
     ),
   );

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { expect } from 'effect-rstest';
 
 import { PORTAL_PASSWORD, PORTAL_TRUSTED_ORIGIN, ResourceIdSchema, sqlOf } from './commerce-storefront-customer.ts';
 import { verificationLinkOf } from './commerce-storefront-enrollment-mail.ts';
 import type { MailSink } from './commerce-storefront-enrollment-mail.ts';
+import { signIn } from './commerce-storefront-world.ts';
 import type { World } from './commerce-storefront-world.ts';
 
 /*
@@ -69,13 +70,52 @@ export interface EnrolledCustomer {
   readonly profileId: typeof ResourceIdSchema.Type;
 }
 
-const detailOf = (world: World, bearer: string, attemptId: string) =>
-  world.storefrontCall({ bearer, origin: PORTAL_TRUSTED_ORIGIN, path: `customer-enrollments/${attemptId}` }).pipe(
-    Effect.map((answer) => ({
-      ...answer,
-      enrollment: Schema.decodeUnknownOption(EnrollmentSchema)(JSON.parse(answer.text)),
-    })),
-  );
+const completeEnrollment = Effect.fn('Enrollment.complete')(function* completeEnrollment(
+  world: World,
+  bearer: string,
+  email: string,
+  attemptId: typeof AttemptIdSchema.Type,
+) {
+  const calls: string[] = [];
+  const path = `customer-enrollments/${attemptId}`;
+  const anonymous = yield* world.storefrontCall({ bearer, origin: PORTAL_TRUSTED_ORIGIN, path });
+  expect(anonymous.status).toBe(404);
+  expect(JSON.parse(anonymous.text)).toMatchObject({ code: 'CUSTOMER_ENROLLMENT_NOT_FOUND' });
+  calls.push(`GET customer-enrollments/{attemptId} -> ${String(anonymous.status)}`);
+
+  // Detail is read-only. The account explicitly resumes once to acknowledge verification, then once to
+  // continue the newly discoverable work if a worker hasn't claimed it. Polling never issues another change.
+  const cookie = yield* signIn(world, email);
+  let state = '';
+  const resumed = new Set<string>();
+  for (let tick = 0; tick < 90 && state !== 'COMPLETE'; tick += 1) {
+    const read = yield* world.storefrontCall({ bearer, cookie, origin: PORTAL_TRUSTED_ORIGIN, path });
+    expect(read.status).toBe(200);
+    calls.push(`GET customer-enrollments/{attemptId} -> ${String(read.status)}`);
+    const enrollment = Schema.decodeUnknownSync(EnrollmentSchema)(JSON.parse(read.text));
+    expect(enrollment.attemptId).toBe(attemptId);
+    ({ state } = enrollment);
+    if ((state === 'VERIFICATION_REQUIRED' || state === 'IN_PROGRESS') && !resumed.has(state)) {
+      const resume = yield* world.storefrontCall({
+        bearer,
+        body: {},
+        cookie,
+        idempotencyKey: `resume-${randomUUID()}`,
+        origin: PORTAL_TRUSTED_ORIGIN,
+        path: 'portal-account/enrollment/resumptions',
+      });
+      expect(resume.status).toBe(201);
+      calls.push(`POST portal-account/enrollment/resumptions -> ${String(resume.status)}`);
+      resumed.add(state);
+    }
+    if (state !== 'COMPLETE') {
+      yield* Effect.sleep('1 second');
+    }
+  }
+  expect(state).toBe('COMPLETE');
+
+  return calls;
+});
 
 const startDiagnostic = (world: World) =>
   world.accessCase.admin
@@ -176,18 +216,7 @@ export const enrollRetailCustomer = Effect.fn('Enrollment.enrollRetailCustomer')
              'better-auth', 'user', '${providerSubjectId}', 'active')`,
   );
 
-  // The shopper's storefront reads the enrollment until it is complete; each read lets the owner's continuation go on.
-  let state = 'IN_PROGRESS';
-  for (let tick = 0; tick < 90 && state !== 'COMPLETE'; tick += 1) {
-    const read = yield* detailOf(world, bearer, attemptId);
-    expect(read.status, read.text).toBe(200);
-    calls.push(`GET customer-enrollments/{attemptId} -> ${String(read.status)}`);
-    state = Option.match(read.enrollment, { onNone: () => 'UNREADABLE', onSome: (enrollment) => enrollment.state });
-    if (state !== 'COMPLETE') {
-      yield* Effect.sleep('1 second');
-    }
-  }
-  expect(state).toBe('COMPLETE');
+  calls.push(...(yield* completeEnrollment(world, bearer, email, attemptId)));
 
   // Every transition of the journey was made by its owner: the realm's account, Party Registry's Party, Customer Context's
   // Retail profile and its binding.
