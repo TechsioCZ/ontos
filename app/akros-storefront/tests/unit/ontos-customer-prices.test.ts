@@ -128,6 +128,35 @@ const listing = (count: number) => {
   return { full, page: projectProducts({ products, revision: 1 }) };
 };
 
+it("picks the customer's cheapest in-stock variant, not a cheaper backorder or a later break", async () => {
+  rstest.stubEnv("STOREFRONT_BRAND", "akros");
+  const { full } = listing(2);
+  const [product] = full;
+  const page = projectProducts({
+    products: [
+      {
+        ...product,
+        variantRecords: [
+          { ...product.variantRecords[0], availability: "OUT_OF_STOCK", stockOnHand: 0 },
+          {
+            ...product.variantRecords[1],
+            availability: "IN_STOCK",
+            priceTiers: [{ minimumQuantity: 500, priceExcludingVatMinor: 50, priceMinor: 61 }],
+            stockOnHand: 500,
+          },
+        ],
+      },
+    ],
+    revision: 1,
+  });
+  const result = await readPrices(page, true);
+  expect(result.products[0]?.detail.variants[0]?.priceMinor).toBe(97);
+  expect(result.products[0]?.variantSummary).toMatchObject({
+    minGrossPriceMinor: 121,
+    minNetPriceMinor: 100,
+  });
+});
+
 it.each([120, 10])("prices all three listing cards with %i variants each", async (count) => {
   const { full, page } = listing(count);
   const size = Math.floor(200 / count);

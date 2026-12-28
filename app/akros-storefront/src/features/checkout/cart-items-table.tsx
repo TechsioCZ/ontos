@@ -14,6 +14,7 @@ import { useCart } from "@/features/cart/cart-provider";
 import {
   cartLineKey,
   formatCartCut,
+  getLineNet,
   getLineTotal,
   getMaximumOrderQuantity,
   stockSplit,
@@ -26,7 +27,9 @@ import { formatCartProductName } from "./cart-product-name";
 import { hasVerifiedPrices } from "@/ontos/cart-quote";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 import type { CartQuoteState } from "@/ontos/cart-revalidation";
-import { useBackorders, useDictionary, useMoney } from "@/ontos/market-context";
+import { displayedAmounts } from "@/lib/product-price";
+import { formatPrice } from "@/lib/format";
+import { useBackorders, useDictionary, useMarket, useMoney } from "@/ontos/market-context";
 import type { Dictionary } from "@/i18n";
 import { stockStatusLabel } from "@/lib/product-stock";
 
@@ -266,6 +269,7 @@ const priceState = (confirmed: ConfirmedLine | null) => {
 const YourPrice = ({ confirmed }: { confirmed: ConfirmedLine | null }) => {
   const cs = useDictionary();
   const money = useMoney();
+  const showDecimals = useBackorders();
   const net = confirmed?.line.priceExcludingVatMinor;
   const shown = confirmed !== null && net !== undefined;
   return (
@@ -277,7 +281,9 @@ const YourPrice = ({ confirmed }: { confirmed: ConfirmedLine | null }) => {
     >
       {shown && (
         <>
-          {cs.product.yourPrice} {formatCheckoutPrice(net, money)} {cs.product.excludingVat}
+          {cs.product.yourPrice}{" "}
+          {showDecimals ? formatPrice(net, money) : formatCheckoutPrice(net, money)}{" "}
+          {cs.product.excludingVat}
         </>
       )}
     </span>
@@ -364,6 +370,7 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
   const cs = useDictionary();
   const money = useMoney();
   const { cart, dispatch } = useCart();
+  const channel = useMarket();
   const quote = useCartQuote();
 
   const verified =
@@ -389,7 +396,25 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
     }
     const confirmed = confirmedLine(line);
     const total = confirmed === null ? null : getLineTotal(confirmed.line);
-    return total === null ? "—" : formatCheckoutPrice(total, money);
+    if (total === null || confirmed === null) {
+      return "—";
+    }
+    if (channel?.brand !== "akros") {
+      return formatCheckoutPrice(total, money);
+    }
+    const amounts = displayedAmounts(
+      total,
+      getLineNet(confirmed.line) ?? undefined,
+      channel,
+      cs,
+      money,
+    );
+    return (
+      <>
+        {amounts.primary}
+        <small className="block font-normal text-fg-secondary">{amounts.secondary}</small>
+      </>
+    );
   };
   const tableStyle: CSSProperties & { "--sf-cart-max-quantity-characters": number } = {
     "--sf-cart-max-quantity-characters": Math.max(

@@ -1,3 +1,5 @@
+import { catalogNetMinor } from "@/lib/product-price";
+import type { Channel } from "./channel";
 import type { ProductGridItem } from "@/components/product-grid";
 import type { Dictionary } from "@/i18n";
 import type { StoreCurrency } from "@/lib/format";
@@ -25,6 +27,8 @@ export interface RemoteSearchSuggestion {
   hasVariants: boolean;
   imageSrc: string;
   name: string;
+  /** AKROS keeps the detail link but advertises no amount for a backorder. */
+  onOrder?: true;
   /** Unprefixed detail path: an exact variant hit opens `?variantIds=`, several hits the query-filtered table. */
   path?: string;
   /** The amount is net (an ERP PRE_TAX price) and is shown „bez DPH“; catalogue amounts include VAT. */
@@ -188,12 +192,38 @@ export const searchHitPath = (
   return matchCount(match) > 1 ? filtered : `/produkt/${slug}`;
 };
 
+const variantNetMinor = (variant: SearchPresentationVariant) =>
+  "priceTiers" in variant
+    ? variant.priceTiers.find((tier) => tier.priceMinor === variant.priceMinor)
+        ?.priceExcludingVatMinor
+    : variant.priceExcludingVatMinor;
+
+const suggestionAmounts = (
+  product: CatalogProduct,
+  variant: SearchPresentationVariant | undefined,
+  channel: Channel | undefined,
+  stock: ReturnType<typeof getProductStockStatus>,
+) => {
+  const gross = variant?.priceMinor ?? product.priceMinor;
+  if (channel && gross > 0 && (stock === "out-of-stock" || stock === "below-package")) {
+    return { onOrder: true as const, priceMinor: 0 };
+  }
+  if (channel === "B2B" && gross > 0) {
+    const net = variant ? variantNetMinor(variant) : catalogNetMinor(product);
+    if (net !== undefined) {
+      return { priceExcludesVat: true as const, priceMinor: net };
+    }
+  }
+  return { priceMinor: gross };
+};
+
 /** One card plus owner evidence; a true only-variant fallback changes header presentation, not routing. */
 export const toRemoteSuggestion = (
   product: CatalogProduct,
   query: string,
   dictionary: Dictionary,
   match?: SearchHitMatch,
+  akrosChannel?: Channel,
 ): RemoteSearchSuggestion => {
   const hasVariants = product.variantSummary.count > 0;
   const variant = match
@@ -205,17 +235,21 @@ export const toRemoteSuggestion = (
   // The suggestion's own unit: the variant it stands for, else the product (a group's owner aggregate).
   const unit = variant ?? product;
   const stock = getProductStockStatus(unit);
+  const amounts = suggestionAmounts(product, variant, akrosChannel, stock);
   const suggestion: RemoteSearchSuggestion = {
+    ...amounts,
     currency: product.currency,
     hasVariants,
     imageSrc: variant?.imageSrc ?? product.imageSrc,
     name: product.name,
     // A group of several variants has no single price: the suggestion shows the variant-price prompt.
     priceIsFrom: !variant && product.variantSummary.count > 1,
-    priceMinor: variant?.priceMinor ?? product.priceMinor,
     productId: product.id,
     slug: product.slug,
-    stockLabel: stockStatusLabel(dictionary, stock, unit.belowPackage, unit.unit),
+    stockLabel:
+      amounts.onOrder === true
+        ? dictionary.product.onOrder
+        : stockStatusLabel(dictionary, stock, unit.belowPackage, unit.unit),
     stockTone: productStockTone(stock),
   };
   if (priceUnavailableReason !== undefined && priceUnavailableReason !== "") {
@@ -277,11 +311,7 @@ export const toSearchGridItem = (
     detailHref,
     imageSrc: variant.imageSrc ?? summary.imageSrc,
     originalPriceMinor: "originalPriceMinor" in variant ? variant.originalPriceMinor : undefined,
-    priceExcludingVatMinor:
-      "priceTiers" in variant
-        ? variant.priceTiers.find((tier) => tier.priceMinor === variant.priceMinor)
-            ?.priceExcludingVatMinor
-        : variant.priceExcludingVatMinor,
+    priceExcludingVatMinor: variantNetMinor(variant),
     priceIsFrom: false,
     priceMinor: variant.priceMinor,
     productName: summary.name,

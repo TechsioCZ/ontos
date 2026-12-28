@@ -525,6 +525,22 @@ it('projects only compact current singleton presentation, preserving unknown sto
   }
 });
 
+it('pairs the gross of a stepped first order with its reached net, never with the base net', () => {
+  const offer = searchVariantOffer(
+    {
+      ...searchLeaf,
+      grossPriceMinor: 110,
+      minimumQuantity: 30,
+      orderQuantityMode: 'MINIMUM_MULTIPLE',
+      priceTiers: [{ minimumQuantity: 20, priceExcludingVatMinor: 91, priceMinor: 110 }],
+      sourceOrderMultiple: 20,
+    },
+    Option.none(),
+    21,
+  );
+  expect(offer).toMatchObject({ displayPriceExcludingVatMinor: 91, minimumQuantity: 40 });
+});
+
 it('carries the explicit quantity rule into compact search offers', () => {
   const offer = searchVariantOffer({ ...searchLeaf, orderQuantityMode: 'MINIMUM_MULTIPLE' }, Option.none(), 21);
   expect(offer).toMatchObject({ minimumQuantity: 3, orderQuantityMode: 'MINIMUM_MULTIPLE', packageQuantity: 2 });

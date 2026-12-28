@@ -192,6 +192,7 @@ export interface CatalogVariantSummary {
   /** The smallest first orderable quantity of the variants (minimum rounded up to whole packages). */
   firstOrderableQuantity?: number;
   minGrossPriceMinor: number | null;
+  minNetPriceMinor?: number;
   stockOnHand: number;
   units: string[];
 }

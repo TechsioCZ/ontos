@@ -57,11 +57,41 @@ beforeEach(() => {
 });
 
 describe("checkout cart quantity", () => {
+  it.each([true, false])(
+    "orders the AKROS line amounts by tax channel (%s) using whole-line VAT",
+    async (business) => {
+      writeCart([
+        {
+          ...line,
+          minimumQuantity: 1,
+          priceExcludingVatMinor: 20,
+          priceMinor: 24,
+          quantity: 250,
+          stockCount: 400,
+          vatRate: 21,
+        },
+      ]);
+      const { container } = render(
+        <MarketProvider market={{ ...testMarket, brand: "akros", business, live: [] }}>
+          <CartProvider>
+            <CartItemsTable />
+          </CartProvider>
+        </MarketProvider>,
+      );
+      await screen.findByRole("spinbutton");
+      const price = container
+        .querySelector("[data-sf-line-price]")
+        ?.textContent?.replaceAll(/\s+/gu, " ");
+      expect(price).toMatch(
+        business ? /50,00 Kč bez DPH.*60,50 Kč s DPH/u : /60,50 Kč s DPH.*50,00 Kč bez DPH/u,
+      );
+    },
+  );
   it("keeps 401 pieces, reports the shortage and clears it when the cart matches AKROS stock", async () => {
     writeCart([{ ...line, minimumQuantity: 1, quantity: 401, stockCount: 400 }]);
     const user = userEvent.setup();
     render(
-      <MarketProvider market={{ ...testMarket, backorders: true, live: [] }}>
+      <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
         <CartProvider>
           <CartItemsTable />
         </CartProvider>

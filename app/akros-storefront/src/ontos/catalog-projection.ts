@@ -161,6 +161,7 @@ const sourceSchema = Schema.Struct({
   marketId: Schema.optionalKey(parsedText),
   minGrossPriceMinor: Schema.optionalKey(parsedNumber),
   minimumQuantity: Schema.optionalKey(parsedNumber),
+  minNetPriceMinor: Schema.optionalKey(parsedNumber),
   name: Schema.optionalKey(parsedText),
   orderQuantityMode: Schema.optionalKey(Schema.Unknown),
   originalPriceMinor: Schema.optionalKey(parsedNumber),
@@ -642,6 +643,9 @@ const variantSummaryOf = (raw: CatalogSource): CatalogVariantSummary => {
     stockOnHand: Math.max(0, raw.stockOnHand ?? 0),
     units: strings(raw.units),
   };
+  if (raw.minNetPriceMinor !== undefined) {
+    summary.minNetPriceMinor = raw.minNetPriceMinor;
+  }
   if (firstOrder !== undefined) {
     summary.firstOrderableQuantity = firstOrder;
   }
@@ -680,9 +684,15 @@ const priceTiersOf = (
   if (price.issue !== undefined) {
     return [];
   }
+  const tiers = tiersOf(records);
+  // The owner's displayed gross already includes a break reached at the minimum. Adding a synthetic
+  // base here would pair that gross with a different net and override the actual break in the cart.
+  if (tiers.some((tier) => tier.minimumQuantity <= minimum && tier.priceMinor === price.gross)) {
+    return dedupeTiers(tiers);
+  }
   return dedupeTiers([
     { minimumQuantity: minimum, priceExcludingVatMinor: price.net, priceMinor: price.gross },
-    ...tiersOf(records),
+    ...tiers,
   ]);
 };
 const weightOf = (grams: number | undefined, sku: string, unit: string): number | undefined =>
@@ -705,6 +715,12 @@ const variantOf = (
   const grams =
     v.weightGrams === undefined || v.weightGrams === 0 ? singleVariantProductWeight : v.weightGrams;
   const sourceNetWeight = weightOf(grams, text(v.sku), unit);
+  const constraints = purchaseConstraints(
+    minimum,
+    packageQuantity,
+    orderQuantityModeOf(v.orderQuantityMode),
+    v.sourceOrderMultiple,
+  );
   const variant: CatalogProductVariant = {
     cutting: Option.getOrUndefined(Schema.decodeUnknownOption(ProfileCuttingSchema)(v.cutting)),
     id: text(v.id),
@@ -713,7 +729,7 @@ const variantOf = (
     packageQuantity,
     parameters: parameters(rows(v.parameters)),
     priceMinor: price.issue === undefined ? price.gross : 0,
-    priceTiers: priceTiersOf(price, minimum, rows(v.priceTiers)),
+    priceTiers: priceTiersOf(price, constraints.minimumQuantity, rows(v.priceTiers)),
     sku: text(v.sku),
     sourceId: text(v.sourceId, text(v.id)),
     unit,
@@ -722,19 +738,9 @@ const variantOf = (
       v.availability,
       v.stockOnHand,
       p.stockTracked !== false,
-      firstOrderableQuantity({
-        minimumQuantity: minimum,
-        orderQuantityMode: orderQuantityModeOf(v.orderQuantityMode),
-        packageQuantity,
-        sourceOrderMultiple: v.sourceOrderMultiple,
-      }),
+      constraints.minimumQuantity,
     ),
-    ...purchaseConstraints(
-      minimum,
-      packageQuantity,
-      orderQuantityModeOf(v.orderQuantityMode),
-      v.sourceOrderMultiple,
-    ),
+    ...constraints,
     ...flags(v),
   };
   const catalogVariantId = filled(v.catalogVariantId);
@@ -957,10 +963,12 @@ const productOf = (
     p.currency,
     money,
   );
-  const minimum = p.minimumQuantity ?? 1;
   const productPackage = positivePackage(p.packageQuantity);
   const first = cheapestVariant(variants);
-  const productTiers = isGroup ? [] : priceTiersOf(price, minimum, rows(p.priceTiers));
+  const constraints = productConstraints(p, first);
+  const productTiers = isGroup
+    ? []
+    : priceTiersOf(price, constraints.minimumQuantity, rows(p.priceTiers));
   const orderQuantityMode = orderQuantityModeOf((first ?? p).orderQuantityMode);
   const product: CatalogProduct = {
     alternateSlugs: alternateSlugsOf(text(p.slug), localized),
@@ -978,7 +986,7 @@ const productOf = (
     vatRate: p.vatRate,
     ...productContentOf(p, variants, first?.priceTiers ?? productTiers, locale),
     ...productInventoryOf(p, summary, productPackage),
-    ...productConstraints(p, first),
+    ...constraints,
     ...flags(p),
   };
   addProductText(product, p);
