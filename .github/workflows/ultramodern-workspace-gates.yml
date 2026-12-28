@@ -414,26 +414,6 @@ jobs:
           path: app/node_modules/.cache/tsgo
           key: ${{ steps.install.outputs.typescript-build-key }}
 
-      - &restore-repo-build
-        name: Restore the whole-repository build
-        id: repo-build
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: app/node_modules/.cache/tsgo-repo/focused
-          key: repo-tsrs-${{ runner.os }}-${{ hashFiles('app/.mise.toml', 'app/pnpm-lock.yaml', 'app/tsconfig.base.json', 'app/scripts/ci/typecheck-*.mts') }}-${{ github.sha }}
-          restore-keys: repo-tsrs-${{ runner.os }}-${{ hashFiles('app/.mise.toml', 'app/pnpm-lock.yaml', 'app/tsconfig.base.json', 'app/scripts/ci/typecheck-*.mts') }}-
-
-      - name: Warm the isolated whole-repository build
-        working-directory: app
-        run: mise exec -- pnpm typecheck:repo
-
-      - name: Save the whole-repository build for pull requests
-        if: steps.repo-build.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: app/node_modules/.cache/tsgo-repo/focused
-          key: ${{ steps.repo-build.outputs.cache-primary-key }}
-
       - name: Restore the Playwright Chromium build
         id: playwright-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -484,6 +464,26 @@ jobs:
         with:
           path: ~/.cache/playwright-apt-debs
           key: ${{ steps.chromium-debs.outputs.key }}
+
+      - &restore-repo-build
+        name: Restore the whole-repository build
+        id: repo-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/node_modules/.cache/tsgo-repo/focused
+          key: repo-tsrs-${{ runner.os }}-${{ hashFiles('app/.mise.toml', 'app/pnpm-lock.yaml', 'app/tsconfig.base.json', 'app/scripts/ci/typecheck-*.mts') }}-${{ github.sha }}
+          restore-keys: repo-tsrs-${{ runner.os }}-${{ hashFiles('app/.mise.toml', 'app/pnpm-lock.yaml', 'app/tsconfig.base.json', 'app/scripts/ci/typecheck-*.mts') }}-
+
+      - name: Warm the isolated whole-repository build
+        working-directory: app
+        run: mise exec -- pnpm typecheck:repo
+
+      - name: Save the whole-repository build for pull requests
+        if: steps.repo-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/node_modules/.cache/tsgo-repo/focused
+          key: ${{ steps.repo-build.outputs.cache-primary-key }}
 
   # Source checks do not read build artifacts. Each tooling shard uses four local Rstest workers;
   # keep the compiler and deployment checks on separate runners rather than competing for those cores.
