@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { planSignInSpec } from '../support/storefront-acceptance/cart/browser-signin.ts';
 import {
   decodeApprovals,
   evaluateRegistry,
@@ -35,6 +36,24 @@ const plan = Schema.decodeUnknownSync(Schema.fromJsonString(PlanSchema))(
 const registry = loadRegistry(here.pathname);
 const approvals = decodeApprovals(read(new URL('../../../../docs/evidence/1906/approvals.json', import.meta.url)));
 const HEAD = 'a'.repeat(40);
+
+describe('the portal sign-in budget for each Cart browser account', () => {
+  it('waits from the last sign-in, even when enrollment alone is older than a minute', () => {
+    const lifecycle = planSignInSpec({ count: 1, lastAt: 0 }, 'signin.lifecycle', 40_000);
+    const transfer = planSignInSpec({ count: lifecycle.count, lastAt: 40_000 }, 'retail.guest-to-retail', 50_000);
+    expect(transfer).toEqual({ count: 4, waitMillis: 0 });
+    expect(planSignInSpec({ count: transfer.count, lastAt: 50_000 }, 'signin.second-device', 75_000)).toEqual({
+      count: 2,
+      waitMillis: 35_000,
+    });
+  });
+
+  it('allows the fifth sign-in and resets the whole burst at the quiet boundary', () => {
+    const burst = { count: 3, lastAt: 10_000 };
+    expect(planSignInSpec(burst, 'signin.reads-only', 69_999)).toEqual({ count: 5, waitMillis: 0 });
+    expect(planSignInSpec(burst, 'signin.reads-only', 70_000)).toEqual({ count: 2, waitMillis: 0 });
+  });
+});
 
 const rstestOutput = (files: readonly unknown[]) =>
   `warning of node\n{\n  "tool": "rstest",\n  "files": ${JSON.stringify(files, undefined, 2)}\n}\ntrailing log {"x": 1}\n`;

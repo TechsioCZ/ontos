@@ -33,11 +33,23 @@ const PREPARE = 'retail.cart.prepare';
 const READ = 'retail.cart.read';
 /** The portal's sign-in budget and how many sign-ins each spec makes. */
 const MAX_SIGN_INS = 5;
+const SIGN_IN_QUIET_MILLIS = 60_000;
 const SIGN_INS = new Map([
   ['signin.lifecycle', 2],
   ['signin.reads-only', 2],
   ['signin.second-device', 2],
 ]);
+
+/** The portal resets an account's whole burst after a quiet minute, not one sign-in at a time. */
+export const planSignInSpec = (burst: { readonly count: number; readonly lastAt: number }, id: string, now: number) => {
+  const needed = SIGN_INS.get(id) ?? 1;
+  const remaining = burst.lastAt + SIGN_IN_QUIET_MILLIS - now;
+  if (remaining <= 0) {
+    return { count: needed, waitMillis: 0 };
+  }
+  const count = burst.count + needed;
+  return count > MAX_SIGN_INS ? { count: needed, waitMillis: remaining } : { count, waitMillis: 0 };
+};
 
 type Verdict = Pick<JourneyRecord, 'blockedBy' | 'firstFailingStep' | 'observed' | 'outcome'>;
 type Failure = DeploymentStartupFailure | JourneyFailure | PlatformError;
@@ -614,20 +626,18 @@ export const runSignInJourneys = Effect.fn('CartBrowser.signInJourneys')(functio
 
   // Enrollment signed this customer in once to resume the verified account. Count it conservatively
   // from now, just as each spec's sign-ins are counted from the end of the spec.
-  const signIns = [yield* Clock.currentTimeMillis];
-  const wait = (needed: number): Effect.Effect<number> =>
-    Clock.currentTimeMillis.pipe(
-      Effect.flatMap((now) =>
-        signIns.filter((at) => now - at < 70_000).length + needed > MAX_SIGN_INS
-          ? Effect.sleep('5 seconds').pipe(Effect.andThen(wait(needed)))
-          : Effect.succeed(needed),
-      ),
-    );
+  const signIns = {
+    customer: { count: 1, lastAt: yield* Clock.currentTimeMillis },
+    other: { count: 0, lastAt: 0 },
+  };
   /** One spec of the sign-in project run against the deployment, with the account it signs in as. */
   const run: Run = (id, environment = {}, who = 'customer') =>
     Effect.gen(function* runSpec() {
       // One Chromium project, no retries. Each form submission spends one portal sign-in.
-      const needed = yield* wait(SIGN_INS.get(id) ?? 1);
+      const { count, waitMillis } = planSignInSpec(signIns[who], id, yield* Clock.currentTimeMillis);
+      if (waitMillis > 0) {
+        yield* Effect.sleep(waitMillis);
+      }
       const pattern = [String.raw`(^|\s)`, id.replaceAll(/[.-]/gu, String.raw`\$&`), '$'].join('');
       // The facts of an earlier run of the same spec are not the facts of this one.
       yield* fileSystem.remove(path.join(directory, 'facts', `${id}.json`), { force: true });
@@ -648,9 +658,13 @@ export const runSignInJourneys = Effect.fn('CartBrowser.signInJourneys')(functio
         },
         executable: './node_modules/.bin/playwright',
         what: `The sign-in spec ${id}`,
-      });
-      const ended = yield* Clock.currentTimeMillis;
-      signIns.push(...Array.from({ length: needed }, () => ended));
+      }).pipe(
+        Effect.ensuring(
+          Effect.gen(function* recordBurst() {
+            signIns[who] = { count, lastAt: yield* Clock.currentTimeMillis };
+          }),
+        ),
+      );
       const factsFile = path.join(directory, 'facts', `${id}.json`);
       const text = yield* fileSystem.readFileString(factsFile).pipe(
         Effect.mapError(
