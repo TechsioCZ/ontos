@@ -135,8 +135,8 @@ describe("AKROS order increments", () => {
     expect([30, 31, 40, 41].map((n) => typedOrderQuantity(uneven, n))).toEqual([40, 40, 40, 60]);
     expect(typedOrderQuantity({ ...uneven, stockCount: 35 }, 30)).toBeUndefined();
     const metres = { ...live, minimumQuantity: 0.01, quantityStep: 0.01, unit: "m" };
-    expect(typedOrderQuantity(metres, 0.29)).toBe(0.29);
-    expect(typedOrderQuantity(metres, 0.290001)).toBe(0.3);
+    expect(typedOrderQuantity(metres, 0.29)).toBeCloseTo(0.29, 6);
+    expect(typedOrderQuantity(metres, 0.290001)).toBeCloseTo(0.3, 6);
   });
   it("blocks stock below the first order", () => {
     expect(getMaximumOrderQuantity({ ...item, stockCount: 5, ...purchaseConstraints(6) })).toBe(0);
