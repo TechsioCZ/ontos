@@ -11,6 +11,7 @@ import {
   getMaximumOrderQuantity,
   getPackageQuantityConstraints,
   normalizeOrderQuantity,
+  typedOrderQuantity,
 } from "@/features/cart/cart-state";
 import { parseStoredCart } from "@/features/cart/cart-storage";
 import { projectProducts } from "@/ontos/catalog-projection";
@@ -124,6 +125,18 @@ describe("AKROS order increments", () => {
     expect(normalizeOrderQuantity(live, 15)).toBe(12);
     expect(normalizeOrderQuantity(live, 2)).toBe(6);
     expect(normalizeOrderQuantity(live, 30)).toBe(24);
+  });
+  it("rounds positive typed amounts from zero, separately from batch additions", () => {
+    const live = { ...item, minimumQuantity: 50, quantityStep: 50, stockCount: 200 };
+    expect([1, 49, 50, 51, 100, 101].map((n) => typedOrderQuantity(live, n))).toEqual([
+      50, 50, 50, 100, 100, 150,
+    ]);
+    const uneven = { ...live, minimumQuantity: 30, quantityStep: 20 };
+    expect([30, 31, 40, 41].map((n) => typedOrderQuantity(uneven, n))).toEqual([40, 40, 40, 60]);
+    expect(typedOrderQuantity({ ...uneven, stockCount: 35 }, 30)).toBeUndefined();
+    const metres = { ...live, minimumQuantity: 0.01, quantityStep: 0.01, unit: "m" };
+    expect(typedOrderQuantity(metres, 0.29)).toBe(0.29);
+    expect(typedOrderQuantity(metres, 0.290001)).toBe(0.3);
   });
   it("blocks stock below the first order", () => {
     expect(getMaximumOrderQuantity({ ...item, stockCount: 5, ...purchaseConstraints(6) })).toBe(0);

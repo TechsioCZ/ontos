@@ -91,21 +91,35 @@ export const getMaximumOrderQuantity = (item: CartItemSnapshot): number => {
   if (step <= 0 || stock < minimum) {
     return 0;
   }
-  return (Math.floor(stock / step) * step) / scale;
+  const maximum = Math.floor(stock / step) * step;
+  return maximum < minimum ? 0 : maximum / scale;
+};
+
+const roundUpToStep = (item: CartItemSnapshot, quantity: number) => {
+  const scale = Math.max(getQuantityScale(item), 10 ** getDecimalPlaces(quantity));
+  const increment = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
+  if (increment <= 0) {
+    return quantity;
+  }
+  return (Math.ceil(Math.round(quantity * scale) / increment) * increment) / scale;
+};
+
+/** Only explicit loose-unit edits round up. Reorders must never add more than requested. */
+export const typedOrderQuantity = (item: CartItemSnapshot, requested: number) => {
+  const wholePieces =
+    item.unit.trim().toLowerCase() === "ks" &&
+    Number.isInteger(item.quantityStep ?? item.minimumQuantity);
+  const maximum = getMaximumOrderQuantity(item);
+  const valid =
+    Number.isFinite(requested) && requested > 0 && (!wholePieces || Number.isInteger(requested));
+  return valid && maximum > 0
+    ? Math.min(maximum, roundUpToStep(item, Math.max(item.minimumQuantity, requested)))
+    : undefined;
 };
 
 /** Match legacy purchase rounding without changing the recorded physical package. */
-export const getPackagePurchaseQuantity = (item: CartItemSnapshot, packageQuantity: number) => {
-  if (packageQuantity <= item.minimumQuantity) {
-    return packageQuantity;
-  }
-  const scale = Math.max(getQuantityScale(item), 10 ** getDecimalPlaces(packageQuantity));
-  const increment = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
-  if (increment <= 0) {
-    return packageQuantity;
-  }
-  return (Math.ceil(Math.round(packageQuantity * scale) / increment) * increment) / scale;
-};
+export const getPackagePurchaseQuantity = (item: CartItemSnapshot, packageQuantity: number) =>
+  packageQuantity <= item.minimumQuantity ? packageQuantity : roundUpToStep(item, packageQuantity);
 
 /** Whole boxes must also satisfy the sales-unit increment, including fractional units. */
 export const getPackageQuantityConstraints = (item: CartItemSnapshot, packageQuantity: number) => {

@@ -1,7 +1,7 @@
 "use client";
 
 import StoreLink from "@/components/store-link";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { ActionIcon } from "@techsio/ui-kit/atoms/action-icon";
@@ -16,7 +16,7 @@ import {
   formatCartCut,
   getLineTotal,
   getMaximumOrderQuantity,
-  normalizeOrderQuantity,
+  typedOrderQuantity,
 } from "@/features/cart/cart-state";
 import type { CartLine } from "@/features/cart/cart-state";
 import { useStockLimit } from "@/features/cart/stock-limit";
@@ -97,7 +97,8 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
   const id = useId();
   const { dispatch } = useCart();
   const [draftQuantity, setDraftQuantity] = useState<number | null>(null);
-  const [adjustedQuantity, setAdjustedQuantity] = useState<number | null>(null);
+  const [adjustedFrom, setAdjustedFrom] = useState<number | null>(null);
+  const typing = useRef(false);
   const maximum = getMaximumOrderQuantity(line);
   const [stockLimited, trackStockLimit] = useStockLimit(maximum);
   const step = line.quantityStep ?? line.minimumQuantity;
@@ -116,19 +117,26 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
       dispatch({ lineKey: cartLineKey(line), type: "remove" });
       return;
     }
-    if (draftQuantity !== null && Number.isFinite(draftQuantity) && draftQuantity > 0) {
-      const rounded = Math.ceil(draftQuantity / step - 0.000001) * step;
-      const quantity = normalizeOrderQuantity(line, rounded);
-      commit(quantity);
-      if (quantity !== draftQuantity) {
-        setAdjustedQuantity(quantity);
+    if (draftQuantity !== null) {
+      const quantity = typedOrderQuantity(line, draftQuantity);
+      if (quantity !== undefined) {
+        if (quantity !== line.quantity) {
+          commit(quantity);
+        }
+        if (quantity !== draftQuantity) {
+          setAdjustedFrom(draftQuantity);
+        }
       }
     }
     setDraftQuantity(null);
   };
   let quantityCopy = line.unit;
-  if (adjustedQuantity !== null) {
-    quantityCopy = cs.cart.quantityAdjusted(formatQuantity(adjustedQuantity), line.unit);
+  if (adjustedFrom !== null) {
+    quantityCopy = cs.cart.quantityAdjusted(
+      formatQuantity(adjustedFrom),
+      formatQuantity(line.quantity),
+      line.unit,
+    );
   } else if (step !== 1) {
     quantityCopy = cs.cart.quantityStep(formatQuantity(step), line.unit);
   }
@@ -144,25 +152,24 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
     <div data-sf-cart-line-quantity>
       <NumericInput
         allowMouseWheel={false}
+        clampValueOnBlur={false}
         formatOptions={{ maximumFractionDigits: 6 }}
         id={id}
         locale="cs-CZ"
         max={maximum}
-        min={line.minimumQuantity}
+        min={typedOrderQuantity(line, line.minimumQuantity) ?? line.minimumQuantity}
         onBlur={commitDraft}
         onChange={(quantity) => {
           // An emptied field reports NaN. Keep it as the draft, so the field stays empty while the shopper retypes;
           // blur then restores the cart quantity.
           setDraftQuantity(quantity);
-          setAdjustedQuantity(null);
+          setAdjustedFrom(null);
           trackStockLimit(quantity);
-          if (!Number.isFinite(quantity)) {
-            return;
-          }
-          // Preserve unfinished typing (e.g. "2" on the way to "20" with a minimum of 10).
-          if (quantity > 0 && normalizeOrderQuantity(line, quantity) === quantity) {
+          // Steppers commit immediately; a valid prefix of a typed value ("1" in "1,5 ks") must not.
+          if (!typing.current && typedOrderQuantity(line, quantity) === quantity) {
             commit(quantity);
           }
+          typing.current = false;
         }}
         size="sm"
         step={step}
@@ -176,6 +183,9 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
           <NumericInput.Input
             aria-describedby={`${id}-quantity-details`}
             aria-label={cs.cart.quantityOf(line.variantLabel ?? line.name)}
+            onInputCapture={() => {
+              typing.current = true;
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
@@ -207,8 +217,9 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
         <StatusText
           data-sf-cart-quantity-details
           id={`${id}-quantity-details`}
-          key="details"
+          key={adjustedFrom === null ? "details" : "adjusted"}
           size="sm"
+          status={adjustedFrom === null ? undefined : "warning"}
         >
           <span data-sf-cart-quantity-copy>
             <span>{quantityCopy}</span>

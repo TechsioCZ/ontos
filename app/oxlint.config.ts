@@ -1,4 +1,4 @@
-import { nativeScriptTestGlob } from './tools/oxlint/effect-native/shared/native-script-test-filenames.ts';
+import { nativeScriptTestGlobs } from './tools/oxlint/effect-native/shared/native-script-test-filenames.ts';
 import { createRequire } from 'node:module';
 
 import { semanticLintOxlintRules } from '@modern-js/ultramodern-create/semantic-lint';
@@ -457,7 +457,7 @@ export default defineConfig({
         'apps/**/tests/**',
         'verticals/**/tests/**',
         'packages/**/tests/**',
-        nativeScriptTestGlob,
+        ...nativeScriptTestGlobs,
         'tools/**/tests/*.test.mts',
       ],
       rules: {

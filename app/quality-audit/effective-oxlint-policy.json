@@ -248,6 +248,7 @@
           "verticals/**/tests/**",
           "packages/**/tests/**",
           "scripts/**/*.{test,spec}.{mts,mjs}",
+          "e2e/akros/acceptance/*.test.mjs",
           "tools/**/tests/*.test.mts"
         ],
         "globals": null,

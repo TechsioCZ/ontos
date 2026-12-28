@@ -14,6 +14,7 @@
     "run:desktop": "e2e run --target desktop",
     "run:mobile": "e2e run --target mobile",
     "typecheck": "tsc --noEmit",
+    "run:parity": "e2e run --config parity.config.ts",
     "run:acceptance": "e2e run --config scenarios.config.ts",
     "acceptance": "node acceptance/cli.mjs",
     "test:acceptance": "node --test acceptance/*.test.mjs"

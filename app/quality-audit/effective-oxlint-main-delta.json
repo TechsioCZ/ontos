@@ -23,7 +23,7 @@
   },
   "baseCommit": "b6d21ea92f716ac7720fa8dc1b294de2e21140c6",
   "basePolicySha256": "df8448239ac95b7369c5553adb9972e6e4a302fbd3b4b6a7a8fec8e583662558",
-  "candidatePolicySha256": "39d875e074daed93f975c264102e8d5e1c95b2c50f3cb6412116d0a7b65b06bc",
+  "candidatePolicySha256": "3ca4f1ef1e3ca75eb1ceba644b9eb630dd3699d27b92d1ff93f7f3883cac8988",
   "declaredDefaults": {},
   "disabledPresetRulesAtRoot": {
     "sonarjs/no-empty-test-file": {
@@ -33,8 +33,83 @@
   },
   "other": {},
   "overrides": {
-    "added": [],
-    "removed": [],
+    "added": [
+      {
+        "index": 9,
+        "value": {
+          "env": null,
+          "excludeFiles": [
+            "**/tests/e2e/**"
+          ],
+          "files": [
+            "apps/**/tests/**",
+            "verticals/**/tests/**",
+            "packages/**/tests/**",
+            "scripts/**/*.{test,spec}.{mts,mjs}",
+            "e2e/akros/acceptance/*.test.mjs",
+            "tools/**/tests/*.test.mts"
+          ],
+          "globals": null,
+          "plugins": null,
+          "rules": {
+            "effect-native/no-unregistered-native-test-imports": "deny",
+            "no-restricted-imports": [
+              "deny",
+              {
+                "paths": [
+                  {
+                    "message": "Import assertions from effect-rstest instead.",
+                    "name": "node:assert"
+                  },
+                  {
+                    "message": "Import test APIs from effect-rstest instead.",
+                    "name": "@rstest/core"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "removed": [
+      {
+        "index": 9,
+        "value": {
+          "env": null,
+          "excludeFiles": [
+            "**/tests/e2e/**"
+          ],
+          "files": [
+            "apps/**/tests/**",
+            "verticals/**/tests/**",
+            "packages/**/tests/**",
+            "scripts/**/*.{test,spec}.{mts,mjs}",
+            "tools/**/tests/*.test.mts"
+          ],
+          "globals": null,
+          "plugins": null,
+          "rules": {
+            "effect-native/no-unregistered-native-test-imports": "deny",
+            "no-restricted-imports": [
+              "deny",
+              {
+                "paths": [
+                  {
+                    "message": "Import assertions from effect-rstest instead.",
+                    "name": "node:assert"
+                  },
+                  {
+                    "message": "Import test APIs from effect-rstest instead.",
+                    "name": "@rstest/core"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
     "retained": [
       [
         0,
@@ -71,10 +146,6 @@
       [
         8,
         8
-      ],
-      [
-        9,
-        9
       ],
       [
         10,

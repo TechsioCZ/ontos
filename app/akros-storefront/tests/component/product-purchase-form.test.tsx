@@ -521,10 +521,10 @@ describe("ProductPurchaseForm", () => {
   );
 
   it.each([false, true])(
-    "rejects off-step quantities before purchase (variant list: %s)",
+    "commits loose pieces upwards on Enter and buys the announced count (variant list: %s)",
     async (variantList) => {
       const user = userEvent.setup();
-      const live = { ...variants[0], minimumQuantity: 6, quantityStep: 6 };
+      const live = { ...variants[0], minimumQuantity: 30, quantityStep: 20 };
       render(
         <CartProvider storage={null}>
           <ProductPurchaseForm
@@ -537,31 +537,30 @@ describe("ProductPurchaseForm", () => {
       );
       const input = quantityFor(variantList ? variants[0] : undefined);
       const buy = buyFor(variantList ? variants[0] : undefined);
+      expect(input.value).toBe("40");
       await user.clear(input);
-      await user.type(input, "15");
+      await user.type(input, "41");
       expect(buy.disabled).toBe(true);
       expect(input.getAttribute("aria-invalid")).not.toBe("true");
       await user.keyboard("{Enter}");
-      expect(input.getAttribute("aria-invalid")).toBe("true");
-      const alert = screen.getByRole("alert");
-      expect(input.getAttribute("aria-errormessage")).toContain(alert.id);
-      expect(input.value).toBe("15");
-      await user.click(buy);
+      await waitFor(() => expect(input.value).toBe("60"));
+      expect(input.getAttribute("aria-invalid")).not.toBe("true");
+      const warning = screen.getByText(/41 ks.*60 ks/u).closest('[role="status"]');
+      expect(warning?.id).toBeTruthy();
+      expect(input.getAttribute("aria-describedby")?.split(" ")).toContain(warning?.id);
       expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toHaveLength(0);
-      await user.clear(input);
-      await user.type(input, "12");
       expect(buy.disabled).toBe(false);
       await user.click(buy);
       await waitFor(() =>
         expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)[0]?.quantity).toBe(
-          12,
+          60,
         ),
       );
     },
   );
 
   it.each([false, true])(
-    "explains an off-step quantity and corrects one out of range at once (variant list: %s)",
+    "corrects on blur, not while typing, and clears stale notices on edit (variant list: %s)",
     async (variantList) => {
       const user = userEvent.setup();
       const live = {
@@ -591,11 +590,12 @@ describe("ProductPurchaseForm", () => {
       await user.type(input, "4");
       expect(screen.queryByRole("alert")).toBeNull();
       await user.tab();
-      expect(screen.getByRole("alert")).toBeTruthy();
-      expect(input.value).toBe("44");
-      expect(input.getAttribute("aria-invalid")).toBe("true");
+      await waitFor(() => expect(input.value).toBe("50"));
+      expect(screen.getByText(/44 ks.*50 ks/u)).toBeTruthy();
+      expect(input.getAttribute("aria-invalid")).not.toBe("true");
       await user.clear(input);
       await user.type(input, "40");
+      expect(screen.queryByText(/44 ks.*50 ks/u)).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
       expect(input.getAttribute("aria-invalid")).not.toBe("true");
       await user.click(
@@ -606,6 +606,7 @@ describe("ProductPurchaseForm", () => {
       await user.type(input, "4");
       await user.tab();
       await waitFor(() => expect(input.value).toBe("10"));
+      expect(screen.getByText(/4 ks.*10 ks/u)).toBeTruthy();
       expect(screen.queryByRole("alert")).toBeNull();
       await user.clear(input);
       await user.type(input, "285");
@@ -620,7 +621,7 @@ describe("ProductPurchaseForm", () => {
   );
 
   it.each([false, true])(
-    "suggests valid fractional quantities using the market number format (variant list: %s)",
+    "rounds fractional metres to the next half metre (variant list: %s)",
     async (variantList) => {
       const user = userEvent.setup();
       const live = {
@@ -642,7 +643,39 @@ describe("ProductPurchaseForm", () => {
       await user.clear(input);
       await user.type(input, "1.25");
       await user.keyboard("{Enter}");
-      expect(input.getAttribute("aria-invalid")).toBe("true");
+      await waitFor(() => expect(input.value.replace(",", ".")).toBe("1.5"));
+      expect(screen.getByText(/1,25 m.*1,5 m/u)).toBeTruthy();
+      expect(input.getAttribute("aria-invalid")).not.toBe("true");
+    },
+  );
+
+  it.each([false, true])(
+    "never turns zero, negative or fractional pieces into a purchase (variant list: %s)",
+    async (variantList) => {
+      const user = userEvent.setup();
+      render(
+        <CartProvider storage={null}>
+          <ProductPurchaseForm
+            product={product}
+            variant={variantList ? undefined : variants[0]}
+            variants={variantList ? [variants[0]] : undefined}
+          />
+        </CartProvider>,
+      );
+      const item = variantList ? variants[0] : undefined;
+      const input = quantityFor(item);
+      const expectRejected = async (typed: string) => {
+        await user.clear(input);
+        await user.type(input, typed);
+        await user.tab();
+        await waitFor(() => expect(input.getAttribute("aria-invalid")).toBe("true"));
+        expect(buyFor(item).disabled).toBe(true);
+        const alert = screen.getByRole("alert");
+        expect(input.getAttribute("aria-errormessage")).toContain(alert.id);
+      };
+      await expectRejected("0");
+      await expectRejected("-1");
+      await expectRejected("1.5");
     },
   );
 

@@ -168,11 +168,32 @@ describe("checkout cart quantity", () => {
     await user.tab();
     await waitFor(() => expect(storedQuantity()).toBe(20));
     expect(screen.getByDisplayValue("20")).not.toBeNull();
+    expect(screen.getByText(/15 ks.*20 ks/u).closest('[role="status"]')).toBeTruthy();
     await user.clear(input);
+    expect(screen.queryByText(/15 ks.*20 ks/u)).toBeNull();
     await user.tab();
     expect(storedQuantity()).toBeGreaterThanOrEqual(10);
     expect(screen.getByRole("spinbutton").getAttribute("aria-valuenow")).not.toBeNull();
   });
+
+  it.each([1, 10])(
+    "does not commit a prefix or round fractional pieces at step %s",
+    async (minimumQuantity) => {
+      writeCart([{ ...line, minimumQuantity }]);
+      const user = userEvent.setup();
+      render(
+        <CartProvider>
+          <CartItemsTable />
+        </CartProvider>,
+      );
+      const input = await screen.findByRole("spinbutton");
+      await user.clear(input);
+      await user.type(input, "1,5");
+      await user.tab();
+      await waitFor(() => expect(screen.getByDisplayValue("30")).toBe(input));
+      expect(storedQuantity()).toBe(30);
+    },
+  );
 
   it("commits on Enter and advances to Remove on the next Tab", async () => {
     const user = userEvent.setup({ delay: 40 });

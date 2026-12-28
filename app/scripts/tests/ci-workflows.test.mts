@@ -27,7 +27,7 @@ import {
   validateNativeScriptRegistration,
 } from '../../tools/oxlint/effect-native/shared/native-script-test-registration.ts';
 import {
-  nativeScriptTestGlob,
+  nativeScriptTestGlobs,
   isNativeScriptTest,
 } from '../../tools/oxlint/effect-native/shared/native-script-test-filenames.ts';
 
@@ -636,7 +636,7 @@ it('runs only root scripts that exist, and deals the tooling shards as 1/N to N/
 
 it('executes every native Node tooling test once in CI and never collects it as an empty Rstest suite', () => {
   const workspace = fileURLToPath(new URL('../../', import.meta.url));
-  const files = [...globSync(nativeScriptTestGlob, { cwd: workspace })].filter(
+  const files = globSync(nativeScriptTestGlobs, { cwd: workspace }).filter(
     (file) =>
       isNativeScriptTest(file) &&
       importsNativeScriptTestRunner(file, readFileSync(path.join(workspace, file), 'utf-8')),

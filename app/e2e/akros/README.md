@@ -2,7 +2,7 @@
 
 Deterministic end-to-end checks of the AKROS storefront (desktop and mobile layouts) and the N1 storefront home, built on
 the [e2e](https://e2e.com/docs) framework. Every step is an exact locator or a plain `expect`; no model, no API key, no
-agent step. An unchanged build gives the same verdict every run.
+agent step. Pin the build, market configuration and fixture data when comparing runs.
 
 This is a standalone package with its own `package-lock.json`. It is deliberately not a pnpm workspace member: it ships
 nothing, so it must not touch the workspace lockfile, the install cache keys or the delivery planner's inputs.
@@ -29,12 +29,47 @@ trace.
 ## Acceptance, not just regression
 
 The acceptance probes are opt-in. Use `npm run run:acceptance -- scenarios/paging.e2e.ts --target desktop,mobile`
-for one probe, or `npm run run:acceptance` for the whole matrix. Set `AKROS_URL` explicitly; registration also needs
+for one probe, or `npm run run:acceptance` for both `scenarios/` and `parity/` on the current implementation.
+Set `AKROS_URL` explicitly; registration also needs
 `AKROS_B2B_URL`. These probes exercise guest carts or read public pages, **never submit an order** and are separate
 from the default suite. Shipping and gateway probes require the agreed tariff and sandbox configuration. A missing
 fixture or an unreachable environment blocks verification; it is not automatically a product defect.
 
-The Node 24.8+ ledger runs without the browser or a package install. Keep the approved source, reviewed cards,
+### Same guest journeys on current and Blood
+
+Use the two running **AKROS B2C** origins (no path, credentials or trailing parameters). Do not point the Blood
+target at its generic sample shop, or use another tenant as B2B. This command does not start either application.
+
+```sh
+export AKROS_URL=https://ontos-stage-akros.web-revolution.cz
+export AKROS_BLOOD_URL=http://akros.localhost:4603
+npm run run:parity                                      # both implementations, both layouts, one worker
+npm run run:parity -- parity/minimum.e2e.ts --target current-desktop,blood-desktop
+npm run run:parity -- parity/step.e2e.ts --target current-mobile,blood-mobile
+npm run run:acceptance -- parity/exact.e2e.ts            # current only; no Blood URL needed
+```
+
+Each `parity/*.e2e.ts` states the same customer expectation on all four targets. Only the controls, routes
+and reading the displayed values differ (`storefront.ts`, `review.ts`). An empty cart is not a successful removal
+unless the test saw the original line. A blocked button is not proof of a minimum unless the page explains why.
+These are independent checks of the requirements, not snapshots in which one shop defines the correct answer.
+
+- Use the Czech DIN 933/A2 data with M2×5 and M2×8 at 2.55 and 4.24 Kč net, plus M2×16, M2.5×20 and M3×6.
+  The tests bind a displayed length to the original code before adding. They inspect customer-visible cart rows,
+  not the order sent to an ERP. The current-only probes additionally check persisted guest SKUs and unit prices.
+- Search compares the links on all linked result pages within each storefront. A grouped link does not disclose
+  the complete list of matching SKUs. The exact-code check needs the nondefault variant selected even on reload.
+- The minimum baskets verify the exact net inputs and totals at 49.99, 50.00 and 50.01 Kč. They use paid delivery
+  and bank transfer if checkout is reachable. They stop at the order action. Server rejection, discounts, COD,
+  stale recap submission and signed-in B2B still require isolated acceptance tests. Never submit to STABLE.
+- Record the serving versions separately from the Git revision of this runner. For a Blood preview, retain
+  `/healthz` before and after the run, including both the served and built commit. Flag a moving build as mixed.
+  Archive `.e2e` privately before running another command. The default CI regression suite does not run parity.
+
+### Private release ledger
+
+The Node 24.8+ ledger runs without the browser or a package install. The workspace's Storefront Artifact Native Tests
+run its synthetic tests in memory, without connecting to a shop or using private data. Keep the approved source, reviewed cards,
 release settings, proofs, SQLite file and generated report together in a **private directory outside Git**.
 
 ```sh
@@ -54,8 +89,18 @@ npm run test:acceptance                            # synthetic in-memory gate te
 
 `source.md` is the unmodified checklist and scenario table. `catalog.json` pins that source and the inspected
 Git revision; links between the two inventories do not transfer a pass. `release.json` identifies the actual
-builds, domains, isolated data, scope decisions and combinations. A slot ending in `@all` requires the entire
-applicable row. `observations.json` is optional commentary, separate from acceptance results.
+builds, domains, isolated data, scope decisions and combinations. Include references to the comparison with
+current production samples (`currentSamplesProof`) and confirmation that the accounting period accepts the actual
+order dates (`orderDateProof`). A date alone is insufficient. A slot ending in `@all` requires the entire
+applicable row. A named combination narrows only the named input; every other step and expected outcome still
+applies. `observations.json` is optional commentary, separate from acceptance results. Each item has `title`,
+`text`, `ids`, and optionally `priority`, a relative `proof` under `evidence/`, a `probe` or a shared `journey`
+(test filename without `.e2e.ts`). The report links observations to cards and shows imported runs separately.
+
+Optional `blood.json` pins a full Git `sha` and an `items` object keyed by every named scenario ID. Each entry
+contains `tests` (assertion paths with `:line`, or an empty array) and `reuse` (portable check and limitations).
+These annotations provide a filter for checks found only in Blood, only in current, in both, or in neither
+reviewed revision. They never alter acceptance credit or the candidate fingerprint.
 
 Record a single JSON object or a transactional array. Use `pass`, `fail` (requires `defect`) or `blocked`, a
 timestamp including its timezone, and a private evidence reference. Do not enter credentials or customer data.
@@ -69,6 +114,7 @@ earlier results remain in `ledger.sqlite`. Joint approvals come last and are inv
 | Variable                                          | Default                   | Meaning                                                    |
 | ------------------------------------------------- | ------------------------- | ---------------------------------------------------------- |
 | `AKROS_URL`                                       | STABLE storefront         | AKROS storefront under test                                |
+| `AKROS_BLOOD_URL`                                 | required for `run:parity` | Distinct Blood AKROS storefront origin                     |
 | `AKROS_B2B_URL`                                   | required for `akros-next` | Host of the gated company storefront                       |
 | `AKROS_STAFF_URL`                                 | STABLE back office        | OntOS back office of the same environment                  |
 | `AKROS_N1_URL`                                    | STABLE N1 storefront      | N1 storefront of the same environment                      |

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { assess, filled, ingest, openLedger, plan, record, template, verifyCatalog } from './ledger.mjs';
+import { assess, filled, ingest, openLedger, plan, record, template, verifyCatalog, withBlood } from './ledger.mjs';
 import { priority, render, summary } from './report.mjs';
 
 const help = `AKROS · set AKROS_UAT to the private directory with source.md, catalog.json, release.json.
@@ -24,7 +24,8 @@ function main([command, ...args]) {
   process.umask(0o077);
   const catalog = json(file('catalog.json'));
   verifyCatalog(catalog, readFileSync(file('source.md'), 'utf8'));
-  const ctx = plan(catalog, json(file('release.json')));
+  const candidate = plan(catalog, json(file('release.json')));
+  const ctx = existsSync(file('blood.json')) ? withBlood(candidate, json(file('blood.json'))) : candidate;
   const notes = existsSync(file('observations.json')) ? json(file('observations.json')) : [];
   assert(Array.isArray(notes), 'Expected an array of observations');
   for (const note of notes) {
@@ -36,11 +37,18 @@ function main([command, ...args]) {
         note.ids.every((id) => Object.hasOwn(catalog.items, id)),
       'Invalid observation or unknown ID',
     );
-    if (note.probe)
-      assert(
-        /^[a-z0-9-]+$/u.test(note.probe) && existsSync(new URL(`../scenarios/${note.probe}.e2e.ts`, import.meta.url)),
-        `Unknown probe: ${note.probe}`,
-      );
+    for (const [suite, name] of [
+      ['scenarios', note.probe],
+      ['parity', note.journey],
+    ]) {
+      if (name !== undefined)
+        assert(
+          filled(name) &&
+            /^[a-z0-9-]+$/u.test(name) &&
+            existsSync(new URL(`../${suite}/${name}.e2e.ts`, import.meta.url)),
+          `Unknown ${suite} test: ${name}`,
+        );
+    }
     if (note.proof)
       assert(
         /^evidence\/[a-zA-Z0-9_./-]+$/u.test(note.proof) && !note.proof.includes('..') && existsSync(file(note.proof)),
@@ -51,6 +59,7 @@ function main([command, ...args]) {
     console.log(
       `OK · ${ctx.rows.length} rows, ${ctx.slots.size} slots · ${ctx.key}. This is a structure check, not a release verdict.`,
     );
+    if (ctx.blood) console.log(`Blood · ${Object.keys(ctx.blood.items).length} reference cards at ${ctx.blood.sha}`);
     return;
   }
   if (command === 'template') {
@@ -80,6 +89,7 @@ function main([command, ...args]) {
       else
         print({
           row: result.rows.find((row) => row.id === id),
+          blood: ctx.blood?.items[id] && { sha: ctx.blood.sha, ...ctx.blood.items[id] },
           related: result.rows.filter((row) => row.cases?.includes(id)).map((row) => row.id),
           missing: ctx.missing,
           observations: notes.filter((note) => note.ids.includes(id)),

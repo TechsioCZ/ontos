@@ -20,14 +20,15 @@ test(
     const hintId = await hint.getAttribute('id');
     if (!hintId) throw new Error('Missing quantity description id');
     await expect(quantity).toHaveAttribute('aria-describedby', hintId);
-    const hintedQuantity = async () => Number((await hint.textContent())?.match(/\d+/u)?.[0]);
-    expect(await hintedQuantity()).toBe(10);
+    const copy = browser.locator('[data-sf-cart-quantity-copy] > span:first-child');
+    const hintedQuantities = async () => ((await copy.textContent())?.match(/\d+/gu) ?? []).map(Number);
+    await expect.poll(hintedQuantities).toEqual([10]);
     for (const [requested, accepted] of [
       [3, 10],
       [13, 20],
     ] as const) {
       await shop.setCartQuantity(label, requested);
-      await expect.poll(hintedQuantity).toBe(accepted);
+      await expect.poll(hintedQuantities).toEqual([requested, accepted]);
       await expect.poll(() => shop.storedQuantity(code)).toBe(accepted);
       expect(await shop.cartQuantity(label)).toBe(accepted);
     }

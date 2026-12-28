@@ -471,7 +471,8 @@ export const en: Dictionary = {
     priceCheckNote: "The cart verifies the current price",
     product: "Product",
     quantity: "Quantity",
-    quantityAdjusted: (quantity: string, unit: string) => `Adjusted to ${quantity} ${unit}`,
+    quantityAdjusted: (requested: string, quantity: string, unit: string) =>
+      `Adjusted from ${requested} ${unit} to ${quantity} ${unit}`,
     quantityOf: (label: string) => `Quantity: ${label}`,
     quantityPriceFrom: (quantity: string, unit: string) =>
       `Quantity price from ${quantity} ${unit}`,
