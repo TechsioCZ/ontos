@@ -164,6 +164,17 @@ it('carries the ERP order multiple the integration kept: a number, null for none
   expect(packed).not.toHaveProperty('orderMultiple');
 });
 
+it('passes an independent unit minimum, order step and physical pack without rounding or conflating them', () => {
+  const command = symmyUpsertSourceProductCommand(
+    sourceItem(),
+    new Map([[variantId, { minimumQuantity: '30', orderMultiple: '20', packageQuantity: '250' }]]),
+  );
+  expect(command?.variants[0]).toMatchObject({ minimumQuantity: 30, orderMultiple: 20, packageQuantity: 250 });
+  const cleared = symmyUpsertSourceProductCommand(sourceItem(), new Map([[variantId, { minimumQuantity: null }]]));
+  expect(cleared?.variants[0]).toMatchObject({ minimumQuantity: null });
+  expect(cleared?.variants[0]).not.toHaveProperty('orderMultiple');
+});
+
 it('carries ERP quantity tiers in exact haléře, and takes an imprecise tier off sale instead of rounding it', () => {
   const item = sourceItem();
   const exact = symmyUpsertSourceProductCommand(

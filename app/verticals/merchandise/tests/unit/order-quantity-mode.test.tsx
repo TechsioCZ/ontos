@@ -113,17 +113,30 @@ it.live('a variant shows its chosen mode, and switching it moves the choice and 
 it.live('an ERP-owned variant shows its mode read-only', () =>
   Effect.gen(function* erpOwned() {
     yield* pinTestDocument;
-    yield* mountInRoute(editor({ minimumFromErp: true }));
+    yield* mountInRoute(editor({ sourceOrderMultiple: 10 }));
     expect(modeInput('MINIMUM_MULTIPLE').disabled).toBe(true);
     expect(modeInput('LEGACY_PACKAGES').disabled).toBe(true);
   }),
 );
 
+it.live('shows the actual ERP step, the first valid order and a pack warning on the affected variant', () =>
+  Effect.gen(function* erpPreview() {
+    yield* pinTestDocument;
+    yield* mountInRoute(
+      editor({ minimumQuantityText: '30', packageFromErp: true, packageQuantityText: '250', sourceOrderMultiple: 20 }),
+    );
+    expect(modeInput('MINIMUM_MULTIPLE').disabled).toBe(true);
+    expect(pageText()).toContain('40, 60, 80');
+    expect(pageText()).toContain('Ke kontrole');
+    expect(pageText()).not.toContain('Jen násobky minima');
+  }),
+);
+
 it('a variant saves the staff choice, and an ERP-fixed row keeps the mode it stores', () => {
   expect(variantOrderModeOf({ orderQuantityMode: 'MINIMUM_MULTIPLE' }, 'LEGACY_PACKAGES')).toBe('MINIMUM_MULTIPLE');
-  expect(variantOrderModeOf({ minimumFromErp: true, orderQuantityMode: 'LEGACY_PACKAGES' }, 'MINIMUM_MULTIPLE')).toBe(
-    'MINIMUM_MULTIPLE',
-  );
+  expect(
+    variantOrderModeOf({ orderQuantityMode: 'LEGACY_PACKAGES', sourceOrderMultiple: 10 }, 'MINIMUM_MULTIPLE'),
+  ).toBe('MINIMUM_MULTIPLE');
   expect(variantOrderModeOf({ orderQuantityMode: 'LEGACY_PACKAGES', packageFromErp: true }, 'MINIMUM_MULTIPLE')).toBe(
     'MINIMUM_MULTIPLE',
   );

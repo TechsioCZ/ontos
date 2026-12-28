@@ -87,6 +87,32 @@ describe("AKROS order increments", () => {
     expect(second.lines).toEqual([{ ...live, quantity: 500 }]);
     expect(parseStoredCart(JSON.stringify(second), true)).toEqual(second);
   });
+  it("keeps shortages local to each SKU through merges, replenishment and a stock decrease", () => {
+    const a = { ...item, minimumQuantity: 1, quantityStep: 1, stockCount: 400, variantId: "a" };
+    const b = { ...a, sku: "B", stockCount: 1000, variantId: "b" };
+    const first = cartReducer(createEmptyCart(), { item: a, quantity: 250, type: "add" }, true);
+    const second = cartReducer(first, { item: b, quantity: 40, type: "add" }, true);
+    const combined = cartReducer(second, { item: a, quantity: 250, type: "add" }, true);
+    expect(combined.lines.map(stockSplit)).toEqual([
+      { available: 400, backordered: 100 },
+      { available: 40, backordered: 0 },
+    ]);
+    expect(stockSplit({ ...combined.lines[0], stockCount: 500 })).toEqual({
+      available: 500,
+      backordered: 0,
+    });
+    expect(stockSplit({ ...combined.lines[0], stockCount: 0 })).toEqual({
+      available: 0,
+      backordered: 500,
+    });
+    const large = cartReducer(
+      createEmptyCart(),
+      { item: { ...a, stockCount: 1480 }, quantity: 1481, type: "add" },
+      true,
+    );
+    expect(large.lines[0].quantity).toBe(1481);
+    expect(stockSplit(large.lines[0])).toEqual({ available: 1480, backordered: 1 });
+  });
   it.each([
     { expected: { max: 1, min: 1, step: 1 }, minimum: 10, pack: 200, stock: 280 },
     { expected: { max: 8, min: 2, step: 2 }, minimum: 500, pack: 250, stock: 2000 },

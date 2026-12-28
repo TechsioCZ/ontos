@@ -847,6 +847,7 @@ const carriedVariantTiers = (
 /** The sales terms the ERP states for one product or variant: a value sets, `null` states none, `undefined` keeps. */
 interface SourceSalesTerms {
   readonly discountsExcluded?: boolean | undefined;
+  readonly minimumQuantity?: number | null | undefined;
   readonly orderMultiple?: number | null | undefined;
   readonly packageQuantity?: number | null | undefined;
   /** The ERP's quantity breaks of the shop's base price table: undefined keeps the stored ones, [] states none. */
@@ -863,13 +864,23 @@ interface OrderTerms {
   readonly sourcePackaging?: true;
 }
 
-/**
- * The order rule and pack after the ERP's terms. A stated multiple (Abra's indivisible quantity) is the minimum and the
- * step (`MINIMUM_MULTIPLE`) and the ERP owns it (`sourceOrderMultiple`); a stated pack is the ERP's (`sourcePackaging`).
- * `null` means the ERP holds none: what the ERP had set goes (no minimum, no step: any quantity of 1 or more, decimals
- * too), and what it never set stays the row's own. A pack is sold beside loose pieces only under `MINIMUM_MULTIPLE` (the
- * legacy mode would force it as a multiple), so a row with a pack and no multiple is ordered in whole units.
- */
+/** A stand-alone step implies a one-step minimum. An explicitly different lower bound is kept across
+ * partial updates, and null clears it. Neither the order step nor the minimum ever comes from the pack. */
+const sourceOrderRule = (row: OrderTerms, terms: SourceSalesTerms) => {
+  const storedMinimum =
+    row.sourceOrderMultiple === undefined || row.minimumQuantity === row.sourceOrderMultiple
+      ? undefined
+      : row.minimumQuantity;
+  const minimum = terms.minimumQuantity === undefined ? storedMinimum : (terms.minimumQuantity ?? undefined);
+  const multiple = terms.orderMultiple === undefined ? row.sourceOrderMultiple : (terms.orderMultiple ?? undefined);
+  const step = multiple ?? 1;
+  return minimum === undefined && multiple === undefined
+    ? undefined
+    : { minimumQuantity: minimum ?? step, sourceOrderMultiple: step };
+};
+
+/** A stated pack is ERP-owned but can also be bought alongside loose pieces. Staff terms stay
+ * on rows the ERP does not own. Clearing a term removes only the ERP's own rule. */
 const ruledOrderTerms = (row: OrderTerms, terms: SourceSalesTerms): OrderTerms => {
   const erpPack = row.sourcePackaging === true ? row.packageQuantity : undefined;
   const erpRuled = row.sourceOrderMultiple !== undefined || erpPack !== undefined;
@@ -887,28 +898,32 @@ const ruledOrderTerms = (row: OrderTerms, terms: SourceSalesTerms): OrderTerms =
   if (!erpRuled && row.orderQuantityMode !== undefined) {
     own.orderQuantityMode = row.orderQuantityMode;
   }
-  const multiple = terms.orderMultiple === undefined ? row.sourceOrderMultiple : (terms.orderMultiple ?? undefined);
+  const orderRule = sourceOrderRule(row, terms);
   const pack = terms.packageQuantity === undefined ? erpPack : (terms.packageQuantity ?? undefined);
-  if (multiple !== undefined) {
-    own.minimumQuantity = multiple;
-    own.sourceOrderMultiple = multiple;
+  if (orderRule !== undefined) {
+    own.minimumQuantity = orderRule.minimumQuantity;
+    own.sourceOrderMultiple = orderRule.sourceOrderMultiple;
   }
   if (pack !== undefined) {
     own.packageQuantity = pack;
     own.sourcePackaging = true;
   }
-  if (multiple !== undefined || (own.packageQuantity !== undefined && (pack !== undefined || erpRuled))) {
+  if (orderRule !== undefined || (own.packageQuantity !== undefined && (pack !== undefined || erpRuled))) {
     own.orderQuantityMode = 'MINIMUM_MULTIPLE';
   }
   return own;
 };
 
 const statesNothing = (terms: SourceSalesTerms) =>
-  terms.discountsExcluded === undefined && terms.orderMultiple === undefined && terms.packageQuantity === undefined;
+  terms.discountsExcluded === undefined &&
+  terms.minimumQuantity === undefined &&
+  terms.orderMultiple === undefined &&
+  terms.packageQuantity === undefined;
 
 /** What staff cannot change on a row whose terms the ERP owns: they stay as stored. */
 const storedSourceTerms = (stored: Product | ProductVariant | undefined): SourceSalesTerms => ({
   discountsExcluded: stored?.discountsExcluded,
+  minimumQuantity: stored?.sourceOrderMultiple === undefined ? undefined : stored.minimumQuantity,
   orderMultiple: stored?.sourceOrderMultiple,
   packageQuantity: stored?.sourcePackaging === true ? stored.packageQuantity : undefined,
 });

@@ -1127,9 +1127,13 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
 - v1.1: \`variants[].packaging.discountsExcluded\`: boolean from ABRA \`storecards.discountsexcluded\`. Only explicit
   \`false\` permits individual discounts. Omission retains the last flag; send it for all cards before sending discounts.
   Před importem slev pošlete u všech karet příznak vyloučení ze slev. Bez potvrzeného \`false\` se sleva neuplatní.
+- \`variants[].packaging.minimumQuantity\`: the lower bound in the sales unit, as decimal text. Send it together
+  with the step and pack. With a minimum of \`"30"\` and a step of \`"20"\`, the first valid order is 40, then 60.
+  A minimum of \`"100"\`, step of \`"1"\` and pack of \`"500"\` allow 100 or 101 individual pieces. Send \`null\` to
+  reset the lower bound to one step. A separate minimum without a step uses a step of one sales unit.
 - \`variants[].packaging.orderMultiple\`: the ABRA \`storeunits.x_indivisiblequantity\` of the card's main unit, as a
-  decimal text in that unit, for example \`"10"\`. The shop then sells the variant only in multiples of it, and it is
-  also the minimum: with \`"10"\` a shopper can order 10, 20 or 30 pieces, never 2. Send \`null\` when ABRA holds 0 or
+  decimal text in that unit, for example \`"10"\`. Multiples are counted from zero. When there is no separate
+  minimum the first multiple is the minimum: 10, 20 or 30 pieces, never 2. Send \`null\` when ABRA holds 0 or
   nothing: the ERP then sets no step, so any quantity from 1 is accepted, decimals too (2.5 m of a metre card), and a
   minimum staff entered stays; a rule the ERP sent earlier is removed. Send it on every sync: while a multiple is in
   force the ERP owns the rule, the value staff entered is replaced and staff see it read-only. Left out, the shop keeps
@@ -1205,7 +1209,7 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
         },
       },
       orderMultiple: {
-        summary: 'An ERP item sold only in multiples of 10 (ABRA x_indivisiblequantity 10), in packs of 100',
+        summary: 'Minimum 30, multiples of 10 (ABRA x_indivisiblequantity 10), packs of 100',
         value: {
           products: [
             {
@@ -1215,7 +1219,7 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
               variants: [
                 {
                   identifier: { type: 'variantId', value: 'SYMMY-TEST-0010' },
-                  packaging: { orderMultiple: '10', packageQuantity: '100' },
+                  packaging: { minimumQuantity: '30', orderMultiple: '10', packageQuantity: '100' },
                   prices: [{ amount: '1.85', currencyCode: 'CZK' }],
                   sku: 'SYMMY-TEST-BY10',
                 },

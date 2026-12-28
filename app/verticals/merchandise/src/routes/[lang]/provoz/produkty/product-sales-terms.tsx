@@ -35,6 +35,7 @@ import {
   tiersAtMinimum,
   tiersAtMinimumNote,
   erpOrderMultipleHelp,
+  erpStepLabel,
   erpPackageHelp,
   erpTiersHelp,
   erpUnitHelp,
@@ -294,6 +295,72 @@ const tiersLockedOf = (product: ProductRecord, disabled: boolean): boolean =>
 const tiersHelpOf = (product: ProductRecord, tiersNote: string | null): string | null =>
   product.sourcePriceTiers === true ? erpTiersHelp : tiersNote;
 
+const OrderQuantityFields = ({
+  disabled,
+  form,
+  minimum,
+  product,
+}: {
+  readonly disabled: boolean;
+  readonly form: SalesTermsDraft;
+  readonly minimum: number | null;
+  readonly product: ProductRecord;
+}) => {
+  const { t } = useModernI18n();
+  // The ERP's multiple fixes the mode too, and so does its pack (a pack is always sold as multiples).
+  const modeHelp = product.sourceOrderMultiple === undefined ? erpPackageHelp : erpOrderMultipleHelp;
+  const preview = orderRulePreview({
+    minimum,
+    mode: form.orderMode,
+    packageQuantity: parseQuantityText(form.packageText),
+    sourceOrderMultiple: product.sourceOrderMultiple,
+    unit: form.sourceUnit.trim() === '' ? product.unit : form.sourceUnit,
+  });
+  return (
+    <div className="mt-200 grid grid-cols-1 gap-200 sm:grid-cols-2">
+      <salesTermsForm.minimumText
+        disabled={disabled || product.sourceOrderMultiple !== undefined}
+        {...(product.sourceOrderMultiple === undefined ? {} : { helpText: erpOrderMultipleHelp })}
+        id="sales-minimum"
+        inputMode="decimal"
+        label={t(
+          form.orderMode === 'MINIMUM_MULTIPLE' && product.sourceOrderMultiple === undefined
+            ? 'merchandise.quantity.minimumMultipleLabel'
+            : 'merchandise.quantity.minimumLabel',
+        )}
+        name="minimumQuantity"
+        {...fieldVerdict(minimum === null, 'Zadejte číslo větší než 0')}
+      />
+      <salesTermsForm.packageText
+        disabled={disabled || product.sourcePackaging === true}
+        {...(product.sourcePackaging === true ? { helpText: erpPackageHelp } : {})}
+        id="sales-package"
+        inputMode="decimal"
+        label={t('merchandise.ui.unitsPerPack')}
+        name="packageQuantity"
+      />
+      <div className="flex flex-col gap-100 sm:col-span-2">
+        <salesTermsForm.orderMode
+          disabled={disabled || orderModeLockedOf(product)}
+          {...(orderModeLockedOf(product) ? { helpText: modeHelp } : {})}
+          items={[
+            { label: t('merchandise.quantity.modeAny'), value: 'LEGACY_PACKAGES' },
+            {
+              label:
+                product.sourceOrderMultiple === undefined
+                  ? t('merchandise.quantity.modeMultiples')
+                  : erpStepLabel(product.sourceOrderMultiple, product.sourceUnit ?? product.unit),
+              value: 'MINIMUM_MULTIPLE',
+            },
+          ]}
+          label={t('merchandise.quantity.modeLabel')}
+        />
+        {preview === null ? null : <p className="text-fg-secondary text-sm">{preview}</p>}
+      </div>
+    </div>
+  );
+};
+
 const SalesTermsFields = ({
   active = true,
   canWrite,
@@ -326,14 +393,6 @@ const SalesTermsFields = ({
   const variants = hasRealVariants(product);
   const disabled = !canWrite;
   const minimum = parseQuantityText(form.minimumText);
-  // The ERP's multiple fixes the mode too, and so does its pack (a pack is always sold as multiples).
-  const modeHelp = product.sourceOrderMultiple === undefined ? erpPackageHelp : erpOrderMultipleHelp;
-  const preview = orderRulePreview({
-    minimum,
-    mode: form.orderMode,
-    packageQuantity: parseQuantityText(form.packageText),
-    unit: form.sourceUnit.trim() === '' ? product.unit : form.sourceUnit,
-  });
   const vatRate = rateAt(
     vat,
     product.taxClassificationCode ?? DEFAULT_TAX_CLASSIFICATION,
@@ -373,41 +432,7 @@ const SalesTermsFields = ({
             Podrobnosti u varianty).
           </p>
         ) : (
-          <div className="mt-200 grid grid-cols-1 gap-200 sm:grid-cols-2">
-            <salesTermsForm.minimumText
-              disabled={disabled || product.sourceOrderMultiple !== undefined}
-              {...(product.sourceOrderMultiple === undefined ? {} : { helpText: erpOrderMultipleHelp })}
-              id="sales-minimum"
-              inputMode="decimal"
-              label={t(
-                form.orderMode === 'MINIMUM_MULTIPLE'
-                  ? 'merchandise.quantity.minimumMultipleLabel'
-                  : 'merchandise.quantity.minimumLabel',
-              )}
-              name="minimumQuantity"
-              {...fieldVerdict(minimum === null, 'Zadejte číslo větší než 0')}
-            />
-            <salesTermsForm.packageText
-              disabled={disabled || product.sourcePackaging === true}
-              {...(product.sourcePackaging === true ? { helpText: erpPackageHelp } : {})}
-              id="sales-package"
-              inputMode="decimal"
-              label={t('merchandise.ui.unitsPerPack')}
-              name="packageQuantity"
-            />
-            <div className="flex flex-col gap-100 sm:col-span-2">
-              <salesTermsForm.orderMode
-                disabled={disabled || orderModeLockedOf(product)}
-                {...(orderModeLockedOf(product) ? { helpText: modeHelp } : {})}
-                items={[
-                  { label: t('merchandise.quantity.modeAny'), value: 'LEGACY_PACKAGES' },
-                  { label: t('merchandise.quantity.modeMultiples'), value: 'MINIMUM_MULTIPLE' },
-                ]}
-                label={t('merchandise.quantity.modeLabel')}
-              />
-              {preview === null ? null : <p className="text-fg-secondary text-sm">{preview}</p>}
-            </div>
-          </div>
+          <OrderQuantityFields disabled={disabled} form={form} minimum={minimum} product={product} />
         )}
       </SectionCard>
       {variants ? null : (

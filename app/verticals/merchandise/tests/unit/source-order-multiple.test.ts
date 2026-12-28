@@ -83,6 +83,64 @@ it.effect('an ERP order multiple refuses 2 and 15 pieces at checkout and places 
   }),
 );
 
+it.effect(
+  'keeps the ERP minimum, zero-based order step and optional pack independent through checkout and staff edits',
+  () =>
+    Effect.gen(function* independentSalesTerms() {
+      const terms = { ...sourceVariant, minimumQuantity: 100, orderMultiple: 1, packageQuantity: 500 };
+      const imported = yield* apply(empty, { ...source, variants: [terms] }, 'independent');
+      expect(imported.state.products[0]).toMatchObject({
+        minimumQuantity: 100,
+        packageQuantity: 500,
+        sourceOrderMultiple: 1,
+      });
+      expect(issueCodes(yield* apply(imported.state, order(99), 'below'))).toEqual(['MINIMUM_QUANTITY']);
+      for (const quantity of [100, 101, 500]) {
+        expect(
+          (yield* apply(imported.state, order(quantity), `allowed-${String(quantity)}`)).storefrontOrder?.outcome,
+        ).toBe('PLACED');
+      }
+      const adjusted = yield* apply(
+        imported.state,
+        { ...source, variants: [{ ...terms, minimumQuantity: 30, orderMultiple: 20 }] },
+        'changed',
+      );
+      const edited = yield* apply(
+        adjusted.state,
+        { _tag: 'UpdateProduct', id: productId, patch: { minimumQuantity: 1, packageQuantity: 1, seoTitle: 'Kept' } },
+        'staff',
+        later,
+      );
+      expect(edited.state.products[0]).toMatchObject({
+        minimumQuantity: 30,
+        packageQuantity: 500,
+        sourceOrderMultiple: 20,
+      });
+      expect(issueCodes(yield* apply(edited.state, order(30), 'offstep'))).toEqual(['PACKAGE_QUANTITY']);
+      expect((yield* apply(edited.state, order(40), 'first-order')).storefrontOrder?.outcome).toBe('PLACED');
+      const changedPack = yield* apply(
+        edited.state,
+        { ...source, variants: [{ ...sourceVariant, packageQuantity: 250 }] },
+        'new-pack',
+      );
+      expect(changedPack.state.products[0]).toMatchObject({
+        minimumQuantity: 30,
+        packageQuantity: 250,
+        sourceOrderMultiple: 20,
+      });
+      const cleared = yield* apply(
+        changedPack.state,
+        { ...source, variants: [{ ...sourceVariant, minimumQuantity: null }] },
+        'reset-minimum',
+      );
+      expect(cleared.state.products[0]).toMatchObject({
+        minimumQuantity: 20,
+        packageQuantity: 250,
+        sourceOrderMultiple: 20,
+      });
+    }),
+);
+
 it.effect('a changed multiple is a real update, null removes the ERP rule, and a left-out one keeps it', () =>
   Effect.gen(function* ownership() {
     const imported = yield* apply(empty, source, 'import');
