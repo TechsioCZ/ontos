@@ -14,7 +14,7 @@ import {
 } from './support/symmy-c14-customer-assignment-fixture.mts';
 import { customerContexts } from './support/symmy-c14-customer-contexts.mts';
 import type { CustomerContextScope, CustomerExpectation } from './support/symmy-c14-customer-contexts.mts';
-import { customersBody } from './support/symmy-c14-customer-public.mts';
+import { addressRecordId, customersBody } from './support/symmy-c14-customer-public.mts';
 import type { PublicAddress } from './support/symmy-c14-customer-public.mts';
 import { internalCustomerSource } from './support/symmy-c14-customer-plan.mts';
 import { SymmyC14ProductFixtureUnavailable, startProductWorker } from './support/symmy-c14-product-runtime.mts';
@@ -42,7 +42,9 @@ const profileReceiptSchema = Schema.Struct({
 const jobStatusSchema = Schema.Struct({
   items: Schema.Array(
     Schema.Struct({
-      effects: Schema.Array(Schema.Struct({ status: Schema.String })),
+      effects: Schema.Array(
+        Schema.Struct({ effectId: Schema.optionalKey(SymmyEffectIdSchema), status: Schema.String }),
+      ),
       outcome: Schema.String,
     }),
   ),
@@ -288,12 +290,25 @@ it.live(
         expect(yield* ownerCounts(fixture)).toEqual([{ parties: 1, profiles: 1 }]);
         expect(yield* savedAddresses(fixture)).toEqual([streetOf(billingStreet), streetOf(deliveryStreet)]);
         const resendStatus = yield* jobStatus(fixture, resend.jobId);
-        expect(resendStatus.status).toBe('completed_partial');
-        expect(resendStatus.items.map(({ outcome }) => outcome)).toEqual(['partial']);
-        // The address sent again is the same source record: the owner refuses it and the job goes on.
-        expect(
-          resendStatus.items.flatMap(({ effects }) => effects.filter(({ status }) => status === 'conflict')),
-        ).toEqual([{ status: 'conflict' }]);
+        expect(resendStatus.status).toBe('completed_all');
+        expect(resendStatus.items.map(({ outcome }) => outcome)).toEqual(['accepted']);
+        // Match the public result to each source address, independent of the order the effects settled in.
+        const resendEffects = resendStatus.items.flatMap(({ effects }) => effects);
+        const addressResults = resendRows
+          .filter(({ effect_key }) => effect_key === 'address-add')
+          .map(({ effect_id, record_id }) => ({
+            recordId: record_id,
+            status: resendEffects.find(({ effectId }) => effectId === effect_id)?.status,
+          }));
+        expect(addressResults).toHaveLength(2);
+        expect(addressResults).toContainEqual({
+          recordId: addressRecordId(recordId, billingAddress),
+          status: 'accepted_no_change',
+        });
+        expect(addressResults).toContainEqual({
+          recordId: addressRecordId(recordId, deliveryAddress),
+          status: 'accepted_change',
+        });
 
         // No address without its customer: a customer the Party owner cannot match or create (its name belongs to
         // another Party) saves no address and gets no profile; the other customer of the same request is created.
