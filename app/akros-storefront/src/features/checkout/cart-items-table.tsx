@@ -112,6 +112,10 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
       variantId: line.variantId,
     });
   const commitDraft = () => {
+    if (draftQuantity === 0) {
+      dispatch({ lineKey: cartLineKey(line), type: "remove" });
+      return;
+    }
     if (draftQuantity !== null && Number.isFinite(draftQuantity) && draftQuantity > 0) {
       const rounded = Math.ceil(draftQuantity / step - 0.000001) * step;
       const quantity = normalizeOrderQuantity(line, rounded);

@@ -249,6 +249,30 @@ describe("checkout cart quantity", () => {
 });
 
 describe("checkout cart removal", () => {
+  it.each(["Tab", "Enter"])(
+    "removes only the zeroed variant on %s, not while typing",
+    async (key) => {
+      writeCart([
+        { ...line, quantity: 10, variantId: "item-1", variantLabel: "M 5 × 40" },
+        { ...line, quantity: 20, variantId: "item-2", variantLabel: "M 6 × 16" },
+      ]);
+      const user = userEvent.setup();
+      render(
+        <CartProvider>
+          <CartItemsTable />
+        </CartProvider>,
+      );
+      const input = await screen.findByDisplayValue("20");
+      await user.clear(input);
+      await user.type(input, "0");
+      expect(screen.getAllByRole("spinbutton")).toHaveLength(2);
+      await user.keyboard(`{${key}}`);
+      await waitFor(() => expect(screen.getAllByRole("spinbutton")).toHaveLength(1));
+      expect(storedQuantity()).toBe(10);
+      expect(screen.getByDisplayValue("10")).not.toBeNull();
+    },
+  );
+
   it("removes only the selected variant", async () => {
     writeCart([
       { ...line, quantity: 10, variantId: "item-1", variantLabel: "M 5 × 40" },
