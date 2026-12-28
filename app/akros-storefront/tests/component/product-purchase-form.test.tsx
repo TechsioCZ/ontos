@@ -123,6 +123,15 @@ const CartLines = () => {
   );
 };
 
+const akrosDetail = (item: CatalogProduct, variant?: CatalogProductVariant) => (
+  <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
+    <CartProvider storage={null}>
+      <ProductPurchaseForm product={item} variant={variant} />
+      <CartLines />
+    </CartProvider>
+  </MarketProvider>
+);
+
 // Every purchase awaits a verdict served over real loopback HTTP.
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let answer: Parameters<typeof serveHttp>[0];
@@ -317,6 +326,74 @@ describe("ProductPurchaseForm", () => {
     await waitFor(() =>
       expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toMatchObject([
         { quantity: 100, stockCount: 95.5, unit: "m" },
+      ]),
+    );
+  });
+
+  it("buys two 500-piece packs of a standalone AKROS product at its 1,000-piece price", async () => {
+    const user = userEvent.setup();
+    const standalone = {
+      ...product,
+      detail: {
+        ...product.detail,
+        priceTiers: [
+          { minimumQuantity: 100, priceExcludingVatMinor: 200, priceMinor: 242 },
+          { minimumQuantity: 1000, priceExcludingVatMinor: 100, priceMinor: 121 },
+        ],
+        variants: [],
+      },
+      minimumQuantity: 100,
+      packageQuantity: 500,
+      priceMinor: 242,
+      quantityStep: 1,
+      variantSummary: {
+        count: 0,
+        minGrossPriceMinor: null,
+        stockOnHand: product.stockCount,
+        units: [],
+      },
+    };
+    render(akrosDetail(standalone));
+    expect(quantityFor().value).toBe("100");
+    const packs = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: `Počet celých balení ${product.name}`,
+    });
+    expect(packs.value).toBe("1");
+    await user.clear(packs);
+    await user.type(packs, "2");
+    await user.click(screen.getByRole("button", { name: `Koupit celé balení ${product.name}` }));
+    await waitFor(() => {
+      const lines = JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value);
+      expect(lines).toMatchObject([
+        { priceMinor: 121, productId: product.id, quantity: 1000, sku: product.sku },
+      ]);
+      expect(lines[0]).not.toHaveProperty("variantId");
+    });
+  });
+
+  it("drops the previous AKROS variant's quantity and correction when switching to single pieces", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      akrosDetail(product, { ...variants[0], minimumQuantity: 30, quantityStep: 20 }),
+    );
+    const first = quantityFor();
+    await user.clear(first);
+    await user.type(first, "41");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(first.value).toBe("60"));
+    expect(screen.getByText(/41 ks.*60 ks/u)).toBeTruthy();
+    rerender(akrosDetail(product, { ...variants[1], minimumQuantity: 1, quantityStep: 1 }));
+    const second = quantityFor();
+    expect(second.value).toBe("1");
+    expect(screen.queryByText(/41 ks.*60 ks/u)).toBeNull();
+    await user.clear(second);
+    await user.type(second, "3");
+    await user.tab();
+    expect(second.value).toBe("3");
+    await user.click(buyFor());
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toMatchObject([
+        { quantity: 3, variantId: variants[1].id },
       ]),
     );
   });

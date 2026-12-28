@@ -157,9 +157,8 @@ const orderQuantityError = (
 
 interface VariantOrderControlProps {
   mode: "minimum" | "package";
-  onAdd: (variant: CatalogPurchaseVariant, quantity: number) => void;
   product: CatalogPurchaseProduct;
-  variant: CatalogPurchaseVariant;
+  variant?: CatalogPurchaseVariant;
 }
 
 const getVariantOrderConstraints = ({
@@ -167,10 +166,11 @@ const getVariantOrderConstraints = ({
   mode,
   product,
   variant,
-}: Omit<VariantOrderControlProps, "onAdd"> & { backorders: boolean }) => {
+}: VariantOrderControlProps & { backorders: boolean }) => {
   const item = getProductCartItem(product, variant, backorders);
   const isPackage = mode === "package";
-  const sourcePackageQuantity = variant.packageQuantity ?? variant.minimumQuantity;
+  const offer = variant ?? product;
+  const sourcePackageQuantity = offer.packageQuantity ?? offer.minimumQuantity;
   const packageQuantity = backorders
     ? sourcePackageQuantity
     : getPackagePurchaseQuantity(item, sourcePackageQuantity);
@@ -178,8 +178,8 @@ const getVariantOrderConstraints = ({
   const countsPackages = isPackage && !isAdjustedPackage;
   const packageConstraints = getPackageQuantityConstraints(item, packageQuantity, backorders);
   let maximum = getMaximumOrderQuantity(item, backorders);
-  let minimum = variant.minimumQuantity;
-  let step = variant.quantityStep ?? variant.minimumQuantity;
+  let minimum = offer.minimumQuantity;
+  let step = offer.quantityStep ?? offer.minimumQuantity;
   if (isAdjustedPackage) {
     maximum = Math.round(packageConstraints.max * packageQuantity * 1_000_000) / 1_000_000;
     minimum = Math.round(packageConstraints.min * packageQuantity * 1_000_000) / 1_000_000;
@@ -193,10 +193,13 @@ const getVariantOrderConstraints = ({
     isAdjustedPackage,
     isPackage,
     item,
+    label: variant ? formatVariantLabel(variant) : product.name,
     maximum,
     minimum,
     mismatch: backorders && countsPackages && step > 1,
+    offer,
     packageQuantity,
+    priceTiers: variant?.priceTiers ?? product.detail.priceTiers,
     step,
   };
 };
@@ -361,9 +364,9 @@ const quantityDescription = (
   return ids.length > 0 ? ids.join(" ") : undefined;
 };
 
-/** A variant's quantity editor and purchase action, composed from UI-kit controls. */
-const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderControlProps) => {
-  const { adding, ready } = useCart();
+/** The table and standalone detail sell the same physical packs, with or without a variant id. */
+const VariantOrderControl = ({ mode, product, variant }: VariantOrderControlProps) => {
+  const { adding, addItem, ready } = useCart();
   const cs = useDictionary();
   const money = useMoney();
   const inputId = useId();
@@ -389,14 +392,13 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
     stockLimited,
   } = usePurchaseQuantity(item, maximum, minimum, isPackage);
   const { quantityToAdd, validQuantity } = validateVariantOrder(constraints, selectedQuantity);
-  const { mismatch } = constraints;
-  const label = formatVariantLabel(variant);
-  const disabled = isBuyDisabled({ adding, item: variant, maximum, ready, validQuantity });
+  const { label, mismatch, offer, priceTiers } = constraints;
+  const disabled = isBuyDisabled({ adding, item: offer, maximum, ready, validQuantity });
   let error: string | undefined;
   if (showError && !validQuantity && !stockLimited) {
     error = countsPackages
       ? cs.product.packageQuantityInvalid
-      : orderQuantityError(selectedQuantity, minimum, step, variant.unit, cs, money.locale);
+      : orderQuantityError(selectedQuantity, minimum, step, item.unit, cs, money.locale);
   }
   const hasError = Boolean(error);
   const describedBy = quantityDescription(
@@ -446,7 +448,9 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
             : "sf-variant-table__buy-button @max-sf-variant-table/sf-variants:h-(--dimension-48)! @max-sf-variant-table/sf-variants:min-h-(--dimension-44) @max-sf-variant-table/sf-variants:whitespace-normal! @max-sf-variant-table/sf-variants:[&>span]:flex-col! @max-sf-variant-table/sf-variants:[&>span]:items-center! @max-sf-variant-table/sf-variants:[&>span]:leading-(--sf-variant-table-compact-button-line-height)! @max-sf-variant-table/sf-variants:[&_small]:text-xs!"
         }
         disabled={disabled}
-        onClick={() => onAdd(variant, quantityToAdd)}
+        onClick={() => {
+          void addItem(item, quantityToAdd, priceTiers);
+        }}
         severity={isPackage ? "secondary" : "primary"}
         size="sm"
         uppercase
@@ -456,7 +460,7 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
           isPackage={isPackage}
           packageQuantity={packageQuantity}
           quantityToAdd={quantityToAdd}
-          unit={variant.unit}
+          unit={item.unit}
         />
       </Button>
       {!isPackage && step !== 1 && (
@@ -466,7 +470,7 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
           id={`${inputId}-hint`}
           size="sm"
         >
-          {cs.product.orderIncrement(step.toLocaleString(money.locale), variant.unit)}
+          {cs.product.orderIncrement(step.toLocaleString(money.locale), item.unit)}
         </NumericInput.StatusText>
       )}
       {hasError && (
@@ -682,14 +686,12 @@ const VariantRow = ({
   allowConfiguredCutting,
   index,
   item,
-  onAdd,
   pageOffset,
   product,
 }: {
   allowConfiguredCutting: boolean;
   index: number;
   item: CatalogPurchaseVariant;
-  onAdd: VariantOrderControlProps["onAdd"];
   pageOffset: number;
   product: CatalogPurchaseProduct;
 }) => {
@@ -830,28 +832,13 @@ const VariantRow = ({
                 <span aria-hidden="true" className="sf-variant-table__no-package">
                   —
                 </span>
-                <VariantOrderControl
-                  mode="package"
-                  onAdd={onAdd}
-                  product={product}
-                  variant={item}
-                />
+                <VariantOrderControl mode="package" product={product} variant={item} />
               </>
             ) : (
               <>
-                <VariantOrderControl
-                  mode="minimum"
-                  onAdd={onAdd}
-                  product={product}
-                  variant={item}
-                />
+                <VariantOrderControl mode="minimum" product={product} variant={item} />
                 {hasSeparatePackage ? (
-                  <VariantOrderControl
-                    mode="package"
-                    onAdd={onAdd}
-                    product={product}
-                    variant={item}
-                  />
+                  <VariantOrderControl mode="package" product={product} variant={item} />
                 ) : (
                   <span aria-hidden="true" className="sf-variant-table__no-package">
                     —
@@ -876,12 +863,10 @@ const VariantRow = ({
 
 const VariantPurchaseTable = ({
   allowConfiguredCutting,
-  onAdd,
   product,
   table,
 }: {
   allowConfiguredCutting: boolean;
-  onAdd: VariantOrderControlProps["onAdd"];
   product: CatalogPurchaseProduct;
   table: ReturnType<typeof useVariantTable>;
 }) => {
@@ -1057,7 +1042,6 @@ const VariantPurchaseTable = ({
                   index={index}
                   item={item}
                   key={item.id}
-                  onAdd={onAdd}
                   pageOffset={pageOffset}
                   product={product}
                 />
@@ -1236,16 +1220,8 @@ const SingleProductPurchase = ({
 
 export const ProductPurchaseForm = (props: ProductPurchaseFormProps) => {
   const { allowConfiguredCutting = false, cuttingSettings, product, variant, variants } = props;
-  const { addItem } = useCart();
   const table = useVariantTable(props);
   const backorders = useBackorders();
-  const addVariant: VariantOrderControlProps["onAdd"] = (selectedVariant, selectedQuantity) => {
-    void addItem(
-      getProductCartItem(product, selectedVariant, backorders),
-      selectedQuantity,
-      selectedVariant.priceTiers,
-    );
-  };
   if (variants === undefined || variants.length === 0) {
     const cutting =
       variant?.unit === "m"
@@ -1254,14 +1230,16 @@ export const ProductPurchaseForm = (props: ProductPurchaseFormProps) => {
     const cutOnly = variant?.sku === AKROS_CUT_PILOT.sku && cuttingSettings !== undefined;
     return (
       <>
-        {!cutOnly && <SingleProductPurchase product={product} variant={variant} />}
-        {!cutOnly && backorders && variant?.packageQuantity !== undefined && (
-          <VariantOrderControl
-            mode="package"
-            onAdd={addVariant}
-            product={product}
-            variant={variant}
-          />
+        {!cutOnly && (
+          <div
+            className="@container/sf-variants grid min-w-0 gap-(--dimension-8)"
+            key={variant?.id ?? product.id}
+          >
+            <SingleProductPurchase product={product} variant={variant} />
+            {backorders && ((variant ?? product).packageQuantity ?? 0) > 0 && (
+              <VariantOrderControl mode="package" product={product} variant={variant} />
+            )}
+          </div>
         )}
         {cutting !== undefined && variant !== undefined && (
           <ProductCutting
@@ -1276,7 +1254,6 @@ export const ProductPurchaseForm = (props: ProductPurchaseFormProps) => {
   return (
     <VariantPurchaseTable
       allowConfiguredCutting={allowConfiguredCutting}
-      onAdd={addVariant}
       product={product}
       table={table}
     />
