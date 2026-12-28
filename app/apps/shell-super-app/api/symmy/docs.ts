@@ -48,8 +48,10 @@ const wholesalePriceGroupRef = {
 
 const guide = `Exchange AKROS ERP data with OntOS: products, prices, stock, customers, groups, images, categories and order exports.
 
-This is the **Akros demo stage**. Everything on this page can be tried from the browser: paste your key under
-**Authentication**, open an operation and press **Test Request**.
+**Test Request uses live data.** Before testing, verify the company bound to the key and both directions of the
+ABRA connection. Use an isolated test company for the examples. A stage hostname or an incoming test card is not
+proof that outgoing orders go to a test database. Even \`GET /admin/products\` and \`GET /price-lists\` can
+schedule a background refresh of the shop's products. Their responses do not confirm that refresh succeeded.
 
 ## 1. Every call
 
@@ -70,9 +72,10 @@ instead of resubmitting. Check individual effects before sending a correction.
 1. \`POST /products/batch\` with one product. The answer is \`202\` with a \`jobId\`.
 2. \`GET /jobs/{id}\` until \`status\` starts with \`completed\`. A job can read \`indeterminate\` for a few seconds first.
    When the answer has a \`nextCursor\`, more items follow: see "Large results" in section 3.
-3. Look at the result: \`GET /admin/products\`, or search the product's name or code in the shop
-   [ontos-stage-akros.web-revolution.cz](https://ontos-stage-akros.web-revolution.cz/cs/vyhledavani).
-4. Send stock with \`POST /inventory/stock/batch\` and a new price by sending the product again.
+3. Check the source keys and assigned SKU in \`GET /admin/products\`. A Catalog product can be active without
+   a corresponding item for sale in the shop.
+4. Send stock with \`POST /inventory/stock/batch\`. Check the sale item separately with \`GET /catalog/products?sku=…\`
+   and in the matching storefront. To update a price, send the product again with the same identifiers.
 
 ## 3. Reading a result
 
@@ -462,6 +465,10 @@ Use the stable company + Party \`exportRef\` for identity. \`sourceCorrelation\`
     description: `The products OntOS holds from your requests, with the OntOS references you need for price lists
 (\`product.productRef\` and \`variantSources[].variantId\`).
 
+\`q\` matches text in the product name, description or a current variant SKU, ignoring case. One match returns
+the whole parent. \`variantSources[].sku\` is the current item code, not the ERP identifier. An absent SKU means
+no current loose-item code is assigned to this variant. Never infer one from a source key or a package code.
+
 \`fields\` is a comma-separated selection, for example \`product.name,variantSources\`.`,
     summary: 'List the products that arrived',
     tag: 'Products',
@@ -825,7 +832,8 @@ imported) and \`observedAt\` (the UTC moment you read ABRA). Everything else is 
 
 - \`status\`: \`CONFIRMED\`, \`PACKING\`, \`SHIPPED\`, \`DELIVERED\` or \`CANCELLED\`. Status only moves forward and
   may skip steps (\`NEW\` → \`SHIPPED\`); a status behind the order's answers \`409\`. \`CANCELLED\` is accepted until
-  the order is shipped and returns its stock.
+  the order is shipped. Cancellation reverses only stock movements made by OntOS; there is no reservation
+  to release for ordinary uncut AKROS storefront lines.
 - \`abraStatus\`: the raw ABRA \`X_Status\` text, stored as reported for tracing.
 - \`payment\` {\`currencyCode\`, \`paidMinor\`, \`paidAt\`, \`documentNumber\`}: the amount ABRA holds as paid (the
   \`paidamount\` of the deposit invoice or invoice) in the order's currency. Only bank transfer
@@ -913,31 +921,32 @@ This is a read-only export, not invoice creation or an ABRA push.`,
     tag: 'Orders',
   },
   inventoryStockBatch: {
-    description: `One row is the quantity of one item free for sale in one warehouse. Send the whole quantity, not a change.
+    description: `For AKROS send one absolute physical balance per variant in its sales unit, not a change.
 
-- \`itemKey\`: the ERP id of the variant, as sent in \`products/batch\`.
-- \`locationKey\`: the warehouse, \`AKROS-SKLAD-1\`.
-- \`quantity.amount\`: a decimal text without a sign and without trailing zeros (\`"2500"\`, \`"12.5"\`). It is the
-  quantity free for sale: you and AKROS own which ABRA stores count and whether open e-shop orders and reservations are
-  subtracted. OntOS takes the figure as absolute and replaces the shop's balance with it, so a figure that ignores
-  open shop orders cancels the shop's own deduction for them. It is the most the shop sells; there is no backorder.
-- \`quantity.unitRef\`: the OntOS unit „ks“. Copy it from the example unchanged.
+- \`itemKey\`: exactly the variant identifier sent in \`products/batch\`, not the product identifier or the SKU.
+- \`locationKey\`: \`AKROS-SKLAD-1\` is the aggregate, not a branch. Sum ABRA \`storesubcards.quantity\` for the
+  same card in Praha 001, Ostrava 011 and Údlice 006 only. Recompute the total when any branch changes.
+  At 400 + 100 + 0 send one row with \`"500"\`; after one piece arrives in Údlice send \`"501"\`. Separate rows
+  for the same key replace balances; they do not add them.
+- \`quantity.amount\`: nonnegative decimal text (\`"0"\`, \`"2500"\`, \`"12.5"\`). Do not subtract reservations or open
+  shop orders. Use physical quantity, not \`availablequantity\`. Send zero only for a confirmed zero total.
+  If a branch read fails, retry the read instead of sending a partial balance.
+- \`quantity.unitRef\`: the enrolled unit for the target company. The example is for pieces (\`ks\`); never
+  label metres or kilograms as pieces.
 - \`revision\`: digits only, increasing with every new figure for the same \`itemKey\` and \`locationKey\` (for example
   the epoch milliseconds of the ABRA read). A lower revision answers \`stale\`; the same revision with another quantity,
   or a revision that is not digits only, cannot be ordered and is not applied.
-- \`businessObservedAt\`: the instant (UTC) the quantity was read from ABRA, never a document date. A figure observed at
-  or before the newest shop order of that variant is accepted but not applied to the shop, because ABRA may not hold
-  that order yet: send a new figure read after ABRA imported the order.
+- \`businessObservedAt\`: the instant (UTC) the balance was read from ABRA, never a document date or retry time.
+  An older observation cannot replace a newer checkpoint. After a stock movement in OntOS, send a fresh ERP
+  reading rather than replaying a balance observed before the movement.
 - \`sourceReference\`: your reference for tracing.
 
 Rows answered \`stale\`, \`conflict\`, \`unresolved\`, \`ambiguous\` or \`denied\` were not applied.
 
-In the shop, an item is out of stock when its quantity is 0 or below its first orderable quantity (the minimum rounded
-up to whole packages: 999 pieces of an item sold in packages of 1 000 are out of stock). An order above the quantity is
-refused (\`INSUFFICIENT_STOCK\`, „k dispozici je jen N ks“). An item whose stock has never arrived shows „dostupnost nyní
-nelze ověřit“ and cannot be ordered. Shop orders lower the shop's figure at once. Target: an accepted figure shows on
-the next shop page view after its request completes (not yet measured); the end-to-end time adds your ABRA polling
-interval.
+For ordinary AKROS storefront items, stock is not a sales ceiling. Given minimum 30, step 20 and stock 39,
+the first valid order is 40: 39 in stock and 1 on backorder. A confirmed zero permits backordering the whole
+quantity; missing stock is unknown. A pack is a separate purchase option, not the order step. Ordinary uncut
+shop orders do not reserve or deduct stock. Send the new physical balance when ABRA issues the goods.
 
 The answer is \`200\` with one result per row, in the order sent. Send any number of rows per request.
 The source policy provisions stock for new ERP item keys. A row whose product OntOS does not have yet answers
@@ -947,16 +956,24 @@ request must be repeated; an unknown warehouse or unit returns \`422\`. These ar
 per-SKU allowlist.`,
     requestExamples: {
       stock: {
-        summary: 'Stock of one item',
+        summary: 'Physical balances for the quantity tiers and order multiple examples',
         value: {
           stock: [
             {
               businessObservedAt: '2026-11-21T19:00:00.000Z',
-              itemKey: 'AKROS-10001-V1',
+              itemKey: 'SYMMY-TEST-TIERS-V',
               locationKey: 'AKROS-SKLAD-1',
-              quantity: { amount: '2400', unitRef: pieceUnitRef },
+              quantity: { amount: '5000', unitRef: pieceUnitRef },
               revision: '2',
-              sourceReference: 'erp:akros:stock:AKROS-10001-V1:2',
+              sourceReference: 'erp:akros:stock:SYMMY-TEST-TIERS-V:2',
+            },
+            {
+              businessObservedAt: '2026-11-21T19:00:00.000Z',
+              itemKey: 'SYMMY-TEST-BY20-V',
+              locationKey: 'AKROS-SKLAD-1',
+              quantity: { amount: '39', unitRef: pieceUnitRef },
+              revision: '2',
+              sourceReference: 'erp:akros:stock:SYMMY-TEST-BY20-V:2',
             },
           ],
         },
@@ -1088,11 +1105,12 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
   productsBatch: {
     description: `A product has one or more variants. Prices, stock and the item number belong to the variant.
 
-- \`identifier\`: required on every product and every variant; a request without it is refused (\`400\`). The product's
-  is \`{"type": "erpId"}\` with the ERP grouping key, the variant's \`{"type": "variantId"}\` with the ABRA
-  \`storecards.id\` (for example \`OC60000101\`), never the item code. They never change: the same identifier sent again
-  is the same product or variant. Until AKROS defines how store cards group into products, one store card is one
-  product with one variant and its \`erpId\` is also the \`storecards.id\`. Within one request each product
+- \`identifier\`: required on every product and every variant; a request without it is refused (\`400\`). Use
+  \`erpId\` for the product grouping key and \`variantId\` for the stable variant key. For a new one-card product
+  in an isolated ABRA source both can be the \`storecards.id\`. Keep existing bindings unchanged. After a database
+  restore, check both source keys and the current SKU in \`GET /admin/products\` before sending prices or stock.
+  If an ID now names another card, or the SKU is held by a different variant, stop and reconcile the binding.
+  Sending another identifier creates a different record; it does not migrate the old one. Within one request each product
   identifier may appear once, and within one product each variant identifier once; otherwise the request is refused
   (\`400\`).
 - \`name\`: required. It is written when the product is created; send the same name on every later request.
@@ -1121,9 +1139,10 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
   or a base price Pricing did not take, is reported as \`PriceHint\` in \`GET /jobs/{id}\`; a tier whose amount is not
   exact haléře (more than two decimals) takes the product off sale instead of being rounded, like the base price. The
   thresholds always come from the ERP, never hard-coded in the shop.
-- For UAT-AKROS-A send all three net prices of the variant's base price table: \`CZK\`, no \`priceGroupCode\`, the
-  route's default commercial scope and unit basis, with \`prices\`
-  \`[{"amount":"1.00","currencyCode":"CZK","minimumQuantity":"1"},{"amount":"0.50","currencyCode":"CZK","minimumQuantity":"100"},{"amount":"0.20","currencyCode":"CZK","minimumQuantity":"500"}]\`.
+- On the isolated UAT-AKROS-A and B cards, \`storecards.specification\` holds the breaks \`1,100,500\`. Match
+  these to net CZK prices by definition code 1, 2 and 3 of the current validity of list \`01001\`, not by row
+  order. Send all three in the base table as in the quantity tiers example. Do not send customer price groups
+  instead. These test cards do not establish the mapping of customer lists or the format of other cards.
 - v1.1: \`variants[].packaging.discountsExcluded\`: boolean from ABRA \`storecards.discountsexcluded\`. Only explicit
   \`false\` permits individual discounts. Omission retains the last flag; send it for all cards before sending discounts.
   Před importem slev pošlete u všech karet příznak vyloučení ze slev. Bez potvrzeného \`false\` se sleva neuplatní.
@@ -1144,8 +1163,10 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
   a multiple of the pack; only \`orderMultiple\` does. A variant with a pack is ordered in whole steps (of
   \`orderMultiple\`, else of 1), so send no pack for a card sold in fractions (metres). Send \`null\` when ABRA holds
   no pack: a pack the ERP sent earlier is removed, one staff entered stays. While the ERP's pack is in force staff see
-  it read-only; left out, the shop keeps what it has. ABRA has no pack field on a store card today: AKROS names the
-  field (for example a second store unit with its \`unitrate\`), and Symmy maps it here.
+  it read-only; left out, the shop keeps what it has.
+- On the isolated UAT-AKROS cards only, read the \`UAT-AKROS-minimumQuantity\` parameter through
+  \`eshop_storecard_parameter.x_es_value_id.x_es_value\`. The main unit is \`ks\` at rate 1; the secondary
+  \`bal\` unit's \`unitrate\` gives the pack size where present. Never use a warehouse reorder point as the minimum.
 - \`variants[].unitCode\`: the ABRA main unit code of the card, exactly as ABRA writes it, for example \`"ks"\`, \`"m"\`,
   \`"kg"\`, \`"l"\`, \`"bal"\`, \`"pár"\` or \`"sada"\`. \`"St."\` is an alias of \`"ks"\`. The shop takes the variant's unit from
   it. A code outside this list is never guessed: the product reports \`VariantUnitHint\` as an unsupported branch in
@@ -1209,19 +1230,25 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
         },
       },
       orderMultiple: {
-        summary: 'Minimum 30, multiples of 10 (ABRA x_indivisiblequantity 10), packs of 100',
+        summary: 'Minimum 30, multiples of 20, first order 40, no pack',
         value: {
           products: [
             {
-              identifier: { type: 'erpId', value: 'SYMMY-TEST-0010' },
+              identifier: { type: 'erpId', value: 'SYMMY-TEST-BY20' },
               lifecycle: 'ACTIVE',
-              name: 'Zkušební produkt po 10 ks',
+              name: 'Zkušební produkt po 20 ks',
               variants: [
                 {
-                  identifier: { type: 'variantId', value: 'SYMMY-TEST-0010' },
-                  packaging: { minimumQuantity: '30', orderMultiple: '10', packageQuantity: '100' },
-                  prices: [{ amount: '1.85', currencyCode: 'CZK' }],
-                  sku: 'SYMMY-TEST-BY10',
+                  identifier: { type: 'variantId', value: 'SYMMY-TEST-BY20-V' },
+                  packaging: {
+                    discountsExcluded: false,
+                    minimumQuantity: '30',
+                    orderMultiple: '20',
+                    packageQuantity: null,
+                  },
+                  prices: [{ amount: '1.00', currencyCode: 'CZK' }],
+                  sku: 'SYMMY-TEST-BY20',
+                  unitCode: 'ks',
                 },
               ],
             },
@@ -1256,12 +1283,19 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
               variants: [
                 {
                   identifier: { type: 'variantId', value: 'SYMMY-TEST-TIERS-V' },
+                  packaging: {
+                    discountsExcluded: false,
+                    minimumQuantity: '1',
+                    orderMultiple: '1',
+                    packageQuantity: '1000',
+                  },
                   prices: [
                     { amount: '1.00', currencyCode: 'CZK', minimumQuantity: '1' },
                     { amount: '0.50', currencyCode: 'CZK', minimumQuantity: '100' },
                     { amount: '0.20', currencyCode: 'CZK', minimumQuantity: '500' },
                   ],
                   sku: 'SYMMY-TEST-TIERS',
+                  unitCode: 'ks',
                 },
               ],
             },
@@ -1326,7 +1360,7 @@ const documentedOrder = [
 const tags = [
   { description: 'Products, their texts, item numbers and prices.', name: 'Products' },
   { description: 'The result of every request that answered 202.', name: 'Jobs' },
-  { description: 'Quantities free for sale.', name: 'Stock' },
+  { description: 'Absolute physical stock per variant.', name: 'Stock' },
   { description: 'Customer groups of the ERP.', name: 'Customer groups' },
   {
     description: 'Source customer imports and separately authorized native company customer exports.',
