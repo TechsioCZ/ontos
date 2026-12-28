@@ -23,16 +23,33 @@ test(
     await shop.expectSummaryTotal(below.goodsGrossMinor);
     expect((await shop.readSummary()).netMinor).toBe(below.goodsNetMinor);
     expect(below.goodsNetMinor).toBeLessThan(minimum);
-    const next = browser.locator('[aria-labelledby="checkout-choice"] button[data-sf-checkout-action]');
+    // The last totals can still be displayed while the new step rechecks its quote. A temporarily
+    // disabled button (or an unrelated error) is not evidence that the order minimum was enforced.
+    async function blockedByMinimum(selector: string, reason: string) {
+      const button = browser.locator(selector);
+      const explanation = browser.locator(reason);
+      const decision = async () => {
+        if (await button.isEnabled()) return 'allowed';
+        if (
+          (await explanation.isVisible()) &&
+          /minim|alespoň|nejméně|50[,\s]/iu.test((await explanation.textContent()) ?? '')
+        )
+          return 'minimum';
+        return 'pending';
+      };
+      await expect(button).toBeVisible();
+      await expect
+        .poll(decision, { timeout: 30_000, message: 'settled checkout decision, not just a pending quote' })
+        .not.toBe('pending');
+      return (await decision()) === 'minimum';
+    }
+    const next = '[aria-labelledby="checkout-choice"] button[data-sf-checkout-action]';
     // Either stop the shopper at the cart or prevent submission at recap. Never click Place order.
-    if (await next.isDisabled()) {
-      const reason = browser.locator('#checkout-choice-blocked');
-      await expect(reason).toBeVisible();
-      expect(await reason.textContent()).toMatch(/minim|alespoň|nejméně|50[,\s]/iu);
+    if (await blockedByMinimum(next, '#checkout-choice-blocked')) {
       await shop.increaseCartQuantity(label);
       await shop.expectSummaryTotal(totals(enough).goodsGrossMinor);
       expect((await shop.readSummary()).netMinor).toBe(totals(enough).goodsNetMinor);
-      await expect(next).toBeEnabled();
+      await expect(browser.locator(next)).toBeEnabled();
       return;
     }
     await shop.startGuestCheckout();
@@ -44,9 +61,10 @@ test(
     const recap = await shop.readRecap();
     expect(recap.quantities).toEqual([enough - 1]);
     expect(recap.shippingMinor).toBeGreaterThan(0);
-    const submit = browser.locator('form[data-sf-checkout-review] button[data-sf-checkout-action][type="submit"]');
-    await expect(submit).toBeDisabled();
-    await expect(browser.locator('#review-blocked')).toBeVisible();
-    expect(await browser.locator('#review-blocked').textContent()).toMatch(/minim|alespoň|nejméně|50[,\s]/iu);
+    const submit = 'form[data-sf-checkout-review] button[data-sf-checkout-action][type="submit"]';
+    expect(
+      await blockedByMinimum(submit, '#review-blocked'),
+      `block submit at ${below.goodsNetMinor} net minor units`,
+    ).toBe(true);
   },
 );

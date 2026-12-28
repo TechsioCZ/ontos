@@ -26,6 +26,44 @@ npm run typecheck
 The HTML report is written to `.e2e/report.html` (screenshots of failed attempts are in `.e2e/results/`). No video, no
 trace.
 
+## Acceptance, not just regression
+
+The acceptance probes are opt-in. Use `npm run run:acceptance -- scenarios/paging.e2e.ts --target desktop,mobile`
+for one probe, or `npm run run:acceptance` for the whole matrix. Set `AKROS_URL` explicitly; registration also needs
+`AKROS_B2B_URL`. These probes exercise guest carts or read public pages, **never submit an order** and are separate
+from the default suite. Shipping and gateway probes require the agreed tariff and sandbox configuration. A missing
+fixture or an unreachable environment blocks verification; it is not automatically a product defect.
+
+The Node 24.8+ ledger runs without the browser or a package install. Keep the approved source, reviewed cards,
+release settings, proofs, SQLite file and generated report together in a **private directory outside Git**.
+
+```sh
+export AKROS_UAT=/absolute/path/to/private/acceptance
+node acceptance/cli.mjs check                      # verify source hash, both inventories and links
+node acceptance/cli.mjs report                     # refresh $AKROS_UAT/report.html
+node acceptance/cli.mjs queue B2B AC-26            # slot, status, code assessment, action
+node acceptance/cli.mjs show UAT-05                # procedure, expected result, evidence and history
+node acceptance/cli.mjs template UAT-05@B2B@all > "$AKROS_UAT/result.json"
+# Run the card, fill the template with the actual outcome and a private proof reference, then:
+node acceptance/cli.mjs record "$AKROS_UAT/result.json"
+node acceptance/cli.mjs history UAT-05
+node acceptance/cli.mjs ingest .e2e/report.json 'QA B2C' 'Environment, build if known, scope and limitations'
+node acceptance/cli.mjs gate                       # 0 GO, 1 NO-GO, 2 invalid inputs
+npm run test:acceptance                            # synthetic in-memory gate tests
+```
+
+`source.md` is the unmodified checklist and scenario table. `catalog.json` pins that source and the inspected
+Git revision; links between the two inventories do not transfer a pass. `release.json` identifies the actual
+builds, domains, isolated data, scope decisions and combinations. A slot ending in `@all` requires the entire
+applicable row. `observations.json` is optional commentary, separate from acceptance results.
+
+Record a single JSON object or a transactional array. Use `pass`, `fail` (requires `defect`) or `blocked`, a
+timestamp including its timezone, and a private evidence reference. Do not enter credentials or customer data.
+Imports retain only diagnostic fields, never confer acceptance credit, and do not archive `.e2e` for you.
+Save any required run artifacts privately before another run overwrites them. Record retests as new observations.
+The latest observation per slot counts. Changing the builds, source, data or scope creates a new candidate;
+earlier results remain in `ledger.sqlite`. Joint approvals come last and are invalidated by a later retest.
+
 ## Environment
 
 | Variable                                          | Default                   | Meaning                                                    |
