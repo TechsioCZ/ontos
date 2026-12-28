@@ -7,7 +7,7 @@ import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { toaster } from "@techsio/ui-kit/molecules/toast";
 import { useCart } from "@/features/cart/cart-provider";
 import type { Dictionary } from "@/i18n";
-import { useDictionary, useStoreHref } from "@/ontos/market-context";
+import { useBackorders, useDictionary, useStoreHref } from "@/ontos/market-context";
 import { marketRequestHeaders } from "@/ontos/market-locale";
 import { parseReorderResolution, prepareReorder } from "./reorder";
 import type { ReorderResult } from "./reorder";
@@ -99,6 +99,7 @@ export const ReorderAction = ({
   repeatOrder?: RepeatOrder;
 }) => {
   const cs = useDictionary();
+  const backorders = useBackorders();
   const storeHref = useStoreHref();
   const { activeCartId, cart, dispatch, ready } = useCart();
   const latestCart = useRef(cart);
@@ -115,7 +116,7 @@ export const ReorderAction = ({
     } else {
       const resolution = await resolveOrder(orderId);
       // Word the outcome against the cart the reducer will extend (it may have changed while loading).
-      const prepared = prepareReorder(latestCart.current, resolution, cs);
+      const prepared = prepareReorder(latestCart.current, resolution, cs, backorders);
       if (prepared.items.length) {
         dispatch({ items: prepared.items, type: "reorder" });
       }

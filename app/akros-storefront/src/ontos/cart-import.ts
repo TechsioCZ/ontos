@@ -1,6 +1,11 @@
 import "server-only";
+import { getBrandId } from "@/brand/market-policy";
 import type { OperationOptions } from "@ontos/storefront-runtime";
-import { getMaximumOrderQuantity, normalizeOrderQuantity } from "@/features/cart/cart-state";
+import {
+  getMaximumOrderQuantity,
+  normalizeOrderQuantity,
+  typedOrderQuantity,
+} from "@/features/cart/cart-state";
 import type { CartLine } from "@/features/cart/cart-state";
 import { createCatalog } from "./catalog-model";
 import { readCartProducts, readProducts } from "./catalog-server";
@@ -16,6 +21,7 @@ import { readSearchVariantMatches } from "./search-variants";
 export type CartImportStatus =
   | "ok"
   | "adjusted"
+  | "invalid"
   | "unknown"
   | "out-of-stock"
   | "price-unavailable"
@@ -111,7 +117,7 @@ const labelOf = (line: CartLine) =>
     : `${line.name} – ${line.variantLabel}`;
 
 /** The rule that changed the requested quantity, with the limit that decided it. */
-const adjustmentOf = (line: CartLine, requested: number, quantity: number) => {
+const adjustmentOf = (line: CartLine, requested: number, quantity: number, backorders: boolean) => {
   if (quantity === requested) {
     return {};
   }
@@ -119,7 +125,7 @@ const adjustmentOf = (line: CartLine, requested: number, quantity: number) => {
     return { limit: line.minimumQuantity, reason: "minimum" as const };
   }
   const maximum = getMaximumOrderQuantity(line);
-  if (requested > maximum) {
+  if (!backorders && requested > maximum) {
     return { limit: maximum, reason: "stock" as const };
   }
   return { limit: line.quantityStep ?? line.minimumQuantity, reason: "multiple" as const };
@@ -134,10 +140,20 @@ export const resolveCartImport = async (
   input: readonly { code: string; quantity: number; row: number }[],
   options: OperationOptions,
 ): Promise<CartImportResolution> => {
-  const grouped = new Map<string, { code: string; requested: number; rows: number[] }>();
+  const backorders = getBrandId() === "akros";
+  const grouped = new Map<
+    string,
+    { code: string; fractional: boolean; requested: number; rows: number[] }
+  >();
   for (const entry of input) {
     const key = entry.code.trim().toUpperCase();
-    const group = grouped.get(key) ?? { code: entry.code.trim(), requested: 0, rows: [] };
+    const group = grouped.get(key) ?? {
+      code: entry.code.trim(),
+      fractional: false,
+      requested: 0,
+      rows: [],
+    };
+    group.fractional ||= !Number.isInteger(entry.quantity);
     group.requested = Math.round((group.requested + entry.quantity) * 1_000_000) / 1_000_000;
     group.rows.push(entry.row);
     grouped.set(key, group);
@@ -161,25 +177,43 @@ export const resolveCartImport = async (
       return { ...base, status: "unknown" };
     }
     const request = { ...identity, sku: group.code };
-    const resolved = resolveCartLine({ ...request, quantity: group.requested }, product);
+    const resolved = resolveCartLine(
+      { ...request, quantity: group.requested },
+      product,
+      backorders,
+    );
     if ("reason" in resolved) {
       return { ...base, status: skipStatus[resolved.reason] };
     }
-    const quantity = normalizeOrderQuantity(resolved, group.requested);
+    const quantity = backorders
+      ? typedOrderQuantity(resolved, group.requested, true)
+      : normalizeOrderQuantity(resolved, group.requested);
+    // Two fractional rows must not accidentally form a valid whole-piece request.
+    if (
+      quantity === undefined ||
+      (backorders &&
+        group.fractional &&
+        resolved.unit.trim().toLowerCase() === "ks" &&
+        Number.isInteger(resolved.quantityStep ?? resolved.minimumQuantity))
+    ) {
+      return { ...base, status: "invalid", unit: resolved.unit };
+    }
     const described = { ...base, name: labelOf(resolved), quantity, unit: resolved.unit };
     if (quantity <= 0) {
       return { ...described, status: "out-of-stock" };
     }
     // The price tier follows the corrected quantity, as it will in the cart.
     const line =
-      quantity === group.requested ? resolved : resolveCartLine({ ...request, quantity }, product);
+      quantity === group.requested
+        ? resolved
+        : resolveCartLine({ ...request, quantity }, product, backorders);
     if ("reason" in line) {
       return { ...base, status: skipStatus[line.reason] };
     }
     items.push(line);
     return {
       ...described,
-      ...adjustmentOf(resolved, group.requested, quantity),
+      ...adjustmentOf(resolved, group.requested, quantity, backorders),
       status: quantity === group.requested ? "ok" : "adjusted",
     };
   });

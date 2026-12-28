@@ -18,6 +18,15 @@ export interface OwnerIssue {
   variantId?: string;
 }
 
+/** The merchandise contract uses MINIMUM_QUANTITY without a line reference for the basket minimum. */
+export const isOrderMinimum = Schema.is(
+  Schema.Struct({
+    code: Schema.Literal("MINIMUM_QUANTITY"),
+    productId: Schema.optional(Schema.Undefined),
+    variantId: Schema.optional(Schema.Undefined),
+  }),
+);
+
 /** What the storefront knows about the cart line an issue names (cart line or fresh catalog item). */
 export interface OwnerIssueLine {
   label: string;

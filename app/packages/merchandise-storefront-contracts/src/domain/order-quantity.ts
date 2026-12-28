@@ -108,10 +108,14 @@ export interface OrderQuantityUnit {
   readonly minimumQuantity?: number | undefined;
   readonly orderQuantityMode?: OrderQuantityMode | undefined;
   readonly packageQuantity?: number | undefined;
+  readonly sourceOrderMultiple?: number | undefined;
 }
 
 /** A physical box is an order multiple only under the retained legacy contract. */
 export const orderQuantityStep = (unit: OrderQuantityUnit): number | undefined => {
+  if (unit.sourceOrderMultiple !== undefined && unit.sourceOrderMultiple > 0) {
+    return unit.sourceOrderMultiple;
+  }
   if (unit.orderQuantityMode === 'MINIMUM_MULTIPLE') {
     return unit.minimumQuantity ?? 1;
   }
@@ -137,7 +141,13 @@ export const orderQuantityRules = (
 export const firstOrderableQuantity = (unit: OrderQuantityUnit): number => {
   const minimum = unit.minimumQuantity ?? 1;
   const step = orderQuantityStep(unit);
-  return step === undefined || step <= 0 ? minimum : normalizeQuantity(Math.ceil(minimum / step - 1e-6) * step);
+  if (step === undefined || step <= 0) {
+    return minimum;
+  }
+  const increment = Math.round(step * quantityScale);
+  return increment > 0
+    ? (Math.ceil(Math.round(minimum * quantityScale) / increment) * increment) / quantityScale
+    : minimum;
 };
 export const isOrderQuantityValid = (quantity: number, rules: OrderQuantityRules): boolean =>
   hasQuantityPrecision(quantity) &&

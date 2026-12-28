@@ -92,8 +92,12 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       </html>
     );
   }
-  const market = toClientMarket(resolution);
-  if (isCompanyInfoPage(path) && (await requestChannel()) === "B2B") {
+  const market = {
+    ...toClientMarket(resolution),
+    backorders: brand.id === "akros",
+    business: (await requestChannel()) === "B2B",
+  };
+  if (isCompanyInfoPage(path) && market.business) {
     return (
       <html className={`${inter.variable} light bg-base`} lang="cs">
         <body>

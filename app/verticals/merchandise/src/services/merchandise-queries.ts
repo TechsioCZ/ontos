@@ -157,14 +157,14 @@ type VariantSummaryEncoded = typeof VariantSummarySchema.Encoded;
  * order, `availabilityOf`, so partial packages of two variants never add up to one). `firstOrderableQuantity` is the
  * smallest first order among them, which the storefront names below one package („Skladem 6 ks, prodej po 10 ks“).
  */
-// firstOrderableQuantity in SQL: the variant's own minimum (1 when not stated) rounded up to its own package, as
-// checkout reads them (never the product's).
+// Keep the decimal calculation identical to firstOrderableQuantity, including independent ERP steps.
 const variantMinimumSql = sql`coalesce((v.document->>'minimumQuantity')::numeric, 1)`;
-const variantPackageSql = sql`(v.document->>'packageQuantity')::numeric`;
-const variantFirstOrderSql = sql`case when v.document->>'orderQuantityMode' = 'MINIMUM_MULTIPLE' then ${variantMinimumSql}
-  when ${variantPackageSql} > 0
-  then ceil(${variantMinimumSql} / ${variantPackageSql} - 0.000001) * ${variantPackageSql}
-  else ${variantMinimumSql} end`;
+const variantStepSql = sql`case when (v.document->>'sourceOrderMultiple')::numeric > 0
+  then (v.document->>'sourceOrderMultiple')::numeric
+  when v.document->>'orderQuantityMode' = 'MINIMUM_MULTIPLE' then ${variantMinimumSql}
+  else (v.document->>'packageQuantity')::numeric end`;
+const variantFirstOrderSql = sql`case when (${variantStepSql}) > 0
+  then ceil(${variantMinimumSql} / (${variantStepSql})) * (${variantStepSql}) else ${variantMinimumSql} end`;
 // The net the variant's first orderable quantity is charged (`netForQuantity`): the highest break it reaches, else its net.
 const variantFirstOrderNetSql = sql`coalesce((select t.price_excluding_vat_minor from ${priceTiers} t
     where t.tenant_id = v.tenant_id and t.legal_entity_id = v.legal_entity_id and t.product_id = v.product_id

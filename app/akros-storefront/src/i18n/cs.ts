@@ -379,6 +379,8 @@ export const cs = {
       verifyFailed: "Cenu a sklad nyní nelze ověřit v OntOS. Zboží nebylo přidáno.",
     },
     availability: "Dostupnost",
+    backorder: (available: string, missing: string, unit: string) =>
+      `${available} ${unit} skladem, ${missing} ${unit} na objednání`,
     backToShop: "Zpět do obchodu",
     chooseDelivery: "Vybrat dopravu a platbu",
     decrementQuantityOf: (label: string) => `Snížit množství: ${label}`,
@@ -464,6 +466,7 @@ export const cs = {
       openCart: "Přejít do košíku",
       title: "Náhled nákupního košíku",
     },
+    orderLimit: (quantity: string, unit: string) => `Lze objednat nejvýše ${quantity} ${unit}.`,
     price: "Cena",
     priceCheckNote: "Aktuální cenu ověří košík",
     product: "Produkt",
@@ -649,6 +652,8 @@ export const cs = {
       methodsNoLongerOffered:
         "Zvolenou dopravu nebo platbu už OntOS nenabízí. Vyberte ji prosím znovu.",
       methodsUnavailable: "Možnosti dopravy a platby nyní nelze ověřit v OntOS.",
+      minimumGoods:
+        "Hodnota zboží po slevách musí být alespoň 50,00 Kč bez DPH. Přidejte zboží. Doprava ani dobírka se nezapočítávají.",
       notOfferedInMarket:
         "Některé zboží není v nabídce tohoto trhu. Odeberte ho z košíku a objednávku odešlete znovu.",
       notPlaced:
@@ -1123,9 +1128,12 @@ export const cs = {
     noValidPrice: "OntOS pro tuto položku nevrátil platnou cenu.",
     noVariantsForFilters: "Pro zadané filtry nebyla nalezena varianta.",
     oneVariant: "Jedna varianta",
+    onOrder: "Na objednání",
     orderIncrement: (quantity: string, unit: string) => `Odběr po ${quantity} ${unit}`,
     originalPrice: "Původní cena",
     otherActions: "Další akce produktu",
+    packageMismatch: (pack: string, step: string, unit: string) =>
+      `Balení po ${pack} ${unit} neodpovídá kroku ${step} ${unit}. Zkontrolujte počet balení.`,
     packageQuantity: "Počet v balení",
     packageQuantityInvalid: "Zadejte platný počet celých balení podle dostupného skladu.",
     packagesOf: (label: string) => `Počet celých balení ${label}`,

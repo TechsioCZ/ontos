@@ -26,9 +26,10 @@ import {
 } from "@/features/cart/cart-state";
 import type { CartAction, CartState, CartLine, CartSelection } from "@/features/cart/cart-state";
 
+import { hasVerifiedPrices } from "@/ontos/cart-quote";
 import { parseStoredCart } from "@/features/cart/cart-storage";
 import { marketRequestHeaders } from "@/ontos/market-locale";
-import { useDictionary } from "@/ontos/market-context";
+import { useBackorders, useDictionary } from "@/ontos/market-context";
 import type { CatalogPriceTier } from "@/ontos/catalog-types";
 import {
   createGuestCart,
@@ -96,6 +97,7 @@ const getAddedQuantity = (line: CartLine, previous?: CartLine) =>
   Math.round((line.quantity - (previous?.quantity ?? 0)) * 1_000_000) / 1_000_000;
 
 interface CartProviderState extends CartCollection {
+  backorders: boolean;
   cart: CartState;
   feedback: CartFeedback | null;
   ready: boolean;
@@ -186,11 +188,15 @@ const undoCartRemoval = (state: CartProviderState, removalId: number): CartProvi
   const previous = state.cart.lines.find(matches);
   let { cart } = state;
   if (removed.line.cut === undefined) {
-    cart = cartReducer(cart, {
-      item: removed.line,
-      quantity: removed.line.quantity,
-      type: "add",
-    });
+    cart = cartReducer(
+      cart,
+      {
+        item: removed.line,
+        quantity: removed.line.quantity,
+        type: "add",
+      },
+      state.backorders,
+    );
   } else if (previous === undefined) {
     cart = { ...cart, lines: [...cart.lines, removed.line] };
   }
@@ -297,7 +303,12 @@ const reduceCartAction = (
     return { ...state, cart: createEmptyCart(), feedback: null, removedItem: null };
   }
   if (action.type === "reorder") {
-    return { ...state, cart: cartReducer(state.cart, action), feedback: null, removedItem: null };
+    return {
+      ...state,
+      cart: cartReducer(state.cart, action, state.backorders),
+      feedback: null,
+      removedItem: null,
+    };
   }
   if (action.type === "remove") {
     const index = state.cart.lines.findIndex((line) => isCartLineTarget(line, action));
@@ -307,7 +318,7 @@ const reduceCartAction = (
     const id = state.sequence + 1;
     return {
       ...state,
-      cart: cartReducer(state.cart, action),
+      cart: cartReducer(state.cart, action, state.backorders),
       feedback: null,
       removedItem: { id, index, line: state.cart.lines[index] },
       sequence: id,
@@ -316,7 +327,7 @@ const reduceCartAction = (
   if (action.type === "add") {
     const matches = (line: CartLine) => isCartLineTarget(line, action.item);
     const previous = state.cart.lines.find(matches);
-    const cart = cartReducer(state.cart, action);
+    const cart = cartReducer(state.cart, action, state.backorders);
     const line = cart.lines.find(matches) ?? { ...action.item, quantity: 0 };
     const quantity = getAddedQuantity(line, previous);
     const id = state.sequence + 1;
@@ -334,7 +345,7 @@ const reduceCartAction = (
     };
   }
 
-  return { ...state, cart: cartReducer(state.cart, action) };
+  return { ...state, cart: cartReducer(state.cart, action, state.backorders) };
 };
 
 const providerReducer = (
@@ -354,7 +365,7 @@ const providerReducer = (
     if (!target || target.id === state.activeCartId || !state.cart.lines.includes(action.line)) {
       return state;
     }
-    const combined = combineCarts(target.cart, [action.line]);
+    const combined = combineCarts(target.cart, [action.line], state.backorders);
     if (!combined) {
       return state;
     }
@@ -374,6 +385,7 @@ const providerReducer = (
 };
 
 const cartQuoteSchema = Schema.Struct({
+  belowMinimum: Schema.optionalKey(Schema.Literal(true)),
   canCheckout: Schema.Boolean,
   cart: Schema.Struct({ lines: Schema.Array(CartDraftLineSchema), version: Schema.Literal(3) }),
   issues: Schema.Array(Schema.String),
@@ -393,7 +405,9 @@ const requestCartAddition = async (
     const key = cartLineKey(item);
     const previous = cart.lines.find((line) => cartLineKey(line) === key);
     const cumulativeQuantity =
-      item.cut === undefined ? (previous?.quantity ?? 0) + quantity : quantity;
+      item.cut === undefined
+        ? Math.round(((previous?.quantity ?? 0) + quantity) * 1_000_000) / 1_000_000
+        : quantity;
     const [tier] = priceTiers
       .filter((entry) => entry.minimumQuantity <= cumulativeQuantity)
       .toSorted((left, right) => right.minimumQuantity - left.minimumQuantity);
@@ -438,12 +452,14 @@ const useCartContextValue = (
   accountBacked: boolean | null,
 ): CartContextValue => {
   const cartKey = marketStorageKey(storageKey, storageScope);
+  const backorders = useBackorders();
 
   const cs = useDictionary();
   const { commission, default: defaultName } = cs.cart.defaultCarts;
 
   const [state, providerDispatch] = useReducer(providerReducer, {
     ...createGuestCart(createEmptyCart(), defaultName),
+    backorders,
     cart: createEmptyCart(),
     feedback: null,
     ready: false,
@@ -490,7 +506,7 @@ const useCartContextValue = (
       setPurchaseError(cs.cart.add.priceChanged);
       return false;
     }
-    if (!quote.canCheckout) {
+    if (!hasVerifiedPrices(quote)) {
       setPurchaseError(quote.issues.length > 0 ? quote.issues.join(" ") : cs.cart.add.notConfirmed);
       return false;
     }
@@ -531,7 +547,7 @@ const useCartContextValue = (
   useEffect(() => {
     const controller = new AbortController();
     const local = storage === undefined ? window.localStorage : storage;
-    const guest = parseStoredCart(local?.getItem(cartKey) ?? null);
+    const guest = parseStoredCart(local?.getItem(cartKey) ?? null, backorders);
     writer.current = null;
     previous.current = null;
 
@@ -552,6 +568,7 @@ const useCartContextValue = (
             fail,
             local,
             cartKey,
+            backorders,
           );
           if (controller.signal.aborted) {
             return;
@@ -571,7 +588,7 @@ const useCartContextValue = (
       void load();
     }
     return () => controller.abort();
-  }, [accountBacked, storage, cartKey, commission, defaultName]);
+  }, [accountBacked, backorders, storage, cartKey, commission, defaultName]);
 
   useEffect(
     () =>
@@ -637,7 +654,7 @@ const useCartContextValue = (
     storageScope,
     transfer: (line, id, move) => {
       const target = state.carts.find((entry) => entry.id === id);
-      if (!target || accountBacked !== true || !combineCarts(target.cart, [line])) {
+      if (!target || accountBacked !== true || !combineCarts(target.cart, [line], backorders)) {
         return false;
       }
       providerDispatch({ id, line, move, type: "transfer" });

@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 import { CartProvider } from "@/features/cart/cart-provider";
 import { CartItemsTable } from "@/features/checkout/cart-items-table";
+import { MarketProvider } from "@/ontos/market-context";
+import { testMarket } from "../support/market-fixture";
 import { renderStorefront as render } from "../support/storefront";
 
 const storageKey = "akros-demo-cart-v3";
@@ -55,6 +57,23 @@ beforeEach(() => {
 });
 
 describe("checkout cart quantity", () => {
+  it("keeps 401 pieces, reports the shortage and clears it when the cart matches AKROS stock", async () => {
+    writeCart([{ ...line, minimumQuantity: 1, quantity: 401, stockCount: 400 }]);
+    const user = userEvent.setup();
+    render(
+      <MarketProvider market={{ ...testMarket, backorders: true, live: [] }}>
+        <CartProvider>
+          <CartItemsTable />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    const input = await screen.findByRole<HTMLInputElement>("spinbutton");
+    expect(input.value).toBe("401");
+    expect(screen.getByText(/400 ks skladem.*1 ks na objednání/iu)).toBeTruthy();
+    await user.click(quantityButton("decrement"));
+    await waitFor(() => expect(storedQuantity()).toBe(400));
+    expect(screen.queryByText(/na objednání/iu)).toBeNull();
+  });
   it("shows each cut as its exact piece request and removes only that row", async () => {
     const profile = { ...line, quantity: 2, unit: "m", variantId: "profile" };
     const twoPieces = { ...profile, cut: { cutLengthMm: 1000, pieceCount: 2 } };

@@ -146,6 +146,7 @@ export const loadAccountCarts = async (
   failed: () => void,
   local: Storage | null,
   key: string,
+  backorders = false,
 ) => {
   const pending = preparedRead;
   preparedRead = null;
@@ -171,7 +172,7 @@ export const loadAccountCarts = async (
     if (!active) {
       return null;
     }
-    const merged = combineCarts(active.cart, guest.lines);
+    const merged = combineCarts(active.cart, guest.lines, backorders);
     // A full cart or a duplicate custom cut must not strand a guest's selections.
     if (merged) {
       collection = snapshotCartCollection(collection, merged);

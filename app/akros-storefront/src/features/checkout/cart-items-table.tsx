@@ -16,15 +16,17 @@ import {
   formatCartCut,
   getLineTotal,
   getMaximumOrderQuantity,
+  stockSplit,
   typedOrderQuantity,
 } from "@/features/cart/cart-state";
 import type { CartLine } from "@/features/cart/cart-state";
 import { useStockLimit } from "@/features/cart/stock-limit";
 import { formatCheckoutPrice } from "./checkout-format";
 import { formatCartProductName } from "./cart-product-name";
+import { hasVerifiedPrices } from "@/ontos/cart-quote";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 import type { CartQuoteState } from "@/ontos/cart-revalidation";
-import { useDictionary, useMoney } from "@/ontos/market-context";
+import { useBackorders, useDictionary, useMoney } from "@/ontos/market-context";
 import type { Dictionary } from "@/i18n";
 import { stockStatusLabel } from "@/lib/product-stock";
 
@@ -57,31 +59,35 @@ const quantityCharacterFormat = new Intl.NumberFormat("cs-CZ", { maximumFraction
 
 const LineAvailability = ({ line, quote }: { line: CartLine; quote: CartQuoteState | null }) => {
   const cs = useDictionary();
+  const backorders = useBackorders();
+  const { locale } = useMoney();
   const base =
     "text-(length:--sf-cart-secondary-size) font-(weight:--sf-cart-primary-weight) uppercase";
   if (line.cut !== undefined && line.cutQuote === undefined) {
     return <StatusText status="warning">{cs.cart.lineState.unchecked}</StatusText>;
   }
-  if (quote?.enabled !== true) {
-    return (
-      <span className={`${base} text-(--color-fg-status-success)`}>
-        {stockStatusLabel(cs, "in-stock")}
-      </span>
-    );
-  }
-  if (quote.status !== "ready") {
+  if (quote?.enabled === true && quote.status !== "ready") {
     return (
       <span className={`${base} text-(--color-fg-secondary)`} data-sf-line-state="unverified">
         {quote.status === "error" ? cs.cart.lineState.unchecked : cs.cart.lineState.checking}
       </span>
     );
   }
-  const [issue] = quote.lineIssues(line.productId, line.variantId);
+  const [issue] = quote?.enabled === true ? quote.lineIssues(line.productId, line.variantId) : [];
   if (issue !== undefined) {
     return (
       <span className={`${base} text-(--color-danger)`} data-sf-line-state="blocked">
         {blockedLabel(cs, issue)}
       </span>
+    );
+  }
+  const split = stockSplit(line);
+  if (backorders && line.cut === undefined && split.backordered > 0) {
+    const format = (count: number) => count.toLocaleString(locale, { maximumFractionDigits: 6 });
+    return (
+      <StatusText data-sf-line-state="backorder" size="sm" status="warning">
+        {cs.cart.backorder(format(split.available), format(split.backordered), line.unit)}
+      </StatusText>
     );
   }
   return (
@@ -99,12 +105,14 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
   const [draftQuantity, setDraftQuantity] = useState<number | null>(null);
   const [adjustedFrom, setAdjustedFrom] = useState<number | null>(null);
   const typing = useRef(false);
-  const maximum = getMaximumOrderQuantity(line);
+  const backorders = useBackorders();
+  const maximum = getMaximumOrderQuantity(line, backorders);
   const [stockLimited, trackStockLimit] = useStockLimit(maximum);
   const step = line.quantityStep ?? line.minimumQuantity;
   const formatQuantity = (quantity: number) =>
     quantity.toLocaleString(locale, { maximumFractionDigits: 6 });
-  const atLimit = maximum > 0 && Math.max(line.quantity, draftQuantity ?? 0) >= maximum;
+  const atLimit =
+    !backorders && maximum > 0 && Math.max(line.quantity, draftQuantity ?? 0) >= maximum;
   const commit = (quantity: number) =>
     dispatch({
       productId: line.productId,
@@ -118,7 +126,7 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
       return;
     }
     if (draftQuantity !== null) {
-      const quantity = typedOrderQuantity(line, draftQuantity);
+      const quantity = typedOrderQuantity(line, draftQuantity, backorders);
       if (quantity !== undefined) {
         if (quantity !== line.quantity) {
           commit(quantity);
@@ -157,7 +165,7 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
         id={id}
         locale="cs-CZ"
         max={maximum}
-        min={typedOrderQuantity(line, line.minimumQuantity) ?? line.minimumQuantity}
+        min={typedOrderQuantity(line, line.minimumQuantity, backorders) ?? line.minimumQuantity}
         onBlur={commitDraft}
         onChange={(quantity) => {
           // An emptied field reports NaN. Keep it as the draft, so the field stays empty while the shopper retypes;
@@ -166,7 +174,7 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
           setAdjustedFrom(null);
           trackStockLimit(quantity);
           // Steppers commit immediately; a valid prefix of a typed value ("1" in "1,5 ks") must not.
-          if (!typing.current && typedOrderQuantity(line, quantity) === quantity) {
+          if (!typing.current && typedOrderQuantity(line, quantity, backorders) === quantity) {
             commit(quantity);
           }
           typing.current = false;
@@ -211,7 +219,9 @@ const CartQuantity = ({ line }: { line: CartLine }) => {
           size="sm"
           status="warning"
         >
-          {cs.cart.quantityStockLimit(formatQuantity(maximum), line.unit)}
+          {backorders
+            ? cs.cart.orderLimit(formatQuantity(maximum), line.unit)
+            : cs.cart.quantityStockLimit(formatQuantity(maximum), line.unit)}
         </StatusText>
       ) : (
         <StatusText
@@ -358,12 +368,12 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
 
   const verified =
     quote?.enabled !== true ||
-    (quote.status === "ready" && quote.quote?.canCheckout === true && !quote.quote.priceChanged);
+    (quote.status === "ready" && quote.quote !== null && hasVerifiedPrices(quote.quote));
   // While a changed cart is re-quoted, a line keeps the prices OntOS last confirmed for it, marked as updating (the
   // summary's rule, useServerTotals): never blank, never presented as confirmed. A new line has no confirmed price.
   const lastQuote = quote?.status === "checking" ? quote.lastQuote : null;
   const lastConfirmedLines =
-    lastQuote?.canCheckout === true && !lastQuote.priceChanged ? lastQuote.cart.lines : [];
+    lastQuote !== null && hasVerifiedPrices(lastQuote) ? lastQuote.cart.lines : [];
   const confirmedLine = (line: CartLine): { line: CartLine; updating: boolean } | null => {
     if (verified) {
       return { line, updating: false };

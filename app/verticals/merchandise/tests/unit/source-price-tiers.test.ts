@@ -280,3 +280,54 @@ it.effect('each variant of a product with several keeps its own ERP tiers throug
     expect(keptSecond?.sourcePriceTiers).toBeUndefined();
   }),
 );
+
+it.effect(
+  'AKROS enforces the discounted goods minimum before and after the recap, independently of VAT, freight and COD',
+  () =>
+    Effect.gen(function* akrosMinimum() {
+      for (const [price, discount, accepted] of [
+        [4999, 0, false],
+        [5000, 0, true],
+        [5001, 0, true],
+        [5000, 1000, false],
+      ] as const) {
+        const imported = yield* apply(
+          empty,
+          { ...source, variants: [{ ...sourceVariant, discountsExcluded: false, priceNetMinor: price }] },
+          'import',
+        );
+        const line = { expectedUnitPriceMinor: discount === 0 ? price : 4500, productId, quantity: 1 };
+        for (const dryRun of [true, false]) {
+          const request = {
+            ...order(1, price, 'akros-minimum-test'),
+            _tag: 'PlaceStorefrontOrder',
+            dryRun,
+            lines: [discount === 0 ? line : { ...line, dealerDiscountBps: discount }],
+            paymentMethod: 'CASH_ON_DELIVERY',
+            shippingMethod: 'PPL',
+          };
+          const result = yield* evolveMerchandiseState(
+            imported.state,
+            Schema.decodeUnknownSync(MerchandiseCommandSchema)(request),
+            {
+              actor,
+              akrosStorefront: true,
+              now,
+              resourceId: 'akros-minimum-order',
+              tax: TEST_TAX,
+            },
+          );
+          if (accepted) {
+            expect(result.storefrontOrder?.outcome).toBe(dryRun ? 'VALID' : 'PLACED');
+          } else {
+            expect(result.storefrontOrder?.outcome).toBe('REJECTED');
+            expect(result.storefrontOrder?.issues).toMatchObject([
+              { code: 'MINIMUM_QUANTITY', message: expect.stringContaining('50') },
+            ]);
+            expect(result.storefrontOrder?.issues[0]?.productId).toBeUndefined();
+            expect(result.state).toBe(imported.state);
+          }
+        }
+      }
+    }),
+);

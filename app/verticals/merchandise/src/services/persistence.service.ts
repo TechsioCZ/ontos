@@ -64,7 +64,7 @@ import type {
   StorefrontPaymentOrder,
 } from '@app/merchandise-storefront-contracts/storefront-records';
 import { AKROS_STOREFRONT_ORIGIN, SHOP_STOREFRONT_ORIGIN, productHref } from '../../shared/storefront-urls.ts';
-import { productStorefrontOf } from './product-storefront.ts';
+import { productStorefrontOf, storefrontKindOf } from './product-storefront.ts';
 import type {
   MerchandiseState,
   ProductRecord,
@@ -88,6 +88,7 @@ import {
   ProductUnitSchema,
   StockMovementIdSchema,
   VariantIdSchema,
+  dealerDiscountAllowed,
   discountedNetMinor,
   grossUnitPriceMinor,
   mainSourceProductsOnlyFor,
@@ -118,7 +119,12 @@ import type {
   ProfileCutting,
   ShippingMethod,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { nextOrderNumber, orderLineGrossesMinor, orderTotals } from '../../shared/domain/order-totals.ts';
+import {
+  nextOrderNumber,
+  orderLineGrossesMinor,
+  orderLineNetMinor,
+  orderTotals,
+} from '../../shared/domain/order-totals.ts';
 import {
   AKROS_LEGAL_ENTITY_ID,
   akrosCutAvailability,
@@ -133,6 +139,7 @@ import {
   checkedStockDelta,
   exactQuantityNumber,
   isOrderQuantityValid,
+  isStockQuantity,
   isQuantityMultipleOf,
   normalizeQuantity,
   orderQuantityRules,
@@ -355,6 +362,8 @@ export interface PreparedTax {
 
 export interface MerchandiseCommandInput {
   readonly actor: PrincipalRef;
+  /** Resolved by persistence from the admitted seller. Never accepted on a storefront command. */
+  readonly akrosStorefront?: boolean;
   readonly canConfirmWholeBars?: boolean;
   readonly cutPilotEnabled?: boolean;
   readonly cutToLengthEnabled?: boolean;
@@ -2996,6 +3005,7 @@ interface PricedUnit {
   readonly orderQuantityMode?: Product['orderQuantityMode'];
   readonly packageQuantity?: number | undefined;
   readonly sku: string;
+  readonly sourceOrderMultiple?: number | undefined;
   readonly stock: number;
   readonly unitLabel: string;
   readonly variantId?: OrderLine['variantId'];
@@ -3035,8 +3045,13 @@ const chargedNet = (priced: BasePriced, baseNetMinor: number, vatRate: number, q
 
 /** The group's fixed net supersedes the public quantity schedule. Only a positively eligible ERP card
  * receives the session's dealer discount; an old import without the card flag is not evidence of eligibility. */
-const customerNet = (baseNetMinor: number, card: Product | ProductVariant | undefined, bps: number | undefined) =>
-  card?.catalogVariantId !== undefined && card.discountsExcluded === false && bps !== undefined && baseNetMinor > 0
+const customerNet = (
+  baseNetMinor: number,
+  card: Product | ProductVariant | undefined,
+  bps: number | undefined,
+  akros: boolean,
+) =>
+  card?.catalogVariantId !== undefined && dealerDiscountAllowed(card, akros) && bps !== undefined && baseNetMinor > 0
     ? { dealerDiscount: { baseNetMinor, bps }, netPriceMinor: discountedNetMinor(baseNetMinor, bps) }
     : { netPriceMinor: baseNetMinor };
 
@@ -3048,6 +3063,7 @@ const sellableVariantOf = (
   tax: LineTax,
   variants: NonNullable<ProductRecord['variantRecords']>,
   line: CommandOf<'PlaceStorefrontOrder'>['lines'][number],
+  akros: boolean,
 ): SellableUnit => {
   const ids = { productId: line.productId, ...stockVariantFields(line.variantId) };
   const variant = variants.find((entry) => entry.id === line.variantId);
@@ -3079,10 +3095,12 @@ const sellableVariantOf = (
         group?.netMinor ?? chargedNet(stored ?? variant, variant.priceMinor, tax.vatRate, line.quantity),
         stored,
         line.dealerDiscountBps,
+        akros,
       ),
       orderQuantityMode: variant.orderQuantityMode,
       packageQuantity: variant.packageQuantity,
       sku: variant.sku,
+      sourceOrderMultiple: variant.sourceOrderMultiple,
       stock: variant.stockOnHand,
       unitLabel: variant.unit ?? product.unit,
       variantId: variant.id,
@@ -3113,7 +3131,7 @@ const sellableUnitOf = (
   const record = toProductRecord(product, stockLevelsOf(movements, product.id), input.tax.rates, input.tax.held);
   const variants = record.variantRecords ?? [];
   if (variants.length > 0 || line.variantId !== undefined) {
-    return sellableVariantOf(product, tax, variants, line);
+    return sellableVariantOf(product, tax, variants, line, input.akrosStorefront === true);
   }
   const group = groupPriceOf(line.customerGroupPrice, product.catalogVariantId);
   return {
@@ -3128,10 +3146,12 @@ const sellableUnitOf = (
         group?.netMinor ?? chargedNet(product, product.currentPriceMinor, tax.vatRate, line.quantity),
         product,
         line.dealerDiscountBps,
+        input.akrosStorefront === true,
       ),
       orderQuantityMode: product.orderQuantityMode,
       packageQuantity: product.packageQuantity,
       sku: product.sku,
+      sourceOrderMultiple: product.sourceOrderMultiple,
       stock: record.stockOnHand,
       unitLabel: product.unit,
     },
@@ -3310,6 +3330,29 @@ const checkStorefrontCut = (
   return allocateCut(cut, unit, settings);
 };
 
+const erpFulfilsLine = (input: MerchandiseCommandInput, line: StorefrontLineRequest) =>
+  input.akrosStorefront === true && line.cut === undefined;
+
+const storefrontQuantityIssue = (
+  unit: PricedUnit,
+  line: StorefrontLineRequest,
+  input: MerchandiseCommandInput,
+  label: string,
+): StorefrontIssue | undefined => {
+  if (normalizeQuantity(line.quantity) < normalizeQuantity(unit.minimumQuantity ?? 1)) {
+    return { code: 'MINIMUM_QUANTITY', message: `${label}: minimální množství je ${unit.minimumQuantity}.` };
+  }
+  const akros = erpFulfilsLine(input, line);
+  if (akros && !isStockQuantity(line.quantity)) {
+    return { code: 'PACKAGE_QUANTITY', message: `${label}: neplatné množství.` };
+  }
+  const step = orderQuantityStep(unit) ?? (akros && unit.unitLabel.trim().toLowerCase() === 'ks' ? 1 : undefined);
+  if (step !== undefined && (step <= 0 || !isQuantityMultipleOf(line.quantity, step))) {
+    return { code: 'PACKAGE_QUANTITY', message: `${label}: objednávejte v násobcích ${step}.` };
+  }
+  return undefined;
+};
+
 const checkedStorefrontUnit = (
   state: MerchandiseState,
   line: StorefrontLineRequest,
@@ -3363,24 +3406,9 @@ const checkedStorefrontUnit = (
       },
     };
   }
-  if (normalizeQuantity(line.quantity) < normalizeQuantity(unit.minimumQuantity ?? 1)) {
-    return {
-      issue: {
-        ...ids,
-        code: 'MINIMUM_QUANTITY',
-        message: `${label}: minimální množství je ${unit.minimumQuantity}.`,
-      },
-    };
-  }
-  const step = orderQuantityStep(unit);
-  if (step !== undefined && (step <= 0 || !isQuantityMultipleOf(line.quantity, step))) {
-    return {
-      issue: {
-        ...ids,
-        code: 'PACKAGE_QUANTITY',
-        message: `${label}: objednávejte v násobcích ${step}.`,
-      },
-    };
+  const quantityIssue = storefrontQuantityIssue(unit, line, input, label);
+  if (quantityIssue !== undefined) {
+    return { issue: { ...ids, ...quantityIssue } };
   }
   if (unit.availability === 'UNKNOWN') {
     return {
@@ -3392,7 +3420,7 @@ const checkedStorefrontUnit = (
       },
     };
   }
-  if (unit.availability === 'OUT_OF_STOCK') {
+  if (!erpFulfilsLine(input, line) && unit.availability === 'OUT_OF_STOCK') {
     return {
       issue: {
         ...ids,
@@ -3403,7 +3431,7 @@ const checkedStorefrontUnit = (
       },
     };
   }
-  if (unit.stock < quantity) {
+  if (!erpFulfilsLine(input, line) && unit.stock < quantity) {
     return {
       issue: {
         ...ids,
@@ -4144,6 +4172,33 @@ const orderVerification = (vies: MerchandiseCommandInput['vies']): Pick<StoredOr
   return { vies: { checkedAt: vies.checkedAt, status: vies.status } };
 };
 
+/** Only discounted goods count towards the AKROS minimum. Freight, payment fees, cuts and VAT never count. */
+const checkStorefrontMinimum = (
+  input: MerchandiseCommandInput,
+  lines: readonly OrderLine[],
+  market: OrderMarket | undefined,
+  issues: StorefrontIssue[],
+) => {
+  if (input.akrosStorefront !== true || issues.length > 0) {
+    return;
+  }
+  const goodsNet = lines.reduce(
+    (sum, line) =>
+      sum +
+      orderLineNetMinor(line) -
+      (line.cut === undefined ? 0 : line.cut.cuttingGrossMinor - line.cut.cuttingVatMinor),
+    0,
+  );
+  const minimum = market === undefined || market.currency === 'CZK' ? 5000 : marketNetMinor(5000, market, 0);
+  if (goodsNet < minimum) {
+    // No product reference: this minimum applies to the whole basket, not an individual SKU.
+    issues.push({
+      code: 'MINIMUM_QUANTITY',
+      message: `Minimální hodnota zboží po slevách je ${money(minimum, currencyOf(market))} bez DPH.`,
+    });
+  }
+};
+
 const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(function* placeStorefrontOrder(
   state: MerchandiseState,
   value: CommandOf<'PlaceStorefrontOrder'>,
@@ -4202,6 +4257,10 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
               variantName: displayNameOf({ localized: variantNames, name: unit.variantName }, value.locale),
             },
       );
+      // AKROS imports physical balances from the ERP; an ordinary order is neither an issue nor a reservation.
+      if (erpFulfilsLine(input, line)) {
+        return;
+      }
       debits.push({
         ...wholeBarLedger,
         delta: -orderDebitQuantity(withVariant.quantity, withVariant.cut),
@@ -4220,6 +4279,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const plannedDebits = debits.toSorted(
     (left, right) => Number(right.wholeBarCount !== undefined) - Number(left.wholeBarCount !== undefined),
   );
+  checkStorefrontMinimum(input, lines, market, issues);
   checkStorefrontTotal(value, draftTotals.totalMinor, market, issues);
   if (issues.length === 0 && Result.isFailure(foldAppendedStock(state, plannedDebits))) {
     issues.push({
@@ -4288,7 +4348,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     payment,
   );
   const entity = yield* entityIdOf(order.id);
-  // Atomic with the order: the same save writes one ORDER movement per line; cancelling returns it.
+  // Only locally fulfilled lines write an ORDER movement; cancellation refunds those debits alone.
   const placedMovements = yield* Effect.forEach(
     plannedDebits,
     (debit, index) =>
@@ -6132,6 +6192,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const demoCardGateway = yield* demoCardGatewayEnabled;
       const baseInput = {
         actor,
+        akrosStorefront: (yield* storefrontKindOf(legalEntityId)) === 'akros',
         ...cutting,
         demoCardGateway,
         now,

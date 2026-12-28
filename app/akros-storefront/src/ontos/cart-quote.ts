@@ -18,6 +18,8 @@ interface QuoteTotals {
   totalVatMinor: number;
 }
 export interface Quote {
+  /** All lines and totals verified, but the discounted goods alone fall short of the order minimum. */
+  belowMinimum?: true;
   canCheckout: boolean;
   cart: CartState;
   issues: string[];
@@ -53,6 +55,7 @@ const quoteLine = Schema.Struct({
 /** A `/api/ontos/cart` answer: the owner's verdict on the exact cart, delivery and payment. */
 export const isCartQuote = Schema.is(
   Schema.Struct({
+    belowMinimum: Schema.optionalKey(Schema.Literal(true)),
     canCheckout: Schema.Boolean,
     cart: Schema.Struct({
       lines: Schema.mutable(Schema.Array(quoteLine)),
@@ -92,3 +95,8 @@ export const isCartQuote = Schema.is(
     ),
   }),
 );
+
+/** Pricing and cart edits remain available below the order minimum. Only canCheckout permits checkout. */
+export const hasVerifiedPrices = (
+  quote: Pick<Quote, "belowMinimum" | "canCheckout" | "priceChanged">,
+) => !quote.priceChanged && (quote.canCheckout || quote.belowMinimum === true);

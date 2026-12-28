@@ -17,7 +17,7 @@ import {
 import type { CartState } from "@/features/cart/cart-state";
 import { useDictionary, useFormatPrice, useStorePathname } from "./market-context";
 import { marketRequestHeaders } from "./market-locale";
-import { isCartQuote } from "./cart-quote";
+import { hasVerifiedPrices, isCartQuote } from "./cart-quote";
 import type { Quote, QuoteLineIssue } from "./cart-quote";
 
 export interface CartQuoteState {
@@ -53,7 +53,7 @@ interface VerifiedQuote {
 }
 
 const refreshSalesLimits = (cart: CartState, quote: Quote): CartState => {
-  if (quote.canCheckout) {
+  if (hasVerifiedPrices(quote)) {
     return quote.cart;
   }
   return {
@@ -100,6 +100,9 @@ const getBlockedReason = (
   }
   if (status === "error") {
     return blocked.error;
+  }
+  if (quote?.belowMinimum === true) {
+    return quote.issues[0] ?? blocked.issues;
   }
   return quote?.priceChanged === true ? blocked.priceChanged : blocked.issues;
 };
@@ -444,6 +447,9 @@ const QuoteDetails = ({
   retry,
 }: Pick<CartQuoteState, "checking" | "error" | "retry"> & { quote: Quote }) => {
   const cs = useDictionary();
+  if (quote.belowMinimum === true) {
+    return <output>{cs.checkout.errors.minimumGoods}</output>;
+  }
   let confirmation: ReactNode = null;
   if (quote.priceChanged) {
     confirmation = <QuotePriceChanges quote={quote} />;

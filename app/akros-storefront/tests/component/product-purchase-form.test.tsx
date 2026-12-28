@@ -16,6 +16,8 @@ import { compareVariants, toFilterBounds, VARIANT_PAGE_SIZE } from "@/lib/produc
 import { createCatalog } from "@/ontos/catalog-model";
 import type { CatalogProduct, CatalogProductVariant } from "@/ontos/catalog-types";
 
+import { testMarket } from "../support/market-fixture";
+import { MarketProvider } from "@/ontos/market-context";
 import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront as render, StorefrontProviders } from "../support/storefront";
 
@@ -278,6 +280,65 @@ describe("ProductPurchaseForm", () => {
       await cutNetwork.close();
       browserAt(url);
     }
+  });
+
+  it("adds the actual AKROS 100 m pack over 95.5 m of stock, even before the minimum is reached", async () => {
+    const user = userEvent.setup();
+    const chain = {
+      ...variants[0],
+      minimumQuantity: 0.5,
+      packageQuantity: 100,
+      quantityStep: 0.5,
+      stockCount: 95.5,
+      unit: "m",
+    };
+    answer = async (request) => {
+      const { cart } = await request.json();
+      return Response.json({
+        belowMinimum: true,
+        canCheckout: false,
+        cart,
+        issues: ["minimum"],
+        priceChanged: false,
+      });
+    };
+    render(
+      <MarketProvider market={{ ...testMarket, backorders: true, live: [] }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} variants={[chain]} />
+          <CartLines />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    expect(quantityFor(chain, "package").value).toBe("1");
+    const buy = buyFor(chain, "package");
+    expect(buy.disabled).toBe(false);
+    await user.click(buy);
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toMatchObject([
+        { quantity: 100, stockCount: 95.5, unit: "m" },
+      ]),
+    );
+  });
+
+  it("does not silently invent a 300 piece pack when the AKROS pack of 250 conflicts with the step of 100", () => {
+    const live = {
+      ...variants[0],
+      minimumQuantity: 100,
+      packageQuantity: 250,
+      quantityStep: 100,
+      stockCount: 0,
+    };
+    render(
+      <MarketProvider market={{ ...testMarket, backorders: true, live: [] }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} variants={[live]} />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    expect(quantityFor(live, "package").value).toBe("2");
+    expect(screen.getByText(/250 ks.*100 ks.*balení/u)).toBeTruthy();
+    expect(buyFor(live).disabled).toBe(false);
   });
 
   it.each([45, 9])(

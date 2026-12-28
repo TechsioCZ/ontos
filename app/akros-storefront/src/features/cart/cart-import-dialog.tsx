@@ -8,7 +8,7 @@ import { Dialog } from "@techsio/ui-kit/molecules/dialog";
 import { toaster } from "@techsio/ui-kit/molecules/toast";
 import type { Dictionary } from "@/i18n";
 import type { CartImportStatus } from "@/ontos/cart-import";
-import { useDictionary, useMoney } from "@/ontos/market-context";
+import { useBackorders, useDictionary, useMoney } from "@/ontos/market-context";
 import {
   CART_FILE_MAX_ROWS,
   XLSX_MAX_ROWS,
@@ -77,6 +77,7 @@ const readUpload = async (selected: File): Promise<Upload> => {
  */
 export const CartImportDialog = () => {
   const cs = useDictionary();
+  const backorders = useBackorders();
   const copy = cs.cart.file;
   const { locale } = useMoney();
   const { cart, dispatch, ready } = useCart();
@@ -114,7 +115,7 @@ export const CartImportDialog = () => {
   };
   const valid = state.kind === "preview" ? [...state.resolution.items] : [];
   const add = () => {
-    const { addedLines } = addCartItems(cart, valid);
+    const { addedLines } = addCartItems(cart, valid, backorders);
     dispatch({ items: valid, type: "reorder" });
     toaster.create({
       duration: 6000,
