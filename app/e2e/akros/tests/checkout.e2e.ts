@@ -3,7 +3,6 @@ import { expect, test } from '../lib/fixtures.ts';
 import { netFirstTotals } from '../lib/money.ts';
 
 const CODE = CATALOG.product.variantCode;
-const PIECES = 3;
 
 test(
   'guest checkout shows the correct recap without submitting an order',
@@ -12,10 +11,13 @@ test(
     // Cart: the expected amounts come from the net unit price on the product page, the quantity and the tariffs in CZ_MARKET.
     await shop.openProduct(CATALOG.product.slug);
     const variant = await shop.readVariant(CODE);
-    expect(variant.orderableMax, 'stock for the order').toBeGreaterThanOrEqual(PIECES);
-    await shop.addPieces(CODE, PIECES);
+    // Keep this happy path above the 50 Kč net minimum. The boundary has its own acceptance probe.
+    expect(variant.netUnitMinor).toBeGreaterThan(0);
+    const pieces = Math.ceil(5_000 / variant.netUnitMinor);
+    expect(variant.orderableMax, 'stock for the order').toBeGreaterThanOrEqual(pieces);
+    await shop.addPieces(CODE, pieces);
     const expected = netFirstTotals(
-      [{ netUnitMinor: variant.netUnitMinor, vatRate: CZ_MARKET.vatRate, quantity: PIECES }],
+      [{ netUnitMinor: variant.netUnitMinor, vatRate: CZ_MARKET.vatRate, quantity: pieces }],
       CZ_MARKET.shipping,
       CZ_MARKET.payment.feeMinor,
     );
@@ -40,7 +42,7 @@ test(
     await shop.toRecap();
     const recap = await shop.readRecap();
     expect(recap, 'recap').toEqual({
-      quantities: [PIECES],
+      quantities: [pieces],
       shippingMinor: CZ_MARKET.shipping.grossMinor,
       netMinor: expected.totalNetMinor,
       vatMinor: expected.totalVatMinor,

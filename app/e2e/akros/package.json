@@ -13,7 +13,10 @@
     "run": "e2e run",
     "run:desktop": "e2e run --target desktop",
     "run:mobile": "e2e run --target mobile",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "run:acceptance": "e2e run --config scenarios.config.ts",
+    "acceptance": "node acceptance/cli.mjs",
+    "test:acceptance": "node --test acceptance/*.test.mjs"
   },
   "devDependencies": {
     "@e2e-dev/core": "0.26.1",

@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["e2e.config.ts", "lib", "tests"]
+  "include": ["e2e.config.ts", "lib", "tests", "scenarios", "scenarios.config.ts"]
 }

@@ -77,10 +77,21 @@ export class Shop {
 
   private async waitHydrated(): Promise<void> {
     await expect
-      .poll(() => this.ctx.browser.evaluate(() => document.querySelector('form[data-sf-hydrated]') !== null), {
-        timeout: 30_000,
-        message: 'the page to hydrate (form[data-sf-hydrated])',
-      })
+      // The header hydrates while React can still hold a second streamed main in a hidden segment.
+      // Wait for the swap, without silently choosing the first of two live controls.
+      .poll(
+        () =>
+          this.ctx.browser.evaluate(() => {
+            const mains = document.querySelectorAll('main');
+            return (
+              mains.length === 1 && !mains[0]?.closest('[hidden]') && !!document.querySelector('form[data-sf-hydrated]')
+            );
+          }),
+        {
+          timeout: 30_000,
+          message: 'one active main and a hydrated storefront header',
+        },
+      )
       .toBe(true);
   }
 
@@ -354,11 +365,15 @@ export class Shop {
     await expect(note).toHaveValue(input.note);
   }
 
-  async toRecap(): Promise<void> {
+  async openRecap(): Promise<void> {
     await this.ctx.browser
       .locator('form[data-sf-checkout-address] button[data-sf-checkout-action][type="submit"]')
       .click();
     await this.ctx.browser.waitForURL(/\/cs\/kosik\/shrnuti(?:[/?#]|$)/u, { timeout: 20_000 });
+  }
+
+  async toRecap(): Promise<void> {
+    await this.openRecap();
     // Symmy exports submitted orders to production ABRA. Wait for the button, never click it.
     await expect(
       this.ctx.browser.locator('form[data-sf-checkout-review] button[data-sf-checkout-action][type="submit"]'),
