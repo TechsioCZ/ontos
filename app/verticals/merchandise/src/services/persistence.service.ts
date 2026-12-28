@@ -1875,10 +1875,14 @@ const resolveSourceHolder = Effect.fn('Merchandise.resolveSourceHolder')(functio
   holders: readonly Product[],
   entity: EntityId,
 ) {
-  const reasonOf = (entries: readonly Product[]): NonNullable<SourceUpsertResult['reason']> =>
-    entries.some((entry) => holdsSku(entry, value.erpCode))
+  const reasonOf = (entries: readonly Product[]): NonNullable<SourceUpsertResult['reason']> => {
+    if (entries.some((entry) => entry.id.startsWith('symmy-'))) {
+      return 'SOURCE_IDENTITY_CONFLICT';
+    }
+    return entries.some((entry) => holdsSku(entry, value.erpCode))
       ? 'CODE_HELD_BY_NATIVE_PRODUCT'
       : 'SKU_HELD_BY_NATIVE_PRODUCT';
+  };
   // A Symmy product retired in the ERP catalogue ends its links: each shop product linked to it loses the mark, the
   // ERP code and the Catalog ids and keeps everything else (it is never archived or hidden: only rows the copy created
   // itself are archived). A retired product never links a shop product, so later sweeps leave it unlinked.
@@ -1936,25 +1940,132 @@ const resolveSourceHolder = Effect.fn('Merchandise.resolveSourceHolder')(functio
   return null;
 });
 
+const sourceProductIds = (value: CommandOf<'UpsertSourceProduct'>) => {
+  const { catalogProductId, sourceContinuation } = value;
+  const ids =
+    sourceContinuation === undefined
+      ? [catalogProductId]
+      : [sourceContinuation.rootProductId, sourceContinuation.previousProductId, catalogProductId];
+  return new Set(ids.map(symmyProductIdOf));
+};
+
+/** A new source record must not reset the last count and re-add units already sold from that count. */
+const continuedStock = (existing: Product, source: SourceVariantInput): Product =>
+  existing.symmyStock === undefined
+    ? existing
+    : {
+        ...existing,
+        symmyStock: existing.symmyStock.map((balance) =>
+          balance.catalogVariantId === existing.catalogVariantId && balance.variantId === undefined
+            ? { ...balance, catalogVariantId: source.catalogVariantId }
+            : balance,
+        ),
+      };
+
+const previousSourceRefusal = (
+  value: CommandOf<'UpsertSourceProduct'>,
+  link: NonNullable<CommandOf<'UpsertSourceProduct'>['sourceContinuation']>,
+  existing: Product,
+  single: SourceVariantInput,
+): SourceUpsertResult['reason'] => {
+  if (
+    existing.importedVia !== 'symmy' ||
+    !isLiveRow(existing) ||
+    (existing.variants?.length ?? 0) > 0 ||
+    existing.catalogProductId !== link.previousProductId ||
+    existing.catalogVariantId !== link.previousVariantId ||
+    !sameSku(existing.sku, link.previousSku) ||
+    value.lifecycle !== 'ACTIVE'
+  ) {
+    return 'SOURCE_IDENTITY_CONFLICT';
+  }
+  const previous = existing.symmyStock?.find((balance) => balance.variantId === undefined);
+  if (
+    (single.priceNetMinor ?? 0) <= 0 ||
+    (existing.stockTracked !== false && !sourceHasStock(single)) ||
+    staleSourceObservation(previous?.observations, single.stockObservations) !== undefined
+  ) {
+    return 'SOURCE_FIGURES_INCOMPLETE';
+  }
+  return undefined;
+};
+
+const sourceContinuationRefusal = (
+  value: CommandOf<'UpsertSourceProduct'>,
+  existing: Product | undefined,
+  others: readonly Product[],
+): SourceUpsertResult['reason'] => {
+  const link = value.sourceContinuation;
+  if (link === undefined) {
+    // A delayed command still addresses the original shop id after the change of ERP identity.
+    return existing !== undefined && existing.catalogProductId !== value.catalogProductId
+      ? 'SOURCE_IDENTITY_CONFLICT'
+      : undefined;
+  }
+  const [single] = value.variants;
+  if (
+    single === undefined ||
+    value.variants.length !== 1 ||
+    others.length > 0 ||
+    link.previousProductId === value.catalogProductId ||
+    link.rootProductId === value.catalogProductId ||
+    link.previousVariantId === single.catalogVariantId
+  ) {
+    return 'SOURCE_IDENTITY_CONFLICT';
+  }
+  if (existing === undefined) {
+    return undefined;
+  }
+  if (existing.catalogProductId === value.catalogProductId) {
+    return existing.catalogVariantId === single.catalogVariantId ? undefined : 'SOURCE_IDENTITY_CONFLICT';
+  }
+  return previousSourceRefusal(value, link, existing, single);
+};
+
+const sourceRows = Effect.fn('Merchandise.sourceRows')(function* sourceRows(
+  state: MerchandiseState,
+  value: CommandOf<'UpsertSourceProduct'>,
+) {
+  const symmyId = yield* mintId(
+    ProductIdSchema,
+    symmyProductIdOf(value.sourceContinuation?.rootProductId ?? value.catalogProductId),
+  );
+  const existing = state.products.find((entry) => entry.id === symmyId);
+  // Every other row holding the code or a source variant SKU (the working set loads them by the indexed SKU keys).
+  const sourceSkus = [value.erpCode, ...value.variants.map((variant) => variant.sku)];
+  const sourceIds = sourceProductIds(value);
+  const holders = state.products.filter(
+    (entry) => entry.id !== symmyId && (sourceIds.has(entry.id) || sourceSkus.some((sku) => holdsSku(entry, sku))),
+  );
+  const [first] = value.variants;
+  const base =
+    existing !== undefined && existing.catalogProductId !== value.catalogProductId && first !== undefined
+      ? continuedStock(existing, first)
+      : existing;
+  return { base, existing, holders, symmyId };
+});
+
 const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(function* upsertSourceProduct(
   state: MerchandiseState,
   value: CommandOf<'UpsertSourceProduct'>,
   input: MerchandiseCommandInput,
 ) {
-  const symmyId = yield* mintId(ProductIdSchema, symmyProductIdOf(value.catalogProductId));
-  const existing = state.products.find((entry) => entry.id === symmyId);
-  // Every other row holding the code or a source variant SKU (the working set loads them by the indexed SKU keys).
-  const sourceSkus = [value.erpCode, ...value.variants.map((variant) => variant.sku)];
-  const holders = state.products.filter(
-    (entry) => entry.id !== symmyId && sourceSkus.some((sku) => holdsSku(entry, sku)),
-  );
+  const { base, existing, holders, symmyId } = yield* sourceRows(state, value);
   const id = existing?.id ?? symmyId;
   const entity = yield* entityIdOf(id);
+  const refusal = sourceContinuationRefusal(value, existing, holders);
+  if (refusal !== undefined) {
+    return {
+      entityIds: [entity],
+      sourceUpsert: { outcome: 'REFUSED', productId: id, reason: refusal },
+      state,
+    } satisfies SourceUpsertChange;
+  }
   const held = yield* resolveSourceHolder(state, value, input, id, existing, holders, entity);
   if (held !== null) {
     return held;
   }
-  const { created, repricedSingle, single } = yield* sourceProductStart(state, value, input, id, existing);
+  const { created, repricedSingle, single } = yield* sourceProductStart(state, value, input, id, base);
   const { now } = input;
   const variants = yield* sourceVariantsOf(state, value, input, repricedSingle, single);
   const multiPrices = (variants ?? []).flatMap((variant) =>
@@ -5220,7 +5331,7 @@ export const workingSetRequestOf = (
       },
       UpsertSourceProduct: (value): WorkingSetRequest => ({
         movements: true,
-        productIds: [symmyProductIdOf(value.catalogProductId)],
+        productIds: [...sourceProductIds(value)],
         productKeys: {
           sku: value.erpCode,
           // The code too: a Symmy product of one variant links the shop variant holding its code as SKU.

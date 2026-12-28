@@ -10,6 +10,7 @@ import {
 import { CreateProductRecoveryForbiddenProblemSchema } from '@app/catalog/api/create-product-recovery';
 import { CatalogSourceProductsRequestSchema } from '@app/catalog/api/catalog-source-products';
 import { CreateProductActionAlreadyCommittedProblemSchema } from '@app/catalog/api/create-product-action';
+import { AssignSkuActionConflictProblemSchema } from '@app/catalog/api/assign-sku-action';
 import { GovernVariantAxesActionConflictProblemSchema } from '@app/catalog/api/govern-variant-axes-action';
 import { PriceGroupResultLookupResponseSchema } from '@app/price-group-catalog/apis/price-group-result-lookup';
 import { DefinePriceResultSchema } from '@app/pricing/actions/define-price';
@@ -4441,6 +4442,45 @@ describe('Symmy Product readiness', () => {
       }
     }),
   );
+
+  it.effect('reports a retained SKU conflict by operation and effect without logging the item or owner detail', () => {
+    const selected = skuEffectOf('PRIVATE-SKU');
+    const h = harness(false, selected);
+    const entries: unknown[] = [];
+    const fetch: typeof globalThis.fetch = (input, init) => {
+      const request = new Request(input, init);
+      if (!request.url.endsWith('/actions/assign-sku')) {
+        return h.fetch(request);
+      }
+      const problem = AssignSkuActionConflictProblemSchema.make({
+        code: 'sku_action_conflict',
+        detail: 'private-owner-detail',
+        status: 409,
+        title: 'Conflict',
+        type: 'https://ontos.dev/problems/conflict',
+      });
+      return Promise.resolve(
+        Response.json(Schema.encodeSync(AssignSkuActionConflictProblemSchema)(problem), {
+          headers: { 'content-type': 'application/problem+json' },
+          status: 409,
+        }),
+      );
+    };
+    return h.provide(
+      Effect.gen(function* skuConflict() {
+        const adapter = yield* h.adapter;
+        const refusal = yield* adapter.execute({ ...h.input, dependencies: [parentState] });
+        expect(refusal.status).toBe('conflict');
+        expect(entries).toContainEqual({
+          code: 'sku_action_conflict',
+          effectId: selected.ref.effectId,
+          operation: 'CatalogAssignVariantSku',
+        });
+        expect(JSON.stringify(entries)).not.toMatch(/PRIVATE-SKU|private-owner-detail/u);
+        expect(h.receipts).toEqual([]);
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.provide(preDispatchLogs(entries))),
+    );
+  });
 
   for (const code of GovernVariantAxesActionConflictProblemSchema.fields.code.literals) {
     it.effect(`preserves the native axes conflict and records only its finite code: ${code}`, () => {

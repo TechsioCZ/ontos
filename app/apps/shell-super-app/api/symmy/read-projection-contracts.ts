@@ -77,6 +77,9 @@ export const SymmyInternalProductsProjectionSchema = Schema.Struct({
           ),
           sku: Schema.optionalKey(AssignSkuPayloadSchema.fields.code),
           source_record_id: CatalogSourceCorrelationSchema.fields.recordId,
+          sourceContinuation:
+            CatalogSourceProductPageResponseSchema.fields.items.value.fields.variantSources.value.fields
+              .sourceContinuation,
           variantId: ProductUuidSchema,
         }),
       ),

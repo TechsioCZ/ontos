@@ -439,6 +439,139 @@ const reloadStock = Effect.fn('Test.reloadStock')(function* reloadStock(state: M
   return { ...state, products: [stored] };
 });
 
+const confirmedReplacement = {
+  ...source,
+  catalogProductId: 'replacement-product',
+  erpCode: 'CARD-42',
+  sourceContinuation: {
+    previousProductId: source.catalogProductId,
+    previousSku: source.variants[0].sku,
+    previousVariantId: source.variants[0].catalogVariantId,
+    rootProductId: source.catalogProductId,
+  },
+  sourceRecordId: 'product:erpId:CARD-42',
+  variants: [{ ...source.variants[0], catalogVariantId: 'replacement-variant', priceNetMinor: 1234 }],
+} as const;
+
+it.effect('continues a confirmed ERP item in place without replenishing an intervening sale, even after reload', () =>
+  Effect.gen(function* continueSourceItem() {
+    const created = yield* apply(empty, source, 'original');
+    const before = yield* Effect.fromNullishOr(created.state.products[0]);
+    const ordered = yield* apply(
+      created.state,
+      {
+        _tag: 'CreateOrder',
+        id: 'existing-order',
+        lines: [{ productId: before.id, quantity: 2 }],
+        partyId: 'party-1',
+      },
+      'order',
+      changedTime,
+    );
+    const changed = yield* apply(ordered.state, confirmedReplacement, 'new-erp-identity', newerTime);
+    expect(changed.sourceUpsert).toEqual({ outcome: 'UPDATED', productId: before.id });
+    expect(changed.state.orders).toBe(ordered.state.orders);
+    expect(changed.state.movements.map(({ delta }) => delta)).toEqual([7, -2]);
+    expect(changed.state.products).toHaveLength(1);
+    expect(changed.state.products[0]).toMatchObject({
+      catalogProductId: 'replacement-product',
+      catalogVariantId: 'replacement-variant',
+      currentPriceMinor: 1234,
+      erpCode: 'CARD-42',
+      id: before.id,
+      sku: before.sku,
+      slug: before.slug,
+      symmyStock: [{ catalogVariantId: 'replacement-variant', onHand: 7 }],
+    });
+    const stored = yield* reloadStock(changed.state);
+    const replay = yield* apply(stored, confirmedReplacement, 'repeat');
+    expect(replay.sourceUpsert?.outcome).toBe('UNCHANGED');
+    expect(replay.state).toBe(stored);
+    const stale = yield* apply(stored, source, 'late-previous-source');
+    expect(stale.sourceUpsert?.reason).toBe('SOURCE_IDENTITY_CONFLICT');
+    expect(stale.state).toBe(stored);
+    const renamed = yield* apply(
+      stored,
+      {
+        ...confirmedReplacement,
+        variants: [{ ...confirmedReplacement.variants[0], sku: 'NEW-SKU', stockOnHand: 9 }],
+      },
+      'new-code',
+    );
+    expect(renamed.state.products).toHaveLength(1);
+    expect(renamed.state.products[0]).toMatchObject({ id: before.id, sku: 'NEW-SKU', slug: before.slug });
+    expect(renamed.state.movements.map(({ delta }) => delta)).toEqual([7, -2, 4]);
+  }),
+);
+
+it.effect('refuses an unconfirmed collision, incorrect predecessor, duplicate row or incomplete replacement', () =>
+  Effect.gen(function* rejectSourceTakeover() {
+    const created = yield* apply(empty, source, 'original');
+    const { sourceContinuation, ...unconfirmed } = confirmedReplacement;
+    for (const command of [
+      unconfirmed,
+      { ...confirmedReplacement, sourceContinuation: { ...sourceContinuation, previousVariantId: 'different' } },
+      { ...confirmedReplacement, sourceContinuation: { ...sourceContinuation, previousSku: 'different' } },
+      { ...confirmedReplacement, variants: [...confirmedReplacement.variants, source.variants[0]] },
+    ]) {
+      const refused = yield* apply(created.state, command, 'other');
+      expect(refused.sourceUpsert?.reason).toBe('SOURCE_IDENTITY_CONFLICT');
+      expect(refused.state).toBe(created.state);
+    }
+    for (const variants of [
+      [{ ...confirmedReplacement.variants[0], priceNetMinor: null }],
+      [{ ...confirmedReplacement.variants[0], stockOnHand: null }],
+    ]) {
+      const refused = yield* apply(created.state, { ...confirmedReplacement, variants }, 'incomplete');
+      expect(refused.sourceUpsert?.reason).toBe('SOURCE_FIGURES_INCOMPLETE');
+      expect(refused.state).toBe(created.state);
+    }
+    const separate = yield* apply(
+      created.state,
+      {
+        ...unconfirmed,
+        variants: [{ ...unconfirmed.variants[0], sku: 'DIFFERENT-SKU' }],
+      },
+      'second',
+    );
+    expect(separate.state.products).toHaveLength(2);
+    const conflict = yield* apply(separate.state, confirmedReplacement, 'refuse-merge');
+    expect(conflict.sourceUpsert?.reason).toBe('SOURCE_IDENTITY_CONFLICT');
+    expect(conflict.state).toBe(separate.state);
+  }),
+);
+
+const replacementAt = (time: DateTime.Utc) => ({
+  ...confirmedReplacement,
+  variants: [
+    {
+      ...confirmedReplacement.variants[0],
+      sku: 'REVISED',
+      stockObservations: { main: DateTime.formatIso(time) },
+      stockOnHand: 11,
+    },
+  ],
+});
+
+it.effect('requires a current balance before adopting a replacement with its own code', () =>
+  Effect.gen(function* priorObservation() {
+    const created = yield* apply(
+      empty,
+      {
+        ...source,
+        variants: [{ ...source.variants[0], stockObservations: { main: DateTime.formatIso(changedTime) } }],
+      },
+      'original',
+    );
+    const delayed = yield* apply(created.state, replacementAt(originalTime), 'old-observation');
+    expect(delayed.sourceUpsert?.reason).toBe('SOURCE_FIGURES_INCOMPLETE');
+    expect(delayed.state).toBe(created.state);
+    const current = yield* apply(created.state, replacementAt(newerTime), 'current');
+    expect(current.state.products[0]).toMatchObject({ id: created.state.products[0]?.id, sku: 'REVISED' });
+    expect(current.state.movements.map(({ delta }) => delta)).toEqual([7, 4]);
+  }),
+);
+
 it.effect('a sweep or product refresh cannot replenish an ordered native SKU from the same Inventory balance', () =>
   Effect.gen(function* replayLinkedStock() {
     const sku = '10799700040016';

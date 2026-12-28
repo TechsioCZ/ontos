@@ -607,7 +607,7 @@ const SourceOrderQuantitySchema = Schema.Finite.check(
 
 /**
  * Mirrors one product of the ERP connector Symmy (main Catalog/Pricing/Inventory) as an ordinary product row with
- * server-owned provenance. Idempotent: the product id derives from catalogProductId, a replay changes nothing, and a
+ * server-owned provenance. The first Catalog product determines shop identity, a replay changes nothing, and a
  * code or SKU held by a product not imported through Symmy is refused (result `sourceUpsert.outcome` REFUSED).
  * Reachable only through the source-catalog import Action.
  */
@@ -626,6 +626,15 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
    */
   localized: Schema.optionalKey(SourceLocalizedNamesSchema),
   name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  /** Catalog's explicit same-item decision, not a field accepted from the ERP or inferred from a matching SKU. */
+  sourceContinuation: Schema.optionalKey(
+    Schema.Struct({
+      previousProductId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogProductIdReferenceSchema)),
+      previousSku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+      previousVariantId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogVariantIdReferenceSchema)),
+      rootProductId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogProductIdReferenceSchema)),
+    }),
+  ),
   sourceRecordId: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)).pipe(
     Schema.brand('SourceRecordId'),
   ),
@@ -689,7 +698,13 @@ export const SourceUpsertResultSchema = Schema.Struct({
   outcome: Schema.Literals(['CREATED', 'UPDATED', 'UNCHANGED', 'REFUSED']),
   productId: ProductIdReferenceSchema,
   reason: Schema.optionalKey(
-    Schema.Literals(['CODE_HELD_BY_NATIVE_PRODUCT', 'SKU_HELD_BY_NATIVE_PRODUCT', 'UNLINKED_BY_STAFF']),
+    Schema.Literals([
+      'CODE_HELD_BY_NATIVE_PRODUCT',
+      'SKU_HELD_BY_NATIVE_PRODUCT',
+      'SOURCE_IDENTITY_CONFLICT',
+      'SOURCE_FIGURES_INCOMPLETE',
+      'UNLINKED_BY_STAFF',
+    ]),
   ),
 });
 export type SourceUpsertResult = typeof SourceUpsertResultSchema.Type;

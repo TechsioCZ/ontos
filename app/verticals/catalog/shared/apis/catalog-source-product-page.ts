@@ -50,6 +50,15 @@ export const CatalogSourceProductPageResponseSchema = Schema.Struct({
           ),
           sku: Schema.optionalKey(SkuCodeSchema),
           source: CatalogSourceCorrelationSchema,
+          /** Only for an explicitly confirmed change of source record, never inferred from an equal code. */
+          sourceContinuation: Schema.optionalKey(
+            Schema.Struct({
+              previousProductId: ProductUuidSchema,
+              previousSku: SkuCodeSchema,
+              previousVariantId: ProductUuidSchema,
+              rootProductId: ProductUuidSchema,
+            }),
+          ),
           variantId: ProductUuidSchema,
         }),
       ),
