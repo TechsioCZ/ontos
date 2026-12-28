@@ -8,6 +8,7 @@ import { outboxWorkerEntry as inventoryOutboxWorkerEntry } from '@app/inventory/
 import { outboxWorkerEntry as privacyOutboxWorkerEntry } from '@app/privacy/outbox-worker-host';
 import { outboxWorkerEntry as financeBillingOutboxWorkerEntry } from '@app/finance-billing/outbox-worker-host';
 import { outboxWorkerEntry as projectsOutboxWorkerEntry } from '@app/projects/outbox-worker-host';
+import { outboxWorkerEntry as commerceCartOutboxWorkerEntry } from '@app/commerce-cart/outbox-worker-host';
 import { outboxWorkerEntry as commerceOrderOutboxWorkerEntry } from '@app/commerce-order/outbox-worker-host';
 import { outboxWorkerEntry as paymentOutboxWorkerEntry } from '@app/payment/outbox-worker-host';
 import { outboxWorkerEntry as symmyIntegrationOutboxWorkerEntry } from '@app/symmy-integration/outbox-worker-host';
@@ -24,6 +25,7 @@ startOutboxWorkerHost({
     privacyOutboxWorkerEntry,
     financeBillingOutboxWorkerEntry,
     projectsOutboxWorkerEntry,
+    commerceCartOutboxWorkerEntry,
     commerceOrderOutboxWorkerEntry,
     paymentOutboxWorkerEntry,
     symmyIntegrationOutboxWorkerEntry,

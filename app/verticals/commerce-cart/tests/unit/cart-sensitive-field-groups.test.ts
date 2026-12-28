@@ -5,6 +5,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { FinalCartCandidateSchema } from '../../../../packages/commerce-cart-finalization-contracts/src/apis/final-cart-candidate.ts';
 import { finalCartCandidateRead } from '../../src/api/final-cart-candidate.read.ts';
 import { openSelectionPopulationRead } from '../../src/api/open-selection-population.read.ts';
+import { openSelectionPopulationV2Read } from '../../src/api/open-selection-population-v2.read.ts';
 import { preapprovalCartObservationRead } from '../../src/api/preapproval-cart-observation.read.ts';
 
 /** The platform's own money-leaf vocabulary; a name outside it is not a governed monetary amount. */
@@ -59,7 +60,7 @@ const moneyPathsOf = (schema: Schema.Constraint): readonly string[] => {
 };
 
 /** Every read in this module. */
-const cartReads = [openSelectionPopulationRead, preapprovalCartObservationRead] as const;
+const cartReads = [openSelectionPopulationRead, openSelectionPopulationV2Read, preapprovalCartObservationRead] as const;
 
 describe('commerce.cart sensitive field groups', () => {
   it('protects the final-candidate read and declares no field group over a response with no money path (A1)', () => {
@@ -89,12 +90,16 @@ describe('commerce.cart sensitive field groups', () => {
       callers: ['catalog'],
       subject: 'identity',
     });
-    expect(openSelectionPopulationRead.descriptor.accessWorkload).toEqual({
+    expect(openSelectionPopulationRead.descriptor.accessWorkload).toBeUndefined();
+    expect(openSelectionPopulationRead.descriptor.accessActor).not.toHaveProperty('subjectWorkloads');
+    expect(openSelectionPopulationV2Read.descriptor.accessWorkload).toEqual({
       reason:
         'Catalog assesses the complete open-selection population while a registered Catalog workload governs Catalog changes',
       workloads: ['commerce.cart.open-selection-population-read'],
     });
-    expect(openSelectionPopulationRead.descriptor.accessActor).toMatchObject({
+    expect(openSelectionPopulationV2Read.descriptor.accessActor).toMatchObject({
+      callers: ['catalog'],
+      subject: 'identity',
       subjectWorkloads: ['commerce.cart.open-selection-population-read'],
     });
     expect(preapprovalCartObservationRead.descriptor.accessActor).toMatchObject({

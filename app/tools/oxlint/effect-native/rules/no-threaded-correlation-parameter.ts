@@ -58,14 +58,14 @@ interface RuleOptions {
 
 function readOptions(raw: unknown): RuleOptions {
   const given = (raw ?? {}) as Record<string, unknown>;
-  const ambientKeys = stringList(given.ambientKeys, DEFAULT_AMBIENT_KEYS);
-  const includePaths = stringList(given.includePaths, DEFAULT_INCLUDE_PATHS);
+  const ambientKeys = stringList(given['ambientKeys'], DEFAULT_AMBIENT_KEYS);
+  const includePaths = stringList(given['includePaths'], DEFAULT_INCLUDE_PATHS);
   return {
     ambientKeys: new Set(ambientKeys.length > 0 ? ambientKeys : DEFAULT_AMBIENT_KEYS),
-    ignore: stringList(given.ignore, DEFAULT_IGNORE),
+    ignore: stringList(given['ignore'], DEFAULT_IGNORE),
     includePaths: includePaths.length > 0 ? includePaths : DEFAULT_INCLUDE_PATHS,
-    includeTests: typeof given.includeTests === 'boolean' ? given.includeTests : false,
-    wireTypeNames: compile(given.wireTypeNames, DEFAULT_WIRE_TYPE_NAMES),
+    includeTests: typeof given['includeTests'] === 'boolean' ? given['includeTests'] : false,
+    wireTypeNames: compile(given['wireTypeNames'], DEFAULT_WIRE_TYPE_NAMES),
   };
 }
 

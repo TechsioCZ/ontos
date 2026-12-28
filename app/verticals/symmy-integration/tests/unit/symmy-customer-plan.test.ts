@@ -26,6 +26,7 @@ const routeId = '33333333-3333-4333-8333-333333333333';
 const authority = { mappingRevision: 'mapping-1', routeId, routeRevision: 'route-1' };
 const operations = {
   address: { entrypointKey: 'commerce.customer-context.add-saved-address', moduleId: 'commerce.customer-context' },
+  buyerVat: { entrypointKey: 'commerce.tax.import-buyer-vat-status', moduleId: 'commerce.tax' },
   contact: { entrypointKey: 'party.registry.add-contact-point', moduleId: 'party.registry' },
   counterpartyProfile: {
     entrypointKey: 'commerce.customer-context.create-counterparty-purchasing-profile',
@@ -128,7 +129,7 @@ const occurrenceOf = (item: PlanItem) => item.sourceOccurrenceId;
 const withAddresses = (count: number) => person({ addresses: addressesOf(count) });
 
 describe('Symmy customer plan from the public rows', () => {
-  it.effect('pins explicit VAT status and receipt time only on the organization profile', () =>
+  it.effect('pins explicit VAT status and receipt time only on the TAX import', () =>
     Effect.gen(function* vatPlan() {
       for (const vatPayer of [true, false]) {
         const plan = Option.getOrThrow(yield* build(rowsOf({ ...organization(), vatPayer })));
@@ -141,8 +142,8 @@ describe('Symmy customer plan from the public rows', () => {
             .filter((effect) => JSON.stringify(effect.intent).includes('vatPayer')),
         ).toMatchObject([
           {
-            effectKey: 'counterparty-profile',
-            intent: { payload: { effectiveAt: DateTime.formatIso(receivedAt), vatPayer } },
+            effectKey: 'buyer-vat-status',
+            intent: { payload: { observedAt: DateTime.formatIso(receivedAt), vatPayer } },
           },
         ]);
       }
@@ -335,6 +336,42 @@ describe('Symmy customer plan from the public rows', () => {
       });
     }),
   );
+
+  it.effect('imports explicit VAT status after onboarding and profile resolution', () =>
+    Effect.gen(function* planVat() {
+      const template = templateWith(...Object.values(operations).filter((op) => op !== operations.buyerVat));
+      for (const vatPayer of [true, false]) {
+        const rows = rowsOf({ ...organization(), vatPayer });
+        expect(Option.isNone(yield* build(rows, { template }))).toBe(true);
+        const plan = Option.getOrThrow(yield* build(rows));
+        expect(plan.items[0]?.effects.find(({ effectKey }) => effectKey === 'buyer-vat-status')).toMatchObject({
+          dependsOn: ['counterparty-onboard', 'counterparty-profile'],
+          intent: {
+            _tag: 'ImportBuyerVatStatusFromCounterparty',
+            fromCounterpartyEffect: { effectKey: 'counterparty-onboard', itemKey: 'customer-0' },
+            payload: {
+              issuerId: 'route-issuer',
+              observedAt: DateTime.formatIso(receivedAt),
+              routeId,
+              sourceNamespace: 'route-namespace',
+              sourceRecordId: 'company-1',
+              sourceRevision: `symmy-customer-revision-${yield* digest('customer-revision\u0000customer-key-1')}`,
+              vatPayer,
+            },
+          },
+          operation: { ...operations.buyerVat, schemaVersion: '1' },
+        });
+      }
+      const omitted = Option.getOrThrow(yield* build(rowsOf(organization()), { template }));
+      expect(omitted.items[0]?.effects.map(({ effectKey }) => effectKey)).not.toContain('buyer-vat-status');
+    }),
+  );
+
+  it('rejects VAT status on people and non-boolean organization values', () => {
+    const decode = Schema.decodeUnknownOption(SymmyCustomerRowsSchema);
+    expect(Option.isNone(decode([{ ...person(), vatPayer: false }]))).toBe(true);
+    expect(Option.isNone(decode([{ ...organization(), vatPayer: 'true' }]))).toBe(true);
+  });
 
   it.effect('adds each contact in an item of its own, after the Party effect of the customer', () =>
     Effect.gen(function* plansContacts() {
@@ -653,5 +690,45 @@ describe('Symmy customer rows', () => {
 
   it('refuses an empty request', () => {
     expect(Result.isFailure(decode([]))).toBe(true);
+  });
+});
+
+describe('Symmy customer import without a buyer VAT status (#2396)', () => {
+  const taxDeclare = { entrypointKey: 'commerce.tax.declare-buyer-vat-status', moduleId: 'commerce.tax' } as const;
+  const identified = organization({
+    officialIdentifiers: [
+      { identifierType: 'ICO', value: '27082440' },
+      { identifierType: 'CZ_DIC', value: 'CZ27082440' },
+    ],
+  });
+
+  it.effect('plans a company with an ICO and a DIC and no status, and no effect reaches TAX or states a status', () =>
+    Effect.gen(function* withoutStatus() {
+      // Even a route that enrolled the TAX declaration gets no TAX effect: nothing in the row states a status.
+      const enrolled = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+        ...fullTemplate,
+        items: fullTemplate.items.map((item) => ({
+          ...item,
+          effects: [...item.effects, { effectKey: 'enrolled-tax', operation: { ...taxDeclare, schemaVersion: '1' } }],
+        })),
+      });
+      for (const template of [fullTemplate, enrolled]) {
+        const plan = Option.getOrThrow(yield* build(rowsOf(identified), { template }));
+        const effects = plan.items.flatMap((item) => item.effects);
+        expect(plan.items[0]?.unsupportedBranches).toBeUndefined();
+        expect(effects.map(({ effectKey }) => effectKey)).toContain('counterparty-profile');
+        expect(effects.some(({ operation }) => operation.moduleId === 'commerce.tax')).toBe(false);
+        const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(effects);
+        expect(encoded).not.toMatch(/VAT_PAYER|NON_PAYER|vatStatus|buyerVat|vatPayer/u);
+      }
+    }),
+  );
+
+  it('rejects alternate VAT status fields', () => {
+    const strict = Schema.decodeUnknownResult(SymmyCustomerRowsSchema, { onExcessProperty: 'error' });
+    expect(Result.isSuccess(strict([identified]))).toBe(true);
+    for (const stated of [{ vatStatus: 'VAT_PAYER' }, { buyerVatStatus: 'NON_PAYER' }, { vat_payer: true }]) {
+      expect(Result.isFailure(strict([{ ...identified, ...stated }])), JSON.stringify(stated)).toBe(true);
+    }
   });
 });

@@ -355,7 +355,7 @@ export const selectMerchandisePromotions = Effect.fn('PromotionSelection.merchan
       }
       return {
         layer: 'CART' as const,
-        promotionRef: applicationRefs(candidate, request.tenantId).promotionRef,
+        ...applicationRefs(candidate, request.tenantId),
         reason: outcome.reason,
       };
     }),
@@ -374,6 +374,12 @@ export const selectMerchandisePromotions = Effect.fn('PromotionSelection.merchan
     };
   }
   const candidate = selected.value;
+  // A valid Voucher the tenant's explicit priority ranks below the winner is neither applied nor invalid: the owner says so.
+  const lostOnPriority = eligible.flatMap((loser) =>
+    loser !== candidate && loser.voucherId !== undefined
+      ? [{ layer: 'CART' as const, ...applicationRefs(loser, request.tenantId), reason: 'LOST_ON_PRIORITY' as const }]
+      : [],
+  );
   const { meaning } = candidate.promotion;
   if (!isMonetaryPromotion(meaning)) {
     return yield* failure('INVALID_REQUEST', 'The selected cart Promotion must have a monetary effect');
@@ -394,11 +400,8 @@ export const selectMerchandisePromotions = Effect.fn('PromotionSelection.merchan
       lines,
       notApplicable: [
         ...notApplicable,
-        {
-          layer: 'CART' as const,
-          promotionRef: applicationRefs(candidate, request.tenantId).promotionRef,
-          reason: result.reason,
-        },
+        { layer: 'CART' as const, ...applicationRefs(candidate, request.tenantId), reason: result.reason },
+        ...lostOnPriority,
       ],
       productApplications,
     };
@@ -439,7 +442,7 @@ export const selectMerchandisePromotions = Effect.fn('PromotionSelection.merchan
     cartApplication: Option.some(cartApplication),
     cartRanking: request.cartRanking,
     lines: remainingLines,
-    notApplicable,
+    notApplicable: [...notApplicable, ...lostOnPriority],
     productApplications,
   };
 });

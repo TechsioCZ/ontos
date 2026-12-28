@@ -13,6 +13,8 @@ import {
   isIntegrationWorkerEndpoint,
 } from '../ci/integration-worker-environment.mts';
 
+const pricingSelector = './verticals/pricing';
+const shellSelector = './apps/shell-super-app';
 const sampleFile = 'sample.test.ts';
 const workerLimit = '--pool.maxWorkers';
 const integrationScript = 'test:integration';
@@ -192,7 +194,6 @@ it.effect('records only case ordinals, durations and fixed categories from nativ
 
 it('launches package and root suites with the assigned lane and propagates failures', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-integration-lane-'));
-  const pricingSelector = './verticals/pricing';
   const output = path.join(directory, 'launch');
   const mise = path.join(directory, 'mise');
   const script = integrationSuitesScript;
@@ -216,7 +217,7 @@ it('launches package and root suites with the assigned lane and propagates failu
       '--',
       'pnpm',
       '--filter',
-      './verticals/pricing',
+      pricingSelector,
       'run',
       integrationScript,
       workerLimit,
@@ -323,10 +324,25 @@ it('launches package and root suites with the assigned lane and propagates failu
           '--',
           'pnpm',
           '--filter',
-          './apps/shell-super-app',
+          shellSelector,
           'run',
           integrationScript,
           'tests/integration/storefront-e0-acceptance.test.ts',
+          workerLimit,
+          '1',
+        ],
+      ],
+      [
+        'whole:storefront-sitemap',
+        [
+          'exec',
+          '--',
+          'pnpm',
+          '--filter',
+          shellSelector,
+          'run',
+          integrationScript,
+          'tests/integration/channel-publication-sitemap.test.ts',
           workerLimit,
           '1',
         ],
@@ -458,7 +474,7 @@ it('launches package and root suites with the assigned lane and propagates failu
       '--',
       'pnpm',
       '--filter',
-      './apps/shell-super-app',
+      shellSelector,
       'run',
       'test:integration',
       'tests/integration/server-owner-relay-native.test.ts',
@@ -676,7 +692,7 @@ it('refuses a missing database archive before writing into any worker cluster', 
   }
 });
 
-it('runs the reviewed role file exclusively before launching the numbered Shell lanes', () => {
+it('runs the reviewed role file first and the numbered Shell shards serially', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-reviewed-role-lane-'));
   const commands = path.join(directory, 'commands');
   const mise = path.join(directory, 'mise');
@@ -692,6 +708,8 @@ case " $* " in
     ;;
   *" --exclude tests/integration/reviewed-people-apply.test.ts "*)
     grep -qx 'reviewed-end 1' "$COMMANDS" || exit 47
+    grep -q ' --exclude tests/integration/channel-publication-sitemap.test.ts ' <<<" $* " || exit 49
+    sleep 0.05
     printf 'numbered %s\n' "$ONTOS_CI_WORKER_SLOT" >>"$COMMANDS"
     ;;
   *) exit 48 ;;
@@ -703,7 +721,11 @@ esac
       env: {
         COMMANDS: commands,
         INTEGRATION_LANES: '2',
-        INTEGRATION_TASKS: JSON.stringify(['./apps/shell-super-app#20/30', 'whole:reviewed-people-apply']),
+        INTEGRATION_TASKS: JSON.stringify([
+          './apps/shell-super-app#20/30',
+          'whole:reviewed-people-apply',
+          './apps/shell-super-app#21/30',
+        ]),
         PATH: `${directory}:${testPath}`,
       },
     });
@@ -711,7 +733,86 @@ esac
       'reviewed-start 1',
       'reviewed-end 1',
       'numbered 1',
+      'numbered 1',
     ]);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+it('gives every task an empty engine as well as an empty database, and waits until the engine answers', () => {
+  // Run 51969939924: the sixth task of a lane met the relations of the five before it, and a case that takes 13 s on
+  // an empty in-memory engine passed its 30 s limit.
+  const directory = mkdtempSync(path.join(tmpdir(), 'ontos-task-reset-'));
+  const calls = path.join(directory, 'calls');
+  const docker = path.join(directory, 'docker');
+  // The engine refuses its first probe, as a container that has just started does.
+  writeFileSync(
+    docker,
+    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_CALLS"\ncase "$*" in *grpc_health_probe*) [ "$(grep -c grpc_health_probe "$DOCKER_CALLS")" -gt 1 ] ;; esac\n',
+  );
+  chmodSync(docker, 0o755);
+  try {
+    execFileSync('/bin/bash', [fileURLToPath(new URL('../ci/reset-integration-database.sh', import.meta.url)), '2'], {
+      env: {
+        DOCKER_CALLS: calls,
+        PATH: `${directory}:${testPath}`,
+        POSTGRES_DB: 'ontos_ci',
+        POSTGRES_USER: 'ci_admin',
+      },
+      input: '',
+      stdio: 'pipe',
+    });
+    const engineCalls = readFileSync(calls, 'utf-8')
+      .split('\n')
+      .filter((call) => call.includes('ontos-ci-spicedb-'));
+    expect(engineCalls[0]).toBe('restart -t 0 ontos-ci-spicedb-2');
+    expect(engineCalls.slice(1)).toHaveLength(2);
+    expect(engineCalls.slice(1).every((call) => call.startsWith('exec ontos-ci-spicedb-2 '))).toBe(true);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+it('prints the state and the warnings of the engine a failed task ran against', () => {
+  // Run 51975870228: an engine went away 12 s after it started, and nothing kept its last words.
+  const directory = mkdtempSync(path.join(tmpdir(), 'ontos-engine-diagnostics-'));
+  const executables = {
+    docker: [
+      '#!/bin/sh',
+      'case "$*" in',
+      '  inspect*ontos-ci-spicedb-2) echo "status=exited exit=2" ;;',
+      String.raw`  logs*ontos-ci-spicedb-2) printf "%s\n" "{\"level\":\"info\"}" "fatal error: the last words" >&2 ;;`,
+      'esac',
+      '',
+    ],
+    mise: ['#!/bin/sh', 'exit "$LAUNCH_STATUS"', ''],
+  };
+  for (const [name, lines] of Object.entries(executables)) {
+    writeFileSync(path.join(directory, name), lines.join('\n'));
+    chmodSync(path.join(directory, name), 0o755);
+  }
+  const outputOf = (launchStatus: string) =>
+    spawnSync('/bin/bash', [integrationSuitesScript, '--task', pricingSelector], {
+      cwd: fileURLToPath(new URL('../../', import.meta.url)),
+      env: {
+        LAUNCH_STATUS: launchStatus,
+        ONTOS_CI_ISOLATED_WORKERS: '2',
+        ONTOS_CI_WORKER_SLOT: '1',
+        PATH: `${directory}:${testPath}`,
+        POSTGRES_DB: 'ontos_ci',
+        POSTGRES_USER: 'ci_admin',
+      },
+    });
+  try {
+    const failed = outputOf('9');
+    expect(failed.status).toBe(9);
+    expect(failed.stdout.toString()).toContain('status=exited exit=2');
+    expect(failed.stdout.toString()).toContain('fatal error: the last words');
+    expect(failed.stdout.toString()).not.toContain('"level":"info"');
+    const passed = outputOf('0');
+    expect(passed.status).toBe(0);
+    expect(passed.stdout.toString()).not.toContain('fatal error: the last words');
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }

@@ -19,7 +19,6 @@ import type { PageRefusedError } from './page-refused-error.ts';
 import { buildRequestContext, hostOfRequest } from './request-context.ts';
 import { applySafeHeaders, safeHeaders } from './security-headers.ts';
 import type { SecurityHeaderOptions } from './security-headers.ts';
-import { retryAfterOfUnavailable } from '../d24/owner-unavailable-retry-error.ts';
 
 type OkOutcome = Extract<StorefrontPublicOutcome, { readonly outcome: 'OK' }>;
 
@@ -154,10 +153,9 @@ const answerOfFailure = (
     Match.tag('OwnerRateLimitedError', ({ retryAfterSeconds }) =>
       answer(method, 429, waitHeader(retryAfterSeconds), security),
     ),
-    Match.tag('OwnerUnavailableError', (unavailable) => {
-      const wait = retryAfterOfUnavailable(unavailable);
-      return answer(method, 503, waitHeader(wait), security);
-    }),
+    Match.tag('OwnerUnavailableError', ({ retryAfterSeconds }) =>
+      answer(method, 503, waitHeader(retryAfterSeconds), security),
+    ),
     Match.orElse(() => answer(method, 503, {}, security)),
   );
 
@@ -250,7 +248,7 @@ export const releaseGate = Effect.fn('ReleaseGate.releaseGate')(function* gate<
 >(options: ReleaseGateOptions<View, Failure, Requirements>) {
   const [took, decision] = yield* Effect.timed(decide(options));
   if (decision.kind === 'ANSWER' && decision.response.status === 404) {
-    yield* Effect.sleep(Duration.subtract(Duration.fromInputUnsafe(options.notFoundFloor ?? 0), took));
+    yield* Duration.fromInputUnsafe(options.notFoundFloor ?? 0).pipe(Duration.subtract(took), Effect.sleep);
   }
   return decision;
 });

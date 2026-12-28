@@ -8,7 +8,7 @@ import type {
   CreateTaxRuleRevisionPayload,
   EndTaxRuleRevisionPayload,
   TaxRuleRevisionContent,
-} from '../../shared/actions/tax-governance.ts';
+} from '@app/tax-contracts/actions/tax-governance';
 import { taxRuleCorrections, taxRuleRevisionEndFacts, taxRuleRevisions, taxRules } from '../database/schema.ts';
 import { optionalIsoInstant, taxMeaningFingerprint } from './tax-governance-fingerprint.ts';
 import {

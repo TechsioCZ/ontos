@@ -23,6 +23,11 @@ import type {
   PricingPromotionOwnerPort,
   PricingPromotionOwnerQuestion,
 } from '../services/promotion-application.service.ts';
+import {
+  PRICING_PROMOTION_BASIS_MISSING,
+  PricingPromotionVoucherRejected,
+  PricingPromotionVoucherRejectionCodeSchema,
+} from '../services/pricing-promotion-voucher-rejected.ts';
 import { acquireOwnerGatewayConnection } from './owner-gateway-connection.ts';
 import type { OwnerGatewayConnectionAcquire } from './owner-gateway-connection.ts';
 
@@ -55,8 +60,41 @@ const withCause = <Failure extends object>(failure: Failure, cause: unknown): Fa
 const unavailable = (reason: string, cause?: unknown) =>
   withCause(new PricingPromotionUnavailable({ reason, retryable: true }), cause);
 
-const mapOwnerFailure = (cause: VerifyClientFailure) => {
+const isVoucherRejectionCode = Schema.is(PricingPromotionVoucherRejectionCodeSchema);
+
+const holdsVoucherChoice = ({ voucherChoices }: VerifyPromotionProofRequest['request']): boolean =>
+  voucherChoices.product.length > 0 ||
+  voucherChoices.cartVoucherId !== undefined ||
+  voucherChoices.shippingVoucherId !== undefined;
+
+/**
+ * A 422 whose reason is a Voucher rejection, answered for a candidate that holds a Voucher choice, is the
+ * owner knowing the choice is not usable. Every other refusal stays unverifiable, INVALID_CONTEXT included: that is a
+ * caller or context error about the request, not a verdict on the held Voucher. Every outage is unavailable.
+ */
+const mapOwnerFailure = (cause: VerifyClientFailure, held: boolean) => {
   const status = Predicate.hasProperty(cause, 'status') ? cause.status : undefined;
+  const reasonCode = Predicate.hasProperty(cause, 'reasonCode') ? cause.reasonCode : undefined;
+  if (reasonCode === PRICING_PROMOTION_BASIS_MISSING) {
+    return withCause(
+      new PricingPromotionVoucherRejected({
+        reason: 'No owner states the monetary basis this purchase needs',
+        reasonCode: PRICING_PROMOTION_BASIS_MISSING,
+        retryable: false,
+      }),
+      cause,
+    );
+  }
+  if (held && status === 422 && isVoucherRejectionCode(reasonCode)) {
+    return withCause(
+      new PricingPromotionVoucherRejected({
+        reason: 'Promotion rejected a Voucher choice held by this purchase',
+        reasonCode,
+        retryable: false,
+      }),
+      cause,
+    );
+  }
   return status === 409 || status === 422
     ? unverifiablePricingPromotion('Promotion cannot answer for this purchase', cause)
     : unavailable('Promotion proof verification is unavailable', cause);
@@ -64,11 +102,29 @@ const mapOwnerFailure = (cause: VerifyClientFailure) => {
 
 const sameCommercialScope = Schema.toEquivalence(PricingCommercialScopeSchema);
 
-/** The owner request must describe the very candidate Pricing is pricing, line for line. */
-const requestBindsDecision = (
-  { purchase }: VerifyPromotionProofRequest['request'],
+const productChoicesByOccurrence = (
+  choices: readonly { readonly occurrenceId: string; readonly voucherId: string }[],
+) => new Map(choices.map(({ occurrenceId, voucherId }) => [occurrenceId, voucherId] as const));
+
+/** The Voucher choices of the owner request must be exactly the ones the candidate holds, slot for slot. */
+const voucherChoicesBindDecision = (
+  { voucherChoices }: VerifyPromotionProofRequest['request'],
   decision: PricingDecision,
 ): boolean => {
+  const held = decision.voucherChoices ?? { product: [] };
+  const heldByOccurrence = productChoicesByOccurrence(held.product);
+  const asked = productChoicesByOccurrence(voucherChoices.product);
+  return (
+    voucherChoices.cartVoucherId === held.cartVoucherId &&
+    voucherChoices.shippingVoucherId === held.shippingVoucherId &&
+    heldByOccurrence.size === asked.size &&
+    [...heldByOccurrence].every(([occurrenceId, voucherId]) => asked.get(occurrenceId) === voucherId)
+  );
+};
+
+/** The owner request must describe the very candidate Pricing is pricing, line for line. */
+const requestBindsDecision = (request: VerifyPromotionProofRequest['request'], decision: PricingDecision): boolean => {
+  const { purchase } = request;
   const occurrences = new Map(purchase.occurrences.map((occurrence) => [occurrence.occurrenceId, occurrence]));
   return (
     purchase.tenantId === decision.tenantId &&
@@ -77,6 +133,7 @@ const requestBindsDecision = (
     purchase.purchasingContext.contextRef === decision.purchasingContext.contextRef &&
     purchase.purchasingContext.contextRevision === decision.purchasingContext.contextRevision &&
     purchase.occurrences.length === decision.lines.length &&
+    voucherChoicesBindDecision(request, decision) &&
     decision.lines.every(({ catalog, occurrenceId }) => {
       const occurrence = occurrences.get(occurrenceId);
       return (
@@ -90,6 +147,11 @@ const requestBindsDecision = (
   );
 };
 
+/**
+ * The owner client binds the owner request to the very candidate, Voucher choices included. It is only asked a
+ * candidate that holds a choice by a future owner-authorized purchase path: the display pair never does, because
+ * {@link pricingPromotionOwnerRequest} refuses such a candidate before it reaches here (ADR-0035 amendment, #898).
+ */
 export const makePricingPromotionOwner = (dependencies: {
   readonly acquire: OwnerGatewayConnectionAcquire;
   readonly environment: PricingPromotionOwnerEnvironment;
@@ -126,7 +188,7 @@ export const makePricingPromotionOwner = (dependencies: {
         baseUrl,
         compositionRevision: environment.compositionRevision,
       })
-      .pipe(Effect.mapError(mapOwnerFailure));
+      .pipe(Effect.mapError((cause) => mapOwnerFailure(cause, holdsVoucherChoice(payload.request))));
   });
 
 export const pricingPromotionOwnerFor = (

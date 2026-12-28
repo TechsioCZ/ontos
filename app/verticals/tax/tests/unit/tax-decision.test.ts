@@ -5,7 +5,7 @@ import type {
   TaxDecision,
   TaxDecisionSchema,
   TaxDecisionUnitSchema,
-} from '../../shared/domain/tax-kernel/tax-decision.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-decision';
 
 import {
   catalogSelectionInput,

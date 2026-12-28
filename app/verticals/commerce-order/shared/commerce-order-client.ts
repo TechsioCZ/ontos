@@ -16,6 +16,11 @@ export * from '../src/api/reconcile-order-approval-action-client.ts';
 export * from '../src/api/record-order-proof-set-action-client.ts';
 export * from '../src/api/record-precommit-failure-action-client.ts';
 export * from '../src/api/revalidate-order-commitment-action-client.ts';
+export {
+  executeReceiveOrderSubmission,
+  executeReceiveOrderSubmissionWithAuthorization,
+} from '../src/api/receive-order-submission-action-client.ts';
+export type { ReceiveOrderSubmissionActionClientOptions } from '../src/api/receive-order-submission-action-client.ts';
 // </generated-action-http-client-exports>
 
 type OrderApiGroups = typeof commerceOrderApi extends HttpApi.HttpApi<string, infer Groups> ? Groups : never;

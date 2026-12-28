@@ -80,6 +80,14 @@ if [[ "${1:-}" == --task ]]; then
   TIMEFORMAT="Suite CPU: task=$task user=%3Us system=%3Ss"
   time bash "${BASH_SOURCE[0]}" --execute "$task" || status=$?
   echo "Suite wall time: $((SECONDS - started))s slot=$ONTOS_CI_WORKER_SLOT task=$task status=$status"
+  if [[ "$status" != 0 && -n "${ONTOS_CI_ISOLATED_WORKERS:-}" ]]; then
+    # The next task empties this engine and the job removes it, so its last words are only readable here.
+    engine="ontos-ci-spicedb-$ONTOS_CI_WORKER_SLOT"
+    docker inspect --format \
+      "Engine $engine: status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} started={{.State.StartedAt}} finished={{.State.FinishedAt}} error={{.State.Error}}" \
+      "$engine" || true
+    { docker logs --timestamps "$engine" 2>&1 || true; } | awk '!/"level":"info"/' | tail -n 200
+  fi
   exit "$status"
 fi
 
@@ -131,6 +139,9 @@ if [[ "${1:-}" == --execute ]]; then
     whole:storefront-acceptance)
       exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
         tests/integration/storefront-e0-acceptance.test.ts --pool.maxWorkers 1 "$@" ;;
+    whole:storefront-sitemap)
+      exec mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
+        tests/integration/channel-publication-sitemap.test.ts --pool.maxWorkers 1 "$@" ;;
     # Nine independent worlds took 16 minutes in a single file. Partition by suite, not by individual case
     # names: the outcomes partition is the exact complement of the other two, so it also runs any future
     # ungrouped case.
@@ -242,6 +253,7 @@ if [[ "${1:-}" == --execute ]]; then
     # The five commerce-storefront invitation, payment-terms and consent files: demo trunk only: the Shell refuses to relay a signed-in storefront customer between modules (subject_authentication_unavailable); put back by the repair "D26 trunk repair R" (#1599)
     exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
       mise exec -- pnpm --filter "${task%#*}" run test:integration --pool.maxWorkers 1 --shard "${task##*#}" \
+      --exclude tests/integration/channel-publication-sitemap.test.ts \
       --exclude tests/integration/storefront-e0-acceptance.test.ts \
       --exclude tests/integration/commerce-storefront-price.test.ts \
       --exclude tests/integration/person-invitation-runtime.test.ts \
@@ -309,15 +321,23 @@ status=0
 # no packing can pair them with a heavy proof. The reviewed people save crossed its unchanged 30 s bound
 # under load again after moving between hash shards. Isolate that file, not a mutable Shell shard number.
 # D25 runs for minutes, but each real storefront page still has an 8 s read budget. Keep it off the parallel lanes
-# regardless of Shell's file sharding. Proofs with minutes-long budgets share it with one lane.
+# regardless of Shell's file sharding.
 exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 whole:reviewed-people-apply)
+# Demo mixes Shell shards with owner tasks. Run Shell worlds alone after the exclusive proofs: two Cart
+# worlds can exhaust a 16 GB runner. Only the remaining owner tasks may use both lanes.
+shell_tasks=()
 parallel_tasks=()
 for task in "${tasks[@]}"; do
   if [[ " ${exclusive_tasks[*]} " == *" $task "* ]]; then
     ONTOS_CI_WORKER_SLOT=0 bash scripts/ci/run-integration-suites.sh --task "$task" || status=$?
+  elif [[ "$task" == ./apps/shell-super-app#* || "$task" == whole:storefront-* || "$task" == whole:shell-* ]]; then
+    shell_tasks+=("$task")
   else
     parallel_tasks+=("$task")
   fi
+done
+for task in "${shell_tasks[@]}"; do
+  ONTOS_CI_WORKER_SLOT=0 bash scripts/ci/run-integration-suites.sh --task "$task" || status=$?
 done
 if [[ ${#parallel_tasks[@]} -gt 0 ]]; then
   printf '%s\0' "${parallel_tasks[@]}" |

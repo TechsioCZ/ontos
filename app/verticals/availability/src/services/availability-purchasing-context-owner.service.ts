@@ -36,11 +36,15 @@ export const purchasingContextForSet = (resolveReference: AvailabilityPurchasing
 const owner = 'COMMERCE_PURCHASING_CONTEXT' as const;
 const { answerOf, unverifiable } = ownerFailures(owner);
 
-const materialEvidence = ({ evidence, request }: VerifiedContext): AvailabilityMaterialEvidence => {
+/** The verified purchasing context as the Availability material evidence of its owner, by the contract that answered. */
+export const verifiedContextMaterialEvidence = (
+  { evidence, request }: VerifiedContext,
+  contractRef = 'commerce.customer-context.api.purchasing-context-resolution@1',
+): AvailabilityMaterialEvidence => {
   const { currentness, ownerRevisionRef, subjectAuthority, verificationRef } = evidence;
   const material = {
     businessAt: request.operationTime,
-    contractRef: 'commerce.customer-context.api.purchasing-context-resolution@1',
+    contractRef,
     evidenceRef: verificationRef,
     invalidationConditions: ['PURCHASING_CONTEXT_EXPIRED', 'PURCHASING_CONTEXT_NO_LONGER_CURRENT'],
     observedAt: currentness.observedAt,
@@ -85,7 +89,7 @@ export const availabilityPurchasingContextOwnerService = (
       }
       const current = yield* verifiedContext(answer);
       return sameRequest(current.request, request)
-        ? { _tag: 'CURRENT' as const, materialEvidence: materialEvidence(current) }
+        ? { _tag: 'CURRENT' as const, materialEvidence: verifiedContextMaterialEvidence(current) }
         : { _tag: 'NOT_CURRENT' as const, reason: 'PURCHASING_CONTEXT_CHANGED' };
     }),
     resolve: Effect.fn('AvailabilityPurchasingContextOwner.resolve')(function* resolve({ contextResolutionRef }) {

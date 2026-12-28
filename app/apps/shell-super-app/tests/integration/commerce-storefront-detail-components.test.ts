@@ -131,16 +131,31 @@ const optionalComponents = withAccessAdminCase((accessCase) =>
       expect(product.notices).toStrictEqual([]);
       const whole = yield* stock('2');
       expect(whole.availability).toMatchObject({ authority: 'INFORMATIONAL_ONLY', outcome: 'AVAILABLE' });
+      expect(whole.availability).not.toHaveProperty('informationalOutcome');
       expect(whole.notices).toStrictEqual([]);
       const priced = yield* price('2');
       expect(priced.price).toMatchObject({ amount: '200', outcome: 'PRICED' });
       expect(priced.notices).toStrictEqual([]);
 
       // An informational negative is not a proven one: the availability is stated unverified, never as unavailable.
+      // Proposed, not approved (CHANNEL_PUBLICATION_GAPS.md): only `informationalOutcome` tells a Current shortage
+      // Availability stated from an availability nobody could verify. If it is refused, the field and this go.
       const short = yield* stock('5');
-      expect(short.availability).toMatchObject({ authority: 'INFORMATIONAL_ONLY', outcome: 'INDETERMINATE' });
+      const asked = {
+        authority: 'INFORMATIONAL_ONLY',
+        quantity: '5',
+        reservationProof: 'NOT_PROVIDED',
+        unitId,
+        variantId,
+      };
+      expect(short.productId).toBe(productId);
+      expect(short.availability).toMatchObject({
+        ...asked,
+        informationalOutcome: 'UNAVAILABLE',
+        outcome: 'INDETERMINATE',
+      });
+      expect(short.availability.evaluatedAt).toBeDefined();
       expect(short.notices.map(({ code }) => code)).toStrictEqual(['AVAILABILITY_INDETERMINATE']);
-      expect(short.notices.map(({ code }) => code)).not.toContain('PRODUCT_NOT_AVAILABLE');
       expect((yield* price('5')).price).toMatchObject({ amount: '500', outcome: 'PRICED' });
 
       // Availability down: the Product and its price are still answered, the availability unverified.
@@ -148,6 +163,14 @@ const optionalComponents = withAccessAdminCase((accessCase) =>
       expect((yield* detail).name).toBe('Observed sample');
       const withoutStock = yield* stock('2');
       expect(withoutStock.availability).toMatchObject({ outcome: 'INDETERMINATE' });
+      expect(withoutStock.availability).not.toHaveProperty('informationalOutcome');
+      const shortWithoutStock = yield* stock('5');
+      expect(shortWithoutStock.productId).toBe(productId);
+      expect(shortWithoutStock.availability).toStrictEqual({ ...asked, outcome: 'INDETERMINATE' });
+      expect(shortWithoutStock.notices.map(({ code }) => code)).toStrictEqual(['AVAILABILITY_INDETERMINATE']);
+      expect(shortWithoutStock.provenance).toStrictEqual({
+        visibility: 'commerce.assortment.api.storefront-product-visibility',
+      });
       expect(withoutStock.notices.map(({ code }) => code)).toStrictEqual(['AVAILABILITY_INDETERMINATE']);
       expect((yield* price('2')).price).toMatchObject({ amount: '200', outcome: 'PRICED' });
 

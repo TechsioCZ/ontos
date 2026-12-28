@@ -686,8 +686,9 @@ const customerAccessIntent = Effect.fnUntraced(function* customerAccessIntent(sc
     .pipe(Effect.orDie);
   const assignments = yield* scenario.fixture.admin
     .execute<{ readonly role: string; readonly status: string }>(
-      sql`select role.name as role, assignment.status from core.access_assignments assignment
-        join core.access_roles role on role.tenant_id = assignment.tenant_id and role.role_id = assignment.role_id
+      sql`select role.template_key as role, assignment.status from core.access_assignments assignment
+        join core.access_role_revisions role on role.tenant_id = assignment.tenant_id
+          and role.role_revision_id = assignment.role_revision_id
         where assignment.tenant_id = ${scenario.realm.tenantId}::uuid
           and assignment.principal_id = ${scenario.customerId}::uuid`,
       'objects',
@@ -760,12 +761,18 @@ it.live(
           payload: { lookup: 'subject', providerSubjectId: scenario.providerSubjectId, subjectType: 'user' },
         });
         const expectedAssignments = [
-          { role: 'Zákazník e-shopu', status: 'active' },
-          { role: 'Zobrazení vlastních cen', status: 'active' },
-          { role: PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE.name, status: 'active' },
-          { role: 'Správa vlastních souhlasů', status: 'active' },
-          { role: 'Zobrazení vlastních faktur', status: 'active' },
-        ];
+          'commerce.assortment.purchase-admission',
+          'commerce.availability.purchase-admission',
+          'commerce.cart.customer',
+          'commerce.customer-context.retail-customer',
+          'commerce.order.buyer',
+          'commerce.pricing.customer',
+          PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE.key,
+          'commerce.pricing.purchase-admission',
+          'commerce.promotion.purchase-admission',
+          'commerce.tax.purchase-admission',
+          'privacy.core.consent-subject',
+        ].map((role) => ({ role, status: 'active' }));
         expect(yield* customerAccessIntent(scenario)).toStrictEqual({
           assignments: EffectArray.sort(expectedAssignments, byRole),
           memberships: [

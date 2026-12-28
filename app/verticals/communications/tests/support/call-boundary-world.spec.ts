@@ -138,12 +138,12 @@ export const statesOf = (world: World, intentId: string) =>
 
 /** An attempt begun through the routines alone, with no binding yet. */
 export const begunAttempt = Effect.fnUntraced(function* begun(world: World, occurrence = 'fixture-occurrence-1') {
-  const { intentId } = yield* decideOne(world, 'customer-1', occurrence);
+  const { intentId, requestId } = yield* decideOne(world, 'customer-1', occurrence);
   const attemptId = yield* attemptIdOf(intentId, 1).pipe(Effect.provide(NodeCrypto.layer));
   yield* world.database.inTenant(world.tenantId, (invoker) =>
     invoker.invoke(workerBeginAttemptRoutine, [intentId, attemptId, 1]),
   );
-  return { attemptId, intentId };
+  return { attemptId, intentId, requestId };
 });
 
 export const fixtureBinding = {

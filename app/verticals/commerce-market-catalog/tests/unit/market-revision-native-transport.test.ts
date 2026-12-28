@@ -100,7 +100,7 @@ it.layer(NodeServices.layer)('owned Market Unix transport', (suite) => {
           Effect.gen(function* writeOversizedFrame() {
             const socket = yield* NodeSocket.makeNet({ openTimeout: '2 seconds', path: channel.socketPath });
             // The writer sends only while the socket's reader is open.
-            yield* Socket.readerBytes(socket);
+            yield* Effect.asVoid(Socket.readerBytes(socket));
             const writer = yield* socket.writer;
             yield* writer.write(new Uint8Array(marketRevisionNativeFrameLimit + 1).fill(120));
           }),

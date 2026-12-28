@@ -16,6 +16,10 @@ import {
   OnboardCounterpartyCustomersBulkPayloadSchema,
   OnboardCounterpartyCustomersBulkResultSchema,
 } from '@app/party-registry/actions/onboard-counterparty-customers-bulk';
+import {
+  ImportBuyerVatStatusPayloadSchema,
+  ImportBuyerVatStatusResultSchema,
+} from '@app/tax/actions/import-buyer-vat-status';
 import { AssignCounterpartyPriceGroupResultSchema } from '@app/commerce-customer-context/actions/assign-counterparty-price-group';
 import { UpdateCustomerGroupResultSchema } from '@app/commerce-customer-context/actions/update-customer-group';
 import { AddSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/add-saved-address-action';
@@ -311,6 +315,11 @@ const owners = {
   bulkRetail: ownerEndpoint('/commerce-customer-context/actions/ensure-retail-customer-profiles-bulk', {
     body: EnsureRetailCustomerProfilesBulkPayloadSchema,
     success: EnsureRetailCustomerProfilesBulkResultSchema,
+    write: true,
+  }),
+  buyerVat: ownerEndpoint('/tax/actions/import-buyer-vat-status', {
+    body: ImportBuyerVatStatusPayloadSchema,
+    success: ImportBuyerVatStatusResultSchema,
     write: true,
   }),
   counterpartyAssignment: ownerEndpoint('/commerce-customer-context/actions/assign-counterparty-price-group', {
@@ -5198,6 +5207,140 @@ describe('bulk owner calls of a customer import', () => {
         }),
       );
       expect(yield* send).toEqual({ status: 'reply_lost' });
+    }).pipe(asSymmyWorker),
+  );
+});
+
+const vatBuyer = '10000000-0000-4000-8000-000000000072';
+const vatInput = (resourceId: string, vatPayer: boolean): SymmyEffectAdapterInput => ({
+  ...input(),
+  dependencies: [
+    {
+      ...counterpartyProfileParent('accepted_change'),
+      effect: Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...effect,
+        effectKey: 'counterparty-onboard',
+        ref: {
+          ...effect.ref,
+          operation: {
+            entrypointKey: 'party.registry.counterparty-customer-onboard',
+            moduleId: 'party.registry',
+            schemaVersion: '1',
+          },
+        },
+      }),
+      outcome: Option.some({ effectId: effect.ref.effectId, owner: 'party.registry', status: 'accepted_change' }),
+      ownerReceipt: Option.some(
+        Schema.decodeUnknownSync(SymmyPartyCommerceOwnerReceiptSchema)({
+          _tag: 'CounterpartyCustomerOnboarded',
+          counterpartyRef: {
+            moduleId: 'party.registry',
+            resourceId,
+            resourceType: 'party.registry.counterparty',
+            tenantId,
+          },
+          partyRef: canonicalPartyRef,
+        }),
+      ),
+    },
+    counterpartyProfileParent('accepted_no_change'),
+  ],
+  effect: Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...effect,
+    dependsOn: ['counterparty-onboard', 'counterparty-profile'],
+    effectKey: 'buyer-vat-status',
+    intent: {
+      _tag: 'ImportBuyerVatStatusFromCounterparty',
+      fromCounterpartyEffect: { effectKey: 'counterparty-onboard', itemKey: 'customer-1' },
+      payload: {
+        issuerId: 'internal-symmy',
+        observedAt: '2026-11-07T00:00:00.000Z',
+        routeId,
+        sourceNamespace: 'customers',
+        sourceRecordId: 'customer-1',
+        sourceRevision: 'revision-1',
+        vatPayer,
+      },
+    },
+    ref: {
+      ...effect.ref,
+      operation: {
+        entrypointKey: 'commerce.tax.import-buyer-vat-status',
+        moduleId: 'commerce.tax',
+        schemaVersion: '1',
+      },
+    },
+  }),
+  legalEntityId: sellingLegalEntityId,
+  routeKey: 'customersBatch',
+});
+const vatAdapter = Effect.gen(function* vatAdapter() {
+  const adapters = yield* makeSymmyPartyCommerceAdapters;
+  const adapter = adapters.find(
+    (candidate) => candidate.operation.entrypointKey === 'commerce.tax.import-buyer-vat-status',
+  );
+  assert.isOk(adapter !== undefined);
+  return adapter;
+});
+describe('organization buyer VAT import', () => {
+  it.effect('pins the same buyer as both receipts and preserves explicit false and true for TAX', () =>
+    Effect.gen(function* sendBuyerVat() {
+      const adapter = yield* vatAdapter;
+      for (const vatPayer of [false, true]) {
+        reset();
+        peer.buyerVat.succeed(
+          Schema.decodeUnknownSync(ImportBuyerVatStatusResultSchema)({
+            _tag: 'RECORDED',
+            created: true,
+            revision: 1,
+            sourceEffectSettlement: { changed: true, key: effectId },
+          }),
+        );
+        const recorded: unknown[] = [];
+        const result = yield* adapter.execute({
+          ...vatInput(vatBuyer, vatPayer),
+          recordResolvedEffect: (value) =>
+            Effect.sync(() => {
+              recorded.push(value);
+            }),
+        });
+        expect(result.status).toBe('accepted_change');
+        const payload = {
+          counterpartyRef: vatBuyer,
+          routeId,
+          sourceEffectId: effectId,
+          sourceRecordId: 'customer-1',
+          vatPayer,
+        };
+        expect(recorded).toMatchObject([{ intent: { _tag: 'ImportBuyerVatStatus', payload } }]);
+        expect(peer.buyerVat.bodies).toMatchObject([payload]);
+        expect(peer.gateway).toMatchObject([{ audience: 'tax', subject: { _tag: 'RegisteredWorkload' } }]);
+        const resolved = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)(recorded[0]);
+        const pinned = yield* withOriginalRequest({ ...vatInput(vatBuyer, vatPayer), effect: resolved });
+        peer.fact = { actionInvocationId: invocationId, sourceEffectOutcome: 'changed', status: 'succeeded' };
+        expect(yield* adapter.recover(pinned)).toMatchObject({
+          outcome: { status: 'accepted_change' },
+          status: 'settled',
+        });
+        expect(yield* adapter.recover({ ...pinned, originalRequestHash: '0'.repeat(64) })).toEqual({
+          status: 'unavailable',
+        });
+        peer.fact = { actionInvocationId: invocationId, sourceEffectOutcome: 'rejected', status: 'succeeded' };
+        expect(yield* adapter.recover(pinned)).toMatchObject({ outcome: { status: 'denied' }, status: 'settled' });
+        expect(peer.buyerVat.sent).toHaveLength(1);
+      }
+    }).pipe(asSymmyWorker),
+  );
+  it.effect('does not request a credential when the profile belongs to a different buyer', () =>
+    Effect.gen(function* refuseOtherBuyer() {
+      reset();
+      const adapter = yield* vatAdapter;
+      const result = yield* adapter
+        .execute(vatInput('10000000-0000-4000-8000-000000000073', false))
+        .pipe(Effect.result);
+      expect(Result.isFailure(result)).toBe(true);
+      expect(peer.gateway).toHaveLength(0);
+      expect(peer.buyerVat.sent).toHaveLength(0);
     }).pipe(asSymmyWorker),
   );
 });

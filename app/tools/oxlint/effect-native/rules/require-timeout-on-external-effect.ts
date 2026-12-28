@@ -137,18 +137,18 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    requireTimeout: boolean(record.requireTimeout, true),
-    requireRetry: boolean(record.requireRetry, false),
-    portFiles: stringArray(record.portFiles, DEFAULT_PORT_FILES),
-    trustPorts: boolean(record.trustPorts, false),
-    policyHelperPattern: stringOption(record.policyHelperPattern, DEFAULT_POLICY_HELPER_PATTERN, false),
-    includeTests: boolean(record.includeTests, false),
-    includeScripts: boolean(record.includeScripts, false),
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    promiseBridges: stringArray(record.promiseBridges, DEFAULT_PROMISE_BRIDGES),
-    httpMethods: stringArray(record.httpMethods, DEFAULT_HTTP_METHODS),
-    crossEffectGen: boolean(record.crossEffectGen, true),
+    requireTimeout: boolean(record['requireTimeout'], true),
+    requireRetry: boolean(record['requireRetry'], false),
+    portFiles: stringArray(record['portFiles'], DEFAULT_PORT_FILES),
+    trustPorts: boolean(record['trustPorts'], false),
+    policyHelperPattern: stringOption(record['policyHelperPattern'], DEFAULT_POLICY_HELPER_PATTERN, false),
+    includeTests: boolean(record['includeTests'], false),
+    includeScripts: boolean(record['includeScripts'], false),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    promiseBridges: stringArray(record['promiseBridges'], DEFAULT_PROMISE_BRIDGES),
+    httpMethods: stringArray(record['httpMethods'], DEFAULT_HTTP_METHODS),
+    crossEffectGen: boolean(record['crossEffectGen'], true),
   };
 }
 

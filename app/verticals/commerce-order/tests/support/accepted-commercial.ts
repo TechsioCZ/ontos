@@ -1,8 +1,62 @@
 import { PRICING_CZK_PUBLICATION_PROFILE } from '@app/pricing-contracts/domain/exact-decimal';
-import { Schema } from 'effect';
+import { GUEST_PURCHASE_REF_PREFIX, GuestPurchaseRefSchema } from '@app/tax-contracts/domain/guest-purchase-binding';
+import type { TaxPurchaser } from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
+import { Option, Predicate, Schema } from 'effect';
+import { Hex } from 'effect/encoding';
 import { AcceptedCommercialSchema } from '../../shared/domain/accepted-commercial.ts';
-import type { AcceptedCommercial } from '../../shared/domain/accepted-commercial.ts';
+import type {
+  AcceptedCommercial,
+  CommercialAdmission,
+  CommercialTrust,
+} from '../../shared/domain/accepted-commercial.ts';
 import type { AcceptedPurchase } from '../../shared/domain/accepted-purchase.ts';
+
+/**
+ * A synchronous copy of TAX's `guestPurchaseRefOf` for fixtures. `accepted-commercial.test.ts` proves it gives the
+ * same reference as TAX's own function, so a change of TAX's derivation fails that test instead of hiding here.
+ */
+export const fixtureGuestPurchaseRef = ({ buyer, legalEntityId, tenantId }: AcceptedPurchase) =>
+  buyer.kind === 'GUEST'
+    ? GuestPurchaseRefSchema.make(
+        `${GUEST_PURCHASE_REF_PREFIX}${Hex.encode(
+          sha256(utf8ToBytes(JSON.stringify(['tax:guest-purchase:v1', tenantId, legalEntityId, buyer.guestId]))),
+        )}`,
+      )
+    : undefined;
+/** TAX's purchaser of the fixture purchase: a Guest by its own purchase, never by the attributed Party (#2394). */
+const purchaserOf = (p: AcceptedPurchase) => {
+  const { buyer } = p;
+  if (buyer.kind === 'COUNTERPARTY') {
+    return { _tag: 'COUNTERPARTY', counterpartyRef: buyer.counterpartyId } as const;
+  }
+  if (buyer.kind === 'GUEST') {
+    return { _tag: 'GUEST', guestPurchaseRef: fixtureGuestPurchaseRef(p) } as const;
+  }
+  return { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: buyer.profileId } as const;
+};
+/** The same commercial terms whose final TAX names another purchaser; the change is still decoded by the contract. */
+export const withTaxPurchaser = (
+  commercial: AcceptedCommercial,
+  purchasingSubject: TaxPurchaser,
+): AcceptedCommercial => {
+  const { result } = commercial.tax;
+  if (!Predicate.isTagged(result, 'FINALIZED') || !Predicate.isTagged(result.handoff.outcome, 'TAX_DETERMINED')) {
+    throw new Error('The fixture holds a final TAX decision');
+  }
+  const { outcome } = result.handoff;
+  const purchaseBinding = { ...outcome.decision.purchaseBinding, purchasingSubject };
+  const handoff = { ...result.handoff, outcome: { ...outcome, decision: { ...outcome.decision, purchaseBinding } } };
+  return Schema.decodeUnknownSync(Schema.toType(AcceptedCommercialSchema))({
+    ...commercial,
+    tax: { result: { ...result, handoff } },
+  });
+};
+export const fixtureTrust = (purchase: AcceptedPurchase, admission: CommercialAdmission = 'NEW'): CommercialTrust => ({
+  admission,
+  guestPurchaseRef: Option.fromUndefinedOr(fixtureGuestPurchaseRef(purchase)),
+});
 
 const defaultTime = '2026-12-20T10:00:00.000Z';
 const money = (amount: string) => ({ amount, currency: 'CZK' });
@@ -10,7 +64,7 @@ const priced = (amount: string) => ({ amount, currencyCode: 'CZK' });
 const rational = (numerator: string, denominator = '1') => ({ denominator, numerator });
 const shippingSourceRef = { revision: 1, shippingAmountId: 'shipping-1' };
 
-const taxRoundingPolicy = { currency: 'CZK', mode: 'ROUND_HALF_UP', precision: '0.01', revision: 1 };
+const taxRoundingPolicy = { currency: 'CZK', mode: 'ROUND_HALF_UP', precision: '0.01', revision: 2 };
 const declarationRevisionRef = { revision: 1 };
 const foreignEvidenceOrigin = 'CALLER_SUPPLIED_UNVERIFIED';
 
@@ -29,6 +83,29 @@ const scenarios = {
     shipping: '99',
     units: [rounding('227.18', rational('2499', '11'), rational('-1', '550'))],
     vat: '227.18',
+  },
+  // Two equal lines share the independently rounded 17.18 shipping VAT. Goods retain their per-unit VAT.
+  centDown: {
+    basis: 'GROSS',
+    equalRateLine: rational('5001', '50'),
+    included: '17.18',
+    line: '100.02',
+    net: '200.04',
+    payable: '341.04',
+    shipping: '99',
+    units: [0, 1].map(() => rounding('29.59', rational('1627731', '55000'), rational('-281', '55000'))),
+    vat: '59.18',
+  },
+  centUp: {
+    basis: 'GROSS',
+    equalRateLine: rational('10003', '100'),
+    included: '17.18',
+    line: '100.03',
+    net: '200.06',
+    payable: '341.08',
+    shipping: '99',
+    units: [0, 1].map(() => rounding('29.60', rational('3255693', '110000'), rational('307', '110000'))),
+    vat: '59.20',
   },
   cuts: {
     basis: 'NET',
@@ -101,16 +178,37 @@ const scenarios = {
     vat: '12.60',
   },
 };
-type Scenario = typeof scenarios.card;
+type Scenario = (typeof scenarios)[keyof typeof scenarios];
 const resultId = (scenario: Scenario) =>
   scenario === scenarios.promotion ? 'quotation:order-finalization' : 'pricing-result-1';
 
 const lineAmount = (scenario: Scenario, index: number) =>
   scenario === scenarios.cuts && index === 1 ? '0' : scenario.line;
+const shippingProof = (scenario: Scenario, index: number) => {
+  if (scenario === scenarios.card) {
+    return { exact: rational('189', '11'), published: money('17.18') };
+  }
+  if ('equalRateLine' in scenario) {
+    return { exact: rational('189', '22'), published: money('8.59') };
+  }
+  if (scenario === scenarios.GROSS) {
+    return index === 0
+      ? { exact: rational('2079', '233'), published: money('8.92') }
+      : { exact: rational('1188', '233'), published: money('5.10') };
+  }
+  if (scenario === scenarios.NET) {
+    return index === 0
+      ? { exact: rational('251559', '23300'), published: money('10.80') }
+      : { exact: rational('33264', '5825'), published: money('5.71') };
+  }
+  return { exact: rational('0'), published: money('0.00') };
+};
+
 const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
   const { buyer, tenantId } = p;
   const pricingResultId = resultId(scenario);
   const noDelivery = p.deliveryDestination.result === 'DELIVERY_NOT_REQUIRED';
+  const equalRateLine = 'equalRateLine' in scenario ? scenario.equalRateLine : undefined;
   const purchaseTaxTotal = money(scenario.vat);
   const rows = p.lines.map((line, index) => {
     const { occurrenceId } = line;
@@ -131,7 +229,8 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
     };
     const taxableSupplyUnitId = `unit-${index}`;
     const pricingLineRef = `price-${occurrenceId}`;
-    const ratePercent = noDelivery || index === 0 ? '21' : '12';
+    const ratePercent = noDelivery || equalRateLine !== undefined || index === 0 ? '21' : '12';
+    const mixedRateShare = index === 0 ? '11979' : '11088';
     const basisComponent = {
       _tag: 'SHIPPING_ALLOCATION',
       amountBasis: scenario.basis,
@@ -140,13 +239,17 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
         ? { amount: rational(scenario.shipping) }
         : {
             allocationKey: { key: 'GROSS_LINE_VALUE', revision: 1 },
-            amount: rational(index === 0 ? '11979' : '11088', '233'),
+            amount: equalRateLine === undefined ? rational(mixedRateShare, '233') : rational('99', '2'),
           }),
     };
     return {
       allocation: { basisComponent, taxableSupplyUnitId },
       occurrence: { catalogSelection, occurrenceId, quantity: { amount: line.quantity, unitRef: line.unit } },
-      result: { ...scenario.units[index], taxableSupplyUnitId },
+      result: {
+        ...scenario.units[index],
+        ...(!noDelivery && scenario !== scenarios.nonpayer && { shippingTax: shippingProof(scenario, index) }),
+        taxableSupplyUnitId,
+      },
       unit: {
         applicability: 'APPLICABLE',
         governingTaxRuleRevisionRef: { revision: 1, taxRuleId: `cz-${ratePercent}` },
@@ -161,7 +264,7 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
           components: [
             {
               _tag: 'LINE_COMMERCIAL_VALUE',
-              amount: rational(lineAmount(scenario, index)),
+              amount: equalRateLine ?? rational(lineAmount(scenario, index)),
               amountBasis: 'NET',
               occurrenceId,
               pricingLineRef,
@@ -206,10 +309,7 @@ const finalTax = (p: AcceptedPurchase, scenario: Scenario, t: string) => {
       pricingResultRef: { pricingResultId, revision: 1 },
       purchaseCandidateRef: p.cartId,
       purchaseDemandOccurrences: rows.map((row) => row.occurrence),
-      purchasingSubject:
-        buyer.kind === 'COUNTERPARTY'
-          ? { _tag: 'COUNTERPARTY', counterpartyRef: buyer.counterpartyId }
-          : { _tag: 'RETAIL_CUSTOMER', purchasingSubjectRef: buyer.partyId },
+      purchasingSubject: purchaserOf(p),
       sellingLegalEntityRef: p.legalEntityId,
       ...(!noDelivery && { shippingSourceRef }),
       tenantId,
@@ -325,6 +425,8 @@ export const commercialScenario = (
   return Schema.decodeUnknownSync(AcceptedCommercialSchema)({
     checkoutNetTax: {
       card: ['210'],
+      centDown: ['21.0042', '21.0042'],
+      centUp: ['21.0063', '21.0063'],
       cuts: [],
       free: ['210'],
       GROSS: ['21', '12'],

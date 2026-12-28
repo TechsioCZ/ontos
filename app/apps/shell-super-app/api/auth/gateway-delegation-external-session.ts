@@ -34,7 +34,7 @@ const CUSTOMER_CONTEXT = { appId: 'commerce-customer-context', moduleId: 'commer
 const PRICING = { appId: 'pricing', moduleId: 'commerce.pricing' } as const;
 const PRIVACY = { appId: 'privacy', moduleId: 'privacy.core' } as const;
 
-/** The only owner pairs a customer may be relayed over. Reviewed code, never deployment configuration. */
+/** The unconditional owner pairs a customer may be relayed over. Reviewed code, never deployment configuration. */
 const CUSTOMER_DELEGATION_PAIRS = [
   // A signed-in customer's own payment term preference (ADR-0035, amendment of 8 December 2026): Customer Context asks
   // the catalog for the Current definition of the term the customer prefers, and nothing else.
@@ -110,7 +110,47 @@ const relayableCustomer = (source: SupportedGatewayContextClaims) => {
 };
 type RelayableCustomer = Option.Option.Value<ReturnType<typeof relayableCustomer>>;
 
+// Assertion exchanges carry audiences only. Require the installed recovery branch and both protected reads
+// before allowing this pair. Order's declared call and Cart's actor policy enforce the operation at execution.
+const orderRecoveryIsInstalled = (installed: ShellInstalledCatalog): boolean => {
+  const order = installed.contracts.find(({ deployment }) => deployment.appId === 'commerce-order')?.manifest;
+  const cart = installed.contracts.find(({ deployment }) => deployment.appId === 'commerce-cart')?.manifest;
+  if (order?.module.id !== 'commerce.order' || cart?.module.id !== 'commerce.cart') {
+    return false;
+  }
+  const [branch, ...others] = (order.requirements?.operations ?? []).filter(
+    ({ provider }) => provider.moduleId === cart.module.id,
+  );
+  const source = 'commerce.order.api.order-commitment-state';
+  const target = 'commerce.cart.api.direct-submission';
+  const publishesRead = (manifest: NonNullable<typeof order>, key: string) =>
+    manifest.publicSurface.operationContracts?.some(
+      ({ entrypoint, schemaVersion }) =>
+        entrypoint.entrypointKey === key &&
+        entrypoint.moduleKey === manifest.module.id &&
+        entrypoint.role === 'api' &&
+        entrypoint.access === 'read' &&
+        entrypoint.authorization.kind === 'protected' &&
+        schemaVersion === '1',
+    ) === true;
+  const isRecoveryBranch = () =>
+    branch?.key === 'commerce.order.requirement.direct-submission' &&
+    branch.entrypointKey === source &&
+    branch.condition === 'commerce.order.condition.direct-submission-recovery' &&
+    branch.evidence.length === 1 &&
+    branch.evidence[0] === 'commerce.order.evidence.direct-submission' &&
+    branch.callers?.length === 1 &&
+    branch.callers[0]?.kind === 'person' &&
+    branch.callers[0].legalEntityScope === 'subject' &&
+    branch.provider.entrypointKey === target &&
+    branch.provider.schemaVersion === '1';
+  return others.length === 0 && isRecoveryBranch() && publishesRead(order, source) && publishesRead(cart, target);
+};
+
 const pairIsAllowed = (installed: ShellInstalledCatalog, sourceAppId: string, audience: string): boolean => {
+  if (sourceAppId === 'commerce-order' && audience === 'commerce-cart') {
+    return orderRecoveryIsInstalled(installed);
+  }
   const moduleIdOf = (appId: string) =>
     installed.contracts.find((contract) => contract.deployment.appId === appId)?.manifest.module.id;
   return CUSTOMER_DELEGATION_PAIRS.some(
@@ -196,9 +236,9 @@ const requireCurrentStorefront = Effect.fn('GatewayDelegation.requireCurrentStor
       })
       .pipe(
         Effect.catchTags({
-          StorefrontClientRefused: (cause) => Effect.fail(delegationForbidden('subject_not_delegable')(cause)),
+          StorefrontClientRefused: (cause) => cause.pipe(delegationForbidden('subject_not_delegable'), Effect.fail),
           StorefrontClientUnavailable: (cause) =>
-            Effect.fail(delegationUnavailable('subject_authentication_unavailable')(cause)),
+            cause.pipe(delegationUnavailable('subject_authentication_unavailable'), Effect.fail),
         }),
       );
     if (Option.isNone(client)) {

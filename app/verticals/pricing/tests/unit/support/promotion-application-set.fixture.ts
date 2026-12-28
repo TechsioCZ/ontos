@@ -26,6 +26,8 @@ export interface PromotionApplicationFixture {
 export interface PromotionOwnerFixtureInput {
   readonly applications: readonly PromotionApplicationFixture[];
   readonly basisMode?: 'GROSS_TAX_INCLUSIVE' | 'NET_TAX_EXCLUSIVE';
+  /** Offers the owner decided did not win, as it states them (`LOST_ON_PRIORITY` of a ranked-below cart offer). */
+  readonly lostOnPriority?: readonly string[];
   readonly ownerRevision?: string;
   readonly proofId?: string;
 }
@@ -107,7 +109,11 @@ export const verifiedPromotionSet = Effect.fn('test.verifiedPromotionSet')(funct
       completeness: 'COMPLETE_MERCHANDISE_MONETARY',
       currencyCode: 'CZK',
       lines,
-      notApplicable: [],
+      notApplicable: (input.lostOnPriority ?? []).map((promotionId) => ({
+        layer: 'CART',
+        promotionRef: promotionRef('promotion', promotionId, tenantId),
+        reason: 'LOST_ON_PRIORITY',
+      })),
       outcome: input.applications.length === 0 ? 'PROVEN_NONE' : 'APPLIED',
       purchaseRef: pricingBasis.purchaseRef,
       shipping: 'UNRESOLVED',

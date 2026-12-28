@@ -11,7 +11,7 @@ import { prepareOrderCommitmentAction } from '../../src/actions/prepare-order-co
 import { commitOrderAction } from '../../src/actions/commit-order.action.ts';
 import { directBundleHash } from '../../src/services/direct-order-persistence.ts';
 import { orderDetailRows, readGrantedOrderLine } from '../../src/services/order-staff-records.ts';
-import { directOrderInput } from '../support/direct-order.ts';
+import { directOrderInput, submissionFor } from '../support/direct-order.ts';
 import { inScope, orderRecordsLayer } from '../support/order-records-database.ts';
 
 import { eq } from 'drizzle-orm';
@@ -29,6 +29,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     Effect.gen(function* repeatedVat() {
       const scope = yield* freshScope;
       const { prepare } = yield* directOrderInput(scope);
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* request(scope, (s) => s.receive(submission));
       const { commercial } = prepare.bundle;
       const bundle = {
         ...prepare.bundle,
@@ -48,6 +50,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     Effect.gen(function* abbreviatedPromotion() {
       const scope = yield* freshScope;
       const { prepare } = yield* directOrderInput(scope, 'RETAIL', 'incomplete', 'NET');
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* request(scope, (s) => s.receive(submission));
       const { commercial } = prepare.bundle;
       const { pricing } = commercial;
       const { breakdown } = pricing;
@@ -81,6 +85,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       Effect.gen(function* mixed() {
         const scope = yield* freshScope;
         const { commit, prepare } = yield* directOrderInput(scope, 'RETAIL', 'mixed', basis);
+        const submission = yield* submissionFor(prepare.bundle);
+        yield* request(scope, (s) => s.receive(submission));
         const { bundle } = prepare;
         const { commercial } = bundle;
         if (commercial.delivery === null) {
@@ -191,6 +197,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
       const { binding: candidate } = orderCandidateQuotation;
       const scope = scopeOf(candidate.tenantId, candidate.commercialScope.sellingLegalEntityId);
       const { commit, prepare } = yield* directOrderInput(scope, 'RETAIL', 'promo', 'promotion');
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* request(scope, (s) => s.receive(submission));
       yield* request(scope, (s) => s.prepare(prepare));
       const abbreviated = acceptedPricing(prepare.bundle, commit.binding);
       expect(
@@ -239,6 +247,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     Effect.gen(function* independentHistory() {
       const scope = yield* freshScope;
       const { commit, prepare } = yield* directOrderInput(scope, 'COUNTERPARTY', 'terms', 'invoice');
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* request(scope, (s) => s.receive(submission));
       yield* request(scope, (s) => s.prepare(prepare));
       yield* request(scope, (s) => s.record(commit.proofs));
       const { result } = yield* request(scope, (s) => s.commit(commit));
@@ -313,6 +323,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     Effect.gen(function* configured() {
       const scope = yield* freshScope;
       const { commit, prepare } = yield* directOrderInput(scope, 'GUEST', 'cuts', 'cuts');
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* request(scope, (s) => s.receive(submission));
       yield* request(scope, (s) => s.prepare(prepare));
       yield* request(scope, (s) => s.record(commit.proofs));
       const { result } = yield* request(scope, (s) => s.commit(commit));
@@ -356,6 +368,8 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     Effect.gen(function* free() {
       const scope = yield* freshScope;
       const { commit, prepare } = yield* directOrderInput(scope, 'GUEST', 'free', 'free');
+      const submission = yield* submissionFor(prepare.bundle);
+      yield* request(scope, (s) => s.receive(submission));
       yield* request(scope, (s) => s.prepare(prepare));
       yield* request(scope, (s) => s.record(commit.proofs));
       const { result } = yield* request(scope, (s) => s.commit(commit));

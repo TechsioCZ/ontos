@@ -47,6 +47,26 @@ const compare = (request: PricingProposedTermsComparisonRequest) => {
   return Schema.decodeSync(PricingProposedTermsComparisonSchema)(comparePricingProposedTerms(decoded));
 };
 
+const lines = (amounts: readonly string[]) => ({
+  candidateRef: 'candidate:898',
+  currencyCode: 'CZK' as const,
+  lines: amounts.map((amount, index) => ({
+    occurrenceId: `occurrence:898:${index + 1}`,
+    publishedLineValue: { amount, currencyCode: 'CZK' as const },
+  })),
+  monetaryBoundary: 'PRE_TAX' as const,
+  pricingNetCommercialTotal: {
+    amount: String(amounts.reduce((sum, amount) => sum + Number(amount), 0)),
+    currencyCode: 'CZK' as const,
+  },
+});
+
+const wholeCandidate = (previous: readonly string[], current: readonly string[]) => ({
+  ...comparisonRequest('0', '0'),
+  current: { ...currentTerms('0', 'snapshot:current', 'terms:current'), result: lines(current) },
+  previous: { ...currentTerms('0', 'snapshot:previous', 'terms:previous'), result: lines(previous) },
+});
+
 describe('Pricing proposed-price reconfirmation boundary (#795)', () => {
   it('requires explicit reconfirmation when proposed Pricing increases', () => {
     expect(compare(comparisonRequest('920', '950'))).toMatchObject({
@@ -108,6 +128,46 @@ describe('Pricing proposed-price reconfirmation boundary (#795)', () => {
       authoritativeQuotationRef: 'quotation:795',
       kind: 'GUARANTEED_TERMS_RETAINED',
       reconfirmationRequired: false,
+    });
+  });
+
+  describe('a whole candidate with several occurrences (#898)', () => {
+    it('requires confirmation when one line rises and another falls by the same amount', () => {
+      const request = wholeCandidate(['100', '50'], ['110', '40']);
+      expect(request.current.result.pricingNetCommercialTotal).toEqual(
+        request.previous.result.pricingNetCommercialTotal,
+      );
+      expect(compare(request)).toMatchObject({
+        changedOccurrenceIds: ['occurrence:898:1', 'occurrence:898:2'],
+        direction: 'MIXED',
+        kind: 'PRICING_RECONFIRMATION_REQUIRED',
+        reconfirmationRequired: true,
+      });
+    });
+
+    it('names only the occurrence a change to one line moved, whichever way it moved', () => {
+      for (const [previous, current, direction] of [
+        [['100', '50'], ['100', '45'], 'DECREASED'],
+        [['100', '50'], ['100', '55'], 'INCREASED'],
+      ] as const) {
+        expect(compare(wholeCandidate(previous, current))).toMatchObject({
+          changedOccurrenceIds: ['occurrence:898:2'],
+          direction,
+          reconfirmationRequired: true,
+        });
+      }
+    });
+
+    it('does not read a dropped or added occurrence as an unchanged price', () => {
+      for (const [previous, current] of [
+        [['100', '50'], ['100']],
+        [['100'], ['100', '50']],
+      ] as const) {
+        expect(compare(wholeCandidate(previous, current))).toMatchObject({
+          direction: 'BINDING_CHANGED',
+          reconfirmationRequired: true,
+        });
+      }
     });
   });
 

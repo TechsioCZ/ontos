@@ -20,6 +20,7 @@ import {
   bindCustomerFixtureProviderKey,
   seedCustomerFixtureProviderPrincipal,
 } from './symmy-c14-customer-native-authority.mts';
+import { bindFixtureWorkloads, symmyRouteIdentityWorkloads } from './symmy-c14-route-identities.mts';
 import {
   buildProductOwner,
   buildProductWorker,
@@ -37,12 +38,6 @@ import {
 
 const workerKey = 'integration.symmy.execute-symmy-job';
 const marketApp = 'commerce-market-catalog';
-const groupWrite = 'pricing.price-group-catalog.source-write';
-const groupRead = 'pricing.price-group-catalog.source-read';
-const priceWrite = 'commerce.pricing.source-write';
-const priceRead = 'commerce.pricing.source-read';
-const catalogRead = 'commerce.catalog.symmy-product-read';
-const marketRead = 'commerce.market-catalog.source-read';
 const groupModuleId = 'pricing.price-group-catalog';
 const groupAssociationsRead = 'pricing.price-group-catalog.api.price-group-source-associations';
 const groupCreateAction = 'pricing.price-group-catalog.create-price-group';
@@ -169,29 +164,6 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       snapshot,
       tenantId,
     });
-    const workloads = [
-      'integration.symmy-admit',
-      'integration.symmy-poll',
-      groupWrite,
-      groupRead,
-      priceWrite,
-      priceRead,
-      catalogRead,
-      marketRead,
-    ];
-    // Both principals use the route workloads. Only the system principal runs the worker.
-    // Bind each newly inserted row to the company in the same statement.
-    yield* admin`with grants as (
-        select ${integration.principalId}::uuid as principal_id, unnest(${workloads}::text[]) as workload_key
-        union all
-        select ${systemId}::uuid, unnest(${[workerKey, ...workloads]}::text[])
-      ), bindings as (
-        insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
-        select gen_random_uuid(),gen_random_uuid(),${tenantId},principal_id,workload_key,'active' from grants
-        returning binding_id,tenant_id
-      )
-      insert into core.access_workload_company_bindings(company_binding_id,incarnation,tenant_id,workload_binding_id,legal_entity_id,status)
-      select gen_random_uuid(),gen_random_uuid(),tenant_id,binding_id,${legalEntityId},'active' from bindings`;
     const key = yield* shell.issueFixtureProviderKey({
       ...integration,
       issuerPrincipalId: integration.issuerPrincipalId,
@@ -209,6 +181,8 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
     yield* setupActorKey.acknowledgeBinding;
     // Each calling owner's own module key, provisioned by the platform for its module principal.
     const moduleKey = yield* shell.provisionRelaySource();
+    assert.isTrue(moduleKey.principalId !== integration.issuerPrincipalId);
+    assert.isTrue(moduleKey.providerKeyId !== key.providerKeyId);
     const pricingKey = yield* shell.provisionModuleSource('pricing');
     const catalogKey = yield* shell.provisionModuleSource('catalog');
     const marketKey = yield* shell.provisionModuleSource(marketApp);
@@ -292,8 +266,9 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       ],
       sourceRouteId,
     };
+    const configuredReadPlan = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)(readPlan);
     yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,legal_entity_id,principal_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision)
-      values(${readRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* encodeRoute(yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)(readPlan))}::jsonb,${internalPricingRouteSource.mappingVersion},'priceLists',${internalPricingRouteSource.routeRevision})`;
+      values(${readRouteId},${tenantId},${legalEntityId},${integration.principalId},true,array['INTERNAL_C14'],${yield* encodeRoute(configuredReadPlan)}::jsonb,${internalPricingRouteSource.mappingVersion},'priceLists',${internalPricingRouteSource.routeRevision})`;
     // The priceLists read route pages its prices from the fixture's source system: route data, as an enable writes it.
     yield* recordSymmyPriceReadSource(admin, { ...internalPricingNativeSourceSystem, routeId: readRouteId, tenantId });
     const environment = {
@@ -355,12 +330,6 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
         }),
       },
       { concurrency: 3 },
-    );
-    // The worker dispatches to these HTTP receivers; acquire it last so it also stops first.
-    const worker = yield* startProductWorker(
-      workerArtifact,
-      { ...environment, ONTOS_C14_WORKER_CLAIM_OWNER: 'INTERNAL_C14_PRICING_ROUTES' },
-      moduleKey.secret,
     );
     // The route enrolls operations and grant refs, never a list or a price: the admission builds the plan.
     const configuredPlan = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
@@ -429,6 +398,29 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
         tenantId,
       },
     ]);
+    const identities = yield* symmyRouteIdentityWorkloads(contracts, [
+      { configuration: configuredReadPlan, routeKey: 'priceLists' },
+      { configuration: configuredPlan, routeKey: 'priceListsBatchUpsert' },
+      { configuration: pricesPlan, routeKey: 'priceListPricesBatch' },
+    ]);
+    yield* bindFixtureWorkloads(admin, {
+      legalEntityId,
+      principalId: integration.principalId,
+      tenantId,
+      workloads: identities.integration,
+    });
+    yield* bindFixtureWorkloads(admin, {
+      legalEntityId,
+      principalId: systemId,
+      tenantId,
+      workloads: identities.executor,
+    });
+    // The worker dispatches to these HTTP receivers; acquire it last so it also stops first.
+    const worker = yield* startProductWorker(
+      workerArtifact,
+      { ...environment, ONTOS_C14_WORKER_CLAIM_OWNER: 'INTERNAL_C14_PRICING_ROUTES' },
+      moduleKey.secret,
+    );
     return {
       admin,
       catalogPort,

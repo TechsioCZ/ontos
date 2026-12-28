@@ -1,10 +1,13 @@
+import { purchasePayable } from '@app/commerce-cart-finalization-contracts/domain/purchase-payable';
 import { PaymentTermsResolutionResponseSchema } from '@app/commerce-customer-context/api/payment-terms-resolution';
 import {
   PricingCommercialTotalBreakdownSchema,
   PricingPublishedCommercialLineSchema,
 } from '@app/pricing-contracts/domain/commercial-total';
 import { decimalSumEquals } from '@app/pricing-contracts/domain/exact-decimal';
-import { BigDecimal, DateTime, Option, Predicate, Schema } from 'effect';
+import { guestPurchaseRefOf } from '@app/tax-contracts/domain/guest-purchase-binding';
+import type { GuestPurchaseRef } from '@app/tax-contracts/domain/guest-purchase-binding';
+import { BigDecimal, DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 import type { AcceptedPurchase } from './accepted-purchase.ts';
 import {
   OrderFinalPurchaseEvidenceSchema,
@@ -270,7 +273,11 @@ const paymentMatches = ({ delivery, payment }: AcceptedCommercial, p: AcceptedPu
     return false;
   }
   const {
-    definition: { lifecycle, paymentTermRef, semantics },
+    definition: {
+      lifecycle: { effectiveFrom, effectiveTo },
+      paymentTermRef,
+      semantics,
+    },
   } = r;
   return (
     payment.profileId === p.buyer.profileId &&
@@ -278,11 +285,12 @@ const paymentMatches = ({ delivery, payment }: AcceptedCommercial, p: AcceptedPu
     (p.buyer.kind !== 'GUEST' ||
       (r.customerPaymentTermsRevision === null && !Predicate.isTagged(r, 'PREFERRED_ENTITLEMENT'))) &&
     r.resolvedAt <= t &&
-    lifecycle.state === 'ACTIVE' &&
-    Option.exists(DateTime.make(lifecycle.effectiveFrom), (from) => DateTime.formatIso(from) <= t) &&
-    lifecycle.effectiveTo === null &&
+    // Current at T over the owner's half-open interval: a scheduled end after T keeps the term Current.
+    Option.exists(DateTime.make(effectiveFrom), (from) => DateTime.formatIso(from) <= t) &&
+    (effectiveTo === null || Option.exists(DateTime.make(effectiveTo), (to) => t < DateTime.formatIso(to))) &&
     semantics.calculationRuleVersion === 2 &&
-    (method === 'DEFERRED_INVOICE') === (semantics.kind === 'NET_DAYS') &&
+    // Only a deferred invoice needs NET_DAYS. Paying earlier keeps the confirmed NET_DAYS term unchanged (#2141).
+    (method !== 'DEFERRED_INVOICE' || semantics.kind === 'NET_DAYS') &&
     (method === 'CASH_ON_DELIVERY' || method === 'PAY_ON_PICKUP_OR_ON_SITE') === (collectionRef !== undefined) &&
     (method !== 'PAY_ON_PICKUP_OR_ON_SITE' ||
       (p.deliveryDestination.result === 'DELIVERY_DESTINATION_RESOLVED' &&
@@ -291,7 +299,61 @@ const paymentMatches = ({ delivery, payment }: AcceptedCommercial, p: AcceptedPu
   );
 };
 
-const taxMatches = (tax: FinalTax, c: AcceptedCommercial, p: AcceptedPurchase, t: string) => {
+/**
+ * How a Bundle is read. A `NEW` admission meets the current rules. A `RETAINED` Bundle was admitted earlier and keeps
+ * the rules it was admitted under, so a stored Order stays readable and recoverable without recomputing its Tax.
+ */
+const CommercialAdmissionSchema = Schema.Literals(['NEW', 'RETAINED']);
+export type CommercialAdmission = typeof CommercialAdmissionSchema.Type;
+/** Facts the pure check cannot derive itself: TAX's reference of a Guest purchase is a WebCrypto digest. */
+export interface CommercialTrust {
+  readonly admission: CommercialAdmission;
+  /** TAX's reference of this Guest's purchase; none for a signed-in buyer. */
+  readonly guestPurchaseRef: Option.Option<GuestPurchaseRef>;
+}
+
+/**
+ * TAX's reference of the Guest purchase (#2392), derived with TAX's own function from the verified Guest session the
+ * Bundle already holds (`buyer.guestId`, the session Pricing verified) in the purchase's Tenant and seller.
+ */
+export const commercialTrustOf = (purchase: AcceptedPurchase, admission: CommercialAdmission) =>
+  (purchase.buyer.kind === 'GUEST'
+    ? guestPurchaseRefOf({
+        guestSessionRef: purchase.buyer.guestId,
+        sellingLegalEntityRef: purchase.legalEntityId,
+        tenantId: purchase.tenantId,
+      }).pipe(Effect.map(Option.some))
+    : Effect.succeed(Option.none<GuestPurchaseRef>())
+  ).pipe(Effect.map((guestPurchaseRef): CommercialTrust => ({ admission, guestPurchaseRef })));
+
+type Purchaser = Decision['purchaseBinding']['purchasingSubject'];
+/**
+ * #2394 replaces #2044 for a Guest: TAX binds the Guest's own purchase, never the Party that the later #341
+ * attribution names, so the attribution changes neither the Tax identity nor the price. Retail keeps its Retail
+ * Customer (#2034) and a company its Counterparty (#2033). Only a Bundle retained from before #2394 may still name
+ * the attributed Party as a Retail Customer; a new Guest admission never does.
+ */
+const purchaserMatches = (subject: Purchaser, buyer: AcceptedPurchase['buyer'], trust: CommercialTrust) =>
+  Match.value(buyer).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      COUNTERPARTY: ({ counterpartyId }) =>
+        Predicate.isTagged(subject, 'COUNTERPARTY') && subject.counterpartyRef === counterpartyId,
+      GUEST: ({ partyId }) =>
+        (Predicate.isTagged(subject, 'GUEST') &&
+          Option.exists(trust.guestPurchaseRef, (ref) => ref === subject.guestPurchaseRef)) ||
+        (trust.admission === 'RETAINED' &&
+          Predicate.isTagged(subject, 'RETAIL_CUSTOMER') &&
+          subject.purchasingSubjectRef === partyId),
+      // Customer Context verifies the Retail profile for this purchase. Historical orders
+      // predating the profile binding retain the original Party-based TAX statement.
+      RETAIL: ({ partyId, profileId }) =>
+        Predicate.isTagged(subject, 'RETAIL_CUSTOMER') &&
+        (subject.purchasingSubjectRef === profileId ||
+          (trust.admission === 'RETAINED' && subject.purchasingSubjectRef === partyId)),
+    }),
+  );
+
+const taxMatches = (tax: FinalTax, c: AcceptedCommercial, p: AcceptedPurchase, t: string, trust: CommercialTrust) => {
   const { evidence, handoff } = tax;
   const { decision, result } = handoff.outcome;
   const b = decision.purchaseBinding;
@@ -313,13 +375,11 @@ const taxMatches = (tax: FinalTax, c: AcceptedCommercial, p: AcceptedPurchase, t
       : Predicate.isTagged(tax.customerSafe, 'TAX_AMOUNT') &&
         tax.customerSafe.purchaseTaxTotal.amount === result.purchaseTaxTotal.amount) &&
     matchesBinding(b, p, c) &&
-    (p.buyer.kind === 'COUNTERPARTY'
-      ? Predicate.isTagged(subject, 'COUNTERPARTY') && subject.counterpartyRef === p.buyer.counterpartyId
-      : Predicate.isTagged(subject, 'RETAIL_CUSTOMER') && subject.purchasingSubjectRef === p.buyer.partyId)
+    purchaserMatches(subject, p.buyer, trust)
   );
 };
 
-// ADR-0029: reconcile Checkout's NET share with each combined TAX contribution before rounding once.
+// Verify the source of every exact NET contribution independently of the shared payable calculation.
 const grossTaxMatches = (c: AcceptedCommercial, { decision, result }: FinalTax['handoff']['outcome']) => {
   const allocations = decision.shippingAllocation?.unitAllocations;
   if (allocations === undefined || allocations.length !== c.checkoutNetTax.length) {
@@ -327,12 +387,12 @@ const grossTaxMatches = (c: AcceptedCommercial, { decision, result }: FinalTax['
   }
   const evidenceById = new Map(c.checkoutNetTax.map((item) => [item.taxableSupplyUnitId, item]));
   const units = new Map(decision.units.map((unit) => [unit.taxableSupplyUnit.unitId, unit]));
-  const totals = new Map(result.units.map((item) => [item.taxableSupplyUnitId, item.exactTaxContribution]));
-  const amounts = [];
+  const totals = new Map(result.units.map((item) => [item.taxableSupplyUnitId, item]));
   for (const { basisComponent, taxableSupplyUnitId: id } of allocations) {
     const evidence = evidenceById.get(id);
     const unit = units.get(id);
-    const total = totals.get(id);
+    const proof = totals.get(id);
+    const total = proof?.exactTaxContribution;
     if (
       evidence === undefined ||
       unit === undefined ||
@@ -346,6 +406,14 @@ const grossTaxMatches = (c: AcceptedCommercial, { decision, result }: FinalTax['
     const shipping = basisComponent.amount;
     // (combined VAT - NET VAT) / allocated GROSS = rate / (100 + rate), without division.
     const residual = BigInt(total.numerator) * 10n ** BigInt(net.scale) - net.value * BigInt(total.denominator);
+    const freight = proof?.shippingTax?.exact;
+    if (
+      freight !== undefined &&
+      residual * BigInt(freight.denominator) !==
+        BigInt(freight.numerator) * BigInt(total.denominator) * 10n ** BigInt(net.scale)
+    ) {
+      return false;
+    }
     if (
       residual * BigInt(shipping.denominator) * (100n * 10n ** BigInt(rate.scale) + rate.value) !==
       BigInt(shipping.numerator) * rate.value * BigInt(total.denominator) * 10n ** BigInt(net.scale)
@@ -353,26 +421,45 @@ const grossTaxMatches = (c: AcceptedCommercial, { decision, result }: FinalTax['
       return false;
     }
     evidenceById.delete(id);
-    amounts.push(net);
   }
-  const rounded = BigDecimal.round(BigDecimal.sumAll(amounts), { mode: 'half-from-zero', scale: c.precision });
-  return BigDecimal.equals(
-    rounded,
-    BigDecimal.make(minor(result.purchaseTaxTotal.amount) - minor(c.includedShippingTax.amount), 2),
-  );
+  return evidenceById.size === 0;
 };
 
-const payableMatches = (c: AcceptedCommercial, tax: FinalTax) => {
+const payableMatches = (c: AcceptedCommercial, tax: FinalTax, admission: CommercialAdmission) => {
   const { decision, result } = tax.handoff.outcome;
-  const included = c.includedShippingTax.amount;
-  const shipping = c.delivery?.price.amount ?? '0';
-  const vat = result.purchaseTaxTotal.amount;
-  const gross = c.delivery?.amountBasis === 'GROSS' && decision.sellerVatRegime === 'VAT_PAYER';
-  return (
-    (gross
-      ? minor(included) <= minor(shipping) && grossTaxMatches(c, tax.handoff.outcome)
-      : c.checkoutNetTax.length === 0 && minor(included) === 0n) &&
-    decimalSumEquals(c.payable.amount, [c.pricing.pricingNetCommercialTotal.amount, shipping, vat, `-${included}`])
+  const amountBasis = c.delivery?.amountBasis ?? 'NET';
+  const payer = decision.sellerVatRegime === 'VAT_PAYER';
+  const roundingRevision = result.taxRoundingPolicy.revision;
+  if (roundingRevision === 1 && admission === 'NEW' && payer && c.delivery !== null) {
+    return false;
+  }
+  const shippingTaxMinor =
+    roundingRevision === 2 && payer
+      ? result.units.reduce((sum, item) => sum + minor(item.shippingTax?.published.amount ?? '0'), 0n)
+      : undefined;
+  if (shippingTaxMinor !== undefined && c.delivery !== null && c.delivery.displayBasis !== amountBasis) {
+    const source = minor(c.delivery.price.amount);
+    const shown = amountBasis === 'GROSS' ? source - shippingTaxMinor : source + shippingTaxMinor;
+    if (shown !== BigInt(c.delivery.displayMinor)) {
+      return false;
+    }
+  }
+  if (payer && amountBasis === 'GROSS' && !grossTaxMatches(c, tax.handoff.outcome)) {
+    return false;
+  }
+  return Option.exists(
+    purchasePayable({
+      amountBasis,
+      checkoutNetTax: c.checkoutNetTax,
+      goodsNetMinor: minor(c.pricing.pricingNetCommercialTotal.amount),
+      lineCount: c.pricing.lines.length,
+      purchaseTaxMinor: payer ? minor(result.purchaseTaxTotal.amount) : undefined,
+      roundingRevision,
+      shippingMinor: minor(c.delivery?.price.amount ?? '0'),
+      shippingTaxMinor,
+    }),
+    ({ includedShippingTaxMinor, payableMinor }) =>
+      includedShippingTaxMinor === minor(c.includedShippingTax.amount) && payableMinor === minor(c.payable.amount),
   );
 };
 
@@ -380,6 +467,7 @@ export const isAcceptedCommercialValid = (
   commercial: AcceptedCommercial,
   purchase: AcceptedPurchase,
   orderCommitmentTime: string,
+  trust: CommercialTrust,
 ): boolean => {
   if (!Schema.is(AcceptedCommercialSchema)(commercial)) {
     return false;
@@ -398,10 +486,10 @@ export const isAcceptedCommercialValid = (
           item.cartId === purchase.cartId &&
           item.cartRevision === purchase.cartRevision),
     ) &&
-    taxMatches(tax, commercial, purchase, orderCommitmentTime) &&
+    taxMatches(tax, commercial, purchase, orderCommitmentTime, trust) &&
     pricingMatches(commercial, purchase, decision) &&
     deliveryMatches(commercial, purchase, decision) &&
     paymentMatches(commercial, purchase, orderCommitmentTime) &&
-    payableMatches(commercial, tax)
+    payableMatches(commercial, tax, trust.admission)
   );
 };

@@ -234,6 +234,9 @@
     },
     {
       "path": "verticals/delivery"
+    },
+    {
+      "path": "packages/inventory-contracts"
     }
   ]
 }

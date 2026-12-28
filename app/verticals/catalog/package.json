@@ -205,7 +205,9 @@
     "./testing/c14-pricing-readiness-native": "./tests/support/c14-pricing-readiness-native.ts",
     "./testing/core-media-document-bytes": "./src/integrations/core-media-document-bytes.ts",
     "./testing/owner-descriptors": "./tests/support/owner-descriptors.ts",
-    "./Widget": "./src/components/catalog-widget.tsx"
+    "./Widget": "./src/components/catalog-widget.tsx",
+    "./api/assortment-selection-assessment-v1": "./shared/apis/assortment-selection-assessment-v1.ts",
+    "./api/assortment-set-composition-v1": "./shared/apis/assortment-set-composition-v1.ts"
   },
   "scripts": {
     "dev": "node ../../scripts/prepare-dev-module-contract.mts catalog && modern dev",
@@ -256,21 +258,21 @@
     "@techsio/ui-kit": "catalog:"
   },
   "devDependencies": {
-    "@effect/tsgo": "0.73.2",
+    "@effect/tsgo": "0.80.0",
     "@modern-js/app-tools": "catalog:ultramodern",
     "@modern-js/app-tools-extensions": "catalog:ultramodern",
     "@modern-js/plugin-bff-build-extensions": "catalog:ultramodern",
     "@modern-js/ultramodern-app-tools": "catalog:ultramodern",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
     "@tanstack/router-core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz",
-    "@types/node": "^26.4.1",
+    "@types/node": "26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "drizzle-kit": "1.0.0-rc.5-ab785fc",
     "effect-rstest": "1.0.0",
     "pg": "8.22.0",
     "rsbuild-plugin-dts": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz",
-    "tsrs": "7.1.0-beta.tsrs3",
+    "tsrs": "7.1.0",
     "typescript": "7.1.2",
     "zephyr-rspack-plugin": "1.2.4"
   },

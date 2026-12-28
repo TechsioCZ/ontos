@@ -26,6 +26,20 @@ type ProblemOf<Tag extends AdministerPurchaseCurrencyPolicyActionProblem['_tag']
   AdministerPurchaseCurrencyPolicyActionProblem,
   { readonly _tag: Tag }
 >;
+type DomainProblemIdentity =
+  | {
+      readonly code:
+        | 'GENERATION_CONFLICT'
+        | 'IDEMPOTENCY_CONFLICT'
+        | 'INVALID_LIFECYCLE_TRANSITION'
+        | 'OVERLAPPING_ASSIGNMENT'
+        | 'OVERLAPPING_CURRENT_REVISION';
+      readonly kind: 'conflict';
+    }
+  | { readonly code: 'SCOPE_MISMATCH'; readonly kind: 'forbidden' }
+  | { readonly code: 'BROKEN_ASSIGNMENT'; readonly kind: 'ineligible' }
+  | { readonly code: 'ASSIGNMENT_NOT_FOUND' | 'REVISION_NOT_FOUND'; readonly kind: 'notFound' }
+  | { readonly code: 'PERSISTENCE_UNAVAILABLE'; readonly kind: 'unavailable' };
 
 const problemStatus = {
   authentication: 401,
@@ -40,6 +54,22 @@ const problemStatus = {
   timeout: 504,
   unavailable: 503,
 } as const;
+
+const customerCommercePolicyAdministrationRejectedProblemByCode = {
+  ASSIGNMENT_NOT_FOUND: { code: 'ASSIGNMENT_NOT_FOUND', kind: 'notFound' },
+  BROKEN_ASSIGNMENT: { code: 'BROKEN_ASSIGNMENT', kind: 'ineligible' },
+  GENERATION_CONFLICT: { code: 'GENERATION_CONFLICT', kind: 'conflict' },
+  IDEMPOTENCY_CONFLICT: { code: 'IDEMPOTENCY_CONFLICT', kind: 'conflict' },
+  INVALID_LIFECYCLE_TRANSITION: { code: 'INVALID_LIFECYCLE_TRANSITION', kind: 'conflict' },
+  OVERLAPPING_ASSIGNMENT: { code: 'OVERLAPPING_ASSIGNMENT', kind: 'conflict' },
+  OVERLAPPING_CURRENT_REVISION: { code: 'OVERLAPPING_CURRENT_REVISION', kind: 'conflict' },
+  PERSISTENCE_UNAVAILABLE: { code: 'PERSISTENCE_UNAVAILABLE', kind: 'unavailable' },
+  REVISION_NOT_FOUND: { code: 'REVISION_NOT_FOUND', kind: 'notFound' },
+  SCOPE_MISMATCH: { code: 'SCOPE_MISMATCH', kind: 'forbidden' },
+} as const satisfies Record<
+  Extract<DomainError, { readonly _tag: 'CustomerCommercePolicyAdministrationRejected' }>['code'],
+  DomainProblemIdentity
+>;
 
 export const administerPurchaseCurrencyPolicyActionProblem = {
   authentication: (): ProblemOf<'AdministerPurchaseCurrencyPolicyActionAuthenticationProblem'> =>
@@ -125,25 +155,32 @@ export const administerPurchaseCurrencyPolicyActionProblem = {
     }),
 } as const;
 
+const mapDomainIdentity = (identity: DomainProblemIdentity): AdministerPurchaseCurrencyPolicyActionProblem =>
+  Match.value(identity).pipe(
+    Match.when({ kind: 'conflict' as const }, (matched) =>
+      administerPurchaseCurrencyPolicyActionProblem.conflict(matched.code),
+    ),
+    Match.when({ kind: 'forbidden' as const }, (matched) =>
+      administerPurchaseCurrencyPolicyActionProblem.forbidden(matched.code),
+    ),
+    Match.when({ kind: 'ineligible' as const }, (matched) =>
+      administerPurchaseCurrencyPolicyActionProblem.ineligible(matched.code),
+    ),
+    Match.when({ kind: 'notFound' as const }, (matched) =>
+      administerPurchaseCurrencyPolicyActionProblem.notFound(matched.code),
+    ),
+    Match.when({ kind: 'unavailable' as const }, (matched) =>
+      administerPurchaseCurrencyPolicyActionProblem.unavailable(matched.code),
+    ),
+    Match.exhaustive,
+  );
+
 const mapDomainProblem = (error: DomainError): AdministerPurchaseCurrencyPolicyActionProblem =>
-  Match.value(error.code).pipe(
-    Match.when('SCOPE_MISMATCH', () =>
-      administerPurchaseCurrencyPolicyActionProblem.forbidden('purchase_currency_subject_scope_mismatch'),
-    ),
-    Match.when('PERSISTENCE_UNAVAILABLE', () =>
-      administerPurchaseCurrencyPolicyActionProblem.unavailable('purchase_currency_dependency_unavailable'),
-    ),
-    Match.whenOr(
-      'GENERATION_CONFLICT',
-      'IDEMPOTENCY_CONFLICT',
-      'INVALID_LIFECYCLE_TRANSITION',
-      'OVERLAPPING_CURRENT_REVISION',
-      'OVERLAPPING_ASSIGNMENT',
-      'REVISION_NOT_FOUND',
-      'BROKEN_ASSIGNMENT',
-      'ASSIGNMENT_NOT_FOUND',
-      () => administerPurchaseCurrencyPolicyActionProblem.conflict('purchase_currency_policy_conflict'),
-    ),
+  Match.value(error).pipe(
+    Match.tags({
+      CustomerCommercePolicyAdministrationRejected: (failure) =>
+        mapDomainIdentity(customerCommercePolicyAdministrationRejectedProblemByCode[failure.code]),
+    }),
     Match.exhaustive,
   );
 

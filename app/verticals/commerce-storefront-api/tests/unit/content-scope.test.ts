@@ -1,4 +1,9 @@
+import {
+  PublishedContentRequestSchema,
+  PublishedContentResponseSchema,
+} from '@app/content-contracts/published-content';
 import { PublishedContentSetCursorSchema } from '@app/content-contracts/published-content-set';
+import { targetOfContext } from '@app/content-contracts/scope';
 import { ConfigProvider, Effect, Layer, Schema } from 'effect';
 import { Aead, Mac, SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
@@ -25,22 +30,12 @@ const ScopeKindSchema = Schema.Literals(['CHANNEL', 'STOREFRONT', 'TENANT']);
 type ScopeKind = typeof ScopeKindSchema.Type;
 
 const contentId = '66666666-6666-4666-8666-666666666666';
-const ref = (resourceType: string) => ({
+const ref = (resourceType: string, tenantId: string) => ({
   moduleId: 'commerce.content',
   resourceId: contentId,
   resourceType: `commerce.content.${resourceType}`,
-  tenantId: client.tenantId,
+  tenantId,
 });
-
-/** The target Content states for a context: its exact scope. */
-const targetFor = (kind: ScopeKind) => {
-  if (kind === 'TENANT') {
-    return { kind };
-  }
-  return kind === 'CHANNEL'
-    ? { channel: 'B2C', kind }
-    : { channel: 'B2C', kind, storefrontAppId: client.storefrontAppId };
-};
 
 const ContextSchema = Schema.Struct({
   channel: Schema.optionalKey(Schema.String),
@@ -65,23 +60,27 @@ const bodiesAsked = (calls: readonly OwnerRequest[], suffix: string) =>
   calls.filter(({ pathname }) => pathname.endsWith(suffix)).map(({ body }) => body);
 
 /** The one published text whose title names the context it was asked in. */
-const publishedFor = (context: Context) => ({
-  blocks: [],
-  catalogVerification: 'NOT_VERIFIED_BY_CONTENT',
-  changePosition: 42,
-  contentRef: ref('content'),
-  dependencies: { assetRefs: [], blockVariantIds: [], hostKeys: [], linkedTargets: [] },
-  kind: 'PAGE',
-  language: 'cs-CZ',
-  matchedTarget: targetFor(kindOfContext(context)),
-  outcome: 'PUBLISHED',
-  revisionRef: ref('content-revision'),
-  scope: targetFor(kindOfContext(context)),
-  title: `Text of ${JSON.stringify(context)}`,
-  titleSubjects: [],
-  use: { useKey: 'about-us' },
-  variantRef: ref('content-variant'),
-});
+const publishedFor = (request: OwnerRequest, tenantId = client.tenantId) => {
+  const { context, language, use } = Schema.decodeUnknownSync(PublishedContentRequestSchema)(request.body);
+  const publication = {
+    blocks: [],
+    catalogVerification: 'NOT_VERIFIED_BY_CONTENT',
+    changePosition: 42,
+    contentRef: ref('content', tenantId),
+    dependencies: { assetRefs: [], blockVariantIds: [], hostKeys: [], linkedTargets: [] },
+    kind: 'PAGE',
+    language,
+    matchedTarget: targetOfContext(context),
+    outcome: 'PUBLISHED',
+    revisionRef: ref('content-revision', tenantId),
+    scope: targetOfContext(context),
+    title: `Text of ${JSON.stringify(context)}`,
+    titleSubjects: [],
+    use,
+    variantRef: ref('content-variant', tenantId),
+  };
+  return use.subject === undefined ? publication : { ...publication, subject: use.subject };
+};
 
 const setCursor = {
   changePosition: 42,
@@ -100,7 +99,7 @@ const contentOwners: Owners = (request) => {
     return unroutedStorefront();
   }
   if (request.pathname.endsWith('/reads/published-content')) {
-    return json(200, publishedFor(contextOf(request)));
+    return json(200, publishedFor(request));
   }
   if (request.pathname.endsWith('/reads/published-content-set')) {
     return json(200, { changePosition: 42, entries: [], nextCursor: setCursor, traversalFinished: false });
@@ -256,6 +255,8 @@ const decodePage = Schema.decodeUnknownSync(
   Schema.Struct({ changePosition: Schema.Number, nextCursor: Schema.optionalKey(Schema.String) }),
 );
 const decodeFeed = Schema.decodeUnknownSync(Schema.Struct({ nextPosition: Schema.Number }));
+const decodeBody = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json));
+const decodeObject = (text: string) => decodeBody(decodeJson(text));
 const pageOf = (text: string) => decodePage(decodeJson(text));
 const cursorOf = (page: { readonly nextCursor?: string }) => encodeURIComponent(page.nextCursor ?? 'missing');
 
@@ -308,6 +309,29 @@ describe('Scoped Content lists and change feeds (#2231)', () => {
       expect(yield* answeredWith(`limit=10&cursor=${cursorOf(tenant)}&contentScope=STOREFRONT`)).toBe(400);
       expect(yield* answeredWith(`limit=10&cursor=${cursorOf(tenant)}&contentScope=TENANT`)).toBe(200);
       expect(yield* answeredWith(`limit=10&cursor=${cursorOf(tenant)}`)).toBe(200);
+    }),
+  );
+
+  it.live('answers the list and the change feed of the explicit Tenant exactly as those without a scope (#2365)', () =>
+    Effect.gen(function* tenantDefault() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, contentOwners);
+      for (const [request, read] of [
+        [listOf('limit=10'), '/reads/published-content-set'],
+        [changesOf('after=42'), '/reads/content-changes'],
+      ] as const) {
+        const absent = yield* wire.send(request);
+        const explicit = yield* wire.send({ ...request, path: `${request.path}&contentScope=TENANT` });
+        expect([read, absent.status, explicit.status]).toStrictEqual([read, 200, 200]);
+        const { nextCursor: _absentCursor, ...absentBody } = decodeObject(absent.text);
+        const { nextCursor: _explicitCursor, ...explicitBody } = decodeObject(explicit.text);
+        // A cursor is sealed anew for every answer; the case above continues the list of one form with the other.
+        expect(explicitBody).toStrictEqual(absentBody);
+        // The owner is asked the same question, in the Tenant context.
+        const [first, second] = bodiesAsked(wire.calls, read);
+        expect(first).toMatchObject({ context: {} });
+        expect(second).toStrictEqual(first);
+      }
+      expect(contentDelegations(wire.delegations)).toStrictEqual(['tenant', 'tenant', 'tenant', 'tenant']);
     }),
   );
 
@@ -394,6 +418,7 @@ describe('Scoped Content lists and change feeds (#2231)', () => {
 describe('Scoped Content point reads carry the position of their scope (#2231, review M1)', () => {
   const productId = '33333333-3333-4333-8333-333333333333';
   const variantId = '44444444-4444-4444-8444-444444444444';
+  const siblingId = '55555555-5555-4555-8555-555555555555';
   const decodePosition = Schema.decodeUnknownSync(Schema.Struct({ changePosition: Schema.Number }));
   const positionOf = (text: string) => decodePosition(decodeJson(text)).changePosition;
   const withProduct: Owners = (request) => {
@@ -406,10 +431,75 @@ describe('Scoped Content point reads carry the position of their scope (#2231, r
           name: 'Židle',
           productId,
           translationStatus: 'PRESENT',
-          variants: [{ variantId }],
+          variants: [{ variantId }, { variantId: siblingId }],
         })
       : contentOwners(request);
   };
+
+  const sibling = {
+    moduleId: 'commerce.catalog',
+    resourceId: siblingId,
+    resourceType: 'commerce.catalog.variant',
+    tenantId: client.tenantId,
+  };
+  const wrongTenant = '50000000-0000-4000-8000-000000000022';
+  const substitutions = {
+    'a broader selection': { matchedTarget: { kind: 'TENANT' } },
+    'an incompatible publication': { scope: { channel: 'B2B', kind: 'CHANNEL' } },
+    'another Channel': { matchedTarget: { channel: 'B2B', kind: 'CHANNEL' } },
+    'another Storefront': { matchedTarget: { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: 'other' } },
+    'another visible Variant': { subject: sibling, use: { subject: sibling, useKey: 'care' } },
+    language: { language: 'sk' },
+    'the Content pin': { contentRef: { ...ref('content', client.tenantId), resourceId: siblingId } },
+    'the Content Tenant': { contentRef: ref('content', wrongTenant) },
+    'the editorial Variant Tenant': { variantRef: ref('content-variant', wrongTenant) },
+    'the revision Tenant': { revisionRef: ref('content-revision', wrongTenant) },
+    'the subject Tenant': { subject: { ...sibling, resourceId: variantId, tenantId: wrongTenant } },
+    'the text subject': { subject: sibling },
+    'the use key': { use: { subject: { ...sibling, resourceId: variantId }, useKey: 'guide' } },
+    'the use subject': { use: { subject: sibling, useKey: 'care' } },
+  };
+  for (const [name, change] of Object.entries(substitutions)) {
+    it.live(`refuses a published answer substituting ${name} before checking embedded Products`, () =>
+      Effect.gen(function* mismatched() {
+        const owners: Owners = (request) => {
+          if (!request.pathname.endsWith('/reads/published-content')) {
+            return withProduct(request);
+          }
+          const titleSubjects =
+            name === 'the Content pin' ? [{ ...sibling, resourceType: 'commerce.catalog.product' }] : [];
+          const publication = { ...publishedFor(request), titleSubjects, ...change };
+          Schema.decodeUnknownSync(PublishedContentResponseSchema)(publication);
+          return json(200, publication);
+        };
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+        const scope = name === 'another Storefront' ? 'STOREFRONT' : 'CHANNEL';
+        const path = `/products/${productId}/variants/${variantId}/contents/care?language=cs-CZ&contentScope=${scope}&contentId=${contentId}`;
+        const answer = yield* wire.send({ channel: 'B2C', method: 'GET', path });
+        expect(answer.status, answer.text).toBe(503);
+        expect(codeOf(answer.text)).toBe('CONTENT_UNAVAILABLE');
+        expect(answer.text).not.toContain('Text of');
+        expect(bodiesAsked(wire.calls, '/reads/published-content')).toHaveLength(1);
+        expect(bodiesAsked(wire.calls, '/reads/storefront-product-listing')).toStrictEqual([]);
+      }),
+    );
+  }
+
+  it.live('allows broader editorial publications explicitly selected for the exact Storefront', () =>
+    Effect.gen(function* widerScope() {
+      for (const scope of [{ kind: 'TENANT' }, { channel: 'B2C', kind: 'CHANNEL' }] as const) {
+        const owners: Owners = (request) =>
+          request.pathname.endsWith('/reads/published-content')
+            ? json(200, { ...publishedFor(request), scope })
+            : withProduct(request);
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+        const path = `/products/${productId}/variants/${variantId}/contents/care?language=cs-CZ&contentScope=STOREFRONT&contentId=${contentId}`;
+        const answer = yield* wire.send({ channel: 'B2C', method: 'GET', path });
+        expect(answer.status, answer.text).toBe(200);
+        expect(decodeJson(answer.text)).toMatchObject({ contentId, subject: { variantId }, useKey: 'care' });
+      }
+    }),
+  );
 
   it.live('seals the point read exactly as the list and the feed do, and never states the owner counter', () =>
     Effect.gen(function* sealed() {
@@ -465,7 +555,7 @@ const perTenant: Owners = (request) => {
   }
   if (request.pathname.endsWith('/reads/published-content')) {
     return json(200, {
-      ...publishedFor(contextOf(request)),
+      ...publishedFor(request, authorization === 'Bearer delegated' ? client.tenantId : foreign.tenantId),
       title: `Tenant ${tenant} ${JSON.stringify(contextOf(request))}`,
     });
   }

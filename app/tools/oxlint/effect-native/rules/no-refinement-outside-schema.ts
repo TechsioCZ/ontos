@@ -148,14 +148,14 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    allowInlineCallbacks: record.allowInlineCallbacks !== false,
-    allowInstanceofGuards: record.allowInstanceofGuards === true,
-    allowExternalGuardDelegation: record.allowExternalGuardDelegation !== false,
-    allowDelegatedGuards: stringArray(record.allowDelegatedGuards, DEFAULT_ALLOW_DELEGATED_GUARDS),
-    internalModules: stringArray(record.internalModules, DEFAULT_INTERNAL_MODULES),
-    ignoreTests: record.ignoreTests === true,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    allowInlineCallbacks: record['allowInlineCallbacks'] !== false,
+    allowInstanceofGuards: record['allowInstanceofGuards'] === true,
+    allowExternalGuardDelegation: record['allowExternalGuardDelegation'] !== false,
+    allowDelegatedGuards: stringArray(record['allowDelegatedGuards'], DEFAULT_ALLOW_DELEGATED_GUARDS),
+    internalModules: stringArray(record['internalModules'], DEFAULT_INTERNAL_MODULES),
+    ignoreTests: record['ignoreTests'] === true,
   };
 }
 

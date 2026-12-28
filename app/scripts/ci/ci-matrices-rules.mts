@@ -23,6 +23,7 @@ const WHOLE_TASKS = new Set([
   'shell-hosted-native',
   'reviewed-people-apply',
   'storefront-acceptance',
+  'storefront-sitemap',
   'storefront-price-markets',
   'storefront-price-availability',
   'storefront-price-outcomes',

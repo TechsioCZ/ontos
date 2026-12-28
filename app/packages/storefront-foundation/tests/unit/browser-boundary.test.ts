@@ -45,7 +45,6 @@ const serverModules = {
   'd24/localized-resource': () => import('../../src/d24/localized-resource.ts'),
   'd24/outcomes': () => import('../../src/d24/outcomes.ts'),
   'd24/owner-facts': () => import('../../src/d24/owner-facts.ts'),
-  'd24/owner-unavailable-retry-error': () => import('../../src/d24/owner-unavailable-retry-error.ts'),
   'd24/retail-price-reads': () => import('../../src/d24/retail-price-reads.ts'),
   'd24/server-only': () => import('../../src/d24/server-only.ts'),
   'd24/storefront-credential-rejected-error': () => import('../../src/d24/storefront-credential-rejected-error.ts'),

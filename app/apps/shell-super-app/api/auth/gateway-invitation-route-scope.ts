@@ -1,3 +1,5 @@
+import { Config, Effect } from 'effect';
+
 /**
  * Counterparty invitation route scope (#326, #1405; owner decision OD-5, option B).
  *
@@ -47,6 +49,8 @@ interface InvitationRoute {
   readonly hop: 'HANDOFF' | 'SOURCE';
   readonly originalActionKey: string;
   readonly schemaVersion: string;
+  /** Whether the receiver compares the proof the handoff was traced to (#2380); absent, it is told nothing of it. */
+  readonly signsHandoff?: true;
   readonly sourceAppId: string;
   readonly workerKey: string;
   readonly workloadKey: string;
@@ -54,7 +58,7 @@ interface InvitationRoute {
 
 type RouteTarget = Pick<
   InvitationRoute,
-  'audience' | 'declarationKey' | 'entrypointKey' | 'schemaVersion' | 'workloadKey'
+  'audience' | 'declarationKey' | 'entrypointKey' | 'schemaVersion' | 'signsHandoff' | 'workloadKey'
 >;
 
 const sourceRoute = (target: RouteTarget): InvitationRoute => ({
@@ -117,6 +121,7 @@ const INVITATION_ROUTES: readonly InvitationRoute[] = [
     declarationKey: 'commerce.customer-context.counterparty-invitation-release.read',
     entrypointKey: 'commerce.customer-context.api.counterparty-invitation-release',
     schemaVersion: VERSION,
+    signsHandoff: true,
     workloadKey: 'commerce.customer-context.communications-invitation-release',
   }),
   handoffRoute({
@@ -128,7 +133,7 @@ const INVITATION_ROUTES: readonly InvitationRoute[] = [
   }),
 ];
 
-export type InvitationRouteCall = RouteTarget &
+export type InvitationRouteCall = Omit<RouteTarget, 'signsHandoff'> &
   Pick<InvitationRoute, 'originalActionKey' | 'sourceAppId' | 'workerKey'>;
 
 /** The reviewed route of exactly this call, or none: any difference in caller, worker, origin or receiver is none. */
@@ -144,3 +149,22 @@ export const invitationRouteOf = (call: InvitationRouteCall): InvitationRoute | 
       route.schemaVersion === call.schemaVersion &&
       route.workloadKey === call.workloadKey,
   );
+
+/** The deployment flag of the Shell that signs the traced handoff. Unset, or not a boolean, nothing new is signed. */
+export const INVITATION_HANDOFF_SIGNED_VARIABLE = 'ONTOS_GATEWAY_INVITATION_HANDOFF_SIGNED';
+
+/**
+ * Whether the invitation release carries the proof its handoff was traced to (#2380). A receiver decodes claims strictly,
+ * so one that does not know the field refuses the whole assertion: the flag goes on only once every release of the
+ * invitation owner that the composition can approve, and every Shell instance, knows it.
+ */
+export const invitationHandoffSigned = Config.Literals(['true', 'false'], INVITATION_HANDOFF_SIGNED_VARIABLE).pipe(
+  Config.withDefault('false' as const),
+  Effect.map((flag) => flag === 'true'),
+  Effect.catchTag('ConfigError', () =>
+    Effect.logError('INVITATION_HANDOFF_SIGNED_FLAG_UNREADABLE').pipe(
+      Effect.annotateLogs({ variable: INVITATION_HANDOFF_SIGNED_VARIABLE }),
+      Effect.as(false),
+    ),
+  ),
+);

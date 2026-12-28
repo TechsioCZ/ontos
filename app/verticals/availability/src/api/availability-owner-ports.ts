@@ -4,6 +4,7 @@ import { Context, Effect } from 'effect';
 import { availabilityInventoryEvidenceForSet } from '../services/availability-inventory-evidence.service.ts';
 import type { AvailabilityInventoryReads } from '../services/availability-inventory-evidence.service.ts';
 import type { CurrentAvailabilityCalls } from './current-availability.read.ts';
+import type { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
 import { AvailabilityConsumerOwner } from '../../shared/domain/availability-consumer-owner-port.ts';
 import { AvailabilityCurrentnessEvaluator } from '../../shared/domain/availability-currentness-evaluator-port.ts';
 import { AvailabilityCurrentnessEvidence } from '../../shared/domain/availability-currentness-evidence-port.ts';
@@ -52,11 +53,17 @@ export const availabilitySelectionOwnerPorts = Effect.fn('AvailabilitySelectionO
   context: AvailabilityOwnerContext,
   /** An owner that answers several items at once puts its questions in the rounds of the execution. */
   ownersOver: (rounds: Pick<AvailabilitySetRounds, 'askTogether'>) => AvailabilitySelectionOwners,
+  /** A use that decides on a purchasing context of its own states it, given the display one. */
+  purchasingContextFor: (display: AvailabilityPurchasingContextOwner) => AvailabilityPurchasingContextOwner = (
+    display,
+  ) => display,
 ) {
   const rounds = openAvailabilitySetRounds();
-  const purchasingContext = availabilityPurchasingContextOwnerService(
-    rounds.askTogether(purchasingContextForSet((request) => context.call('purchasingContext', request))),
-    context.scope,
+  const purchasingContext = purchasingContextFor(
+    availabilityPurchasingContextOwnerService(
+      rounds.askTogether(purchasingContextForSet((request) => context.call('purchasingContext', request))),
+      context.scope,
+    ),
   );
   const customerConfigurationId = yield* availabilityCustomerConfigurationFor(context.scope);
   const inventory: AvailabilityInventoryReads = {

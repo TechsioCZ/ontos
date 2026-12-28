@@ -25,9 +25,9 @@ import {
 import type { HttpClientError } from '@modern-js/bff-effect/effect-client';
 import { Context, Option } from 'effect';
 import { HttpClient, HttpClientRequest } from 'effect/http';
-import { withCallerPropagation } from './browser-propagation.ts';
 import { BadRequestNoContent } from 'effect/http-api/HttpApiError';
 
+import { withCallerPropagation } from './browser-propagation.ts';
 import {
   privacyDispatchConsumerOf,
   privacyDispatchConsumerOfOperation,

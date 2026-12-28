@@ -12,6 +12,7 @@ import { buildRevisionWorker } from './src/workers/build-revision.worker.ts';
 import { changeExclusionAction } from './src/actions/change-exclusion.action.ts';
 import { confirmWithdrawalWorker } from './src/workers/confirm-withdrawal.worker.ts';
 import { createTargetAction } from './src/actions/create-target.action.ts';
+import { currentSitemapTargetsRead } from './src/api/current-sitemap-targets.read.ts';
 import { deactivateFeedAction } from './src/actions/deactivate-feed.action.ts';
 import { issueRevisionAction } from './src/actions/issue-revision.action.ts';
 import { itemExplanationRead } from './src/api/item-explanation.read.ts';
@@ -54,6 +55,7 @@ export const channelPublicationRegistration = defineVerticalRuntimeRegistration(
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'current-sitemap-targets': () => import('@app/channel-publication-contracts/current-sitemap-targets/client'),
       'item-explanation': () => import('./src/api/item-explanation-client.ts'),
       'list-targets': () => import('./src/api/list-targets-client.ts'),
       'operation-outcome': () => import('./src/api/operation-outcome-client.ts'),
@@ -88,6 +90,7 @@ export const channelPublicationRegistration = defineVerticalRuntimeRegistration(
   ],
   reads: [
     // <generated-module-registration-reads>
+    currentSitemapTargetsRead,
     itemExplanationRead,
     listTargetsRead,
     operationOutcomeRead,

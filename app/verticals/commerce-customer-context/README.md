@@ -374,7 +374,8 @@ Only an owner that cannot answer leaves a delivery to end `dead`. **Resend keeps
 any change of the Contact Point only Revoke and a new invitation recovers, and **the new invitation does not
 inherit an earlier objection**. A missing name or template is recovered by configuring it and a Resend.
 
-For this chain alone the Shell issues company calls; production stays blocked on OD-6. See
+For this chain alone the Shell issues company calls. Production stays blocked until the Core owner closes OD-6;
+verify the target tenant’s relay enrollments separately. See
 [the deployment playbook](../../docs/architecture/DEPLOYMENT.md#what-stops-an-invitation-message-and-what-recovers-it).
 
 ## Retail Portal Permission grants: rollout
@@ -387,7 +388,18 @@ Retail permissions are explicit grants on one Retail Portal Profile Binding (#32
   recorded grants (authority `MIGRATED_BASELINE`). A `REVOKED` Binding gets none.
 - A new Binding gets that set from a database trigger, whichever release creates it. A recovered Binding and a
   retried bind get nothing; an administrator grants the intended codes one at a time.
-- A code added to the catalog or to the Self-Service set later is held by no existing Binding.
+- A code added to the catalog or to the Self-Service set later is held by no existing Binding. Catalog revision
+  `retail-portal-permission-catalog.v2` (`20261221090600_retail-cart-permission-codes`) adds `retail.cart.read` and
+  `retail.cart.prepare` (#1932): a Binding created after it gets both with its other Self-Service grants; a Binding
+  that existed before holds neither until an administrator grants it, one code at a time. The migration writes no
+  grant row. `counterparty.cart.read` (#1933) is a new code of the Counterparty catalog and is granted only explicitly
+  or by the reviewed Buyer group at the time of a grant; `counterparty.purchase.prepare` keeps its meaning.
+- Catalog revision `retail-portal-permission-catalog.v3` (`20261226151123_retail-purchase-submit-permission-code`) adds
+  `retail.purchase.submit`, the submit permission of Checkout (#2113), to the Self-Service set. A Binding enrolled after
+  it gets it with its other Self-Service grants (recorded as v3), so a properly enrolled Retail Customer can order without
+  an administrator. A Binding that existed before holds it only once an administrator grants it; the migration writes no
+  grant row. The successor of a retired Binding gets only the codes its predecessor still held, so an explicitly revoked
+  submit code stays revoked. Read, prepare and submit stay three separate codes.
 - While releases overlap, or after the application is rolled back, the older release reads authorization only for a
   Binding that holds exactly the Self-Service set. For any other Binding it is given none, so it refuses every
   permission-gated operation of that Binding rather than allowing a revoked code. It cannot grant or revoke.
@@ -422,3 +434,65 @@ active route of the same source that satisfies its recovery routine's checks. A 
 receipt is pinned to its original route, route revision, mapping revision and writer: it is
 recovered only while that route is active at those revisions with that writer. Nothing committed is
 lost. Change a route only after the source's outstanding work has settled.
+
+## Purchase proposal basis completion
+
+The basis buyer completes its own Purchase Proposal Basis. The buyer prepares the basis, reads its Pricing input
+(`purchase-proposal-basis` read, `PRICING_INPUT`), has Pricing quote it (`manage-quotation`) and then completes the
+basis with that Quotation's issuance invocation (`complete-purchase-proposal-basis`). Completion admits only the basis
+buyer acting for itself: no module actor and no impersonation. Before anything is written, Customer Context verifies
+the Quotation and its issuance with Pricing exactly as before, so a forged or another buyer's issuance is refused.
+
+This amends design D6, under which only the Pricing module completed a basis, acting for its buyer. No product flow
+ever made that call, so no basis could be completed outside the native test harness (orchestrator ruling of
+13 December 2026, "Order chain triggers", in the #1599 delivery plan). E33 (#2169) may revisit this when checkout is
+designed. The same ruling lets the buyer request the Quotation of its own final Cart from Pricing; Pricing still checks
+that the final candidate names that buyer and that the request equals Cart's immutable handoff.
+
+## Cart purchasing authority (E29 lane L2)
+
+- **Cart permissions** (#1932, #1933): `retail.cart.read`, `retail.cart.prepare` and `counterparty.cart.read` are separate
+  atomic permissions; `counterparty.purchase.prepare` keeps its meaning. Callers apply `decideCartAuthority`
+  (`@app/commerce-customer-context-contracts/domain/cart-authority`) to the permissions this module states as Current: a
+  prepare right alone never discloses Cart content through the answer to a write. `counterparty.cart.read` is not in the
+  Storefront API's closed Counterparty view vocabulary and is never in the portal subject answer; the purchase-purpose
+  context reads it from the owner record. No Buyer holds it through a customer path today.
+- **Portal roles for the Cart journey** (E29 W58): a Binding's activation (Retail) and each ACTIVE Counterparty Commerce Access
+  grant row (Buyer) also assign six owner-declared roles, so the customer needs no test-only grant: the Cart's
+  `commerce.cart.customer` (`current-cart.read`, `cart-item.add/change/withdraw`, `cart-choice.change`, `cart-price.confirm`,
+  `guest-cart.adopt`, `checkout-entry.read`, `order-into-cart.repeat`, `cart-change-commit.read`) and one `purchase-admission` role per admitting
+  owner (Assortment, Availability, Pricing, TAX, Promotion: `admit-purchase-candidate.read`). A role opens an operation; the owner rule
+  still decides every call on the customer's own Permission (`retail.cart.read`/`retail.cart.prepare`,
+  `counterparty.cart.read`/`counterparty.purchase.prepare`), so read stays apart from prepare and revoking one Permission
+  refuses only its operations. A release that carries no such owner assigns the customer without that role
+  (`UNRELEASED`). A Binding or grant row activated before this change holds none of them until it is activated again. The
+  roles are declared in each owner's `*-contracts/src/portal-roles.ts`; the module's own list is `CART_JOURNEY_OWNER_ROLES`.
+- **Guest continuity** (#1931): `commerce.customer-context.issue-guest-session` takes an optional
+  `presentedGuestSessionRef` and answers `ISSUED`, `VERIFIED` or `REPLACED_NOT_CURRENT`; an unreadable owner record fails
+  the operation instead of issuing.
+- **Purchase-purpose context** (#1930, #1959): `issue-purchase-purpose-context` and `verify-purchase-purpose-context`
+  issue and verify a context for one purpose, one operation (`READ`/`PREPARE`) and one pre-write candidate digest, from
+  owner facts read at every use. A reference is not single-use: it is verified again within its five minutes, and the
+  consumer's own idempotency makes a repeat harmless. Market eligibility has no production adapter (it needs a declared
+  requirement toward the Market Catalog, a new admission): production answers `MARKET_UNVERIFIABLE`, never a positive
+  result, so every issue and verify is `UNAVAILABLE` until that is admitted. Nothing calls these Reads yet: Cart reaching
+  them needs a Cart-to-Customer-Context admission that is not added here.
+- **Checkout authority** (E33 #2111–#2115): the evidence of a `READ` context also states `checkoutAuthority`, read from
+  the owner facts at the same use and never sealed: `SUBMIT` for a Guest with verified continuity, or for a Principal
+  holding read, prepare and submit (`retail.purchase.submit` / `counterparty.purchase.submit`) on the exact profile or
+  Counterparty; `PREPARE` for read and prepare; `READ` for read alone. A revoked grant lowers it at the next
+  verification; an owner that cannot answer makes the verification `UNAVAILABLE`, never a lower authority. The request is
+  unchanged and a `PREPARE` context states none, so earlier consumers keep their evidence shape. The pure rule is
+  `decideCheckoutAuthority` in `@app/commerce-customer-context-contracts/domain/cart-authority`.
+- **Candidate binding** (#1959, #1950, #1960): a Purchase Currency, Commerce Quantity or Payment Terms request may name
+  a candidate and its context; it is verified again first. A refusal is a typed outcome of Commerce Quantity, a typed
+  `read_permission_denied` of the Payment Terms Reads (their published outcome union stays closed for its consumers) and
+  a typed `INCONSISTENT_CURRENCY_POLICY` of the Purchase Currency; an owner that cannot answer is unavailable. Commerce Quantity reads its policy from this module's own repository; its Catalog port stays
+  unavailable (a second hop to Catalog is a new admission).
+- **Inventory-qualified slice** (#1935): `@app/commerce-customer-context-contracts/domain/inventory-qualified-context`
+  is the public contract; the producer answers `UNAVAILABLE` because no Customer Configuration owner supplies a verified
+  Tenant-config binding. Customer Configuration is never derived from the Buyer or the client.
+- **Repeat Order** (#1976): the Cart owner port receives the trusted Storefront and the confirmed `replaceOpenCart`, and
+  answers the new `cartRevision`; the Cart the owner closed must be exactly the confirmed one; a `CHANGED` line needs
+  Quantity Normalization evidence (exact decimals, same Unit family; the evidence is the Cart owner's statement, since it
+  carries no Normalization reference).

@@ -1,8 +1,3 @@
-import {
-  paymentFitsShipping,
-  ShippingMethodSchema,
-  storefrontPaymentMethods,
-} from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Effect, Option, Schema } from "effect";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { createOperation } from "@ontos/storefront-runtime";
@@ -47,40 +42,6 @@ const decodeCheckoutOptions = Schema.decodeUnknownOption(
     ),
   }),
 );
-
-/**
- * The storefront's own config decides whether online card payment is offered: Comgate when configured, else the demo
- * gateway only when ONTOS_DEMO_CARD_GATEWAY is on. Without either the owner's online method is not shown.
- */
-const withOnlineOffer = (
-  checkout: typeof CheckoutOptions.Type,
-  gateway: ReturnType<typeof onlinePaymentGateway>,
-): typeof CheckoutOptions.Type => {
-  const withoutOnline = checkout.paymentMethods.filter((method) => method.id !== "ONLINE_GATEWAY");
-  if (gateway === null) {
-    return { ...checkout, paymentMethods: withoutOnline };
-  }
-  const online = checkout.paymentMethods.find((method) => method.id === "ONLINE_GATEWAY");
-  if (online !== undefined) {
-    return checkout;
-  }
-  const fallback = {
-    id: "ONLINE_GATEWAY",
-    priceMinor: storefrontPaymentMethods.ONLINE_GATEWAY.priceMinor,
-    shippingMethodIds: checkout.shippingMethods.flatMap((method) =>
-      Schema.is(ShippingMethodSchema)(method.id) && paymentFitsShipping("ONLINE_GATEWAY", method.id)
-        ? [method.id]
-        : [],
-    ),
-    title: storefrontPaymentMethods.ONLINE_GATEWAY.label,
-  };
-  const cashIndex = withoutOnline.findIndex((method) => method.id === "CASH_ON_DELIVERY");
-  const paymentMethods =
-    cashIndex === -1
-      ? [...withoutOnline, fallback]
-      : [...withoutOnline.slice(0, cashIndex), fallback, ...withoutOnline.slice(cashIndex)];
-  return { ...checkout, paymentMethods };
-};
 
 /** Shipping methods of the request's market: merchandise converts their prices into the market currency. */
 export const readCheckoutOptions = async (
@@ -130,10 +91,15 @@ export const readCheckoutOptions = async (
               throw new Error("OntOS checkout options response is malformed");
             }
             const gateway = onlinePaymentGateway();
-            return withOnlineOffer(
-              body.checkout,
-              gateway === "comgate" && !isComgateCurrency(currency) ? null : gateway,
-            );
+            if (gateway === null || (gateway === "comgate" && !isComgateCurrency(currency))) {
+              return {
+                ...body.checkout,
+                paymentMethods: body.checkout.paymentMethods.filter(
+                  (method) => method.id !== "ONLINE_GATEWAY",
+                ),
+              };
+            }
+            return body.checkout;
           },
         }),
       ),

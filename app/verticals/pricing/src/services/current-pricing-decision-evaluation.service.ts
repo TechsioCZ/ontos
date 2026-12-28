@@ -1,3 +1,4 @@
+import type { PricingGrossBasisEvidence } from '@app/pricing-contracts/domain/promotion-application-set';
 import type { OperationalScope } from '@app/core-runtime';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
 import type {
@@ -33,12 +34,19 @@ import {
 } from '../integrations/material-evidence-owner-final-fence.ts';
 import type { PricingOwnerMaterialEvidenceFenceGateway } from '../integrations/material-evidence-owner-final-fence.ts';
 
+import { PricingGrossBasisEvidenceService } from './pricing-gross-basis-evidence.ts';
+import { PricingVoucherChoicesAdmitted } from './pricing-voucher-choices-admitted.ts';
+import { PurchasePurposeContextClaim } from './purchase-purpose-context-claim.service.ts';
+import { PurchasePurposeContextReplay } from './purchase-purpose-pricing.service.ts';
+import type { VerifyPurchasePurposeContextRequest } from '@app/commerce-customer-context-contracts/verify-purchase-purpose-context';
+import type { PurchasePurposeContextReplayService } from './purchase-purpose-pricing.service.ts';
 import { PricingExternalOwnerEvidenceValidation } from './external-owner-evidence-validation.service.ts';
 import type { PricingExternalOwnerEvidenceValidationService } from './external-owner-evidence-validation.service.ts';
 import {
   PricingMaterialEvidenceOwnerFinalFence,
   finalizePricingMaterialEvidenceForPublication,
 } from './material-evidence-final-validation.service.ts';
+import type { PricingPromotionRejection } from './pricing-promotion-voucher-rejected.ts';
 import type { PricingMaterialEvidenceOwnerFencePort } from './material-evidence-final-validation.service.ts';
 import type {
   PricingOrdinaryCurrentEvaluationAttempt,
@@ -86,7 +94,22 @@ export type CurrentPricingDecisionWholeOutcome =
 export interface CurrentPricingDecisionWholeAttempt {
   readonly attempt: PricingOrdinaryCurrentWholeAttempt<CurrentPricingDecisionReadyPublication>;
   readonly outcome: CurrentPricingDecisionWholeOutcome;
+  /** Additive (#1957): a known Promotion rejection of a held Voucher choice, retained beside the frozen outcome. */
+  readonly promotionRejection?: PricingPromotionRejection;
   readonly requiredOwnerRefs: CurrentPricingDecisionRequiredOwnerRefs;
+}
+
+/**
+ * What only the purchase-purpose Read adds to an evaluation (#898): how the final fence replays the context it was
+ * issued for, and whether the candidate's Voucher choices may be carried to Promotion (a Guest's only).
+ */
+export interface CurrentPricingDecisionPurchasePurpose {
+  readonly admitVoucherChoices: boolean;
+  /** The claim and reference of the context this evaluation prices: every Price Group question is asked of its holder. */
+  readonly contextRequest: VerifyPurchasePurposeContextRequest;
+  /** TAX's GROSS basis of exactly this candidate, carried opaquely to Promotion; absent when the candidate holds none. */
+  readonly grossBasis?: PricingGrossBasisEvidence | undefined;
+  readonly replay: PurchasePurposeContextReplayService;
 }
 
 export interface CurrentPricingDecisionTrustedScope {
@@ -97,6 +120,7 @@ export interface CurrentPricingDecisionTrustedScope {
    */
   readonly candidateRef?: string | undefined;
   readonly purchaseContextEvidence: CurrentPricingDecisionSubjectAuthorityEvidence;
+  readonly purchasePurpose?: CurrentPricingDecisionPurchasePurpose;
   /**
    * When the caller asked for the first attempt, if it asked for several purchases at once. Their owner evidence then
    * answers one request. A repeated attempt, and a purchase asked for alone, is requested when it starts.
@@ -143,6 +167,11 @@ export interface CurrentPricingDecisionResolvedEvaluation {
 export interface CurrentPricingDecisionNonResolvedEvaluation {
   readonly kind: 'NON_RESOLVED';
   readonly outcome: Exclude<PricingDecisionOutcome, { readonly outcome: 'PRICE_RESOLVED' }>;
+  /**
+   * Additive (#1957): the Promotion owner knowingly refused a held Voucher choice. The frozen customer outcome
+   * stays indeterminate; this says the refusal is known and not retryable, with the owner's code.
+   */
+  readonly promotionRejection?: PricingPromotionRejection;
 }
 
 export type CurrentPricingDecisionEvaluationResult =
@@ -307,7 +336,11 @@ type PublishResolvedForScope = (
 
 const nonResolvedEvaluation = (
   outcome: Exclude<PricingDecisionOutcome, { readonly outcome: 'PRICE_RESOLVED' }>,
-): CurrentPricingDecisionNonResolvedEvaluation => ({ kind: 'NON_RESOLVED', outcome });
+  promotionRejection?: PricingPromotionRejection,
+): CurrentPricingDecisionNonResolvedEvaluation =>
+  promotionRejection === undefined
+    ? { kind: 'NON_RESOLVED', outcome }
+    : { kind: 'NON_RESOLVED', outcome, promotionRejection };
 
 const publishReadyDecision = (
   request: CurrentPricingDecisionReadyPublication,
@@ -474,10 +507,13 @@ export const makeCurrentPricingDecisionEvaluationService = (
               }
               if (whole !== undefined && whole.outcome.outcome === 'PRICING_INDETERMINATE') {
                 return Effect.succeed<CurrentPricingDecisionEvaluationResult>(
-                  nonResolvedEvaluation({
-                    ...whole.outcome,
-                    inabilityEvidence: { ...whole.outcome.inabilityEvidence, attempts: 2 },
-                  }),
+                  nonResolvedEvaluation(
+                    {
+                      ...whole.outcome,
+                      inabilityEvidence: { ...whole.outcome.inabilityEvidence, attempts: 2 },
+                    },
+                    whole.promotionRejection,
+                  ),
                 );
               }
             }
@@ -492,6 +528,7 @@ export const makeCurrentPricingDecisionEvaluationService = (
                       retained.size,
                       retainedOwnerRefs(mostRecent),
                     ),
+                    mostRecent.promotionRejection,
                   ),
                 );
           },
@@ -653,14 +690,40 @@ type ScopedAlternativesFactory = (
   ...args: Parameters<ScopedFactory>
 ) => Pick<ReturnType<ScopedFactory>, 'prepare' | 'confirmThrough'>;
 
+/** A purchase-purpose evaluation replays its own context, admits its voucher choices and states its gross basis (#898). */
+const withPurchasePurpose = (
+  base: CurrentPricingDecisionEvaluationService,
+): CurrentPricingDecisionEvaluationService => ({
+  evaluate: (request, trustedScope) => {
+    const { purchasePurpose } = trustedScope;
+    if (purchasePurpose === undefined) {
+      return base.evaluate(request, trustedScope);
+    }
+    const replayed = base
+      .evaluate(request, trustedScope)
+      .pipe(
+        Effect.provideService(PurchasePurposeContextReplay, purchasePurpose.replay),
+        Effect.provideService(PurchasePurposeContextClaim, purchasePurpose.contextRequest),
+      );
+    const admitted = purchasePurpose.admitVoucherChoices
+      ? replayed.pipe(Effect.provideService(PricingVoucherChoicesAdmitted, true))
+      : replayed;
+    return purchasePurpose.grossBasis === undefined
+      ? admitted
+      : admitted.pipe(Effect.provideService(PricingGrossBasisEvidenceService, purchasePurpose.grossBasis));
+  },
+});
+
 export const makeCurrentPricingDecisionEvaluationFactory = (
   publishResolved: PublishResolvedForScope,
   makeScoped?: Effect.Success<typeof makeScopedCurrentPricingDecisionEvaluation>,
 ): CurrentPricingDecisionEvaluationFactoryService => ({
   make: (source, scopedPricingGateway, compositionRevision, scope, requirements) =>
-    scopedPricingGateway === undefined || makeScoped === undefined
-      ? makeCurrentPricingDecisionEvaluationService(source, (request) => publishResolved(request, scope))
-      : makeScoped(source, scopedPricingGateway, compositionRevision, scope, requirements).evaluation,
+    withPurchasePurpose(
+      scopedPricingGateway === undefined || makeScoped === undefined
+        ? makeCurrentPricingDecisionEvaluationService(source, (request) => publishResolved(request, scope))
+        : makeScoped(source, scopedPricingGateway, compositionRevision, scope, requirements).evaluation,
+    ),
   makeScoped,
 });
 

@@ -9,6 +9,7 @@ import { TrustedPrincipalContextSchema } from '../../src/actions/principal-conte
 import {
   decodeTrustedPrincipalContext,
   isTrustedSupportRecoveryPrincipalContext,
+  freezeRegisteredGatewayWorkload,
   isTrustedSystemPrincipalContext,
   isVerifiedGatewayPrincipalContext,
   preserveSystemPrincipalContextTrust,
@@ -46,6 +47,59 @@ const transplantProvenance = (source: TrustedPrincipalContext, target: TrustedPr
   expect(descriptor).toBeDefined();
   return Object.defineProperty({ ...target }, property, descriptor ?? {});
 };
+
+it('carries a sealed invitation handoff only for the current claim of a company-scoped worker (#2380)', () => {
+  const base = readVerifiedGatewayWorkload(organizationProcessingReadPrincipal('c'.repeat(64), false));
+  const invitationHandoff = {
+    intentId: '70000000-0000-4000-8000-000000000001',
+    issueActionInvocationId: '70000000-0000-4000-8000-000000000002',
+    proofReference: 'fictional-proof-reference',
+  };
+  const workload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({ ...base, invitationHandoff });
+  const { legalEntityId: _company, ...withoutCompany } = workload;
+  const { claimId: _claim, ...withoutClaim } = workload;
+  for (const refused of [
+    withoutCompany,
+    withoutClaim,
+    { ...workload, sourceMode: 'admission' },
+    { ...workload, invitationHandoff: { ...invitationHandoff, proofReference: '' } },
+  ]) {
+    expect(Schema.is(RegisteredGatewayWorkloadSchema)(refused)).toBe(false);
+  }
+  const trusted = trustVerifiedGatewayPrincipalContext(
+    Schema.decodeSync(TrustedPrincipalContextSchema)({
+      authContextRef: `job:organization-processing:run:${workload.runReference}`,
+      authMethod: 'system',
+      principalId: context.principalId,
+      tenantId: context.tenantId,
+    }),
+    compositionRevision,
+    undefined,
+    undefined,
+    workload,
+  );
+  const sealed = readVerifiedGatewayWorkload(trusted)?.invitationHandoff;
+  expect(sealed).toEqual(invitationHandoff);
+  expect(Object.isFrozen(sealed)).toBe(true);
+  expect(readVerifiedGatewayWorkload({ ...trusted })).toBeUndefined();
+});
+
+it('seals every nested restriction of one workload, not only the first', () => {
+  const base = readVerifiedGatewayWorkload(organizationProcessingReadPrincipal('c'.repeat(64)));
+  const invitationHandoff = {
+    intentId: '70000000-0000-4000-8000-000000000001',
+    issueActionInvocationId: '70000000-0000-4000-8000-000000000002',
+    proofReference: 'fictional-proof-reference',
+  };
+  const decoded = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({ ...base, invitationHandoff });
+  const mutable = { ...decoded, invitationHandoff };
+  const sealed = freezeRegisteredGatewayWorkload(mutable);
+  invitationHandoff.proofReference = 'changed-after-sealing';
+  expect(sealed.invitationHandoff?.proofReference).toBe('fictional-proof-reference');
+  expect(Object.isFrozen(sealed.invitationHandoff)).toBe(true);
+  expect(sealed.organizationProcessingRead).toBeDefined();
+  expect(Object.isFrozen(sealed.organizationProcessingRead)).toBe(true);
+});
 
 it('carries the redeemed assertion only inside the module-private provenance store', () => {
   const trusted = trustVerifiedGatewayPrincipalContext(context, compositionRevision, {

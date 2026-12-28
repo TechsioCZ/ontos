@@ -30,6 +30,8 @@ const request = Schema.decodeUnknownSync(QuantityPreparationRequestSchema)({
   items: [{ amount: '2.537', purpose: 'PURCHASE_ACCEPTANCE', selection }],
 });
 
+const mustNotRead = () => Effect.die('must not read');
+
 describe('Catalog governed Quantity preparation', () => {
   it.effect('returns the purpose-scoped Catalog handoff without claiming a commercial verdict', () =>
     Effect.gen(function* preparesHandoff() {
@@ -87,9 +89,7 @@ describe('Catalog governed Quantity preparation', () => {
 
   it.effect('rejects a foreign Product before owner-local persistence', () =>
     Effect.gen(function* rejectsForeignProduct() {
-      const services = {
-        prepareTogether: () => Effect.die('must not read'),
-      };
+      const services = { prepareTogether: mustNotRead };
       const failure = yield* readQuantityPreparation(request, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', services).pipe(
         Effect.flip,
       );

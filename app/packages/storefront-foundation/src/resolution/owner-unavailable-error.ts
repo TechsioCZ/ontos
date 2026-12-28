@@ -8,4 +8,5 @@ export class OwnerUnavailableError extends Schema.TaggedError<OwnerUnavailableEr
   ...ownerEvidenceFields,
   cause: Schema.optionalKey(RedactedCauseSchema),
   reason: Schema.String,
+  retryAfterSeconds: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
 }) {}

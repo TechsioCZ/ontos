@@ -192,7 +192,10 @@ export const makeSymmyC14PolicyFixture = Effect.fn('SymmyC14Policy.makeFixture')
   yield* bindPrincipal(admin, integration, 'api_key', key.providerKeyId);
   yield* key.acknowledgeBinding;
   // Each calling owner's own module key, provisioned by the platform for its module principal as on every environment.
-  const symmyModuleKey = (yield* shell.provisionRelaySource()).secret;
+  const moduleKey = yield* shell.provisionRelaySource();
+  assert.isTrue(moduleKey.principalId !== issuer.principalId);
+  assert.isTrue(moduleKey.providerKeyId !== key.providerKeyId);
+  const symmyModuleKey = moduleKey.secret;
   const moduleKeys = new Map<string, Redacted.Redacted>([[symmyApp, symmyModuleKey]]);
   if (owner === 'assortment') {
     for (const appId of assortmentCallingOwners) {

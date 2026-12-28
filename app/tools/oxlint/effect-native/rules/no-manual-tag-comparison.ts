@@ -183,16 +183,16 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    ignoreTests: record.ignoreTests === true,
-    includeErrorCombinators: record.includeErrorCombinators !== false,
-    includeIndirectTags: record.includeIndirectTags !== false,
-    includeMembershipProbes: record.includeMembershipProbes !== false,
-    adtTags: stringArray(record.adtTags, DEFAULT_ADT_TAGS),
-    allowTags: stringArray(record.allowTags, []),
-    requireEffectImport: record.requireEffectImport === true,
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    ignoreTests: record['ignoreTests'] === true,
+    includeErrorCombinators: record['includeErrorCombinators'] !== false,
+    includeIndirectTags: record['includeIndirectTags'] !== false,
+    includeMembershipProbes: record['includeMembershipProbes'] !== false,
+    adtTags: stringArray(record['adtTags'], DEFAULT_ADT_TAGS),
+    allowTags: stringArray(record['allowTags'], []),
+    requireEffectImport: record['requireEffectImport'] === true,
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
   };
 }
 

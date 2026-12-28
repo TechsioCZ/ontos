@@ -34,8 +34,8 @@ export interface OwnerRuntimeConfiguration {
   readonly credentialVariables: readonly string[];
   readonly operatorValues: readonly OperatorValue[];
   /**
-   * Secrets only the unit's request service reads, so no worker of the unit is given them. Named like
-   * `credentialVariables`.
+   * What only the unit's request service reads, so no worker of the unit is given it: its secrets, and settings no
+   * worker acts on. Named like `credentialVariables`.
    */
   readonly requestServiceCredentialVariables?: readonly string[];
   readonly unitId: string;
@@ -62,7 +62,9 @@ const STOREFRONT_API_UNIT = 'commerce-storefront-api';
 const CONTENT_UNIT = 'content';
 const CHANNEL_PUBLICATION_UNIT = 'channel-publication';
 const DELIVERY_UNIT = 'delivery';
+const PROMOTION_UNIT = 'promotion';
 const SYMMY_INTEGRATION_UNIT = 'symmy-integration';
+const TAX_UNIT = 'tax';
 
 /** An owner API the Cloudflare Worker calls by URL on the owner's custom domain. */
 const byUrl = (unitId: string, variable: string): OwnerApiDependency => ({ edge: 'custom-domain', unitId, variable });
@@ -96,6 +98,9 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
       'ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS',
     ],
     operatorValues: [],
+    // ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED is not a secret: the public provider webhook is mounted only for
+    // exactly `true` (AD-10). Unset, or a `${...}` nothing resolved, it stays off, which is the reviewed default.
+    requestServiceCredentialVariables: ['ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOK_ENABLED'],
     unitId: COMMUNICATIONS_UNIT,
   },
   {
@@ -200,6 +205,7 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
       'COMMERCE_INVITATION_PROOF_SEAL_KEY',
       'COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY',
       'COMMERCE_PORTAL_AUTH_EMAIL_ROUTE',
+      'COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID',
       'ONTOS_PURCHASING_CONTEXT_KEY',
       'ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES',
       'ONTOS_COMMERCE_INVITATION_COMPANY_NAMES',
@@ -209,8 +215,11 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // verification route grants nobody.
     // ONTOS_GUEST_SESSION_LIFETIME is how long an issued Guest session stays Current, for example `24 hours`; there is no
     // default and without it no Guest session is issued.
+    // ONTOS_CUSTOMER_CONTEXT_CUSTOMER_CONFIGURATIONS names the one Inventory Customer Configuration of each Tenant the
+    // Inventory-qualified context asks Inventory about; a Tenant without it gets no positive slice.
     operatorValues: [
       reference('COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS'),
+      reference('ONTOS_CUSTOMER_CONTEXT_CUSTOMER_CONFIGURATIONS'),
       reference('ONTOS_GUEST_SESSION_LIFETIME'),
     ],
     unitId: CUSTOMER_CONTEXT_UNIT,
@@ -266,13 +275,32 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // data with no default: without it no rule can be recorded. Only the upsert Action reads it.
     credentialVariables: ['ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES', 'ONTOS_PRIVACY_RETENTION_RULE_APPROVALS'],
     operatorValues: [],
+    // ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS is the Privacy owner's JSON array of exact source-processing contexts,
+    // read by the source-processing Read alone. Only an absent variable or an unresolved reference names no
+    // context. A malformed document, including a blank value or one invalid entry, makes that Read unavailable.
+    requestServiceCredentialVariables: ['ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS'],
     unitId: PRIVACY_UNIT,
+  },
+  {
+    // Promotion verifies the purchase-purpose context and the gross basis it was handed (E29 #1957).
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    operatorValues: [],
+    unitId: PROMOTION_UNIT,
   },
   {
     apiDependencies: [shellGateway],
     credentialVariables: [],
     operatorValues: [],
     unitId: SYMMY_INTEGRATION_UNIT,
+  },
+  {
+    // TAX verifies the purchase-purpose context and states the gross basis of a candidate (E29 #898).
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    operatorValues: [],
+    requestServiceCredentialVariables: ['ONTOS_TAX_BUYER_VAT_STATUS_SOURCES'],
+    unitId: TAX_UNIT,
   },
 ];
 

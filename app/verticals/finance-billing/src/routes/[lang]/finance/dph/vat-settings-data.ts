@@ -3,7 +3,7 @@ import { GATEWAY_MODULE_NOT_INSTALLED_TYPE } from '@app/shared-contracts';
 import { czVatClassificationCodes } from '@app/shared-contracts/cz-vat-classifications';
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
 import { definePageData } from '@app/shared-contracts/page-data';
-import type { TaxRuleRef } from '@app/tax/resources/tax-rule';
+import type { TaxRuleRef } from '@app/tax-contracts/resources/tax-rule';
 import { DateTime, Effect, Match, Result } from 'effect';
 import { pragueDayStart } from '../../../../../shared/domain/line-vat.ts';
 import { browserCrypto } from '../../../../api/browser-crypto.ts';

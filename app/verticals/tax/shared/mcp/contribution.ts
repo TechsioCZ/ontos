@@ -29,6 +29,8 @@ export const taxMcpContribution = defineOntosMcpContribution({
       },
       title: { cs: 'Naplánovat změnu sazby DPH', en: 'Schedule a VAT rate change' },
     },
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'declare-buyer-vat-status': OntosMcpHidden,
     'declare-seller-vat-regime': {
       description: {
         cs: 'Nastaví režim DPH firmy (VAT_PAYER = plátce, NON_PAYER = neplátce) od zvoleného data. expectedCurrentRevision je headRevision z režimu DPH firmy k datu (0 = zatím nic nastaveno).',
@@ -48,6 +50,8 @@ export const taxMcpContribution = defineOntosMcpContribution({
       genericOnly: true,
       title: { cs: 'Uzavřít daň objednávky', en: 'Finalize order tax' },
     },
+    // Introduced by main #2447; hidden until its agent tool text is designed.
+    'import-buyer-vat-status': OntosMcpHidden,
     'import-seller-vat-regime-declarations': {
       genericOnly: true,
       title: { cs: 'Importovat režimy DPH firem', en: 'Import company VAT regimes' },
@@ -65,7 +69,8 @@ export const taxMcpContribution = defineOntosMcpContribution({
     en: 'Tax and VAT',
   },
   reads: {
-    'public-gross-price': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'admit-purchase-candidate': OntosMcpHidden,
     // Introduced by main for search: an owner-to-owner, workload or staff list read, never a general agent tool.
     'applicable-tax-rule-set': {
       description: {
@@ -79,6 +84,15 @@ export const taxMcpContribution = defineOntosMcpContribution({
       title: { cs: 'Konečná daň objednávky', en: 'Final order tax' },
     },
     'list-tax-rules': OntosMcpHidden,
+    'public-gross-price': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'purchase-purpose-gross-basis': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'purchase-purpose-gross-basis-verification': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'purchase-purpose-tax': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'purchase-purpose-tax-verification': OntosMcpHidden,
     'seller-vat-regime-at-instant': {
       description: {
         cs: 'Režim DPH firmy k zadanému okamžiku (instant) a headRevision pro jeho změnu.',

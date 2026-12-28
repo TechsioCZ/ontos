@@ -147,17 +147,17 @@ function statusRange(value: unknown, fallback: readonly [number, number]): reado
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    includeTests: record.includeTests === true,
-    allowPaths: stringArray(record.allowPaths, DEFAULT_ALLOW_PATHS),
-    statusRange: statusRange(record.statusRange, DEFAULT_STATUS_RANGE),
-    schemaNamespaces: stringArray(record.schemaNamespaces, DEFAULT_SCHEMA_NAMESPACES),
-    tagSuffixes: stringArray(record.tagSuffixes, DEFAULT_TAG_SUFFIXES),
-    messageKeys: stringArray(record.messageKeys, DEFAULT_MESSAGE_KEYS),
-    errorIdentifier: compile(record.errorIdentifierPattern, DEFAULT_ERROR_IDENTIFIER_PATTERN, 'iu'),
-    reportTagOnlyLiterals: record.reportTagOnlyLiterals !== false,
-    reportRawDriverMessages: record.reportRawDriverMessages !== false,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    includeTests: record['includeTests'] === true,
+    allowPaths: stringArray(record['allowPaths'], DEFAULT_ALLOW_PATHS),
+    statusRange: statusRange(record['statusRange'], DEFAULT_STATUS_RANGE),
+    schemaNamespaces: stringArray(record['schemaNamespaces'], DEFAULT_SCHEMA_NAMESPACES),
+    tagSuffixes: stringArray(record['tagSuffixes'], DEFAULT_TAG_SUFFIXES),
+    messageKeys: stringArray(record['messageKeys'], DEFAULT_MESSAGE_KEYS),
+    errorIdentifier: compile(record['errorIdentifierPattern'], DEFAULT_ERROR_IDENTIFIER_PATTERN, 'iu'),
+    reportTagOnlyLiterals: record['reportTagOnlyLiterals'] !== false,
+    reportRawDriverMessages: record['reportRawDriverMessages'] !== false,
   };
 }
 

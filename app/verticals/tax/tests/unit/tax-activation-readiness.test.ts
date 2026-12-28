@@ -7,7 +7,7 @@ import {
   TaxActivationReadySchema,
 } from '../../shared/domain/tax-activation-contracts.ts';
 import type { TaxActivationEvidence, TaxActivationReadiness } from '../../shared/domain/tax-activation-contracts.ts';
-import { TaxNonSuccessOutcomeSchema } from '../../shared/domain/tax-kernel/tax-non-success-outcome.ts';
+import { TaxNonSuccessOutcomeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-non-success-outcome';
 import { TAX_ACTIVATION_ITEMS, assessTaxActivationReadiness } from '../../src/domain/tax-activation-readiness.ts';
 
 type EvidenceInput = typeof TaxActivationEvidenceSchema.Encoded;

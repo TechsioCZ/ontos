@@ -1,9 +1,20 @@
-import { Clock, Deferred, Duration, Effect, Fiber } from 'effect';
+import { D24Reader } from '@app/storefront-foundation/d24';
+import { Clock, Deferred, Duration, Effect, Fiber, Option } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
+import { FrameworkScripts } from '../../src/bff/framework-scripts.ts';
 import { decideWithin } from '../../src/bff/storefront-guard.ts';
-import { alternateHost, hiddenProductId, hiddenSlug, host, productWorld } from '../support/product-page-world.ts';
+import type { GuardContext } from '../../src/bff/storefront-guard.ts';
+import { serveStorefrontRequest } from '../../src/entry.storefront-backend.ts';
+import {
+  alternateHost,
+  hiddenProductId,
+  hiddenSlug,
+  host,
+  productWorld,
+  variantId,
+} from '../support/product-page-world.ts';
 import type { ProductWorldOptions } from '../support/product-page-world.ts';
 
 const BUDGET = 40;
@@ -85,7 +96,56 @@ it.effect('puts no API address, credential or token into a page or a redirect', 
   }),
 );
 
-const maskedPaths = ['/cs/cs-p/nikdy', `/cs/cs-p/${hiddenSlug}`, '/cs/cs-p/hidden-alias'];
+const maskedPaths = ['/cs/cs-p/nikdy', `/cs/cs-p/${hiddenSlug}`, '/cs/cs-p/hidden-alias'] as const;
+
+/** Charge the time of the authenticated read before the guard receives its prepared answer. */
+const timedEntry = (path: string, readMillis: number, addressOutage = false) =>
+  Effect.gen(function* timed() {
+    const clock = yield* TestClock.testClockWith(Effect.succeed);
+    const floorMillis = 300;
+    const world = productWorld({ addressOutage, floorMillis });
+    const raw = new Request(`https://${host}${path}`, { headers: { host } });
+    const context: GuardContext = { get: () => {}, req: { raw }, res: new Response(), set: () => {} };
+    const [elapsed, answer] = yield* serveStorefrontRequest(context, () => Promise.resolve()).pipe(
+      Effect.updateService(D24Reader, (reader) => ({
+        ...reader,
+        read: (input) => clock.adjust(Duration.millis(readMillis)).pipe(Effect.andThen(reader.read(input))),
+      })),
+      Effect.provide(world.server),
+      Effect.provide(FrameworkScripts.layer),
+      // Advance the masking sleep immediately. Leave the longer request timeouts pending.
+      Effect.provideService(Clock.Clock, {
+        ...clock,
+        sleep: (duration) =>
+          Duration.toMillis(duration) <= floorMillis
+            ? clock.adjust(Duration.max(duration, Duration.zero))
+            : clock.sleep(duration),
+      }),
+      Effect.timed,
+    );
+    expect(world.reads()).toHaveLength(1);
+    const response = Option.getOrThrow(answer);
+    expect(response.headers.has('location')).toBe(false);
+    return { elapsed: Duration.toMillis(elapsed), response: yield* bytesOf(response) };
+  });
+
+it.effect.each([variantId, 'nope'])('includes the disclosure read in the 404 floor for variant=%s', (value) =>
+  Effect.gen(function* mask() {
+    const [unknown, hidden, alias] = maskedPaths;
+    const query = `?variant=${value}`;
+    const absent = yield* timedEntry(unknown + query, 20);
+    const stored = yield* timedEntry(hidden + query, 180);
+    const moved = yield* timedEntry(alias + query, 230);
+    expect([absent.elapsed, stored.elapsed, moved.elapsed]).toEqual([300, 300, 300]);
+    expect(absent.response.status).toBe(404);
+    expect(stored.response).toEqual(absent.response);
+    expect(moved.response).toEqual(absent.response);
+    expect((yield* timedEntry(hidden + query, 350)).elapsed).toBe(350);
+    for (const path of [unknown, hidden]) {
+      expect(yield* timedEntry(path + query, 20, true)).toMatchObject({ elapsed: 20, response: { status: 503 } });
+    }
+  }),
+);
 
 it.effect('holds missing, hidden and alias-to-hidden answers to the same floor and makes the same API reads', () =>
   Effect.gen(function* masked() {

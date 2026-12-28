@@ -1,6 +1,6 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
-import { Context, DateTime, Effect, Schema } from 'effect';
+import { Context, DateTime, Effect, Option, Schema } from 'effect';
 import { assortmentMeaningFingerprint } from './policy-administration.service.ts';
 import {
   AssortmentCandidateSchema,
@@ -176,27 +176,60 @@ const replayConflict = () =>
     reason: 'Confirmation action invocation was already used with a different payload or actor',
   });
 
+const confirmationColumns = {
+  actionInvocationId: commitmentConfirmations.actionInvocationId,
+  actorPrincipalId: commitmentConfirmations.actorPrincipalId,
+  attemptModuleId: commitmentConfirmations.attemptModuleId,
+  attemptResourceId: commitmentConfirmations.attemptResourceId,
+  attemptResourceType: commitmentConfirmations.attemptResourceType,
+  candidateJson: commitmentConfirmations.candidateJson,
+  commitmentConfirmationId: commitmentConfirmations.commitmentConfirmationId,
+  constituentJson: commitmentConfirmations.constituentJson,
+  decisionEvidenceJson: commitmentConfirmations.decisionEvidenceJson,
+  expiresAt: commitmentConfirmations.expiresAt,
+  issuedAt: commitmentConfirmations.issuedAt,
+  legalEntityId: commitmentConfirmations.legalEntityId,
+  prospectiveMeaningJson: commitmentConfirmations.prospectiveMeaningJson,
+  tenantId: commitmentConfirmations.tenantId,
+};
+
+const ConfirmationIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('AssortmentConfirmationId'));
+
+export const confirmationLookupForScope = (transaction: ScopedTransaction, scope: OperationalScope) =>
+  Effect.fn('AssortmentCommitmentConfirmationRepository.lookup')(function* lookup(
+    reference: AssortmentCommitmentConfirmationResult['confirmationRef'],
+  ) {
+    const { legalEntityId, tenantId } = scope;
+    if (
+      legalEntityId === undefined ||
+      reference.tenantId !== tenantId ||
+      !Schema.is(ConfirmationIdSchema)(reference.resourceId)
+    ) {
+      return Option.none<AssortmentCommitmentConfirmationResult>();
+    }
+    const [row] = yield* transaction
+      .select(confirmationColumns)
+      .from(commitmentConfirmations)
+      .where(
+        and(
+          eq(commitmentConfirmations.tenantId, tenantId),
+          eq(commitmentConfirmations.legalEntityId, legalEntityId),
+          eq(commitmentConfirmations.commitmentConfirmationId, reference.resourceId),
+        ),
+      )
+      .limit(1)
+      .pipe(Effect.mapError(unavailable));
+    return row === undefined
+      ? Option.none<AssortmentCommitmentConfirmationResult>()
+      : Option.some(yield* decodeConfirmationRow(row));
+  });
+
 const persistencePortForTransaction = (
   transaction: ScopedTransaction,
 ): AssortmentCommitmentConfirmationPersistencePort => ({
   findByInvocation: ({ actionInvocationId, legalEntityId, tenantId }) =>
     transaction
-      .select({
-        actionInvocationId: commitmentConfirmations.actionInvocationId,
-        actorPrincipalId: commitmentConfirmations.actorPrincipalId,
-        attemptModuleId: commitmentConfirmations.attemptModuleId,
-        attemptResourceId: commitmentConfirmations.attemptResourceId,
-        attemptResourceType: commitmentConfirmations.attemptResourceType,
-        candidateJson: commitmentConfirmations.candidateJson,
-        commitmentConfirmationId: commitmentConfirmations.commitmentConfirmationId,
-        constituentJson: commitmentConfirmations.constituentJson,
-        decisionEvidenceJson: commitmentConfirmations.decisionEvidenceJson,
-        expiresAt: commitmentConfirmations.expiresAt,
-        issuedAt: commitmentConfirmations.issuedAt,
-        legalEntityId: commitmentConfirmations.legalEntityId,
-        prospectiveMeaningJson: commitmentConfirmations.prospectiveMeaningJson,
-        tenantId: commitmentConfirmations.tenantId,
-      })
+      .select(confirmationColumns)
       .from(commitmentConfirmations)
       .where(
         and(

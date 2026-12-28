@@ -22,6 +22,7 @@ import type {
 } from './errors.ts';
 import { computeActionRequestHash } from './canonical-value-hash.ts';
 import { ActionRepository } from './repository.ts';
+import { requestIdentityOf } from './request-identity.ts';
 import type { ActionInvocationScopeExecutor } from './repository.ts';
 import {
   actionReplayPayload,
@@ -150,7 +151,10 @@ export const actionCommitLookup = Effect.gen(function* makeActionCommitLookup() 
         try: () =>
           computeActionRequestHash({
             actionKey: action.actionKey,
-            normalizedPayload: actionReplayPayload(normalizedPayload, action.responseConstraintKey),
+            normalizedPayload: actionReplayPayload(
+              requestIdentityOf(action.payloadSchema, normalizedPayload),
+              action.responseConstraintKey,
+            ),
             owningModuleKey: action.owningModuleKey,
             principal: trusted,
             schemaVersion: action.schemaVersion,
@@ -213,7 +217,10 @@ export interface ActionChangeCommitReadServices {
 
 /** The service factory of that Read. */
 export const actionChangeCommitReadServices = () =>
-  Effect.map(Effect.serviceOption(ActionCommitLookup), (lookup): ActionChangeCommitReadServices => ({ lookup }));
+  ActionCommitLookup.pipe(
+    Effect.serviceOption,
+    Effect.map((lookup): ActionChangeCommitReadServices => ({ lookup })),
+  );
 
 const unreadableCommit = () =>
   new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'The change state cannot be read now' });

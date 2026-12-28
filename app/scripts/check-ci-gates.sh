@@ -26,7 +26,8 @@ jq -e '
   ($proof.result == "success" or $proof.result == "skipped") and
   $plan.result == "success" and
   (($expected | keys | sort) == ($gates | sort)) and
-  (($needs | keys | sort) == (["queue-proof", "ci-plan", "storefront-build"] + [$planned[][0]] + $gates | sort)) and
+  (($needs | keys | sort) == (["queue-proof", "ci-plan", "storefront-build", "whole-repo-typecheck"] + [$planned[][0]] + $gates | sort)) and
+  $needs["whole-repo-typecheck"].result == $expected["format-and-lint"] and
   $needs["storefront-build"].result == $expected["workspace-gate"] and
   all($planned[]; . as [$job, $output] |
     ($plan.outputs[$output] | fromjson) as $rows |

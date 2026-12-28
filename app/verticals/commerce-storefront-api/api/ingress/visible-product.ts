@@ -86,6 +86,8 @@ interface ProductQuestion {
 export const discloseProduct = Effect.fn('StorefrontProduct.disclose')(function* disclose(
   channel: StorefrontChannelRequestContext,
   { locale, marketId, productId, purchase }: ProductQuestion,
+  // Localized addresses already report a crossed owner reply as unavailable authorization evidence.
+  mismatch: 'PRODUCT_DATA_UNAVAILABLE' | 'AUTHORIZATION_UNAVAILABLE' = 'PRODUCT_DATA_UNAVAILABLE',
 ) {
   const visibilityPayload = yield* ownerRequest(
     channel,
@@ -110,14 +112,21 @@ export const discloseProduct = Effect.fn('StorefrontProduct.disclose')(function*
   if (visibility.channel !== channel.channel) {
     return yield* channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' });
   }
+  if (marketId !== undefined && visibility.marketId !== marketId) {
+    return yield* channel.refuse({ code: mismatch });
+  }
   const detail = Effect.gen(function* readDisclosedDetail() {
     const payload = yield* ownerRequest(channel, CustomerProductDetailRequestSchema, { locale, productId });
     const [catalog, catalogOptions] = ownerCall(yield* catalogCredential(channel));
-    return yield* callStorefrontOwner(
+    const product = yield* callStorefrontOwner(
       channel,
       executeCustomerProductDetailWithAuthorization(payload, catalog, channel.correlationId, catalogOptions),
       mapCatalogProductDetailFailure,
     );
+    if (product.productId !== productId || product.locale !== locale) {
+      return yield* channel.refuse({ code: mismatch });
+    }
+    return product;
   });
   return { detail, marketId: visibility.marketId, purchaseEligibility: visibility.purchase };
 });
@@ -125,7 +134,8 @@ export const discloseProduct = Effect.fn('StorefrontProduct.disclose')(function*
 export const readVisibleProduct = Effect.fn('StorefrontProduct.readVisible')(function* readVisible(
   channel: StorefrontChannelRequestContext,
   question: ProductQuestion,
+  mismatch?: 'PRODUCT_DATA_UNAVAILABLE' | 'AUTHORIZATION_UNAVAILABLE',
 ) {
-  const { detail, marketId, purchaseEligibility } = yield* discloseProduct(channel, question);
+  const { detail, marketId, purchaseEligibility } = yield* discloseProduct(channel, question, mismatch);
   return { marketId, product: yield* detail, purchaseEligibility };
 });

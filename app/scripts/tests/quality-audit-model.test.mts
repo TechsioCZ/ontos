@@ -1979,7 +1979,7 @@ it.live(
     const root = yield* fixture();
     const child = 'verticals/compiler';
     const consumerPath = path.join(root, auditConsumersFile);
-    const build = 'ultramodern-create ultramodern typecheck --build tsconfig.json';
+    const build = 'ultramodern-create ultramodern typecheck --build tsconfig.json --incremental';
     const typecheck = 'ultramodern-create ultramodern typecheck --project tsconfig.json';
     const compilerDependencies = {
       '@effect/tsgo': workspacePackage.devDependencies['@effect/tsgo'],

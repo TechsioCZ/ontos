@@ -121,7 +121,9 @@ export type GatewayReconciliationDebtRow = typeof GatewayReconciliationDebtRowSc
 
 /** Redirect state of a customer-facing collection. The redirect URL appears only after acknowledgement (#1156). */
 export const GatewayCustomerActionViewSchema = Schema.Struct({
+  expiresAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   redirectUrl: Schema.optionalKey(GatewayHttpsUrlSchema),
+  startsAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   status: Schema.Literals(CUSTOMER_ACTION_STATUSES),
 });
 export type GatewayCustomerActionView = typeof GatewayCustomerActionViewSchema.Type;

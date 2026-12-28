@@ -102,3 +102,48 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+
+  maximum-typecheck:
+    name: Maximum Effect and declaration audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+
+      # Surface every active Effect rule and third-party declarations. Broken or incomplete runs still fail.
+      - name: Measure the maximum whole-repository audit
+        id: measure
+        run: |
+          output=.codex/reports/typecheck-maximum
+          mkdir -p "$output"
+          /usr/bin/time -f 'Wall: %e s · Maximum process RSS: %M KiB' -o "$output/metrics.txt" \
+            mise exec -- pnpm typecheck:audit
+
+      - name: Publish typecheck measurements and coverage
+        if: ${{ always() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        working-directory: app
+        run: |
+          output=.codex/reports/typecheck-maximum
+          cat "$output/summary.md" "$output/metrics.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload typecheck inventory and full diagnostics
+        if: ${{ always() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: typecheck-maximum-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app/.codex/reports/typecheck-maximum/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7

@@ -463,6 +463,86 @@ const isNativeHandleIdentity = (identity: string | undefined): boolean =>
   ['native-pg-root:PgClient', nativeSqlTag, nativeDrizzleFactory, 'native-effect:Effect'].some(
     (root) => identity === root || identity.startsWith(`${root}.`),
   );
+type SamplerReceiver = Extract<Expression, { type: 'Identifier' }>;
+interface ScopedSamplerPipe {
+  readonly fork: Span;
+  readonly receiver: SamplerReceiver;
+}
+// The sampler may clear inherited metric labels for its scoped fiber. No arbitrary context transform is safe here.
+const clearsSamplerLabels = (
+  environment: NativeSqlProofEnvironment,
+  file: string,
+  update: Extract<Expression, { type: 'CallExpression' }>,
+): boolean => {
+  const identity = (expression: Expression) => nativeIdentity(environment, { expression, file });
+  const [omit] = update.arguments;
+  if (
+    update.optional ||
+    update.arguments.length !== 1 ||
+    identity(update.callee) !== 'native-effect:Effect.updateContext' ||
+    omit?.type !== 'CallExpression' ||
+    omit.optional ||
+    omit.arguments.length !== 1 ||
+    identity(omit.callee) !== 'native-effect:Context.omit'
+  ) {
+    return false;
+  }
+  const [labels] = omit.arguments;
+  return labels?.type === 'MemberExpression' && identity(labels) === 'native-effect:Metric.CurrentMetricAttributes';
+};
+const scopedSamplerPipe = (
+  environment: NativeSqlProofEnvironment,
+  file: string,
+  node: Extract<Expression, { type: 'CallExpression' }>,
+): ScopedSamplerPipe | undefined => {
+  const reference = (expression: Expression) => ({ expression, file });
+  if (node.callee.type === 'MemberExpression' && memberName(node.callee) === 'pipe' && !node.optional) {
+    const receiver = node.callee.object;
+    const [repeat, fork, discard, update] = node.arguments;
+    if (
+      receiver.type === 'Identifier' &&
+      (node.arguments.length === 3 ||
+        (node.arguments.length === 4 &&
+          update?.type === 'CallExpression' &&
+          clearsSamplerLabels(environment, file, update))) &&
+      repeat?.type === 'CallExpression' &&
+      nativeIdentity(environment, reference(repeat.callee)) === 'native-effect:Effect.repeat' &&
+      discard?.type === 'MemberExpression' &&
+      nativeIdentity(environment, reference(discard)) === 'native-effect:Effect.asVoid' &&
+      fork?.type === 'MemberExpression' &&
+      nativeIdentity(environment, reference(fork)) === 'native-effect:Effect.forkScoped'
+    ) {
+      return { fork, receiver };
+    }
+  }
+  return undefined;
+};
+const isFreshSampler = (
+  environment: NativeSqlProofEnvironment,
+  module: NativeSqlProofModule,
+  receiver: SamplerReceiver,
+  identifiers: readonly (Span & { readonly name: string })[],
+): boolean => {
+  // A fresh, unaliased Effect consumes the adapter itself; a foreign or replaced pipe could retain it.
+  const binding = bindingAt(environment, module.file, receiver);
+  return (
+    binding?.kind === 'const' &&
+    binding.init?.type === 'CallExpression' &&
+    !binding.init.optional &&
+    binding.init.arguments.length === 1 &&
+    binding.init.arguments[0]?.type === 'FunctionExpression' &&
+    binding.init.arguments[0].generator &&
+    nativeIdentity(environment, { expression: binding.init.callee, file: module.file }) ===
+      'native-effect:Effect.gen' &&
+    identifiers.every(
+      (id) =>
+        id === receiver ||
+        id === binding.node ||
+        id.name !== receiver.name ||
+        bindingAt(environment, module.file, id) !== binding,
+    )
+  );
+};
 const hasClosedNativeModuleHandles = (
   environment: NativeSqlProofEnvironment,
   module: NativeSqlProofModule,
@@ -474,6 +554,7 @@ const hasClosedNativeModuleHandles = (
   }
   let valid = true;
   const allowed: Span[] = [];
+  const scopedPipes: ScopedSamplerPipe[] = [];
   const identifiers: (Span & { readonly name: string })[] = [];
   const reference = (expression: Expression) => ({ expression, file: module.file });
   const tracked = (expression: Expression) =>
@@ -494,19 +575,14 @@ const hasClosedNativeModuleHandles = (
   new Visitor({
     CallExpression: (node) => {
       const identity = nativeIdentity(environment, reference(node.callee));
-      // The exact reviewed sampler consumes forkScoped as the second pipe step. Every other
-      // handle in the pool configuration still needs its own proof.
-      const [, fork] = node.arguments;
       if (
         module.file === `${environment.coreDatabaseDirectory}${poolConfigurationModule}` &&
-        isReviewedCoreDatabaseModule(module, environment.coreDatabaseDirectory) &&
-        memberName(node.callee) === 'pipe' &&
-        !node.optional &&
-        node.arguments.length === 4 &&
-        fork?.type === 'MemberExpression' &&
-        nativeIdentity(environment, reference(fork)) === 'native-effect:Effect.forkScoped'
+        isReviewedCoreDatabaseModule(module, environment.coreDatabaseDirectory)
       ) {
-        allowed.push(fork);
+        const scopedPipe = scopedSamplerPipe(environment, module.file, node);
+        if (scopedPipe !== undefined) {
+          scopedPipes.push(scopedPipe);
+        }
       }
       const tag = coreClientTag(node);
       if (tag !== undefined) {
@@ -593,6 +669,11 @@ const hasClosedNativeModuleHandles = (
       }
     },
   }).visit(module.program);
+  for (const { fork, receiver } of scopedPipes) {
+    if (isFreshSampler(environment, module, receiver, identifiers)) {
+      allowed.push(fork);
+    }
+  }
   for (const identifier of identifiers) {
     const binding = bindingAt(environment, module.file, identifier);
     const identity =

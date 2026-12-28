@@ -151,20 +151,20 @@ type RuleOptions = Readonly<ReturnType<typeof readOptions>>;
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    joseModules: stringArray(record.joseModules, DEFAULT_JOSE_MODULES),
-    joseMembers: stringArray(record.joseMembers, DEFAULT_JOSE_MEMBERS),
-    nodeCryptoModules: stringArray(record.nodeCryptoModules, DEFAULT_NODE_CRYPTO_MODULES),
-    nodeCryptoMembers: stringArray(record.nodeCryptoMembers, DEFAULT_NODE_CRYPTO_MEMBERS),
-    subtleMembers: stringArray(record.subtleMembers, DEFAULT_SUBTLE_MEMBERS),
-    layerWrappers: stringArray(record.layerWrappers, DEFAULT_LAYER_WRAPPERS),
-    layerBuilderWrappers: stringArray(record.layerBuilderWrappers, DEFAULT_LAYER_BUILDER_WRAPPERS),
-    effectWrappers: stringArray(record.effectWrappers, DEFAULT_EFFECT_WRAPPERS),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
-    includeTests: record.includeTests === true,
-    scanGeneratorTemplates: record.scanGeneratorTemplates !== false,
-    generatorFiles: stringArray(record.generatorFiles, DEFAULT_GENERATOR_FILES),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    joseModules: stringArray(record['joseModules'], DEFAULT_JOSE_MODULES),
+    joseMembers: stringArray(record['joseMembers'], DEFAULT_JOSE_MEMBERS),
+    nodeCryptoModules: stringArray(record['nodeCryptoModules'], DEFAULT_NODE_CRYPTO_MODULES),
+    nodeCryptoMembers: stringArray(record['nodeCryptoMembers'], DEFAULT_NODE_CRYPTO_MEMBERS),
+    subtleMembers: stringArray(record['subtleMembers'], DEFAULT_SUBTLE_MEMBERS),
+    layerWrappers: stringArray(record['layerWrappers'], DEFAULT_LAYER_WRAPPERS),
+    layerBuilderWrappers: stringArray(record['layerBuilderWrappers'], DEFAULT_LAYER_BUILDER_WRAPPERS),
+    effectWrappers: stringArray(record['effectWrappers'], DEFAULT_EFFECT_WRAPPERS),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
+    includeTests: record['includeTests'] === true,
+    scanGeneratorTemplates: record['scanGeneratorTemplates'] !== false,
+    generatorFiles: stringArray(record['generatorFiles'], DEFAULT_GENERATOR_FILES),
   };
 }
 
@@ -579,6 +579,98 @@ export const rule = defineRule({
     };
     const isReferencedBuilder = (name: string | null): boolean =>
       name !== null && moduleNames.has(name) && builderReferenced.has(name);
+    // A cache allocated in a request handler is not shared. Follow only private, single-use
+    // module constants from the cached pipe through its caller to the Layer build.
+    const singleUse = (declaration: ESTree.VariableDeclarator) => {
+      if (
+        declaration.id.type !== 'Identifier' ||
+        declaration.parent?.type !== 'VariableDeclaration' ||
+        declaration.parent.kind !== 'const' ||
+        declaration.parent.parent?.type !== 'Program'
+      )
+        return null;
+      const reads = lookupVariable(context, declaration.id)?.references.filter((ref) => ref.isRead());
+      return reads?.length === 1 ? (reads[0]?.identifier ?? null) : null;
+    };
+    const cachedLayerFactory = (declaration: ESTree.VariableDeclarator): boolean => {
+      const stage = singleUse(declaration);
+      const pipe = stage?.parent;
+      if (
+        pipe?.type !== 'CallExpression' ||
+        pipe.optional ||
+        pipe.callee.type !== 'MemberExpression' ||
+        pipe.callee.optional ||
+        pipe.callee.computed ||
+        memberName(pipe.callee) !== 'pipe' ||
+        pipe.arguments[0] !== stage
+      )
+        return false;
+      const cache = pipe.arguments[1];
+      if (
+        cache?.type !== 'MemberExpression' ||
+        cache.optional ||
+        cache.computed ||
+        memberName(cache) !== 'cached' ||
+        cache.object.type !== 'Identifier' ||
+        !wrappers.effect.has(cache.object.name) ||
+        !resolvesToImport(context, cache.object, true) ||
+        !options.effectWrappers.includes('cached')
+      )
+        return false;
+      const helper = pipe.parent;
+      if (
+        helper?.type !== 'ArrowFunctionExpression' ||
+        helper.body !== pipe ||
+        helper.parent?.type !== 'VariableDeclarator'
+      )
+        return false;
+      const use = singleUse(helper.parent);
+      const call = use?.parent;
+      if (
+        call?.type !== 'CallExpression' ||
+        call.callee !== use ||
+        call.optional ||
+        call.parent?.type !== 'YieldExpression' ||
+        !call.parent.delegate
+      )
+        return false;
+      let owner: ESTree.Node | undefined | null = call.parent;
+      while (owner && !FUNCTION_TYPES.has(owner.type)) owner = owner.parent;
+      if (
+        owner?.type !== 'FunctionExpression' ||
+        !owner.generator ||
+        owner.parent?.type !== 'CallExpression' ||
+        owner.parent.parent?.type !== 'VariableDeclarator'
+      )
+        return false;
+      const constructor = owner.parent.callee;
+      if (
+        constructor.type !== 'CallExpression' ||
+        constructor.callee.type !== 'MemberExpression' ||
+        memberName(constructor.callee) !== 'fn' ||
+        constructor.callee.object.type !== 'Identifier' ||
+        !wrappers.effect.has(constructor.callee.object.name) ||
+        !resolvesToImport(context, constructor.callee.object, true) ||
+        owner.parent.arguments.length !== 1 ||
+        owner.parent.arguments[0] !== owner
+      )
+        return false;
+      const factory = singleUse(owner.parent.parent);
+      const build = factory?.parent;
+      const layer = build?.parent;
+      return (
+        build?.type === 'CallExpression' &&
+        build.callee === factory &&
+        !build.optional &&
+        layer?.type === 'CallExpression' &&
+        layer.arguments[1] === build &&
+        layer.callee.type === 'MemberExpression' &&
+        layer.callee.object.type === 'Identifier' &&
+        wrappers.layer.has(layer.callee.object.name) &&
+        resolvesToImport(context, layer.callee.object, true) &&
+        isBuilderWrapper(layer)
+      );
+    };
     const evaluate = (candidate: Candidate): void => {
       const callee = resolveKeyReference(candidate.target);
       if (callee === null) return;
@@ -587,6 +679,7 @@ export const rule = defineRule({
       let outermostName: string | null = null;
       while (current !== null && current !== undefined) {
         if (isEnclosingWrapper(current)) return;
+        if (current.type === 'VariableDeclarator' && cachedLayerFactory(current)) return;
         if (FUNCTION_TYPES.has(current.type)) sawFunction = true;
         outermostName = enclosingBindingName(current) ?? outermostName;
         current = current.parent;

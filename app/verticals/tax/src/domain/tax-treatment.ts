@@ -1,14 +1,14 @@
 import { Match, Result } from 'effect';
 
 import type { TaxCaseUnsupported, TaxUnsupportedRequirement } from './tax-non-success-outcome.ts';
-import type { TaxTreatmentCategory } from '../../shared/domain/tax-kernel/tax-treatment.ts';
+import type { TaxTreatmentCategory } from '@app/tax-contracts/domain/tax-kernel/tax-treatment';
 
 export {
   SellerNotVatPayerTreatmentSchema,
   TaxRatePercentSchema,
   TaxableTreatmentSchema,
-} from '../../shared/domain/tax-kernel/tax-treatment.ts';
-export type { TaxDecisionTreatment, TaxTreatmentCategory } from '../../shared/domain/tax-kernel/tax-treatment.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-treatment';
+export type { TaxDecisionTreatment, TaxTreatmentCategory } from '@app/tax-contracts/domain/tax-kernel/tax-treatment';
 
 /** Launch-activated treatment categories (#918 F2-F3, #939 J). */
 export type LaunchActivatedTaxTreatmentCategory = Extract<TaxTreatmentCategory, 'TAXABLE'>;

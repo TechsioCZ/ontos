@@ -185,13 +185,17 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    brandHelpers: stringArray(record.brandHelpers, DEFAULT_BRAND_HELPERS),
-    identifierKeyPattern: stringOption(record.identifierKeyPattern, DEFAULT_KEY_PATTERN, false),
-    identifierSchemaNamePattern: stringOption(record.identifierSchemaNamePattern, DEFAULT_SCHEMA_NAME_PATTERN, false),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    ignoreTests: record.ignoreTests === true,
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
+    brandHelpers: stringArray(record['brandHelpers'], DEFAULT_BRAND_HELPERS),
+    identifierKeyPattern: stringOption(record['identifierKeyPattern'], DEFAULT_KEY_PATTERN, false),
+    identifierSchemaNamePattern: stringOption(
+      record['identifierSchemaNamePattern'],
+      DEFAULT_SCHEMA_NAME_PATTERN,
+      false,
+    ),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    ignoreTests: record['ignoreTests'] === true,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
   };
 }
 

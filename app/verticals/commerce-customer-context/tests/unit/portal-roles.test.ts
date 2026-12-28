@@ -96,6 +96,7 @@ describe('Commerce portal roles', () => {
       ...protectedCapabilities,
       'commerce.customer-context.customer-change-commit.read',
       'commerce.customer-context.issue-storefront-discovery-proof.read',
+      'commerce.customer-context.issue-purchase-purpose-context.read',
       'commerce.customer-context.portal-counterparty-subjects.read',
     ]);
     expect(counterpartyPermissionByOperation.has('commerce.customer-context.api.portal-counterparty-subjects')).toBe(
@@ -118,6 +119,12 @@ describe('Commerce portal roles', () => {
       ).toEqual(['run']);
     }
     expect(COUNTERPARTY_INVITEE_PORTAL_ROLE.capabilities).not.toContain(capability);
+  });
+
+  it("opens the customer's own purchase-purpose context issue to a Retail customer and a Buyer: the edge asks it with their own credential before the Cart", () => {
+    for (const role of [RETAIL_CUSTOMER_PORTAL_ROLE, COUNTERPARTY_CUSTOMER_PORTAL_ROLE]) {
+      expect(role.capabilities, role.key).toContain('commerce.customer-context.issue-purchase-purpose-context.read');
+    }
   });
 
   it('never gives a Retail customer an administrative capability', () => {

@@ -2,43 +2,76 @@
 // @ontos-deployment-app-id tax
 // @ontos-module-id commerce.tax
 import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner-api';
-import { defineOntosModuleManifest } from '@app/core-runtime';
+import { defineOntosModuleManifest, ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { taxEvidenceReadPermission } from './shared/permissions/tax-evidence-read.ts';
 import { taxGovernedReadPermission } from './shared/permissions/tax-governed-read.ts';
 import { taxRuleManagePermission } from './shared/permissions/tax-rule-manage.ts';
+import { sellerVatRegimeDeclarationResourceDescriptor } from './shared/resources/seller-vat-regime-declaration.ts';
+import { taxRuleResourceDescriptor } from './shared/resources/tax-rule.ts';
+import { taxRuleRevisionResourceDescriptor } from './shared/resources/tax-rule-revision.ts';
 // <generated-module-manifest-imports>
+import { AdmitPurchaseCandidateApi } from '@app/tax-contracts/admit-purchase-candidate';
+import { admitPurchaseCandidateRead } from './src/api/admit-purchase-candidate.read.ts';
 import { ApplicableTaxRuleSetApi } from './shared/apis/applicable-tax-rule-set.ts';
+import { buyerVatStatusDeclarationResourceDescriptor } from './shared/resources/buyer-vat-status-declaration.ts';
 import { correctTaxRuleRevisionAction } from './src/actions/correct-tax-rule-revision.action.ts';
 import { createTaxRuleAction } from './src/actions/create-tax-rule.action.ts';
 import { createTaxRuleRevisionAction } from './src/actions/create-tax-rule-revision.action.ts';
+import { declareBuyerVatStatusAction } from './src/actions/declare-buyer-vat-status.action.ts';
 import { declareSellerVatRegimeAction } from './src/actions/declare-seller-vat-regime.action.ts';
 import { endTaxRuleRevisionAction } from './src/actions/end-tax-rule-revision.action.ts';
 import { finalizeOrderTaxAction } from './src/actions/finalize-order-tax.action.ts';
 import { FinalOrderTaxApi } from './shared/apis/final-order-tax.ts';
+import { importBuyerVatStatusAction } from './src/actions/import-buyer-vat-status.action.ts';
 import { importSellerVatRegimeDeclarationsAction } from './src/actions/import-seller-vat-regime-declarations.action.ts';
+import { ImportBuyerVatStatusActionApi } from './shared/apis/import-buyer-vat-status-action.ts';
 import { ImportSellerVatRegimeDeclarationsActionApi } from './shared/apis/import-seller-vat-regime-declarations-action.ts';
 import { ListTaxRulesApi } from './shared/apis/list-tax-rules.ts';
 import { listTaxRulesRead } from './src/api/list-tax-rules.read.ts';
 import { orderTaxFinalizationResourceDescriptor } from './shared/resources/order-tax-finalization.ts';
 import { PublicGrossPriceApi } from '@app/tax-contracts/public-gross-price';
 import { publicGrossPriceRead } from './src/api/public-gross-price.read.ts';
+import { PurchasePurposeGrossBasisApi } from '@app/tax-contracts/purchase-purpose-gross-basis';
+import { purchasePurposeGrossBasisRead } from './src/api/purchase-purpose-gross-basis.read.ts';
+import { PurchasePurposeGrossBasisVerificationApi } from '@app/tax-contracts/purchase-purpose-gross-basis-verification';
+import { purchasePurposeGrossBasisVerificationRead } from './src/api/purchase-purpose-gross-basis-verification.read.ts';
+import { PurchasePurposeTaxApi } from '@app/tax-contracts/purchase-purpose-tax';
+import { purchasePurposeTaxRead } from './src/api/purchase-purpose-tax.read.ts';
+import { PurchasePurposeTaxVerificationApi } from '@app/tax-contracts/purchase-purpose-tax-verification';
+import { purchasePurposeTaxVerificationRead } from './src/api/purchase-purpose-tax-verification.read.ts';
 import { SellerVatRegimeAtInstantApi } from './shared/apis/seller-vat-regime-at-instant.ts';
-import { sellerVatRegimeDeclarationResourceDescriptor } from './shared/resources/seller-vat-regime-declaration.ts';
 import { SellerVatRegimeHistoryApi } from './shared/apis/seller-vat-regime-history.ts';
 import { TaxCorrectionPreviewApi } from './shared/apis/tax-correction-preview.ts';
 import { TaxEvaluationApi } from './shared/apis/tax-evaluation.ts';
 import { TaxMaterialityComparisonApi } from './shared/apis/tax-materiality-comparison.ts';
 import { TaxPrivacyOwnerCoverageApi } from './shared/apis/tax-privacy-owner-coverage.ts';
 import { TaxRuleHistoryApi } from './shared/apis/tax-rule-history.ts';
-import { taxRuleResourceDescriptor } from './shared/resources/tax-rule.ts';
-import { taxRuleRevisionResourceDescriptor } from './shared/resources/tax-rule-revision.ts';
 import { VatChangeRightsApi } from './shared/apis/vat-change-rights.ts';
 import { taxStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 // </generated-module-manifest-imports>
+import { catalogTaxCategoryOperation } from '@app/catalog-selection-contracts/catalog-tax-category';
 import { taxMcpContribution } from './shared/mcp/contribution.ts';
 /** The Tax module: its manifest identity and the writer of its staff search units. */
 const taxModuleId = 'commerce.tax';
+const catalogTaxCategoryProvider = catalogTaxCategoryOperation.provider;
+const sellerPlaceProvider = {
+  entrypointKey: 'core.identity.api.legal-entity-registration-country',
+  moduleId: 'core.identity',
+  schemaVersion: '1',
+} as const;
+const pricingVerificationProvider = {
+  entrypointKey: 'commerce.pricing.api.purchase-purpose-pricing-verification',
+  moduleId: 'commerce.pricing',
+  schemaVersion: '1',
+} as const;
+
+const PRICING_TERMS_REQUIRED = 'commerce.tax.condition.purchase-purpose-pricing-terms-required';
+const CATALOG_CATEGORY_REQUIRED = 'commerce.tax.condition.purchase-purpose-catalog-category-required';
+const SELLER_PLACE_REQUIRED = 'commerce.tax.condition.purchase-purpose-seller-place-required';
+const PRICING_TERMS_CURRENT = 'commerce.tax.evidence.purchase-purpose.pricing-terms-current';
+const CATALOG_CATEGORY_CURRENT = 'commerce.tax.evidence.purchase-purpose.catalog-category-current';
+const SELLER_PLACE_CURRENT = 'commerce.tax.evidence.purchase-purpose.seller-place-current';
 
 export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
   activation: {
@@ -60,20 +93,28 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
       correctTaxRuleRevisionAction,
       createTaxRuleAction,
       createTaxRuleRevisionAction,
+      declareBuyerVatStatusAction,
       declareSellerVatRegimeAction,
       endTaxRuleRevisionAction,
       finalizeOrderTaxAction,
+      importBuyerVatStatusAction,
       importSellerVatRegimeDeclarationsAction,
       // </generated-module-manifest-actions>
     ],
     api: {
       // <generated-module-manifest-apis>
+      'admit-purchase-candidate': AdmitPurchaseCandidateApi,
       'applicable-tax-rule-set': ApplicableTaxRuleSetApi,
       'final-order-tax': FinalOrderTaxApi,
+      'import-buyer-vat-status-action': ImportBuyerVatStatusActionApi,
       'import-seller-vat-regime-declarations-action': ImportSellerVatRegimeDeclarationsActionApi,
       'list-tax-rules': ListTaxRulesApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       'public-gross-price': PublicGrossPriceApi,
+      'purchase-purpose-gross-basis': PurchasePurposeGrossBasisApi,
+      'purchase-purpose-gross-basis-verification': PurchasePurposeGrossBasisVerificationApi,
+      'purchase-purpose-tax': PurchasePurposeTaxApi,
+      'purchase-purpose-tax-verification': PurchasePurposeTaxVerificationApi,
       'seller-vat-regime-at-instant': SellerVatRegimeAtInstantApi,
       'seller-vat-regime-history': SellerVatRegimeHistoryApi,
       'tax-correction-preview': TaxCorrectionPreviewApi,
@@ -100,12 +141,42 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
       {
+        apiKey: 'admit-purchase-candidate',
+        operationKey: 'admitPurchaseCandidate.execute',
+        registration: admitPurchaseCandidateRead,
+      },
+      {
+        apiKey: 'import-buyer-vat-status-action',
+        operationKey: 'importBuyerVatStatusAction.execute',
+        registration: importBuyerVatStatusAction,
+      },
+      {
         apiKey: 'import-seller-vat-regime-declarations-action',
         operationKey: 'importSellerVatRegimeDeclarationsAction.execute',
         registration: importSellerVatRegimeDeclarationsAction,
       },
       { apiKey: 'list-tax-rules', operationKey: 'listTaxRules.execute', registration: listTaxRulesRead },
       { apiKey: 'public-gross-price', operationKey: 'publicGrossPrice.execute', registration: publicGrossPriceRead },
+      {
+        apiKey: 'purchase-purpose-gross-basis-verification',
+        operationKey: 'purchasePurposeGrossBasisVerification.execute',
+        registration: purchasePurposeGrossBasisVerificationRead,
+      },
+      {
+        apiKey: 'purchase-purpose-gross-basis',
+        operationKey: 'purchasePurposeGrossBasis.execute',
+        registration: purchasePurposeGrossBasisRead,
+      },
+      {
+        apiKey: 'purchase-purpose-tax-verification',
+        operationKey: 'purchasePurposeTaxVerification.execute',
+        registration: purchasePurposeTaxVerificationRead,
+      },
+      {
+        apiKey: 'purchase-purpose-tax',
+        operationKey: 'purchasePurposeTax.execute',
+        registration: purchasePurposeTaxRead,
+      },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [
@@ -114,6 +185,7 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
     ],
     resourceTypes: [
       // <generated-module-manifest-resources>
+      buyerVatStatusDeclarationResourceDescriptor,
       orderTaxFinalizationResourceDescriptor,
       sellerVatRegimeDeclarationResourceDescriptor,
       taxRuleResourceDescriptor,
@@ -150,5 +222,89 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
       timelines: [],
     },
     staffSearch: [...taxStaffSearchRegistrations],
+  },
+  requirements: {
+    coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
+    intrinsic: [],
+    operations: [
+      {
+        // The requester is relayed as itself: Pricing decides for the Storefront workload that asks (or the customer).
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: PRICING_TERMS_REQUIRED,
+        entrypointKey: purchasePurposeTaxRead.descriptor.entrypoint.entrypointKey,
+        evidence: [PRICING_TERMS_CURRENT],
+        key: 'commerce.tax.requirement.purchase-purpose-tax-pricing-verify',
+        provider: pricingVerificationProvider,
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: PRICING_TERMS_REQUIRED,
+        entrypointKey: purchasePurposeTaxVerificationRead.descriptor.entrypoint.entrypointKey,
+        evidence: [PRICING_TERMS_CURRENT],
+        key: 'commerce.tax.requirement.purchase-purpose-tax-verification-pricing-verify',
+        provider: pricingVerificationProvider,
+      },
+      {
+        // The requester is relayed as itself without a company: Catalog's category is the Tenant's, and its Read forbids one.
+        callers: [{ kind: 'person', legalEntityScope: 'tenant' }],
+        condition: CATALOG_CATEGORY_REQUIRED,
+        entrypointKey: purchasePurposeTaxRead.descriptor.entrypoint.entrypointKey,
+        evidence: [CATALOG_CATEGORY_CURRENT],
+        key: 'commerce.tax.requirement.purchase-purpose-tax-catalog-category',
+        provider: catalogTaxCategoryProvider,
+      },
+      {
+        // Core's own Legal Entity registration country, run in-process with the requester's principal (no callers).
+        condition: SELLER_PLACE_REQUIRED,
+        entrypointKey: purchasePurposeTaxRead.descriptor.entrypoint.entrypointKey,
+        evidence: [SELLER_PLACE_CURRENT],
+        key: 'commerce.tax.requirement.purchase-purpose-tax-seller-place',
+        provider: sellerPlaceProvider,
+      },
+      {
+        // The requester is relayed as itself without a company: Catalog's category is the Tenant's, and its Read forbids one.
+        callers: [{ kind: 'person', legalEntityScope: 'tenant' }],
+        condition: CATALOG_CATEGORY_REQUIRED,
+        entrypointKey: purchasePurposeTaxVerificationRead.descriptor.entrypoint.entrypointKey,
+        evidence: [CATALOG_CATEGORY_CURRENT],
+        key: 'commerce.tax.requirement.purchase-purpose-tax-verification-catalog-category',
+        provider: catalogTaxCategoryProvider,
+      },
+      {
+        // Core's own Legal Entity registration country, run in-process with the requester's principal (no callers).
+        condition: SELLER_PLACE_REQUIRED,
+        entrypointKey: purchasePurposeTaxVerificationRead.descriptor.entrypoint.entrypointKey,
+        evidence: [SELLER_PLACE_CURRENT],
+        key: 'commerce.tax.requirement.purchase-purpose-tax-verification-seller-place',
+        provider: sellerPlaceProvider,
+      },
+      {
+        // The requester is relayed as itself: Pricing decides for the Storefront workload that asks (or the customer).
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: PRICING_TERMS_REQUIRED,
+        entrypointKey: purchasePurposeGrossBasisRead.descriptor.entrypoint.entrypointKey,
+        evidence: [PRICING_TERMS_CURRENT],
+        key: 'commerce.tax.requirement.purchase-purpose-gross-basis-pricing-verify',
+        provider: pricingVerificationProvider,
+      },
+      {
+        // The requester is relayed as itself without a company: Catalog's category is the Tenant's, and its Read forbids one.
+        callers: [{ kind: 'person', legalEntityScope: 'tenant' }],
+        condition: CATALOG_CATEGORY_REQUIRED,
+        entrypointKey: purchasePurposeGrossBasisRead.descriptor.entrypoint.entrypointKey,
+        evidence: [CATALOG_CATEGORY_CURRENT],
+        key: 'commerce.tax.requirement.purchase-purpose-gross-basis-catalog-category',
+        provider: catalogTaxCategoryProvider,
+      },
+      {
+        // Core's own Legal Entity registration country, run in-process with the requester's principal (no callers).
+        condition: SELLER_PLACE_REQUIRED,
+        entrypointKey: purchasePurposeGrossBasisRead.descriptor.entrypoint.entrypointKey,
+        evidence: [SELLER_PLACE_CURRENT],
+        key: 'commerce.tax.requirement.purchase-purpose-gross-basis-seller-place',
+        provider: sellerPlaceProvider,
+      },
+    ],
+    schemaVersion: '1',
   },
 });

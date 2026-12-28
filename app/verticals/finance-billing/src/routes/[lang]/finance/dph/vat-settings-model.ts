@@ -1,7 +1,7 @@
 // What the VAT settings page shows and plans, computed from Tax's own reads; no request and no React here.
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
-import type { TaxRuleRevisionRef } from '@app/tax/resources/tax-rule-revision';
-import type { TaxRuleRef } from '@app/tax/resources/tax-rule';
+import type { TaxRuleRevisionRef } from '@app/tax-contracts/resources/tax-rule-revision';
+import type { TaxRuleRef } from '@app/tax-contracts/resources/tax-rule';
 import { DateTime, Option, Order, Schema } from 'effect';
 
 /** One rate revision as it applies: its rate and the half-open period `[from, to)`, open-ended without `to`. */

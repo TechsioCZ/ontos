@@ -1,5 +1,6 @@
 import type { PublishedContentRequest, PublishedContentResponse } from '@app/content-contracts/published-content';
-import { Match, Result, Schema } from 'effect';
+import { targetOfContext } from '@app/content-contracts/scope';
+import { Equal, Match, Result, Schema } from 'effect';
 import type { DateTime } from 'effect';
 
 import type { ApplicationRef } from '../../domain/context.ts';
@@ -56,11 +57,42 @@ export const publishedContentRequestOf = (
   Result.map(readTargetOf(scope, application, channel), (target) => ({ ...ask, ...target }));
 
 export interface PublishedContentRead {
-  readonly expectedContent: boolean;
   readonly now: DateTime.Utc;
+  readonly request: PublishedContentRequest;
   readonly response: PublishedContentResponse;
-  readonly scope: ContentReadScope;
 }
+
+/** The delivery supplies the Tenant in the sitemap pin or the feed subject. Even a withdrawal carries references. */
+const matchesRequest = (
+  { context, expectedContentRef, language, use }: PublishedContentRequest,
+  response: PublishedContentResponse,
+) => {
+  if (!('contentRef' in response)) {
+    return true;
+  }
+  const tenantId = expectedContentRef?.tenantId ?? use.subject?.tenantId;
+  if (
+    response.contentRef.tenantId !== tenantId ||
+    response.variantRef.tenantId !== tenantId ||
+    (expectedContentRef !== undefined && !Equal.equals(response.contentRef, expectedContentRef))
+  ) {
+    return false;
+  }
+  if (response.outcome !== 'PUBLISHED') {
+    return true;
+  }
+  // The selection must match exactly. Its author may have written the text for a wider scope.
+  const { matchedTarget, scope } = response;
+  return (
+    Equal.equals(matchedTarget, targetOfContext(context)) &&
+    (scope.kind === 'TENANT' || scope.channel === context.channel) &&
+    (scope.kind !== 'STOREFRONT' || scope.storefrontAppId === context.storefrontAppId) &&
+    response.language === language &&
+    Equal.equals(response.use, use) &&
+    Equal.equals(response.subject, use.subject) &&
+    response.revisionRef.tenantId === tenantId
+  );
+};
 
 const decodeUse = Schema.decodeUnknownResult(PublishedUseSchema);
 
@@ -71,12 +103,14 @@ const decodeUse = Schema.decodeUnknownResult(PublishedUseSchema);
  * context stops. Asked with one, the answer does not tell that apart from a missing Content, so it is unverifiable and
  * never a confirmed absence.
  */
-export const translatePublishedContent = ({
-  expectedContent,
-  now,
-  response,
-  scope,
-}: PublishedContentRead): PublishedUseOutcome => {
+export const translatePublishedContent = ({ now, request, response }: PublishedContentRead): PublishedUseOutcome => {
+  if (!matchesRequest(request, response)) {
+    return {
+      _tag: 'Unverifiable',
+      detail: 'Content answered for another Tenant, publication, language, use or subject than asked',
+      reason: 'OWNER_CONFLICT',
+    };
+  }
   const evidence = evidenceAt(response.changePosition, now);
   return Match.value(response).pipe(
     Match.withReturnType<PublishedUseOutcome>(),
@@ -87,7 +121,7 @@ export const translatePublishedContent = ({
           contentId: published.contentRef.resourceId,
           language: published.language,
           revisionId: published.revisionRef.resourceId,
-          scope,
+          scope: published.matchedTarget.kind,
           variantId: published.variantRef.resourceId,
         }),
         {
@@ -105,13 +139,13 @@ export const translatePublishedContent = ({
     Match.when({ outcome: 'NO_SELECTION' }, () => ({ _tag: 'Absent', evidence, reason: 'NOT_FOUND' })),
     Match.when({ outcome: 'LANGUAGE_MISSING' }, () => ({ _tag: 'Absent', evidence, reason: 'NOT_FOUND' })),
     Match.when({ outcome: 'NOT_FOUND' }, () =>
-      expectedContent
-        ? {
+      request.expectedContentRef === undefined
+        ? { _tag: 'OwnerRefused', evidence, reason: 'SCOPE_MISMATCH' }
+        : {
             _tag: 'Unverifiable',
             detail: 'Content did not tell a missing page from a publication it no longer confirms',
             reason: 'INDETERMINATE',
-          }
-        : { _tag: 'OwnerRefused', evidence, reason: 'SCOPE_MISMATCH' },
+          },
     ),
     Match.when({ outcome: 'CONFIGURATION_CONFLICT' }, () => ({
       _tag: 'Unverifiable',

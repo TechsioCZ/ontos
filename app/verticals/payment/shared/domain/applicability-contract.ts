@@ -9,7 +9,7 @@ import {
   PaymentPickupCapabilityRefSchema,
   PaymentRevisionSchema,
 } from './payment-identifiers.ts';
-import { PaymentMethodSchema } from './payment-vocabulary.ts';
+import { PaymentMethodSchema, PaymentTermOriginSchema } from './payment-vocabulary.ts';
 import type { PaymentApplicabilityOutcome } from './payment-vocabulary.ts';
 
 /**
@@ -124,9 +124,11 @@ export type PaymentApplicabilityFinding = typeof PaymentApplicabilityFindingSche
 /**
  * The exact owner term evidence an AVAILABLE branch was decided on. The resolved `PaymentTermRef` is
  * returned unchanged (method choice never replaces it); no invoice issue or due DATE exists here.
+ * `origin` is the origin Customer Context itself resolved the term from for this purchase (#1960).
  */
 export const PaymentApplicabilityTermEvidenceSchema = Schema.Struct({
   entitlementEvidenceRef: PaymentEvidenceRefSchema,
+  origin: PaymentTermOriginSchema,
   paymentTermRef: PaymentTermRefSchema,
   semanticSnapshot: PaymentTermDefinitionSnapshotSchema,
 });

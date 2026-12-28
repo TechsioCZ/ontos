@@ -1110,6 +1110,9 @@ it.live('bundles the real Outbox Worker host including the production Effect HTT
       yield* Effect.tryPromise(() => readFile(path.join(runtimeDir, WORKER_ARTIFACT), 'utf-8')),
     );
     expect(artifact.sourceInputs.includes('packages/core-runtime/src/outbox/health.ts')).toBe(true);
+    const bundle = yield* Effect.tryPromise(() => readFile(path.join(runtimeDir, WORKER_BUNDLE), 'utf-8'));
+    expect(bundle).toMatch(/@effect\/platform-node\/NodeHttpServer/u);
+    expect(bundle).not.toMatch(/from ["']@effect\/platform-node["']/u);
     expect(runtimePackage.dependencies['@effect/platform-node']).toBe(
       workspacePackage.devDependencies['@effect/platform-node'],
     );

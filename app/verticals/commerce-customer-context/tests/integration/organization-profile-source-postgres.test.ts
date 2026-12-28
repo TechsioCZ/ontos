@@ -283,6 +283,7 @@ it.live(
           tenantId: fixture.tenantId,
         });
         const payload = yield* Schema.decodeUnknownEffect(CreateCounterpartyPurchasingProfilePayloadSchema)({
+          dealerDiscountBps: 250,
           effectiveAt: '2025-01-01T00:00:00.000Z',
           partySourceReference,
           source,
@@ -305,14 +306,14 @@ it.live(
               transport: { correlationId: randomUUID(), targetModuleKey: 'commerce.customer-context' },
             })
             .pipe(Effect.provideContext(context));
-        const created = yield* create({ ...payload, vatPayer: true });
+        const created = yield* create();
         const profile = admin.select().from(counterpartyPurchasingProfiles);
         expect(yield* profile).toMatchObject([
           {
             counterpartyPurchasingProfileId: created.profileRef.resourceId,
             counterpartyResourceId: counterpartyRef.resourceId,
-            vatPayer: true,
-            vatPayerObservedAt: new Date(payload.effectiveAt),
+            vatPayer: null,
+            vatPayerObservedAt: null,
           },
         ]);
         expect(created.outcome).toBe('PROFILE_CREATED');
@@ -329,7 +330,7 @@ it.live(
         expect(
           Match.value(original).pipe(
             Match.tag('ORG_RECEIPT', (value) => {
-              expect(value.receipt.intent.vatPayer).toBe(true);
+              expect(value.receipt.intent).not.toHaveProperty('vatPayer');
               expect(value.receipt.result.profileRef).toEqual(created.profileRef);
               expect(JSON.stringify(value)).not.toContain('actorPrincipalId');
               expect(JSON.stringify(value)).not.toContain('sellingLegalEntityRef');
@@ -363,7 +364,7 @@ it.live(
           },
         });
         expect((yield* create(update)).outcome).toBe('PROFILE_ALREADY_EXISTS_ACTIVE');
-        expect(yield* profile).toMatchObject([{ vatPayer: true, vatPayerObservedAt: new Date(payload.effectiveAt) }]);
+        expect(yield* profile).toMatchObject([{ vatPayer: null, vatPayerObservedAt: null }]);
         expect(operations).toContain('customer-profile-source.write');
         expect(personalCalls).toBe(0);
         expect(yield* read({ ...authority, effectId: source.effectId, mode: 'ORG_RECEIPT' })).toEqual(original);
@@ -415,6 +416,7 @@ it.live(
         ).toMatchObject({ code: 'read_handler_not_found' });
         const reset = yield* Schema.decodeUnknownEffect(CreateCounterpartyPurchasingProfilePayloadSchema)({
           ...update,
+          dealerDiscountBps: 0,
           source: {
             ...source,
             effectId: 'organization-reset',
@@ -422,11 +424,55 @@ it.live(
             order: 3,
             revision: '3',
           },
-          vatPayer: false,
         });
         expect((yield* create(reset)).profileRef).toEqual(created.profileRef);
-        expect((yield* create({ ...payload, vatPayer: true })).sourceEffect?.replayed).toBe(true);
-        expect(yield* profile).toMatchObject([{ vatPayer: false, vatPayerObservedAt: new Date(reset.effectiveAt) }]);
+        expect((yield* create()).sourceEffect?.replayed).toBe(true);
+        expect(yield* profile).toMatchObject([{ vatPayer: null, vatPayerObservedAt: null }]);
+        const [binding] = yield* admin.select().from(customerProfileSourceBindings);
+        expect(binding?.sourceIntent).toMatchObject({ dealerDiscountBps: 0 });
+        expect(binding?.sourceIntent).not.toHaveProperty('vatPayer');
+        // Exercise the routine directly: the current Action no longer supplies VAT.
+        const adminSql = Context.get(adminContext, PgClient.PgClient);
+        const receipts = yield* admin.select().from(customerProfileSourceReceipts);
+        const legacy = receipts.find((receipt) => receipt.effectId === source.effectId);
+        if (!legacy?.ownerEvidence) {
+          return yield* Effect.die('Missing original organization receipt proof');
+        }
+        const effectId = 'organization-legacy-vat';
+        const intent = { ...legacy.intent, source: { ...source, effectId }, vatPayer: false };
+        const result = { ...legacy.result, sourceEffect: { effectId, replayed: false } };
+        yield* admin.insert(customerProfileSourceReceipts).values({ ...legacy, effectId, intent, result });
+        const ensure = (input: typeof intent) =>
+          adminSql.withTransaction(
+            Effect.gen(function* ensureSourceProfile() {
+              yield* adminSql`select set_config('ontos.tenant_id', ${fixture.tenantId}, true), set_config('ontos.legal_entity_id', ${fixture.legalEntityId}, true)`;
+              const request = JSON.stringify({
+                payload: input,
+                profileKind: 'COUNTERPARTY',
+                proof: legacy.ownerEvidence,
+              });
+              return yield* adminSql`select * from commerce_customer_context.ensure_source_customer_profile(
+                ${fixture.tenantId}::uuid, ${fixture.legalEntityId}::uuid, ${principal.principalId}::uuid,
+                ${randomUUID()}::uuid, now(), ${request}::jsonb)`;
+            }),
+          );
+        expect(yield* ensure(intent)).toEqual([
+          { outcome: 'REPLAY', payload: { ...result, sourceEffect: { effectId, replayed: true } } },
+        ]);
+        expect(yield* ensure({ ...intent, vatPayer: true })).toEqual([{ outcome: 'SOURCE_CONFLICT', payload: null }]);
+        const nextSource = {
+          ...source,
+          effectId: 'organization-vat-4',
+          occurrenceId: 'company-17-r4',
+          order: 4,
+          revision: '4',
+        };
+        expect(yield* ensure({ ...intent, source: nextSource })).toEqual([
+          { outcome: 'SOURCE_AUTHORITY_DENIED', payload: null },
+        ]);
+        expect(yield* profile).toMatchObject([{ vatPayer: null, vatPayerObservedAt: null }]);
+        expect(yield* admin.select().from(customerProfileSourceBindings)).toEqual([binding]);
+        expect(yield* admin.select().from(customerProfileSourceReceipts)).toHaveLength(receipts.length + 1);
         deny = true;
         expect(
           yield* Effect.flip(read({ ...authority, effectId: source.effectId, mode: 'ORG_RECEIPT' })),

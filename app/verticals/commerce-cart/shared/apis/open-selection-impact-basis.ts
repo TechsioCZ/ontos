@@ -8,7 +8,7 @@ import { CartTenantIdSchema } from '@app/commerce-cart-contracts/resources/cart'
 
 /**
  * The Tenant's Cart open-selection impact basis for staff who administer its Catalog: the revision token Catalog
- * compares when it assigns a Product Type, and nothing else. The token binds Cart's population generation and the
+ * compares when it assigns a Product Type (that of its complete V2 population), and nothing else. The token binds Cart's population generation and the
  * digest of every open selection; no selection, Cart or buyer is answered. The generation is a running count of every
  * Cart change in the Tenant and the digest of no open selection is a known constant, so the token tells its reader how
  * often and when Carts change and whether any Cart holds an open selection: grant its key only beside Catalog's

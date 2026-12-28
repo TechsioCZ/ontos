@@ -1,6 +1,7 @@
 import { Schema } from 'effect';
 
 const COUNTERPARTY_APPROVAL_DECIDE_PERMISSION = 'counterparty.approval.decide' as const;
+const COUNTERPARTY_CART_READ = 'counterparty.cart.read' as const;
 const PURCHASING_APPROVAL_CAPABILITY = 'commerce.customer-context.purchasing-approval' as const;
 
 export const COUNTERPARTY_PERMISSION_CODES = [
@@ -10,6 +11,7 @@ export const COUNTERPARTY_PERMISSION_CODES = [
   'counterparty.purchase.prepare',
   // oxlint-disable-next-line sonarjs/no-duplicate-string -- Exact #328 catalog key repeated in its descriptor and bundle; remove-when: catalog generation owns canonical bundle derivation.
   'counterparty.purchase.submit',
+  COUNTERPARTY_CART_READ,
   COUNTERPARTY_APPROVAL_DECIDE_PERMISSION,
   'counterparty.approval.request.manage',
   // oxlint-disable-next-line sonarjs/no-duplicate-string -- Exact #328 catalog key repeated in its descriptor and bundle; remove-when: catalog generation owns canonical bundle derivation.
@@ -30,12 +32,26 @@ export const COUNTERPARTY_PERMISSION_CODES = [
 export const CounterpartyPermissionCodeSchema = Schema.Literals(COUNTERPARTY_PERMISSION_CODES);
 export type CounterpartyPermissionCode = typeof CounterpartyPermissionCodeSchema.Type;
 
+export const COUNTERPARTY_CART_READ_PERMISSION = COUNTERPARTY_CART_READ satisfies CounterpartyPermissionCode;
+
+/**
+ * The codes the portal subject answer names: the closed vocabulary of its consumer, which has no Cart permission. The
+ * Cart permission is read from the owner record by the purchase-purpose context (#1930, #1933) and is never put in
+ * this answer.
+ */
+export const CounterpartyPortalPermissionCodeSchema = CounterpartyPermissionCodeSchema.check(
+  Schema.makeFilter((code) =>
+    code === COUNTERPARTY_CART_READ_PERMISSION ? 'The portal answer has no Cart permission' : undefined,
+  ),
+);
+
 export const COUNTERPARTY_AUTHORITY_GROUPS = {
   COUNTERPARTY_ACCESS_ADMINISTRATOR: ['counterparty.access.read', 'counterparty.access.manage'],
   COUNTERPARTY_APPROVER: [COUNTERPARTY_APPROVAL_DECIDE_PERMISSION],
   COUNTERPARTY_BUYER: [
     'counterparty.profile.read',
     'counterparty.purchase.prepare',
+    COUNTERPARTY_CART_READ,
     'counterparty.purchase.submit',
     'counterparty.address_book.use',
   ],
@@ -76,6 +92,18 @@ export const COUNTERPARTY_PERMISSION_CATALOG = Object.freeze({
     permission: COUNTERPARTY_APPROVAL_DECIDE_PERMISSION,
     protectedEntrypoints: ['commerce.customer-context.decide-purchase-approval-request'],
     reasonRequired: true,
+  }),
+  [COUNTERPARTY_CART_READ]: descriptor({
+    allowedScopes: ['counterparty', 'storefront'],
+    authorityGroups: ['COUNTERPARTY_BUYER'],
+    customerDelegable: true,
+    evidenceSensitivity: 'sensitive',
+    internalGrantable: true,
+    meaning: 'Read and restore the acting Buyer’s own OPEN Cart; never another Buyer’s Cart or history.',
+    owningCapability: 'commerce.cart',
+    permission: COUNTERPARTY_CART_READ,
+    protectedEntrypoints: [],
+    reasonRequired: false,
   }),
   'counterparty.access.manage': descriptor({
     allowedScopes: ['counterparty', 'storefront'],

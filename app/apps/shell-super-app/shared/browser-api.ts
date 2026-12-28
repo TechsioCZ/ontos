@@ -256,11 +256,11 @@ export const SystemWorkloadEnrollmentResponseSchema = Schema.Union([
   Schema.TaggedStruct('ENDED', {
     ...systemWorkloadEnrollment,
     pendingWork: Schema.Literal('not_visible_to_core'),
-    stoppedCalls: Schema.optionalKey(
-      Schema.Array(
-        Schema.Struct({ audience: AppIdSchema, entrypointKey: EntrypointKeySchema, schemaVersion: Schema.String }),
-      ),
-    ),
+    stoppedCalls: Schema.Struct({
+      audience: AppIdSchema,
+      entrypointKey: EntrypointKeySchema,
+      schemaVersion: Schema.String,
+    }).pipe(Schema.Array, Schema.optionalKey),
   }),
   Schema.TaggedStruct('NOT_ENROLLED', {
     moduleKey: SystemWorkloadModuleKeySchema,
@@ -1972,7 +1972,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
       HttpApiEndpoint.post('downloadDocumentAsset', '/core/media/document-downloads', {
         error: mediaActionErrors,
         headers: Schema.Struct({ 'x-api-key': Schema.optionalKey(Schema.String) }),
-        // `statOnly` answers as HEAD does: the whole decision and the stored object's facts, and no byte.
+        // `statOnly` requires the confirmed object identity as well as the download decision and sends no bytes.
         payload: Schema.Struct({
           documentRef: LinkedDocumentRefSchema,
           mediaAssetRef: MediaAssetRefSchema,

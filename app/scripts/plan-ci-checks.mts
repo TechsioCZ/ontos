@@ -381,6 +381,7 @@ const packageWholeTasks = new Map([
   ['whole:shell-hosted-native', shellDirectory],
   ['whole:reviewed-people-apply', shellDirectory],
   ['whole:storefront-acceptance', shellDirectory],
+  ['whole:storefront-sitemap', shellDirectory],
   ['whole:storefront-price-availability', shellDirectory],
   ['whole:storefront-price-markets', shellDirectory],
   ['whole:storefront-price-outcomes', shellDirectory],

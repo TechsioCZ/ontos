@@ -123,6 +123,7 @@ export const SymmyCustomerRowSchema = Schema.Union([
     firstName: personName,
     kind: Schema.Literal('PERSON'),
     lastName: candidate.lastName.schema,
+    vatPayer: Schema.optionalKey(Schema.Never),
   }),
   Schema.Struct({
     ...shared,
@@ -137,6 +138,7 @@ interface SizedCustomer {
   readonly addresses?: readonly unknown[] | undefined;
   readonly contacts?: readonly unknown[] | undefined;
   readonly kind: 'PERSON' | 'ORGANIZATION';
+  readonly vatPayer?: boolean;
 }
 
 /**
@@ -145,10 +147,10 @@ interface SizedCustomer {
  * one source record to one address of a profile, so each contact and each address is an item of its own with a
  * source record derived from the customer and the contact or the address.
  */
-export const symmyCustomerPlanSize = ({ addresses, contacts, kind }: SizedCustomer) => {
+export const symmyCustomerPlanSize = ({ addresses, contacts, kind, vatPayer }: SizedCustomer) => {
   const addressCount = addresses?.length ?? 0;
   return {
-    effects: (kind === 'PERSON' ? 2 : 4) + (contacts?.length ?? 0) + addressCount,
+    effects: (kind === 'PERSON' ? 2 : 4) + (vatPayer === undefined ? 0 : 1) + (contacts?.length ?? 0) + addressCount,
     items: (kind === 'PERSON' ? 1 : 2) + (contacts?.length ?? 0) + addressCount,
   };
 };

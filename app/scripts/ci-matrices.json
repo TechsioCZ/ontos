@@ -220,6 +220,7 @@
       "lanes": 2,
       "tasks": [
         "./verticals/communications",
+        "./verticals/availability",
         "whole:organization-identity",
         "./verticals/pricing#1/4",
         "whole:storefront-price-outcomes",
@@ -299,6 +300,7 @@
       "lanes": 2,
       "tasks": [
         "./verticals/channel-publication",
+        "whole:storefront-sitemap",
         "./verticals/content",
         "root:56/56",
         "whole:privacy-recovery",
@@ -386,6 +388,7 @@
         "./packages/core-runtime#3/8",
         "./verticals/commerce-customer-context#29/56",
         "./verticals/commerce-search",
+        "./verticals/commerce-cart",
         "whole:privacy",
         "./verticals/commerce-customer-context#2/56",
         "./verticals/assortment#4/4",

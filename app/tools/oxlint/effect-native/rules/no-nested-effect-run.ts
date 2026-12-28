@@ -146,7 +146,7 @@ function unwrap(node: unknown): AnyNode | null {
     ) {
       return current;
     }
-    const inner = asNode(current.expression);
+    const inner = asNode(current['expression']);
     if (inner === null) return current;
     current = inner;
   }
@@ -166,12 +166,12 @@ function keyName(key: AnyNode | null, computed: boolean): string | null {
 
 /** Property name of a `MemberExpression`, honouring computed static access. */
 function staticPropertyName(node: AnyNode): string | null {
-  return keyName(asNode(node.property), node.computed === true);
+  return keyName(asNode(node['property']), node['computed'] === true);
 }
 
 /** Key name of an object/pattern `Property`, honouring computed static keys. */
 function propertyKeyName(node: AnyNode): string | null {
-  return keyName(asNode(node.key), node.computed === true);
+  return keyName(asNode(node['key']), node['computed'] === true);
 }
 
 interface FileImports {
@@ -242,9 +242,9 @@ function collectImports(context: Context, modules: readonly string[]): FileImpor
 }
 
 function resolveVariable(context: Context, identifier: AnyNode): Variable | null {
-  if (typeof identifier.name !== 'string') return null;
+  if (typeof identifier['name'] !== 'string') return null;
   try {
-    return sharedResolveVariable(context, identifier.name, identifier as unknown as ESTree.Node);
+    return sharedResolveVariable(context, identifier['name'], identifier as unknown as ESTree.Node);
   } catch {
     return null;
   }
@@ -319,8 +319,8 @@ export const rule = defineRule({
     };
 
     const importedNamespace = (identifier: AnyNode, namespaces: ReadonlyMap<string, string>): string | null => {
-      if (typeof identifier.name !== 'string') return null;
-      const namespace = namespaces.get(identifier.name);
+      if (typeof identifier['name'] !== 'string') return null;
+      const namespace = namespaces.get(identifier['name']);
       if (namespace === undefined) return null;
       return resolvesToEffectImport(identifier) ? namespace : null;
     };
@@ -333,9 +333,9 @@ export const rule = defineRule({
       if (object === null) return null;
       if (object.type === 'Identifier') return importedNamespace(object, imports.bindings.namespaces);
       if (object.type !== 'MemberExpression') return null;
-      const base = unwrap(object.object);
-      if (base === null || base.type !== 'Identifier' || typeof base.name !== 'string') return null;
-      if (!imports.barrelLocals.has(base.name)) return null;
+      const base = unwrap(object['object']);
+      if (base === null || base.type !== 'Identifier' || typeof base['name'] !== 'string') return null;
+      if (!imports.barrelLocals.has(base['name'])) return null;
       if (!resolvesToEffectImport(base)) return null;
       return staticPropertyName(object);
     };
@@ -345,7 +345,7 @@ export const rule = defineRule({
       if (node === null || node.type !== 'MemberExpression') return null;
       const viaShared = effectMember(node as unknown as ESTree.Node, imports.bindings);
       if (viaShared !== null && !isRunMemberName(viaShared.member)) return null;
-      const namespace = namespaceOfObject(unwrap(node.object));
+      const namespace = namespaceOfObject(unwrap(node['object']));
       if (namespace !== 'Effect') return null;
       const member = staticPropertyName(node);
       return member !== null && isRunMemberName(member) ? member : null;
@@ -363,7 +363,7 @@ export const rule = defineRule({
       if (callee.type !== 'MemberExpression') return null;
       const member = staticPropertyName(callee);
       if (member === null || isRunMemberName(member)) return null;
-      const namespace = namespaceOfObject(unwrap(callee.object));
+      const namespace = namespaceOfObject(unwrap(callee['object']));
       return namespace !== null && OWNING_NAMESPACES.has(namespace) ? namespace : null;
     };
 
@@ -371,13 +371,13 @@ export const rule = defineRule({
     const calleeOwner = (callee: AnyNode | null): string | null => {
       let current = callee;
       for (let guard = 0; current !== null && current.type === 'CallExpression' && guard < 8; guard += 1) {
-        current = unwrap(current.callee);
+        current = unwrap(current['callee']);
       }
       return owningNamespaceOf(current);
     };
 
     const callArguments = (node: AnyNode): readonly AnyNode[] => {
-      const raw = node.arguments;
+      const raw = node['arguments'];
       if (!Array.isArray(raw)) return [];
       const nodes: AnyNode[] = [];
       for (const entry of raw) {
@@ -417,14 +417,14 @@ export const rule = defineRule({
       if (parent.type !== 'CallExpression' && parent.type !== 'NewExpression') return false;
       return (
         callArguments(parent).some((argument) => sameNode(argument, child)) &&
-        calleeOwner(unwrap(parent.callee)) !== null
+        calleeOwner(unwrap(parent['callee'])) !== null
       );
     };
 
     const callbackBinding = (parent: AnyNode, child: AnyNode): AnyNode | null => {
-      if (parent.type === 'VariableDeclarator' && isFunctionNode(child) && sameNode(unwrap(parent.init), child))
-        return asNode(parent.id);
-      if (parent.type === 'FunctionDeclaration' && sameNode(asNode(parent.body), child)) return asNode(parent.id);
+      if (parent.type === 'VariableDeclarator' && isFunctionNode(child) && sameNode(unwrap(parent['init']), child))
+        return asNode(parent['id']);
+      if (parent.type === 'FunctionDeclaration' && sameNode(asNode(parent['body']), child)) return asNode(parent['id']);
       return null;
     };
 
@@ -492,17 +492,17 @@ export const rule = defineRule({
       if (property === null || property.type !== 'Property') return null;
       const key = propertyKeyName(property);
       if (key === null || !isRunMemberName(key)) return null;
-      const rawValue = asNode(property.value);
-      const bound = rawValue?.type === 'AssignmentPattern' ? asNode(rawValue.left) : rawValue;
-      return bound?.type === 'Identifier' && bound.name === name ? key : null;
+      const rawValue = asNode(property['value']);
+      const bound = rawValue?.type === 'AssignmentPattern' ? asNode(rawValue['left']) : rawValue;
+      return bound?.type === 'Identifier' && bound['name'] === name ? key : null;
     };
 
     const declaratorRunMember = (input: unknown, name: string): string | null => {
       const declarator = asNode(input);
       if (declarator === null || declarator.type !== 'VariableDeclarator') return null;
-      const id = asNode(declarator.id);
+      const id = asNode(declarator['id']);
       if (id === null) return null;
-      const init = unwrap(declarator.init);
+      const init = unwrap(declarator['init']);
       if (id.type === 'Identifier') return runMemberOf(init);
       if (id.type !== 'ObjectPattern' || init?.type !== 'Identifier') return null;
       if (namespaceOfObject(init) !== 'Effect') return null;
@@ -510,7 +510,7 @@ export const rule = defineRule({
     };
 
     const patternRunMember = (id: AnyNode, name: string): string | null => {
-      const properties = Array.isArray(id.properties) ? id.properties : [];
+      const properties = Array.isArray(id['properties']) ? id['properties'] : [];
       for (const entry of properties) {
         const member = destructuredMember(entry, name);
         if (member !== null) return member;

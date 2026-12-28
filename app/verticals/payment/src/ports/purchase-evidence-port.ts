@@ -5,6 +5,7 @@ import { Context, Effect } from 'effect';
 
 import type { PaymentPurchasingContext } from '../../shared/domain/applicability-purchasing-context.ts';
 import type { PaymentMonetaryAmount } from '../../shared/domain/payment-money.ts';
+import type { PaymentTermOrigin } from '../../shared/domain/payment-vocabulary.ts';
 import { ownerEvidenceUnavailable } from './owner-evidence-unavailable.ts';
 import type { PaymentOwnerEvidenceUnavailable } from './owner-evidence-unavailable.ts';
 
@@ -15,6 +16,8 @@ export interface PaymentPurchaseEvidence {
   readonly evidenceRef: string;
   readonly legalEntityId: string;
   readonly payableAmount: PaymentMonetaryAmount;
+  /** How #1960 resolved `paymentTermRef` for this purchase: explicit choice, entitled preference or policy default. */
+  readonly paymentTermOrigin: PaymentTermOrigin;
   readonly paymentTermRef: PaymentTermRef;
   readonly principalId: string;
   readonly purchaseCorrelationId: string;

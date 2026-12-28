@@ -1,22 +1,22 @@
 import { DateTime, Option, Order, Schema } from 'effect';
 
-import { SellerVatRegimeDeclarationRevisionRefSchema } from '../../shared/domain/tax-kernel/seller-vat-regime.ts';
+import { SellerVatRegimeDeclarationRevisionRefSchema } from '@app/tax-contracts/domain/tax-kernel/seller-vat-regime';
 import type {
   SellerVatRegime,
   SellerVatRegimeDeclarationProvenance,
   SellerVatRegimeSelection,
-} from '../../shared/domain/tax-kernel/seller-vat-regime.ts';
-import { RevisionSchema } from '../../shared/domain/tax-kernel/tax-domain-primitives.ts';
+} from '@app/tax-contracts/domain/tax-kernel/seller-vat-regime';
+import { RevisionSchema } from '@app/tax-contracts/domain/tax-kernel/tax-domain-primitives';
 
 export {
   SELLER_NOT_VAT_PAYER_LEGAL_BASIS,
   SellerVatRegimeDeclaredSchema,
-} from '../../shared/domain/tax-kernel/seller-vat-regime.ts';
+} from '@app/tax-contracts/domain/tax-kernel/seller-vat-regime';
 export type {
   SellerVatRegime,
   SellerVatRegimeDeclarationRevisionRef,
   SellerVatRegimeSelection,
-} from '../../shared/domain/tax-kernel/seller-vat-regime.ts';
+} from '@app/tax-contracts/domain/tax-kernel/seller-vat-regime';
 
 /** One append-only declaration revision, pure and storage-shape-free. */
 export interface SellerVatRegimeDeclarationRevision {

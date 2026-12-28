@@ -86,7 +86,7 @@ const trace = (label: string): EvidenceExpectation => ({ kind: 'TRACE', label })
 /* The paths of the public URL space, with and without a language segment, under the namespaces of the profiles. */
 const PREFIX = String.raw`^(?:/(?:cs|en|sk))?`;
 const QUERY = String.raw`(?:\?.*)?$`;
-const detailOf = (kinds: string) => String.raw`${PREFIX}/(?:cs|en|sk)-(?:${kinds})/[^/?]+${QUERY}`;
+const detailOf = (kinds: string, query = QUERY) => String.raw`${PREFIX}/(?:cs|en|sk)-(?:${kinds})/[^/?]+${query}`;
 const HOMEPAGE = String.raw`${PREFIX}/?${QUERY}`;
 const PRODUCT_PAGE = detailOf('product');
 const CONTENT_PAGE = detailOf('content');
@@ -104,9 +104,25 @@ const productRoute = 'GET https://{host}/{language}/{product namespace}/{slug}';
 
 const rows: readonly Row[] = [
   {
-    evidence: [page(PRODUCT_PAGE, 'the public Product page of a first Guest', 200)],
+    evidence: [
+      page(detailOf('product', '$'), 'the public Product page of a first Guest', 200),
+      page(detailOf('product', String.raw`\?variant=[^&]+$`), 'the selected Variant page of the Guest', 200),
+      edge(
+        String.raw`^/commerce-storefront-api-api/storefront/v1/products/[^/?]+\?(?:[^&]+&)*variantId=[^&]+`,
+        'the selected Variant price and availability from D24',
+        200,
+      ),
+    ],
     family: 'E1',
-    fixtures: [fixture.depMulti, fixture.productV1V2, fixture.assortmentGuestVisible],
+    // The seeded price is part of the customer fixture. The visitor sends no customer credential.
+    fixtures: [
+      fixture.depMulti,
+      fixture.depPaths,
+      fixture.depSingle,
+      fixture.productV1V2,
+      fixture.assortmentGuestVisible,
+      fixture.signedInCustomer,
+    ],
     id: 'E1-01',
     issues: [1577, 1573, 1574],
     kind: 'HTTP',
@@ -114,7 +130,7 @@ const rows: readonly Row[] = [
     // Runs whatever the deployment has wired: an approved host that answers no page is the failure of this row itself.
     requires: [guard],
     route: productRoute,
-    title: 'A first B2C Guest with no account or session opens a public Product',
+    title: 'A first B2C Guest opens a public Product and sees its selected Variant price and availability outcome',
   },
   {
     evidence: [page('^/static/', 'the built client files the deployment serves', 200)],
@@ -234,7 +250,7 @@ const rows: readonly Row[] = [
     family: 'E1',
     fixtures: [fixture.depMulti, fixture.categoriesTwo],
     id: 'E1-06.category',
-    issues: [1577, 1574],
+    issues: [1577, 1574, 2373],
     kind: 'HTTP',
     owners: ['c2'],
     requires: [pages],
@@ -279,7 +295,7 @@ const rows: readonly Row[] = [
     family: 'E1',
     fixtures: [fixture.depMulti, fixture.productV1V2, fixture.ownerOutage],
     id: 'E1-06.listing-page',
-    issues: [1577, 1574],
+    issues: [1577, 1574, 2373],
     kind: 'FAULT',
     owners: ['c2'],
     requires: [pages],
@@ -310,7 +326,7 @@ const rows: readonly Row[] = [
     family: 'E1',
     fixtures: [fixture.depMulti, fixture.contentPublished],
     id: 'E1-07.media',
-    issues: [1577, 1428, 1422],
+    issues: [1577, 1428, 1422, 2357],
     kind: 'HTTP',
     owners: ['c2'],
     requires: [pages],
@@ -376,7 +392,7 @@ const rows: readonly Row[] = [
     family: 'E1',
     fixtures: [fixture.depMulti, fixture.contentPublished],
     id: 'E1-10.media',
-    issues: [1577, 1428, 1422],
+    issues: [1577, 1428, 1422, 2369],
     kind: 'HTTP',
     owners: ['c2'],
     requires: [pages],
@@ -426,11 +442,14 @@ const rows: readonly Row[] = [
       'Each former address redirects permanently to the current one in one hop (same host; no cycle or collision tried)',
   },
   {
-    evidence: [page(ANY_PAGE, 'the truthful public status of a page', 200, 404, 410)],
+    evidence: [
+      page(ANY_PAGE, 'the truthful public status of a page', 200, 404, 410),
+      page(ANY_PAGE, 'an admissible refusal for a signed-in customer', 403),
+    ],
     family: 'E1',
     fixtures: [fixture.depMulti, fixture.productV1V2, fixture.contentWithdrawn, fixture.ownerOutage],
     id: 'E1-13',
-    issues: [1577, 1572],
+    issues: [1577, 1572, 2377],
     kind: 'HTTP',
     owners: ['b3'],
     requires: [outcomes, pages],
@@ -482,16 +501,16 @@ const rows: readonly Row[] = [
     title: 'Protected price and Principal revocation: no B2B price or profile in HTML, OG, JSON-LD, hydration or cache',
   },
   {
-    evidence: [page(ANY_PAGE, 'a page with customer data from a published route', 200)],
+    evidence: [page(PRODUCT_PAGE, 'the public B2B Product page with its Variant price', 200)],
     family: 'E1',
     fixtures: [fixture.depMulti, fixture.productV1V2],
     id: 'E1-15.positive',
-    issues: [1577, 1562],
+    issues: [1577, 1562, 2377],
     kind: 'HTTP',
     owners: ['c5'],
     requires: [price],
-    route: 'GET {customer route} for a signed-in B2B customer',
-    title: 'Positive B2B browse and price data from a published route (the Retail price route is published; E1-15)',
+    route: 'GET {edge}/storefront/v1/b2b-products/{productId} and its Variant price through a B2B storefront',
+    title: 'Public B2B Product detail and Variant price, separate from a signed-in buyer’s protected terms',
     upstream: ['b2b-browse'],
   },
   {
@@ -524,13 +543,12 @@ const rows: readonly Row[] = [
     family: 'E1',
     fixtures: [fixture.depMulti, fixture.productV1V2],
     id: 'E1-16.availability',
-    issues: [1577, 874],
+    issues: [1577, 874, 2354],
     kind: 'HTTP',
     owners: ['c5'],
     requires: [pages],
     route: productRoute,
-    title:
-      'A stock claim on the page from Availability evidence (the Availability read is published; it promises no stock)',
+    title: 'Informational availability for the selected Variant, quantity and unit, without a stock promise',
     upstream: ['availability-evidence'],
   },
   {
@@ -672,12 +690,12 @@ const rows: readonly Row[] = [
     family: 'QD',
     fixtures: [fixture.depMulti, fixture.depPaths, fixture.tenants, fixture.urlConsumer],
     id: 'QD1',
-    issues: [1577, 1575, 1576, 1568],
+    issues: [1577, 1575, 1576, 1568, 2377],
     kind: 'RECOVERY',
     owners: ['a1', 'b1', 'd1', 'd2'],
     requires: [hosts, hostsWired, addresses, consumer, recovery],
     route: 'two Storefront applications with isolated Registry inventories and lookup contracts, concurrent host claim',
-    title: 'Two Storefronts read isolated address history; one host has exactly one Current binding',
+    title: 'Two Storefronts read isolated address history, race for one host and audit accepted and denied claims',
   },
   {
     evidence: [trace('the browser test of the shared foundation in a deployment')],
@@ -784,7 +802,7 @@ const rows: readonly Row[] = [
     family: 'DS',
     fixtures: [fixture.depMulti, fixture.productV1V2],
     id: 'DS-1695',
-    issues: [1577, 1695],
+    issues: [1577, 1695, 2367],
     kind: 'HTTP',
     owners: ['d3', 'd1'],
     requires: [handoff, consumer],
@@ -818,7 +836,7 @@ const rows: readonly Row[] = [
     family: 'H',
     fixtures: [fixture.depMulti, fixture.categoriesTwo, fixture.productV1V2],
     id: 'H-01.categories',
-    issues: [1577],
+    issues: [1577, 2373],
     kind: 'HARNESS',
     owners: ['e0'],
     route: 'GET {edge}/storefront/v1/product-categories (not published)',

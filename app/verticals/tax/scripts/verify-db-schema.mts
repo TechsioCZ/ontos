@@ -4,7 +4,13 @@ import { Console, Array as EffectArray, Effect, Layer, Order, Schema } from 'eff
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { Reactivity } from 'effect/reactivity';
 import { TaxDatabase, TaxDatabaseLive, TaxPgClientLive } from '../src/database/client.ts';
-import { TAX_SCHEMA_NAME, TAX_TABLES, TAX_TABLE_INVENTORY } from '../src/database/schema.ts';
+import {
+  TAX_SCHEMA_NAME,
+  TAX_TABLES,
+  TAX_TABLE_INVENTORY,
+  taxPurchaseCandidateAdmissions,
+  taxPurchaseGrossBasisEvidence,
+} from '../src/database/schema.ts';
 
 class TaxVerificationError extends Schema.TaggedError<TaxVerificationError>()('TaxVerificationError', {
   reason: Schema.String,
@@ -25,21 +31,80 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
   readonly table_count: number;
 }
 
+/** The short-lived, mutable admission receipt: Tenant and company scoped like the governance tables, but not append-only. */
+const admissionTable = getTableConfig(taxPurchaseCandidateAdmissions).name;
+/** The GROSS basis TAX issued: Tenant and company scoped and short-lived like the admission receipt. */
+const grossBasisEvidenceTable = getTableConfig(taxPurchaseGrossBasisEvidence).name;
 const expectedTables = EffectArray.sort(
-  TAX_TABLE_INVENTORY.map((name) => `${TAX_SCHEMA_NAME}.${name}`),
+  [...TAX_TABLE_INVENTORY, admissionTable, grossBasisEvidenceTable].map((name) => `${TAX_SCHEMA_NAME}.${name}`),
   Order.String,
 );
 const expectedColumns = EffectArray.sort(
-  TAX_TABLES.flatMap((table) => {
+  [...TAX_TABLES, taxPurchaseCandidateAdmissions, taxPurchaseGrossBasisEvidence].flatMap((table) => {
     const config = getTableConfig(table);
     return config.columns.map((column) => `${config.name}.${column.name}`);
   }),
   Order.String,
 );
-const expectedPolicyCount = TAX_TABLES.reduce((count, table) => count + getTableConfig(table).policies.length, 0);
+const expectedPolicyCount = [...TAX_TABLES, taxPurchaseCandidateAdmissions, taxPurchaseGrossBasisEvidence].reduce(
+  (count, table) => count + getTableConfig(table).policies.length,
+  0,
+);
 
 const sameList = (actual: readonly string[], expected: readonly string[]): boolean =>
   actual.length === expected.length && actual.every((value, index) => value === expected[index]);
+
+const verifyAdmissionGrants = Effect.gen(function* verifyTaxAdmissionGrants() {
+  const database = yield* TaxDatabase;
+  const [admissions] = yield* database.executor
+    .execute<Readonly<Record<string, boolean>> & { readonly valid: boolean }>(
+      sql`select (
+        has_table_privilege('ontos_runtime', 'tax.purchase_candidate_admissions', 'SELECT')
+        and has_table_privilege('ontos_runtime', 'tax.purchase_candidate_admissions', 'INSERT')
+        and has_table_privilege('ontos_runtime', 'tax.purchase_candidate_admissions', 'UPDATE')
+        and has_table_privilege('ontos_runtime', 'tax.purchase_candidate_admissions', 'DELETE')
+        and not exists(select from pg_catalog.pg_class as relation,
+          lateral pg_catalog.aclexplode(coalesce(relation.relacl, pg_catalog.acldefault('r', relation.relowner))) as acl
+          where relation.oid = 'tax.purchase_candidate_admissions'::regclass
+            and (acl.grantee = 0 or
+              (acl.grantee = 'ontos_runtime'::regrole
+                and acl.privilege_type not in ('SELECT', 'INSERT', 'UPDATE', 'DELETE'))))
+      ) as valid`,
+      'objects',
+    )
+    .pipe(Effect.mapError(() => new TaxVerificationError({ reason: 'Unable to verify Tax admission grants' })));
+  if (admissions?.valid !== true) {
+    return yield* new TaxVerificationError({ reason: 'Tax purchase candidate admission grants mismatch' });
+  }
+  return yield* Effect.void;
+});
+
+const verifyGrossBasisEvidenceGrants = Effect.gen(function* verifyTaxGrossBasisEvidenceGrants() {
+  const database = yield* TaxDatabase;
+  const [evidence] = yield* database.executor
+    .execute<Readonly<Record<string, boolean>> & { readonly valid: boolean }>(
+      sql`select (
+        has_table_privilege('ontos_runtime', 'tax.purchase_gross_basis_evidence', 'SELECT')
+        and has_table_privilege('ontos_runtime', 'tax.purchase_gross_basis_evidence', 'INSERT')
+        and has_table_privilege('ontos_runtime', 'tax.purchase_gross_basis_evidence', 'UPDATE')
+        and has_table_privilege('ontos_runtime', 'tax.purchase_gross_basis_evidence', 'DELETE')
+        and not exists(select from pg_catalog.pg_class as relation,
+          lateral pg_catalog.aclexplode(coalesce(relation.relacl, pg_catalog.acldefault('r', relation.relowner))) as acl
+          where relation.oid = 'tax.purchase_gross_basis_evidence'::regclass
+            and (acl.grantee = 0 or
+              (acl.grantee = 'ontos_runtime'::regrole
+                and acl.privilege_type not in ('SELECT', 'INSERT', 'UPDATE', 'DELETE'))))
+      ) as valid`,
+      'objects',
+    )
+    .pipe(
+      Effect.mapError(() => new TaxVerificationError({ reason: 'Unable to verify Tax gross basis evidence grants' })),
+    );
+  if (evidence?.valid !== true) {
+    return yield* new TaxVerificationError({ reason: 'Tax gross basis evidence grants mismatch' });
+  }
+  return yield* Effect.void;
+});
 
 const verification = Effect.gen(function* verifyTaxDatabase() {
   const connections = yield* loadDatabaseConnectionPair();
@@ -106,6 +171,9 @@ const verification = Effect.gen(function* verifyTaxDatabase() {
       reason: 'Gateway assertion redemption shape, replay identity, expiry index or exact privileges mismatch',
     });
   }
+  yield* verifyAdmissionGrants;
+  yield* verifyGrossBasisEvidenceGrants;
+
   const [infrastructure] = yield* database.executor
     .execute<InfrastructureRow>(
       sql`select count(distinct relation.oid)::integer as table_count, count(distinct relation.oid) filter (where relation.relrowsecurity and relation.relforcerowsecurity)::integer as force_rls_count, (select count(*)::integer from pg_catalog.pg_policy as policy inner join pg_catalog.pg_class as governed on governed.oid = policy.polrelid inner join pg_catalog.pg_namespace as governed_namespace on governed_namespace.oid = governed.relnamespace where governed_namespace.nspname = ${TAX_SCHEMA_NAME}) as policy_count, (select count(*)::integer from pg_catalog.pg_trigger as trigger_record inner join pg_catalog.pg_class as triggered on triggered.oid = trigger_record.tgrelid inner join pg_catalog.pg_namespace as trigger_namespace on trigger_namespace.oid = triggered.relnamespace where trigger_namespace.nspname = ${TAX_SCHEMA_NAME} and trigger_record.tgname like 'tax_%_append_only' and not trigger_record.tgisinternal) as append_only_trigger_count, (select count(*)::integer from pg_catalog.pg_class as journal inner join pg_catalog.pg_namespace as journal_namespace on journal_namespace.oid = journal.relnamespace where journal_namespace.nspname = 'drizzle' and journal.relname = '__drizzle_migrations_tax') as journal_count, has_schema_privilege('ontos_runtime', ${TAX_SCHEMA_NAME}, 'USAGE') as runtime_usage, has_schema_privilege('ontos_runtime', ${TAX_SCHEMA_NAME}, 'CREATE') as runtime_create, runtime_role.rolsuper as role_super, runtime_role.rolbypassrls as role_bypass_rls from pg_catalog.pg_class as relation inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace cross join pg_catalog.pg_roles as runtime_role where namespace.nspname = ${TAX_SCHEMA_NAME} and relation.relkind in ('r', 'p') and runtime_role.rolname = 'ontos_runtime' group by runtime_role.rolsuper, runtime_role.rolbypassrls`,
@@ -114,8 +182,8 @@ const verification = Effect.gen(function* verifyTaxDatabase() {
     .pipe(Effect.mapError(() => new TaxVerificationError({ reason: 'Unable to verify Tax RLS and grants' })));
   if (
     infrastructure === undefined ||
-    infrastructure.table_count !== TAX_TABLES.length ||
-    infrastructure.force_rls_count !== TAX_TABLES.length - 1 ||
+    infrastructure.table_count !== expectedTables.length ||
+    infrastructure.force_rls_count !== expectedTables.length - 1 ||
     infrastructure.policy_count !== expectedPolicyCount ||
     infrastructure.append_only_trigger_count !== TAX_TABLES.length - 1 ||
     infrastructure.journal_count !== 1 ||
@@ -126,7 +194,7 @@ const verification = Effect.gen(function* verifyTaxDatabase() {
   ) {
     return yield* new TaxVerificationError({ reason: 'Tax owner isolation or append-only contract failed' });
   }
-  return { adminUser: connections.admin.user, typedTableCount: TAX_TABLES.length };
+  return { adminUser: connections.admin.user, typedTableCount: expectedTables.length };
 });
 
 const TaxVerifierLive = TaxDatabaseLive.pipe(

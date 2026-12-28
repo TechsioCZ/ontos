@@ -263,6 +263,16 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     table: 'promotion.gateway_assertion_redemptions',
   },
   {
+    privileges: ['select', 'insert', 'update', 'delete'],
+    reason: 'Short-lived customer admission of a purchase candidate and its expiry cleanup',
+    table: 'promotion.purchase_candidate_admissions',
+  },
+  {
+    privileges: ['select', 'insert', 'update', 'delete'],
+    reason: 'Short-lived storefront confirmation of the holder Voucher choices and its expiry cleanup',
+    table: 'promotion.voucher_choice_confirmations',
+  },
+  {
     privileges: ['select', 'insert', 'update'],
     reason: 'Market retirement transitions preserve durable aborted and committed admission fences without deletion',
     table: 'commerce_market_catalog.market_retirement_admissions',
@@ -443,6 +453,7 @@ export const PRICING_RUNTIME_TABLE_GRANTS = [
   },
   { privileges: ['select', 'insert'], table: 'price_reduction_declarations' },
   { privileges: ['select', 'insert'], table: 'price_definition_refusal_receipts' },
+  { privileges: ['delete', 'insert', 'select', 'update'], table: 'purchase_candidate_admissions' },
   { privileges: ['select'], table: 'fee_set_heads' },
   { privileges: ['select'], table: 'fee_set_revisions' },
   { privileges: ['select'], table: 'fee_set_roots' },
@@ -651,4 +662,5 @@ export const PRICING_RUNTIME_ROUTINE_SIGNATURES = [
   'pricing.read_pricing_quotation_v1(uuid,uuid,uuid,text)',
   'pricing.lookup_pricing_quotation_invocation_v1(uuid,uuid,uuid,uuid)',
   'pricing.read_pricing_quotation_history_v1(uuid,uuid,uuid,integer)',
+  'pricing.find_valid_pricing_quotations_v1(uuid,uuid,text,text,timestamptz)',
 ] as const;

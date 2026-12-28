@@ -85,6 +85,7 @@ export const symmyDemoDocumentedCustomers = Schema.decodeUnknownEffect(SymmyCust
     customerId: 'readiness-organization',
     kind: 'ORGANIZATION',
     officialIdentifiers: [{ identifierType: 'ICO', value: '12345679' }],
+    vatPayer: false,
   },
 ]);
 type DocumentedCustomers = Effect.Success<typeof symmyDemoDocumentedCustomers>;
@@ -97,6 +98,8 @@ const receiverEnrollments = new Map<string, readonly ReceiverEnrollment[]>([
   ['commerce-customer-context', commerceCustomerContextExecutorEnrollments],
   ['party-registry', partyRegistryExecutorEnrollments],
   ['privacy', privacyExecutorEnrollments],
+  // TAX accepts only the system executor of the Symmy job, never a company service.
+  ['tax', []],
 ]);
 
 /** The owner calls the job worker makes for a customer: each planned operation and the reads its adapter makes. */

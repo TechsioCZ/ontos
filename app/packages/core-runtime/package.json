@@ -206,7 +206,8 @@
     "./search/representations/text-extraction": "./src/search/representations/text-extraction.ts",
     "./search/representations/extraction-error": "./src/search/representations/extraction-error.ts",
     "./search/representations/store": "./src/search/representations/store.ts",
-    "./search/representations/processing": "./src/search/representations/processing.ts"
+    "./search/representations/processing": "./src/search/representations/processing.ts",
+    "./actions/request-identity": "./src/actions/request-identity.ts"
   },
   "imports": {
     "#database-runtime": {
@@ -263,7 +264,7 @@
     "@testing-library/dom": "10.4.1",
     "@testing-library/react": "16.3.2",
     "@testing-library/user-event": "14.6.1",
-    "@types/node": "^26.4.1",
+    "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "drizzle-kit": "1.0.0-rc.5-ab785fc",

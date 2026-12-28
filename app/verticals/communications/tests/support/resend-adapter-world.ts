@@ -39,6 +39,10 @@ export const providerAnswering =
   () =>
     Effect.succeed(Response.json(body, { status }));
 
+export const TagsSchema = Schema.fromJsonString(
+  Schema.Struct({ tags: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String })) }),
+);
+
 /** The text of a request body as the provider received it. */
 export const sentText = ({ body }: HttpClientRequest.HttpClientRequest) =>
   Match.value(body).pipe(

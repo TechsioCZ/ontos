@@ -28,7 +28,11 @@ describe("Availability's calls of the Inventory reads", () => {
   it("admit the storefront and publication workloads, and a relayed person only on that person's own Inventory rights", () => {
     for (const { descriptor } of reads) {
       expect(descriptor.accessActor).toMatchObject({
-        callers: ['availability'],
+        // Customer Context states the Inventory-qualified context from the Tenant's backend configuration only.
+        callers:
+          descriptor === inventoryBackendConfigurationCurrentRead.descriptor
+            ? ['availability', 'commerce-customer-context']
+            : ['availability'],
         subject: 'rights',
         subjectWorkloads: ['commerce.storefront-client', 'commerce.channel-publication.owner-reads'],
       });

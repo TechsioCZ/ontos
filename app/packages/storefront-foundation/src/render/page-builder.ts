@@ -236,6 +236,7 @@ const productOf = Effect.fn('StorefrontRender.productOf')(function* productSecti
     description: safe.product.description,
     name: safe.product.name,
     preselectedVariantId: preselected?.id,
+    productId: safe.target.productRef.resourceId.toLowerCase(),
     purchase: Option.getOrUndefined(purchase),
     purchaseScope: yield* purchaseScopeOf(purchaseOwnerOf(input)),
     variantAxes: variantAxesOf(safe.product),

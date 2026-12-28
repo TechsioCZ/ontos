@@ -10,6 +10,9 @@
     "./assortment-product-classification-v1/client": "./src/api/assortment-product-classification-v1-client.ts",
     "./assortment-product-current": "./src/apis/assortment-product-current.ts",
     "./assortment-product-current/client": "./src/api/assortment-product-current-client.ts",
+    "./assortment-set-composition-view": "./src/apis/assortment-set-composition-view.ts",
+    "./assortment-set-composition-view/client": "./src/api/assortment-set-composition-view-client.ts",
+    "./catalog-historical-selection": "./src/domain/catalog-historical-selection.ts",
     "./catalog-product-inventory": "./src/apis/catalog-product-inventory.ts",
     "./catalog-product-inventory/client": "./src/api/catalog-product-inventory-client.ts",
     "./catalog-publication-source": "./src/apis/catalog-publication-source.ts",
@@ -84,7 +87,7 @@
   },
   "devDependencies": {
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
-    "@types/node": "^26.6.6",
+    "@types/node": "26.6.12",
     "effect-rstest": "1.0.0"
   },
   "ontosContractOwner": {

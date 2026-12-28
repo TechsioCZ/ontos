@@ -9,12 +9,21 @@ import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq, inArray } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Effect, Layer, Option, Predicate, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import type { SqlError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
-import { symmyImportJobs, symmyIntegrationRelations, symmyJobRoutes } from '../../src/db/schema.ts';
+import { AdmitSymmyJobPayloadSchema } from '../../shared/actions/admit-symmy-job.ts';
+import { symmyRouteInventoryOf } from '../../src/ops/symmy-route-enrollment.ts';
+import { projectSymmyCustomerIntake } from '../../src/services/symmy-customer-intake-privacy.ts';
+import { SymmyFixtureExecutionPlanSchema, SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
+import {
+  symmyImportJobs,
+  symmyIntegrationRelations,
+  symmyJobRoutes,
+  symmyRouteRetentionPolicies,
+} from '../../src/db/schema.ts';
 import { SymmyJobStoreError, symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 
@@ -245,5 +254,141 @@ it.effect('retains one exact scoped job across concurrent admission, lost respon
       Effect.scoped,
     );
     expect(unscoped).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
+);
+
+it.effect('binds deferred organization names to the exact Party assertion pinned for public customers', () =>
+  Effect.gen(function* organizationIntake() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* openDatabase(connections.admin.connectionString);
+    const tenantId = crypto.randomUUID();
+    const principalId = crypto.randomUUID();
+    const legalEntityId = crypto.randomUUID();
+    const routeId = crypto.randomUUID();
+    const sourceRouteId = crypto.randomUUID();
+    const route = {
+      legalEntityId,
+      mappingVersion: 'mapping-v1',
+      principalId,
+      routeId,
+      routeKey: 'customersBatch' as const,
+      routeRevision: 'route-v1',
+      tenantId,
+    };
+    const scope = trustVerifiedGatewayPrincipalContext(
+      { ...fixtureScope(tenantId, principalId, legalEntityId), authenticationNamespaceId: 'internal.symmy.test' },
+      'a'.repeat(64),
+      undefined,
+      undefined,
+      undefined,
+      Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema)({
+        ...route,
+        operations: [{ entrypointKey: 'integration.symmy.admit-symmy-job', schemaVersion: '1' }],
+        sourceMappingVersion: route.mappingVersion,
+        sourceRouteId,
+        sourceRouteRevision: route.routeRevision,
+      }),
+    );
+    const lifecyclePolicy = { policyId: 'customer-retention', revision: 'v1' };
+    const inventory = symmyRouteInventoryOf(route.routeKey);
+    if (!Option.isOption(inventory) || Option.isNone(inventory)) {
+      yield* Effect.die('Missing customers inventory');
+      return;
+    }
+    const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+      items: [
+        {
+          effects: inventory.value.operations.map(({ entrypointKey, moduleId, schemaVersion }, index) => ({
+            effectKey: `operation-${index}`,
+            operation: { entrypointKey, moduleId, schemaVersion },
+          })),
+          itemKey: 'customer',
+          source: { entityKind: 'CUSTOMER', issuerId: 'issuer', sourceNamespace: 'customers', sourceRecordId: 'any' },
+        },
+      ],
+      sourceRouteId,
+    });
+    yield* admin
+      .insert(symmyJobRoutes)
+      .values({ ...route, active: true, fixtureIds: ['INTERNAL_C14'], fixturePlan, lifecyclePolicy });
+    yield* Effect.addFinalizer(() =>
+      admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId)).pipe(Effect.orDie),
+    );
+    yield* admin.insert(symmyRouteRetentionPolicies).values({
+      ...lifecyclePolicy,
+      governanceLegalEntityId: legalEntityId,
+      retentionMs: 60_000,
+      routeId,
+      targetLegalEntityId: legalEntityId,
+      tenantId,
+    });
+    yield* Effect.addFinalizer(() =>
+      admin
+        .delete(symmyRouteRetentionPolicies)
+        .where(eq(symmyRouteRetentionPolicies.tenantId, tenantId))
+        .pipe(Effect.orDie),
+    );
+    const request = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)({
+      customers: [
+        {
+          addresses: [],
+          businessName: 'Testovaci firma s.r.o.',
+          contacts: [],
+          customerId: 'test-org-1',
+          kind: 'ORGANIZATION',
+          officialIdentifiers: [],
+        },
+      ],
+      idempotencyKey: 'public-organization',
+      routeKey: route.routeKey,
+    });
+    const prepared = yield* withScopedStore(connections.runtime.connectionString, scope, (store) =>
+      store.prepareIntake(request),
+    );
+    const plan = Option.getOrThrow(prepared);
+    const [item, nameItem] = plan.items;
+    const [create] = item?.effects ?? [];
+    const [names] = nameItem?.effects ?? [];
+    if (
+      item === undefined ||
+      nameItem === undefined ||
+      create === undefined ||
+      names === undefined ||
+      !Predicate.isTagged(create.intent, 'PartyCreate') ||
+      !Predicate.isTagged(names.intent, 'UpdateOrganizationNameFromParty')
+    ) {
+      yield* Effect.die('Expected the public Party create and deferred name update');
+      return;
+    }
+    const project = (parent: typeof create, child: typeof names) =>
+      projectSymmyCustomerIntake(scope, {
+        ...plan,
+        items: [
+          { ...item, effects: [parent] },
+          { ...nameItem, effects: [child] },
+        ],
+      });
+    const organizationOnly = { admissions: [], requests: [] };
+    expect(yield* project(create, names)).toEqual(organizationOnly);
+    const match = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
+      ...create,
+      intent: { ...create.intent, _tag: 'PartyMatch' as const },
+      ref: { ...create.ref, operation: { ...create.ref.operation, entrypointKey: 'party.registry.match-party' } },
+    });
+    expect(yield* project(match, names)).toEqual(organizationOnly);
+    for (const child of [
+      { ...names, intent: { ...names.intent, payload: { ...names.intent.payload, businessName: 'Other company' } } },
+      {
+        ...names,
+        intent: { ...names.intent, fromPartyEffect: { ...names.intent.fromPartyEffect, effectKey: 'other' } },
+      },
+      { ...names, dependsOn: [] },
+      { ...names, ref: { ...names.ref, occurrence: { ...names.ref.occurrence, occurrenceId: 'different' } } },
+    ]) {
+      const rejected = yield* project(create, yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)(child)).pipe(
+        Effect.flip,
+      );
+      expect(rejected).toMatchObject({ code: 'route_denied' });
+    }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
 );

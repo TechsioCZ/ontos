@@ -6,7 +6,7 @@ import {
   OrderCommitmentTimeSchema,
   TaxEvaluationTimeSchema,
   TaxRelevantTimeSchema,
-} from '../../shared/domain/tax-kernel/tax-time.ts';
+} from '@app/tax-contracts/domain/tax-kernel/tax-time';
 import { finalLaunchOrderTaxRelevantTime, isWithinEffectivePeriod } from '../../src/domain/tax-time.ts';
 
 const taxRelevantTime = Schema.decodeUnknownSync(TaxRelevantTimeSchema);

@@ -129,10 +129,10 @@ function resolveOptions(context: Context): ResolvedOptions {
   const option: Record<string, unknown> =
     typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   return {
-    rootFiles: readStringArray(option.rootFiles, DEFAULT_ROOT_FILES),
-    members: new Set(readStringArray(option.members, DEFAULT_MEMBERS)),
-    includeTests: option.includeTests === true,
-    allowOuterRunSeam: option.allowOuterRunSeam !== false,
+    rootFiles: readStringArray(option['rootFiles'], DEFAULT_ROOT_FILES),
+    members: new Set(readStringArray(option['members'], DEFAULT_MEMBERS)),
+    includeTests: option['includeTests'] === true,
+    allowOuterRunSeam: option['allowOuterRunSeam'] !== false,
   };
 }
 

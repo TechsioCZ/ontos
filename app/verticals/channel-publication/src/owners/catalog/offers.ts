@@ -1,9 +1,10 @@
 import type { CatalogPublicationFacts } from '@app/catalog-selection-contracts/catalog-publication-source';
 import { CatalogPublicationCursorSchema } from '@app/catalog-selection-contracts/catalog-publication-source';
 import { CatalogSearchLocaleSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Equal, Option, Schema } from 'effect';
 
 import type { SellingScope } from '../../domain/context.ts';
+import { LanguageTagSchema } from '../../domain/identifiers.ts';
 import type { LanguageTag } from '../../domain/identifiers.ts';
 import { OfferSelectionSchema, itemIdentityKey } from '../../domain/items.ts';
 import type { OfferSelection } from '../../domain/items.ts';
@@ -73,11 +74,7 @@ const itemKindOf = ({ condition, pack, set }: CatalogPublicationFacts) => {
   return kind;
 };
 
-const descriptionOf = (
-  facts: CatalogPublicationFacts,
-  language: LanguageTag,
-  selection: OfferSelection,
-): Description => {
+const descriptionOf = (facts: CatalogPublicationFacts, selection: OfferSelection): Description => {
   const { brandName, description, gtin, media, name, sku } = facts;
   const optional: {
     -readonly [
@@ -100,10 +97,11 @@ const descriptionOf = (
   if (sku !== undefined && sku.length <= SHORT_TEXT_MAX) {
     optional.sku = sku;
   }
-  return { ...optional, ...itemKindOf(facts), language, name, selection };
+  // The Catalog locale is a canonical tag. Keep the actual answer so the mapper can withhold a mismatch.
+  return { ...optional, ...itemKindOf(facts), language: LanguageTagSchema.make(facts.language), name, selection };
 };
 
-const describedOutcome = (answer: CatalogAnswer<'described'>, asked: OfferSelection, language: LanguageTag) => {
+const describedOutcome = (answer: CatalogAnswer<'described'>, asked: OfferSelection) => {
   // The asked quantity is kept: which quantity may be bought is another owner's fact, the Unit is the Catalog's.
   const stated = decodeSelection(answer.selection);
   if (Option.isNone(stated)) {
@@ -124,7 +122,7 @@ const describedOutcome = (answer: CatalogAnswer<'described'>, asked: OfferSelect
   return {
     _tag: 'Usable' as const,
     evidence: catalogEvidence(answer),
-    value: descriptionOf(answer.facts, language, echo),
+    value: descriptionOf(answer.facts, echo),
   };
 };
 
@@ -139,6 +137,9 @@ const listOutcome = Effect.fnUntraced(function* listOutcome(answer: CatalogAnswe
     reason === 'NOT_ESTABLISHED' ? [{ productId, variantId }] : [],
   );
   if (answer.next !== undefined) {
+    if (!Equal.equals(answer.next.basis, answer.basis)) {
+      return unverifiable('OWNER_CONFLICT', 'The Catalog cursor does not belong to its page');
+    }
     // The position is built from a decoded answer, so its encoding cannot fail.
     const next = yield* encodePosition({ cursor: answer.next, unsettled }).pipe(Effect.orDie);
     return { _tag: 'MorePages' as const, evidence, items: named, next: OpaqueCursorSchema.make(next), notEstablished };
@@ -165,7 +166,7 @@ export const catalogOffersWith = (ask: CatalogSourceAsk): Offers => {
         selection: catalogSelectionOf(selection),
       });
       if (answer.kind === 'described') {
-        return describedOutcome(answer, selection, language);
+        return describedOutcome(answer, selection);
       }
       if (answer.kind === 'not_found' || answer.kind === 'no_text') {
         return absent(answer, 'NOT_FOUND');
@@ -198,7 +199,12 @@ export const catalogOffersWith = (ask: CatalogSourceAsk): Offers => {
           reason: 'CURSOR_EXPIRED' as const,
         };
       }
-      return answer.kind === 'page' ? yield* listOutcome(answer, unsettled) : unanswered(answer);
+      if (answer.kind !== 'page') {
+        return unanswered(answer);
+      }
+      return Equal.equals(answer.basis, after.basis)
+        ? yield* listOutcome(answer, unsettled)
+        : unverifiable('OWNER_CONFLICT', 'The Catalog continued the list over a different basis');
     },
     Effect.catchTag('Unverifiable', Effect.succeed),
   );

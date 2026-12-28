@@ -1,3 +1,5 @@
+import { matchesGuestCurrentPurchase } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
+import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingInstantSchema } from '@app/pricing-contracts/domain/currency-support';
 import { PricingAcceptedOrderHandoffWireSchema } from '@app/pricing-contracts/domain/accepted-order-handoff';
 import {
@@ -13,6 +15,7 @@ const ref = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schem
 const hash = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 export const PreparedPricingSchema = Schema.Struct({
   cartCandidateHash: hash,
+  currentDecision: Schema.optionalKey(CurrentPricingDecisionRequestSchema),
   purchase: PricingQuotationBindingSchema,
   quotationRef: Schema.optionalKey(ref),
   validUntil: PricingInstantSchema,
@@ -46,12 +49,22 @@ const wire = Schema.toEncoded(PricingAcceptedOrderHandoffWireSchema).check(
 );
 export const AcceptedPricingSchema = Schema.Union([gateCurrent, wire]);
 
+const sameDecision = Schema.toEquivalence(CurrentPricingDecisionRequestSchema.fields.decision);
 const samePricing = Schema.toEquivalence(gateCurrent.fields.pricing);
 const samePurchase = Schema.toEquivalence(PricingQuotationBindingSchema);
 const sameBreakdown = Schema.toEquivalence(PricingCommercialTotalBreakdownSchema);
 const sameLine = Schema.toEquivalence(PricingPublishedCommercialLineSchema);
 const millis = (value: string) =>
   Option.match(DateTime.make(value), { onNone: () => Number.NaN, onSome: DateTime.toEpochMillis });
+export const pricingExpiryMs = (pricing: typeof AcceptedPricingSchema.Type) => {
+  if (Schema.is(gateCurrent)(pricing)) {
+    return millis(pricing.expiresAt);
+  }
+  return Option.match(decodeHandoff(pricing), {
+    onNone: () => Number.NaN,
+    onSome: (handoff) => millis(handoff.commitmentVerification.confirmation.expiresAt),
+  });
+};
 const timely = (issued: string, verified: string, expires: string, time: string, now: string) =>
   millis(time) <= millis(issued) &&
   millis(issued) <= millis(verified) &&
@@ -82,6 +95,17 @@ const matchesConfiguration = (
   );
 };
 
+const matchesReviewedDecision = (frozen: typeof PreparedPricingSchema.Type, bundle: DirectBundle) => {
+  const { currentDecision, purchase, quotationRef } = frozen;
+  return (
+    currentDecision === undefined ||
+    (quotationRef === undefined &&
+      millis(currentDecision.decision.operationTime) <= millis(bundle.orderCommitmentTime) &&
+      DateTime.formatIso(bundle.purchase.operationTime) === bundle.orderCommitmentTime &&
+      matchesGuestCurrentPurchase(purchase, currentDecision))
+  );
+};
+
 export const preparedPricingOf = (bundle: DirectBundle): typeof PreparedPricingSchema.Type | undefined => {
   if (bundle.preparedPricing === undefined) {
     return bundle.preparedPricing;
@@ -91,6 +115,9 @@ export const preparedPricingOf = (bundle: DirectBundle): typeof PreparedPricingS
     purchase: { buyer, channel, currency, legalEntityId, lines, market, tenantId },
   } = bundle;
   const { purchase } = frozen;
+  if (!matchesReviewedDecision(frozen, bundle)) {
+    return undefined;
+  }
   const { subject } = purchase;
   const subjectMatches =
     buyer.kind === 'GUEST'
@@ -248,6 +275,13 @@ export const isAcceptedPricingValid = (
   } = decoded.value;
   const expected = commercial.pricing;
   return (
+    (frozen.currentDecision === undefined ||
+      (millis(orderCommitmentTime) <= millis(terms.decision.operationTime) &&
+        millis(terms.decision.operationTime) <= millis(confirmation.issuedAt) &&
+        sameDecision(
+          { ...frozen.currentDecision.decision, operationTime: terms.decision.operationTime },
+          terms.decision,
+        ))) &&
     buyerMatches(purchase, terms) &&
     promotionMatches(commercial, terms) &&
     lineageMatches(lineage, bundle, binding) &&

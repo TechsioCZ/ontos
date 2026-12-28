@@ -36,14 +36,14 @@
     "performance:readiness": "ultramodern-create ultramodern performance-readiness",
     "zerops:materialize": "node ./scripts/materialize-ontos-zerops-runtime.mjs",
     "contract:check": "ultramodern-create ultramodern validate",
-    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json",
+    "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json --incremental",
     "check": "node ./scripts/check.mts",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "lint": "effect-tsgo --tsrs-lint=7.1.0-beta.tsrs3 oxlint --config oxlint.config.ts --disable-nested-config apps verticals packages scripts akros-storefront n1-storefront tools/oxlint/effect-native/tests/*.test.mts && pnpm lint:effect-diagnostics && pnpm lint:semantic",
+    "lint": "bash scripts/lint-oxlint.sh effect-tsgo --tsrs-lint=7.1.0 oxlint --config oxlint.config.ts --disable-nested-config && pnpm lint:effect-diagnostics && pnpm lint:semantic",
     "lint:semantic": "ultramodern-create ultramodern semantic-lint apps verticals packages scripts \"tools/oxlint/effect-native/tests/*.test.mts\"",
     "lint:effect-diagnostics": "node scripts/check-effect-diagnostics.mts apps/shell-super-app/tests/tsconfig.json apps/shell-super-app/tests/integration/tsconfig.json packages/shared-contracts/tests/tsconfig.json packages/shared-contracts/tests/client-runtime-types.tsconfig.json scripts/scaffolding/tsconfig.json",
-    "lint:fix": "effect-tsgo --tsrs-lint=7.1.0-beta.tsrs3 oxlint --config oxlint.config.ts --disable-nested-config apps verticals packages scripts akros-storefront n1-storefront tools/oxlint/effect-native/tests/*.test.mts --fix && pnpm lint:semantic",
+    "lint:fix": "effect-tsgo --tsrs-lint=7.1.0 oxlint --config oxlint.config.ts --disable-nested-config apps verticals packages scripts akros-storefront n1-storefront tools/oxlint/effect-native/tests/*.test.mts --fix && pnpm lint:semantic",
     "lint:suppressions": "node ./scripts/lint-suppression-ratchet.mts",
     "lint:repository-policy": "node tools/oxlint/effect-native/repository-policy.mts",
     "ui:module-css:check": "node ./scripts/check-module-browser-css.mts",
@@ -176,7 +176,10 @@
     "search:acceptance": "node ./scripts/search-acceptance.mts",
     "dev:content": "pnpm --filter @app/content dev",
     "dev:channel-publication": "pnpm --filter @app/channel-publication dev",
-    "dev:commerce-search": "pnpm --filter @app/commerce-search dev"
+    "dev:commerce-search": "pnpm --filter @app/commerce-search dev",
+    "typecheck:repo": "node scripts/ci/typecheck-repo.mts",
+    "typecheck:audit": "node scripts/ci/typecheck-repo.mts --maximum",
+    "communications:relay": "node ./scripts/communications-relay.mts"
   },
   "dependencies": {
     "@app/channel-publication": "workspace:*",
@@ -215,7 +218,8 @@
     "better-auth": "1.7.23",
     "drizzle-orm": "1.0.0-rc.5-ab785fc",
     "libpg-query": "18.3.0",
-    "uuid": "14.0.3"
+    "uuid": "14.0.3",
+    "@app/commerce-cart": "workspace:*"
   },
   "devDependencies": {
     "@app/assortment": "workspace:*",
@@ -231,7 +235,7 @@
     "@babel/types": "8.1.8",
     "@effect/opentelemetry": "4.2.2",
     "@effect/platform-node": "4.2.2",
-    "@effect/tsgo": "0.73.2",
+    "@effect/tsgo": "0.80.0",
     "@modern-js/app-tools": "catalog:ultramodern",
     "@modern-js/app-tools-extensions": "catalog:ultramodern",
     "@modern-js/bff-effect": "catalog:ultramodern",
@@ -243,10 +247,10 @@
     "@modern-js/ultramodern-create": "catalog:ultramodern",
     "@nkzw/eslint-plugin": "2.0.0",
     "@noble/hashes": "2.2.0",
-    "@oxlint/plugins": "1.94.0",
+    "@oxlint/plugins": "1.99.0",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
     "@techsio/ui-kit": "catalog:",
-    "@types/node": "^26.4.1",
+    "@types/node": "26.6.12",
     "effect": "4.2.2",
     "effect-rstest": "1.0.0",
     "image-size": "catalog:",
@@ -262,10 +266,10 @@
     "lefthook": "^2.1.10",
     "miniflare": "5.20261113.0-beta",
     "oxc-parser": "0.147.0",
-    "oxfmt": "0.79.0",
-    "oxlint": "1.94.0",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.99.0",
     "oxlint-plugin-react-doctor": "0.9.23",
-    "tsrs": "7.1.0-beta.tsrs3",
+    "tsrs": "7.1.0",
     "typescript": "7.1.2",
     "@modelcontextprotocol/client": "2.3.1",
     "parse5": "catalog:",
@@ -273,20 +277,21 @@
     "@app/party-registry-identity-contracts": "workspace:*",
     "@tailwindcss/node": "4.3.3",
     "@tailwindcss/oxide": "4.3.3",
-    "ultracite": "8.3.1",
+    "ultracite": "8.3.2",
     "yaml": "2.9.1",
     "@tanstack/router-core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz",
     "rsbuild-plugin-dts": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz",
     "@tanstack/react-router": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/tanstack-react-router-1.170.46.tgz",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-server-dom-rspack": "0.1.1"
+    "react-server-dom-rspack": "0.1.1",
+    "@app/inventory-contracts": "workspace:*"
   },
   "engines": {
     "node": ">=26",
     "pnpm": ">=11"
   },
-  "packageManager": "pnpm@12.21.0",
+  "packageManager": "pnpm@12.31.0",
   "modernjs": {
     "preset": "presetUltramodern",
     "workspace": "ultramodern-superapp",
@@ -480,6 +485,11 @@
         "repositoryId": 1151231350
       },
       "protocol": "ultramodern.native-artifacts.v1"
+    },
+    "typecheck": {
+      "fast": true,
+      "builders": 2,
+      "checkers": 2
     }
   }
 }

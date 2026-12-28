@@ -1,6 +1,9 @@
+import { pricingPreparationTransaction } from '../actions/manage-quotation.action.ts';
+import { revalidatePreparedPricingOwnerEvidence } from './prepared-pricing-owner-evidence.ts';
 import { OperationContextUnavailable } from '@app/core-runtime';
 import type {
   OperationalScope,
+  ReadOwnerTransaction,
   ScopedTransactionExecutor,
   ActionServicePreparationContext,
   ActionServiceFactory,
@@ -16,7 +19,10 @@ import { SecureRandom } from 'effect/crypto';
 
 import type { ManageCommitmentConfirmationActionServices } from '../actions/manage-commitment-confirmation.action.ts';
 import type { CommitmentConfirmationPersistence } from '../services/commitment-confirmation-persistence.service.ts';
-import { commitmentConfirmationPersistenceForScope } from '../services/commitment-confirmation-persistence.service.ts';
+import {
+  CommitmentConfirmationPersistenceUnavailable,
+  commitmentConfirmationPersistenceForScope,
+} from '../services/commitment-confirmation-persistence.service.ts';
 import {
   PricingCommitmentConfirmationRenewalFactory,
   pricingCommitmentConfirmationRenewalFactoryLive,
@@ -45,6 +51,8 @@ import {
   PricingQuotationRevalidationFactory,
   pricingQuotationRevalidationFactoryLive,
 } from '../services/quotation-revalidation.service.ts';
+import { PricingCurrentIssuance } from './commitment-confirmation-current-authority.ts';
+import { PricingCurrentBackedConfirmationUnavailable } from '../services/current-backed-confirmation-issuance.service.ts';
 import { evaluateQuotationValidityAt } from '../services/quotation-validity.service.ts';
 import { pricingCommitmentOwnerProof } from './commitment-confirmation-owner-proof.ts';
 import { assertPreparedPricingScope } from './commercial-fee-catalog-target-evidence.ts';
@@ -53,6 +61,11 @@ import {
   PricingFinalizationAuthorityUnavailable,
   pricingFinalizationOwnerGateways,
 } from './order-finalization-owner-gateways.ts';
+
+import type { PricingCurrentBackedConfirmationIssuanceService } from '../services/current-backed-confirmation-issuance.service.ts';
+import { PricingCommitmentConfirmationCurrentAuthority } from './commitment-confirmation-current-authority-port.ts';
+
+export { PricingCommitmentConfirmationCurrentAuthority } from './commitment-confirmation-current-authority-port.ts';
 
 // One retained observation: signing may span a clock tick. The proof and its validity must agree.
 export const verifyRetainedQuotationValidity = (
@@ -172,8 +185,8 @@ export const commitmentConfirmationVerificationForRetained = Effect.fn(
   };
 });
 
-/** Real owner-backed ports for the selected Quotation finalization path. No Current result is synthesized. */
-type CommitmentConfirmationProductionServices = ManageCommitmentConfirmationActionServices & {
+/** Real owner-backed ports for both finalization paths. A Current result is always freshly evaluated, never synthesized. */
+export type CommitmentConfirmationProductionServices = ManageCommitmentConfirmationActionServices & {
   readonly recoverIssuance: CommitmentConfirmationPersistence['recoverIssuance'];
 };
 
@@ -188,6 +201,66 @@ type PreparedCommitmentConfirmationServices = ActionServiceFactory<
   SecureRandom.SecureRandom | CommitmentConfirmationFactoryRequirements
 >;
 
+const currentIssuanceFor = Effect.fn('PricingCommitmentConfirmation.currentIssuanceFor')(function* currentIssuanceFor(
+  transaction: ScopedTransactionExecutor | ReadOwnerTransaction,
+  scope: OperationalScope,
+  compositionRevision: string,
+  proof: Effect.Success<typeof pricingCommitmentOwnerProof>,
+  verifyBinding: Effect.Success<ReturnType<typeof pricingFinalizationOwnerGateways>>['verifyBinding'],
+) {
+  const currentAuthority = yield* Effect.serviceOption(PricingCommitmentConfirmationCurrentAuthority);
+  const ports = PricingCurrentIssuance.context({
+    issueProof: (unsigned) =>
+      proof
+        .issueProof(unsigned)
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new PricingCurrentBackedConfirmationUnavailable({ cause, reason: 'ISSUER_UNAVAILABLE', retryable: true }),
+          ),
+        ),
+    // Resolved per issuance and only when installed: verification and the Quotation path never build it.
+    resolver: currentAuthority.pipe(
+      Option.map((authority) => authority.forScope(transaction, scope, compositionRevision)),
+    ),
+    trusted: scope,
+    verifyBinding,
+  });
+  const current: PricingCurrentBackedConfirmationIssuanceService = {
+    issue: (input) =>
+      Option.isSome(currentAuthority)
+        ? currentAuthority.value.issue(input, ports)
+        : Effect.succeed({
+            _tag: 'SOURCE_UNVERIFIABLE',
+            reason: 'CURRENT_CONFIRMATION_PRODUCTION_AUTHORITY_NOT_INSTALLED',
+            retryable: true,
+          }),
+  };
+  return current;
+});
+
+const persistenceUnavailable = (cause: OperationContextUnavailable) =>
+  new CommitmentConfirmationPersistenceUnavailable({ reason: cause.reason });
+
+interface PreparedCurrentObservation {
+  readonly binding: typeof PricingCommitmentConfirmationBindingSchema.Type;
+  readonly outcome: Effect.Success<ReturnType<PricingCurrentBackedConfirmationIssuanceService['issue']>> | undefined;
+}
+const issuanceFromObservation = (observation: PreparedCurrentObservation) => {
+  const current: PricingCurrentBackedConfirmationIssuanceService = {
+    issue: (request) =>
+      observation.outcome !== undefined &&
+      Schema.toEquivalence(PricingCommitmentConfirmationBindingSchema)(observation.binding, request.binding)
+        ? Effect.succeed(observation.outcome)
+        : Effect.succeed({
+            _tag: 'SOURCE_UNVERIFIABLE',
+            reason: 'Prepared Current issuance does not match the requested binding',
+            retryable: true,
+          }),
+  };
+  return current;
+};
+
 export const commitmentConfirmationProductionForScope = Effect.fn('PricingCommitmentConfirmation.productionForScope')(
   function* productionForScope(
     transaction: ScopedTransactionExecutor,
@@ -195,6 +268,7 @@ export const commitmentConfirmationProductionForScope = Effect.fn('PricingCommit
     compositionRevision: string | undefined,
     crypto: SecureRandom.SecureRandom['Service'],
     preparedBinding?: Effect.Success<ReturnType<typeof pricingFinalizationOwnerGateways>>['verifyBinding'],
+    observation?: PreparedCurrentObservation,
   ): Effect.fn.Return<
     CommitmentConfirmationProductionServices,
     OperationContextUnavailable,
@@ -214,14 +288,10 @@ export const commitmentConfirmationProductionForScope = Effect.fn('PricingCommit
     const verifyBinding = preparedBinding ?? owners.verifyBinding;
     const persistence = yield* commitmentConfirmationPersistenceForScope(transaction, scope);
     const quotations = yield* quotationPersistenceForScope(transaction, scope);
-    const current = {
-      issue: () =>
-        Effect.succeed({
-          _tag: 'SOURCE_UNVERIFIABLE' as const,
-          reason: 'CURRENT_CONFIRMATION_PRODUCTION_AUTHORITY_NOT_INSTALLED',
-          retryable: true as const,
-        }),
-    };
+    const current =
+      observation === undefined
+        ? yield* currentIssuanceFor(transaction, scope, compositionRevision, proof, verifyBinding)
+        : issuanceFromObservation(observation);
     const verificationFactory = yield* PricingCommitmentConfirmationVerificationFactory;
     const verification = {
       verify: Effect.fn('PricingCommitmentConfirmation.verifyScoped')(function* verifyScoped(
@@ -283,8 +353,10 @@ export const commitmentConfirmationProductionForScope = Effect.fn('PricingCommit
           };
         }
         if (
+          (authorized.value.provenance === 'commerce.order.prepared-pricing-binding.v2' &&
+            authorized.value.quotationRef !== input.quotation.quotationRef) ||
           !sameDecision(input.quotation.quotedResult.decision, {
-            ...authorized.value.pricing.decision,
+            ...authorized.value.candidate.pricing.decision,
             operationTime: input.quotation.quotedResult.decision.operationTime,
           }) ||
           input.quotation.issuedAt < input.quotation.quotedResult.decision.operationTime
@@ -421,11 +493,21 @@ export const prepareCommitmentConfirmationProductionServices = Effect.fn(
     },
     { concurrency: 2 },
   );
-  const needsBinding =
-    Option.isSome(before.quotation) ||
-    (payload.kind === 'RENEW_COMMITMENT_CONFIRMATION' &&
-      before.previous?.outcome === 'FOUND' &&
-      before.previous.confirmation.source.kind === 'QUOTATION_BACKED');
+  const renewing =
+    payload.kind === 'RENEW_COMMITMENT_CONFIRMATION' && before.previous?.outcome === 'FOUND'
+      ? before.previous.confirmation.source.kind
+      : undefined;
+  const needsBinding = Option.isSome(before.quotation) || renewing === 'QUOTATION_BACKED';
+  const prepared =
+    payload.kind === 'ISSUE_CURRENT_BACKED_CONFIRMATION' || renewing === 'CURRENT_BACKED'
+      ? yield* currentIssuanceFor(
+          pricingPreparationTransaction(context),
+          context.scope,
+          context.compositionRevision,
+          yield* pricingCommitmentOwnerProof.pipe(Effect.mapError(unavailable)),
+          owners.verifyBinding,
+        ).pipe(Effect.flatMap((service) => service.issue({ binding })))
+      : undefined;
   const observedBinding = needsBinding ? yield* Effect.result(owners.verifyBinding(binding)) : undefined;
   const preparedBinding: typeof owners.verifyBinding = (requested) =>
     Schema.toEquivalence(PricingCommitmentConfirmationBindingSchema)(binding, requested) &&
@@ -458,7 +540,35 @@ export const prepareCommitmentConfirmationProductionServices = Effect.fn(
         'The exact retained Quotation or Confirmation changed during owner binding verification',
       );
     }
-    return yield* commitmentConfirmationProductionForScope(transaction, scope, revision, crypto, preparedBinding);
+    const services = yield* commitmentConfirmationProductionForScope(
+      transaction,
+      scope,
+      revision,
+      crypto,
+      preparedBinding,
+      { binding, outcome: prepared },
+    );
+    if (prepared === undefined || !('confirmation' in prepared)) {
+      return services;
+    }
+    const { confirmation } = prepared;
+    const check = Effect.gen(function* checkCurrentEvidence() {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      if (now < confirmation.issuedAt || now >= confirmation.expiresAt) {
+        return yield* unavailable('The prepared Current confirmation expired during commit');
+      }
+      return yield* revalidatePreparedPricingOwnerEvidence(transaction, {
+        compositionRevision: revision,
+        material: confirmation.source.materialEvidence,
+        now,
+        scope,
+      }).pipe(Effect.mapError(unavailable));
+    });
+    yield* check;
+    const recheck = check.pipe(Effect.mapError(persistenceUnavailable));
+    const store: CommitmentConfirmationPersistence['store'] = (issued, invocationId) =>
+      services.store(issued, invocationId).pipe(Effect.tap(recheck));
+    return { ...services, store };
   });
   return factory;
 });

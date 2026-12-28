@@ -173,20 +173,20 @@ type AnyNode = ESTree.Node & Record<string, any>;
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    includeTests: record.includeTests === true,
-    decoderPaths: stringArray(record.decoderPaths, []),
-    narrowedKeys: new Set(stringArray(record.narrowedKeys, DEFAULT_NARROWED_KEYS)),
-    ambiguousKeys: new Set(stringArray(record.ambiguousKeys, DEFAULT_AMBIGUOUS_KEYS)),
-    failureOperandPattern: compile(record.failureOperandPattern, DEFAULT_FAILURE_OPERAND_PATTERN, 'iu'),
-    networkCodes: new Set(stringArray(record.networkCodes, DEFAULT_NETWORK_CODES)),
-    causeSinks: stringArray(record.causeSinks, DEFAULT_CAUSE_SINKS),
-    sqlStatePattern: compile(record.sqlStatePattern, DEFAULT_SQLSTATE_PATTERN, 'u'),
-    sqlStateAnywhere: record.sqlStateAnywhere !== false,
-    exitNamePattern: compile(record.exitNamePattern, DEFAULT_EXIT_NAME_PATTERN, 'iu'),
-    prefixMethods: new Set(stringArray(record.prefixMethods, DEFAULT_PREFIX_METHODS)),
-    detectCauseWalk: record.detectCauseWalk !== false,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    includeTests: record['includeTests'] === true,
+    decoderPaths: stringArray(record['decoderPaths'], []),
+    narrowedKeys: new Set(stringArray(record['narrowedKeys'], DEFAULT_NARROWED_KEYS)),
+    ambiguousKeys: new Set(stringArray(record['ambiguousKeys'], DEFAULT_AMBIGUOUS_KEYS)),
+    failureOperandPattern: compile(record['failureOperandPattern'], DEFAULT_FAILURE_OPERAND_PATTERN, 'iu'),
+    networkCodes: new Set(stringArray(record['networkCodes'], DEFAULT_NETWORK_CODES)),
+    causeSinks: stringArray(record['causeSinks'], DEFAULT_CAUSE_SINKS),
+    sqlStatePattern: compile(record['sqlStatePattern'], DEFAULT_SQLSTATE_PATTERN, 'u'),
+    sqlStateAnywhere: record['sqlStateAnywhere'] !== false,
+    exitNamePattern: compile(record['exitNamePattern'], DEFAULT_EXIT_NAME_PATTERN, 'iu'),
+    prefixMethods: new Set(stringArray(record['prefixMethods'], DEFAULT_PREFIX_METHODS)),
+    detectCauseWalk: record['detectCauseWalk'] !== false,
   };
 }
 

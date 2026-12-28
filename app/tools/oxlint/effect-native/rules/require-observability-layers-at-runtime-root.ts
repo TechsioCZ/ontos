@@ -85,22 +85,22 @@ type RuleOptions = Readonly<ReturnType<typeof readOptions>>;
 
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
-  const requireRecord = optionRecord(record.require);
+  const requireRecord = optionRecord(record['require']);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    rootFiles: stringArray(record.rootFiles, DEFAULT_ROOT_FILES),
-    runtimeMembers: stringArray(record.runtimeMembers, DEFAULT_RUNTIME_MEMBERS),
-    runtimeTypeNames: stringArray(record.runtimeTypeNames, DEFAULT_RUNTIME_TYPE_NAMES),
-    otelModules: stringArray(record.otelModules, DEFAULT_OTEL_MODULES),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
-    minimumLogLevelMembers: stringArray(record.minimumLogLevelMembers, DEFAULT_MINIMUM_LOG_LEVEL_MEMBERS),
-    includeScripts: boolOption(record.includeScripts, false),
-    includeTests: boolOption(record.includeTests, false),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    rootFiles: stringArray(record['rootFiles'], DEFAULT_ROOT_FILES),
+    runtimeMembers: stringArray(record['runtimeMembers'], DEFAULT_RUNTIME_MEMBERS),
+    runtimeTypeNames: stringArray(record['runtimeTypeNames'], DEFAULT_RUNTIME_TYPE_NAMES),
+    otelModules: stringArray(record['otelModules'], DEFAULT_OTEL_MODULES),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
+    minimumLogLevelMembers: stringArray(record['minimumLogLevelMembers'], DEFAULT_MINIMUM_LOG_LEVEL_MEMBERS),
+    includeScripts: boolOption(record['includeScripts'], false),
+    includeTests: boolOption(record['includeTests'], false),
     require: {
-      logger: boolOption(requireRecord.logger, true),
-      tracer: boolOption(requireRecord.tracer, true),
-      minimumLogLevel: boolOption(requireRecord.minimumLogLevel, true),
+      logger: boolOption(requireRecord['logger'], true),
+      tracer: boolOption(requireRecord['tracer'], true),
+      minimumLogLevel: boolOption(requireRecord['minimumLogLevel'], true),
     },
   };
 }

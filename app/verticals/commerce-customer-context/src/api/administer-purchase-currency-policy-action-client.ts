@@ -2,12 +2,12 @@
 // @ontos-action-http-owner commerce.customer-context
 // @ontos-action-http-slug administer-purchase-currency-policy
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
-import { Effect, Redacted, Schema } from 'effect';
+import { Effect, Match, Redacted, Schema } from 'effect';
 import {
   AdministerPurchaseCurrencyPolicyActionApi,
-  PurchaseCurrencyPolicyAdministrationPayloadSchema,
+  AdministerPurchaseCurrencyPolicyPayloadSchema,
 } from '../../shared/apis/administer-purchase-currency-policy-action.ts';
-import type { PurchaseCurrencyPolicyAdministrationPayload } from '../../shared/domain/customer-commerce-policy-administration.ts';
+import type { AdministerPurchaseCurrencyPolicyPayload } from '../../shared/actions/administer-purchase-currency-policy.ts';
 import { operationGateway } from './action-gateway.ts';
 
 const traceIdOption = 'traceId' as const;
@@ -49,19 +49,35 @@ const makeClient = ({ credential, options, requestCorrelation }: MakeClientOptio
   );
 
 export const executeAdministerPurchaseCurrencyPolicyWithAuthorization = (
-  payload: PurchaseCurrencyPolicyAdministrationPayload,
+  payload: AdministerPurchaseCurrencyPolicyPayload,
   ...[credential, requestCorrelation, options]: AuthorizedInvocation
 ) =>
-  Schema.encodeUnknownEffect(PurchaseCurrencyPolicyAdministrationPayloadSchema)(payload).pipe(
+  Schema.encodeUnknownEffect(AdministerPurchaseCurrencyPolicyPayloadSchema)(payload).pipe(
     Effect.flatMap((encoded) =>
       makeClient({ credential: Redacted.make(credential), options, requestCorrelation }).pipe(
-        Effect.flatMap((client) => client.administerPurchaseCurrencyPolicyAction.execute({ payload: encoded })),
+        Effect.flatMap((client) =>
+          Match.value(encoded).pipe(
+            Match.when({ _tag: 'ACTIVATE_REVISION' }, (activateRevisionPayload) =>
+              client.administerPurchaseCurrencyPolicyAction.execute({ payload: activateRevisionPayload }),
+            ),
+            Match.when({ _tag: 'CREATE_REVISION' }, (createRevisionPayload) =>
+              client.administerPurchaseCurrencyPolicyAction.execute({ payload: createRevisionPayload }),
+            ),
+            Match.when({ _tag: 'REPLACE_REVISION' }, (replaceRevisionPayload) =>
+              client.administerPurchaseCurrencyPolicyAction.execute({ payload: replaceRevisionPayload }),
+            ),
+            Match.when({ _tag: 'RETIRE_REVISION' }, (retireRevisionPayload) =>
+              client.administerPurchaseCurrencyPolicyAction.execute({ payload: retireRevisionPayload }),
+            ),
+            Match.exhaustive,
+          ),
+        ),
       ),
     ),
   );
 
 export const executeAdministerPurchaseCurrencyPolicy = (
-  payload: PurchaseCurrencyPolicyAdministrationPayload,
+  payload: AdministerPurchaseCurrencyPolicyPayload,
   ...[requestCorrelation, options]: OperationInvocation
 ) =>
   operationGateway.invoke(

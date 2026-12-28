@@ -14,12 +14,18 @@ import { OrderCommitmentRejected } from '../../shared/domain/order-commitment.ts
 import { orderCommitmentService } from '../services/order-commitment.service.ts';
 import { orderCommitmentDomainEvents, recordOrderCommitmentOperation } from './order-commitment-action-support.ts';
 
+import { ReceiveOrderSubmissionPayloadSchema } from '../../shared/actions/receive-order-submission.ts';
+
+const isSubmission = Schema.is(ReceiveOrderSubmissionPayloadSchema);
 const isDirect = Schema.is(MutateDirectSchema);
 type Services = Effect.Success<ReturnType<typeof orderCommitmentService>>;
 const handleCancelOrderCommitment = Effect.fn('CancelOrderCommitment.handle')(function* handle(
   payload: CancelOrderCommitmentPayload,
   context: ActionHandlerContext<typeof orderCommitmentDomainEvents, Services>,
 ) {
+  if (isSubmission(payload)) {
+    return yield* context.services.direct(context.actionInvocationId).stopSubmission(payload);
+  }
   if (isDirect(payload)) {
     return yield* context.services
       .direct(context.actionInvocationId)
@@ -48,7 +54,9 @@ export const cancelOrderCommitmentAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'commerce.order.cancel-order-commitment.access.v1',
     },
-    accessOwnerFacts: (payload) => ({ purchasePath: isDirect(payload) ? 'direct' : 'approved' }),
+    accessOwnerFacts: (payload) => ({
+      purchasePath: isSubmission(payload) || isDirect(payload) ? 'direct' : 'approved',
+    }),
     actionKey: 'commerce.order.cancel-order-commitment',
     auditProfile: 'standard',
     domainErrorSchema: OrderCommitmentRejected,

@@ -1,14 +1,14 @@
 import { Result } from 'effect';
 
-import type { PurchaseDemandOccurrenceId } from '../../shared/domain/tax-kernel/purchase-binding.ts';
+import type { PurchaseDemandOccurrenceId } from '@app/tax-contracts/domain/tax-kernel/purchase-binding';
 import type { TaxCaseUnsupported, TaxStateIndeterminate } from './tax-non-success-outcome.ts';
-import type { LineTaxableBasis, PublishedPricingLine } from '../../shared/domain/tax-kernel/taxable-basis.ts';
+import type { LineTaxableBasis, PublishedPricingLine } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
 
 export {
   LineCommercialValueBasisSchema,
   PublishedPricingLineSchema,
-} from '../../shared/domain/tax-kernel/taxable-basis.ts';
-export type { LineTaxableBasis, PublishedPricingLine } from '../../shared/domain/tax-kernel/taxable-basis.ts';
+} from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
+export type { LineTaxableBasis, PublishedPricingLine } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
 
 /**
  * Composes the Taxable Basis input of one published Pricing Line. Discounts, Promotion allocations and Pricing

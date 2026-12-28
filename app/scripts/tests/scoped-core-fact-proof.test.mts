@@ -6,6 +6,7 @@ import { expect, it } from 'effect-rstest';
 import { parseSync } from 'oxc-parser';
 
 import { provesScopedCoreBooleanFact } from '../scoped-core-fact-proof.mts';
+import { freezePrograms } from './support/frozen-syntax.mts';
 
 const nativePredicateImport = "import { Predicate } from 'effect';";
 const nativeEffectImport = "import { Effect, Predicate } from 'effect';";
@@ -54,6 +55,7 @@ it.effect('tracks renamed private fields and immutable selected collection bindi
     const renamed = new Map(
       [...sources].map(([file, source]) => [file, source.replaceAll('workloadKeys', 'nativeKeys')]),
     );
+    freezePrograms(renamed);
     expect(yield* prove(root, renamed)).toBe(true);
   }),
 );

@@ -1,5 +1,6 @@
-import { Effect, Layer, Match, Predicate, Redacted } from 'effect';
-import type { Schema } from 'effect';
+import { makeStorefrontProblem, StorefrontProblemSchema } from '@app/commerce-storefront-api-contracts/problems';
+import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts/problems';
+import { Effect, Layer, Match, Predicate, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import type { HttpBody, HttpClientRequest } from 'effect/http';
 
@@ -74,3 +75,22 @@ export const json = (status: number, body: Schema.Json, headers: Readonly<Record
     },
     status,
   });
+
+const encodeProblem = Schema.encodeUnknownEffect(Schema.fromJsonString(StorefrontProblemSchema));
+
+/** The Storefront API's declared refusal of a public code, as the API words it: the answer a scripted API gives. */
+export const problemAnswer = (cause: StorefrontProblemCause) =>
+  makeStorefrontProblem(cause, 'owner-correlation-1').pipe(
+    Effect.flatMap((problem) =>
+      encodeProblem(problem).pipe(
+        Effect.map(
+          (text) =>
+            new Response(text, {
+              headers: { 'cache-control': 'no-store', 'content-type': 'application/problem+json' },
+              status: problem.status,
+            }),
+        ),
+      ),
+    ),
+    Effect.orDie,
+  );

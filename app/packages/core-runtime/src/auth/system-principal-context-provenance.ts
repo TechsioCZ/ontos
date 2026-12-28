@@ -80,6 +80,18 @@ export type RegisteredGatewayRecovery = typeof RegisteredGatewayRecoverySchema.T
 export const RegisteredGatewayOrganizationProcessingReadSchema = Schema.Struct({ requestHash: RequestHashSchema });
 export type RegisteredGatewayOrganizationProcessingRead = typeof RegisteredGatewayOrganizationProcessingReadSchema.Type;
 
+/**
+ * The one invitation proof the intent of a current handoff delivery was accepted for (#2380): what the Shell traced from
+ * Core's own records of that delivery, never what the caller names. It names references only. The invitation owner
+ * releases no other proof under a workload that carries it; a workload without it states nothing.
+ */
+const RegisteredGatewayInvitationHandoffSchema = Schema.Struct({
+  intentId: decodedStringBrand(Schema.NonEmptyString, 'InvitationHandoffIntentId'),
+  issueActionInvocationId: AdmissionInvocationIdSchema,
+  proofReference: Schema.NonEmptyString,
+});
+export type RegisteredGatewayInvitationHandoff = typeof RegisteredGatewayInvitationHandoffSchema.Type;
+
 /** Signed by Shell only after native delivery and registered binding admission. */
 export const RegisteredGatewayWorkloadSchema = Schema.Struct({
   admissionInvocationId: AdmissionInvocationIdSchema,
@@ -87,6 +99,7 @@ export const RegisteredGatewayWorkloadSchema = Schema.Struct({
   claimId: Schema.optionalKey(ClaimIdSchema),
   declarationKey: DeclarationKeySchema,
   entrypointKey: EntrypointKeySchema,
+  invitationHandoff: Schema.optionalKey(RegisteredGatewayInvitationHandoffSchema),
   jobKey: JobKeySchema,
   legalEntityId: Schema.optionalKey(LegalEntityIdSchema),
   legalEntityScope: Schema.Literals(['forbidden', 'optional', 'required']),
@@ -112,6 +125,15 @@ export const RegisteredGatewayWorkloadSchema = Schema.Struct({
       workload.legalEntityId !== undefined)
       ? undefined
       : 'Organization processing authority permits only its exact scoped Read without recovery',
+  ),
+  Schema.makeFilter((workload) =>
+    workload.invitationHandoff === undefined ||
+    (workload.sourceMode === 'worker' &&
+      workload.claimId !== undefined &&
+      workload.legalEntityId !== undefined &&
+      workload.recovery === undefined)
+      ? undefined
+      : 'An invitation handoff belongs only to the current claim of one company-scoped worker delivery',
   ),
   Schema.makeFilter((workload) =>
     workload.sourceMode !== 'historical_delivery' ||
@@ -349,6 +371,8 @@ const attachPrincipalContextProvenance = <Context extends TrustedPrincipalContex
 const isProvenanceCarrier = Schema.is(PrincipalContextProvenanceCarrierSchema);
 const isTrustedPrincipalContext = Schema.is(TrustedPrincipalContextSchema);
 const isOperationalLegalEntityCarrier = Schema.is(OperationalLegalEntityCarrierSchema);
+const omitLegalEntity = (context: { readonly legalEntityId: string }) =>
+  Object.fromEntries(Object.entries(context).filter(([key]) => key !== 'legalEntityId'));
 
 const readPrincipalContextProvenance = <Context>(
   context: Context,
@@ -368,12 +392,19 @@ const readPrincipalContextProvenance = <Context>(
     const registeredCompany =
       gateway?.workload?.legalEntityId ??
       (gateway?.routeScope?.nativeReadReceiver === undefined ? undefined : gateway.routeScope.legalEntityId);
-    if (
-      registeredCompany === undefined ||
-      !isOperationalLegalEntityCarrier(context) ||
-      context.legalEntityId !== registeredCompany ||
-      !isTrustedPrincipalContext(Object.fromEntries(Object.entries(context).filter(([key]) => key !== 'legalEntityId')))
-    ) {
+    // A resolved system Principal of an enrolled workload may be bound to one Legal Entity of its Tenant by the
+    // resolver alone (`resolveEnrolled` with a Legal Entity); the seal then carries system provenance, and the carrier
+    // is that Principal plus only the company.
+    const boundSystemPrincipal =
+      token === systemProvenance &&
+      isOperationalLegalEntityCarrier(context) &&
+      isTrustedPrincipalContext(omitLegalEntity(context));
+    const gatewayWorkloadScope =
+      registeredCompany !== undefined &&
+      isOperationalLegalEntityCarrier(context) &&
+      context.legalEntityId === registeredCompany &&
+      isTrustedPrincipalContext(omitLegalEntity(context));
+    if (!(boundSystemPrincipal || gatewayWorkloadScope)) {
       return undefined;
     }
   }
@@ -433,17 +464,19 @@ const routeScopeMatchesPrincipal = (
   context.principalId === routeScope.principalId &&
   context.tenantId === routeScope.tenantId;
 
-const freezeRegisteredGatewayWorkload = (workload: RegisteredGatewayWorkload): RegisteredGatewayWorkload => {
+/** Copies and freezes a workload with every nested restriction it carries, so no caller keeps a mutable part of it. */
+export const freezeRegisteredGatewayWorkload = (workload: RegisteredGatewayWorkload): RegisteredGatewayWorkload => {
+  const snapshot = { ...workload };
+  if (workload.invitationHandoff !== undefined) {
+    snapshot.invitationHandoff = Object.freeze({ ...workload.invitationHandoff });
+  }
   if (workload.organizationProcessingRead !== undefined) {
-    return Object.freeze({
-      ...workload,
-      organizationProcessingRead: Object.freeze({ ...workload.organizationProcessingRead }),
-    });
+    snapshot.organizationProcessingRead = Object.freeze({ ...workload.organizationProcessingRead });
   }
   if (workload.recovery !== undefined) {
-    return Object.freeze({ ...workload, recovery: Object.freeze({ ...workload.recovery }) });
+    snapshot.recovery = Object.freeze({ ...workload.recovery });
   }
-  return Object.freeze({ ...workload });
+  return Object.freeze(snapshot);
 };
 
 /** The worker a dispatch names is exactly the one its derived authority approves for its source mode. */
@@ -769,6 +802,21 @@ export const preserveSystemPrincipalContextTrust = <Source, Context extends Trus
 };
 
 /**
+ * Binds a resolved, trusted system Principal to one Legal Entity of its Tenant, keeping its system trust. The company is
+ * only a claim here: Core's persisted-scope validation still has to find it active in the Tenant before any operation
+ * runs under it.
+ */
+export const bindSystemPrincipalContextToLegalEntity = (
+  context: TrustedPrincipalContext,
+  legalEntityId: string,
+): TrustedPrincipalContext => {
+  if (!hasSystemProvenance(context) || context.legalEntityId !== undefined) {
+    return failProvenanceInvariant('Only a Tenant-wide resolved system context can be bound to a Legal Entity');
+  }
+  return preserveSystemPrincipalContextTrust(context, Object.freeze({ ...context, legalEntityId }));
+};
+
+/**
  * The trust of a caller for a copy of it that has left its company, as a read that forbids a company runs it. A route scope
  * and what is derived from it (a Privacy dispatch, an organization governance read) attest the receiver scope of that
  * company, so none of them can be attached to a principal that no longer holds it: the copy keeps the verified
@@ -806,6 +854,14 @@ export const decodeTrustedPrincipalContext = <Input>(
   }
   if (Schema.is(VerifiedGatewayPrincipalContextSchema)(input)) {
     return Effect.succeed(input);
+  }
+  if (hasSystemProvenance(input) && Schema.is(OperationalLegalEntityCarrierSchema)(input)) {
+    // A resolver-bound system Principal: the rest of it decodes as the Tenant-wide system context it was resolved as.
+    const { legalEntityId } = input;
+    return Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(omitLegalEntity(input)).pipe(
+      Effect.mapError((cause) => new TrustedPrincipalContextDecodeError({ cause })),
+      Effect.map((context) => preserveSystemPrincipalContextTrust(input, { ...context, legalEntityId })),
+    );
   }
   return Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(input).pipe(
     Effect.mapError((cause) => new TrustedPrincipalContextDecodeError({ cause })),

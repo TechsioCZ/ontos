@@ -37,8 +37,11 @@ export interface InMemoryObjectStorageOptions {
   readonly attestsSha256?: boolean;
   /** The provider identity the double reports. Default: `in-memory-test-double`. */
   readonly providerId?: string;
-  /** Whether each stored object gets a technical `v<n>` version reference. Default: none. */
-  readonly versionRefs?: boolean;
+  /**
+   * The technical version reference of each stored object: a fresh `v<n>` per write (`true`), or one derived from the
+   * bytes (`content`), which writing the same bytes again leaves unchanged like a content ETag. Default: none.
+   */
+  readonly versionRefs?: boolean | 'content';
 }
 
 export interface InMemoryObjectStorage {
@@ -81,16 +84,19 @@ export const makeInMemoryObjectStorage = Effect.fn('MediaObjectStorageDouble.mak
           return stored === undefined ? Effect.fail(missing()) : Effect.succeed(stored);
         }),
       );
-    // Every stored version, including an overwrite of the same key, gets its own reference.
-    const nextVersionRef = Ref.updateAndGet(versionCounter, (count) => count + 1).pipe(
-      Effect.map((count) => (options.versionRefs === true ? `v${count}` : undefined)),
-    );
+    // With `versionRefs: true` every stored version, including an overwrite of the same key, gets its own reference.
+    const nextVersionRef = (bytes: Uint8Array) => {
+      if (options.versionRefs === true) {
+        return Ref.updateAndGet(versionCounter, (count) => count + 1).pipe(Effect.map((count) => `v${count}`));
+      }
+      return Effect.succeed(options.versionRefs === 'content' ? `content:${Hex.encode(sha256(bytes))}` : undefined);
+    };
     const store = Effect.fn('MediaObjectStorageDouble.store')(function* store(
       key: MediaStorageKey,
       contentType: string,
       bytes: Uint8Array,
     ) {
-      const next: StoredObject = { bytes, contentType, versionRef: yield* nextVersionRef };
+      const next: StoredObject = { bytes, contentType, versionRef: yield* nextVersionRef(bytes) };
       yield* Ref.update(objects, (all) => new Map(all).set(key, next));
       return next;
     });
@@ -134,7 +140,13 @@ export const makeInMemoryObjectStorage = Effect.fn('MediaObjectStorageDouble.mak
         ),
       providerId: options.providerId ?? IN_MEMORY_PROVIDER_ID,
       put,
-      stat: (key) => record('stat', key).pipe(Effect.andThen(find(key)), Effect.map(statOf)),
+      stat: (key) =>
+        record('stat', key).pipe(
+          Effect.andThen(find(key)),
+          Effect.map((stored) =>
+            stored.versionRef === undefined ? statOf(stored) : { ...statOf(stored), identifiesContent: true as const },
+          ),
+        ),
     };
     const inMemory: InMemoryObjectStorage = {
       calls: Ref.get(callLog),

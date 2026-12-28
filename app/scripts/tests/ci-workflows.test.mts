@@ -248,6 +248,7 @@ const GATE_JOBS = [
   STAGE_UNITS_JOB,
   STAGE_RUNTIME_JOB,
   'storefront-build',
+  'whole-repo-typecheck',
 ] as const;
 const GatedJobsSchema = Schema.Struct({
   env: Schema.Record(Schema.String, Schema.String),
@@ -320,7 +321,8 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
   expect(passes(needs('full', passed, 'failure'))).toBe(false);
   const affected = needs('affected', passed);
   expect(passes(affected)).toBe(true);
-  for (const job of [STAGE_RUNTIME_JOB, 'storefront-build']) {
+  for (const job of [STAGE_RUNTIME_JOB, 'storefront-build', 'whole-repo-typecheck']) {
+    expect(passes({ ...affected, [job]: { result: 'failure' } }), job).toBe(false);
     expect(passes({ ...affected, [job]: { result: 'skipped' } }), job).toBe(false);
   }
   // A job that runs a planned row list passes only as planned: run and green with rows, skipped without.
@@ -912,6 +914,7 @@ const integrationFiles = (directory: string, suffix: string): readonly string[] 
 /** Whole-owner files excluded from their family's shards, which run alone as whole tasks. */
 const WHOLE_FILES = {
   './apps/shell-super-app': [
+    'apps/shell-super-app/tests/integration/channel-publication-sitemap.test.ts',
     'apps/shell-super-app/tests/integration/agent-entities-replay.test.ts',
     'apps/shell-super-app/tests/integration/agent-entities-replay-authority.test.ts',
     'apps/shell-super-app/tests/integration/agent-entities-replay-targets.test.ts',
@@ -998,6 +1001,7 @@ const MIGRATION_PROOFS = [
 const WHOLE_PROOFS = [
   ...NATIVE_TOPOLOGY_PROOFS,
   ...MIGRATION_PROOFS,
+  'whole:storefront-sitemap',
   'whole:party-worker',
   'whole:shell-agent-entities-replay',
   'whole:shell-hosted-native',

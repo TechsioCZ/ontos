@@ -65,6 +65,7 @@ export const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.
 const decodeAsk = Schema.decodeUnknownSync(
   Schema.Struct({
     audience: Schema.optionalKey(Schema.String),
+    legalEntityScope: Schema.optionalKey(Schema.String),
     subject: Schema.optionalKey(Schema.Struct({ sourceAssertion: Schema.String })),
   }),
 );
@@ -142,6 +143,11 @@ const routeLimitsOf = (deadlineMillis: number, addressAttempts?: number) =>
 interface WireOptions {
   readonly addressAttempts?: number;
   readonly deadlineMillis?: number;
+  /** More deployment configuration of the edge, beside the fixed one (an operator switch of a route). */
+  readonly environment?: Readonly<Record<string, string>>;
+  readonly exchange?: (audience: string, legalEntityScope: string | undefined) => Response | null;
+  /** The storefront application the access token names; a Cart scope needs its Storefront id to be a UUID. */
+  readonly holder?: typeof client;
   /** The Channels the Registry states as published to anyone; it states none by default. */
   readonly publicPublicationChannels?: readonly ('B2B' | 'B2C')[];
 }
@@ -216,7 +222,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
           .setJti(jti)
           .sign(privateKey),
     );
-  const bearer = yield* bearerFor(client, '60000000-0000-4000-8000-000000000001');
+  const bearer = yield* bearerFor(options.holder ?? client, '60000000-0000-4000-8000-000000000001');
 
   const calls: OwnerRequest[] = [];
   const telemetryBodies: string[] = [];
@@ -233,10 +239,13 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
     }
     const body = text === '' ? undefined : decodeJson(text);
     if (pathname.endsWith('/gateway-context')) {
-      // Shell issues every credential, the workload's and the customer's, for the audience asked.
       delegations.push(body ?? null);
       const asked = decodeAsk(body);
       const audience = asked.audience ?? 'unknown';
+      const failure = options.exchange?.(audience, asked.legalEntityScope) ?? null;
+      if (failure !== null) {
+        return failure;
+      }
       // Shell binds a credential to the Tenant of the verified assertion it was asked about, as the real Shell does.
       const tenantId = asked.subject === undefined ? client.tenantId : tenantOfAssertion(asked.subject.sourceAssertion);
       return json(200, {
@@ -278,6 +287,7 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
 
   const runtime = makeRuntime(hostLive);
   const environment = ConfigProvider.fromUnknown({
+    ...options.environment,
     ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: portalBaseUrl,
     ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
     ONTOS_STOREFRONT_CURSOR_KEY: Buffer.alloc(32, 9).toString('base64'),

@@ -155,13 +155,13 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    includeTests: record.includeTests === true,
-    mode: record.mode === 'effect-files' ? 'effect-files' : 'effect-callbacks',
-    namespaces: stringArray(record.namespaces, DEFAULT_NAMESPACES),
-    localImportPrefixes: stringArray(record.localImportPrefixes, DEFAULT_LOCAL_IMPORT_PREFIXES),
-    effectModules: stringArray(record.effectModules, DEFAULT_EFFECT_MODULES),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    includeTests: record['includeTests'] === true,
+    mode: record['mode'] === 'effect-files' ? 'effect-files' : 'effect-callbacks',
+    namespaces: stringArray(record['namespaces'], DEFAULT_NAMESPACES),
+    localImportPrefixes: stringArray(record['localImportPrefixes'], DEFAULT_LOCAL_IMPORT_PREFIXES),
+    effectModules: stringArray(record['effectModules'], DEFAULT_EFFECT_MODULES),
   };
 }
 

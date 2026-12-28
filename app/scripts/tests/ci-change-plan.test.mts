@@ -38,6 +38,8 @@ const templates = Result.getOrThrow(
 );
 const rootLevelPackageDirectories = templates['root-packages'] ?? [];
 const appRoot = path.resolve(import.meta.dirname, '../..');
+const gitBinary = '/usr/bin/git';
+const testPath = '/usr/bin:/bin';
 const PACKAGE_MANIFEST = 'package.json';
 const ManifestFromJson = Schema.fromJsonString(
   Schema.Struct({ name: Schema.String, scripts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)) }),
@@ -169,7 +171,7 @@ it('narrows only the package list of a unit row and keeps its authored commands 
         `pnpm() { printf '%s\\0' "$@"; printf '\\n'; }
 ${commands}`,
       ],
-      { encoding: 'utf-8', env: { PATH: '/usr/bin:/bin' } },
+      { encoding: 'utf-8', env: { PATH: testPath } },
     );
     return args
       .trimEnd()
@@ -684,7 +686,7 @@ it.live('uses the exact Git comparison for documentation and refuses mixed, unav
     const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-ci-diff-'));
     const script = fileURLToPath(new URL('../plan-ci-changes.sh', import.meta.url));
     const git = (...args: string[]) =>
-      execFileSync('/usr/bin/git', ['-c', 'user.name=CI test', '-c', 'user.email=ci@example.invalid', ...args], {
+      execFileSync(gitBinary, ['-c', 'user.name=CI test', '-c', 'user.email=ci@example.invalid', ...args], {
         cwd: directory,
         encoding: 'utf-8',
       }).trim();
@@ -708,7 +710,7 @@ it.live('uses the exact Git comparison for documentation and refuses mixed, unav
             GITHUB_EVENT_NAME: event,
             GITHUB_OUTPUT: output,
             HEAD_SHA: git('rev-parse', 'HEAD'),
-            PATH: '/usr/bin:/bin',
+            PATH: testPath,
           },
           stdio: 'pipe',
         });
@@ -729,6 +731,14 @@ it.live('uses the exact Git comparison for documentation and refuses mixed, unav
       git('mv', 'README.md', 'runtime.ts');
       git('commit', '--quiet', '-m', 'rename into application input');
       expect(run('merge_group')).toBe('affected');
+      const checkedBase = () => outputLine(readFileSync(path.join(directory, 'outputs'), 'utf-8'), 'typecheck-base');
+      expect(checkedBase()).toBe(base);
+      expect(run('workflow_dispatch', base, 'true', 'true')).toBe('full');
+      expect(checkedBase()).toBe(base);
+      expect(run('workflow_dispatch', '0'.repeat(40), 'true', 'true')).toBe('full');
+      expect(checkedBase()).toBe('');
+      expect(run('schedule')).toBe('full');
+      expect(checkedBase()).toBe(git('rev-parse', 'HEAD^1'));
       // The base moved on after the fork point. The pull request's merge commit compares with its first
       // parent, so only the pull request's own documentation counts, never the base's newer changes.
       const trunk = git('rev-parse', '--abbrev-ref', 'HEAD');
@@ -794,7 +804,7 @@ it.live('compares a push without a merge queue with its newest green push, and r
     const script = fileURLToPath(new URL('../plan-ci-changes.sh', import.meta.url));
     mkdirSync(repository);
     const git = (...args: string[]) =>
-      execFileSync('/usr/bin/git', ['-c', 'user.name=CI test', '-c', 'user.email=ci@example.invalid', ...args], {
+      execFileSync(gitBinary, ['-c', 'user.name=CI test', '-c', 'user.email=ci@example.invalid', ...args], {
         cwd: repository,
         encoding: 'utf-8',
       }).trim();
@@ -1116,6 +1126,10 @@ const plannerFixture = () => {
     }
   };
   reset();
+  // The planner checks discovery against the Git index, including manifests missing from disk.
+  const options = { cwd: fixture, env: { PATH: testPath } };
+  execFileSync(gitBinary, ['init', '--quiet'], options);
+  execFileSync(gitBinary, ['add', '--', ...files.filter((file) => file.endsWith(PACKAGE_MANIFEST))], options);
   const outputs = path.join(fixture, 'output');
   const paths = path.join(fixture, 'paths');
   const plan = (changed: string, flags: readonly string[], cwd = fixture) => {
@@ -1183,6 +1197,16 @@ const parseOutputs = (output: string) =>
         return [key, key === 'mode' ? value : Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(value)];
       }),
   );
+
+it('refuses to narrow a plan if a tracked consumer manifest is absent from the checkout', () => {
+  const { fixture, plan, remove } = plannerFixture();
+  try {
+    rmSync(path.join(fixture, CATALOG_MANIFEST));
+    expect(() => plan(CATALOG_SOURCE, [APPLY_AFFECTED])).toThrow(`Missing tracked manifest: ${CATALOG_MANIFEST}`);
+  } finally {
+    remove();
+  }
+});
 
 it('plans with nothing installed, from the matrices rows as the installed tools decode them', () => {
   const { fixture, plan, remove } = plannerFixture();

@@ -449,6 +449,8 @@ it.live(
         yield* key.acknowledgeBinding;
         // Every calling owner's own module key, provisioned by the platform for its module principal.
         const moduleKey = yield* shell.provisionRelaySource();
+        assert.isTrue(moduleKey.principalId !== issuerHuman.principalId);
+        assert.isTrue(moduleKey.providerKeyId !== key.providerKeyId);
         const relayKeys = new Map<string, Redacted.Redacted>();
         for (const sourceAppId of moduleSourceAppIds) {
           relayKeys.set(sourceAppId, (yield* shell.provisionModuleSource(sourceAppId)).secret);

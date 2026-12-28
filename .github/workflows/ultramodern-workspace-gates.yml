@@ -153,6 +153,7 @@ jobs:
       actions: read
       contents: read
     outputs:
+      base: ${{ steps.changes.outputs.typecheck-base }}
       mode: ${{ steps.selection.outputs.mode || steps.changes.outputs.mode }}
       expected: ${{ steps.selection.outputs.expected || steps.changes.outputs.expected }}
       source: ${{ steps.selection.outputs.source || steps.changes.outputs.source }}
@@ -179,7 +180,7 @@ jobs:
       # branch, or a branch the checkout does not have, leaves the comparison empty, and the complete suite runs.
       - name: Find the comparison point of a candidate dispatch
         id: candidate
-        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/') && inputs.force-ci-full != true
+        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/')
         env:
           BASE_REF: ${{ inputs.base-ref }}
         run: |
@@ -196,7 +197,7 @@ jobs:
         env:
           # A push to a branch without a merge queue (the demo trunk) replaces github.event.before with its newest green push.
           BASE_SHA: ${{ steps.candidate.outputs.base || github.event.merge_group.base_sha || github.event.before }}
-          CANDIDATE_DISPATCH: ${{ steps.candidate.outputs.base != '' }}
+          CANDIDATE_DISPATCH: ${{ startsWith(github.ref, 'refs/heads/candidate/') }}
           HEAD_SHA: ${{ github.sha }}
           QUEUE_PROVEN: ${{ needs.queue-proof.outputs.proven }}
           PROOF_RUN: ${{ needs.queue-proof.outputs.run }}
@@ -241,7 +242,7 @@ jobs:
           # A candidate/* dispatch without force-ci-full and a push to the demo trunk narrow the gates to the changed
           # owners and their consumers, or to the rows of the scopes the diff stays inside (scripts/ci-matrices.json).
           # Pull requests, merge groups and pushes to main still run the complete suite.
-          APPLY_AFFECTED: ${{ (steps.candidate.outputs.base != '' || (github.event_name == 'push' && github.ref == 'refs/heads/demo/sales-crm')) && 'true' || 'false' }}
+          APPLY_AFFECTED: ${{ ((steps.candidate.outputs.base != '' && inputs.force-ci-full != true) || (github.event_name == 'push' && github.ref == 'refs/heads/demo/sales-crm')) && 'true' || 'false' }}
         run: |
           args=(--paths-file "$RUNNER_TEMP/ci-changed-paths")
           [[ "$BOOTSTRAP_MODE" != full ]] || args+=(--full)
@@ -937,6 +938,73 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.group == 'contracts' }}
         working-directory: app
         run: mise exec -- pnpm authorization:catalog:artifact:check
+
+  # Keep the graph build off the lint runner. The existing release and project-specific checks still block.
+  whole-repo-typecheck:
+    name: Whole-repository Effect typecheck
+    needs: [ci-plan]
+    if: ${{ !cancelled() && needs.ci-plan.result == 'success' && fromJSON(needs.ci-plan.outputs.expected)['format-and-lint'] == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+
+      - name: Restore the whole-repository build
+        id: repo-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/node_modules/.cache/tsgo-repo/focused
+          key: repo-tsrs-${{ runner.os }}-${{ hashFiles('app/.mise.toml', 'app/pnpm-lock.yaml', 'app/tsconfig.base.json', 'app/scripts/ci/typecheck-*.mts') }}-${{ github.sha }}
+          restore-keys: repo-tsrs-${{ runner.os }}-${{ hashFiles('app/.mise.toml', 'app/pnpm-lock.yaml', 'app/tsconfig.base.json', 'app/scripts/ci/typecheck-*.mts') }}-
+
+      - name: Check the entire graph against the planner base
+        id: measure
+        working-directory: app
+        env:
+          COMPARISON_BASE: ${{ needs.ci-plan.outputs.base }}
+        run: |
+          [[ "$COMPARISON_BASE" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Missing comparison base'; exit 1; }
+          git merge-base --is-ancestor "$COMPARISON_BASE" HEAD
+          output=.codex/reports/typecheck-focused
+          mkdir -p "$output"
+          /usr/bin/time -f 'Wall: %e s · Maximum process RSS: %M KiB' -o "$output/metrics.txt" \
+            mise exec -- pnpm typecheck:repo --base "$COMPARISON_BASE"
+
+      - name: Publish typecheck measurements and coverage
+        if: ${{ always() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        working-directory: app
+        run: |
+          output=.codex/reports/typecheck-focused
+          cat "$output/summary.md" "$output/metrics.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload typecheck inventory and full diagnostics
+        if: ${{ always() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: typecheck-focused-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app/.codex/reports/typecheck-focused/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Save the verified whole-repository build on the demo trunk
+        if: success() && github.ref == 'refs/heads/demo/sales-crm' && steps.repo-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/node_modules/.cache/tsgo-repo/focused
+          key: ${{ steps.repo-build.outputs.cache-primary-key }}
 
   # The pre-commit hook is the format and lint gate, run from the git root exactly as a commit runs it,
   # over the selected files; the hook's own globs choose what each tool checks. Whole-tree rows collectively cover
@@ -1822,6 +1890,7 @@ jobs:
         stage-units,
         stage-runtime,
         storefront-build,
+        whole-repo-typecheck,
       ]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

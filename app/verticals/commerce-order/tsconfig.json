@@ -48,6 +48,9 @@
       "path": "../tax"
     },
     {
+      "path": "../../packages/tax-contracts"
+    },
+    {
       "path": "../../packages/payment-term-catalog-contracts"
     }
   ]

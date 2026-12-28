@@ -82,6 +82,7 @@ const symmyContract = decodeContract({
 
 /** Each owner deployment publishes exactly the operation contracts Symmy requires of it. */
 const ownerDeployments = [
+  { appId: 'tax', moduleId: 'commerce.tax' },
   { appId: 'party-registry', moduleId: 'party.registry' },
   { appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' },
   { appId: 'privacy', moduleId: 'privacy.core' },

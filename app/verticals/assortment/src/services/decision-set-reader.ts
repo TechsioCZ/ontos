@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, isNotNull, isNull, lte, ne, or } from 'drizzle-orm';
 import { DateTime, Effect, Match, Schema } from 'effect';
-import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ReadServiceFactory, ScopedRoutineInvoker } from '@app/core-runtime';
 import {
   AssortmentCatalogSelectorKindSchema,
   AssortmentCatalogSelectorSchema,
@@ -83,7 +83,9 @@ export const isSellingLegalEntityOwner = ({
   legalEntityOwners.some((owner) => moduleId === owner.moduleId && resourceType === owner.resourceType);
 
 /** The reads of a decision set need no more of the scoped transaction than these three capabilities. */
-export type DecisionSetReadTransaction = Pick<ScopedTransactionExecutor, 'invoke' | 'scope' | 'select'>;
+type DecisionSetServices = ReadServiceFactory<Readonly<Record<string, never>>>;
+export type DecisionSetReadTransaction = ScopedRoutineInvoker &
+  Pick<Parameters<DecisionSetServices>[0], 'scope' | 'select'>;
 
 /** An ordinary candidate query before a target is chosen; the candidate rows do not depend on the target. */
 export type OrdinaryCandidateScope = Omit<AssortmentOrdinaryCandidateQueryV1, 'target'>;

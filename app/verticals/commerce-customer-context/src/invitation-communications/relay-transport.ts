@@ -2,6 +2,7 @@ import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { TenantIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
+import { UNRESOLVED_REFERENCE } from '../integrations/invitation-proof-sealer.ts';
 import { Config, Context, Effect, Layer, Option, Redacted, Schema } from 'effect';
 
 import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
@@ -110,13 +111,22 @@ const credentialOf = (tenantId: string) =>
     Effect.option,
     Effect.map(
       Option.flatMap((configured) => {
-        const keys = Option.getOrElse(decodeDocument(Redacted.value(configured)), () => []).flatMap((entry) =>
-          Option.match(decodeEntry(entry), {
-            onNone: () => [],
-            onSome: (decoded) => (decoded.tenantId === tenantId ? [decoded.apiKey] : []),
-          }),
-        );
-        return keys.length === 1 ? Option.fromNullishOr(keys[0]) : Option.none();
+        const keys = configured
+          .pipe(
+            Redacted.value,
+            decodeDocument,
+            Option.getOrElse(() => []),
+          )
+          .flatMap((entry) =>
+            Option.match(decodeEntry(entry), {
+              onNone: () => [],
+              onSome: (decoded) => (decoded.tenantId === tenantId ? [decoded.apiKey] : []),
+            }),
+          );
+        // Count duplicate entries before rejecting a reference in the selected credential.
+        return keys.length === 1
+          ? Option.fromNullishOr(keys[0]).pipe(Option.filter((key) => !UNRESOLVED_REFERENCE.test(Redacted.value(key))))
+          : Option.none();
       }),
     ),
     Effect.flatMap(

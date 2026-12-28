@@ -70,6 +70,7 @@ const loadCustomerContractSources = () =>
     customerVerticalPath,
     'packages',
     'verticals/commerce-market-catalog',
+    'verticals/inventory',
     'verticals/party-registry',
     'verticals/privacy',
   ]);

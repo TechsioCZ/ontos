@@ -3,9 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
+    "./actions/import-buyer-vat-status": "./shared/actions/import-buyer-vat-status.ts",
     "./actions/import-seller-vat-regime-declarations": "./shared/actions/import-seller-vat-regime-declarations.ts",
     "./api": "./shared/api.ts",
     "./api/client": "./src/api/tax-client.ts",
+    "./api/import-buyer-vat-status-action-client": "./src/api/import-buyer-vat-status-action-client.ts",
     "./api/import-seller-vat-regime-declarations-action-client": "./src/api/import-seller-vat-regime-declarations-action-client.ts",
     "./apis/vat-change-rights": "./shared/apis/vat-change-rights.ts",
     "./apis/vat-change-rights/client": "./src/api/vat-change-rights-client.ts",
@@ -13,10 +15,8 @@
     "./permissions/tax.governed.read": "./shared/permissions/tax-governed-read.ts",
     "./permissions/tax.rule.manage": "./shared/permissions/tax-rule-manage.ts",
     "./privacy-owner-contract": "./shared/tax-privacy-owner-contract.ts",
-    "./resources/order-tax-finalization": "./shared/resources/order-tax-finalization.ts",
-    "./resources/seller-vat-regime-declaration": "./shared/resources/seller-vat-regime-declaration.ts",
-    "./resources/tax-rule": "./shared/resources/tax-rule.ts",
-    "./resources/tax-rule-revision": "./shared/resources/tax-rule-revision.ts"
+    "./resources/buyer-vat-status-declaration": "./shared/resources/buyer-vat-status-declaration.ts",
+    "./resources/order-tax-finalization": "./shared/resources/order-tax-finalization.ts"
   },
   "scripts": {
     "build": "modern build --deploy-target node && node ../../scripts/generate-ontos-module-contract.mts --vertical tax --target dist && ultramodern-create ultramodern public-surface --app tax --target dist && modern deploy --skip-build --deploy-target node",
@@ -32,8 +32,11 @@
     "typecheck": "ultramodern-create ultramodern typecheck --build tsconfig.json"
   },
   "dependencies": {
+    "@app/catalog-selection-contracts": "workspace:*",
+    "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
+    "@app/pricing-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@app/tax-contracts": "workspace:*",
     "@effect/platform-node": "4.2.2",
@@ -55,7 +58,7 @@
     "@modern-js/plugin-bff-build-extensions": "catalog:ultramodern",
     "@modern-js/ultramodern-app-tools": "catalog:ultramodern",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
-    "@types/node": "^26.6.6",
+    "@types/node": "26.6.12",
     "@types/pg": "8.20.0",
     "drizzle-kit": "1.0.0-rc.5-ab785fc",
     "effect-rstest": "1.0.0",

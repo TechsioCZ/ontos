@@ -1,0 +1,2944 @@
+{
+  "1998.B1": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "step",
+        "scenario": "I2-RETAIL-COUNTERPARTY",
+        "step": "Retail Customer create"
+      },
+      {
+        "kind": "step",
+        "scenario": "I2-RETAIL-COUNTERPARTY",
+        "step": "Counterparty Buyer create"
+      },
+      {
+        "kind": "step",
+        "scenario": "I2-RETAIL-COUNTERPARTY",
+        "step": "revocation and change of rights"
+      },
+      {
+        "id": "i2.buyer",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.buyer-rights",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.buyer-revoke",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.enrollment",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.lifecycle",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.inactivity",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.rights",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.revoked-write-reply",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.old-session",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.old-tab",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.no-role",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.binding-revoked",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.second-device",
+        "kind": "journey"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-time-boundaries.test.ts",
+        "name": "the composed Cart time boundaries cross",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)",
+          "the 90 days of a Retail Cart are crossed by real waiting through D24 and the real Cart, with no browser; reads and a logout leaving the clock alone are shown by the browser journeys"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1998.B2": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "journey",
+        "id": "i2.signin.transfer-empty"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.transfer-keep"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.transfer-use-guest"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "moves a Guest Cart into a missing Retail Cart",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "uses an empty Retail Cart",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "asks for a choice when both Carts hold content",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "transfers nothing for an empty Guest Cart",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "writes nothing when an owner refuses or cannot verify the content, or a revision is stale",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "lets exactly one of two racing transfers win",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "keeps the price the Guest accepted as the baseline",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-wave2b-fixes-postgres.test.ts",
+        "name": "does not carry a Guest Quotation into the Retail Cart as the price baseline",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-receipt-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "POST /storefront/v1/carts/current/transfer",
+        "substitutes": [
+          "D24 edge with every owner scripted on the wire (cart-owner-script.ts): no Shell, PostgreSQL, browser or BFF"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-transfer-repeat-action-problems.test.ts",
+        "name": "keeps a refusal, a conflict and a retryable outage apart on the transfer Action",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-retail-journey.test.ts",
+        "name": "transfers a Guest Cart into the customer",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)",
+          "no price is changed between the Guest add and the transfer in this run; the changed price after the transfer is proven by the owner test 'keeps the price the Guest accepted as the baseline'"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1998.B3": {
+    "level": "OWNER_TEST",
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-wave2b-fixes-postgres.test.ts",
+        "name": "keeps a Cart created by a repeat unready until the customer confirms the price shown",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-wave2b-fixes-postgres.test.ts",
+        "name": "settles an expired Cart before a repeat",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-wave2b-fixes-postgres.test.ts",
+        "name": "answers a repeat intent only in its own scope and for its own source Order",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks every owner of a repeat with a fresh credential of its own",
+        "substitutes": [
+          "D24 edge with every owner scripted on the wire (cart-owner-script.ts): no Shell, PostgreSQL, browser or BFF"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1998,
+        "owner": "Order history (#336)",
+        "text": "line results, replacement and the lost reply of Repeat Order in a composed run and a browser (no Order history source, #336)"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "reason": "Repeat Order needs a recorded Order history to repeat from (Order history, #336), which production does not have: no composed or browser Repeat Order run can exist, so the line results, the replacement, the lost reply and the revoked right to see the original Order are proven only at the Cart owner on PostgreSQL (cart-repeat-postgres, cart-wave2b-fixes-postgres) and the D24 edge with the history scripted at its port. The test that would be needed is a composed Repeat Order of a real recorded Order; it cannot exist before #336.",
+      "owner": "Order history (#336)",
+      "issue": 336
+    }
+  },
+  "1998.B4": {
+    "level": "OWNER_TEST",
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "prepares one historical line with both quantities and no price, and fails closed without authority",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "answers a retry with the same Cart",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-wave2b-fixes-postgres.test.ts",
+        "name": "answers a repeat intent only in its own scope and for its own source Order",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1998,
+        "owner": "Order history (#336)",
+        "text": "the right to see the original Order revoked while Repeat Order stays, in a composed run (no Order history source, #336)"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "reason": "Repeat Order needs a recorded Order history to repeat from (Order history, #336), which production does not have: no composed or browser Repeat Order run can exist, so the line results, the replacement, the lost reply and the revoked right to see the original Order are proven only at the Cart owner on PostgreSQL (cart-repeat-postgres, cart-wave2b-fixes-postgres) and the D24 edge with the history scripted at its port. The test that would be needed is a composed Repeat Order of a real recorded Order; it cannot exist before #336.",
+      "owner": "Order history (#336)",
+      "issue": 336
+    }
+  },
+  "1998.PO": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*",
+        "substitutes": [
+          "the customer capabilities are granted directly with the test role access (grantPortalCapabilities), not assigned by Core at the binding"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-visibility-retail.test.ts",
+        "name": "*",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "pricing-unit",
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "name": "Purchase-purpose Pricing prices a signed-in customer only for the customer own admission",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "tax-unit",
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "name": "TAX decides for a signed-in customer only for the customer own admission",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-verification.test.ts",
+        "name": "refuses a context bound to another candidate or already past its end",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-verification.test.ts",
+        "name": "names the context owner when the verified subject is not the holder of the claimed scope",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1998.H1": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "step",
+        "scenario": "I2-RETAIL-COUNTERPARTY",
+        "step": "Counterparty Buyer create"
+      },
+      {
+        "id": "i2.buyer-pair",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.buyer-foreign",
+        "kind": "journey"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "refuses a write that states another Storefront than the one Shell proved",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-transfer-repeat.test.ts",
+        "name": "moves intent only inside one Tenant, seller, Channel, Storefront and Market",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "another Tenant storefront presenting the Guest session",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "1998.H2": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "step",
+        "scenario": "I2-RETAIL-COUNTERPARTY",
+        "step": "revocation and change of rights"
+      },
+      {
+        "id": "i2.buyer-rights",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.buyer-revoke",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.rights",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.revoked-write-reply",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.transfer-keep",
+        "kind": "journey"
+      },
+      {
+        "id": "i2.signin.transfer-use-guest",
+        "kind": "journey"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "moves a Guest Cart into a missing Retail Cart",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "uses an empty Retail Cart",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "asks for a choice when both Carts hold content",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "transfers nothing for an empty Guest Cart",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "writes nothing when an owner refuses or cannot verify the content, or a revision is stale",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "keeps the price the Guest accepted as the baseline",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 1998,
+        "owner": "Order history (#336)",
+        "text": "compatibility of Repeat Order with the rights matrix (no Order history source, #336)"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "reason": "Repeat Order needs a recorded Order history to repeat from (Order history, #336), which production does not have: no composed or browser Repeat Order run can exist, so the line results, the replacement, the lost reply and the revoked right to see the original Order are proven only at the Cart owner on PostgreSQL (cart-repeat-postgres, cart-wave2b-fixes-postgres) and the D24 edge with the history scripted at its port. The test that would be needed is a composed Repeat Order of a real recorded Order; it cannot exist before #336.",
+      "owner": "Order history (#336)",
+      "issue": 336
+    }
+  },
+  "2000.B1": {
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 2000,
+        "owner": "Availability (#1954 owner gap)",
+        "text": "a Set with an ineligible component: a real Set add is blocked, Availability answers 'no stated meaning' for a Set (owner issue #1954)"
+      },
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 2000,
+        "owner": "Commerce Storefront API (D24 interface, ADR-0037; the add takes an exact Variant only)",
+        "text": "configuration and changed package selections: the D24 add takes productId, variantId, quantity and unit only, so a configuration or package selection cannot be added whatever Catalog's configuration and package Actions seed; two equal independent occurrences and two distinct Variants in one Cart are proven (cart-pricing-journeys-guest and -lines)"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "reason": "Proven: Quantity Normalization, a decimal Quantity, two equal independent occurrences and two distinct Variants in one Cart (journey and composed pricing tests). Not provable here: a Set add is blocked because Availability states no meaning for a Set (#1954 owner gap), and a configuration or a changed package selection cannot be added because the frozen D24 add (ADR-0037) takes an exact Variant, quantity and unit only. The tests needed would add a Set or a configuration line through Availability and the Storefront API, which other owners must publish first.",
+      "owner": "Availability (Sets, #1954) and the Commerce Storefront API interface (ADR-0037, frozen)",
+      "issue": 1954
+    }
+  },
+  "2000.B2": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-guest.test.ts",
+        "name": "*",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-signed-in.test.ts",
+        "name": "*",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-guest.test.ts",
+        "name": "moves a Quantity Tier with the sum of one selection",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-lines.test.ts",
+        "name": "moves the price of one line with another, changes opposite prices",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "shows verified amounts and needs the customer to confirm a price change in either direction",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "confirms nothing it cannot verify, nothing for a stale revision",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "asks for the reconfirmation again once an accepted Quotation is no longer valid",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-price-reconfirmation.test.ts",
+        "name": "*",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "pricing-unit",
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "name": "asks for reconfirmation in both directions and not when the terms are the same",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "pricing-unit",
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "name": "respects a valid Quotation it stores itself",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-choices-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "pricing-unit",
+        "file": "tests/unit/promotion-voucher-choices-1957.test.ts",
+        "name": "*",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "pricing-unit",
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "name": "states a valid Voucher that lost on priority apart from an invalid, a zero and an applied one",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "REAL_TEST_MISSING",
+        "issue": 2000,
+        "owner": "Pricing (#898) and Customer Context (#2000)",
+        "text": "a valid matching Pricing Quotation: Pricing's manage-quotation Action takes the Cart's own CurrentPricingDecisionRequest, whose Guest subject needs Customer Context's guestEvidenceRef and purchase context revision; no D24 caller or staff can obtain them, so no Quotation can be issued for a Guest Cart in the world. Pricing's PRICING_INDETERMINATE reaches the Cart with outcome and retryable only (the published purchase-purpose NOT_PRICED carries no reasonCode): no failing test needs a contract change yet"
+      },
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 2000,
+        "owner": "Promotion and Customer Context (#1957, #1808)",
+        "text": "the four Voucher classes: a Guest's Voucher Code is refused 403 STOREFRONT_NOT_PERMITTED before any owner is asked; the GROSS Voucher path has owner tests only (owner issue #1957)"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "reason": "Proven at the strongest practical level: Price Reconfirmation up and down, opposite changes with the same sum, one line moving another's price or tier, a comparison that cannot be verified, an accepted Quotation that is no longer valid, and the held Voucher choices (composed pricing and confirmation journeys on real owners, owner tests on PostgreSQL). Not provable: a valid matching Quotation for a Guest Cart (Pricing's manage-quotation Action needs Customer Context's guestEvidenceRef and purchase context revision, which no caller can obtain, so no Quotation can be issued in the world; the owner test in Pricing covers the stored-Quotation rules) and the four Voucher classes for a Guest or a signed-in customer (a Guest Voucher Code is refused 403 STOREFRONT_NOT_PERMITTED before any owner is asked; the GROSS Voucher path awaits the publisher, #1957/#1808).",
+      "owner": "Promotion and Customer Context (#1957, #1808) and Pricing Quotation (Guest evidence, #898)",
+      "issue": 1957
+    }
+  },
+  "2000.B3": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "step",
+        "scenario": "I3-RECALCULATION",
+        "step": "displayed and owner results agree"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-lines.test.ts",
+        "name": "states a Tax that rounds to zero, no shipping charge",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "tax-unit",
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "name": "decides a priced zero as a verified zero, and knows no zero rate",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "tax-unit",
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "name": "states no Tax for terms in a currency TAX does not decide",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "tax-unit",
+        "file": "tests/unit/purchase-purpose-tax.test.ts",
+        "name": "uses its own clock as the Tax-Relevant Time and stamps OWNER_VERIFIED only on",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "refuses a price that covers another purchase, another currency or unverified merchandise Tax",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "treats merchandise Tax that is not verified as a retryable readiness blocker",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 2000,
+        "owner": "TAX (#892) and Commerce Cart",
+        "text": "CALLER_SUPPLIED_UNVERIFIED: TAX's purchase-purpose evaluation stamps OWNER_VERIFIED on every evidence family; only the generic evaluation read can carry CALLER_SUPPLIED_UNVERIFIED, which no Cart journey calls"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "reason": "Proven: one Pricing Result after discounts, merchandise Tax and the total, a Tax that rounds to zero, a verified zero as a Tax decision (owner), an unverified Tax as a retryable readiness blocker, a price in another currency refused without conversion (Cart admission), and the TAX outage. Not provable: CALLER_SUPPLIED_UNVERIFIED, because TAX's purchase-purpose evaluation stamps OWNER_VERIFIED on every evidence family and only TAX's generic evaluation read can carry the caller-supplied family, which no Cart journey calls; the test needed would be a TAX generic-read test, which TAX owns (#892).",
+      "owner": "TAX (#892)",
+      "issue": 892
+    }
+  },
+  "2000.B4": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-lines.test.ts",
+        "name": "states a Tax that rounds to zero, no shipping charge, and tells a confirmed absence of an offer from a missing basis",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-lines.test.ts",
+        "name": "lets the customer change a Cart held back",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-choices-postgres.test.ts",
+        "name": "holds an explicit Payment Term choice",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-choices-postgres.test.ts",
+        "name": "refuses a choice an owner refuses",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "asks nothing of a Payment Term or delivery the customer has not chosen",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "asks the currency and Payment Term owners only about the choices the candidate holds",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-price-reconfirmation.test.ts",
+        "name": "keeps a Cart with an unconfirmed price change out of Checkout whatever else holds",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "UPSTREAM_OTHER_EPIC",
+        "issue": 2000,
+        "owner": "Shipping (no owner publishes a shipping charge)",
+        "text": "a missing shipping charge of a real Shipping owner: no owner publishes one; proven is that the Cart states no shipping amount, is blocked by none and totals the lines; a confirmed absence of an offer (422 ACTION_INVALID_INPUT) against a missing basis (503 ACTION_COMMIT_UNCONFIRMED while Customer Context is unavailable) and the permission to change a Cart held back by a changed price are proven"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "OUT_OF_SCOPE_OWNER",
+      "reason": "Proven: an unneeded Payment Term or delivery never blocks, an invalid explicit Payment Term is refused, the Cart states no shipping amount and totals the lines without showing zero, permission to change a held-back Cart versus entry into Checkout, and a confirmed absence of an offer (422) against a missing basis (503). Not provable: a missing shipping charge of a real Shipping owner, because no owner publishes a shipping charge; the test needed is a composed run with a Shipping owner, which E30 Delivery has to provide.",
+      "owner": "E30 Delivery (Shipping charge)",
+      "issue": 1916
+    }
+  },
+  "2000.PO": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*",
+        "substitutes": [
+          "the customer capabilities are granted directly with the test role access (grantPortalCapabilities), not assigned by Core at the binding"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-owner-evidence-g2.test.ts",
+        "name": "refuses the owner whose evidence belongs to another candidate",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-verification.test.ts",
+        "name": "reports a conflict when the Cart is no longer at the revision the candidate was based on",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-candidate-verification.test.ts",
+        "name": "refuses a context bound to another candidate or already past its end",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "pricing-unit",
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "name": "binds the terms reference to the priced content, the verified subject and the priced quantities",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "pricing-unit",
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "name": "states STALE when the terms changed",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-guest.test.ts",
+        "name": "*",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "2000.H1": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "adds an eligible product while a held one is out of stock",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "admits an add on the receipt the real verification sealed from CURRENT owners",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "goes through the whole composition again on a repeat of the",
+        "substitutes": [
+          "D24 edge with every owner scripted on the wire (cart-owner-script.ts): no Shell, PostgreSQL, browser or BFF"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Guest: a lost reply between owners",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Retail Customer: a lost reply between owners",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-lines.test.ts",
+        "name": "moves the price of one line with another, changes opposite prices",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-guest.test.ts",
+        "name": "moves a Quantity Tier with the sum of one selection",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "2000.H2": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-guest.test.ts",
+        "name": "*",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-price-confirmation-signed-in.test.ts",
+        "name": "*",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-guest.test.ts",
+        "name": "moves a Quantity Tier with the sum of one selection",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-lines.test.ts",
+        "name": "moves the price of one line with another, changes opposite prices",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "shows verified amounts and needs the customer to confirm a price change in either direction",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "confirms nothing it cannot verify, nothing for a stale revision",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "asks for the reconfirmation again once an accepted Quotation is no longer valid",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-price-reconfirmation.test.ts",
+        "name": "*",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "pricing-unit",
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "name": "asks for reconfirmation in both directions and not when the terms are the same",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "pricing-unit",
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "name": "respects a valid Quotation it stores itself",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "blocks on each required condition on its own and keeps the others visible",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "blocks on a price change in either direction and on a comparison Pricing could not make",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "2002.B1": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "step",
+        "scenario": "I4-CONCURRENCY",
+        "step": "parallel changes"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-visibility-concurrency.test.ts",
+        "name": "*",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "lets exactly one racing first addition open the Cart",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "conflicts a stale change and lets exactly one racing first addition open the Cart",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "answers a retried invocation from what it committed",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "lets exactly one of two racing transfers win",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "lets exactly one of two racing repeats of one intent create a Cart",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "closes a Cart once when two evaluations race",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "2002.B2": {
+    "evidence": [
+      {
+        "kind": "step",
+        "scenario": "I4-CONCURRENCY",
+        "step": "lost response"
+      },
+      {
+        "kind": "step",
+        "scenario": "I4-CONCURRENCY",
+        "step": "a stale revision"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Guest: a lost reply between owners",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Retail Customer: a lost reply between owners",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-time-boundaries.test.ts",
+        "name": "the 7 day reply window",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)",
+          "the stored time facts of the owner under test (the Cart's revision time, the Action invocation's completion time, the Guest session's expiry) are positioned by SQL a few seconds before the boundary; no process or database clock is moved and the boundary is crossed by real waiting (a shifted process clock makes every cross-process proof 401, E29 w76)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-replay-action-runtime.test.ts",
+        "name": "answers the saved reply inside the seven-day window and ACTION_ALREADY_COMMITTED after it",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-recovery-after-window-postgres.test.ts",
+        "name": "finds the original result of an invocation eight days after it",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "core-unit",
+        "file": "tests/unit/action-saved-reply.test.ts",
+        "name": "answers the saved reply exactly seven days after the commit and withholds it one millisecond later",
+        "substitutes": [
+          "Core's Action runtime tested on its own; the Cart's use of the same window is the cart-replay and cart-recovery tests"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "core-unit",
+        "file": "tests/unit/action-saved-reply.test.ts",
+        "name": "keeps the bodyless ActionAlreadyCommitted for a gate denial even when the owner would deny too",
+        "substitutes": [
+          "Core's Action runtime tested on its own"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-lost-reply-guest.test.ts",
+        "name": "*",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-lost-reply-retail.test.ts",
+        "name": "*",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "2002.B3": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Guest: a lost reply between owners",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "another Tenant storefront presenting the Guest session",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Retail Customer: a lost reply between owners",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      }
+    ],
+    "gaps": [
+      {
+        "class": "OWNER_DECISION",
+        "issue": 2002,
+        "owner": "Customer Context (issue-guest-session Action) and D24 edge (#1973, #1997)",
+        "text": "a no-cookie retry with the first visitor's exact key and body gets the stored reply by design (the key secrecy is the control)"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "NO_TEST_POSSIBLE",
+      "reason": "Same key of two visits: a second visitor without a session who sends the first visitor's exact Idempotency-Key AND an identical body gets the stored reply by design (the key is the visitor's own random secret; D24 derives the Guest session from key plus the whole intent, so a retry after a lost reply finds its session). A no-cookie retry cannot be told from a first visitor who knows the key, so no test can distinguish them; the same key with another body, another key, another Storefront or Tenant is a different session (verticals/commerce-storefront-api/tests/unit/cart-guest-same-key.test.ts). Declared the same way by overlay g3b for 1997.B3.",
+      "owner": "Customer Context (issue-guest-session Action) and D24 edge",
+      "issue": 1973
+    }
+  },
+  "2002.H2": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "step",
+        "scenario": "I4-CONCURRENCY",
+        "step": "lost response"
+      },
+      {
+        "kind": "step",
+        "scenario": "I4-CONCURRENCY",
+        "step": "a stale revision"
+      },
+      {
+        "kind": "step",
+        "scenario": "I4-CONCURRENCY",
+        "step": "one owner out"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Guest: a lost reply between owners",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Retail Customer: a lost reply between owners",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-diagnostic-records-postgres.test.ts",
+        "name": "stores a partial read with the owner that could not answer",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-disclosure-diagnostics.test.ts",
+        "name": "names the unavailable owner of a partial read instead of a business verdict",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Retail Customer: the last line is removed while Pricing is gone",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "2004.B1": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "step",
+        "scenario": "I5-INDEPENDENCE",
+        "step": "reference UI uses"
+      },
+      {
+        "kind": "journey",
+        "id": "i5.a11y-states"
+      },
+      {
+        "kind": "step",
+        "scenario": "I3-RECALCULATION",
+        "step": "displayed and owner results agree"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-visibility-bff-calls.test.ts",
+        "name": "*",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-buyer-browser.test.ts",
+        "name": "*",
+        "substitutes": [
+          "the browser journey of the Buyer runs over the reference Storefront and the real D24; the journeys record their own verdicts (journeys.json): the test passing means they ran"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "reference-unit",
+        "file": "tests/unit/cart-screen.test.ts",
+        "name": "what each state of the Cart says",
+        "substitutes": [
+          "a unit test of the reference screen over a port, no browser"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "2004.B3": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/channel-route-table.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/storefront-openapi.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-final-candidate-recovery-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-preapproval-observation-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "answers a complete population at 1,000 entries and an explicit unavailability at 1,001"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "releases a population of exactly 2 MiB"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-population-v2-postgres.test.ts",
+        "name": "keeps a population above 2 MiB complete across pages"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 B2 RULE: population V1 stays Principal-only, V2 is paged, includes Guest"
+      }
+    ],
+    "gaps": []
+  },
+  "2004.B4": {
+    "acceptedByRule": {
+      "rule": "APPROVAL_NOT_REQUIRED_BY_OWNER_RULE",
+      "reason": "Approval H2 (the Cart outputs of #1992, #1993, #1995 and #1996 and the scope of approved delegations per #1930) is a product-owner decision that is not posted; by the owner rule of 2026-12-25 tests are enough. The outputs themselves are proven in the tests of those issues, not mapped here.",
+      "owner": "product owner (HITL)",
+      "issue": 2004
+    }
+  },
+  "2004.PO": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-admission.test.ts",
+        "name": "*",
+        "substitutes": [
+          "the customer capabilities are granted directly with the test role access (grantPortalCapabilities), not assigned by Core at the binding"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks each owner in its own call with its own credential, verifies as the workload, then acts as the customer",
+        "substitutes": [
+          "D24 edge with every owner scripted on the wire (cart-owner-script.ts): no Shell, PostgreSQL, browser or BFF"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-handoff-reads-surface.test.ts",
+        "name": "admits only the Storefront API edge, for the customer or the storefront workload",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "pricing-unit",
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "name": "refuses a verified context held by another actor than the one receiving the request",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "pricing-unit",
+        "file": "tests/unit/purchase-purpose-pricing.test.ts",
+        "name": "binds the first hop of a Profile to the Storefront workload",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-visibility-retail.test.ts",
+        "name": "*",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "another Tenant storefront presenting the Guest session",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the requests go straight to D24 with the storefront credential: no browser and no BFF in these parts",
+          "the Guest session or the customer's portal sign-in is the world's own (realm route for the customer)"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "2004.H1": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "reads an empty Cart, adds a line",
+        "substitutes": [
+          "no browser and no reference Storefront BFF",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "answers no Cart to a visitor with no Guest session",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "creates no Cart for a rejected first addition and none for browsing",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i1.browse"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "issues the Guest continuity inside the first add",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "opens the Cart on the first admitted addition",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i1.first-add"
+      },
+      {
+        "kind": "journey",
+        "id": "i1.guest-path"
+      },
+      {
+        "kind": "journey",
+        "id": "i1.guest-recap"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "creates no Cart when the first addition is refused or cannot be verified",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "stops the add at",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i1.refused-add"
+      },
+      {
+        "kind": "journey",
+        "id": "i1.refused-without-availability"
+      },
+      {
+        "kind": "journey",
+        "id": "i1.refused-without-price"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "changes one line at the revision read now",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "removes one line with 204",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "keeps the same OPEN Cart after the last removal and closes finally",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i1.change-reload-remove"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "isolates independent Buyers, Guest sessions, Storefronts and Markets",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "never replays the effect of one Guest session to another Guest session",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "answers the same for a Cart of another holder as for no Cart",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i1.second-session"
+      },
+      {
+        "kind": "journey",
+        "id": "i1.second-session-change"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "closes a Guest Cart exactly at 30 days",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "moves the clock only on a successful change of intent",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "refuses the Cart of a Guest session that is no longer Current",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "context-integration",
+        "file": "tests/integration/guest-session-action-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "the part of this step that is a browser journey is not what this reference holds",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "context-integration",
+        "file": "tests/integration/guest-session-postgres.test.ts",
+        "name": "*",
+        "substitutes": [
+          "the part of this step that is a browser journey is not what this reference holds",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i1.session-lost"
+      },
+      {
+        "kind": "journey",
+        "id": "i4.guest-session-ended"
+      },
+      {
+        "kind": "journey",
+        "id": "i4.guest-inactivity-30d"
+      },
+      {
+        "kind": "step",
+        "scenario": "I1-GUEST",
+        "step": "ambiguous Market Resolution asks for a choice (SELECTION_REQUIRED)"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "sweeps by the stored class and clock",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-fixtures.test.ts",
+        "name": "holds the Retail and Counterparty Cart grants through the owners’ routines and loses each on revoke",
+        "substitutes": [
+          "the first profile enablement is the owner's SQL routine, not the Action that also assigns the portal roles: the grant is real, the enablement through #325's Action is not driven (#1932, #2113)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-journey.test.ts",
+        "name": "adds a line after the four owners admitted the customer",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-retail-journey.test.ts",
+        "name": "merges two adds of one Variant into one line",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin-add-read"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.retail-lifecycle"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.enrollment"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.lifecycle"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.inactivity"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "holds the Cart of each Buyer of one company apart",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "a Counterparty Cart waits for 90 days",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-buyer-journey.test.ts",
+        "name": "adds, reads back, retries, changes and removes a line after the four owners admitted the Buyer",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state, the Assortment rules bound through the owner's persistence service: the world's substitutedSeeds)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i2.buyer"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.buyer-pair"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.buyer-foreign"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "re-verifies the purchasing context and the original holder before a stored reply is returned",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "verifies the authority again before a stored reply is returned to a retry",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "refuses a removal of an occurrence the Cart does not hold, and any change without verified authority",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-wave2b-fixes-postgres.test.ts",
+        "name": "applies one disclosure rule on the read and on every error path",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-buyer-journey.test.ts",
+        "name": "refuses a revoked read right to that Buyer alone",
+        "substitutes": [
+          "the transport of the owner's grants: Customer Context's own grant and revoke services run in the test process over Core's real portal writes for each Buyer's three Counterparty permissions, so Core itself assigns the Buyer's roles (the Counterparty customer role, the Cart's, the admitting owners', Pricing's, Order's) and the journey reads them back from Core's access tables and sees them end with the last revoked grant; the administrator's own portal capabilities stay granted through the test role access, `bootstrap_administrator` is not run, and the owner's Action is not driven through the Shell (W66, #1932, #2113)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-fixtures.test.ts",
+        "name": "holds the Retail and Counterparty Cart grants through the owners’ routines and loses each on revoke",
+        "substitutes": [
+          "the transport of the owner's grants: Customer Context's own grant and revoke services run in the test process over Core's real portal writes for each Buyer's three Counterparty permissions, so Core itself assigns the Buyer's roles (the Counterparty customer role, the Cart's, the admitting owners', Pricing's, Order's) and the journey reads them back from Core's access tables and sees them end with the last revoked grant; the administrator's own portal capabilities stay granted through the test role access, `bootstrap_administrator` is not run, and the owner's Action is not driven through the Shell (W66, #1932, #2113)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-real-roles-retail.test.ts",
+        "name": "refuses add, change, removal and price confirmation without the prepare right and not the read",
+        "substitutes": [
+          "the transport of the owner's binding: Customer Context's own bind service runs in the test process over Core's real portal writes, so Core itself assigns the customer's roles (the Cart's, the admitting owners', Pricing's, Privacy's, Order's, the Retail customer's) and the journey reads them back from Core's access tables; the owner's Action is not driven through the Storefront workload and the Shell, and the tenant's access scopes and release are written the way bootstrap writes them (W66, #1932, #2113)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i2.revoked"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.buyer-rights"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.buyer-revoke"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.rights"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.revoked-write-reply"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.old-session"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.old-tab"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.no-role"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.binding-revoked"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "moves a Guest Cart into a missing Retail Cart",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "uses an empty Retail Cart",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "asks for a choice when both Carts hold content",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "transfers nothing for an empty Guest Cart",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "keeps the price the Guest accepted as the baseline",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-receipt-postgres.test.ts",
+        "name": "moves the Guest Cart on the receipt of the real verification",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/commerce-storefront-cart-retail-journey.test.ts",
+        "name": "transfers a Guest Cart into the customer’s Cart",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.transfer-empty"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.transfer-keep"
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.transfer-use-guest"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "restores by authority, keeps a CLOSED Cart closed and a foreign CartRef unfound",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "reads no Cart, an unavailable owner, and the Cart of one holder only",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i2.signin.second-device"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "creates a Cart best-effort with one result per source line",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "changes a line only through Catalog Quantity Normalization",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "inserts nothing and keeps the original Cart when no line can be repeated",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "replaces an OPEN Cart only on the confirmation of that exact Cart and revision",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "lets exactly one of two racing repeats of one intent create a Cart",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "shows verified amounts and needs the customer to confirm a price change in either direction",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "states the Tax, the display mode and the held choices the Cart holds",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "states no Tax, display mode or choices the Cart does not hold",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-guest.test.ts",
+        "name": "moves a Quantity Tier with the sum of one selection and needs the exact terms confirmed for it, up and down",
+        "substitutes": [
+          "owner stock (Inventory fixture) and Assortment rule (Assortment fixture) of the world",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-lines.test.ts",
+        "name": "states a Tax that rounds to zero, no shipping charge, and tells a confirmed absence of an offer from a missing basis",
+        "substitutes": [
+          "owner stock (Inventory fixture) and Assortment rule (Assortment fixture) of the world",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-repeat-postgres.test.ts",
+        "name": "changes a line only through Catalog Quantity Normalization and shows both quantities",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "opens the Cart on the first admitted addition and holds requested and resulting quantity",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-preapproval-observation-postgres.test.ts",
+        "name": "observes the exact held decimal request",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "asks Availability for the quantity Catalog resulted in, never the one that was asked",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i3.guest-quantity-normalization"
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-guest.test.ts",
+        "name": "sums one selection against its stock, refuses three and three of five, and prices another Variant on its own",
+        "substitutes": [
+          "owner stock (Inventory fixture) and Assortment rule (Assortment fixture) of the world",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-choices-postgres.test.ts",
+        "name": "stores a Voucher choice in the revision",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-choices-postgres.test.ts",
+        "name": "never carries a Product Voucher choice to another occurrence",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-choices-postgres.test.ts",
+        "name": "holds an explicit Payment Term choice",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-choices-postgres.test.ts",
+        "name": "refuses a choice an owner refuses",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "confirms nothing it cannot verify, nothing for a stale revision, and a retried confirmation only once",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "asks for the reconfirmation again once an accepted Quotation is no longer valid",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "never takes another line",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-wave2b-fixes-postgres.test.ts",
+        "name": "keeps a Cart created by a repeat unready until the customer confirms the price shown",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-wave2b-fixes-postgres.test.ts",
+        "name": "does not confirm a price on an expired Cart",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "confirms the price terms the caller saw",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-pricing-journeys-lines.test.ts",
+        "name": "moves the price of one line with another, changes opposite prices to the same sum, and lets the customer change a Cart held back",
+        "substitutes": [
+          "owner stock (Inventory fixture) and Assortment rule (Assortment fixture) of the world",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "adds an eligible product while a held one is out of stock, and leaves the held one unchanged",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "admits an add on the receipt the real verification sealed from CURRENT owners",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "goes through the whole composition again on a repeat of the same key",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "conflicts a stale change and lets exactly one racing first addition open the Cart",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "lets exactly one racing first addition open the Cart",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "never lands a stale \"no Cart\" proposal on an existing Cart",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "refuses a second scoped CREATE with a conflict",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-transfer-postgres.test.ts",
+        "name": "lets exactly one of two racing transfers win",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-lifecycle-postgres.test.ts",
+        "name": "closes a Cart once when two evaluations race",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i4.parallel"
+      },
+      {
+        "kind": "journey",
+        "id": "i4.guest-concurrent-first-adds"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "answers a retried invocation from what it committed, without judging again or a second effect",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "applies a retried invocation once and rejects a stale revision without a new revision",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-scope-lifecycle-postgres.test.ts",
+        "name": "binds one effect to two Cart revisions atomically and recovers both after a lost response",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "answers a retried invocation only with a valid receipt again",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "repeats an honest retry as the very same request",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Guest: a lost reply between owners",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Retail Customer: a lost reply between owners",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i4.lost-reply"
+      },
+      {
+        "kind": "journey",
+        "id": "i4.guest-idempotency-7d"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "removes an occurrence during a Pricing and Availability outage and leaves the same empty OPEN Cart",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "removes an occurrence on a context-only receipt while every other owner is unavailable",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-candidate-receipt-postgres.test.ts",
+        "name": "stops the add with the typed refusal of the owner that is not current",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "maps a Cart that cannot verify an owner to the fail-closed refusal",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "reads the Cart unverified when its owners cannot be verified",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "is a refusal, not an empty Cart, when Customer Context cannot answer",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "Retail Customer: the last line is removed while Pricing is gone",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i4.owner-outage"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "needs the revision the caller saw before any owner is asked (428)",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "states a change on the revision the caller named, and the Cart owner refuses a stale one with 412",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "journey",
+        "id": "i4.stale-revision"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-disclosure-diagnostics-postgres.test.ts",
+        "name": "records one diagnostic per operation that tells the outcomes apart and leaks no content",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-customer-change-postgres.test.ts",
+        "name": "gives the content of the Cart only against an owner disclosure of content",
+        "substitutes": [
+          "Catalog, Assortment, Availability, Pricing, TAX, Customer Context and Privacy answers (scripted ports of cart-owner-fixtures.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "keeps one correlation behind every owner call of one request, and a new one for its repeat",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/carts.test.ts",
+        "name": "sends the owners no token, session, key or voucher in a place they would log it",
+        "substitutes": [
+          "every owner on the wire (scripted by cart-owner-script.ts)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-resilience-owner-faults.test.ts",
+        "name": "another Tenant storefront presenting the Guest session",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "composed-world",
+        "file": "tests/integration/cart-operator-diagnostics.test.ts",
+        "name": "is refused without the diagnostics right and tells the staff member nothing",
+        "substitutes": [
+          "owner seeds written by SQL (display price, stock, Commerce Quantity rule, TAX state: the world's substitutedSeeds)",
+          "the owners other than the one under test are scripted or seeded, see the part level of the plan"
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "2004.H2": {
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/cart-operation-matrix.test.ts",
+        "name": "renders every operation once",
+        "substitutes": [
+          "an owner-level test of the traceability of the public operations only; the traceability of every bullet is the acceptance table itself"
+        ]
+      }
+    ],
+    "level": "COMPOSED_REAL",
+    "gaps": [
+      {
+        "class": "REAL_TEST_MISSING",
+        "issue": 2004,
+        "owner": "the final acceptance table",
+        "text": "the statement that no mandatory FAIL, BLOCKED_UPSTREAM or NOT_RUN remains is a property of the whole run, which no test can assert about itself"
+      }
+    ],
+    "acceptedByRule": {
+      "rule": "NO_TEST_POSSIBLE",
+      "reason": "This bullet states a property of the final acceptance table itself (every requirement traceable at its level, no mandatory FAIL, BLOCKED_UPSTREAM or NOT_RUN left). No test can assert the result of its own run; the table is the evidence and lists every bullet with its status. It is accepted by rule only as a statement of that traceability, not as proof that every journey passed: the open FAIL and BLOCKED_UPSTREAM parts of the scenario steps (the Guest price-change journeys i3.guest-price-change and i3.guest-held-cart-change, the Voucher journey i3.guest-voucher, the same-key journey i1.same-key-visits and the parts the plan declares as blocked) are named in the per-step report, and every bullet that cited them is evidenced by other tests."
+    }
+  },
+  "2004.H3": {
+    "level": "COMPOSED_REAL",
+    "evidence": [
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/channel-route-table.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "edge-unit",
+        "file": "tests/unit/storefront-openapi.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-final-candidate-recovery-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-preapproval-observation-postgres.test.ts",
+        "name": "*"
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-unit",
+        "file": "tests/unit/cart-admission-evaluation.test.ts",
+        "name": "keeps an exact decimal as it is",
+        "substitutes": [
+          "an owner-level test: no composed world, so no composed proof",
+          "the owners other than the one under test are scripted at their ports (Cart owner on PostgreSQL or D24 edge), not driven in a composed run"
+        ]
+      },
+      {
+        "kind": "tests",
+        "suite": "cart-integration",
+        "file": "tests/integration/cart-compatibility-delta-matrix-postgres.test.ts",
+        "name": "A5 B3 RULE"
+      },
+      {
+        "kind": "step",
+        "scenario": "I5-INDEPENDENCE",
+        "step": "dependencies stay selective"
+      }
+    ],
+    "gaps": []
+  }
+}

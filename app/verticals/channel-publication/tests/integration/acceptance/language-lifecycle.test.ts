@@ -1,4 +1,4 @@
-import { DateTime, Effect, Layer, Match, Option, Order, Ref, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Layer, Match, Option, Order, Ref, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { PublicationContextRefused } from '../../../shared/operator-errors.ts';
@@ -14,6 +14,7 @@ import {
   deactivate,
   documentPath,
   feedPayloadOf,
+  heldBuild,
   lastFailureReason,
   locationsOf,
   makeAcceptanceWorld,
@@ -21,8 +22,11 @@ import {
   OPERATOR,
   ownerInputs,
   page,
+  partPath,
   refresh,
+  requestRefresh,
   serve,
+  shop,
   siteOf,
   sitemapOf,
   stateOf,
@@ -34,8 +38,8 @@ import type { LifecycleWorld } from '../../support/lifecycle-world.fixture.ts';
 import { operatorOwnersOver, testPublicKeyOf } from '../../support/operator-owners.fixture.ts';
 import { testEvidence, testOwnerPorts } from '../../support/owner-ports.fixture.ts';
 import { instantIn } from '../../support/real-time.fixture.ts';
-import { admit, databaseOf, intentsOf } from '../../support/refresh-world.fixture.ts';
-import { uuid } from '../../support/schema-world.fixture.ts';
+import { admit, databaseOf, intentsOf, ownersConfirming } from '../../support/refresh-world.fixture.ts';
+import { Count, uuid } from '../../support/schema-world.fixture.ts';
 import type { SeededTarget } from '../../support/schema-world.fixture.ts';
 import { homepage, product } from '../../support/sitemap-world.fixture.ts';
 import { systemActionsOf } from '../../support/system-actions.fixture.ts';
@@ -176,9 +180,92 @@ const newSitemap = Effect.fnUntraced(function* newSitemap(world: LifecycleWorld)
 
 const urlsOf = (pages: readonly { readonly url: string }[]) => pages.map(({ url }) => url).toSorted(Order.String);
 
+/** Remember a real validator and repeat both kinds of GET against the same address after the switch check. */
+const watchDocument = Effect.fnUntraced(function* watchDocument(
+  download: Effect.Success<ReturnType<typeof serve>>['download'],
+  path: string,
+) {
+  const first = yield* download(path);
+  const conditional = { 'if-none-match': first.headers['etag'] ?? '' };
+  expect([first.status, (yield* download(path, conditional)).status]).toEqual([200, 304]);
+  return Effect.gen(function* readAgain() {
+    const responses = [yield* download(path), yield* download(path, conditional)];
+    for (const response of responses) {
+      if (response.status === 503) {
+        expect(response.headers['cache-control']).toBe('no-store');
+        expect(response.text).not.toMatch(/<sitemapindex|<urlset|<g:price>/u);
+      }
+    }
+    return responses.map(({ status }) => status);
+  });
+});
+
 it.layer(acceptanceServices, { excludeTestServices: true })(
   'acceptance #2244: languages of one site scope and of one feed',
   (suite) => {
+    for (const change of ['profile', 'refusal', 'retirement'] as const) {
+      suite.effect(
+        `a ${change} at the third confirmation stops the issued sitemap and its parts without a poll`,
+        () =>
+          Effect.scoped(
+            Effect.gen(function* changedAtSwitch() {
+              const world = yield* makeAcceptanceWorld;
+              const application = yield* newApplication;
+              const tenantId = yield* uuid;
+              const target = yield* createSitemap(world, { application, host: 'obchod.cz', tenantId });
+              const { target: neighbour } = yield* shop(world, tenantId, { application });
+              const czech = page(homepage, '/');
+              const german = page(homepage, '/de/', 'de');
+              const both = siteOf([czech, german], ['cs', 'de']);
+              expect((yield* refresh(world, target, both)).outcome).toBe('ISSUED');
+              expect((yield* refresh(world, neighbour, priced('120.00'))).outcome).toBe('ISSUED');
+              const { download } = yield* serve(world);
+              const { names, parts } = yield* sitemapOf(download, target);
+              expect(parts.flatMap(({ text }) => locationsOf(text))).toContain(german.url);
+              const index = yield* watchDocument(download, documentPath(target));
+              const partReads = yield* Effect.forEach(
+                names,
+                (name) => watchDocument(download, partPath(target, name)),
+                {
+                  concurrency: 1,
+                },
+              );
+              const feed = yield* watchDocument(download, documentPath(neighbour));
+
+              let confirmations = 0;
+              const owners = ownersConfirming(
+                () => {
+                  confirmations += 1;
+                  const refusal = change === 'retirement' ? 'APPLICATION_RETIRED' : 'CONTEXT_NOT_ELIGIBLE';
+                  return confirmations < 3 || change === 'profile' ? undefined : refusal;
+                },
+                () => (change === 'profile' && confirmations === 3 ? 'profile:2:addresses:1' : 'profile:1:addresses:1'),
+              );
+              expect((yield* refresh(world, target, both, { owners })).outcome).toBe('CANDIDATE_KEPT');
+              const stopped = change === 'retirement' ? 404 : 503;
+              expect([yield* index, ...(yield* Effect.all(partReads))]).toEqual(
+                [index, ...partReads].map(() => [stopped, stopped]),
+              );
+              expect(yield* feed).toEqual([200, 304]);
+              const after = yield* standingOf(world, target);
+              expect(after.issuances).toBe(1);
+              if (change === 'retirement') {
+                expect(after.intentState).toBe('WITHDRAWN');
+                return;
+              }
+              expect(after.intentState).toBe('ACTIVE');
+              expect((yield* admit(world, target)).result.outcome).toBe('ADMITTED');
+              const builders = buildersOver(world, ownerInputs(siteOf([czech])));
+              expect((yield* workerRun(world, target, builders)).outcome).toBe('ISSUED');
+              expect(yield* index).toEqual([200, 200]);
+              const recovered = yield* sitemapOf(download, target);
+              expect(recovered.parts.flatMap(({ text }) => locationsOf(text))).toEqual([czech.url]);
+            }),
+          ),
+        { timeout: 120_000 },
+      );
+    }
+
     suite.effect(
       'a language added to or taken from a site changes the revision of its one sitemap and never the target or the address',
       () =>
@@ -412,6 +499,125 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
         { timeout: 180_000 },
       );
     }
+
+    for (const change of ['profile', 'refusal', 'outage', 'late refusal'] as const) {
+      suite.effect(
+        `a feed at the third confirmation without a poll: ${change}`,
+        () =>
+          Effect.scoped(
+            Effect.gen(function* feedAtSwitch() {
+              const world = yield* makeAcceptanceWorld;
+              const { target } = yield* shop(world, yield* uuid, { output: 'GOOGLE_MERCHANT' });
+              expect((yield* refresh(world, target, priced('120.00'))).outcome).toBe('ISSUED');
+              const { download } = yield* serve(world);
+              const read = yield* watchDocument(download, documentPath(target));
+              const reached = yield* Deferred.make<boolean>();
+              const release = yield* Deferred.make<boolean>();
+              let confirmations = 0;
+              const owners = operatorOwnersOver((_application, language) =>
+                Effect.gen(function* confirmLanguage() {
+                  confirmations += 1;
+                  if (confirmations < 3) {
+                    return answerFor('SERVED', language);
+                  }
+                  if (change === 'outage') {
+                    return { _tag: 'Unverifiable', reason: 'OWNER_UNAVAILABLE' } as const;
+                  }
+                  if (change === 'profile') {
+                    return {
+                      ...answerFor('SERVED', language),
+                      evidence: { ...testEvidence('STOREFRONT_ADDRESSES'), reference: 'profile:2:addresses:1' },
+                    };
+                  }
+                  if (change === 'late refusal') {
+                    yield* Deferred.succeed(reached, true);
+                    yield* Deferred.await(release);
+                  }
+                  return answerFor('REFUSED', language);
+                }),
+              );
+              const worker = yield* refresh(world, target, priced('125.00'), { owners }).pipe(Effect.forkScoped);
+              if (change === 'late refusal') {
+                yield* Deferred.await(reached);
+                expect((yield* refresh(world, target, priced('130.00'))).outcome).toBe('ISSUED');
+                yield* Deferred.succeed(release, true);
+              }
+              expect((yield* Fiber.join(worker)).outcome).toBe('CANDIDATE_KEPT');
+              if (change === 'late refusal') {
+                expect(yield* read).toEqual([200, 200]);
+                // Which of the two saw the owner last is unknown, so the replacement is checked again at once.
+                const [due] = yield* world.select(
+                  Count,
+                  'SELECT count(*)::int AS n FROM "channel_publication".refresh_schedule WHERE target_id = $1 AND next_due_at <= now()',
+                  [target.targetId],
+                );
+                expect(due?.n).toBe(1);
+              } else {
+                expect(yield* read).toEqual(change === 'outage' ? [200, 304] : [503, 503]);
+                expect((yield* admit(world, target)).result.outcome).toBe('ADMITTED');
+                const builders = buildersOver(world, ownerInputs(priced('130.00')));
+                expect((yield* workerRun(world, target, builders)).outcome).toBe('ISSUED');
+              }
+              expect((yield* download(documentPath(target))).text).toContain('<g:price>130.00 CZK</g:price>');
+            }),
+          ),
+        { timeout: 120_000 },
+      );
+    }
+
+    suite.effect(
+      'a feed whose storefront profile changed during its build stops, though its language is still served, until the next build',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* profileChangedDuringTheBuild() {
+            const world = yield* makeAcceptanceWorld;
+            // As the Registry adapter confirms a language: the reference names both revisions, and no bound is stated.
+            const profileRevision = yield* Ref.make(1);
+            const owners = operatorOwnersOver((_application, language) =>
+              Ref.get(profileRevision).pipe(
+                Effect.map((revision) => ({
+                  _tag: 'Usable' as const,
+                  evidence: {
+                    ...testEvidence('STOREFRONT_ADDRESSES'),
+                    reference: `profile:${revision}:addresses:1`,
+                  },
+                  value: { dimension: 'LANGUAGE' as const, verifiedValue: language },
+                })),
+              ),
+            );
+            const feed = yield* activeFeed(world, {
+              account: yield* uuid,
+              application: yield* newApplication,
+              language: 'de',
+              output: 'GOOGLE_MERCHANT',
+              sellingLegalEntityId: yield* uuid,
+              tenantId: yield* uuid,
+            });
+            expect((yield* refresh(world, feed, priced('120.00'), { owners })).outcome).toBe('ISSUED');
+            const { download } = yield* serve(world);
+            expect((yield* download(documentPath(feed))).status).toBe(200);
+            const issued = yield* standingOf(world, feed);
+
+            yield* requestRefresh(world, feed);
+            const held = yield* heldBuild(world, feed, buildersOver(world, ownerInputs(priced('125.00'))), { owners });
+            expect((yield* download(documentPath(feed))).status).toBe(200);
+            yield* Ref.set(profileRevision, 2);
+            expect(yield* held.release).toMatchObject({ outcome: 'NOT_STAGED', reason: 'CONTEXT_NOT_VERIFIED' });
+            expect(yield* lastFailureReason(world, feed)).toContain('context_changed_during_build');
+            // The issued revision rests on a confirmation without an owner bound, so it is not continued.
+            const stopped = yield* download(documentPath(feed));
+            expect([stopped.status, stopped.headers['cache-control']]).toEqual([503, 'no-store']);
+            expect(yield* standingOf(world, feed)).toEqual(issued);
+
+            // Recovery: the next build under the changed profile, with no new activation.
+            expect((yield* refresh(world, feed, priced('125.00'), { owners })).outcome).toBe('ISSUED');
+            const back = yield* download(documentPath(feed));
+            expect(back.status).toBe(200);
+            expect(back.text).toContain('<g:price>125.00 CZK</g:price>');
+          }),
+        ),
+      { timeout: 120_000 },
+    );
 
     suite.effect(
       'a manually withdrawn feed stays withdrawn when its language is disabled and enabled again, and serves only after a new authorized activation',

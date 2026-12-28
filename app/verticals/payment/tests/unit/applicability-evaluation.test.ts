@@ -15,6 +15,7 @@ import {
 } from '../../shared/domain/payment-execution-binding.ts';
 import { PaymentIntentViewSchema } from '../../shared/domain/lifecycle-views.ts';
 import { PAYMENT_METHODS } from '../../shared/domain/payment-vocabulary.ts';
+import type { PaymentTermOrigin } from '../../shared/domain/payment-vocabulary.ts';
 import { evaluatePaymentMethodApplicability } from '../../src/domain/applicability-evaluation.ts';
 import type { PaymentTermUseEvidence } from '../../src/ports/payment-term-evidence-port.ts';
 import {
@@ -61,6 +62,7 @@ const evaluate = (
   owners: ApplicabilityOwnerEvidenceScript = script(),
   enablements: readonly PaymentMethodEnablementState[] = allEnabled,
   paymentTermRef = termRef,
+  paymentTermOrigin: PaymentTermOrigin = 'EXPLICIT_CHOICE',
 ) => {
   const fixture = applicabilityOwnerEvidenceFixture(owners);
   return evaluatePaymentMethodApplicability({
@@ -68,6 +70,7 @@ const evaluate = (
     customerConfigurationId: 'customer-configuration-1',
     enablements,
     gateways: fixture.gateway,
+    paymentTermOrigin,
     paymentTermRef,
     purchase: { _tag: 'PURCHASING_CONTEXT', purchasingContext },
     scope,
@@ -218,7 +221,7 @@ describe('#1147 Payment method applicability — Gherkin acceptance', () => {
         const paymentOwned = JSON.stringify({ ...branch, term: paymentTermFacts });
         expect(paymentOwned).not.toMatch(/due|issue|\d{4}-\d{2}-\d{2}/iu);
         expect(new Set(Object.keys(branch.term))).toEqual(
-          new Set(['entitlementEvidenceRef', 'paymentTermRef', 'semanticSnapshot']),
+          new Set(['entitlementEvidenceRef', 'origin', 'paymentTermRef', 'semanticSnapshot']),
         );
       }
     }),
@@ -540,6 +543,7 @@ describe('#1147 applicability term currentness and purchase scope', () => {
         customerConfigurationId: 'customer-configuration-1',
         enablements: allEnabled,
         gateways: fixture.gateway,
+        paymentTermOrigin: 'EXPLICIT_CHOICE',
         paymentTermRef: termRef,
         purchase: {
           _tag: 'PURCHASING_CONTEXT',
@@ -554,6 +558,63 @@ describe('#1147 applicability term currentness and purchase scope', () => {
       expect(fixture.calls.termPurchases).toEqual([]);
     }),
   );
+});
+
+describe('#2128 applicability keeps the actual #1960 term origin', () => {
+  it.effect('#2128 a Guest policy default and a profile preference are verified and returned as such', () =>
+    Effect.gen(function* actualOrigins() {
+      for (const origin of ['POLICY_FALLBACK', 'PREFERRED_ENTITLEMENT'] as const) {
+        const { branches, calls } = yield* evaluate(
+          [{ method: 'ONLINE_GATEWAY', selectedBinding: GOPAY_PRODUCTION }],
+          script({ termUse: () => usableTerm(immediate, 'entitlement-A', origin) }),
+          allEnabled,
+          termRef,
+          origin,
+        );
+        const branch = only(branches);
+        expect(branch.outcome).toBe('AVAILABLE');
+        expect(branch.outcome === 'AVAILABLE' ? branch.term.origin : undefined).toBe(origin);
+        // The stated origin reaches the term owner unchanged; Payment never restates a default as a choice.
+        expect(calls.termOrigins).toEqual([origin]);
+      }
+    }),
+  );
+
+  it.effect('#2128 usable evidence of another origin than the stated one is a conflict, never a substitute', () =>
+    Effect.gen(function* foreignOrigin() {
+      const mismatches = [
+        ['POLICY_FALLBACK', 'EXPLICIT_CHOICE'],
+        ['EXPLICIT_CHOICE', 'POLICY_FALLBACK'],
+        ['PREFERRED_ENTITLEMENT', 'POLICY_FALLBACK'],
+      ] as const;
+      for (const [stated, answered] of mismatches) {
+        const { branches } = yield* evaluate(
+          [{ method: 'BANK_TRANSFER_ADVANCE' }],
+          script({ termUse: () => usableTerm(immediate, 'entitlement-A', answered) }),
+          allEnabled,
+          termRef,
+          stated,
+        );
+        const branch = only(branches);
+        expect(branch.outcome).toBe('CONFLICTING_CONFIGURATION');
+        expect(findingsOf(branch)).toEqual(['PAYMENT_TERM:EVIDENCE_SUBJECT_MISMATCH']);
+      }
+    }),
+  );
+
+  it('#2128 the request states the origin optionally; schema v1 requests without it still decode', () => {
+    const decode = Schema.decodeUnknownSync(PaymentMethodApplicabilityRequestSchema);
+    const v1 = {
+      amount: { amountMinor: 130_900, currency: 'CZK' },
+      branches: [{ method: 'BANK_TRANSFER_ADVANCE' }],
+      customerConfigurationId: 'customer-configuration-1',
+      paymentTermRef: termRef,
+      purchasingContext,
+    };
+    expect(decode(v1).paymentTermOrigin).toBeUndefined();
+    expect(decode({ ...v1, paymentTermOrigin: 'POLICY_FALLBACK' }).paymentTermOrigin).toBe('POLICY_FALLBACK');
+    expect(() => decode({ ...v1, paymentTermOrigin: 'IMMEDIATE' })).toThrow();
+  });
 });
 
 describe('#1147 applicability request contract', () => {

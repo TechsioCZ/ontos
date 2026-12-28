@@ -14,6 +14,7 @@ import {
   finalizationIntents,
   orderCancellations,
   orderInvoices,
+  orderSubmissions,
 } from '../db/schema.ts';
 import { acceptedRows, acceptedOrderOf } from './accepted-order-read.ts';
 
@@ -41,6 +42,8 @@ export const orderCopyInventory = {
     'Order consumption intent and completion time, imported ERP invoice references and amounts, cancellation principal, reason and line quantities. Each has a separate lifecycle.',
   sources:
     'Party, customer, pricing, payment, delivery and other issuers retain their own source evidence. Profile changes do not replace accepted facts.',
+  submission:
+    'Order order_submissions. The Cart and review references, original commitment time, continuity reference and confirmed terms remain linked to the accepted purchase.',
 } as const;
 
 const inspectCopies = Effect.fn('Order.inspectCopies')(function* inspectCopies(
@@ -69,7 +72,7 @@ const inspectCopies = Effect.fn('Order.inspectCopies')(function* inspectCopies(
           eq(finalizationIntents.businessKey, row.commitmentCorrelationId),
         )
       : undefined;
-  const [intents, history, invoices, cancellations] = yield* Effect.all(
+  const [intents, history, invoices, cancellations, submissions] = yield* Effect.all(
     [
       tx
         .select({ hasResult: isNotNull(finalizationIntents.result).mapWith(Boolean), id: finalizationIntents.intentId })
@@ -115,6 +118,19 @@ const inspectCopies = Effect.fn('Order.inspectCopies')(function* inspectCopies(
           ),
         )
         .orderBy(orderCancellations.invocationId),
+      row.submissionId === null
+        ? Effect.succeed([])
+        : tx
+            .select({ reference: orderSubmissions.reference })
+            .from(orderSubmissions)
+            .where(
+              and(
+                eq(orderSubmissions.tenantId, tenantId),
+                eq(orderSubmissions.legalEntityId, legalEntityId),
+                eq(orderSubmissions.submissionId, row.submissionId),
+              ),
+            )
+            .orderBy(orderSubmissions.reference),
     ],
     { concurrency: 1 },
   );
@@ -127,6 +143,7 @@ const inspectCopies = Effect.fn('Order.inspectCopies')(function* inspectCopies(
         ...(row.consumptionIntent === null ? [] : [`consumption:${row.consumptionIntent}`]),
       ],
     ],
+    ['submission', submissions.map(({ reference }) => `submission:${reference}`)],
     ['bundle', [row.bundleId]],
     ['commit', [orderId]],
     ['attempt', [row.attemptId]],

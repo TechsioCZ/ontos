@@ -32,10 +32,12 @@ const isEnrollmentWorkload = Schema.is(StorefrontClientEnrollmentWorkloadSchema)
 
 export const StorefrontClientRefusalCodeSchema = Schema.Literals([
   'conflicting_workload',
+  'not_a_communications_relay',
   'not_a_core_media_integration',
   'not_a_publication_integration',
   'not_a_storefront_client',
   'principal_has_api_key',
+  'principal_is_another_relay',
   'principal_is_storefront_client',
   'principal_not_active',
   'principal_not_integration',
@@ -293,3 +295,98 @@ export const coreMediaOwnUploadMetadataDecisions = coreMediaDecisions(
   CORE_MEDIA_OWN_UPLOAD_METADATA_WORKLOAD,
   CORE_MEDIA_INGEST_WORKLOAD,
 );
+
+/*
+ * The Communications relays of a Tenant (#2379): the `integration` Principals whose managed API keys hand a Portal Auth
+ * e-mail or a Counterparty invitation over. Each holds the key its own relay Action admits and, beside it, the key of
+ * every call the Shell delegates on the strength of that Action: the Shell asks the original integration Principal for
+ * the destination key too. So a set is the relay key and the workloads of the calls Customer Context and Communications
+ * declare for that chain; `scripts/tests/communications-relay-workloads.test.mts` derives the sets from the declarations
+ * for the listed workers, handoff job and source selectors.
+ *
+ * The three sets share companion keys. One Principal is therefore one relay for good, and a relay is ended only as what
+ * it is: a wrong profile would otherwise strip another relay. The provider receipt runs under a system Principal of its
+ * own (`communications.core.messaging-adapter`) and is never part of these sets.
+ */
+const HANDOFF_RELAY = 'communications.core.handoff-relay';
+const PORTAL_AUTH_RELAY = 'commerce.customer-context.portal-auth-communication-relay';
+const INVITATION_RELAY = 'commerce.customer-context.counterparty-invitation-communication-relay';
+const COMMUNICATIONS_RELAYS: ReadonlySet<string> = new Set([HANDOFF_RELAY, PORTAL_AUTH_RELAY, INVITATION_RELAY]);
+
+const REQUEST_SOURCE = 'communications.core.request-source';
+const AUTH_ASSESSMENT = 'commerce.customer-context.communications-source-assessment';
+const INVITATION_ASSESSMENT = 'commerce.customer-context.communications-invitation-assessment';
+const PRIVACY_SUBJECT_SOURCE = 'privacy.core.pre-verification-subject-source';
+const PRIVACY_PRE_VERIFICATION = 'privacy.core.communications-pre-verification-check';
+const PRIVACY_SOURCE_PROCESSING = 'privacy.core.communications-source-processing-check';
+const INVITATION_ADDRESS = 'party.registry.invitation-original-address-read';
+
+const communicationsRelayDecisions = (workloadKey: string, companionWorkloadKeys: readonly string[]) => {
+  const dedicated: DedicatedWorkload = {
+    companionWorkloadKeys,
+    kinds: ['integration'],
+    neverHeld: refusal(
+      'not_a_communications_relay',
+      `No matching relay primary for ${workloadKey}, nothing is revoked`,
+    ),
+    refusals: ({ bindings }) =>
+      refuseWhen(
+        bindings.some((held) => held.workloadKey !== workloadKey && COMMUNICATIONS_RELAYS.has(held.workloadKey)),
+        'principal_is_another_relay',
+        'The Principal is or was another Communications relay. Use a Principal of its own',
+      ),
+    workloadKey,
+  };
+  const revoke = (facts: OperatorEnrollmentFacts) =>
+    Result.flatMap(decideDedicatedRevocation(dedicated, facts), (bindings) => {
+      // Only a fully ended set can rely on history. Live companion keys may belong to a different relay.
+      if (!facts.bindings.some((binding) => binding.workloadKey === workloadKey)) {
+        return Result.fail([dedicated.neverHeld]);
+      }
+      if (bindings.length === 0) {
+        return Result.succeed(bindings);
+      }
+      const active = workloadKeysWithStatus(facts, 'active');
+      if ([...active].some((key) => key !== workloadKey && COMMUNICATIONS_RELAYS.has(key))) {
+        return Result.fail([
+          refusal('principal_is_another_relay', 'Another Communications relay is active, nothing is revoked'),
+        ]);
+      }
+      return active.has(workloadKey) ? Result.succeed(bindings) : Result.fail([dedicated.neverHeld]);
+    });
+  return {
+    register: (request: { readonly rebindRevoked: boolean }, facts: OperatorEnrollmentFacts) =>
+      decideDedicatedRegistration(dedicated, request, facts),
+    revoke,
+    workloadKeys: dedicatedKeys(dedicated),
+  };
+};
+
+/** The relay of the Communications Outbox Worker: it queues the handoff of every accepted message, whatever its source. */
+export const communicationsHandoffRelayDecisions = communicationsRelayDecisions(HANDOFF_RELAY, [
+  AUTH_ASSESSMENT,
+  'commerce.customer-context.communications-protected-release',
+  PRIVACY_PRE_VERIFICATION,
+  PRIVACY_SOURCE_PROCESSING,
+  'commerce.catalog.communications-document-disclosure',
+  INVITATION_ASSESSMENT,
+  'commerce.customer-context.communications-invitation-release',
+  INVITATION_ADDRESS,
+]);
+/** The relay of Portal Auth's own outbox. */
+export const portalAuthRelayDecisions = communicationsRelayDecisions(PORTAL_AUTH_RELAY, [
+  REQUEST_SOURCE,
+  PRIVACY_SUBJECT_SOURCE,
+  AUTH_ASSESSMENT,
+  PRIVACY_PRE_VERIFICATION,
+  PRIVACY_SOURCE_PROCESSING,
+]);
+/** The relay of committed Counterparty invitations. */
+export const invitationRelayDecisions = communicationsRelayDecisions(INVITATION_RELAY, [
+  REQUEST_SOURCE,
+  PRIVACY_SUBJECT_SOURCE,
+  INVITATION_ASSESSMENT,
+  PRIVACY_PRE_VERIFICATION,
+  PRIVACY_SOURCE_PROCESSING,
+  INVITATION_ADDRESS,
+]);

@@ -60,7 +60,7 @@ describe('Tax Result', () => {
     expect(unit.publishedTaxAmount).toEqual({ amount: '0.01', currency: 'CZK' });
     expect(unit.exactTaxContribution).toEqual(exactDecimal('0.0063'));
     expect(unit.taxRoundingAdjustment).toEqual(exactDecimal('0.0037'));
-    expect(unit.taxRoundingPolicy.revision).toBe(1);
+    expect(unit.taxRoundingPolicy.revision).toBe(2);
     const encoded = Schema.encodeSync(TaxResultSchema)(composeResult(decision));
     const [encodedUnit] = encoded.units;
     expect(() =>
@@ -70,11 +70,11 @@ describe('Tax Result', () => {
 
   it('#936 F32 F56 #935 F56 the Result retains the Tax Rounding policy revision that published it', () => {
     const decision = decodeTaxDecision(taxDecisionInput(['o-1']));
-    const revision2 = composeTaxResult(decision, { ...roundingPolicy, revision: 2 });
+    const historical = composeTaxResult(decision, { ...roundingPolicy, revision: 1 });
 
-    expect(composeResult(decision).taxRoundingPolicy.revision).toBe(1);
-    expect(revision2.taxRoundingPolicy.revision).toBe(2);
-    const { taxRoundingPolicy: _policy, ...withoutPolicy } = Schema.encodeSync(TaxResultSchema)(revision2);
+    expect(composeResult(decision).taxRoundingPolicy.revision).toBe(2);
+    expect(historical.taxRoundingPolicy.revision).toBe(1);
+    const { taxRoundingPolicy: _policy, ...withoutPolicy } = Schema.encodeSync(TaxResultSchema)(historical);
     expect(() => decodeResult(withoutPolicy)).toThrow();
   });
 

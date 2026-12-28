@@ -703,7 +703,7 @@ it.live('never credits a Czech absence without a public English positive control
 /** Cart's answer to demo-owner's basis read: a token of an empty or an occupied population, or a refusal. */
 const BasisAnswerSchema = Schema.Literals(['empty', 'occupied', 'refused']);
 const basisTenant = '95cd8479-ca6c-4054-8791-0b448f3c1f3a';
-const emptyDigest = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+const emptyDigest = 'a117288688ad59388f308b82aa30755bcd67d6461625521d70a42c11912dcc05';
 const scriptedCart =
   (reply: typeof BasisAnswerSchema.Type, asked: string[]): typeof fetch =>
   async (input, init) => {
@@ -731,7 +731,7 @@ const scriptedCart =
       );
     }
     const digest = reply === 'empty' ? emptyDigest : 'd'.repeat(64);
-    return Response.json({ revisionToken: `cart:v1:${basisTenant}:7:${digest}`, tenantId: basisTenant });
+    return Response.json({ revisionToken: `cart:v2:${basisTenant}:7:${digest}`, tenantId: basisTenant });
   };
 const askCartBasis = (reply: typeof BasisAnswerSchema.Type) => {
   const asked: string[] = [];
@@ -759,7 +759,7 @@ const askCartBasis = (reply: typeof BasisAnswerSchema.Type) => {
 it.effect("types the private probe Product on Cart's own basis read, never an operator's value", () =>
   Effect.gen(function* basis() {
     const empty = yield* askCartBasis('empty');
-    expect(empty.found).toEqual(Option.some(`cart:v1:${basisTenant}:7:${emptyDigest}`));
+    expect(empty.found).toEqual(Option.some(`cart:v2:${basisTenant}:7:${emptyDigest}`));
     expect(empty.checks).toEqual([]);
     expect(empty.asked).toHaveLength(1);
     expect(empty.asked[0]?.endsWith('/reads/open-selection-impact-basis')).toBe(true);

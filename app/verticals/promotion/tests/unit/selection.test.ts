@@ -222,6 +222,38 @@ describe('explicit ranked selection', () => {
     }),
   );
 
+  it.effect(
+    'states a valid cart Voucher that the explicit priority ranks below the winner, and no losing automatic offer',
+    () =>
+      Effect.gen(function* test() {
+        const line = yield* makeLine('O1');
+        const automatic = { promotion: yield* makePromotion('AUTOMATIC_CART', a, percentage('10')) };
+        const voucher = { promotion: yield* makePromotion('CART_VOUCHER', b, percentage('20')), voucherId };
+        const lost = yield* selectMerchandisePromotions(
+          purchase([line], { cartCandidates: [automatic, voucher], cartRanking: [a, b] }),
+        );
+        expect(lost.cartApplication.pipe(Option.map(({ promotionRef }) => promotionRef.resourceId))).toEqual(
+          Option.some(a),
+        );
+        expect(lost.notApplicable).toEqual([
+          {
+            layer: 'CART',
+            promotionRef: expect.objectContaining({ resourceId: b }),
+            reason: 'LOST_ON_PRIORITY',
+            voucherRef: expect.objectContaining({ resourceId: voucherId }),
+          },
+        ]);
+        // The Voucher that wins is applied and an automatic offer ranked below it states nothing.
+        const won = yield* selectMerchandisePromotions(
+          purchase([line], { cartCandidates: [automatic, voucher], cartRanking: [b, a] }),
+        );
+        expect(won.cartApplication.pipe(Option.map(({ voucherRef }) => voucherRef?.resourceId))).toEqual(
+          Option.some(voucherId),
+        );
+        expect(won.notApplicable).toEqual([]);
+      }),
+  );
+
   it.effect('refuses missing or ambiguous relevant ranking, including a singleton without explicit rank', () =>
     Effect.gen(function* test() {
       const automatic = { promotion: yield* makePromotion('AUTOMATIC_CART', a) };

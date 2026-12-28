@@ -175,15 +175,15 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    allowUnbounded: record.allowUnbounded === true,
-    minItems: positiveInteger(record.minItems, DEFAULT_MIN_ITEMS, 0),
-    strictSpread: record.strictSpread === true,
-    includeTests: record.includeTests === true,
-    includeScripts: record.includeScripts === true,
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
-    streamMembers: new Set(stringArray(record.streamMembers, DEFAULT_STREAM_MEMBERS)),
+    allowUnbounded: record['allowUnbounded'] === true,
+    minItems: positiveInteger(record['minItems'], DEFAULT_MIN_ITEMS, 0),
+    strictSpread: record['strictSpread'] === true,
+    includeTests: record['includeTests'] === true,
+    includeScripts: record['includeScripts'] === true,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
+    streamMembers: new Set(stringArray(record['streamMembers'], DEFAULT_STREAM_MEMBERS)),
   };
 }
 
@@ -439,7 +439,7 @@ export const rule = defineRule({
         if (resolved === null || imports === null) return;
 
         const identity = bindingPath(context, node.callee, resolved.reexportModules);
-        if (identity?.length !== 2) return;
+        if (identity?.length !== 2 || identity[0] === undefined || identity[1] === undefined) return;
         const callee = { namespace: identity[0], member: identity[1] };
 
         const shape = memberShape(callee.namespace, callee.member, resolved);

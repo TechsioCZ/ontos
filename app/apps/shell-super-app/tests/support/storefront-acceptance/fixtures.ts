@@ -164,7 +164,7 @@ export const substitutedSeeds = {
     description:
       'seedMarket (commerce-storefront-world.ts) inserts into commerce_market_catalog.markets, market_definition_revisions, market_lifecycle_periods, storefront_associations, storefront_association_revisions and market_catalog_completeness_generations',
     fixtures: [...everyDeployment, fixture.assortmentGuestVisible, fixture.productV1V2],
-    why: 'The Market Catalog Actions (create-market, activate-market, associate-storefront) validate the storefront evidence between owners and are not driven by the world; the existing D24 helper writes the rows directly',
+    why: "The Market Catalog Actions (create-market, activate-market, associate-storefront) validate the storefront evidence between owners and are not driven by the world; the existing D24 helper writes the rows directly. A world started with `seedByActions` creates the Market and its association through them as the Tenant's staff instead (owner-seeds.ts)",
   },
   'portal-customer-and-price-sql': {
     description:
@@ -188,7 +188,7 @@ export const substitutedSeeds = {
     description:
       'seedStorefront (commerce-storefront-world.ts) inserts into storefront_registry.storefront_applications, storefront_application_revisions, storefront_client_bindings, storefront_client_binding_revisions and storefront_registry_generations',
     fixtures: [...everyDeployment, fixture.clientRevoked],
-    why: 'The Registry Actions (register-storefront-application, register-storefront-client-binding) are not driven by the world; the existing D24 helper writes the rows directly',
+    why: "The Registry Actions (register-storefront-application, register-storefront-client-binding) are not driven by the world; the existing D24 helper writes the rows directly. A world started with `seedByActions` registers the application and its client binding through them as the Tenant's staff instead (owner-seeds.ts); the acceptance and browser worlds still seed by SQL",
   },
   'shell-doubles': {
     description:

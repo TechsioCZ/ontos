@@ -9,7 +9,7 @@ import { ObjectStorage } from '../../src/media/object-storage.ts';
 import { parseS3ObjectStorageConfig } from '../../src/media/s3-config.ts';
 import { makeS3ObjectStorage } from '../../src/media/s3-object-storage.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
-import { statReadyMediaAsset } from '../../src/media/verified-read.ts';
+import { statCurrentMediaAsset } from '../../src/media/verified-read.ts';
 import type { MediaVerifiableAsset } from '../../src/media/verified-read.ts';
 import { R2_MOCK_LABEL, startR2BehaviourMock } from '../support/r2-behaviour-mock.ts';
 import type { R2BehaviourMock } from '../support/r2-behaviour-mock.ts';
@@ -39,6 +39,7 @@ const settingsOf = (mock: R2BehaviourMock) =>
     CORE_MEDIA_S3_BUCKET: mock.bucket,
     CORE_MEDIA_S3_CONDITIONAL_CREATE: 'supported',
     CORE_MEDIA_S3_ENDPOINT: mock.origin.origin,
+    CORE_MEDIA_S3_ETAG_IDENTITY: 'content-md5',
     CORE_MEDIA_S3_REGION: 'auto',
     CORE_MEDIA_S3_SECRET_ACCESS_KEY: Redacted.value(mock.credentials.secretAccessKey),
   }).pipe(Effect.orDie);
@@ -117,6 +118,7 @@ it.layer(liveServices, { excludeTestServices: true })(
           const parts = [bytes.subarray(0, 5 * MIB), bytes.subarray(5 * MIB, 10 * MIB), bytes.subarray(10 * MIB)];
           const expected = `etag:"${md5(Buffer.concat(parts.map((part) => md5(part)))).toString('hex')}-3"`;
           expect((yield* storage.stat(key)).versionRef).toBe(expected);
+          expect((yield* storage.stat(key)).identifiesContent).toBe(true);
           const opened = yield* storage.get(key);
           yield* Stream.runDrain(opened.body);
           expect(opened.stat.versionRef).toBe(expected);
@@ -143,13 +145,18 @@ it.layer(liveServices, { excludeTestServices: true })(
               byteSize: original.byteLength,
               versionRef: written.versionRef ?? '',
             });
-            const stat = () => statReadyMediaAsset(row).pipe(Effect.provideService(ObjectStorage, storage));
+            const stat = () => statCurrentMediaAsset(row).pipe(Effect.provideService(ObjectStorage, storage));
             expect(yield* stat()).toStrictEqual({ byteSize: original.byteLength, outcome: 'present' });
             // OUT-OF-BAND WRITE: an operator or a second writer replaces the object with same-length bytes.
             mock.admin.put(mock.bucket, key, other);
             expect((yield* storage.stat(key)).byteSize).toBe(original.byteLength);
             expect((yield* storage.stat(key)).versionRef).not.toBe(written.versionRef);
             expect(yield* stat()).toMatchObject({ outcome: 'inconsistent_metadata', reason: 'object_replaced' });
+            // The same row without its recorded pin: size alone never confirms the replaced object.
+            const pinless = { ...row, storageObjectVersionRef: null };
+            expect(
+              yield* statCurrentMediaAsset(pinless).pipe(Effect.provideService(ObjectStorage, storage)),
+            ).toMatchObject({ outcome: 'inconsistent_metadata', reason: 'identity_unproven' });
           }),
         ),
     );

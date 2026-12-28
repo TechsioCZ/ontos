@@ -7,8 +7,11 @@ import { taxEvaluationRequestRejections } from '../../src/domain/tax-evaluation-
 import { requiredTaxClassificationCodes, taxDecisionIdFor } from '../../src/domain/tax-evaluation.ts';
 import { exactTaxContribution, exactTaxOfAmounts } from '../../src/domain/tax-rounding.ts';
 import { SellerNotVatPayerTreatmentSchema, TaxableTreatmentSchema } from '../../src/domain/tax-treatment.ts';
-import { subtractTaxExactRationals, sumTaxExactRationals } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
-import type { TaxExactRational } from '../../shared/domain/tax-kernel/tax-exact-rational.ts';
+import {
+  subtractTaxExactRationals,
+  sumTaxExactRationals,
+} from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
+import type { TaxExactRational } from '@app/tax-contracts/domain/tax-kernel/tax-exact-rational';
 import {
   TaxCaseUnsupportedSchema,
   TaxDependencyUnavailableSchema,
@@ -19,11 +22,11 @@ import {
   TaxStateIndeterminateSchema,
 } from '../../src/domain/tax-non-success-outcome.ts';
 import type { TaxNonSuccessOutcome } from '../../src/domain/tax-non-success-outcome.ts';
-import type { SellerVatRegimeSelection } from '../../shared/domain/tax-kernel/seller-vat-regime.ts';
-import { LineCommercialValueBasisSchema } from '../../shared/domain/tax-kernel/taxable-basis.ts';
+import type { SellerVatRegimeSelection } from '@app/tax-contracts/domain/tax-kernel/seller-vat-regime';
+import { LineCommercialValueBasisSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-basis';
 import { TaxOutcomeSuccessSchema } from '../../src/domain/tax-outcome.ts';
 import type { TaxOutcome, TaxOutcomeSuccess } from '../../src/domain/tax-outcome.ts';
-import { TaxEvaluationTimeSchema } from '../../shared/domain/tax-kernel/tax-time.ts';
+import { TaxEvaluationTimeSchema } from '@app/tax-contracts/domain/tax-kernel/tax-time';
 import { taxMeaningFingerprint } from '../../src/services/tax-governance-fingerprint.ts';
 import { unavailable } from '../../src/services/tax-governance-persistence.ts';
 import { exactDecimal, occurrenceInput, purchaseBindingInput } from './tax-domain-fixtures.ts';

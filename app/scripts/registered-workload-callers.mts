@@ -82,6 +82,7 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLERS: ReadonlyMap<string, readonly 
   ['commerce.pricing.source-write', [symmyIntegration]],
   ['commerce.search.discovery-projection', ['commerce-search']],
   ['commerce.storefront-registry.address-reader', [channelPublication]],
+  ['commerce.tax.symmy-buyer-vat-status', [symmyIntegration]],
   ['commerce.tax.symmy-seller-vat-fixture-import', [symmyIntegration]],
   ['communications.core.request-source', [customerContext]],
   ['integration.symmy.source-organization-facts.read', ['privacy']],
@@ -156,7 +157,7 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLS = {
     '{"audience":"inventory","declarationKey":"commerce.inventory.stock-sharing-eligibility.resolve","entrypointKey":"commerce.inventory.api.stock-sharing-eligibility-resolution","jobKey":"commerce.channel-publication.revision-builder","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.channel-publication.owner-reads","workloadKey":"commerce.channel-publication.owner-reads"}',
   ],
   catalog: [
-    '{"audience":"commerce-cart","declarationKey":"commerce.cart.open-selection-population.read","entrypointKey":"commerce.cart.api.open-selection-population","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"forbidden","schemaVersion":"1","sourceWorkloadKey":"commerce.catalog.symmy-product-import","workloadKey":"commerce.cart.open-selection-population-read"}',
+    '{"audience":"commerce-cart","declarationKey":"commerce.cart.open-selection-population-v2.read","entrypointKey":"commerce.cart.api.open-selection-population-v2","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"forbidden","schemaVersion":"1","sourceWorkloadKey":"commerce.catalog.symmy-product-import","workloadKey":"commerce.cart.open-selection-population-read"}',
   ],
   'channel-publication': [
     '{"audience":"assortment","declarationKey":"commerce.assortment.publication-disclosure.read","entrypointKey":"commerce.assortment.api.publication-disclosure","jobKey":"commerce.channel-publication.revision-builder","legalEntityScope":"forbidden","schemaVersion":"1","workerKey":"commerce.channel-publication.build-revision","workloadKey":"commerce.channel-publication.owner-reads"}',
@@ -373,6 +374,7 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLS = {
     '{"audience":"pricing","declarationKey":"commerce.pricing.price.read-definition","entrypointKey":"commerce.pricing.api.price-definition","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","workerKey":"integration.symmy.execute-symmy-job","workloadKey":"commerce.pricing.source-read"}',
     '{"audience":"pricing","declarationKey":"commerce.pricing.price.revise","entrypointKey":"commerce.pricing.revise-price","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"2","workerKey":"integration.symmy.execute-symmy-job","workloadKey":"commerce.pricing.source-write"}',
     '{"audience":"privacy","declarationKey":"privacy.core.source-processing-eligibility.read","entrypointKey":"privacy.core.api.source-processing-eligibility","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"2","workerKey":"integration.symmy.execute-symmy-job","workloadKey":"privacy.core.source-processing-check"}',
+    '{"audience":"tax","declarationKey":"commerce.tax.buyer-vat-status.import","entrypointKey":"commerce.tax.import-buyer-vat-status","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","workerKey":"integration.symmy.execute-symmy-job","workloadKey":"commerce.tax.symmy-buyer-vat-status"}',
     '{"audience":"tax","declarationKey":"commerce.tax.seller-vat-regime-declaration.import","entrypointKey":"commerce.tax.import-seller-vat-regime-declarations","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","workerKey":"integration.symmy.execute-symmy-job","workloadKey":"commerce.tax.symmy-seller-vat-fixture-import"}',
   ],
 } as const satisfies Readonly<Record<string, readonly string[]>>;

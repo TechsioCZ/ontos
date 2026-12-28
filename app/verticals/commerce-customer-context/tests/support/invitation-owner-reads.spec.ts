@@ -8,6 +8,7 @@ import {
   ReadRuntime,
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
+import type { RegisteredGatewayInvitationHandoff } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { CounterpartyInvitationAssessmentResponseSchema } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
 import type { CounterpartyInvitationAssessmentRequest } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
@@ -25,6 +26,7 @@ import { counterpartyInvitationReleaseRead } from '../../src/api/counterparty-in
 import { commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
 import { asWorkload, readRuntimeOver } from './communications-owner-read-caller.spec.ts';
 import { invitationReaderDecisions } from './invitation-reader-access.ts';
+import type { WorkloadCall } from './communications-owner-read-caller.spec.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from './enrollment-application-composition.ts';
 import { invitationProofSealerLayer, testInvitationSealSecret } from './invitation-proof-sealer.fixture.ts';
@@ -68,6 +70,17 @@ export const InvitationOwnerAttachmentSchema = Schema.Struct({
   tenantId: TenantIdSchema,
 });
 export type InvitationOwnerAttachment = typeof InvitationOwnerAttachmentSchema.Type;
+
+interface SignedHandoff {
+  current: Option.Option<RegisteredGatewayInvitationHandoff>;
+}
+
+/** The release call as the Shell signs it for that handoff. */
+const releaseCallUnder = ({ current }: SignedHandoff): WorkloadCall =>
+  Option.match(current, {
+    onNone: () => ({ read: 'invitationRelease' }),
+    onSome: (invitationHandoff) => ({ overrides: { invitationHandoff }, read: 'invitationRelease' }),
+  });
 
 interface Facts {
   companyName: 'APPROVED' | 'MISSING';
@@ -162,6 +175,8 @@ export const attachInvitationOwnerReads = Effect.fn('InvitationOwnerReads.attach
   const reads: { readonly answer: string; readonly read: 'assessment' | 'release' }[] = [];
   /** What happens at the owner right before the next protected release answers, once. */
   const beforeRelease = { current: Effect.void } satisfies { current: Effect.Effect<void> };
+  /** The proof the asking handoff is traced to, as the Shell would sign it; empty for a Shell that signs none (#2380). */
+  const signedHandoff: SignedHandoff = { current: Option.none() };
 
   /** How Communications reaches the safe assessment: the real Read, its answer carried through the published wire form. */
   const assessment = (question: CounterpartyInvitationAssessmentRequest) =>
@@ -194,7 +209,7 @@ export const attachInvitationOwnerReads = Effect.fn('InvitationOwnerReads.attach
           ReadRuntime.use((runtime) =>
             runtime.runRead({
               input: question,
-              principal: asWorkload(attachment, { read: 'invitationRelease' }),
+              principal: asWorkload(attachment, releaseCallUnder(signedHandoff)),
               registration: counterpartyInvitationReleaseRead,
               transport: transportOf(randomUUID()),
             }),
@@ -208,5 +223,5 @@ export const attachInvitationOwnerReads = Effect.fn('InvitationOwnerReads.attach
       Effect.mapError(() => ({ status: 503 })),
     );
 
-  return { addresses, beforeRelease, facts, reads, transports: { assessment, release } };
+  return { addresses, beforeRelease, facts, reads, signedHandoff, transports: { assessment, release } };
 });

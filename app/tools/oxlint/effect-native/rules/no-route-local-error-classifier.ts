@@ -108,14 +108,14 @@ type AnyNode = Syntax;
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    routeGlobs: stringArray(record.routeGlobs, DEFAULT_ROUTE_GLOBS),
-    namePattern: compile(record.namePattern, DEFAULT_NAME_PATTERN, 'u'),
-    classifierInputTypes: stringArray(record.classifierInputTypes, DEFAULT_CLASSIFIER_INPUT_TYPES),
-    errorParameterPattern: compile(record.errorParameterPattern, DEFAULT_ERROR_PARAMETER_PATTERN, 'iu'),
-    detectTagDiscrimination: record.detectTagDiscrimination !== false,
-    includeInlineHandlers: record.includeInlineHandlers !== false,
-    allowedNames: stringArray(record.allowedNames, []),
-    allowTestFiles: record.allowTestFiles === true,
+    routeGlobs: stringArray(record['routeGlobs'], DEFAULT_ROUTE_GLOBS),
+    namePattern: compile(record['namePattern'], DEFAULT_NAME_PATTERN, 'u'),
+    classifierInputTypes: stringArray(record['classifierInputTypes'], DEFAULT_CLASSIFIER_INPUT_TYPES),
+    errorParameterPattern: compile(record['errorParameterPattern'], DEFAULT_ERROR_PARAMETER_PATTERN, 'iu'),
+    detectTagDiscrimination: record['detectTagDiscrimination'] !== false,
+    includeInlineHandlers: record['includeInlineHandlers'] !== false,
+    allowedNames: stringArray(record['allowedNames'], []),
+    allowTestFiles: record['allowTestFiles'] === true,
   };
 }
 

@@ -1,5 +1,6 @@
 import { RECONCILIATION_REQUIRED_OWNERS } from '../../shared/domain/profile-contracts.ts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { runtimeObservabilityLive } from '../../api/index.ts';
 import { profileCounterpartyRoleEligibilityResolverFactoryLive } from '../../src/profile-counterparty-role-eligibility.ts';
 import {
   profileReactivationEligibilityEvaluatorFactoryLive,
@@ -13,7 +14,7 @@ import { makeEnrollmentFailureTracer } from '../support/enrollment-current-acces
 import { mapCreateCounterpartyPurchasingProfileActionProblem } from '../../api/create-counterparty-purchasing-profile-action-problems.ts';
 import { CreateCounterpartyPurchasingProfileActionUnavailableProblemSchema } from '../../shared/apis/create-counterparty-purchasing-profile-action.ts';
 import { describe, expect, it } from 'effect-rstest';
-import { Effect, Layer, Redacted, Schema, Tracer } from 'effect';
+import { ConfigProvider, Effect, Layer, Redacted, Schema, Tracer } from 'effect';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { getActionHandler } from '@app/core-runtime/testing/actions';
 import { archiveCustomerProfileAction } from '../../src/actions/archive-customer-profile.action.ts';
@@ -676,6 +677,22 @@ describe('customer profile Actions', () => {
   );
 });
 
+// Isolate the test from the host's collector credentials.
+const observationLayer = runtimeObservabilityLive.pipe(
+  Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
+);
+
+it.effect('the actual API observation layer retains a supplied tracer and installs an OTLP tracer by default', () =>
+  Effect.gen(function* observationLayerInheritance() {
+    const supplied = makeEnrollmentFailureTracer([], () => {});
+    expect(
+      yield* Tracer.Tracer.pipe(Effect.provide(observationLayer), Effect.provideService(Tracer.Tracer, supplied)),
+    ).toBe(supplied);
+    const fallback = yield* Tracer.Tracer.pipe(Effect.provide(observationLayer));
+    expect(fallback).not.toBe(Tracer.nativeTracer);
+  }),
+);
+
 it.live('observes the original profile handler cause before mapping while public HTTP stays safe', () =>
   Effect.gen(function* observeRealProfileFailure() {
     const legalEntityId = '20000000-0000-4000-8000-000000000002';
@@ -744,7 +761,9 @@ it.live('observes the original profile handler cause before mapping while public
     const tracer = makeEnrollmentFailureTracer([Redacted.make(secret)], (text) => {
       diagnostics.push(text);
     });
-    const handlers = HttpApiBuilder.group(api, 'profile', (group) => group.handle('create', () => handler));
+    const handlers = HttpApiBuilder.group(api, 'profile', (group) => group.handle('create', () => handler)).pipe(
+      Layer.provide(observationLayer),
+    );
     const runtime = assembleEffectBffRuntime({
       api,
       handlers: handlers.pipe(Layer.provide(Layer.succeed(Tracer.Tracer, tracer))),

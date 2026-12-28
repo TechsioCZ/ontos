@@ -35,7 +35,7 @@ import {
   isSymmyErpMembershipNamespace,
 } from '../../shared/domain/symmy-customer-group-batch.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
-import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
+import { SymmyJobIdSchema, isSymmyCustomerIntakeRoute } from '../../shared/domain/symmy-job-identities.ts';
 import { symmyRetentionPolicyMatchesRoute } from '../../shared/domain/symmy-job-retention.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
 import {
@@ -49,6 +49,7 @@ import type { symmyJobRoutes } from '../db/schema.ts';
 import {
   addAddressOperation,
   addContactOperation,
+  buyerVatOperation,
   counterpartyProfileOperation,
   createPartyOperation,
   onboardOperation,
@@ -382,7 +383,6 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, Omit<SymmyRouteIn
     'customerGroupCustomersBatch',
     {
       admission: 'job',
-      admissionOperations: customerIntakeOperations,
       companyRequired: true,
       family: 'customerGroups',
       operations: [
@@ -414,7 +414,6 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, Omit<SymmyRouteIn
     'customersBatch',
     {
       admission: 'job',
-      admissionOperations: customerIntakeOperations,
       companyRequired: true,
       completePlans: [
         [createPartyOperation, onboardOperation, retailProfileOperation],
@@ -429,6 +428,7 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, Omit<SymmyRouteIn
         executor(retailProfileOperation),
         executor(counterpartyProfileOperation),
         executor(addAddressOperation),
+        executor(buyerVatOperation),
         executor(organizationIcoOperation, { reads: [read(customerProfileSourceRead)] }),
       ],
       uniformEntityKind: true,
@@ -517,7 +517,10 @@ export const symmyOperationName = ({ entrypointKey, schemaVersion }: SymmyRouteC
 /** The inventory of the route, or the typed reason it cannot be enrolled. */
 export const symmyRouteInventoryOf = (routeKey: SymmyEnrollmentRouteKey): Option.Option<SymmyRouteInventory> =>
   Option.fromUndefinedOr(symmyRouteInventories.get(routeKey)).pipe(
-    Option.map((inventory) => ({ ...inventory, routeKey })),
+    Option.map((inventory) => {
+      const route = { ...inventory, routeKey };
+      return isSymmyCustomerIntakeRoute(routeKey) ? { ...route, admissionOperations: customerIntakeOperations } : route;
+    }),
   );
 
 /** The operations a configuration enrolls, with the entity kind of the item naming each. */
@@ -1252,6 +1255,27 @@ export const symmyRelatedRouteRefusals = (
 
 /** The governed Action that erases the intents of a route's outstanding work once its retention has elapsed. */
 export const SYMMY_RETENTION_ACTION = 'integration.symmy.execute-symmy-retention';
+
+/** TAX alone can verify the handover for this tenant and logical source route. */
+export const SymmyRuntimePrerequisiteSchema = Schema.Struct({
+  checked: Schema.Literal('not_checked'),
+  configuration: Schema.Literal('ONTOS_TAX_BUYER_VAT_STATUS_SOURCES'),
+  runtime: Schema.Literal('tax'),
+  whenMissing: Schema.String,
+});
+export const symmyRuntimePrerequisites = (
+  request: SymmyRouteEnrollmentRequest,
+): readonly (typeof SymmyRuntimePrerequisiteSchema.Type)[] =>
+  request.routeKey === 'customersBatch' && enrolls(request.configuration, buyerVatOperation)
+    ? [
+        {
+          checked: 'not_checked',
+          configuration: 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES',
+          runtime: 'tax',
+          whenMissing: 'TAX refuses buyer VAT imports without an ERP_VIA_SYMMY handover for this source and route',
+        },
+      ]
+    : [];
 
 /**
  * The outstanding work of a route: jobs with an effect that has not settled and whose intents retention has not

@@ -109,14 +109,14 @@ const VOID_LIKE_TYPES = new Set(['TSVoidKeyword', 'TSNeverKeyword', 'TSAnyKeywor
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    ignoreTests: boolean(record.ignoreTests, false),
-    includeAsyncFunctions: boolean(record.includeAsyncFunctions, true),
-    promiseTypes: stringArray(record.promiseTypes, DEFAULT_PROMISE_TYPES),
-    checkEffect: boolean(record.checkEffect, true),
-    resolveAliases: boolean(record.resolveAliases, true),
-    aliasDepth: positiveInteger(record.aliasDepth, 3, 0),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    ignoreTests: boolean(record['ignoreTests'], false),
+    includeAsyncFunctions: boolean(record['includeAsyncFunctions'], true),
+    promiseTypes: stringArray(record['promiseTypes'], DEFAULT_PROMISE_TYPES),
+    checkEffect: boolean(record['checkEffect'], true),
+    resolveAliases: boolean(record['resolveAliases'], true),
+    aliasDepth: positiveInteger(record['aliasDepth'], 3, 0),
   };
 }
 
@@ -425,10 +425,10 @@ export const rule = defineRule({
     if (options.includeAsyncFunctions) {
       const checkFunction = (node: { readonly returnType?: ESTree.TSTypeAnnotation | null }): void =>
         checkReturnType(node.returnType);
-      visitors.FunctionDeclaration = checkFunction as (node: never) => void;
-      visitors.FunctionExpression = checkFunction as (node: never) => void;
-      visitors.ArrowFunctionExpression = checkFunction as (node: never) => void;
-      visitors.TSDeclareFunction = checkFunction as (node: never) => void;
+      visitors['FunctionDeclaration'] = checkFunction as (node: never) => void;
+      visitors['FunctionExpression'] = checkFunction as (node: never) => void;
+      visitors['ArrowFunctionExpression'] = checkFunction as (node: never) => void;
+      visitors['TSDeclareFunction'] = checkFunction as (node: never) => void;
     }
 
     return visitors;

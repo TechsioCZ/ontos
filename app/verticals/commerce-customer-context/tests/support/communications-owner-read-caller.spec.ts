@@ -29,6 +29,7 @@ import {
   RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
+import type { RegisteredGatewayInvitationHandoff } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { inertAccessEnforcementPorts } from '@app/core-runtime/testing/access-gate';
 import type { CoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
@@ -152,7 +153,7 @@ export const seedReaderPrincipals = Effect.fn('OwnerReadsSupport.seedPrincipals'
 export interface WorkloadCall {
   readonly delivery?: ClaimedDelivery;
   readonly mode?: 'admission' | 'worker';
-  readonly overrides?: Readonly<Record<string, string>>;
+  readonly overrides?: Readonly<Record<string, RegisteredGatewayInvitationHandoff | string>>;
   readonly read: OwnerReadName;
   readonly subject?: ReaderPrincipal;
 }

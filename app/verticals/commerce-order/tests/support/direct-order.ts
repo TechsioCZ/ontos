@@ -1,9 +1,11 @@
+import { ReceiveOrderSubmissionPayloadSchema } from '../../shared/actions/receive-order-submission.ts';
 import { AcceptedCommercialSchema } from '../../shared/domain/accepted-commercial.ts';
 import { AcceptedPurchaseSchema } from '../../shared/domain/accepted-purchase.ts';
 import type { OperationalScope } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import { CommitDirectSchema, DirectBindingSchema, DirectBundleSchema } from '../../shared/domain/direct-order.ts';
-import { directBundleHash } from '../../src/services/direct-order-persistence.ts';
+import type { DirectBundle } from '../../shared/domain/direct-order.ts';
+import { confirmedIntentOf, directBundleHash } from '../../src/services/direct-order-persistence.ts';
 import { acceptedPurchase } from './accepted-purchase.ts';
 import { commercialScenario } from './accepted-commercial.ts';
 import { PricingAcceptedOrderHandoffWireSchema } from '@app/pricing-contracts/domain/accepted-order-handoff';
@@ -93,7 +95,7 @@ const mixedLines = (base: ReturnType<typeof acceptedPurchase>) => {
   ];
 };
 
-type Scenario = Exclude<Parameters<typeof commercialScenario>[1], 'nonpayer'> | 'invoice';
+type Scenario = Exclude<Parameters<typeof commercialScenario>[1], 'centDown' | 'centUp' | 'nonpayer'> | 'invoice';
 const commercialFor = Effect.fn('DirectOrderTest.commercial')(function* commercialFor(
   purchase: ReturnType<typeof acceptedPurchase>,
   scenario: Scenario,
@@ -153,7 +155,7 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
   const submissionId = `submission-${key}`;
   const continuityId = `origin-${key}`;
   const quote = scenario === 'promotion' ? promotionQuotation() : undefined;
-  const initial = acceptedPurchase(kind, { legalEntityId, submissionId, tenantId });
+  const initial = acceptedPurchase(kind, { cartId: `cart-${key}`, legalEntityId, submissionId, tenantId });
   const base = quote === undefined ? initial : quotedPurchase(initial, quote);
   const purchase = yield* Schema.decodeUnknownEffect(Schema.toType(AcceptedPurchaseSchema))({
     ...base,
@@ -186,7 +188,7 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
   }[scenario];
   const selections = purchase.lines.map(
     ({ occurrenceId, quantity, selectionId, selectionRevision, set, unit }, index) => ({
-      componentVariantIds: set?.components.map((part) => part.variant.id) ?? [],
+      components: set?.components,
       number: index + 1,
       quantity,
       selection: { occurrenceId, selectionId, selectionRevision },
@@ -240,6 +242,16 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
     issuedAt: DateTime.subtract(now, { seconds: 3 }),
     verifiedAt: DateTime.subtract(now, { seconds: 1 }),
   };
+  const protection = {
+    ...times,
+    confirmationExpiresAt: DateTime.add(now, { seconds: 20 }),
+    confirmationId: `confirmation-${key}`,
+    confirmationIssuedAt: DateTime.subtract(now, { seconds: 5 }),
+    issuer: 'commerce.inventory',
+    kind: 'COMMITMENT_PROTECTION',
+    proofId: `protection-${key}`,
+    reservationId: `reservation-${key}`,
+  };
   const { method, resolution } = commercial.payment;
   if (!('definition' in resolution)) {
     return yield* Effect.fail('A payment term is required');
@@ -259,25 +271,22 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
     proofs: {
       binding,
       expectedRevision: 1,
-      items: selections.map(({ componentVariantIds, number, quantity, selection, unit }) => ({
+      items: selections.map(({ components, number, quantity, selection, unit }) => ({
         ...selection,
-        assortment: {
-          ...times,
-          componentVariantIds,
-          issuer: 'commerce.assortment',
-          kind: 'PURCHASE',
-          proofId: `sale-${number}`,
-        },
-        inventory: {
-          ...times,
-          confirmationId: `confirmation-${number}`,
-          issuer: 'commerce.inventory',
-          kind: 'COMMITMENT_PROTECTION',
-          proofId: `stock-${number}`,
-          quantity,
-          reservationId: `reservation-${number}`,
-          unit,
-        },
+        assortment: { ...times, issuer: 'commerce.assortment', kind: 'PURCHASE', proofId: `sale-${number}` },
+        ...(components && {
+          components: components.map(({ product, variant }, part) => ({
+            ...times,
+            issuer: 'commerce.assortment',
+            kind: 'PURCHASE',
+            productId: product.id,
+            proofId: `sale-${number}-component-${part + 1}`,
+            variantId: variant.id,
+            variantRevision: variant.revision,
+          })),
+        }),
+        // One Reservation, Confirmation and Protection cover every line of the Attempt (ADR-0026).
+        inventory: { ...protection, quantity, unit },
       })),
       payment: {
         ...times,
@@ -331,4 +340,17 @@ export const storedDirectEvidence = (commit: typeof CommitDirectSchema.Type, bun
   requestId: commit.proofs.requestId,
   revision: commit.expectedRevision + 1,
   status: 'COMMITTED',
+});
+
+export const submissionFor = Effect.fn('OrderTest.submissionFor')(function* submissionFor(bundle: DirectBundle) {
+  const intent = yield* confirmedIntentOf(bundle);
+  return yield* Schema.decodeUnknownEffect(Schema.toType(ReceiveOrderSubmissionPayloadSchema))({
+    reference: intent.submissionId,
+    submission: {
+      closingRevisionId: `closing-${intent.cartId}`,
+      intent,
+      reviewId: `review-${intent.cartId}`,
+      sourceRevisionId: `source-${intent.cartId}`,
+    },
+  });
 });

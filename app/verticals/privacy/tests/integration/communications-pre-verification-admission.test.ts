@@ -33,7 +33,7 @@ import {
   makeAccessDecisionService,
 } from '@app/core-runtime/access/enforcement';
 import type { AccessDecisionService, AccessIntentSource } from '@app/core-runtime/access/enforcement';
-import { AccessScopeIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
+import { AccessScopeIdSchema, LegalEntityIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   readVerifiedGatewayActor,
@@ -50,6 +50,9 @@ import { ConfigProvider, Effect, Layer, Option, Redacted, Schema } from 'effect'
 import { Reactivity } from 'effect/reactivity';
 import { describe, expect, it } from 'effect-rstest';
 
+import { ExternalObligationSchema } from '../../shared/domain/external-obligations.ts';
+import type { ExternalObligation } from '../../shared/domain/external-obligations.ts';
+import { recordExternalObligationAction } from '../../src/actions/record-external-obligation.action.ts';
 import { PreVerificationBindingPolicySchema } from '../../shared/domain/pre-verification-binding.ts';
 import { PrivacyAuthenticationNamespaceRegistryLive } from '../../api/auth/action-principal.ts';
 import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
@@ -145,10 +148,14 @@ const scopeOnlyIntent = Layer.succeed(AccessIntent, {
 // Privacy serves from the shared runtime database identity, as its API composition enrolls it.
 const databaseIdentitiesLive = makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]));
 
+const LEGAL_ENTITY_ID = LegalEntityIdSchema.make(randomUUID());
+
 const accessPorts = Layer.mergeAll(
   scopeOnlyIntent,
   Layer.succeed(AccessDecisionLog, { record: () => Effect.void, recordAll: () => Effect.void }),
-  Layer.succeed(LegalEntityCandidates, { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) }),
+  Layer.succeed(LegalEntityCandidates, {
+    listCandidateIds: () => Effect.succeed({ legalEntityIds: [LEGAL_ENTITY_ID] }),
+  }),
   Layer.succeed(DecisionCheck, {
     checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' as const }))),
   }),
@@ -323,7 +330,12 @@ const asWorkload = (tenant: Tenant, call: WorkloadCall): TrustedPrincipalContext
 };
 
 /** A person or integration principal calling as themselves, with a session or their own API key. */
-const asThemselves = (tenant: Tenant, caller: Principal, authMethod: 'api_key' | 'session') =>
+const asThemselves = (
+  tenant: Tenant,
+  caller: Principal,
+  authMethod: 'api_key' | 'session',
+  legalEntity: { readonly legalEntityId?: string } = {},
+) =>
   trustVerifiedGatewayPrincipalContext(
     Schema.decodeSync(TrustedPrincipalContextSchema)({
       authBindingId: caller.authBindingId,
@@ -332,6 +344,7 @@ const asThemselves = (tenant: Tenant, caller: Principal, authMethod: 'api_key' |
       authMethod,
       principalId: caller.principalId,
       tenantId: tenant.tenantId,
+      ...legalEntity,
     }),
     tenant.revision,
   );
@@ -492,7 +505,29 @@ const world = Effect.gen(function* admissionWorld() {
       Effect.provide(environment),
     );
 
-  return { ask, bind, otherTenant, tenant };
+  const recordObligation = (
+    principalContext: TrustedPrincipalContext,
+    obligation: ExternalObligation,
+    idempotencyKey: string,
+  ) =>
+    Effect.gen(function* runRecordObligation() {
+      const actions = yield* ActionRuntime;
+      return yield* actions.runAction({
+        payload: { obligation },
+        principal: principalContext,
+        registration: recordExternalObligationAction,
+        transport: { ...transport(), idempotencyKey },
+      });
+    }).pipe(
+      Effect.match({
+        onFailure: (error) => ({ error: Option.some(error), outcome: error._tag }),
+        onSuccess: () => ({ error: Option.none(), outcome: 'COMMITTED' }),
+      }),
+      Effect.provide(runtimes),
+      Effect.provide(environment),
+    );
+
+  return { admin, ask, bind, otherTenant, recordObligation, tenant };
 });
 
 const REFUSAL = /^(?:ReadPermissionDenied|ActionPermissionDenied|OperationAccessDenied|OperationContextDenied)$/u;
@@ -550,6 +585,100 @@ describe('Who may bind and ask as a registered workload (#1752)', () => {
             expect.stringMatching(/PermissionDenied|AccessDenied|ContextDenied|PreVerificationBindingRejected/u),
           ]);
         }
+      }).pipe(Effect.scoped, Effect.provide(platform)),
+    240_000,
+  );
+});
+
+describe('A repeated obligation write through the Action runtime (#1790)', () => {
+  it.live(
+    'writes once per key and admits an unverified declaration naming the holder on a new revision (#2382)',
+    () =>
+      Effect.gen(function* replay() {
+        const { admin, recordObligation, tenant } = yield* world;
+        const measureId = 'fictional-measure:replay';
+        yield* Effect.gen(function* seedMeasure() {
+          const sql = yield* PgClient.PgClient;
+          yield* sql`insert into core.legal_entities
+              (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
+            values (${LEGAL_ENTITY_ID}::uuid, ${tenant.tenantId}::uuid, 'FICTIONAL', 'CZ', 'fictional-1790', 'active')`;
+          // the Legal Entity's access scope and Ready fence, which a person's Action pins its authority to
+          const scopeId = randomUUID();
+          yield* sql`insert into core.access_scopes (scope_id, tenant_id, legal_entity_id)
+            values (${scopeId}::uuid, ${tenant.tenantId}::uuid, ${LEGAL_ENTITY_ID}::uuid)`;
+          yield* sql`insert into core.access_scope_fences (tenant_id, scope_id, state, revision)
+            values (${tenant.tenantId}::uuid, ${scopeId}::uuid, 'Ready', 1)`;
+          yield* sql`insert into privacy.privacy_measure_dispatches
+              (measure_id, tenant_id, legal_entity_id, handoff_record, idempotency_key, status)
+            values (${measureId}, ${tenant.tenantId}::uuid, ${LEGAL_ENTITY_ID}::uuid, '{}'::jsonb, ${measureId}, 'PENDING')`;
+        }).pipe(Effect.provide(admin));
+        const obligation = Schema.decodeUnknownSync(ExternalObligationSchema)({
+          affectedScopeRefs: ['fictional-scope-a'],
+          createdAt: '2026-11-01T10:00:00.000Z',
+          evidence: [],
+          executionStatus: 'PENDING',
+          forwardingStatus: 'ACKNOWLEDGED',
+          measureId,
+          notificationStatus: 'ACKNOWLEDGED',
+          obligationId: 'fictional-obligation-replay',
+          processingRelationshipRef: 'fictional-disclosure',
+          provenanceRefs: ['fictional-activity'],
+          reason: null,
+          requiredResult: 'fictional downstream restriction',
+          responsibleOwnerRef: null,
+          revision: 1,
+          roleHolder: { holderKnown: true, holderRef: 'fictional-processor', role: 'PROCESSOR', unknownReason: null },
+          sourceDecisionRef: 'fictional-decision',
+          sourceDecisionRevision: 1,
+          subjectRef: 'fictional-subject',
+          tenantId: tenant.tenantId,
+          updatedAt: '2026-11-01T10:00:00.000Z',
+        });
+        const caller = asThemselves(tenant, tenant.person, 'session', { legalEntityId: LEGAL_ENTITY_ID });
+        const key = randomUUID();
+
+        const first = yield* recordObligation(caller, obligation, key);
+        expect([first.outcome, first.error]).toEqual(['COMMITTED', Option.none()]);
+        // the reply was lost: the caller sends the same request again
+        const repeated = yield* recordObligation(caller, obligation, key);
+        expect(repeated.outcome).toBe('ActionAlreadyCommitted');
+        const changed = { ...obligation, requiredResult: 'fictional notification' };
+        expect(yield* recordObligation(caller, changed, key)).toMatchObject({ outcome: 'ActionRequestHashConflict' });
+
+        const stored = Effect.gen(function* storedObligations() {
+          const sql = yield* PgClient.PgClient;
+          return yield* sql<{ readonly invocation: string; readonly record: unknown; readonly revision: number }>`
+            select action_invocation_id::text as invocation, revision, obligation_record as record from privacy.external_obligations
+             where tenant_id = ${tenant.tenantId}::uuid and legal_entity_id = ${LEGAL_ENTITY_ID}::uuid`;
+        }).pipe(Effect.provide(admin));
+        const rows = yield* stored;
+        expect(rows).toMatchObject([{ record: obligation, revision: 1 }]);
+        // the repeat names the very invocation that wrote the row
+        expect(Option.getOrUndefined(repeated.error)).toMatchObject({ invocationId: rows[0]?.invocation });
+
+        // #2382. A grant to record a result does not authenticate the evidence's declared issuer.
+        const claim = (issuerRef: string): ExternalObligation => ({
+          ...obligation,
+          evidence: [
+            {
+              issuerRef,
+              kind: 'EXECUTION_EFFECT',
+              observedAt: '2026-11-01T10:05:00.000Z',
+              ref: 'fictional-result',
+              targetRef: 'fictional-scope-a',
+            },
+          ],
+          executionStatus: 'ACHIEVED',
+          revision: 2,
+          updatedAt: '2026-11-01T10:05:00.000Z',
+        });
+        expect((yield* recordObligation(caller, claim(tenant.person.principalId), randomUUID())).outcome).toBe(
+          'PrivacyActionRejected',
+        );
+        expect(yield* stored).toEqual(rows);
+        const declared = claim('fictional-processor');
+        expect((yield* recordObligation(caller, declared, randomUUID())).outcome).toBe('COMMITTED');
+        expect(yield* stored).toMatchObject([{ record: declared, revision: 2 }]);
       }).pipe(Effect.scoped, Effect.provide(platform)),
     240_000,
   );

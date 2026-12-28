@@ -8,6 +8,8 @@ import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { CatalogPagePricesApi } from '@app/pricing-contracts/catalog-page-prices';
 import { catalogPagePricesRead } from './src/api/catalog-page-prices.read.ts';
 import { externalPriceSourceScopesRead } from './src/api/external-price-source-scopes.read.ts';
+import { AdmitPurchaseCandidateApi } from '@app/pricing-contracts/admit-purchase-candidate';
+import { admitPurchaseCandidateRead } from './src/api/admit-purchase-candidate.read.ts';
 import { CommercialFeeDefinitionApi } from './shared/apis/commercial-fee-definition.ts';
 import { commercialFeeDefinitionRead } from './src/api/commercial-fee-definition.read.ts';
 import { commercialFeeResourceDescriptor } from './shared/resources/commercial-fee.ts';
@@ -59,6 +61,10 @@ import { PriceSourceResultLookupApi } from './shared/apis/price-source-result-lo
 import { priceSourceResultLookupRead } from './src/api/price-source-result-lookup.read.ts';
 import { PublicOfferPriceApi } from '@app/pricing-contracts/public-offer-price';
 import { publicOfferPriceRead } from './src/api/public-offer-price.read.ts';
+import { PurchasePurposePricingApi } from '@app/pricing-contracts/purchase-purpose-pricing';
+import { purchasePurposePricingRead } from './src/api/purchase-purpose-pricing.read.ts';
+import { PurchasePurposePricingVerificationApi } from '@app/pricing-contracts/purchase-purpose-pricing-verification';
+import { purchasePurposePricingVerificationRead } from './src/api/purchase-purpose-pricing-verification.read.ts';
 import { QuantityTierResultLookupApi } from './shared/apis/quantity-tier-result-lookup.ts';
 import { QuotationResultLookupApi } from './shared/apis/quotation-result-lookup.ts';
 import { QuotationVerificationApi } from '@app/pricing-contracts/quotation-verification';
@@ -80,7 +86,10 @@ import { pricingMcpContribution } from './shared/mcp/contribution.ts';
 import {
   currentPricingAlternativesRequirements,
   currentPricingDecisionRequirements,
+  manageCommitmentConfirmationRequirements,
   manageQuotationRequirements,
+  purchasePurposePricingRequirements,
+  purchasePurposePricingVerificationRequirements,
 } from './src/integrations/pricing-operation-requirements.ts';
 import type { PricingWholeEvaluationRequirements } from './src/integrations/pricing-operation-requirements.ts';
 import { pricingRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
@@ -106,18 +115,34 @@ const priceGroupResolutionProviderEntrypoint = 'commerce.customer-context.api.cu
 const priceGroupCompatibilityProviderEntrypoint = 'pricing.price-group-catalog.api.validate-price-group-compatibility';
 const priceGroupCatalogModuleId = 'pricing.price-group-catalog';
 
-const evaluationOperations = (entrypointKey: string, keys: PricingWholeEvaluationRequirements) =>
+const purchaseContextExactSubjectRevisionEvidence = 'commerce.pricing.evidence.purchase-context.exact-subject-revision';
+const purchasePriceGroupResolutionEntrypoint = 'commerce.customer-context.api.purchase-price-group-resolution';
+const purchaseContextCondition = 'commerce.pricing.condition.trusted-pricing-purchasing-context';
+const verifiedPurchasePurposeContextEntrypoint = 'commerce.customer-context.api.verify-purchase-purpose-context';
+const displayOwners = {
+  priceGroup: priceGroupResolutionProviderEntrypoint,
+  purchaseContext: purchaseContextVerificationProviderEntrypoint,
+};
+const purchasePurposeOwners = {
+  priceGroup: purchasePriceGroupResolutionEntrypoint,
+  purchaseContext: verifiedPurchasePurposeContextEntrypoint,
+};
+
+// Each evaluation has a distinct execution lease, but the same seven owner obligations.
+const evaluationOperations = (
+  entrypointKey: string,
+  keys: PricingWholeEvaluationRequirements,
+  // The purchase-purpose Reads verify the context they are given and ask the Price Group of its holder, not of a profile they name.
+  owners: { readonly priceGroup: string; readonly purchaseContext: string },
+) =>
   [
     {
-      condition: 'commerce.pricing.condition.trusted-pricing-purchasing-context',
+      condition: purchaseContextCondition,
       entrypointKey,
-      evidence: [
-        purchaseContextCurrentAuthorityEvidence,
-        'commerce.pricing.evidence.purchase-context.exact-subject-revision',
-      ],
+      evidence: [purchaseContextCurrentAuthorityEvidence, purchaseContextExactSubjectRevisionEvidence],
       key: keys.purchaseContext,
       provider: {
-        entrypointKey: purchaseContextVerificationProviderEntrypoint,
+        entrypointKey: owners.purchaseContext,
         moduleId: customerContextModuleId,
         schemaVersion: '1',
       },
@@ -128,7 +153,7 @@ const evaluationOperations = (entrypointKey: string, keys: PricingWholeEvaluatio
       evidence: [priceGroupAssignmentSetEvidence, priceGroupProfileRevisionEvidence],
       key: keys.profilePriceGroup,
       provider: {
-        entrypointKey: priceGroupResolutionProviderEntrypoint,
+        entrypointKey: owners.priceGroup,
         moduleId: customerContextModuleId,
         schemaVersion: '1',
       },
@@ -265,6 +290,7 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
     ],
     api: {
       // <generated-module-manifest-apis>
+      'admit-purchase-candidate': AdmitPurchaseCandidateApi,
       'catalog-page-prices': CatalogPagePricesApi,
       'commercial-fee-definition': CommercialFeeDefinitionApi,
       'commercial-fee-result-lookup': CommercialFeeResultLookupApi,
@@ -286,6 +312,8 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       'price-schedule': PriceScheduleApi,
       'price-source-result-lookup': PriceSourceResultLookupApi,
       'public-offer-price': PublicOfferPriceApi,
+      'purchase-purpose-pricing': PurchasePurposePricingApi,
+      'purchase-purpose-pricing-verification': PurchasePurposePricingVerificationApi,
       'quantity-tier-result-lookup': QuantityTierResultLookupApi,
       'quotation-result-lookup': QuotationResultLookupApi,
       'quotation-verification': QuotationVerificationApi,
@@ -342,6 +370,11 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
         apiKey: 'currency-support-result-lookup',
         operationKey: 'currencySupportResultLookup.execute',
         registration: currencySupportResultLookupRead,
+      },
+      {
+        apiKey: 'admit-purchase-candidate',
+        operationKey: 'admitPurchaseCandidate.execute',
+        registration: admitPurchaseCandidateRead,
       },
       {
         apiKey: 'current-prices-by-identity',
@@ -406,6 +439,16 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
         registration: externalPriceSourceScopesRead,
       },
       { apiKey: 'public-offer-price', operationKey: 'publicOfferPrice.execute', registration: publicOfferPriceRead },
+      {
+        apiKey: 'purchase-purpose-pricing-verification',
+        operationKey: 'purchasePurposePricingVerification.execute',
+        registration: purchasePurposePricingVerificationRead,
+      },
+      {
+        apiKey: 'purchase-purpose-pricing',
+        operationKey: 'purchasePurposePricing.execute',
+        registration: purchasePurposePricingRead,
+      },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [
@@ -582,12 +625,33 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       ...evaluationOperations(
         currentPricingAlternativesRead.descriptor.entrypoint.entrypointKey,
         currentPricingAlternativesRequirements,
+        displayOwners,
       ),
       ...evaluationOperations(
         currentPricingDecisionRead.descriptor.entrypoint.entrypointKey,
         currentPricingDecisionRequirements,
+        displayOwners,
       ),
-      ...evaluationOperations(manageQuotationAction.descriptor.entrypoint.entrypointKey, manageQuotationRequirements),
+      ...evaluationOperations(
+        purchasePurposePricingRead.descriptor.entrypoint.entrypointKey,
+        purchasePurposePricingRequirements,
+        purchasePurposeOwners,
+      ),
+      ...evaluationOperations(
+        purchasePurposePricingVerificationRead.descriptor.entrypoint.entrypointKey,
+        purchasePurposePricingVerificationRequirements,
+        purchasePurposeOwners,
+      ),
+      ...evaluationOperations(
+        manageQuotationAction.descriptor.entrypoint.entrypointKey,
+        manageQuotationRequirements,
+        displayOwners,
+      ),
+      ...evaluationOperations(
+        manageCommitmentConfirmationAction.descriptor.entrypoint.entrypointKey,
+        manageCommitmentConfirmationRequirements,
+        displayOwners,
+      ),
       {
         condition: 'commerce.pricing.condition.quotation-current-purchasing-context-required',
         entrypointKey: quotationVerificationRead.descriptor.entrypoint.entrypointKey,

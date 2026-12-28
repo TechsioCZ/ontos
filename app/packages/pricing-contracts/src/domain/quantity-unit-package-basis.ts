@@ -167,8 +167,17 @@ export const pricingQuantityBasisTemporalBindingIsValid = (
     return true;
   }
   const { validUntil } = attempt.catalog.evidence;
+  if (validUntil === undefined) {
+    // Catalog states no boundary for the fact, in the handoff or in its own answer: nothing ends it between the instant
+    // it was assessed at and a later common time, which the owner observed it current at or after.
+    return (
+      attempt.catalog.completeness.nextApplicabilityBoundary === undefined &&
+      ownerDecision.currentness.validUntil === undefined &&
+      ownerDecision.completeness.nextApplicabilityBoundary === undefined &&
+      ownerDecision.observedAt >= attempt.effectiveAt
+    );
+  }
   return (
-    validUntil !== undefined &&
     attempt.catalog.completeness.nextApplicabilityBoundary === validUntil &&
     attempt.effectiveAt < validUntil &&
     ownerDecision.currentness.validUntil === validUntil &&

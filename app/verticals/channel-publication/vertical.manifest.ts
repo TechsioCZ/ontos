@@ -10,6 +10,8 @@ import { admitScheduledRefreshAction } from './src/actions/admit-scheduled-refre
 import { attestRegistrationReleaseAction } from './src/actions/attest-registration-release.action.ts';
 import { changeExclusionAction } from './src/actions/change-exclusion.action.ts';
 import { createTargetAction } from './src/actions/create-target.action.ts';
+import { CurrentSitemapTargetsApi } from '@app/channel-publication-contracts/current-sitemap-targets';
+import { currentSitemapTargetsRead } from './src/api/current-sitemap-targets.read.ts';
 import { deactivateFeedAction } from './src/actions/deactivate-feed.action.ts';
 import { issueRevisionAction } from './src/actions/issue-revision.action.ts';
 import { ItemExplanationApi } from './shared/apis/item-explanation.ts';
@@ -36,7 +38,12 @@ import { targetDetailRead } from './src/api/target-detail.read.ts';
 import { updateConfigurationAction } from './src/actions/update-configuration.action.ts';
 import { withdrawTargetAction } from './src/actions/withdraw-target.action.ts';
 // </generated-module-manifest-imports>
-import { ownerReadOperationRequirements, ownerReadWorkloadCalls } from './src/owners/requirements.ts';
+import {
+  sitemapRequirementKeys,
+  ownerReadDestinations,
+  ownerReadOperationRequirements,
+  ownerReadWorkloadCalls,
+} from './src/owners/requirements.ts';
 import { channelPublicationSystemWorkloads } from './src/refresh/system-workloads.ts';
 
 /** A resource type that takes no part in staff search: not searchable, not exact-lookup, keyed by its own identifier. */
@@ -95,6 +102,7 @@ export const channelPublicationManifest = defineOntosModuleManifest({
     ],
     api: {
       // <generated-module-manifest-apis>
+      'current-sitemap-targets': CurrentSitemapTargetsApi,
       'item-explanation': ItemExplanationApi,
       'list-targets': ListTargetsApi,
       'operation-outcome': OperationOutcomeApi,
@@ -110,6 +118,11 @@ export const channelPublicationManifest = defineOntosModuleManifest({
     events: [],
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      {
+        apiKey: 'current-sitemap-targets',
+        operationKey: 'currentSitemapTargets.execute',
+        registration: currentSitemapTargetsRead,
+      },
       { apiKey: 'item-explanation', operationKey: 'itemExplanation.execute', registration: itemExplanationRead },
       { apiKey: 'list-targets', operationKey: 'listTargets.execute', registration: listTargetsRead },
       { apiKey: 'operation-outcome', operationKey: 'operationOutcome.execute', registration: operationOutcomeRead },
@@ -172,7 +185,17 @@ export const channelPublicationManifest = defineOntosModuleManifest({
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
-    operations: ownerReadOperationRequirements,
+    operations: [
+      ...ownerReadOperationRequirements,
+      ...(['application', 'addresses'] as const).map((name) => ({
+        callers: [{ kind: 'person' as const, legalEntityScope: 'subject' as const }],
+        condition: 'commerce.channel-publication.condition.sitemap-relay',
+        entrypointKey: currentSitemapTargetsRead.descriptor.readKey,
+        evidence: [ownerReadDestinations[name].evidence],
+        key: sitemapRequirementKeys[name],
+        provider: ownerReadDestinations[name].provider,
+      })),
+    ],
     schemaVersion: '1',
   },
   systemWorkloads: channelPublicationSystemWorkloads,

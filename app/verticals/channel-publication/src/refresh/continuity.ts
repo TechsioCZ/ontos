@@ -27,6 +27,27 @@ import { isWithdrawnByOwner } from '../operations/problem-findings.ts';
 
 type NotStaged = Extract<StageResult, { readonly _tag: 'NotStaged' }>;
 
+/** Stop serving the current issue under the target lock. The next build must see this invalidation. */
+export const stopIssuing = Effect.fn('Refresh.stopIssuing')(function* stopIssuing(
+  transaction: LifecycleTransaction,
+  input: {
+    readonly invalidationSequence: number;
+    readonly occasion: string;
+    readonly subjectKey: string;
+    readonly targetId: string;
+  },
+) {
+  yield* transaction.insert(invalidations).values({
+    businessIntentKey: `continuity:${input.occasion}`,
+    observedAt: DateTime.toDate(yield* DateTime.now),
+    reason: 'REVALIDATION',
+    sequence: input.invalidationSequence + 1,
+    subjectKey: input.subjectKey,
+    targetId: input.targetId,
+    tenantId: transaction.scope.tenantId,
+  });
+}, withLifecyclePersistenceFailure);
+
 /**
  * The situation a failed attempt left the output in. A builder does not name the owner that failed, so an owner that
  * forbids a held copy (Content) is assumed to be the one whenever the previous revision rests on it.
@@ -145,14 +166,11 @@ export const applyContinuity = Effect.fn('Refresh.continuity')(function* applyCo
     return 'KEPT' as const;
   }
   if (!knownInvalidation) {
-    yield* transaction.insert(invalidations).values({
-      businessIntentKey: `continuity:${occasion}`,
-      observedAt: DateTime.toDate(yield* DateTime.now),
-      reason: 'REVALIDATION',
-      sequence: published.invalidationSequence + 1,
+    yield* stopIssuing(transaction, {
+      invalidationSequence: published.invalidationSequence,
+      occasion,
       subjectKey: decision.reason,
       targetId,
-      tenantId,
     });
   }
   return 'STOPPED' as const;
