@@ -84,7 +84,7 @@ const navigate = (router: ShellRouter, to: string) =>
     yield* acted(() => {
       completion = router.navigate({ to });
     });
-    // A blocked navigation completes only after the person saves, discards, or stays.
+    // Only await a committed navigation. Staying cancels the transition instead of completing it.
     return { done: Effect.promise(() => completion) };
   });
 const expectCleanNavigation = (router: ShellRouter) =>
@@ -102,15 +102,15 @@ const expectCleanNavigation = (router: ShellRouter) =>
   });
 const expectDirtyNavigation = (router: ShellRouter) =>
   Effect.gen(function* dirtyNavigation() {
-    const navigation = yield* navigate(router, '/cs');
+    yield* navigate(router, '/cs');
     yield* waitUntil(() => screen.queryByRole('alertdialog') !== null);
     expect(router.state.location.pathname).toBe('/cs/people');
     expect(screen.getByRole('alertdialog')).toBeTruthy();
     yield* acted(() => {
       fireEvent.click(screen.getByRole('button', { name: labels.stay }));
     });
-    yield* navigation.done;
     yield* waitUntil(() => screen.queryByRole('alertdialog') === null);
+    expect(router.state.location.pathname).toBe('/cs/people');
   });
 
 const decodePerson = Schema.decodeUnknownSync(PrincipalRefSchema);
