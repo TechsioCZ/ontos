@@ -1100,6 +1100,8 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
     if (record?.variantId !== target.variantId || record.actingPrincipalId !== input.principalId) {
       return { _tag: 'invalid', reason: 'The source record does not name this Variant for this principal' } as const;
     }
+    // This read only chooses the operation. Taking the reservation here would invert the handover's lock order.
+    // An actual rename locks the Variant first, then rechecks the reservation's target, state and revision under lock.
     const [current] = yield* transaction
       .select({
         currentRevision: commercialSkuReservations.currentRevision,
@@ -1115,7 +1117,6 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
           eq(commercialSkuReservations.state, 'CURRENT'),
         ),
       )
-      .for('update')
       .limit(1)
       .pipe(Effect.mapError(unavailable));
     if (current === undefined) {
