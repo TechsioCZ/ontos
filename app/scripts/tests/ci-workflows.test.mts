@@ -938,6 +938,7 @@ const WHOLE_FILES = {
   ],
   './verticals/party-registry': [
     'verticals/party-registry/tests/integration/party-identity-runtime.test.ts',
+    'verticals/party-registry/tests/integration/retail-customer-profile-atomicity.test.ts',
     'verticals/party-registry/tests/integration/official-identifier-original-input-migration.test.ts',
     'verticals/party-registry/tests/integration/verification-removal-migration.test.ts',
   ],
@@ -1005,6 +1006,7 @@ const WHOLE_PROOFS = [
   ...MIGRATION_PROOFS,
   'whole:storefront-sitemap',
   'whole:party-worker',
+  'whole:retail-profile-atomicity',
   'whole:shell-agent-entities-replay',
   ...SHELL_CART_WORLDS.map((world) => `whole:shell-${world}`),
   'whole:shell-hosted-native',

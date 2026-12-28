@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 
-import { Schema } from 'effect';
+import { NodeServices } from '@effect/platform-node';
+import { Effect, FileSystem, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { factsOfRun } from '../support/storefront-acceptance/cart/browser-spec.ts';
 import { planSignInSpec } from '../support/storefront-acceptance/cart/browser-signin.ts';
 import {
   decodeApprovals,
@@ -22,6 +24,8 @@ import {
   suiteInvocation,
   unmetNeeds,
 } from '../support/storefront-acceptance/cart/cart-suites.mts';
+import { childOutputBuffer } from '../support/storefront-acceptance/deployments.ts';
+import type { ChildOutput } from '../support/storefront-acceptance/deployments.ts';
 import {
   FILE_FAILED,
   parsePlaywrightJson,
@@ -53,6 +57,46 @@ describe('the portal sign-in budget for each Cart browser account', () => {
     expect(planSignInSpec(burst, 'signin.reads-only', 69_999)).toEqual({ count: 5, waitMillis: 0 });
     expect(planSignInSpec(burst, 'signin.reads-only', 70_000)).toEqual({ count: 2, waitMillis: 0 });
   });
+});
+
+describe('the facts of a Cart browser run', () => {
+  const PAGE =
+    'Error: <main>jana.buyer@example.test</main>\n    at open (/w/tests/cart-browser/cart-signin.spec.ts:64:9)';
+  const GOOD = '{"steps":{}}';
+
+  it.effect('are those of an execution that passed, never of a red one or of an earlier one, and quote no page', () =>
+    Effect.gen(function* judged() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      yield* fileSystem.makeDirectory(`${directory}/facts`);
+      /** One execution of the same spec in the same directory: what it wrote, if anything, and how it exited. */
+      const execute = (code: number, wrote?: string) =>
+        Effect.gen(function* execution() {
+          const output = childOutputBuffer();
+          output.append(PAGE);
+          if (wrote !== undefined) {
+            yield* fileSystem.writeFileString(`${directory}/facts/retail.cart.json`, wrote);
+          }
+          return { code, output };
+        });
+      const stepOf = <Failure>(
+        execution: Effect.Effect<{ readonly code: number; readonly output: ChildOutput }, Failure>,
+      ) =>
+        Effect.result(factsOfRun(directory, 'retail.cart', execution)).pipe(
+          Effect.map((result) => (Result.isFailure(result) ? JSON.stringify(result.failure) : 'facts')),
+        );
+      expect(yield* stepOf(execute(0, GOOD))).toBe('facts');
+      expect(yield* stepOf(execute(0))).toContain('passed and wrote no facts');
+      const red = yield* stepOf(execute(1, GOOD));
+      expect(red).toContain('exited 1');
+      expect(red).toContain('cart-signin.spec.ts:64');
+      expect(red).not.toContain('jana');
+      expect(yield* stepOf(execute(0, `{"steps":"${PAGE}`))).toContain('are not readable');
+      const broken = yield* stepOf(Effect.fail(PAGE));
+      expect(broken).toContain('did not start or did not end');
+      expect(broken).not.toContain('jana');
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 const rstestOutput = (files: readonly unknown[]) =>

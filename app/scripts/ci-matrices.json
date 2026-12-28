@@ -340,6 +340,7 @@
         "./packages/core-runtime#7/8",
         "./apps/shell-super-app#5/44",
         "./apps/shell-super-app#22/44",
+        "whole:retail-profile-atomicity",
         "./verticals/party-registry#3/4",
         "./verticals/commerce-customer-context#7/56",
         "./verticals/commerce-market-catalog#2/4",

@@ -237,6 +237,7 @@ const migrationProofExclusions = ['app/**/node_modules/**', 'app/tools/**'];
 const migrationProofInput = (changedPath: string) =>
   migrationProofInputs.some((glob) => pathGlobMatcher(glob).test(changedPath)) &&
   !migrationProofExclusions.some((glob) => pathGlobMatcher(glob).test(changedPath));
+const partyDirectory = 'verticals/party-registry';
 /**
  * The tasks of scripts/ci/run-integration-suites.sh that run the migration and recovery proofs, each on a freshly reset
  * lane database, by their owner's directory. A migration proof input selects all of them; an owner selects its own.
@@ -247,7 +248,7 @@ const migrationProofTasks = new Map([
   ['whole:vat-deploy-sequence', '.'],
   ['whole:core-runtime-migrations', 'packages/core-runtime'],
   ['whole:customer-context-migrations', 'verticals/commerce-customer-context'],
-  ['whole:party-migrations', 'verticals/party-registry'],
+  ['whole:party-migrations', partyDirectory],
 ]);
 
 /** The workspace directories whose browser suites the browser checks run. */
@@ -382,7 +383,8 @@ const rootWholeTasks = new Set([
 ]);
 /** The whole-owner tasks that run one file or project of a package's suite, by that package's directory. */
 const packageWholeTasks = new Map([
-  ['whole:party-worker', 'verticals/party-registry'],
+  ['whole:party-worker', partyDirectory],
+  ['whole:retail-profile-atomicity', partyDirectory],
   ['whole:pricing', 'verticals/pricing'],
   ['whole:privacy', 'verticals/privacy'],
   ['whole:privacy-recovery', 'verticals/privacy'],

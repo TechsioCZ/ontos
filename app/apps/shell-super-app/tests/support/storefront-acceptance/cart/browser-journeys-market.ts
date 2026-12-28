@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Path, Schema } from 'effect';
+import { Effect, FileSystem, Path } from 'effect';
 
 import { shellAuthenticationApiContract } from '../../../../shared/browser-api.ts';
 import { seedDisplayPrices } from '../../commerce-storefront-price.ts';
@@ -8,8 +8,9 @@ import { deploymentProfileOf } from '../profiles.ts';
 import { runCommand, startDeployments } from '../deployments.ts';
 import type { DeploymentStartupFailure } from '../deployments.ts';
 import { appDirectory } from '../repository.ts';
-import { FactsJson, HOST, INPUT_VARIABLE, OUTPUT_VARIABLE, PORT_VARIABLE } from './browser-facts.ts';
+import { HOST, INPUT_VARIABLE, OUTPUT_VARIABLE, PORT_VARIABLE } from './browser-facts.ts';
 import type { Facts } from './browser-facts.ts';
+import { factsOfRun } from './browser-spec.ts';
 import type { BrowserWorld } from './browser-world.ts';
 import { check, JourneyFailure } from './journey-failure.ts';
 import type { PlatformError } from 'effect/PlatformError';
@@ -183,7 +184,7 @@ const runSpec = (bw: BrowserWorld, port: number, markets: { readonly first: stri
       path.join(directory, 'input.json'),
       JSON.stringify({ buyerSession: '', denied: product(denied), purchasable: product(purchasable), session: '' }),
     );
-    const { code, output } = yield* runCommand({
+    const execution = runCommand({
       args: ['test', '--config', 'playwright-cart-browser.config.mts', '--grep', String.raw`(^|\s)market\.choice$`],
       directory: path.join(appDirectory, 'apps/shell-super-app'),
       environment: {
@@ -196,17 +197,7 @@ const runSpec = (bw: BrowserWorld, port: number, markets: { readonly first: stri
       executable: './node_modules/.bin/playwright',
       what: 'The Market choice browser spec',
     });
-    const text = yield* fileSystem.readFileString(path.join(directory, 'facts', 'market.choice.json')).pipe(
-      Effect.mapError(
-        () =>
-          new JourneyFailure({
-            step: `the browser run wrote no facts (exit ${String(code)}): ${output.tail().slice(-900)}`,
-          }),
-      ),
-    );
-    return yield* Schema.decodeUnknownEffect(FactsJson)(text).pipe(
-      Effect.mapError(() => new JourneyFailure({ step: 'the facts of market.choice are not readable' })),
-    );
+    return yield* factsOfRun(directory, 'market.choice', execution);
   });
 
 /** The cart calls D24 saw since a mark, as `METHOD path marketId status`, in order. */

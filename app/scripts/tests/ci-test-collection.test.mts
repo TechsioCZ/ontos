@@ -1266,49 +1266,119 @@ const cartConfig = 'playwright-cart-browser.config.mts';
 const cartHost = (suffix: string) => `${cartRoot}/tests/integration/commerce-storefront-cart-${suffix}.test.ts`;
 const cartSupport = (name: string) => `${cartRoot}/tests/support/storefront-acceptance/cart/browser-${name}.ts`;
 const cartSpec = (name: string) => `${cartRoot}/tests/cart-browser/cart-${name}.spec.ts`;
+const sourceCall = (text: string, node: Node | null | undefined, target: string) =>
+  node?.type === 'CallExpression' && !node.optional && text.slice(node.callee.start, node.callee.end) === target
+    ? node
+    : undefined;
+const yieldedCalls = (generator: Node | undefined) => {
+  if (generator?.type !== 'FunctionExpression' || !generator.generator || generator.body === null) {
+    return [];
+  }
+  return generator.body.body
+    .flatMap((step) => (step.type === 'VariableDeclaration' && step.kind === 'const' ? step.declarations : []))
+    .flatMap(({ init }) =>
+      init?.type === 'YieldExpression' && init.delegate && init.argument?.type === 'CallExpression'
+        ? [init.argument]
+        : [],
+    );
+};
+// runCommand is cold. Count only the command bound to the execution passed to the yielded receipt.
+const cartCommand = (text: string, init: Node | null | undefined) => {
+  // The sign-in launcher records its budget in a finalizer around the same command.
+  const command =
+    init?.type === 'CallExpression' &&
+    !init.optional &&
+    init.callee.type === 'MemberExpression' &&
+    !init.callee.computed &&
+    init.callee.property.name === 'pipe' &&
+    init.arguments.length === 1 &&
+    sourceCall(text, init.arguments[0], 'Effect.ensuring') !== undefined
+      ? init.callee.object
+      : init;
+  return sourceCall(text, command, 'runCommand');
+};
 const cartSource = (file: string, readInput: typeof read) => {
   const text = readInput(file);
   const source = parseSync(file, text);
   expect(source.errors, file).toEqual([]);
   const calls = new Set<string>();
+  const launches = new Map<string, string>();
+  let runsExecution = false;
   new Visitor({
+    BlockStatement({ body }) {
+      const binding = body.at(-2);
+      const result = body.at(-1);
+      if (
+        binding?.type !== 'VariableDeclaration' ||
+        binding.kind !== 'const' ||
+        binding.declarations.length !== 1 ||
+        result?.type !== 'ReturnStatement' ||
+        result.argument?.type !== 'YieldExpression' ||
+        !result.argument.delegate
+      ) {
+        return;
+      }
+      const [declaration] = binding.declarations;
+      const receipt = sourceCall(text, result.argument.argument, 'factsOfRun');
+      if (declaration?.id.type !== 'Identifier' || declaration.id.name !== 'execution' || !receipt) {
+        return;
+      }
+      const command = cartCommand(text, declaration.init);
+      if (command) {
+        launches.set(text.slice(receipt.start, receipt.end), text.slice(command.start, command.end));
+      }
+    },
     CallExpression(node) {
       calls.add(text.slice(node.start, node.end));
+    },
+    FunctionExpression(node) {
+      if (node.id?.name === 'factsOfRun') {
+        const execution = node.params.at(2);
+        runsExecution =
+          execution?.type === 'Identifier' &&
+          execution.name === 'execution' &&
+          yieldedCalls(node).some((call) => sourceCall(text, call, 'execution.pipe') !== undefined);
+      }
     },
   }).visit(source.program);
   let code = text;
   for (const comment of source.comments.toReversed()) {
     code = code.slice(0, comment.start) + code.slice(comment.end);
   }
-  return { calls, code };
+  return { calls, code, launches, runsExecution };
 };
 const marketJourneys = 'journeys-market';
 const buyerJourneys = 'journeys-buyer';
 const promotionJourneys = 'journeys-i3';
 const cartRunner = (name: string, readInput: typeof read) => {
-  const { calls, code } = cartSource(cartSupport(name), readInput);
+  const runner = cartSource(cartSupport(name), readInput);
+  const { code, launches } = runner;
   const market = name === marketJourneys;
   const buyer = name === buyerJourneys;
   const args = market
     ? "['test', '--config', 'playwright-cart-browser.config.mts', '--grep', String.raw`(^|\\s)market\\.choice$`]"
     : `['test', '--config', CONFIG, '--grep', pattern${buyer ? ", 'cart-journeys-buyer.spec.ts'" : ''}]`;
   const directory = market ? `'${cartRoot}'` : 'SHELL_DIRECTORY';
+  const receipt = `factsOfRun(directory, ${market ? "'market.choice'" : 'id'}, execution)`;
+  const call = launches.get(receipt);
   return (
+    (name === 'spec' ? runner : cartSource(cartSupport('spec'), readInput)).runsExecution &&
+    call !== undefined &&
     (market ||
       (code.includes(`const CONFIG = '${cartConfig}';`) &&
         code.includes(`const SHELL_DIRECTORY = '${cartRoot}';`) &&
         code.includes(
           "const pattern = [String.raw`(^|\\s)`, id.replaceAll(/[.-]/gu, String.raw`\\$&`), '$'].join('');",
         ))) &&
-    [...calls].some(
-      (call) =>
-        call.startsWith('runCommand({') &&
-        call.includes(`args: ${args},`) &&
-        call.includes(`directory: path.join(appDirectory, ${directory}),`) &&
-        call.includes("executable: './node_modules/.bin/playwright',"),
-    )
+    call.includes(`args: ${args},`) &&
+    call.includes(`directory: path.join(appDirectory, ${directory}),`) &&
+    call.includes("executable: './node_modules/.bin/playwright',")
   );
 };
+const usesSharedCartRunner = ({ calls, code }: ReturnType<typeof cartSource>) =>
+  code.includes("import { runBrowserSpec } from './browser-spec.ts';") &&
+  code.includes('const run = (id: string) => runBrowserSpec(bw, directory, id);') &&
+  calls.has('runBrowserSpec(bw, directory, id)');
 const collectSharedCartJourneys = (
   host: (suffix: string, module: string, call: string) => boolean,
   support: (name: string) => ReturnType<typeof cartSource>,
@@ -1335,13 +1405,13 @@ const collectSharedCartJourneys = (
   }
   if (
     promotion &&
-    journeys.code.includes('const run = (id: string) => spec(bw, directory, id);') &&
+    usesSharedCartRunner(journeys) &&
     journeys.code.includes("from './browser-journeys-i3.ts'") &&
     journeys.code.includes('const guestI3 = { bw, directory, journey, run };') &&
     journeys.calls.has('guestVoucherJourney(guestI3)') &&
     support(promotionJourneys).calls.has("context.run('voucher.code')")
   ) {
-    dispatch(promotionJourneys, 'journeys', 'voucher.code');
+    dispatch(promotionJourneys, 'spec', 'voucher.code');
   }
 };
 const cartDeploymentRuns = (setup: ReturnType<typeof cartSource>, driver: string, module: string) =>
@@ -1382,15 +1452,13 @@ const collectCartLanes = (
         (call) => call.replaceAll(/\s+/gu, '').startsWith(`${register}('${lane}',`) && call.includes(`'${id}'`),
       ) &&
       cartDeploymentRuns(setup, driver, module) &&
-      runner.code.includes(
-        signin ? 'const ctx: Context = { bw, kit, run };' : 'const run = (id: string) => spec(bw, directory, id);',
-      ) &&
+      (signin ? runner.code.includes('const ctx: Context = { bw, kit, run };') : usesSharedCartRunner(runner)) &&
       runner.calls.has(`${signin ? 'ctx.' : ''}run('${title}')`) &&
       (lane === 'sessions'
         ? runner.calls.has("journey('i2.signin.lifecycle', lifecycleJourney(ctx))")
         : [...runner.calls].some((call) => call.startsWith('journey(') && call.includes(`'${id}'`)))
     ) {
-      dispatch(module, module, title);
+      dispatch(module, signin ? module : 'spec', title);
     }
   }
 };
@@ -1528,27 +1596,11 @@ const importsBinding = (source: ReturnType<typeof parseSync>, provider: string, 
         (entry) => !entry.isType && entry.importName.name === name && entry.localName.value === name,
       ),
   );
-const handoffCall = (text: string, node: Node | null | undefined, target: string) =>
-  node?.type === 'CallExpression' && !node.optional && text.slice(node.callee.start, node.callee.end) === target
-    ? node
-    : undefined;
-const handoffYields = (generator: Node | undefined) => {
-  if (generator?.type !== 'FunctionExpression' || !generator.generator || generator.body === null) {
-    return [];
-  }
-  return generator.body.body
-    .flatMap((step) => (step.type === 'VariableDeclaration' && step.kind === 'const' ? step.declarations : []))
-    .flatMap(({ init }) =>
-      init?.type === 'YieldExpression' && init.delegate && init.argument?.type === 'CallExpression'
-        ? [init.argument]
-        : [],
-    );
-};
 const runsHandoffRestart = (host: string, statement: Node) => {
   if (statement.type !== 'ExpressionStatement') {
     return false;
   }
-  const suite = handoffCall(host, statement.expression, 'describe')?.arguments[1];
+  const suite = sourceCall(host, statement.expression, 'describe')?.arguments[1];
   if (suite?.type !== 'ArrowFunctionExpression' || suite.body.type !== 'BlockStatement') {
     return false;
   }
@@ -1556,14 +1608,14 @@ const runsHandoffRestart = (host: string, statement: Node) => {
     if (test.type !== 'ExpressionStatement') {
       return false;
     }
-    const run = handoffCall(host, test.expression, 'it.live')?.arguments[1];
+    const run = sourceCall(host, test.expression, 'it.live')?.arguments[1];
     if (run?.type !== 'ArrowFunctionExpression') {
       return false;
     }
-    const scenario = handoffCall(host, run.body, 'scenario');
-    const program = handoffCall(host, scenario?.arguments[0], 'Effect.gen');
+    const scenario = sourceCall(host, run.body, 'scenario');
+    const program = sourceCall(host, scenario?.arguments[0], 'Effect.gen');
     return (
-      handoffYields(program?.arguments[0]).filter(
+      yieldedCalls(program?.arguments[0]).filter(
         (call) => host.slice(call.start, call.end) === 'workerStep(tenantId, intentId)',
       ).length === 2
     );
@@ -1574,15 +1626,15 @@ const spawnsHandoffWorker = (host: string, statement: Node) => {
     return false;
   }
   const step = statement.declarations.find(({ id }) => id.type === 'Identifier' && id.name === 'workerStep');
-  const helper = handoffCall(host, step?.init, 'Effect.fnUntraced');
+  const helper = sourceCall(host, step?.init, 'Effect.fnUntraced');
   const relative = path.posix.relative(path.posix.dirname(handoffHost), handoffWorker);
   const invocation = `[fileURLToPath(new URL('${relative}', import.meta.url))]`;
-  return handoffYields(helper?.arguments[0]).some((call) => {
+  return yieldedCalls(helper?.arguments[0]).some((call) => {
     const [executable, args] = call.arguments;
     return (
       executable !== undefined &&
       args !== undefined &&
-      handoffCall(host, call, 'ChildProcess.make') !== undefined &&
+      sourceCall(host, call, 'ChildProcess.make') !== undefined &&
       host.slice(executable.start, executable.end) === 'process.execPath' &&
       host.slice(args.start, args.end) === invocation
     );
@@ -1602,8 +1654,7 @@ const launchesHandoffWorker = (host: string, worker: string) => {
     importsBinding(child, '@effect/platform-node', 'NodeRuntime') &&
     child.program.body.some(
       (node) =>
-        node.type === 'ExpressionStatement' &&
-        handoffCall(worker, node.expression, 'NodeRuntime.runMain') !== undefined,
+        node.type === 'ExpressionStatement' && sourceCall(worker, node.expression, 'NodeRuntime.runMain') !== undefined,
     ) &&
     source.program.body.some((statement) => runsHandoffRestart(host, statement)) &&
     source.program.body.some((statement) => spawnsHandoffWorker(host, statement))
@@ -2166,12 +2217,33 @@ it('credits each Cart browser spec only to the deployment that drives it', () =>
   const tests = deployments.map(([, spec]) => cartSpec(spec));
   for (const [host, spec, title, suite] of deployments) {
     const hosts = new Set([cartHost(host)]);
-    const collect = (changed = '', before = '', after = '') =>
+    const collect = (changed = '', before: string | RegExp = '', after = '') =>
       cartCollection(
         { appRoot: app, read: (name) => (name === changed ? read(name).replace(before, after) : read(name)), tests },
         hosts,
       );
     expect(collect(), host).toEqual(new Set([cartSpec(spec)]));
+    const launcher = suite === 'browser' || spec === promotionJourneys ? 'spec' : spec;
+    expect(
+      collect(cartSupport(launcher), 'const execution = runCommand(', 'const execution = other; runCommand('),
+      host,
+    ).toEqual(new Set());
+    expect(collect(cartSupport('spec'), 'yield* execution.pipe(', 'yield* other.pipe('), host).toEqual(new Set());
+    expect(
+      collect(
+        cartSupport('spec'),
+        /execution: Effect\.Effect<[^\n]+\n\) \{/u,
+        '_$&\n  const execution = Effect.succeed({ code: 0, output: other });',
+      ),
+      host,
+    ).toEqual(new Set());
+    if (suite === 'browser' || spec === promotionJourneys) {
+      expect(collect(cartSupport('journeys'), '=> runBrowserSpec(', '=> other('), host).toEqual(new Set());
+      expect(collect(cartSupport('spec'), cartConfig, 'other.config.mts'), host).toEqual(new Set());
+      expect(collect(cartSupport('spec'), 'return yield* factsOfRun(', 'return yield* other('), host).toEqual(
+        new Set(),
+      );
+    }
     expect(collect(cartSpec(spec), `test('${title}'`, "test('another.title'"), host).toEqual(new Set());
     if (suite !== undefined) {
       expect(

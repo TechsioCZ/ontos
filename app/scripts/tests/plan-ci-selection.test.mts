@@ -269,6 +269,14 @@ it('widens nothing from a storefront while still following the edge into it', ()
   expect(plan(`app/${FINANCE_DIRECTORY}/src/worker-host/entry.ts`).affectedPackages).not.toContain(N1);
 });
 
+it('runs the Retail profile rollback proof once for Party changes and not for unrelated owners', () => {
+  const task = 'whole:retail-profile-atomicity';
+  const affected = plan('app/verticals/party-registry/tests/integration/retail-customer-profile-atomicity.test.ts');
+  expect(affected.mode).toBe('affected');
+  expect(ownerTasks(affected.integration).filter((candidate) => candidate === task)).toEqual([task]);
+  expect(ownerTasks(plan(`app/${FINANCE_DIRECTORY}/src/internal.ts`).integration)).not.toContain(task);
+});
+
 it('keeps the fixed reviewed role proof in affected Shell plans and full plans', () => {
   const task = 'whole:reviewed-people-apply';
   expect(knownTask(task)).toBe(true);

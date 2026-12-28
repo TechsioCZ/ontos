@@ -138,7 +138,9 @@ it.live(
             check: (scope, input, requirementKey) => {
               privacyChecks += 1;
               expect(
-                new Set(['billing-address-17', 'counterparty-billing-address-17']).has(input.source?.recordId ?? ''),
+                new Set(['billing-address-17', 'counterparty-billing-address-17', 'sibling']).has(
+                  input.source?.recordId ?? '',
+                ),
               ).toBe(true);
               return privacyDenied
                 ? Effect.fail(
@@ -549,22 +551,78 @@ it.live(
             recordId: 'counterparty-billing-address-17',
           },
         };
-        const counterpartyAddress = yield* add(
-          yield* Schema.decodeUnknownEffect(AddSavedAddressPayloadSchema)({
-            ...addPayload,
-            origin: {
-              kind: 'COMMERCE_ONLY',
-              postalAddress: {
-                addressLine1: '23 Counterparty Fixture Street',
-                city: 'Prague',
-                countryCode: 'CZ',
-                postalCode: '11000',
-              },
+        const counterpartyAdd = yield* Schema.decodeUnknownEffect(AddSavedAddressPayloadSchema)({
+          ...addPayload,
+          origin: {
+            kind: 'COMMERCE_ONLY',
+            postalAddress: {
+              addressLine1: '23 Counterparty Fixture Street',
+              city: 'Prague',
+              countryCode: 'CZ',
+              postalCode: '11000',
             },
-            profile: counterpartyProfile,
-            source: counterpartySource,
-          }),
-        );
+          },
+          profile: counterpartyProfile,
+          source: counterpartySource,
+        });
+        const counterpartyAddress = yield* add(counterpartyAdd);
+        expect(counterpartyAddress.outcome).toBe('ADDED');
+        // A later customer batch is a new effect, not recovery of the previous invocation.
+        const nextSource = {
+          ...counterpartySource,
+          effectId: 'counterparty-next-batch',
+          identity: { ...counterpartySource.identity, occurrenceId: 'next-batch' },
+        };
+        const repeat = { ...counterpartyAdd, source: nextSource };
+        const beforeRepeat = privacyChecks;
+        expect(yield* add(repeat)).toEqual({ address: counterpartyAddress.address, outcome: 'REUSED' });
+        expect(privacyChecks).toBeGreaterThan(beforeRepeat);
+        expect(yield* Effect.flip(add(repeat))).toMatchObject({ code: 'saved_address_source_recovery_required' });
+        const changedSource = {
+          ...nextSource,
+          effectId: 'counterparty-changed-intent',
+          identity: { ...nextSource.identity, occurrenceId: 'changed-intent' },
+        };
+        const changed = { ...counterpartyAdd, origin: humanAdd.origin, source: changedSource };
+        // Neither creating a second address nor reusing another address of the same profile is a replay.
+        expect(yield* Effect.flip(add(changed))).toMatchObject({ code: 'saved_address_source_conflict' });
+        const sibling = yield* add({ ...humanAdd, profile: counterpartyProfile });
+        expect(sibling.outcome).toBe('ADDED');
+        expect(yield* Effect.flip(add(changed))).toMatchObject({ code: 'saved_address_source_conflict' });
+        expect(
+          yield* Effect.flip(add({ ...counterpartyAdd, source: { ...changedSource, revision: 'r2' } })),
+        ).toMatchObject({ code: 'saved_address_source_conflict' });
+        const afterRepeat = yield* admin.select().from(savedAddressSourceReceipts);
+        expect(afterRepeat).toHaveLength(receipts.length + 2);
+        expect(afterRepeat.find((row) => row.effectId === counterpartySource.effectId)?.result).toMatchObject({
+          outcome: 'ADDED',
+          savedAddressRef: counterpartyAddress.address.savedAddressRef,
+        });
+        expect(afterRepeat.find((row) => row.effectId === nextSource.effectId)?.result).toMatchObject({
+          operation: 'ADD',
+          outcome: 'REUSED',
+          revision: 1,
+          savedAddressRef: counterpartyAddress.address.savedAddressRef,
+        });
+        expect(JSON.stringify(afterRepeat)).not.toContain('Counterparty Fixture Street');
+        expect(
+          yield* admin
+            .select()
+            .from(savedAddressSourceBindings)
+            .where(eq(savedAddressSourceBindings.recordId, nextSource.identity.recordId)),
+        ).toMatchObject([{ savedAddressId: counterpartyAddress.address.savedAddressRef.resourceId, sourceOrder: 1 }]);
+        // The first import can itself reuse an existing manual address. It has no native source write to point at.
+        for (const occurrenceId of ['first', 'second']) {
+          const siblingSource = {
+            ...counterpartySource,
+            effectId: `sibling-${occurrenceId}`,
+            identity: { ...counterpartySource.identity, occurrenceId, recordId: 'sibling' },
+          };
+          expect(yield* add({ ...changed, source: siblingSource })).toEqual({
+            address: sibling.address,
+            outcome: 'REUSED',
+          });
+        }
         const counterpartyCurrent = yield* Schema.decodeUnknownEffect(SavedAddressSourceReceiptRequestSchema)({
           mode: 'CURRENT',
           profile: counterpartyProfile,
@@ -610,6 +668,9 @@ it.live(
           .update(savedAddressSourceRoutes)
           .set({ active: false })
           .where(eq(savedAddressSourceRoutes.routeRef, source.identity.routeRef));
+        expect(yield* Effect.flip(add({ ...counterpartyAdd, source: changedSource }))).toMatchObject({
+          code: 'saved_address_source_authority_denied',
+        });
         expect(yield* Effect.flip(read(receiptInput))).toMatchObject({ code: 'read_permission_denied' });
       }),
     ).pipe(Effect.provide([platform, UnrecordedStaffWritersLive])),

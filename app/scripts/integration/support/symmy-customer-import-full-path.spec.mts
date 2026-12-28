@@ -110,6 +110,13 @@ const address = (line: string) => ({
 const email = (n: number) => ({ preferred: true, type: 'EMAIL', value: `akros-e2e+symmy-${String(n)}@example.com` });
 const phone = { preferred: false, type: 'PHONE', value: '+420 555 000 103' };
 const personName = 'AKROS-E2E TEST';
+const organizationWithContacts = {
+  addresses: [{ postalAddress: address('3').postalAddress, purposes: ['BILLING'] }],
+  businessName: 'AKROS-E2E TEST Organizace s kontaktem',
+  contacts: [email(3), phone],
+  customerId: 'AKROS-E2E-ORG-CONTACTS',
+  kind: 'ORGANIZATION',
+} as const;
 /**
  * Every customer `POST /customers/batch` documents, each sent alone as Symmy sends it: an organization with IČO and
  * DIČ, by name only, with e-mail, phone and address in combinations, and a person with and without contacts and an
@@ -126,13 +133,7 @@ export const documentedCustomerRequests = [
     ],
   },
   { businessName: 'AKROS-E2E TEST Organizace jen název', customerId: nameOnlyOrganizationId, kind: 'ORGANIZATION' },
-  {
-    addresses: [address('3')],
-    businessName: 'AKROS-E2E TEST Organizace s kontaktem',
-    contacts: [email(3), phone],
-    customerId: 'AKROS-E2E-ORG-CONTACTS',
-    kind: 'ORGANIZATION',
-  },
+  organizationWithContacts,
   {
     addresses: [address('5')],
     businessName: 'AKROS-E2E TEST Organizace telefon adresa',
@@ -417,6 +418,21 @@ const notAllAccepted = (customerId: string, job: typeof SymmyFixtureJobStatusSch
     effects.filter((effect) => !acceptedStatuses.has(effect.status)),
   );
   return job.status === 'completed_all' && refused.length === 0 ? [] : [{ customerId, refused, status: job.status }];
+};
+
+const expectUnchangedOrganization = (
+  job: typeof SymmyFixtureJobStatusSchema.Type,
+  readback: typeof SymmyCustomersResponseSchema.Type,
+) => {
+  const { customerId } = organizationWithContacts;
+  expect(notAllAccepted(customerId, job)).toEqual([]);
+  const commerceSteps = job.items?.flatMap(({ effects }) =>
+    effects.filter(({ owner }) => owner === 'commerce.customer-context').map(({ status }) => status),
+  );
+  expect(commerceSteps).toEqual(['accepted_no_change', 'accepted_no_change']);
+  expect(readback.customers.find(({ sourceRecordId }) => sourceRecordId === customerId)?.addresses).toMatchObject([
+    { lifecycle: 'ACTIVE', purposes: ['BILLING'], revision: 1 },
+  ]);
 };
 
 /**
@@ -742,6 +758,22 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   const replayedStatus = yield* jobStatus(replayed);
   expect(replayedStatus.status).toBe('completed_all');
   expect(replayedStatus.items ?? []).toHaveLength(batchedCustomerRequest.length);
+
+  // The next incremental sync is a different job, even when it sends the same billing address again.
+  const nextId = yield* submit(organizationWithContacts, `AKROS-E2E-${history}-NEXT-CUSTOMER-SYNC`);
+  expect(jobs.map(({ jobId }) => jobId)).not.toContain(nextId);
+  const next = yield* observe(
+    jobStatus(nextId),
+    ({ status }) => finished(status),
+    'The repeated organization import did not finish',
+  );
+  const addresses = yield* client
+    .get(`${shell.baseUrl}/api/symmy/v1/admin/customers?limit=50&fields=addresses`, { headers })
+    .pipe(
+      Effect.flatMap((response) => response.json),
+      Effect.flatMap(Schema.decodeUnknownEffect(SymmyCustomersResponseSchema)),
+    );
+  expectUnchangedOrganization(next, addresses);
 
   // Symmy reads every customer back, each a Party with its customer profile.
   const readback = yield* client.get(`${shell.baseUrl}/api/symmy/v1/admin/customers?limit=50`, { headers }).pipe(

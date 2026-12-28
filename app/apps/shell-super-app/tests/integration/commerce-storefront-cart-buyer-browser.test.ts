@@ -33,8 +33,8 @@ import { checkoutRevision } from '../support/storefront-acceptance/repository.ts
  * The Counterparty Buyers' browser journeys of E29 Cart (#1906, #1998; S10): the world of the other browser journeys over
  * https, plus the B2B application, its Market, the Buyers and the Counterparty's VAT status the Buyer composed world seeds,
  * and a second deployment of the reference Storefront for Channel B2B on `https://b2b.ontos.test` that the Buyer's browser
- * visits. `ONTOS_CART_BROWSER_ONLY=i2.buyer` selects the Buyer journey; its verdict is recorded in
- * `.cache/cart-browser-buyer/journeys.json` and does not fail this test (see below).
+ * visits. `ONTOS_CART_BROWSER_ONLY=i2.buyer` selects the Buyer journeys; each verdict is recorded in
+ * `.cache/cart-browser-buyer/journeys.json`, and every selected journey has to pass.
  */
 const composed = {
   makeAuthDatabase,
@@ -119,12 +119,21 @@ const journeyRun = withAccessAdminCase((accessCase) =>
         `${appRoot}.cache/cart-browser-buyer/journeys.json`,
         JSON.stringify({ journeys: records, sha }, undefined, 2),
       );
-      // The plumbing is what this test judges: the Buyer's browser reached the B2B deployment over https, which asked D24 for
-      // the B2B Product reads as Channel B2B. Each journey (`i2.buyer*`) is recorded with its own verdict, which the plan reads.
+      // The records are written first, for the plan that reads them; then every selected journey has to have passed. A
+      // blocked journey is not a passed one, and a failing step names steps, statuses and codes, never page content.
+      const selected = selectedJourneyIds([
+        'i2.buyer',
+        'i2.buyer-pair',
+        'i2.buyer-foreign',
+        'i2.buyer-rights',
+        'i2.buyer-revoke',
+      ]);
       expect(records.length).toBeGreaterThan(0);
-      expect(records.map(({ id }) => id)).toEqual(
-        selectedJourneyIds(['i2.buyer', 'i2.buyer-pair', 'i2.buyer-foreign', 'i2.buyer-rights', 'i2.buyer-revoke']),
-      );
+      expect(
+        records.map(({ firstFailingStep, id, outcome }) =>
+          outcome === 'PASSED' ? `${id}: PASSED` : `${id}: ${outcome}: ${firstFailingStep ?? 'no step named'}`,
+        ),
+      ).toEqual(selected.map((id) => `${id}: PASSED`));
       expect(
         withBuyer.relay.calls().some(({ request }) => request.path.includes('/b2b-products/')),
         'D24 was asked the B2B Product read',

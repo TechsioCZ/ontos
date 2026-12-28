@@ -522,9 +522,10 @@ v1.1: Optional \`customers[].dealerDiscountBps\` is the effective firm discount 
 quantity break or an inactive default. Zero clears the rate; omission removes this profile’s assertion. B2C uses the signed-in personal profile; B2B uses the single authorized company profile used to price the page.
 Volitelné \`dealerDiscountBps\` je účinná dealerská sleva firmy v setinách procenta (1250 = 12,50 %).
 Nula slevu ruší, vynechání odstraní údaj profilu. B2C používá osobní profil, B2B profil jediné oprávněné firmy. Nepřičítejte množstevní slevy ani rozdíl proti běžnému ceníku.
-For a new profile correction, keep the same \`customerId\`, send the current profile (including any applicable
-\`dealerDiscountBps\`) and omit unchanged \`contacts\` and \`addresses\`. Omission does not delete them. The address
-operation adds a saved address; re-adding one already linked to the profile can return \`conflict\`.
+For a new profile correction, keep the same \`customerId\` and send the current profile (including any applicable
+\`dealerDiscountBps\`). You can omit unchanged \`contacts\` and \`addresses\`; omission does not delete them.
+A later batch that repeats the same active, unmodified address from the same source, including its label and
+purposes, returns \`accepted_no_change\` for that address. Adding an address does not overwrite a different one.
 This is not a retry of an unknown result: for a retry, keep both the original body and key unchanged.
 Personal-data writes require real source-processing authority; the API does not invent consent or a legal basis.
 The answer is \`202\`; read \`GET /jobs/{id}\` for item outcomes.`,

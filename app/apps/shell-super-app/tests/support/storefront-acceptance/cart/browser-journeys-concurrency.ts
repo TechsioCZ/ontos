@@ -1,4 +1,4 @@
-import { Effect, FileSystem } from 'effect';
+import { Deferred, Effect, FileSystem } from 'effect';
 
 import { runBrowserSpec, writeBrowserInput } from './browser-spec.ts';
 import type { BrowserWorld } from './browser-world.ts';
@@ -17,6 +17,9 @@ export type ConcurrencyVerdict = Pick<JourneyRecord, 'blockedBy' | 'firstFailing
 const isChange = ({ method, path }: { readonly method?: string | undefined; readonly path: string }) =>
   method === 'PATCH' && path.includes('/carts/current/lines/');
 
+const isCartRead = ({ method, path }: { readonly method: string; readonly path: string }) =>
+  method === 'GET' && /\/carts\/current(?:\?|$)/u.test(path);
+
 /** Two pages of one Guest change the same line to 2 and to 3 in the same instant. */
 export const twoPagesChangeTheSameLine = (bw: BrowserWorld) =>
   Effect.gen(function* twoPages() {
@@ -24,7 +27,20 @@ export const twoPagesChangeTheSameLine = (bw: BrowserWorld) =>
     const directory = yield* fileSystem.makeTempDirectoryScoped();
     yield* writeBrowserInput(bw, directory);
     const mark = bw.relay.calls().length;
-    const facts = yield* runBrowserSpec(bw, directory, 'concurrent.pages');
+    // Neither tab should need the other's response to start its read. Hold the first at the relay, not in Playwright:
+    // routing the request in Chromium would disable the very HTTP cache whose queue used to serialize these reads.
+    const both = yield* Deferred.make<boolean>();
+    bw.relay.beforeNext(
+      isCartRead,
+      Effect.gen(function* waitForOtherTab() {
+        bw.relay.beforeNext(isCartRead, Deferred.succeed(both, true).pipe(Effect.asVoid));
+        yield* Deferred.await(both);
+      }),
+    );
+    const facts = yield* runBrowserSpec(bw, directory, 'concurrent.pages').pipe(
+      Effect.ensuring(Deferred.succeed(both, false)),
+    );
+    yield* check(yield* Deferred.await(both), 'the two pages did not open the Cart independently');
     const changes = bw.relay
       .calls()
       .slice(mark)

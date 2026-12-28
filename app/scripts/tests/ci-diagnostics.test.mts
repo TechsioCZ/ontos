@@ -237,23 +237,26 @@ it.effect('proves the pinned Chromium on the runner itself, without the apt mirr
     const inherited = yield* childEnvironment;
     const directory = mkdtempSync(path.join(tmpdir(), 'chromium-setup-'));
     // The setup's own probe runs in real Node and resolves the module from the package directory, as pnpm exec does.
-    const module = path.join(directory, 'package/node_modules/@playwright/test');
-    mkdirSync(module, { recursive: true });
-    writeFileSync(path.join(module, 'package.json'), '{"exports":"./index.mjs","type":"module"}');
-    writeFileSync(
-      path.join(module, 'index.mjs'),
-      `import { appendFileSync } from 'node:fs';
+    for (const [location, name] of [
+      ['shell', '@playwright/test'],
+      ['root', 'playwright-core'],
+    ] as const) {
+      const probe = `import { appendFileSync } from 'node:fs';
       const record = (event) => appendFileSync(process.env.RUNNER_TEMP + '/events', event + '\\n');
       export const chromium = { launch: async () => {
         if (process.env.MISSING_LIBRARY) throw new Error(process.env.MISSING_LIBRARY + ': cannot open shared object file');
-        record('launch');
+        record('launch ${name}');
         return {
           close: async () => record('close'),
           newPage: async () => ({ screenshot: async () => { record('paint'); return Buffer.from('png'); }, setContent: async () => {} }),
           version: () => 'fixture',
         };
-      } };`,
-    );
+      } };`;
+      const module = path.join(directory, location, 'node_modules', name);
+      mkdirSync(module, { recursive: true });
+      writeFileSync(path.join(module, 'package.json'), '{"exports":"./index.mjs","type":"module"}');
+      writeFileSync(path.join(module, 'index.mjs'), probe);
+    }
     for (const command of ['sudo', 'apt-get']) {
       executable(directory, command, `echo mirror >> "$RUNNER_TEMP/events"; exit 97`);
     }
@@ -262,38 +265,46 @@ it.effect('proves the pinned Chromium on the runner itself, without the apt mirr
       directory,
       'mise',
       `[[ "$1 $2 $3" == 'exec -- pnpm' ]]
-      while [[ "$1" != exec || "$2" == -- ]]; do shift; done
+      shift 3
+      if [[ "$1" == --filter ]]; then
+        [[ "$2" == @app/shell-super-app ]]
+        cd "$RUNNER_TEMP/shell"
+        shift 2
+      else
+        cd "$RUNNER_TEMP/root"
+      fi
+      [[ "$1" == exec ]]
       shift
-      cd "$RUNNER_TEMP/package"
       if [[ "$1" == node ]]; then exec "$@"; fi
       if [[ "$*" == *deps* ]]; then exec apt-get update; fi
-      echo "$*" >> "$RUNNER_TEMP/events"
+      echo "\${PWD##*/}: $*" >> "$RUNNER_TEMP/events"
       exit "\${DOWNLOAD_STATUS:-0}"`,
     );
-    const setup = (faults: Record<string, string> = {}) => {
+    const shell = ['@playwright/test', '--filter', '@app/shell-super-app'];
+    const setup = (faults: Record<string, string> = {}, args = shell) => {
       writeFileSync(path.join(directory, 'events'), '');
-      const result = spawnSync(
-        '/bin/bash',
-        ['scripts/ci/install-chromium-with-diagnostics.sh', '@playwright/test', '--filter', '@app/shell-super-app'],
-        {
-          cwd: app,
-          encoding: 'utf-8',
-          env: {
-            ...inherited,
-            ...faults,
-            PATH: `${directory}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
-            RUNNER_TEMP: directory,
-          },
+      const result = spawnSync('/bin/bash', ['scripts/ci/install-chromium-with-diagnostics.sh', ...args], {
+        cwd: app,
+        encoding: 'utf-8',
+        env: {
+          ...inherited,
+          ...faults,
+          PATH: `${directory}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+          RUNNER_TEMP: directory,
         },
-      );
+      });
       const steps = readFileSync(path.join(directory, 'events'), 'utf-8').trim().split('\n');
       return { output: result.stdout + result.stderr, status: result.status, steps };
     };
-    const download = 'playwright install chromium';
+    const download = 'shell: playwright install chromium';
     try {
       const ready = setup();
       expect(ready.status, ready.output).toBe(0);
-      expect(ready.steps).toEqual([download, 'launch', 'paint', 'close']);
+      expect(ready.steps).toEqual([download, 'launch @playwright/test', 'paint', 'close']);
+
+      const n1 = setup({}, ['playwright-core']);
+      expect(n1.status, n1.output).toBe(0);
+      expect(n1.steps).toEqual(['root: playwright-core install chromium', 'launch playwright-core', 'paint', 'close']);
 
       const failedDownload = setup({ DOWNLOAD_STATUS: '23' });
       expect(failedDownload.status, failedDownload.output).toBe(23);

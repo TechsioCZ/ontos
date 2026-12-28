@@ -1,5 +1,3 @@
-import { stripVTControlCharacters } from 'node:util';
-
 import { Clock, Effect, FileSystem, Path, Schema } from 'effect';
 import type { PlatformError } from 'effect/PlatformError';
 import type { ChildProcessSpawner } from 'effect/process';
@@ -7,9 +5,9 @@ import type { ChildProcessSpawner } from 'effect/process';
 import { runCommand } from '../deployments.ts';
 import type { DeploymentStartupFailure } from '../deployments.ts';
 import { appDirectory } from '../repository.ts';
-import { FactsJson, INPUT_VARIABLE, OUTPUT_VARIABLE, PORT_VARIABLE, WORDS } from './browser-facts.ts';
+import { INPUT_VARIABLE, OUTPUT_VARIABLE, PORT_VARIABLE, WORDS } from './browser-facts.ts';
 import type { Facts } from './browser-facts.ts';
-import { writeBrowserInput } from './browser-spec.ts';
+import { factsOfRun, writeBrowserInput } from './browser-spec.ts';
 import type { BrowserWorld } from './browser-world.ts';
 import type { JourneyRecord } from './cart-acceptance-model.mts';
 import { check, JourneyFailure } from './journey-failure.ts';
@@ -54,7 +52,7 @@ export const planSignInSpec = (burst: { readonly count: number; readonly lastAt:
 type Verdict = Pick<JourneyRecord, 'blockedBy' | 'firstFailingStep' | 'observed' | 'outcome'>;
 type Failure = DeploymentStartupFailure | JourneyFailure | PlatformError;
 /** What running a spec needs of the platform. */
-type Spawns = ChildProcessSpawner.ChildProcessSpawner;
+type Spawns = ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path;
 
 export interface OwnerCart {
   readonly id: string;
@@ -112,16 +110,6 @@ const quantitiesOf = (cart: OwnerCart | undefined): string =>
     .join(',');
 const isAddition = ({ method, path }: { readonly method: string; readonly path: string }) =>
   method === 'POST' && /\/carts\/current\/lines(?:\?|$)/u.test(path);
-
-/** The lines of a Playwright run's output that name why it failed. */
-const failureLines = (text: string): string =>
-  text
-    .split('\n')
-    .map((line) => stripVTControlCharacters(line).trim())
-    .filter((line) => /error|waiting|locator|expect|timeout|received|expected/iu.test(line))
-    .slice(0, 6)
-    .join(' | ')
-    .slice(0, 900);
 
 const failureText = (error: Failure): string => (Schema.is(JourneyFailure)(error) ? error.step : error.message);
 
@@ -643,9 +631,7 @@ export const runSignInJourneys = Effect.fn('CartBrowser.signInJourneys')(functio
         yield* Effect.sleep(waitMillis);
       }
       const pattern = [String.raw`(^|\s)`, id.replaceAll(/[.-]/gu, String.raw`\$&`), '$'].join('');
-      // The facts of an earlier run of the same spec are not the facts of this one.
-      yield* fileSystem.remove(path.join(directory, 'facts', `${id}.json`), { force: true });
-      const { code, output } = yield* runCommand({
+      const execution = runCommand({
         args: ['test', '--config', CONFIG, '--grep', pattern],
         directory: path.join(appDirectory, SHELL_DIRECTORY),
         environment: {
@@ -669,18 +655,7 @@ export const runSignInJourneys = Effect.fn('CartBrowser.signInJourneys')(functio
           }),
         ),
       );
-      const factsFile = path.join(directory, 'facts', `${id}.json`);
-      const text = yield* fileSystem.readFileString(factsFile).pipe(
-        Effect.mapError(
-          () =>
-            new JourneyFailure({
-              step: `the browser run wrote no facts (exit ${String(code)}): ${failureLines(output.tail())}`,
-            }),
-        ),
-      );
-      return yield* Schema.decodeUnknownEffect(FactsJson)(text).pipe(
-        Effect.mapError(() => new JourneyFailure({ step: `the facts of ${id} are not readable` })),
-      );
+      return yield* factsOfRun(directory, id, execution);
     });
 
   const ctx: Context = { bw, kit, run };

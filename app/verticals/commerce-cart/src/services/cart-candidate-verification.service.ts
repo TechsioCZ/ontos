@@ -69,7 +69,7 @@ import type {
   PurchasePurposeTaxVerificationResponse,
 } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
 import { PurchasePurposePricingVerificationRequestSchema } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Fiber, Match, Option, Schema } from 'effect';
 import { amountIsSame, choicesOfCandidate, projectCartChange, retainedOccurrence } from './cart-candidate.ts';
 import type { ProjectedOccurrence } from './cart-candidate.ts';
 import { catalogEntryKey, sealCartCandidateReceipt } from './cart-candidate-receipt.ts';
@@ -269,37 +269,36 @@ const termsOf = (
   return terms;
 };
 
+type CurrentTax = Extract<PurchasePurposeTaxVerificationResponse, { status: 'CURRENT' }>;
+
 /**
- * What TAX verified about the merchandise Tax of the terms Pricing just stood behind, or nothing. TAX decides the same
- * Tax again for exactly the Pricing request the Cart verified; the Cart accepts only a `CURRENT` answer for this
- * candidate and these terms, whose every foreign evidence family is owner-verified and whose verified subject is the
- * holder of the claimed scope. Anything else (a stale reference, a missing fact, an outage, a Tax in another
- * currency) leaves the merchandise Tax unestablished, which the evaluation turns into an unverifiable TAX verdict.
+ * TAX rechecks Pricing itself. Ask only for the same candidate and Pricing request the edge presented, and keep only
+ * a CURRENT answer with owner-verified evidence for this holder. Its terms still have to match Pricing's own answer.
  */
 const verifyTax = Effect.fn('cartCandidateVerification.verifyTax')(function* verifyMerchandiseTax(
   calls: Pick<CandidateOwnerCalls, 'tax'>,
-  input: {
-    readonly candidateDigest: string;
-    readonly currencyCode: string;
-    readonly pricing: PurchasePurposePricingVerificationRequest;
-    readonly scope: CartScope;
-    readonly tax: PurchasePurposeTaxVerificationRequest | undefined;
-    readonly termsRef: string;
-  },
+  tax: PurchasePurposeTaxVerificationRequest | undefined,
+  pricing: PurchasePurposePricingVerificationRequest,
+  scope: CartScope,
 ) {
-  const { tax } = input;
-  if (tax === undefined || !samePricingRequest(tax.pricing, input.pricing)) {
-    return Option.none<CartTaxStatement>();
+  if (tax === undefined || !samePricingRequest(tax.pricing, pricing)) {
+    return Option.none<CurrentTax>();
   }
   const response = Option.getOrUndefined(callAnswer(yield* calls.tax(tax)));
   if (
     response?.status !== 'CURRENT' ||
-    response.candidateDigest !== input.candidateDigest ||
-    response.pricingTermsRef !== input.termsRef ||
+    response.candidateDigest !== pricing.candidateDigest ||
     response.evidenceRef !== tax.evidenceRef ||
     !response.verifiedForReadiness ||
-    !subjectIsHolder(response.subject, input.scope)
+    !subjectIsHolder(response.subject, scope)
   ) {
+    return Option.none<CurrentTax>();
+  }
+  return Option.some(response);
+});
+
+const verifiedTaxOf = (response: CurrentTax, terms: PricingProposedTermsSnapshot) => {
+  if (response.pricingTermsRef !== terms.termsRef) {
     return Option.none<CartTaxStatement>();
   }
   const { displayMode } = response;
@@ -308,7 +307,7 @@ const verifyTax = Effect.fn('cartCandidateVerification.verifyTax')(function* ver
       Option.some<CartTaxStatement>({ displayMode, tax: { kind: 'SELLER_NOT_VAT_PAYER' } }),
     ),
     Match.tag('TAX_AMOUNT', ({ purchaseTaxTotal }) =>
-      purchaseTaxTotal.currency === input.currencyCode
+      purchaseTaxTotal.currency === terms.result.currencyCode
         ? Option.some<CartTaxStatement>({
             displayMode,
             tax: { amount: purchaseTaxTotal.amount, currencyCode: purchaseTaxTotal.currency, kind: 'TAX_AMOUNT' },
@@ -317,7 +316,7 @@ const verifyTax = Effect.fn('cartCandidateVerification.verifyTax')(function* ver
     ),
     Match.exhaustive,
   );
-});
+};
 
 type MutableAnswers = {
   -readonly [Key in keyof Omit<CartCandidateAnswers, 'disclosure'>]: Omit<CartCandidateAnswers, 'disclosure'>[Key];
@@ -396,6 +395,10 @@ export const verifyingOwnerPorts = (
       held === undefined
         ? presented
         : { ...presented, previousTerms: { result: held.result, termsRef: held.termsRef } };
+    // Both verifiers already have their complete requests. TAX rechecks Pricing itself; neither owner can vouch for
+    // the other. Only combine their answers after Pricing has verified this holder, candidate and operation.
+    // A refusal closes this verification's scope without waiting for a TAX answer it cannot use.
+    const tax = yield* Effect.forkScoped(verifyTax(calls, input.evidence.tax, evidence, input.scope));
     const response = Option.getOrUndefined(callAnswer(yield* calls.pricing(asked)));
     if (response === undefined) {
       return unavailable;
@@ -421,14 +424,8 @@ export const verifyingOwnerPorts = (
     }
     narrow(epochOf(response.validUntil));
     const terms = termsOf(response);
-    const taxStatement = yield* verifyTax(calls, {
-      candidateDigest: input.candidateDigest,
-      currencyCode: terms.result.currencyCode,
-      pricing: evidence,
-      scope: input.scope,
-      tax: input.evidence.tax,
-      termsRef: terms.termsRef,
-    });
+    const taxAnswer = yield* Fiber.join(tax);
+    const taxStatement = taxAnswer.pipe(Option.flatMap((verified) => verifiedTaxOf(verified, terms)));
     // Pricing's own classification of the change from the held terms, sealed only when it is about exactly these two.
     const { materialChange } = response;
     const classified =
@@ -460,7 +457,7 @@ export const verifyingOwnerPorts = (
     const answer = yield* priceOnce(
       { choices: request.choices, occurrences: request.occurrences },
       request.previousTerms,
-    );
+    ).pipe(Effect.scoped);
     pricing = answer;
     return answer;
   });

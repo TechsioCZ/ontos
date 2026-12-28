@@ -367,6 +367,8 @@ it('launches package and root suites with the assigned lane and propagates failu
           'tests/integration/official-identifier-original-input-migration.test.ts',
           '--exclude',
           'tests/integration/verification-removal-migration.test.ts',
+          '--exclude',
+          'tests/integration/retail-customer-profile-atomicity.test.ts',
         ],
       ],
       [
@@ -706,7 +708,7 @@ it('refuses a missing database archive before writing into any worker cluster', 
   }
 });
 
-it('runs the reviewed role and Retail search proofs exclusively before the numbered Shell shards', () => {
+it('runs the reviewed role, Retail profile and search proofs exclusively before the numbered Shell shards', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-reviewed-role-lane-'));
   const commands = path.join(directory, 'commands');
   const mise = path.join(directory, 'mise');
@@ -724,8 +726,12 @@ case " $* " in
     grep -qx 'reviewed-end 1' "$COMMANDS" || exit 47
     printf 'metrics %s\n' "$ONTOS_CI_WORKER_SLOT" >>"$COMMANDS"
     ;;
+  *" test:integration:shared tests/integration/retail-customer-profile-atomicity.test.ts --pool.maxWorkers 1 "*)
+    grep -qx 'metrics 1' "$COMMANDS" || exit 51
+    printf 'profile %s\n' "$ONTOS_CI_WORKER_SLOT" >>"$COMMANDS"
+    ;;
   *" --exclude tests/integration/reviewed-people-apply.test.ts "*)
-    grep -qx 'metrics 1' "$COMMANDS" || exit 50
+    grep -qx 'profile 1' "$COMMANDS" || exit 50
     grep -q ' --exclude tests/integration/channel-publication-sitemap.test.ts ' <<<" $* " || exit 49
     sleep 0.05
     printf 'numbered %s\n' "$ONTOS_CI_WORKER_SLOT" >>"$COMMANDS"
@@ -744,6 +750,7 @@ esac
           'whole:reviewed-people-apply',
           './apps/shell-super-app#21/30',
           'whole:retail-search-metrics',
+          'whole:retail-profile-atomicity',
         ]),
         PATH: `${directory}:${testPath}`,
       },
@@ -752,6 +759,7 @@ esac
       'reviewed-start 1',
       'reviewed-end 1',
       'metrics 1',
+      'profile 1',
       'numbered 1',
       'numbered 1',
     ]);
@@ -786,7 +794,9 @@ it('gives every task an empty engine as well as an empty database, and waits unt
     const engineCalls = readFileSync(calls, 'utf-8')
       .split('\n')
       .filter((call) => call.includes('ontos-ci-spicedb-'));
-    expect(engineCalls[0]).toBe('restart -t 0 ontos-ci-spicedb-2');
+    // Jobs 161666007068, 161862320411, 161862320654 and 161998751516: a zero timeout sends SIGTERM and SIGKILL back to
+    // back, and Docker marked the restarted engine exited 12 s later. One signal, then Docker waits for the exit.
+    expect(engineCalls[0]).toBe('restart --signal KILL ontos-ci-spicedb-2');
     expect(engineCalls.slice(1)).toHaveLength(2);
     expect(engineCalls.slice(1).every((call) => call.startsWith('exec ontos-ci-spicedb-2 '))).toBe(true);
   } finally {

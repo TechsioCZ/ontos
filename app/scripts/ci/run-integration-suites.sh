@@ -107,6 +107,7 @@ customer_context_migrations=(
   tests/integration/organization-profile-ico-migration-postgres.test.ts
   tests/integration/stage-recovery-lane15-lifecycle.test.ts
 )
+retail_profile=tests/integration/retail-customer-profile-atomicity.test.ts
 party_migrations=(
   tests/integration/official-identifier-original-input-migration.test.ts
   tests/integration/verification-removal-migration.test.ts
@@ -140,6 +141,9 @@ if [[ "${1:-}" == --execute ]]; then
     fi
   done
   case "$task" in
+    whole:retail-profile-atomicity)
+      exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:shared \
+        "$retail_profile" --pool.maxWorkers 1 "$@" ;;
     whole:party-worker)
       exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:worker-cycle --pool.maxWorkers 1 "$@" ;;
     whole:migrations)
@@ -258,7 +262,7 @@ if [[ "${1:-}" == --execute ]]; then
       --exclude scripts/integration/commerce-search-discovery.test.mts "$@"
   fi
   if [[ "$task" == ./verticals/party-registry#* ]]; then
-    excluding "${party_migrations[@]}"
+    excluding "${party_migrations[@]}" "$retail_profile"
     exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:shared --pool.maxWorkers 1 \
       --shard "${task##*#}" "${excluded[@]}" "$@"
   fi
@@ -351,7 +355,9 @@ status=0
 # D25 runs for minutes, but each real storefront page still has an 8 s read budget. Keep it off the parallel lanes
 # regardless of Shell's file sharding.
 # Retail search hit its 10 s request deadline alongside other owners when a new file shifted its root shard.
-exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 whole:reviewed-people-apply whole:retail-search-metrics)
+# The native Retail profile rollback twice overran 30 s beside Core's concurrent publication processes.
+# Give the file its own turn, independent of the shard its name would otherwise select.
+exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 whole:reviewed-people-apply whole:retail-search-metrics whole:retail-profile-atomicity)
 # Demo mixes Shell shards with owner tasks. Run Shell worlds alone after the exclusive proofs: two Cart
 # worlds can exhaust a 16 GB runner. Only the remaining owner tasks may use both lanes.
 shell_tasks=()

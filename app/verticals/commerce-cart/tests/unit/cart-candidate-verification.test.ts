@@ -7,13 +7,18 @@ import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import type { VerifyPurchasePurposeContextResponse } from '@app/commerce-customer-context-contracts/verify-purchase-purpose-context';
 import { CartRefSchema } from '@app/commerce-cart-contracts/resources/cart';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Option, Redacted, Schema } from 'effect';
+import { Deferred, Effect, Option, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { openCartCandidateReceipt } from '../../src/services/cart-candidate-receipt.ts';
-import { verifyContextFor, verifyPurchaseCandidate } from '../../src/services/cart-candidate-verification.service.ts';
+import {
+  verifyingOwnerPorts,
+  verifyContextFor,
+  verifyPurchaseCandidate,
+} from '../../src/services/cart-candidate-verification.service.ts';
 import type { CandidateOwnerCalls } from '../../src/services/cart-candidate-verification.service.ts';
 import { contextRef } from '../support/cart-owner-fixtures.ts';
+import { ownerEvidenceOf, scriptedOwners } from '../support/cart-owner-wire.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const sle = '30000000-0000-4000-8000-000000000001';
@@ -117,6 +122,72 @@ const callsWith = (context: CandidateOwnerCalls['context']): CandidateOwnerCalls
   tax: () => Effect.succeed({ _tag: 'Unavailable', reason: 'test', retryable: true }),
 });
 const state = {};
+
+it.effect('verifies Pricing and TAX independently but never accepts Tax in place of current, matching terms', () =>
+  Effect.gen(function* independentVerifiers() {
+    const occurrenceId = '99999999-9999-4999-8999-000000000001';
+    const { quantity, selection } = addition;
+    const world = {
+      amount: quantity.amount,
+      candidateDigest: 'a'.repeat(64),
+      contextRef,
+      ids: [occurrenceId],
+      marketId: scope.marketId,
+      principalId,
+      profileResourceId: holder.subjectResourceId,
+      scope,
+      selection,
+      tenantId,
+      unitRef: quantity.unitRef,
+    };
+    const evidence = ownerEvidenceOf(world);
+    const evaluate = (calls: CandidateOwnerCalls) =>
+      verifyingOwnerPorts(calls, {
+        candidateDigest: world.candidateDigest,
+        context: { disclosure: 'CONTENT', status: 'VERIFIED' },
+        contextRef,
+        evidence,
+        operation: 'PREPARE',
+        scope,
+        validTo: Date.UTC(2999, 11, 31),
+      }).ports.pricing.evaluate({
+        candidateMaterial: 'candidate',
+        contextRef,
+        occurrences: [{ material: true, occurrenceId, requested: quantity, resulting: quantity, selection }],
+        scope,
+      });
+    const owners = scriptedOwners(world);
+    const taxAnswered = yield* Deferred.make<true>();
+    // Pricing cannot return first. Both verifications must run without either consuming the other's answer.
+    const answer = yield* evaluate({
+      ...owners,
+      pricing: (ask) => Deferred.await(taxAnswered).pipe(Effect.andThen(() => owners.pricing(ask))),
+      tax: (ask) => owners.tax(ask).pipe(Effect.tap(() => Deferred.succeed(taxAnswered, true))),
+    });
+    expect(answer).toMatchObject({ merchandiseTax: 'VERIFIED', status: 'PRICED' });
+    expect(yield* evaluate(scriptedOwners(world, { pricing: 'STALE' }))).toEqual({ status: 'UNAVAILABLE' });
+    // Once Pricing refuses, a stalled TAX must neither delay nor outlive that refusal.
+    const refused = scriptedOwners(world, { pricing: 'MISMATCH' });
+    const taxStarted = yield* Deferred.make<true>();
+    const taxStopped = yield* Deferred.make<true>();
+    const refusal = yield* evaluate({
+      ...refused,
+      pricing: (ask) => Deferred.await(taxStarted).pipe(Effect.andThen(() => refused.pricing(ask))),
+      tax: () =>
+        Deferred.succeed(taxStarted, true).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Deferred.succeed(taxStopped, true)),
+        ),
+    });
+    expect(refusal).toEqual({ reason: 'NOT_PURCHASABLE', status: 'REJECTED' });
+    expect(yield* Deferred.isDone(taxStopped)).toBe(true);
+    const other = scriptedOwners(world, {}, { amount: '99', termsRef: `pricing:terms:${'e'.repeat(64)}` });
+    expect(yield* evaluate({ ...owners, tax: other.tax })).toMatchObject({
+      merchandiseTax: 'NOT_ESTABLISHED',
+      status: 'PRICED',
+    });
+  }),
+);
 
 it.effect('names the context owner when the verified subject is not the holder of the claimed scope', () =>
   Effect.gen(function* foreignSubject() {

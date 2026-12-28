@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 import { expect, test } from '@playwright/test';
 import type { Browser, BrowserContext, Page, Response } from '@playwright/test';
@@ -44,8 +44,15 @@ const record = (id: string, facts: Facts): void => {
   writeFileSync(`${output}/${id}.json`, Schema.encodeSync(FactsJson)(facts));
 };
 
+/** Names the step the running test starts, so that a run that ends early says how far it came without quoting a page. */
+const reach = (step: string): void => {
+  mkdirSync(output, { recursive: true });
+  appendFileSync(`${output}/${test.info().title}.steps`, `${step}\n`);
+};
+
 /** Tells the Effect side the page waits, and waits until it has changed what the scenario changes. */
 const handshake = async (name: string): Promise<void> => {
+  reach(`revocation ${name}`);
   mkdirSync(output, { recursive: true });
   writeFileSync(`${output}/${name}.ready`, '');
   await expect
@@ -86,6 +93,7 @@ const OUTCOMES = [
 
 /** The B2B product page of the one Product, with its Variant chosen: what the page said and the status of the document. */
 const openB2bProduct = async (page: Page) => {
+  reach('product page');
   const response = await page.goto(`${ORIGIN}/b2b/product/${loadInput().product.product}`);
   const variant = page.getByRole('button', { exact: true, name: loadInput().product.variant });
   const shown = await variant
@@ -108,6 +116,7 @@ const isAddPost = (response: Response) =>
 
 /** One press of Add: the answer the browser got, then the words the region settled on. */
 const pressAdd = async (page: Page) => {
+  reach('add');
   const posted = page.waitForResponse(isAddPost, SETTLE);
   await page.getByRole('button', ADD).click();
   const response = await posted;
@@ -122,6 +131,7 @@ const pressAdd = async (page: Page) => {
 };
 
 const cartState = async (page: Page) => {
+  reach('Cart screen');
   await page.goto(`${ORIGIN}/cart`);
   const markers = [
     ['EMPTY', page.getByText(WORDS.cartEmpty)],
@@ -142,6 +152,7 @@ const isChange = (response: Response) =>
 
 /** Types a quantity and leaves the field; returns what the field shows once the owner answered the change. */
 const changeQuantity = async (page: Page, quantity: string) => {
+  reach('quantity change');
   const field = page.getByRole('spinbutton', QUANTITY);
   await field.focus();
   await page.keyboard.press('ControlOrMeta+a');
@@ -155,6 +166,13 @@ const changeQuantity = async (page: Page, quantity: string) => {
 
 const quantityOf = async (page: Page): Promise<string> =>
   await page.getByRole('spinbutton', QUANTITY).first().inputValue();
+
+const quantityAfterReload = async (page: Page): Promise<string> => {
+  reach('reload');
+  await page.reload();
+  await page.getByRole('spinbutton', QUANTITY).first().waitFor(SETTLE);
+  return await quantityOf(page);
+};
 
 /** A Buyer adds through the B2B product page and reads the Cart: the one first step of every journey. */
 const addAs = async (browser: Browser, who: BuyerName) => {
@@ -182,14 +200,14 @@ test('buyer.path', async ({ browser }) => {
     const changed = await changeQuantity(page, '3');
     steps.set('quantityChanged', changed.quantity);
     steps.set('changeStatus', String(changed.status));
-    await page.reload();
-    await page.getByRole('spinbutton', QUANTITY).first().waitFor(SETTLE);
-    steps.set('quantityAfterReload', await quantityOf(page));
+    // Both devices independently read the saved revision. Neither may rely on the other reading it first.
     const device = await visitor(browser, 'first');
-    const restored = await cartState(device.page);
+    const [reloaded, restored] = await Promise.all([quantityAfterReload(page), cartState(device.page)]);
+    steps.set('quantityAfterReload', reloaded);
     steps.set('secondDevice', restored.state);
     steps.set('secondDeviceQuantity', restored.state === 'LINES' ? await quantityOf(device.page) : '');
     await device.context.close();
+    reach('removal');
     const removed = page.waitForResponse(isChange, SETTLE);
     await page
       .getByRole('button', { name: /Odebrat z košíku/u })
@@ -206,9 +224,10 @@ test('buyer.path', async ({ browser }) => {
     steps.set('afterReadd', back.text);
     steps.set('continueEnabled', String(await page.getByRole('button', CONTINUE).isEnabled()));
     if (await page.getByRole('button', CONTINUE).isEnabled()) {
+      reach('Continue');
       await page.getByRole('button', CONTINUE).click();
       const notice = page.getByText(new RegExp(`${WORDS.checkoutAllowed}|${WORDS.checkoutNotAllowed}`, 'u')).first();
-      await notice.waitFor(SETTLE).catch(() => {});
+      await notice.waitFor(SETTLE);
       steps.set('afterContinue', await screen(page));
       const afterContinue = await cartState(page);
       steps.set('cartAfterContinue', afterContinue.state);
@@ -289,6 +308,7 @@ test('buyer.revoke-change', async ({ browser }) => {
   if (facts.cart?.state === 'LINES') {
     steps.set('before', await quantityOf(page));
     await handshake('revoke-change');
+    reach('quantity change after the revocation');
     const field = page.getByRole('spinbutton', QUANTITY);
     await field.focus();
     await page.keyboard.press('ControlOrMeta+a');

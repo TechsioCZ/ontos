@@ -89,10 +89,10 @@ export const preparePartyReconciliationNative = Effect.fn('PartyReconciliation.p
     ) =>
       Effect.gen(function* runOwnerSchemaPhase() {
         const child = yield* ChildProcess.make(
-          'pnpm',
-          ['--filter', '@app/party-registry', 'exec', 'node', 'tests/support/current-owner-schema.fixture.ts', phase],
+          process.execPath,
+          ['tests/support/current-owner-schema.fixture.ts', phase],
           {
-            cwd: appRoot,
+            cwd: `${appRoot}verticals/party-registry`,
             env: { ...environment, ...identityEnvironment },
             extendEnv: false,
             stderr: 'pipe',

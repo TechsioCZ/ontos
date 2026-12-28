@@ -1,5 +1,3 @@
-import { stripVTControlCharacters } from 'node:util';
-
 import { Clock, Effect, FileSystem, Path, Result, Schema } from 'effect';
 
 import {
@@ -14,8 +12,6 @@ import {
 import type { PlatformError } from 'effect/PlatformError';
 import type { Unit } from '../../commerce-storefront-world.ts';
 import type { DeploymentStartupFailure } from '../deployments.ts';
-import { runCommand } from '../deployments.ts';
-import { appDirectory } from '../repository.ts';
 import {
   guestConcurrentFirstAddJourney,
   guestExpiryJourney,
@@ -28,8 +24,9 @@ import {
 } from './browser-journeys-i3.ts';
 import { buyerJourneys } from './browser-journeys-buyer.ts';
 import { check, JourneyFailure } from './journey-failure.ts';
-import { FactsJson, INPUT_VARIABLE, OUTPUT_VARIABLE, PORT_VARIABLE, WORDS } from './browser-facts.ts';
+import { WORDS } from './browser-facts.ts';
 import type { Facts } from './browser-facts.ts';
+import { runBrowserSpec } from './browser-spec.ts';
 import type { BrowserWorld } from './browser-world.ts';
 import type { JourneyRecord } from './cart-acceptance-model.mts';
 
@@ -41,22 +38,10 @@ import type { JourneyRecord } from './cart-acceptance-model.mts';
  * the missing piece. A journey is FAILED only when the page or an owner does something no scenario expects.
  */
 
-const SHELL_DIRECTORY = 'apps/shell-super-app';
-const CONFIG = 'playwright-cart-browser.config.mts';
 const API = '/commerce-storefront-api-api/storefront/v1';
 
 const failureText = (error: DeploymentStartupFailure | JourneyFailure | PlatformError): string =>
   Schema.is(JourneyFailure)(error) ? error.step : error.message;
-
-/** The lines of a Playwright run's output that name why it failed. */
-const failureLines = (text: string): string =>
-  text
-    .split('\n')
-    .map((line) => stripVTControlCharacters(line).trim())
-    .filter((line) => /error|waiting|locator|expect|timeout|received|expected/iu.test(line))
-    .slice(0, 6)
-    .join(' | ')
-    .slice(0, 700);
 
 const RETAIL_CART = 'retail.cart';
 
@@ -144,46 +129,6 @@ const noCart = (what: string, add: Facts['add']): Verdict => ({
   observed: `${what} could not be driven: no add creates a Cart while the owner chain stops at Pricing`,
   outcome: 'BLOCKED_UPSTREAM',
 });
-
-/** The https access of the world's deployment belongs to its own port and to no other deployment. */
-const environmentFor = (bw: BrowserWorld, port: number): Readonly<Record<string, string>> => {
-  if (port === bw.browser.port) {
-    return bw.browser.environment;
-  }
-  return port === bw.buyer?.port ? bw.buyer.environment : {};
-};
-
-/** Runs one spec of the Cart browser project against the deployment and reads the facts it wrote. */
-const spec = (bw: BrowserWorld, directory: string, id: string, port: number = bw.browser.port) =>
-  Effect.gen(function* runSpec() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const pattern = [String.raw`(^|\s)`, id.replaceAll(/[.-]/gu, String.raw`\$&`), '$'].join('');
-    const { code, output } = yield* runCommand({
-      args: ['test', '--config', CONFIG, '--grep', pattern],
-      directory: path.join(appDirectory, SHELL_DIRECTORY),
-      environment: {
-        [INPUT_VARIABLE]: path.join(directory, 'input.json'),
-        [OUTPUT_VARIABLE]: path.join(directory, 'facts'),
-        [PORT_VARIABLE]: String(port),
-        // The https access (origin and certificate key) belongs to the deployment of the world, not to another one.
-        ...environmentFor(bw, port),
-      },
-      executable: './node_modules/.bin/playwright',
-      what: `The Cart browser spec ${id}`,
-    });
-    const text = yield* fileSystem.readFileString(path.join(directory, 'facts', `${id}.json`)).pipe(
-      Effect.mapError(
-        () =>
-          new JourneyFailure({
-            step: `the browser run wrote no facts (the browser project exited with ${String(code)}): ${failureLines(output.tail())}`,
-          }),
-      ),
-    );
-    return yield* Schema.decodeUnknownEffect(FactsJson)(text).pipe(
-      Effect.mapError(() => new JourneyFailure({ step: `the facts of ${id} are not readable` })),
-    );
-  });
 
 const Q2_STOP = {
   issues: [1906, 2000],
@@ -409,7 +354,7 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
       const ms = (yield* Clock.currentTimeMillis) - started;
       yield* Effect.logInfo('Cart journey finished', { id, lane, ms, outcome: verdict.outcome });
     });
-  const run = (id: string) => spec(bw, directory, id);
+  const run = (id: string) => runBrowserSpec(bw, directory, id);
   if (lane === 'buyer') {
     yield* buyerJourneys({ bw, directory, journey });
     return records;

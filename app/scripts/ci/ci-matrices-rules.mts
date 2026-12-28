@@ -43,6 +43,7 @@ const WHOLE_TASKS = new Set([
   'storefront-price-outcomes',
   'migrations',
   'party-worker',
+  'retail-profile-atomicity',
   'preproposal-basis',
   'preproposal-approval',
   'migrator-owner-access',

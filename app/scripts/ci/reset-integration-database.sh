@@ -29,8 +29,10 @@ SQL
 # The engine keeps its relations in memory only, so a restart empties it back to its bootstrap file. Without it
 # every task pays for the relations of all the tasks before it: a case that takes 13 s on an empty engine took
 # 44 s on one that two hours of suites had grown to 5 GB. It holds nothing worth a graceful stop.
+# Send one signal only. "-t 0" sends SIGTERM and then SIGKILL at once; when SIGKILL finds the process already gone,
+# Docker 28 (killWithSignal) starts a 10 s + 2 s cleanup that can mark the restarted, live engine as exited.
 engine="ontos-ci-spicedb-$worker"
-docker restart -t 0 "$engine" >/dev/null
+docker restart --signal KILL "$engine" >/dev/null
 for ((attempt = 0; attempt < 60; attempt++)); do
   if docker exec "$engine" /usr/local/bin/grpc_health_probe -addr=localhost:50051 \
     -tls -tls-ca-cert=/tls/cert.pem >/dev/null 2>&1; then

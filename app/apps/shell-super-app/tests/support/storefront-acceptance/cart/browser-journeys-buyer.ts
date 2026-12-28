@@ -1,12 +1,13 @@
-import { Effect, Fiber, FileSystem, Path, Schema } from 'effect';
+import { Effect, Fiber, FileSystem, Path } from 'effect';
 import type { PlatformError } from 'effect/PlatformError';
 
 import { runCommand } from '../deployments.ts';
 import type { DeploymentStartupFailure } from '../deployments.ts';
 import { appDirectory } from '../repository.ts';
-import { FactsJson, INPUT_VARIABLE, OUTPUT_VARIABLE, PORT_VARIABLE, WORDS } from './browser-facts.ts';
+import { INPUT_VARIABLE, OUTPUT_VARIABLE, PORT_VARIABLE, WORDS } from './browser-facts.ts';
 import type { Facts } from './browser-facts.ts';
 import type { BuyerName } from './browser-buyer-facts.ts';
+import { factsOfRun } from './browser-spec.ts';
 import type { BrowserWorld } from './browser-world.ts';
 import type { JourneyRecord } from './cart-acceptance-model.mts';
 import { check, JourneyFailure } from './journey-failure.ts';
@@ -39,10 +40,9 @@ export const buyerSpec = (bw: BrowserWorld, directory: string, id: string) =>
     if (buyer === undefined) {
       return yield* new JourneyFailure({ step: 'the world has no B2B deployment' });
     }
-    const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const pattern = [String.raw`(^|\s)`, id.replaceAll(/[.-]/gu, String.raw`\$&`), '$'].join('');
-    const { code, output } = yield* runCommand({
+    const execution = runCommand({
       args: ['test', '--config', CONFIG, '--grep', pattern, 'cart-journeys-buyer.spec.ts'],
       directory: path.join(appDirectory, SHELL_DIRECTORY),
       environment: {
@@ -54,17 +54,7 @@ export const buyerSpec = (bw: BrowserWorld, directory: string, id: string) =>
       executable: './node_modules/.bin/playwright',
       what: `The Buyer browser spec ${id}`,
     });
-    const text = yield* fileSystem.readFileString(path.join(directory, 'facts', `${id}.json`)).pipe(
-      Effect.mapError(
-        () =>
-          new JourneyFailure({
-            step: `the browser run wrote no facts (exit ${String(code)}): ${output.tail().slice(-700)}`,
-          }),
-      ),
-    );
-    return yield* Schema.decodeUnknownEffect(FactsJson)(text).pipe(
-      Effect.mapError(() => new JourneyFailure({ step: `the facts of ${id} are not readable` })),
-    );
+    return yield* factsOfRun(directory, id, execution);
   });
 
 const ADDITIONS = '/carts/current/lines';
@@ -77,7 +67,17 @@ const endedAs = (what: string, facts: Facts, add: string, cart: string) =>
   );
 
 const plain = (value: string): string => value.replaceAll(/[\u00A0\u202F]/gu, ' ');
-const quoted = (value: string): string => `“${value.trim().slice(0, 240)}”`;
+
+/** Which of the reference UI's own sentences a page shows, by name: a page also holds the Buyer's data, so none is quoted. */
+const wordsOn = (text: string): string => {
+  const shown = Object.entries(WORDS).filter(([, words]) => text.includes(words));
+  return shown.length === 0 ? 'none of the known words' : `the words ${shown.map(([name]) => name).join(', ')}`;
+};
+
+/** The closed code an answer states under `key`; the rest of a body or a header is never part of a message. */
+const codeIn = (body: string | undefined, key: 'code' | 'entry'): string =>
+  new RegExp(`"${key}":"(?<value>[A-Z_]+)"`, 'u').exec(body ?? '')?.groups?.['value'] ?? `no ${key}`;
+
 const said = (facts: Facts, key: string): string => facts.steps[key] ?? '';
 
 /** The D24 requests of the Buyer deployment since a mark, by method and path part, with the status and body answered. */
@@ -118,13 +118,11 @@ const withHandshakes = <StepRequirements>(
     return yield* Fiber.join(fiber);
   });
 
-/** What D24 answered to the last addition and what the owners were asked last, for the verdict of a refused add. */
+/** What D24 answered to the last addition and what the owners answered last, by status and code, for a refused add. */
 const diagnosis = (bw: BrowserWorld): string => {
   const add = bw.relay.calls().findLast(({ request }) => request.method === 'POST' && request.path.includes(ADDITIONS));
-  const owners = bw.trail.calls
-    .slice(-6)
-    .map(({ body, owner, path, status }) => `${owner} ${path} -> ${String(status)} ${body.slice(0, 160)}`);
-  return `D24 ${String(add?.response.status)} ${add?.response.body.slice(0, 900) ?? ''} request ${add?.request.body ?? ''} headers ${JSON.stringify(add?.request.headers ?? {}).slice(0, 600)} | owners: ${owners.join(' ; ')}`;
+  const owners = bw.trail.calls.slice(-6).map(({ owner, status }) => `${owner} ${String(status)}`);
+  return `D24 ${String(add?.response.status)} ${codeIn(add?.response.body, 'code')} | owners: ${owners.join(', ')}`;
 };
 
 /** The Buyer's add ended as an added line and a Cart with that line and its NET price ("bez DPH", the amount without VAT). */
@@ -132,17 +130,17 @@ const addedWithNetPrice = (bw: BrowserWorld, what: string, facts: Facts) =>
   Effect.gen(function* added() {
     yield* check(
       said(facts, 'pageAdd') === 'true',
-      `${what}: the B2B product page offered no add: ${quoted(said(facts, 'productPage'))}`,
+      `${what}: the B2B product page offered no add: it shows ${wordsOn(said(facts, 'productPage'))}`,
     );
     yield* check(
       facts.add?.state === 'ADDED',
-      `${what}: the add said ${quoted(facts.add?.text ?? '')} | ${diagnosis(bw)}`,
+      `${what}: the add ended ${facts.add?.state ?? 'nowhere'} | ${diagnosis(bw)}`,
     );
     yield* check(facts.cart?.state === 'LINES', `${what}: the Cart screen shows ${facts.cart?.state ?? 'nothing'}`);
     const cart = plain(facts.cart?.text ?? '');
     yield* check(
       cart.includes('Fixture product') && /\b80,00/u.test(cart) && /bez DPH/u.test(cart),
-      `${what}: the Cart shows no line with the NET amount 80,00 “bez DPH”: ${quoted(cart)}`,
+      `${what}: the Cart shows no line with the NET amount 80,00 “bez DPH”: it shows ${wordsOn(cart)}`,
     );
   });
 
@@ -174,7 +172,7 @@ export const buyerJourneys = (context: BuyerContext) => {
       // The rest of the same visit: change, reload, a second device, removal, again, Checkout entry.
       yield* check(
         said(facts, 'readyAfterAdd') === 'true',
-        `after the first add the Cart is not ready: ${quoted(said(facts, 'afterAdd'))}`,
+        `after the first add the Cart is not ready: it shows ${wordsOn(said(facts, 'afterAdd'))}`,
       );
       yield* check(
         said(facts, 'quantityChanged') === '3' && said(facts, 'changeStatus') === '200',
@@ -198,11 +196,11 @@ export const buyerJourneys = (context: BuyerContext) => {
       );
       yield* check(
         said(facts, 'continueEnabled') === 'true',
-        `after the second add Continue is not enabled: ${quoted(said(facts, 'afterReadd'))}`,
+        `after the second add Continue is not enabled: the Cart shows ${wordsOn(said(facts, 'afterReadd'))}`,
       );
       yield* check(
         said(facts, 'afterContinue').includes(WORDS.checkoutAllowed),
-        `Continue said: ${quoted(said(facts, 'afterContinue'))}`,
+        `after Continue the page shows ${wordsOn(said(facts, 'afterContinue'))}`,
       );
       yield* check(
         said(facts, 'cartAfterContinue') === 'LINES',
@@ -212,10 +210,10 @@ export const buyerJourneys = (context: BuyerContext) => {
         callsSince(bw, mark, 'POST', 'checkout-entry').at(0) ?? callsSince(bw, mark, 'GET', 'checkout-entry').at(0);
       yield* check(
         entry?.response.status === 200 && entry.response.body.includes('"entry":"ALLOWED"'),
-        `D24 answered ${String(entry?.response.status)} to the Checkout entry: ${quoted(entry?.response.body ?? '')}`,
+        `D24 answered ${String(entry?.response.status)} to the Checkout entry: ${codeIn(entry?.response.body, 'entry')}`,
       );
       return {
-        observed: `a Buyer of the B2B Storefront added from the B2B product page (the Product's public price with VAT is shown there, the Cart shows the NET amount 80,00 “bez DPH”), changed the quantity to 3, reloaded, saw it on a second device, removed the line, added again and Continue was answered ${quoted(WORDS.checkoutAllowed)} (D24 entry ALLOWED) while the Cart stays open`,
+        observed: `a Buyer of the B2B Storefront added from the B2B product page (the Product's public price with VAT is shown there, the Cart shows the NET amount 80,00 “bez DPH”), changed the quantity to 3, reloaded, saw it on a second device, removed the line, added again and Continue was answered “${WORDS.checkoutAllowed}” (D24 entry ALLOWED) while the Cart stays open`,
         outcome: 'PASSED',
       } satisfies Verdict;
     }),
@@ -286,7 +284,7 @@ export const buyerJourneys = (context: BuyerContext) => {
       );
       yield* check(
         preparedBody !== undefined && !/"lineId"|"lines"/u.test(preparedBody.response.body),
-        `the reply to the write of a Buyer without read exposes the Cart or is not the refusal: ${quoted(preparedBody?.response.body ?? 'no refused write')}`,
+        `the reply to the write of a Buyer without read exposes the Cart or is not the refusal: ${codeIn(preparedBody?.response.body, 'code')}`,
       );
       yield* endedAs('neither right', neither, 'FORBIDDEN', 'FORBIDDEN');
       return {
@@ -327,7 +325,7 @@ export const buyerJourneys = (context: BuyerContext) => {
       ]);
       yield* check(
         said(read, 'afterRevokeState') === 'FORBIDDEN',
-        `after the read grant was revoked the Cart screen shows ${said(read, 'afterRevokeState')}: ${quoted(said(read, 'afterRevokeText'))}`,
+        `after the read grant was revoked the Cart screen shows ${said(read, 'afterRevokeState')}: ${wordsOn(said(read, 'afterRevokeText'))}`,
       );
       yield* check(
         said(read, 'stillSignedIn') === 'true',
