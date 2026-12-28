@@ -1,3 +1,4 @@
+import type { ClientMarket } from "@/ontos/market-context";
 import type { Dictionary } from "@/i18n";
 
 /**
@@ -66,4 +67,29 @@ export const productStockTone = (status: ProductStockStatus) => {
     return "limited-stock";
   }
   return status === belowPackageStatus ? "out-of-stock" : status;
+};
+
+/** One physical quantity per SKU. Only an admitted business view names the exact balance. */
+export const itemStockLabel = (
+  cs: Dictionary,
+  item: Parameters<typeof getProductStockStatus>[0] & { unit: string },
+  channel?: Pick<ClientMarket, "brand" | "business" | "formatLocale">,
+) => {
+  const status = getProductStockStatus(item);
+  if (channel?.brand !== "akros" || status === "unknown") {
+    return stockStatusLabel(cs, status, item.belowPackage, item.unit);
+  }
+  const quantity = item.belowPackage?.stockOnHand ?? item.stockCount;
+  const inStock = cs.product.stockStatus["in-stock"];
+  const stock =
+    channel.business === true
+      ? `${inStock} ${quantity.toLocaleString(channel.formatLocale, { maximumFractionDigits: 6 })} ${item.unit}`
+      : inStock;
+  if (status === "in-stock") {
+    return stock;
+  }
+  if (channel.business === true) {
+    return `${stock} · ${cs.product.onOrder}`;
+  }
+  return quantity > 0 ? cs.product.partialStock : cs.product.onOrder;
 };

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { and, eq, sql } from 'drizzle-orm';
-import { Array as EffectArray, DateTime, Effect, Option, Predicate, Schema } from 'effect';
+import { Array as EffectArray, ConfigProvider, DateTime, Effect, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -1614,6 +1614,61 @@ const packageStockVariant = (id: string, constraints: { minimumQuantity?: number
   priceMinor: 100,
   sku: id,
   ...constraints,
+});
+
+it.live('quotes the cheapest stocked first order for AKROS without dropping backordered variants from detail', () => {
+  const state = decodeState({
+    ...catalogInput,
+    movements: [
+      {
+        at: EffectArray.getUnsafe(catalogInput.movements, 0).at,
+        delta: 40,
+        id: 'akros-receipt',
+        productId: 'p1',
+        reason: 'RECEIPT',
+        variantId: 'available',
+      },
+    ],
+    products: [
+      {
+        ...catalogInput.products[0],
+        variants: [
+          {
+            ...packageStockVariant('available'),
+            grossPriceMinor: 104,
+            minimumQuantity: 30,
+            orderQuantityMode: 'MINIMUM_MULTIPLE',
+            priceMinor: 86,
+            priceTiers: [{ minimumQuantity: 500, priceExcludingVatMinor: 60, priceMinor: 73 }],
+            sourceOrderMultiple: 20,
+          },
+          { ...packageStockVariant('backorder'), grossPriceMinor: 77, priceMinor: 64 },
+        ],
+      },
+    ],
+  });
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* stockedFromPrice() {
+      const env = ConfigProvider.fromUnknown({
+        ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: fixture.scope.legalEntityId,
+        ONTOS_SHOP_STOREFRONT_LEGAL_ENTITY_ID: randomUUID(),
+      });
+      for (const fields of ['card', 'full'] as const) {
+        const page = yield* catalogPage(fixture, { fields, productIds: ['p1'] }).pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, env),
+        );
+        expect(page.products[0]?.variantSummary).toMatchObject({
+          count: 2,
+          minGrossPriceMinor: Option.some(104),
+          minNetPriceMinor: Option.some(86),
+          stockOnHand: 40,
+        });
+        if (fields === 'full') {
+          expect(page.products[0]?.variantRecords?.map((row) => row.grossPriceMinor)).toEqual([104, 77]);
+        }
+      }
+    }),
+  );
 });
 
 it.live("sums the stock held and judges every variant against its own first order, never the product's", () => {

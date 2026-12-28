@@ -1,3 +1,5 @@
+import { getBrandId } from "@/brand/market-policy";
+import { requestChannel } from "@/ontos/channel";
 import { setTimeout as delay } from "node:timers/promises";
 import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
@@ -66,8 +68,9 @@ export const POST = async (request: Request) => {
     // Every card carries validated owner attribution plus at most one market-priced presentation offer.
     const products = placeholdersLast(page?.products ?? []);
     const matches = await readSearchVariantMatches(products, term);
+    const akrosChannel = getBrandId() === "akros" ? await requestChannel() : undefined;
     const items = products.map((product) =>
-      toRemoteSuggestion(product, term, t, matches.get(product.id)),
+      toRemoteSuggestion(product, term, t, matches.get(product.id), akrosChannel),
     );
     // The request's navigation tree is matched here so the browser never needs it.
     const model =

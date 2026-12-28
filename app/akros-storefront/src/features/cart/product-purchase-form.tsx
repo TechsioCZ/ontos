@@ -12,10 +12,17 @@ import type { ProductVariantList } from "@/features/cart/product-variants-contex
 import { useProductVariants } from "@/features/cart/product-variants-context";
 
 import { useCart } from "@/features/cart/cart-provider";
-import { useBackorders, useDictionary, useFormatPrice, useMoney } from "@/ontos/market-context";
+import {
+  useBackorders,
+  useDictionary,
+  useFormatPrice,
+  useMarket,
+  useMoney,
+} from "@/ontos/market-context";
 import type { Dictionary } from "@/i18n";
 import { priceUnavailableText } from "@/lib/format";
-import { getProductStockStatus, stockStatusLabel } from "@/lib/product-stock";
+import { displayedAmounts } from "@/lib/product-price";
+import { getProductStockStatus, itemStockLabel, stockStatusLabel } from "@/lib/product-stock";
 import { getVariantRangeFilters } from "@/lib/product-variant-filters";
 import type { NumericRange } from "@/lib/product-variant-filters";
 import { useStockLimit } from "./stock-limit";
@@ -72,9 +79,6 @@ interface ProductPurchaseFormProps {
 }
 
 const noVariants: CatalogPurchaseVariant[] = [];
-
-const variantAvailabilityLabel = (cs: Dictionary, variant: CatalogPurchaseVariant): string =>
-  stockStatusLabel(cs, getProductStockStatus(variant), variant.belowPackage, variant.unit);
 
 const getProductCartItem = (
   product: CatalogPurchaseProduct,
@@ -694,7 +698,16 @@ const VariantRow = ({
   const formatPrice = useFormatPrice();
   const label = formatVariantLabel(item);
   const isAvailable = getProductStockStatus(item) === "in-stock";
-  const [basePriceTier] = item.priceTiers;
+  const channel = useMarket();
+  const stockLabel = itemStockLabel(cs, item, channel);
+  const tier = item.priceTiers.find((price) => price.priceMinor === item.priceMinor);
+  const amounts = displayedAmounts(
+    item.priceMinor,
+    tier?.priceExcludingVatMinor,
+    channel,
+    cs,
+    money,
+  );
   // A package of several units is bought only whole, so it gets the one control.
   const sellsInPackages =
     item.orderQuantityMode !== "MINIMUM_MULTIPLE" &&
@@ -739,7 +752,7 @@ const VariantRow = ({
               item.availabilityUnknown === true ? cs.product.variantAvailabilityUnknown : undefined
             }
           >
-            {variantAvailabilityLabel(cs, item)}
+            {stockLabel}
           </strong>
           <StockLocations
             dictionary={cs}
@@ -756,7 +769,7 @@ const VariantRow = ({
           <div className="sf-variant-table__list-only sf-variant-table__list-stock">
             <span className="sf-variant-table__stock-cell">
               <span className="sf-variant-table__availability" data-available={isAvailable}>
-                {variantAvailabilityLabel(cs, item)}
+                {stockLabel}
               </span>
               <StockLocations
                 dictionary={cs}
@@ -781,19 +794,18 @@ const VariantRow = ({
                 item.originalPriceMinor > item.priceMinor && (
                   <s className="text-xs text-fg-secondary">
                     {formatPrice(item.originalPriceMinor)}
+                    {channel?.brand === "akros" && ` ${cs.product.includingVat}`}
                   </s>
                 )}
               <strong className="sf-variant-table__amount">
-                {formatPrice(item.priceMinor).replace(/\s(?=\S+$)/u, " ")}
+                {amounts.primary.replace(/\s(?=\S+$)/u, " ")}
                 <span className="sf-variant-table__mobile-label sf-variant-table__unit">
                   {" "}
                   / {item.unit}
                 </span>
               </strong>
-              {basePriceTier !== undefined && (
-                <small className="sf-variant-table__net">
-                  {formatPrice(basePriceTier.priceExcludingVatMinor)} {cs.product.excludingVat}
-                </small>
+              {amounts.secondary !== null && (
+                <small className="sf-variant-table__net">{amounts.secondary}</small>
               )}
               {item.customerPrice && (
                 <small className="sf-variant-table__net" data-sf-your-price="">

@@ -83,6 +83,7 @@ import { marketOfferPredicate, NO_CATALOG_MARKET } from './market-store.ts';
 import { categoryForestIssue } from '../../shared/domain/category-forest.ts';
 import { ERP_IMPORT_OVERDUE_AFTER } from '../../shared/domain/erp-import-overdue.ts';
 import type { CatalogMarketScope, StoredMarket } from './market-store.ts';
+import { storefrontKindOf } from './product-storefront.ts';
 import { productInMarketCurrency, searchVariantOffer } from './market-pricing.ts';
 import {
   DEFAULT_STOREFRONT_PAGE_SIZE,
@@ -170,17 +171,25 @@ const variantFirstOrderNetSql = sql`coalesce((select t.price_excluding_vat_minor
     where t.tenant_id = v.tenant_id and t.legal_entity_id = v.legal_entity_id and t.product_id = v.product_id
       and t.variant_position = v.position and t.minimum_quantity <= ${variantFirstOrderSql}
     order by t.minimum_quantity desc limit 1), v.price_minor)`;
-const variantSummarySql = (scope: StoreScope) => sql<VariantSummaryEncoded>`(select json_build_object(
+// AKROS advertises the cheapest in-stock first order. Keep the actual offer for a wholly backordered
+// group (its card shows only the availability, but its detail and checkout still need the price).
+const variantSummarySql = (scope: StoreScope, preferStock: boolean) => {
+  const lowest = (amount: SQL) =>
+    preferStock
+      ? sql`coalesce(min(${amount}) filter (where v.stock_on_hand >= ${variantFirstOrderSql} and v.gross_price_minor > 0), min(${amount}))`
+      : sql`min(${amount})`;
+  return sql<VariantSummaryEncoded>`(select json_build_object(
     'count', count(*)::int,
     'firstOrderableQuantity', min(${variantFirstOrderSql}),
-    'minGrossPriceMinor', min(v.gross_price_minor),
-    'minNetPriceMinor', min(case when v.gross_price_minor > 0 then ${variantFirstOrderNetSql} end),
+    'minGrossPriceMinor', ${lowest(sql`v.gross_price_minor`)},
+    'minNetPriceMinor', ${lowest(sql`case when v.gross_price_minor > 0 then ${variantFirstOrderNetSql} end`)},
     'stockOnHand', coalesce(sum(v.stock_on_hand::text::numeric), 0),
     'units', coalesce(array_agg(distinct v.unit order by v.unit), '{}'::text[]))
   from ${productVariants} v
   where v.tenant_id = ${scope.tenantId}::uuid and v.legal_entity_id = ${scope.legalEntityId}::uuid
     and v.product_id = ${outerProductId} and v.variant_id is not null and v.price_minor is not null
     and v.active)`;
+};
 
 const StorefrontHeadSchema = Schema.Struct({
   homepageFeaturedProductIds: Schema.Array(ProductIdReferenceSchema),
@@ -284,7 +293,7 @@ const searchRowsSql = (scope: StoreScope) => sql<unknown>`case when exists (
       'priceMinor', v.price_minor, 'unit', v.document->'unit', 'sourceUnit', v.document->'sourceUnit',
       'imageSrc', v.document->'imageSrc', 'minimumQuantity', v.document->'minimumQuantity',
       'orderQuantityMode', v.document->'orderQuantityMode', 'originalPriceMinor', v.document->'originalPriceMinor',
-      'packageQuantity', v.document->'packageQuantity',
+      'packageQuantity', v.document->'packageQuantity', 'sourceOrderMultiple', v.document->'sourceOrderMultiple',
       'priceTiers', (select json_agg(json_build_object(
         'minimumQuantity', t.minimum_quantity, 'priceExcludingVatMinor', t.price_excluding_vat_minor,
         'priceMinor', t.price_minor) order by t.position) from ${priceTiers} t
@@ -305,6 +314,7 @@ const searchRowsSql = (scope: StoreScope) => sql<unknown>`case when exists (
       'grossPriceMinor', legacy.value->'grossPriceMinor', 'imageSrc', legacy.value->'imageSrc',
       'minimumQuantity', legacy.value->'minimumQuantity', 'orderQuantityMode', legacy.value->'orderQuantityMode',
       'originalPriceMinor', legacy.value->'originalPriceMinor', 'packageQuantity', legacy.value->'packageQuantity',
+      'sourceOrderMultiple', legacy.value->'sourceOrderMultiple',
       'priceMinor', legacy.value->'priceMinor', 'sourceUnit', legacy.value->'sourceUnit', 'unit', legacy.value->'unit',
       'priceTiers', case when jsonb_typeof(legacy.value->'priceTiers') = 'array' then (
         select coalesce(jsonb_agg(jsonb_build_object('minimumQuantity', tier.value->'minimumQuantity',
@@ -327,6 +337,7 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
     readonly limit: number;
     readonly offset: number;
     readonly orderBy: readonly SQL[];
+    readonly preferStock?: boolean;
     readonly search?: boolean;
     readonly variantCount?: boolean;
     readonly variantPreview?: boolean;
@@ -408,7 +419,7 @@ const productPage = Effect.fn('MerchandiseQueries.productPage')(function* produc
         : sql<Parameters<typeof hydrateProducts>[1]>`'[]'::json`.as('variant_rows'),
       variantSummary:
         input.variantSummary === true
-          ? variantSummarySql(scope).as('variant_summary')
+          ? variantSummarySql(scope, input.preferStock === true).as('variant_summary')
           : sql<VariantSummaryEncoded | null>`null::json`.as('variant_summary'),
     })
     .from(products)
@@ -1013,12 +1024,14 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     readonly search: boolean;
   },
 ) {
+  const preferStock = (yield* storefrontKindOf(scope.legalEntityId)) === 'akros';
   const listed = yield* productPage(db, scope, {
     catalogHead: true,
     filters: input.filters,
     limit: input.pageSize,
     offset: input.offset,
     orderBy: input.orderBy,
+    preferStock,
     search: input.search && !input.detail,
     variantCount: input.detail,
     variantPreview: input.fields === 'card',
@@ -1035,6 +1048,7 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     limit: count,
     offset: input.offset,
     orderBy: input.orderBy,
+    preferStock,
     search: input.search,
     variants: true,
     variantSummary: true,

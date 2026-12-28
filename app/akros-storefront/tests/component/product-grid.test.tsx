@@ -4,6 +4,8 @@ import { cleanup, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 
+import { testMarket } from "../support/market-fixture";
+import { MarketProvider } from "@/ontos/market-context";
 import { ProductGrid } from "@/components/product-grid";
 import { favoritesStorageKey } from "@/features/favorites/favorite-references";
 import { fixtureCatalog } from "../support/catalog-fixture";
@@ -20,6 +22,37 @@ describe("ProductGrid", () => {
     cleanup();
     localStorage.removeItem(favoritesStorageKey);
   });
+
+  it.each([true, false])(
+    "shows the AKROS listing net first only in B2B (%s) and omits the amount for backorders",
+    (business) => {
+      const item = {
+        ...toProductSummary(getActionProducts()[0]),
+        priceExcludingVatMinor: 10_000,
+        priceIsFrom: true,
+        priceMinor: 12_100,
+        stock: { kind: "variants", status: "in-stock" },
+      } as const;
+      const unavailable = {
+        ...item,
+        id: "backordered",
+        stock: { kind: "variants", status: "out-of-stock" },
+      } as const;
+      const { container } = render(
+        <MarketProvider market={{ ...testMarket, brand: "akros", business, live: [] }}>
+          <ProductGrid action="detail" products={[item, unavailable]} />
+        </MarketProvider>,
+      );
+      const [available, backordered] = container.querySelectorAll("[data-sf-product-price]");
+      const price = available.textContent?.replaceAll(/\s+/gu, " ");
+      expect(price).toMatch(
+        business
+          ? /od 100,00 Kč bez DPH.*121,00 Kč s DPH/iu
+          : /od 121,00 Kč s DPH.*100,00 Kč bez DPH/iu,
+      );
+      expect(backordered.textContent).toBe("Na objednání");
+    },
+  );
 
   it("presents a mixed-unit variant group without inventing aggregate stock", () => {
     const product = getProductBySlug("profilovana-stresni-krytina-product-35919");

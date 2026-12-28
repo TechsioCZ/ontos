@@ -12,13 +12,30 @@ import { FavoriteButton } from "@/features/favorites/favorite-button";
 import { buildVariantDetailHref } from "@/lib/product-variant-links";
 import { formatWeight, priceUnavailableText } from "@/lib/format";
 import { getProductDescriptionParagraphs } from "@/lib/product-description";
+import { displayedAmounts } from "@/lib/product-price";
 import { describeVariantAvailability } from "@/lib/variant-availability";
 import type { CatalogPurchaseProduct, CatalogPurchaseVariant } from "@/ontos/catalog-types";
-import { useDictionary, useFormatPrice, useMoney, useStoreHref } from "@/ontos/market-context";
+import {
+  useDictionary,
+  useFormatPrice,
+  useMarket,
+  useMoney,
+  useStoreHref,
+} from "@/ontos/market-context";
 import { ProductShare } from "./product-share";
 import { ProductVariantActions } from "./product-variant-actions";
 import { ProductVariantImage } from "./product-variant-image";
 import { StockLocations } from "./stock-locations";
+
+const variantAmounts = (
+  variant: CatalogPurchaseVariant,
+  channel: ReturnType<typeof useMarket>,
+  cs: ReturnType<typeof useDictionary>,
+  money: ReturnType<typeof useMoney>,
+) => {
+  const base = variant.priceTiers.find((entry) => entry.priceMinor === variant.priceMinor);
+  return displayedAmounts(variant.priceMinor, base?.priceExcludingVatMinor, channel, cs, money);
+};
 
 const subscribeToMount = () => () => {
   // The mount snapshot is constant, so there is no subscription to clean up.
@@ -66,6 +83,8 @@ const VariantDetailBody = ({
   const cs = useDictionary();
   const money = useMoney();
   const formatPrice = useFormatPrice();
+  const channel = useMarket();
+  const amounts = variantAmounts(variant, channel, cs, money);
   const common = { productId: product.id, productName: product.name, productSlug: product.slug };
   const variantDescription = getProductDescriptionParagraphs(
     variant.description !== undefined && variant.description !== "" ? [variant.description] : [],
@@ -124,7 +143,7 @@ const VariantDetailBody = ({
             </div>
           ))}
         </dl>
-        <AvailabilityStatus {...describeVariantAvailability(cs, variant)} />
+        <AvailabilityStatus {...describeVariantAvailability(cs, variant, channel)} />
         <StockLocations
           dictionary={cs}
           locale={money.locale}
@@ -155,14 +174,9 @@ const VariantDetailBody = ({
                   </s>
                 )}
               <strong>
-                {formatPrice(variant.priceMinor)} / {variant.unit}
+                {amounts.primary} / {variant.unit}
               </strong>
-              {variant.priceTiers[0] !== undefined && (
-                <span>
-                  {formatPrice(variant.priceTiers[0].priceExcludingVatMinor)}{" "}
-                  {cs.product.excludingVat}
-                </span>
-              )}
+              {amounts.secondary !== null && <span>{amounts.secondary}</span>}
             </>
           )}
         </div>
@@ -170,20 +184,27 @@ const VariantDetailBody = ({
           (variant.priceUnavailableReason === undefined ||
             variant.priceUnavailableReason === "") && (
             <dl aria-label={cs.product.quantityPricing} className="sf-price-tiers">
-              {variant.priceTiers.map((tier) => (
-                <div key={tier.minimumQuantity}>
-                  <dt>
-                    {cs.product.from} {tier.minimumQuantity.toLocaleString(money.locale)}{" "}
-                    {variant.unit}
-                  </dt>
-                  <dd>
-                    {formatPrice(tier.priceMinor)}
-                    <span className="sf-price-tiers__net">
-                      {formatPrice(tier.priceExcludingVatMinor)} {cs.product.excludingVat}
-                    </span>
-                  </dd>
-                </div>
-              ))}
+              {variant.priceTiers.map((tier) => {
+                const prices = displayedAmounts(
+                  tier.priceMinor,
+                  tier.priceExcludingVatMinor,
+                  channel,
+                  cs,
+                  money,
+                );
+                return (
+                  <div key={tier.minimumQuantity}>
+                    <dt>
+                      {cs.product.from} {tier.minimumQuantity.toLocaleString(money.locale)}{" "}
+                      {variant.unit}
+                    </dt>
+                    <dd>
+                      {prices.primary}
+                      <span className="sf-price-tiers__net">{prices.secondary}</span>
+                    </dd>
+                  </div>
+                );
+              })}
             </dl>
           )}
         <ProductPurchaseForm

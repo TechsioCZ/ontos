@@ -94,7 +94,7 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
   }
   const market = {
     ...toClientMarket(resolution),
-    backorders: brand.id === "akros",
+    brand: brand.id,
     business: (await requestChannel()) === "B2B",
   };
   if (isCompanyInfoPage(path) && market.business) {

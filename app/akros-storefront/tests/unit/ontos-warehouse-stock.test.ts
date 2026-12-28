@@ -197,6 +197,7 @@ beforeEach(async () => {
   browserAt(network.origin);
   rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
+  rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
   rstest.stubEnv("ONTOS_STOREFRONT_APP_ID", storefrontAppId);
   rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
   rstest.stubEnv(
@@ -234,6 +235,12 @@ const saveAndVisit = async (choice: string) => {
 };
 
 describe("warehouse stock on a product detail read", () => {
+  it("does not fetch or expose warehouse rows on AKROS even when the owner offers a branch breakdown", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    warehouseDisplay = "quantity";
+    expect(await visit()).toBeUndefined();
+    expect(inventoryReads).toEqual([]);
+  });
   it("never asks Inventory for a variant supplied only in the chooser URL", async () => {
     const { GET } = await import("@/app/api/ontos/product-variants/[slug]/route");
     const foreign = "33333333-3333-4333-8333-333333333333";

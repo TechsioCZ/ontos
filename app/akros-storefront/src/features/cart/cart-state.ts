@@ -4,7 +4,11 @@ import {
 } from "@app/merchandise-storefront-contracts/order-quantity";
 import { Schema } from "effect";
 import type { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
-import { goodsGrossMinor, lineGrossMinor } from "@app/merchandise/domain/order-totals";
+import {
+  goodsGrossMinor,
+  lineGrossMinor,
+  orderLineNetMinor,
+} from "@app/merchandise/domain/order-totals";
 
 /** Requested cut, pending Catalog, Pricing and Inventory confirmation. */
 export const CartCutRequestSchema = Schema.Struct({
@@ -354,6 +358,12 @@ const pricedLine = (line: CartLine) =>
 export const getLineTotal = (line: CartLine): number | null => {
   const priced = pricedLine(line);
   return priced === null ? null : lineGrossMinor(priced, "NET_FIRST");
+};
+
+/** Same net (including quantity-level discount rounding) as the owner's order. */
+export const getLineNet = (line: CartLine): number | null => {
+  const priced = pricedLine(line);
+  return priced === null ? null : orderLineNetMinor(priced);
 };
 
 /** The goods' gross: the lines' nets plus VAT once per rate, as the owner computes the order. */

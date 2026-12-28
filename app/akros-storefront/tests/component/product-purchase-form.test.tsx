@@ -303,7 +303,7 @@ describe("ProductPurchaseForm", () => {
       });
     };
     render(
-      <MarketProvider market={{ ...testMarket, backorders: true, live: [] }}>
+      <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
         <CartProvider storage={null}>
           <ProductPurchaseForm product={product} variants={[chain]} />
           <CartLines />
@@ -321,6 +321,37 @@ describe("ProductPurchaseForm", () => {
     );
   });
 
+  it("uses the approved B2B aggregate and the matching net tier, not the first or cheapest tier", () => {
+    const live = {
+      ...variants[0],
+      minimumQuantity: 100,
+      priceMinor: 12_100,
+      priceTiers: [
+        { minimumQuantity: 1, priceExcludingVatMinor: 12_000, priceMinor: 14_520 },
+        { minimumQuantity: 100, priceExcludingVatMinor: 10_000, priceMinor: 12_100 },
+        { minimumQuantity: 500, priceExcludingVatMinor: 9000, priceMinor: 10_890 },
+      ],
+      quantityStep: 1,
+      stockCount: 500,
+    };
+    const { container } = render(
+      <MarketProvider market={{ ...testMarket, brand: "akros", business: true, live: [] }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} variants={[live]} />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    expect(container.querySelector(".sf-variant-table__availability")?.textContent).toMatch(
+      /Skladem 500 ks/iu,
+    );
+    expect(container.querySelector(".sf-variant-table__amount")?.textContent).toMatch(
+      /100,00\sKč bez DPH/u,
+    );
+    expect(container.querySelector(".sf-variant-table__net")?.textContent).toMatch(
+      /121,00\sKč s DPH/u,
+    );
+  });
+
   it("does not silently invent a 300 piece pack when the AKROS pack of 250 conflicts with the step of 100", () => {
     const live = {
       ...variants[0],
@@ -330,13 +361,14 @@ describe("ProductPurchaseForm", () => {
       stockCount: 0,
     };
     render(
-      <MarketProvider market={{ ...testMarket, backorders: true, live: [] }}>
+      <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
         <CartProvider storage={null}>
           <ProductPurchaseForm product={product} variants={[live]} />
         </CartProvider>
       </MarketProvider>,
     );
     expect(quantityFor(live, "package").value).toBe("2");
+    expect(screen.getAllByText("Na objednání").length).toBeGreaterThan(0);
     expect(screen.getByText(/250 ks.*100 ks.*balení/u)).toBeTruthy();
     expect(buyFor(live).disabled).toBe(false);
   });

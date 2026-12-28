@@ -45,6 +45,7 @@ const responseSchema = Schema.Struct({
       hasVariants: Schema.Boolean,
       imageSrc: Schema.String,
       name: Schema.String,
+      onOrder: Schema.optionalKey(Schema.Literal(true)),
       path: Schema.optionalKey(Schema.String),
       priceExcludesVat: Schema.optionalKey(Schema.Literal(true)),
       priceIsFrom: Schema.Boolean,
@@ -69,6 +70,7 @@ type SuggestionData =
       currency: StoreCurrency;
       imageSrc: string;
       kind: "product";
+      onOrder?: boolean;
       priceExcludesVat?: boolean;
       priceIsFrom: boolean;
       priceMinor: number;
@@ -80,6 +82,9 @@ type SuggestionData =
 const SuggestionPrice = (data: Extract<SuggestionData, { kind: "product" }>) => {
   const dictionary = useDictionary();
   const price = describeCatalogPrice(data, dictionary, useMoney());
+  if (data.onOrder === true) {
+    return null;
+  }
   return price.kind === "unavailable" ? (
     <span
       aria-label={price.reason}
@@ -91,7 +96,7 @@ const SuggestionPrice = (data: Extract<SuggestionData, { kind: "product" }>) => 
     </span>
   ) : (
     <strong className="shrink-0 whitespace-nowrap text-sm">
-      {data.priceExcludesVat === true && price.kind === "exact"
+      {data.priceExcludesVat === true
         ? `${price.label} ${dictionary.product.excludingVat}`
         : price.label}
     </strong>
@@ -338,6 +343,7 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
             currency: item.currency,
             imageSrc: item.imageSrc,
             kind: "product",
+            onOrder: item.onOrder,
             priceExcludesVat: item.priceExcludesVat,
             priceIsFrom: item.priceIsFrom,
             priceMinor: item.priceMinor,
