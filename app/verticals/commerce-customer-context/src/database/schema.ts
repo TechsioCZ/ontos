@@ -3468,6 +3468,16 @@ export const savedAddressSourceReceipts = commerceCustomerContextSchema.table.wi
       table.legalEntityId,
       table.actionInvocationId,
     ),
+    // The first source ADD can itself have reused a manual address, whose last writer is not the source.
+    index('ccc_saved_address_source_first_add_idx')
+      .on(
+        table.tenantId,
+        table.legalEntityId,
+        sql`(${table.result} #>> '{savedAddressRef,resourceId}')`,
+        table.recordedAt,
+        table.actionInvocationId,
+      )
+      .where(sql`${table.actionKey} = 'commerce.customer-context.add-saved-address'`),
     check('ccc_saved_address_source_receipt_hash_ck', sql`${table.requestHash} ~ '^[0-9a-f]{64}$'`),
     trimmed('ccc_saved_address_source_receipt_issuer_ck', table.issuer),
     trimmed('ccc_saved_address_source_receipt_namespace_ck', table.namespace),
