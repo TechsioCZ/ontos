@@ -613,8 +613,8 @@ it.live(
       const root = yield* Schema.decodeUnknownEffect(GeneratedRootPackageSchema)(
         generator.createRootPackageJson('fixture', packageSource),
       );
-      expect(root.devDependencies['@effect/tsgo'], moduleFormat).toBe('0.78.0');
-      expect(root.devDependencies['tsrs'], moduleFormat).toBe('7.1.0-rc.3');
+      expect(root.devDependencies['@effect/tsgo'], moduleFormat).toBe('0.80.0');
+      expect(root.devDependencies['tsrs'], moduleFormat).toBe('7.1.0');
       // Assert the published generator contract, not a compiler command: validation/architecture.js
       // resolves @typescript/native/{ast,sync} from fresh scaffolds. tsrs exposes different subpaths.
       expect(root.devDependencies['typescript'], moduleFormat).toBe('7.1.2');
@@ -635,7 +635,7 @@ it.live(
         encoding: 'utf-8',
       }),
     );
-    expect(compilerVersion).toContain('7.1.1-rc+effect-tsgo.0.78.0 (tsrs 7.1.0-rc.3,');
+    expect(compilerVersion).toContain('7.1.2+effect-tsgo.0.80.0 (tsrs 7.1.0,');
   }),
 );
 

@@ -6,9 +6,9 @@ set -eu
 
 node_version="${1:?Node version from .mise.toml is required}"
 pnpm_version="${2:?pnpm version from package.json#packageManager is required}"
-# linux-x64-musl SHA-256: https://nodejs.org/dist/v26.13.1/SHASUMS256.txt
+# linux-x64-musl SHA-256: https://nodejs.org/dist/v26.15.1/SHASUMS256.txt
 case "${node_version}" in
-  26.13.1) node_checksum='baa23b6ecd8555804bf7a4e8702f1637203916a10d286d3ee16fce8bf5637b83' ;;
+  26.15.1) node_checksum='c73d3bc92ade871b5d7a1f325deb7ea411503b3b7094b71833f7562a5b7bf0dd' ;;
   *)
     printf 'No pinned checksum for Node %s: add the linux-x64-musl SHA-256 from the official SHASUMS256.txt to install-zerops-node.sh\n' "${node_version}" >&2
     exit 1

@@ -1,97 +1,31 @@
 {
   "analyzerVersions": {
     "@effect/tsgo": {
-      "after": "0.78.0",
-      "before": "0.73.2"
+      "after": "0.80.0",
+      "before": "0.78.0"
     },
     "@oxlint/plugins": {
-      "after": "1.97.0",
-      "before": "1.94.0"
+      "after": "1.99.0",
+      "before": "1.97.0"
     },
     "oxlint": {
-      "after": "1.97.0",
-      "before": "1.94.0"
+      "after": "1.99.0",
+      "before": "1.97.0"
     },
     "tsrs": {
-      "after": "7.1.0-rc.3",
-      "before": "7.1.0-beta.tsrs3"
-    },
-    "ultracite": {
-      "after": "8.3.2",
-      "before": "8.3.1"
+      "after": "7.1.0",
+      "before": "7.1.0-rc.3"
     }
   },
-  "baseCommit": "c48468c418c9b9b0bebae93157c7a1b2882419b5",
-  "basePolicySha256": "5eeefd54606bf257b975f9999626332ff6b515ca9002a78b3e726ff0a33753df",
-  "candidatePolicySha256": "296747e0ca47c65978de252252ee0739a3faab18a120ef194227b38309fc1867",
-  "declaredDefaults": {
-    "sonarjs/comment-regex": {
-      "after": null,
-      "before": [
-        {
-          "flags": "",
-          "message": "The regular expression matches this comment.",
-          "regularExpression": ""
-        }
-      ]
-    },
-    "sonarjs/concise-regex": {
-      "after": null,
-      "before": []
-    },
-    "sonarjs/no-empty-test-file": {
-      "after": null,
-      "before": []
-    },
-    "sonarjs/no-invalid-regexp": {
-      "after": null,
-      "before": []
-    },
-    "sonarjs/no-regex-spaces": {
-      "after": null,
-      "before": []
-    }
-  },
-  "disabledPresetRulesAtRoot": {
-    "sonarjs/no-empty-test-file": {
-      "after": null,
-      "before": "error"
-    }
-  },
+  "baseCommit": "8add24d7a12464ea32fcd5f51e7c517ce2f2875d",
+  "basePolicySha256": "59792a205053f5191ac1265b4a5500f34412f6fe0cdcff2f20bdad68011b4823",
+  "candidatePolicySha256": "00c48f476cbe310ccf2e0a605a71d954a3cb3378bb585a1234e44c5156215b92",
+  "declaredDefaults": {},
+  "disabledPresetRulesAtRoot": {},
   "other": {},
   "overrides": {
-    "added": [
-      {
-        "index": 3,
-        "value": {
-          "env": null,
-          "files": [
-            "**/*.{test,spec,cy}.{js,mjs,cjs,jsx,vue,ts,mts,cts,tsx}"
-          ],
-          "globals": null,
-          "plugins": null,
-          "rules": {
-            "sonarjs/no-empty-test-file": "allow"
-          }
-        }
-      }
-    ],
-    "removed": [
-      {
-        "index": 3,
-        "value": {
-          "env": null,
-          "files": [
-            "**/*.{test,spec,cy}.{js,mjs,cjs,jsx,vue,ts,mts,cts,tsx}"
-          ],
-          "globals": null,
-          "plugins": null,
-          "rules": {
-            "sonarjs/no-empty-test-file": "deny"
-          }
-        }
-      }
-    ],
+    "added": [],
+    "removed": [],
     "retained": [
       [
         0,
@@ -104,6 +38,10 @@
       [
         2,
         2
+      ],
+      [
+        3,
+        3
       ],
       [
         4,
@@ -452,29 +390,12 @@
       [
         90,
         90
+      ],
+      [
+        91,
+        91
       ]
     ]
   },
-  "rules": {
-    "sonarjs/comment-regex": {
-      "after": null,
-      "before": "deny"
-    },
-    "sonarjs/concise-regex": {
-      "after": null,
-      "before": "deny"
-    },
-    "sonarjs/no-invalid-regexp": {
-      "after": null,
-      "before": "deny"
-    },
-    "sonarjs/no-regex-spaces": {
-      "after": null,
-      "before": "deny"
-    },
-    "typescript/no-unsafe-class-instance-assignment": {
-      "after": "deny",
-      "before": null
-    }
-  }
+  "rules": {}
 }
