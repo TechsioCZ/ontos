@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 
 import { CatalogPagination } from "@/components/catalog-pagination";
 import { ProductGrid } from "@/components/product-grid";
@@ -6,7 +7,8 @@ import type { ProductGridItem } from "@/components/product-grid";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
 import { catalogPageNumber } from "@/lib/catalog-pagination";
-import { getDictionary } from "@/ontos/active-market";
+import { buildVariantSelectionHref } from "@/lib/product-variant-links";
+import { getDictionary, marketHref } from "@/ontos/active-market";
 import { getCatalogPage } from "@/ontos/catalog-server";
 import { placeholdersLast, toSearchGridItem } from "@/ontos/search-suggestions";
 import { readSearchVariantMatches } from "@/ontos/search-variants";
@@ -38,9 +40,15 @@ const SearchPage = async ({
     // Kai's placeholder group "AKCE" matches almost every query: keep it, but after real goods.
     const { toProductSummary } = listing.model;
     const products = placeholdersLast(listing.products);
-    // Listing cards carry no variant records: the page's variant groups are read in full to route each hit
-    // to its exact variant (one hit) or to the variant table filtered by the query (several hits).
     const matches = await readSearchVariantMatches(products, term);
+    // A single card on this page is not necessarily a unique match in the permitted catalog.
+    if (listing.total === 1 && products.length === 1) {
+      const [hit] = products;
+      const match = matches.get(hit.id);
+      if (match?.kind === "single" && match.variant.sku.trim() === term) {
+        redirect(await marketHref(buildVariantSelectionHref(hit.slug, [match.variant.id])));
+      }
+    }
     items = products.map((product) =>
       toSearchGridItem(toProductSummary(product), term, cs, matches.get(product.id)),
     );

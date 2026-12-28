@@ -5,6 +5,8 @@ import type { ReactNode } from "react";
 import { renderToReadableStream } from "react-dom/server.node";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
+import { getURLFromRedirectError } from "next/dist/client/components/redirect";
+import { isRedirectError } from "next/dist/client/components/redirect-error";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
 import CategoryPage from "@/app/kategorie/[slug]/page";
@@ -243,7 +245,39 @@ describe("OntOS category and search pages", () => {
     expect(listingQueries).toHaveLength(queriesBeforeEmpty);
     expect(network.requests).toHaveLength(readsBeforeEmpty);
   });
-  it("routes search hits to the exact variant or to the query-filtered variant table", async () => {
+  it("opens a confirmed exact SKU directly in its market, without selecting a suggestion", async () => {
+    const product = fixtureCatalog.getProductBySlug(
+      "matice-nytovaci-se-zapustnou-hlavou-an-1972-a2",
+    );
+    assert.ok(product);
+    const variant = product.detail.variants.find((item) => item.id === "item-9025");
+    assert.ok(variant);
+    const hit = {
+      ...ownerProduct(product),
+      searchMatch: { kind: "single", variant: ownerOffer(variant) },
+    };
+    answerListing = () => ({ ...listingPage(1), page: 1, products: [hit] });
+    const search = () => SearchPage({ searchParams: Promise.resolve({ q: ` ${variant.sku} ` }) });
+    await assert.rejects(
+      () => renderPage(search),
+      (error) =>
+        isRedirectError(error) &&
+        getURLFromRedirectError(error) ===
+          `/cs/produkt/${product.slug}?variantIds=item-9025#product-variants`,
+    );
+    // A one-card final page is not a unique result; use a different code for the second search.
+    const other = product.detail.variants.find((item) => item.sku !== variant.sku);
+    assert.ok(other);
+    answerListing = () => ({
+      ...listingPage(25),
+      products: [{ ...hit, searchMatch: { kind: "single", variant: ownerOffer(other) } }],
+    });
+    const document = await renderPage(() =>
+      SearchPage({ searchParams: Promise.resolve({ page: "2", q: other.sku }) }),
+    );
+    expect(document.querySelectorAll("article")).toHaveLength(1);
+  });
+  it("keeps the result cards for partial codes and multi-variant searches", async () => {
     const exact = fixtureCatalog.getProductBySlug("matice-nytovaci-se-zapustnou-hlavou-an-1972-a2");
     const shared = fixtureCatalog.getProductBySlug("dvojniply-typ-310-mat-1-4404");
     assert.ok(exact, "Exact-hit product fixture must exist");
@@ -269,7 +303,7 @@ describe("OntOS category and search pages", () => {
       assert.ok(card, "Search fixture must render a product card");
       return card;
     };
-    const exactCard = await renderSearchCard("10197200040300", exact, {
+    const exactCard = await renderSearchCard(variant.sku.slice(0, -1), exact, {
       kind: "single",
       variant: ownerOffer(variant),
     });
