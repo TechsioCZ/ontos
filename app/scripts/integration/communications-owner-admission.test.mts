@@ -42,7 +42,7 @@ import {
   AccessPrincipalKindSourceLive,
   AccessWorkloadBindingSourceLive,
   DecisionCheck,
-  LegalEntityCandidates,
+  LegalEntityCandidatesLive,
 } from '@app/core-runtime/access/enforcement';
 import {
   ActiveApplicationCompositionService,
@@ -332,7 +332,7 @@ const connectAs = Effect.fn('OwnerAdmission.connectAs')(function* connectAs(
 const accessPorts = Layer.mergeAll(
   AccessIntentLive.pipe(Layer.provide(TenantIntentLoaderLive)),
   Layer.succeed(AccessDecisionLog, { record: () => Effect.void, recordAll: () => Effect.void }),
-  Layer.succeed(LegalEntityCandidates, { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) }),
+  LegalEntityCandidatesLive,
   Layer.succeed(DecisionCheck, {
     checkBulk: () => Effect.die('The grant engine is not part of any decision in this suite'),
   }),
@@ -799,11 +799,14 @@ const world = Effect.gen(function* admissionWorld() {
 
   // Party's dedicated request role needs a redeemed assertion even to identify a refused caller.
   // Issue the relay's own API key without an acting module or a registered workload, freshly for each Read.
-  const directPartyRelay = Effect.gen(function* directPartyRelay() {
+  const directPartyRelay = Effect.fn('L2.directPartyRelay')(function* directPartyRelay(
+    scope: { readonly legalEntityId?: string } = {},
+  ) {
     const issued = yield* issueGatewayContextAssertion({
       audience: PARTY_APP,
       compositionRevision: snapshot.composition.revision,
       principal: {
+        ...scope,
         authBindingId: handoffRelayKey,
         authContextRef: 'better-auth-api-key:l2-handoff-relay-key',
         authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
@@ -814,6 +817,7 @@ const world = Effect.gen(function* admissionWorld() {
     }).pipe(Effect.provide(signer));
     const principal = yield* received(PARTY_APP, issued.token);
     expect(readVerifiedGatewayScopeAssertion(principal)?.audience).toBe(PARTY_APP);
+    expect(principal.legalEntityId).toBe(scope.legalEntityId);
     expect(readVerifiedGatewayActor(principal)).toBeUndefined();
     expect(readVerifiedGatewayWorkload(principal)).toBeUndefined();
     return principal;
@@ -1995,7 +1999,12 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
           },
           revision: 1,
         });
-        expect(yield* refusalTagOf(readParty(yield* w.directPartyRelay, partyInput))).toMatch(OWNER_REFUSAL);
+        expect(
+          yield* readParty(yield* w.directPartyRelay(), partyInput).pipe(Effect.asVoid, Effect.flip),
+        ).toMatchObject({
+          code: 'read_permission_denied',
+          reason: 'Only the registered invitation owner workload may read an original Contact Point address',
+        });
         // another Customer Context Read's assertion, asked for a Portal Auth message, carries no original-address call
         const otherIncoming = yield* w.handoffAsk('assessment', w.claimed.prepare);
         yield* refusedByShell(
@@ -2018,7 +2027,13 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
             tenantId: w.tenantId,
           },
         });
-        expect(yield* refusalTagOf(readLink(yield* w.directPartyRelay, linkInput))).toMatch(OWNER_REFUSAL);
+        // The relay can select this company and holds the key. Only Party's caller check should refuse it.
+        expect(
+          yield* readLink(yield* w.directPartyRelay(inCompany), linkInput).pipe(Effect.asVoid, Effect.flip),
+        ).toMatchObject({
+          code: 'read_permission_denied',
+          reason: 'Only Customer Context may ask whether a Contact Point belongs to a Counterparty',
+        });
 
         // N1: the person leaves the company after the invitation was created, and nothing is released
         const leave = (leaves: boolean) =>
