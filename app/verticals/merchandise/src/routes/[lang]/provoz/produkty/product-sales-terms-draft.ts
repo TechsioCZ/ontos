@@ -5,6 +5,7 @@ import type { ProductRecord } from '../../../../../shared/apis/records.ts';
 import { moneyInputText } from '../../../../form-number.ts';
 import {
   firstOrderableQuantity,
+  isQuantityMultipleOf,
   normalizeQuantity,
   orderQuantityStep,
 } from '@app/merchandise-storefront-contracts/order-quantity';
@@ -160,7 +161,7 @@ export const nextTierKey = (tiers: readonly TierDraft[]): number => {
 
 /** Why a minimum whose order rule the ERP owns (`sourceOrderMultiple`) is shown but cannot be edited here. */
 export const erpOrderMultipleHelp =
-  'Určuje ERP (Abra, nedělitelné množství): objednat lze jen násobky tohoto množství. Změňte ho v ERP.';
+  'Minimální odběr a odběrový krok určuje ABRA. Každý údaj lze změnit samostatně v ABŘE.';
 
 /** Why a pack the ERP owns (`sourcePackaging`) is shown but cannot be edited here. */
 export const erpPackageHelp = 'Velikost balení určuje ERP (Abra). Změňte ji v ERP.';
@@ -178,14 +179,14 @@ export const orderModeLockedOf = (product: Pick<ProductRecord, 'sourceOrderMulti
 
 /** The order rule fields of a variant draft: the ERP's fixed rule locks the mode, as it does for a product. */
 export interface VariantOrderRuleDraft {
-  readonly minimumFromErp?: boolean | undefined;
   readonly orderQuantityMode?: OrderQuantityMode | undefined;
   readonly packageFromErp?: boolean | undefined;
+  readonly sourceOrderMultiple?: number | undefined;
 }
 
 /** Whether a variant's mode is shown, never edited: the ERP's multiple or pack fixes it. */
 export const variantOrderModeLockedOf = (draft: VariantOrderRuleDraft): boolean =>
-  draft.minimumFromErp === true || draft.packageFromErp === true;
+  draft.sourceOrderMultiple !== undefined || draft.packageFromErp === true;
 
 /**
  * The mode a variant saves: the staff choice, or the mode the row stores when the ERP fixes it (the server recomputes an
@@ -198,6 +199,8 @@ export const variantOrderModeOf = (
 
 const shownText = (value: number): string => normalizeQuantity(value).toString().replace('.', ',');
 
+export const erpStepLabel = (step: number, unit: string) => `Násobky kroku ${shownText(step)} ${unit.trim()}`.trim();
+
 /**
  * The order rule as the shopper meets it, e.g. "Zákazník může objednat 10, 20, 30 … ks"; null without a minimum. Only the
  * storefront's own rule ({@link orderQuantityStep}, {@link firstOrderableQuantity}) decides the numbers shown.
@@ -206,6 +209,7 @@ export const orderRulePreview = (rule: {
   readonly minimum: number | null;
   readonly mode: OrderQuantityMode;
   readonly packageQuantity: number | null;
+  readonly sourceOrderMultiple?: number | undefined;
   readonly unit: string;
 }): string | null => {
   if (rule.minimum === null) {
@@ -215,6 +219,7 @@ export const orderRulePreview = (rule: {
     minimumQuantity: rule.minimum,
     orderQuantityMode: rule.mode,
     packageQuantity: rule.packageQuantity ?? undefined,
+    sourceOrderMultiple: rule.sourceOrderMultiple,
   };
   const unit = rule.unit.trim() === '' ? '' : ` ${rule.unit.trim()}`;
   const step = orderQuantityStep(quantity);
@@ -223,7 +228,15 @@ export const orderRulePreview = (rule: {
   }
   const first = firstOrderableQuantity(quantity);
   const shown = [0, 1, 2].map((index) => shownText(first + index * step));
-  return `Zákazník může objednat ${shown.join(', ')} …${unit}`;
+  const preview = `Zákazník může objednat ${shown.join(', ')} …${unit}`;
+  if (
+    rule.sourceOrderMultiple !== undefined &&
+    rule.packageQuantity !== null &&
+    !isQuantityMultipleOf(rule.packageQuantity, step)
+  ) {
+    return `${preview}. Ke kontrole: balení ${shownText(rule.packageQuantity)}${unit} není násobkem kroku ${shownText(step)}${unit}.`;
+  }
+  return preview;
 };
 
 /** The sales terms of one product as its draft holds them. */

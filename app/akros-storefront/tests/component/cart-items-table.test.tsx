@@ -99,7 +99,11 @@ describe("checkout cart quantity", () => {
     );
     const input = await screen.findByRole<HTMLInputElement>("spinbutton");
     expect(input.value).toBe("401");
-    expect(screen.getByText(/400 ks skladem.*1 ks na objednání/iu)).toBeTruthy();
+    expect(
+      screen
+        .getByText(/400 ks skladem.*1 ks na objednání/iu)
+        .closest('[data-sf-line-state="backorder"]'),
+    ).not.toBeNull();
     await user.click(quantityButton("decrement"));
     await waitFor(() => expect(storedQuantity()).toBe(400));
     expect(screen.queryByText(/na objednání/iu)).toBeNull();

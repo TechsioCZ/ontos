@@ -198,8 +198,7 @@ export const ProductVariantSchema = Schema.Struct({
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
   /**
    * Server-owned: the order multiple the ERP sets through Symmy (Abra's indivisible quantity; absent when it holds
-   * none). While present the ERP owns the order rule: `minimumQuantity` equals it and is the step (`MINIMUM_MULTIPLE`),
-   * and a staff edit keeps both. A value a client sends is ignored.
+   * none). The ERP owns this zero-based step and the separate minimum. Staff edits keep both; client values are ignored.
    */
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
   /** ABRA storecards.discountsexcluded. Only an explicit false allows dealer discounts. */
@@ -424,8 +423,7 @@ export const ProductSchema = Schema.Struct({
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
   /**
    * Server-owned: the order multiple the ERP sets through Symmy for a product sold without variants (Abra's indivisible
-   * quantity; absent when it holds none). While present the ERP owns the order rule: `minimumQuantity` equals it and is
-   * the step (`MINIMUM_MULTIPLE`), and a staff edit keeps both. Only UpsertSourceProduct writes it.
+   * quantity). The ERP owns this zero-based step and the separate minimum. Only UpsertSourceProduct writes them.
    */
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
   /** ABRA storecards.discountsexcluded. Only an explicit false allows dealer discounts. */

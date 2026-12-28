@@ -281,6 +281,81 @@ it.effect('each variant of a product with several keeps its own ERP tiers throug
   }),
 );
 
+const akrosTiered = {
+  ...sourceVariant,
+  discountsExcluded: false,
+  minimumQuantity: 1,
+  orderMultiple: 1,
+  priceNetMinor: 200,
+  priceTiers: [
+    { minimumQuantity: 100, priceNetMinor: 150 },
+    { minimumQuantity: 500, priceNetMinor: 110 },
+  ],
+  stockOnHand: 500,
+};
+
+it.effect(
+  'prices every piece across both AKROS breaks, including the backorder, with VAT rounded on the whole line',
+  () =>
+    Effect.gen(function* akrosBoundaries() {
+      const imported = yield* apply(empty, { ...source, variants: [akrosTiered] }, 'import');
+      for (const [quantity, unitNet, gross] of [
+        [99, 200, 23_958],
+        [100, 150, 18_150],
+        [101, 150, 18_332],
+        [450, 150, 81_675],
+        [499, 150, 90_569],
+        [500, 110, 66_550],
+        [501, 110, 66_683],
+      ] as const) {
+        const command = {
+          ...order(quantity, unitNet, `akros-qty-${String(quantity)}`),
+          shippingMethod: 'OSOBNI_ODBER',
+        };
+        const result = yield* evolveMerchandiseState(
+          imported.state,
+          Schema.decodeUnknownSync(MerchandiseCommandSchema)(command),
+          { actor, akrosStorefront: true, now, resourceId: 'akros-quantity-order', tax: TEST_TAX },
+        );
+        expect(result.storefrontOrder).toMatchObject({ outcome: 'PLACED', totalMinor: gross });
+        expect(result.state.orders[0]?.lines).toMatchObject([{ quantity, unitPriceMinor: unitNet }]);
+        expect(result.state.movements).toEqual(imported.state.movements);
+      }
+    }),
+);
+
+it.effect('applies one eligible percentage after an AKROS break or an explicitly assigned best price', () =>
+  Effect.gen(function* akrosCustomerDiscount() {
+    const imported = yield* apply(empty, { ...source, variants: [akrosTiered] }, 'import');
+    const assigned = {
+      catalogVariantId: sourceVariant.catalogVariantId,
+      netMinor: 110,
+      priceGroupId: 'erp-best-price',
+    };
+    for (const [quantity, gross] of [
+      [500, 59_895],
+      [100, 11_979],
+    ] as const) {
+      const line = { dealerDiscountBps: 1000, expectedUnitPriceMinor: 99, productId, quantity };
+      const request = {
+        ...order(quantity, 99, `customer-${String(quantity)}`),
+        customerAccountId: 'test-customer',
+        lines: [quantity === 100 ? { ...line, customerGroupPrice: assigned } : line],
+        shippingMethod: 'OSOBNI_ODBER',
+      };
+      const result = yield* evolveMerchandiseState(
+        imported.state,
+        Schema.decodeUnknownSync(MerchandiseCommandSchema)(request),
+        { actor, akrosStorefront: true, now, resourceId: 'akros-customer-price', tax: TEST_TAX },
+      );
+      expect(result.storefrontOrder).toMatchObject({ outcome: 'PLACED', totalMinor: gross });
+      expect(result.state.orders[0]?.lines).toMatchObject([
+        { dealerDiscount: { baseNetMinor: 110, bps: 1000 }, quantity, unitPriceMinor: 99 },
+      ]);
+    }
+  }),
+);
+
 it.effect(
   'AKROS enforces the discounted goods minimum before and after the recap, independently of VAT, freight and COD',
   () =>

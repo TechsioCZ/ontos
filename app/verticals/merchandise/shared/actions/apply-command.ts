@@ -641,11 +641,12 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
       localized: Schema.optionalKey(SourceLocalizedVariantNamesSchema),
       name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100))),
       /**
-       * The ERP's order multiple (Abra's indivisible quantity): a line must be a multiple of it and it is the minimum.
+       * The ERP's order multiple (Abra's indivisible quantity) is a step from zero, independent of the minimum.
        * The ERP then owns the variant's order rule (`sourceOrderMultiple`). `null`: the ERP holds none, so no step is
        * forced; a rule the ERP set goes and one staff set stays. Left out, the stored rule stays.
        */
       discountsExcluded: Schema.optionalKey(Schema.Boolean),
+      minimumQuantity: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
       orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
       /**
        * The ERP's pieces per pack, sold as whole packs beside loose pieces (in whole steps, of the multiple or of 1); the
