@@ -10,7 +10,8 @@ import { FormInput } from "@/components/form-controls";
 import { AccountShell } from "@/components/account-shell";
 import { CustomerAddressBook } from "./customer-address-book";
 import type { CustomerAddressBookInitial } from "./customer-address-book";
-import { CustomerNewsletterConsentForm } from "./customer-newsletter-consent";
+import { CustomerConsents } from "./customer-consents";
+import type { CustomerConsentsInitial } from "./customer-consents";
 import { PasswordChange } from "./password-change";
 import { requestPasswordChange } from "./password-change-request";
 import type { CustomerAccount } from "@/ontos/account";
@@ -28,10 +29,12 @@ const isSavedProfileResponse = Schema.is(
 export const AccountProfilePage = ({
   account,
   initialAddressBook,
+  initialConsents,
   profile,
 }: {
   account: CustomerAccount;
   initialAddressBook?: CustomerAddressBookInitial;
+  initialConsents?: CustomerConsentsInitial;
   profile: CustomerProfile;
 }) => {
   const router = useRouter();
@@ -192,7 +195,7 @@ export const AccountProfilePage = ({
         <PasswordChange changePassword={requestPasswordChange} />
       </section>
       <CustomerAddressBook initial={initialAddressBook ?? { state: "unavailable" }} />
-      <CustomerNewsletterConsentForm />
+      <CustomerConsents initial={initialConsents ?? { state: "unavailable" }} />
     </AccountShell>
   );
 };

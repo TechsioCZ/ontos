@@ -1,4 +1,5 @@
 import type { Dictionary } from "./index";
+import type { RetailConsentChannel } from "@/ontos/retail-consent-model";
 import type {
   CompanyInvitationDeliveryState,
   CompanyInvitationState,
@@ -178,6 +179,37 @@ export const sk: Dictionary = {
       title: "Firemný účet",
       yourPermissions: "Vaše oprávnenia",
     },
+    consents: {
+      agreement: (channel: RetailConsentChannel) => {
+        const labels = {
+          EMAIL: "Súhlasím so zasielaním noviniek a obchodných ponúk e-mailom",
+          PHONE: "Súhlasím s telefónnymi obchodnými oznámeniami",
+          PUSH: "Súhlasím so zasielaním push notifikácií",
+          SMS: "Súhlasím so zasielaním noviniek a obchodných ponúk SMS",
+        };
+        return labels[channel];
+      },
+      changed: "Súhlas sa medzitým zmenil. Načítali sme aktuálny stav, skúste to prosím znova.",
+      channel: { EMAIL: "E-mail", PHONE: "Telefón", PUSH: "Push notifikácie", SMS: "SMS" },
+      description: "Prehľad vašich súhlasov a ich správa.",
+      empty: "Zatiaľ nemáte žiadne súhlasy na nastavenie.",
+      failure: "Zmenu súhlasu sa nepodarilo uložiť. Skúste to prosím znova.",
+      loadFailed: "Súhlasy sa teraz nepodarilo načítať z OntOS.",
+      loading: "Načítavam súhlasy…",
+      noticeLabel: "Znenie súhlasu",
+      retry: retryLabel,
+      saved: "Súhlas bol uložený.",
+      state: {
+        GIVEN: "Súhlas udelený",
+        NOT_GIVEN: "Bez rozhodnutia",
+        UNRESOLVED: "Stav vyžaduje riešenie",
+        WITHDRAWN: "Súhlas odvolaný",
+      },
+      title: "Súhlasy",
+      withdraw: "Odvolať súhlas",
+      withdrawn: "Súhlas bol odvolaný.",
+    },
+
     invoices: {
       empty: "Zatiaľ nemáte žiadne faktúry.",
       newer: "Novšie faktúry",
@@ -1509,6 +1541,15 @@ export const sk: Dictionary = {
       saveFailed: "Zmenu súhlasu nemožno potvrdiť. Načítajte aktuálny stav z OntOS znova.",
       signIn: "Na správu newslettera sa prosím prihláste.",
       unconfirmed: "OntOS teraz nemôže potvrdiť stav súhlasu. Skúste načítať aktuálny stav znova.",
+    },
+    consents: {
+      changed: "Súhlas sa medzitým zmenil. Načítali sme aktuálny stav, skúste to prosím znova.",
+      invalid: "Skontrolujte zadané údaje súhlasu.",
+      loadFailed: "Súhlasy sa teraz nepodarilo načítať z OntOS.",
+      rateLimited: "Príliš veľa požiadaviek. Skúste to prosím neskôr.",
+      refused: "Túto zmenu súhlasu nemáte oprávnenie vykonať.",
+      saveFailed: "Zmenu súhlasu sa nepodarilo uložiť.",
+      signIn: "Na správu súhlasov sa prosím prihláste.",
     },
     inquiry: {
       formUnavailable: (email: string, phone?: string) => {

@@ -1,4 +1,5 @@
 import type { Dictionary } from "./index";
+import type { RetailConsentChannel } from "@/ontos/retail-consent-model";
 import type {
   CompanyInvitationDeliveryState,
   CompanyInvitationState,
@@ -179,6 +180,38 @@ export const en: Dictionary = {
       title: "Company account",
       yourPermissions: "Your permissions",
     },
+    consents: {
+      agreement: (channel: RetailConsentChannel) => {
+        const labels = {
+          EMAIL: "I agree to receiving news and offers by e-mail",
+          PHONE: "I agree to receiving marketing calls",
+          PUSH: "I agree to receiving push notifications",
+          SMS: "I agree to receiving news and offers by SMS",
+        };
+        return labels[channel];
+      },
+      changed:
+        "The consent changed in the meantime. We reloaded the current state, please try again.",
+      channel: { EMAIL: "E-mail", PHONE: "Phone", PUSH: "Push notifications", SMS: "SMS" },
+      description: "An overview of your consents and their management.",
+      empty: "You have no consents to manage yet.",
+      failure: "The consent change could not be saved. Please try again.",
+      loadFailed: "Your consents could not be loaded from OntOS right now.",
+      loading: "Loading consents…",
+      noticeLabel: "Consent wording",
+      retry: "Try again",
+      saved: "The consent was saved.",
+      state: {
+        GIVEN: "Consent given",
+        NOT_GIVEN: "Undecided",
+        UNRESOLVED: "Needs resolution",
+        WITHDRAWN: "Consent withdrawn",
+      },
+      title: "Consents",
+      withdraw: "Withdraw consent",
+      withdrawn: "The consent was withdrawn.",
+    },
+
     invoices: {
       empty: "You have no invoices yet.",
       newer: "Newer invoices",
@@ -1517,6 +1550,16 @@ export const en: Dictionary = {
       signIn: "Please sign in to manage the newsletter.",
       unconfirmed:
         "OntOS cannot confirm the consent status right now. Try loading the current status again.",
+    },
+    consents: {
+      changed:
+        "The consent changed in the meantime. We reloaded the current state, please try again.",
+      invalid: "Check the consent details.",
+      loadFailed: "Your consents could not be loaded from OntOS right now.",
+      rateLimited: "Too many requests. Please try again later.",
+      refused: "You are not allowed to make this consent change.",
+      saveFailed: "The consent change could not be saved.",
+      signIn: "Please sign in to manage your consents.",
     },
     inquiry: {
       formUnavailable: (email: string, phone?: string) => {

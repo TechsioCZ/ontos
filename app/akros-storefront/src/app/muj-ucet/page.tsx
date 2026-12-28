@@ -14,7 +14,8 @@ import {
   readCompanyProfile,
 } from "@/ontos/company-account";
 import { readCustomerProfile } from "@/ontos/customer-profile";
-import { getDictionary } from "@/ontos/active-market";
+import { readCustomerRetailConsents } from "@/ontos/retail-consents";
+import { getActiveMarket, getDictionary } from "@/ontos/active-market";
 
 export const generateMetadata = async (): Promise<Metadata> => {
   const { account } = await getDictionary();
@@ -99,13 +100,17 @@ const AccountPage = async ({
     );
   }
   // The owner reads authenticate this request independently; render only after admission succeeds.
-  const [account, result, initialAddressBook] = await Promise.all([
+  const { locale } = await getActiveMarket();
+  const [account, result, initialAddressBook, initialConsents] = await Promise.all([
     requireCustomerAccount(),
     readCustomerProfile()
       .then(({ profile }) => ({ profile, state: "ready" }) as const)
       .catch(() => ({ state: "unavailable" }) as const),
     readCustomerAddressBook()
       .then((book) => ({ book, state: "ready" }) as const)
+      .catch(() => ({ state: "unavailable" }) as const),
+    readCustomerRetailConsents(locale)
+      .then((consents) => ({ consents, state: "ready" }) as const)
       .catch(() => ({ state: "unavailable" }) as const),
   ]);
   if (result.state === "unavailable") {
@@ -125,6 +130,7 @@ const AccountPage = async ({
     <AccountProfilePage
       account={account}
       initialAddressBook={initialAddressBook}
+      initialConsents={initialConsents}
       profile={result.profile}
     />
   );
