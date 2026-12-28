@@ -473,6 +473,24 @@ it.live(
         });
         expect(priceDecimalValuesEqual(amountOf(publicPrice), '120.5')).toBe(true);
         expect(tiersOf(publicPrice)).toEqual({ current: true, tiers: [] });
+        // A full import page can be mostly misses. Distinguish another basis of the same SKU, but not another
+        // spelling of the same decimal: the lookup index must narrow the candidates exactly as numeric equality does.
+        const missingIds = yield* withCrypto(Effect.all(Array.from({ length: 98 }, () => nextId)));
+        const pricedItem = itemOf(ids, variants.priced);
+        const fullRequest = yield* Schema.decodeEffect(CatalogPagePricesRequestSchema)({
+          ...request,
+          items: [
+            ...missingIds.map((id) => itemOf(ids, id)),
+            { ...pricedItem, unitBasis: { quantity: '10', unitRef } },
+            { ...pricedItem, unitBasis: { quantity: '1.000000000', unitRef } },
+          ],
+        });
+        const full = yield* pricedPage(yield* withCrypto(readPage(ids, runtime, companyA, fullRequest)));
+        expect(full.prices).toHaveLength(100);
+        expect(full.prices.slice(0, 99).map(answerOf)).toEqual(
+          Array.from({ length: 99 }, () => ({ kind: 'NO_APPLICABLE_PRICE', retryable: false })),
+        );
+        expect(answerOf(yield* nth(full.prices, 99))).toEqual(answerOf(publicPrice));
         // Company B's price of this variant is not visible to company A, and nothing is guessed in its place.
         expect(answerOf(yield* nth(page.prices, 1))).toEqual({ kind: 'NO_APPLICABLE_PRICE', retryable: false });
         // A Price whose period ended before the instant no longer applies.

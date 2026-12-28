@@ -565,6 +565,7 @@ export const PRICING_RUNTIME_ROUTINE_SIGNATURES = [
   'pricing.lookup_exact_current_price_v2(uuid,uuid,jsonb)',
   'pricing.fee_id_for_identity_v1(uuid,uuid,jsonb)',
   'pricing.fee_identity_json_v1(uuid,uuid,uuid)',
+  'pricing.price_identity_hash_v1(jsonb,text,text,text,jsonb,numeric,jsonb)',
   'pricing.price_source_provenance_json_v1(uuid,uuid,uuid,uuid)',
   'pricing.price_schedule_acknowledgement_v1(uuid,uuid,uuid,uuid,integer,uuid,timestamptz,text,numeric,text,uuid)',
   'pricing.quantity_tier_id_for_identity_v1(uuid,uuid,jsonb)',
