@@ -1991,6 +1991,10 @@ export const commercialSkuAssignmentRevisions = catalogSchema.table.withRLS(
     packageDefinitionId: uuid('package_definition_id'),
     state: text('state').notNull(),
     changeKind: text('change_kind').notNull(),
+    // Only an explicit, evidenced source correction continues an existing shop item. The link survives later renames.
+    previousSourceProductId: uuid('previous_source_product_id'),
+    previousSourceVariantId: uuid('previous_source_variant_id'),
+    sourceRootProductId: uuid('source_root_product_id'),
     reason: text('reason').notNull(),
     evidenceRefs: text('evidence_refs').array().notNull(),
     effectiveAt: timestamp('effective_at', { withTimezone: true }).notNull(),
@@ -2001,6 +2005,29 @@ export const commercialSkuAssignmentRevisions = catalogSchema.table.withRLS(
   (table) => [
     // Every SKU assignment first looks for its own invocation; the unique key orders by code before it.
     index('catalog_sku_assignment_revisions_invocation_idx').on(table.tenantId, table.actionInvocationId),
+    uniqueIndex('catalog_sku_source_successor_uk')
+      .on(table.tenantId, table.previousSourceVariantId)
+      .where(sql`${table.previousSourceVariantId} is not null`),
+    uniqueIndex('catalog_sku_source_predecessor_uk')
+      .on(table.tenantId, table.variantId)
+      .where(sql`${table.previousSourceVariantId} is not null`),
+    foreignKey({
+      columns: [table.tenantId, table.previousSourceProductId, table.previousSourceVariantId],
+      foreignColumns: [productVariants.tenantId, productVariants.productId, productVariants.variantId],
+      name: 'catalog_sku_previous_source_variant_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.sourceRootProductId],
+      foreignColumns: [products.tenantId, products.productId],
+      name: 'catalog_sku_source_root_product_fk',
+    }).onDelete('restrict'),
+    check(
+      'catalog_sku_source_continuation_ck',
+      sql`(${table.previousSourceProductId} is null and ${table.previousSourceVariantId} is null and ${table.sourceRootProductId} is null)
+        or (${table.changeKind} = 'CORRECT' and ${table.packageDefinitionId} is null and ${table.previousSourceProductId} is not null
+          and ${table.previousSourceVariantId} is not null and ${table.sourceRootProductId} is not null
+          and ${table.previousSourceProductId} <> ${table.productId} and ${table.sourceRootProductId} <> ${table.productId})`,
+    ),
     index('catalog_commercial_sku_assignment_revisions_edge_idx').on(table.tenantId, table.effectiveAt),
     primaryKey({
       columns: [table.tenantId, table.normalizedCode, table.revision],

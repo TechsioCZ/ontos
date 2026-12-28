@@ -1,8 +1,22 @@
 import type { OperationalScope, ReadServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { and, asc, count, eq, getTableColumns, gt, ilike, inArray, isNull, or } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  eq,
+  getTableColumns,
+  gt,
+  ilike,
+  inArray,
+  isNotNull,
+  isNull,
+  notExists,
+  or,
+} from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { Effect, Schema, Struct } from 'effect';
 import { encode as encodeHex } from 'effect/encoding/Hex';
 
@@ -18,6 +32,7 @@ import { ProductPersistenceConflict } from '../../shared/domain/product-errors.t
 import {
   catalogResultSnapshots,
   catalogSourceCorrelations,
+  commercialSkuAssignmentRevisions as handover,
   commercialSkuReservations,
   productLocalizedFacts,
   products,
@@ -360,6 +375,17 @@ const skuVariant = and(
   eq(catalogSourceCorrelations.productId, commercialSkuReservations.productId),
   eq(catalogSourceCorrelations.variantId, commercialSkuReservations.variantId),
 );
+const predecessor = alias(catalogSourceCorrelations, 'previous_source');
+const sameSourcePredecessor = and(
+  eq(predecessor.tenantId, handover.tenantId),
+  eq(predecessor.productId, handover.previousSourceProductId),
+  eq(predecessor.variantId, handover.previousSourceVariantId),
+  eq(predecessor.entityKind, catalogSourceCorrelations.entityKind),
+  eq(predecessor.issuerId, catalogSourceCorrelations.issuerId),
+  eq(predecessor.recordNamespace, catalogSourceCorrelations.recordNamespace),
+  eq(predecessor.routeScope, catalogSourceCorrelations.routeScope),
+  eq(predecessor.actingPrincipalId, catalogSourceCorrelations.actingPrincipalId),
+);
 const currentSourceSku = (tenantId: string, input: CatalogSourceProductPageRequest, selection: SQL) =>
   and(
     eq(commercialSkuReservations.tenantId, tenantId),
@@ -378,6 +404,19 @@ const sourceProductsMatching = (
   input: CatalogSourceProductPageRequest,
 ) =>
   and(
+    // Keep the original creation receipts for audit and exact lookup, not as a second item in the current feed.
+    notExists(
+      transaction
+        .select({ previous: handover.previousSourceVariantId })
+        .from(handover)
+        .where(
+          and(
+            eq(handover.tenantId, catalogSourceCorrelations.tenantId),
+            eq(handover.previousSourceProductId, catalogSourceCorrelations.productId),
+            eq(handover.previousSourceVariantId, catalogSourceCorrelations.variantId),
+          ),
+        ),
+    ),
     eq(catalogSourceCorrelations.tenantId, tenantId),
     eq(catalogSourceCorrelations.issuerId, input.issuerId),
     eq(catalogSourceCorrelations.routeScope, input.routeScope),
@@ -488,11 +527,26 @@ export const catalogSourceProductPageForScope = (
         : transaction
             .select({
               code: commercialSkuReservations.displayCode,
+              previousProductId: predecessor.productId,
+              previousSku: handover.displayCode,
+              previousVariantId: predecessor.variantId,
               productId: commercialSkuReservations.productId,
+              rootProductId: handover.sourceRootProductId,
               variantId: commercialSkuReservations.variantId,
             })
             .from(commercialSkuReservations)
             .innerJoin(catalogSourceCorrelations, skuVariant)
+            // The approved link is to the Variant, not to its mutable SKU. Recheck the old record's source scope.
+            .leftJoin(
+              handover,
+              and(
+                eq(handover.tenantId, commercialSkuReservations.tenantId),
+                eq(handover.productId, commercialSkuReservations.productId),
+                eq(handover.variantId, commercialSkuReservations.variantId),
+                isNotNull(handover.previousSourceVariantId),
+              ),
+            )
+            .leftJoin(predecessor, sameSourcePredecessor)
             .where(
               currentSourceSku(scope.tenantId, input, inArray(commercialSkuReservations.productId, [...productIds])),
             )
@@ -500,8 +554,27 @@ export const catalogSourceProductPageForScope = (
               commercialSkuReservations.displayCode,
               commercialSkuReservations.productId,
               commercialSkuReservations.variantId,
+              predecessor.productId,
+              predecessor.variantId,
+              handover.displayCode,
+              handover.sourceRootProductId,
             )
-            .pipe(Effect.mapError(unavailable)),
+            .pipe(
+              Effect.mapError(unavailable),
+              Effect.map((rows) =>
+                rows.map(({ previousProductId, previousSku, previousVariantId, rootProductId, ...sku }) =>
+                  previousProductId !== null &&
+                  previousSku !== null &&
+                  previousVariantId !== null &&
+                  rootProductId !== null
+                    ? {
+                        ...sku,
+                        sourceContinuation: { previousProductId, previousSku, previousVariantId, rootProductId },
+                      }
+                    : sku,
+                ),
+              ),
+            ),
     // The current names of every Variant of the page's products in one read (the primary key leads with them).
     variantNames: (productIds: readonly string[]) =>
       productIds.length === 0

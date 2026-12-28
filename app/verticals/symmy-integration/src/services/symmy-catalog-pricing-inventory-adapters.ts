@@ -53,6 +53,7 @@ import {
   prepareDefinePriceOriginalRequestIdentity,
   prepareRevisePriceOriginalRequestIdentity,
 } from '@app/pricing/source-request-identity';
+import { AssignSkuActionConflictProblemSchema } from '@app/catalog/api/assign-sku-action';
 import { executeAssignSkuWithAuthorization } from '@app/catalog/api/assign-sku-action-client';
 import { executeAssignSkuRecoveryWithAuthorization } from '@app/catalog/api/assign-sku-recovery-client';
 import { executeBindInitialVariantSourceWithAuthorization } from '@app/catalog/api/bind-initial-variant-source-action-client';
@@ -3610,8 +3611,9 @@ const recoverCommandFailure = Effect.fn('SymmyOwnerAdapters.commandFailure')(fun
   }
   if (Schema.is(problemStatus)(error) && error.status === 409) {
     if (
-      Schema.is(SymmyCatalogPricingInventoryIntentSchema.members[16])(intent) &&
-      Schema.is(GovernVariantAxesActionConflictProblemSchema)(error)
+      (Schema.is(SymmyCatalogPricingInventoryIntentSchema.members[16])(intent) &&
+        Schema.is(GovernVariantAxesActionConflictProblemSchema)(error)) ||
+      (isVariantSku(intent) && Schema.is(AssignSkuActionConflictProblemSchema)(error))
     ) {
       yield* Effect.logInfo('Symmy native owner refusal', {
         code: error.code,

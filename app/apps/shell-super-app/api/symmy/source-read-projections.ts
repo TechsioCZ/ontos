@@ -223,6 +223,9 @@ export const projectSymmySourceProducts = Effect.fn('SymmyReadProjection.product
         if (variant.sku !== undefined) {
           Object.assign(projected, { sku: variant.sku });
         }
+        if (variant.sourceContinuation !== undefined) {
+          Object.assign(projected, { sourceContinuation: variant.sourceContinuation });
+        }
         return projected;
       }),
     })),

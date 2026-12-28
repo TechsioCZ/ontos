@@ -1,4 +1,6 @@
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from '@app/core-runtime';
+import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { NodeCrypto } from '@effect/platform-node';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { and, eq, sql } from 'drizzle-orm';
@@ -6,6 +8,7 @@ import { Effect, Match, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
+import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import {
   makeTestDatabaseFromClient,
   testDatabaseClients,
@@ -24,6 +27,8 @@ import {
   productVariants,
 } from '../../src/database/schema.ts';
 import type { CatalogTransaction } from '../../src/database/types.ts';
+import { catalogSourceProductPageForScope } from '../../src/persistence/catalog-source-correlation.ts';
+import { axisFreeCombinationKey } from '../../src/persistence/variant-current-basis.ts';
 import { SkuPersistenceUnavailable, skuPersistenceForScope } from '../../src/persistence/sku-persistence.ts';
 import type { SkuChangeOutcome, SkuLookupOutcome } from '../../src/persistence/sku-persistence.ts';
 import type { SkuTarget } from '../../shared/domain/commercial-code.ts';
@@ -88,6 +93,150 @@ const sku = (transaction: CatalogTransaction, tenantId: string) =>
     transaction,
     scopeFor(tenantId),
   );
+
+it.live('requires an evidenced same-route handover before a new ERP record can reuse a single-item SKU', () =>
+  Effect.scoped(
+    Effect.gen(function* confirmedReplacement() {
+      const tenantId = randomUUID();
+      const scope = scopeFor(tenantId);
+      const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
+      const admin = yield* makeTestDatabaseFromClient(adminClient, catalogRelations);
+      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
+      const route = { issuerId: 'company', mappingRevision: 'v1', recordNamespace: 'cards', routeScope: randomUUID() };
+      const item = (key: string, routeScope = route.routeScope) => ({
+        key,
+        productId: randomUUID(),
+        source: { ...route, recordId: `variant:variantId:${key}`, routeScope },
+        target: { kind: 'VARIANT' as const, tenantId, variantId: randomUUID() },
+      });
+      const original = item('ITEM-001-V1');
+      const replacement = item('CARD-42');
+      const other = item('CARD-43', randomUUID());
+      const next = item('CARD-44');
+      for (const { key, productId, source, target } of [original, replacement, other, next]) {
+        const created = { createdByActionInvocationId: randomUUID(), createdByPrincipalId: principalId };
+        yield* admin
+          .insert(products)
+          .values({ ...created, lifecycleState: 'ACTIVE', name: 'Same description', productId, tenantId });
+        yield* admin.insert(productVariantAxisEvents).values({
+          actingPrincipalId: principalId,
+          actionInvocationId: randomUUID(),
+          attributeDefinitionIds: [],
+          axisRevision: 1,
+          evidenceRefs: ['fixture:axes'],
+          productId,
+          reason: 'One item',
+          tenantId,
+        });
+        yield* admin.insert(productVariants).values({
+          ...created,
+          combinationAxisRevision: 1,
+          combinationKey: axisFreeCombinationKey(),
+          lifecycleState: 'ACTIVE',
+          productId,
+          tenantId,
+          variantId: target.variantId,
+        });
+        const binding = {
+          ...source,
+          actingPrincipalId: principalId,
+          actionInvocationId: created.createdByActionInvocationId,
+          intentFingerprint: 'a'.repeat(64),
+          productId,
+          tenantId,
+          variantId: target.variantId,
+        };
+        yield* admin.insert(catalogSourceCorrelations).values([
+          { ...binding, entityKind: 'PRODUCT', recordId: `product:erpId:${key}` },
+          { ...binding, entityKind: 'VARIANT' },
+        ]);
+      }
+      yield* runtime.transaction((transaction) =>
+        Effect.gen(function* confirmAndImportAgain() {
+          const scoped = yield* installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([]));
+          const owner = skuPersistenceForScope(scoped, scope);
+          const page = yield* catalogSourceProductPageForScope(scoped, scope);
+          const query = { ...route, limit: 10, offset: 0 };
+          const assign = (row: typeof original, code: string) =>
+            owner.assignFromSource(change(code, row.target), row.source);
+          const correct = (from: typeof original, to: typeof original, code: string) => ({
+            ...change(code, to.target),
+            expectedRevision: 1,
+            previousTarget: from.target,
+            sourceContinuation: { previousRecordId: from.source.recordId, recordId: to.source.recordId },
+          });
+          const code = 'ITEM-001';
+          expectTagged(yield* assign(original, code), 'applied');
+          expectTagged(yield* assign(replacement, code), 'conflict');
+          expectTagged(yield* owner.correct(correct(original, other, code)), 'conflict');
+          const approval = correct(original, replacement, code);
+          expectTagged(yield* owner.correct({ ...approval, expectedRevision: 2 }), 'stale');
+          expectTagged(
+            yield* owner.correct({
+              ...approval,
+              sourceContinuation: { ...approval.sourceContinuation, previousRecordId: 'wrong-card' },
+            }),
+            'conflict',
+          );
+          expectTagged(yield* owner.correct(approval), 'applied', { revision: 2 });
+          expectTagged(yield* owner.correct(approval), 'applied', { revision: 2 });
+          expectTagged(yield* assign(replacement, code), 'unchanged', { revision: 2 });
+          expectTagged(yield* assign(original, 'LATE-CODE'), 'conflict');
+          expectTagged(yield* assign(other, code), 'conflict');
+          expect(yield* page.count(query)).toBe(2);
+          expect((yield* page.rows(query)).map((row) => row.productId)).toEqual([
+            replacement.productId,
+            next.productId,
+          ]);
+          const skus = () => page.variantSkus(query, [original.productId, replacement.productId, next.productId]);
+          const proof = {
+            previousProductId: original.productId,
+            previousSku: code,
+            previousVariantId: original.target.variantId,
+            rootProductId: original.productId,
+          };
+          expect(yield* skus()).toEqual([
+            {
+              code,
+              productId: replacement.productId,
+              sourceContinuation: proof,
+              variantId: replacement.target.variantId,
+            },
+          ]);
+          expectTagged(yield* assign(replacement, 'RENAMED'), 'applied');
+          expect(yield* skus()).toMatchObject([{ code: 'RENAMED', sourceContinuation: proof }]);
+          expectTagged(yield* assign(next, 'OTHER-CURRENT'), 'applied');
+          const transition = correct(replacement, next, 'RENAMED');
+          expectTagged(yield* owner.correct(transition), 'conflict');
+          const retain = (expectedRevision: number) => ({
+            ...transition,
+            sourceContinuation: {
+              ...transition.sourceContinuation,
+              keepTargetSku: { code: 'OTHER-CURRENT', expectedRevision },
+            },
+          });
+          expectTagged(yield* owner.correct(retain(2)), 'conflict');
+          expectTagged(yield* owner.correct(retain(1)), 'applied');
+          expectTagged(yield* assign(next, 'OTHER-CURRENT'), 'unchanged');
+          expectTagged(yield* assign(next, 'RENAMED'), 'conflict');
+          expect(yield* skus()).toEqual([
+            {
+              code: 'OTHER-CURRENT',
+              productId: next.productId,
+              sourceContinuation: {
+                previousProductId: replacement.productId,
+                previousSku: 'RENAMED',
+                previousVariantId: replacement.target.variantId,
+                rootProductId: original.productId,
+              },
+              variantId: next.target.variantId,
+            },
+          ]);
+        }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
+      );
+    }),
+  ),
+);
 
 it.live('enforces tenant-wide normalized Current and historical SKU reservations in PostgreSQL', () =>
   Effect.scoped(

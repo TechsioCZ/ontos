@@ -163,6 +163,7 @@ it('exposes only the governed Pricing routine signatures to the runtime role', (
       'pricing.lookup_exact_current_price_v2(uuid,uuid,jsonb)',
       'pricing.fee_id_for_identity_v1(uuid,uuid,jsonb)',
       'pricing.fee_identity_json_v1(uuid,uuid,uuid)',
+      'pricing.price_identity_hash_v1(jsonb,text,text,text,jsonb,numeric,jsonb)',
       'pricing.price_source_provenance_json_v1(uuid,uuid,uuid,uuid)',
       'pricing.quantity_tier_id_for_identity_v1(uuid,uuid,jsonb)',
       'pricing.quantity_tier_identity_json_v1(uuid,uuid,uuid)',
@@ -190,7 +191,7 @@ it('exposes only the governed Pricing routine signatures to the runtime role', (
       'pricing.end_external_price_source_policy_v1(uuid,uuid,jsonb)',
     ]),
   );
-  expect(PRICING_RUNTIME_ROUTINE_SIGNATURES).toHaveLength(97);
+  expect(PRICING_RUNTIME_ROUTINE_SIGNATURES).toHaveLength(98);
   const signatures = PRICING_RUNTIME_ROUTINE_SIGNATURES.map(normalizedRoutine);
   expect(new Set(signatures).size).toBe(signatures.length);
   for (const helper of [

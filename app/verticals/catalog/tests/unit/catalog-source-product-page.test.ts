@@ -114,7 +114,17 @@ it.effect('queries only Current loose-Variant assignments under the exact tenant
         source.recordNamespace,
       ]);
       queries += 1;
-      return Effect.succeed([{ code: 'EXACT-SKU', productId, variantId }]);
+      return Effect.succeed([
+        {
+          code: 'EXACT-SKU',
+          previousProductId: null,
+          previousSku: null,
+          previousVariantId: null,
+          productId,
+          rootProductId: null,
+          variantId,
+        },
+      ]);
     });
     const result = yield* database.transaction((transaction) =>
       installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
