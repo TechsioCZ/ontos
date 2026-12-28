@@ -13,6 +13,9 @@ import { localizeHref, stripLocale } from "./market-locale";
 
 /** Serializable market summary for the browser (no owner refs, no credentials). */
 export interface ClientMarket {
+  /** Rendering policy set by the storefront server, never read from a saved cart. */
+  backorders?: boolean;
+  business?: boolean;
   configured: boolean;
   /** Countries the market's orders may be billed and delivered to (market catalog COUNTRY jurisdictions). */
   countries: readonly string[];
@@ -72,6 +75,7 @@ export const MarketProvider = ({
 };
 
 export const useMarket = () => useContext(MarketContext)?.market;
+export const useBackorders = () => useMarket()?.backorders === true;
 /** Countries the market's orders may be billed and delivered to. */
 export const useMarketCountries = () => useContext(MarketContext)?.market.countries ?? [];
 /** UI chrome strings of the market locale. */

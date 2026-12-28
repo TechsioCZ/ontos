@@ -737,6 +737,15 @@ describe("real order boundary", () => {
       );
     },
   );
+  it("rejects a stale recap below the minimum instead of returning a payment redirect", async () => {
+    ownerRefusal = [{ code: "MINIMUM_QUANTITY" }];
+    const response = await submit("Company", "PPL");
+    expect(response.status).toBe(409);
+    expect(await response.clone().json()).toMatchObject({
+      issues: [{ code: "MINIMUM_ORDER_VALUE" }],
+    });
+    await expect(readOrderResponse(response)).rejects.toThrow(/50.*bez DPH/u);
+  });
   it("maps a missing VAT registration to the DIČ field, not a missing product", async () => {
     ownerRefusal = [{ code: "NOT_FOUND", field: "billingCompany.dic" }];
     const response = await submit("Company", "PPL", { vatId: "CZ01234567" });

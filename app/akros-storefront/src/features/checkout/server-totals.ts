@@ -1,6 +1,7 @@
 "use client";
 import { getCartSubtotal } from "@/features/cart/cart-state";
 import { useCartQuote } from "@/ontos/cart-revalidation";
+import { hasVerifiedPrices } from "@/ontos/cart-quote";
 import type { Quote } from "@/ontos/cart-quote";
 import { useDictionary } from "@/ontos/market-context";
 import type { CheckoutTotals } from "@/features/checkout/checkout-state";
@@ -13,9 +14,9 @@ import type { CheckoutTotals } from "@/features/checkout/checkout-state";
  */
 export type ServerTotalsStatus = "ready" | "updating" | "checking" | "unavailable";
 
-/** The totals of a quote the owner accepted as it is (orderable, no changed price), else none. */
+/** The totals of a quote the owner priced, including a basket below the order minimum, else none. */
 const acceptedTotals = (quote: Quote | null) =>
-  quote?.canCheckout === true && !quote.priceChanged ? (quote.totals ?? null) : null;
+  quote !== null && hasVerifiedPrices(quote) ? (quote.totals ?? null) : null;
 
 /** Amounts may be shown: confirmed, or the last confirmed ones while the next quote is on its way. */
 export const showsAmounts = (status: ServerTotalsStatus) =>

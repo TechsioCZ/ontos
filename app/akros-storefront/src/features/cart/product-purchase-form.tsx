@@ -1,5 +1,7 @@
 "use client";
 
+import { cartPurchaseTerms } from "@/ontos/purchase-constraints";
+
 import { useEffect, useId, useState } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
@@ -10,7 +12,7 @@ import type { ProductVariantList } from "@/features/cart/product-variants-contex
 import { useProductVariants } from "@/features/cart/product-variants-context";
 
 import { useCart } from "@/features/cart/cart-provider";
-import { useDictionary, useFormatPrice, useMoney } from "@/ontos/market-context";
+import { useBackorders, useDictionary, useFormatPrice, useMoney } from "@/ontos/market-context";
 import type { Dictionary } from "@/i18n";
 import { priceUnavailableText } from "@/lib/format";
 import { getProductStockStatus, stockStatusLabel } from "@/lib/product-stock";
@@ -77,23 +79,22 @@ const variantAvailabilityLabel = (cs: Dictionary, variant: CatalogPurchaseVarian
 const getProductCartItem = (
   product: CatalogPurchaseProduct,
   variant?: CatalogPurchaseVariant,
+  backorders = false,
 ): CartItemSnapshot => {
   const purchaseItem = variant ?? product;
   const unitWeightKg = variant ? variant.sourceNetWeight : product.netWeight;
   const item: CartItemSnapshot = {
     imageAlt: product.imageAlt,
     imageSrc: variant?.imageSrc ?? product.imageSrc,
-    minimumQuantity: purchaseItem.minimumQuantity,
+    ...cartPurchaseTerms(purchaseItem, backorders),
     name: product.name,
     priceExcludingVatMinor: (variant?.priceTiers ?? product.detail.priceTiers).find(
       (tier) => tier.priceMinor === purchaseItem.priceMinor,
     )?.priceExcludingVatMinor,
     priceMinor: purchaseItem.priceMinor,
     productId: product.id,
-    quantityStep: purchaseItem.quantityStep,
     sku: purchaseItem.sku,
     slug: product.slug,
-    stockCount: purchaseItem.stockCount,
     unit: purchaseItem.unit,
     variantId: variant?.id,
     variantLabel: variant ? formatVariantLabel(variant) : undefined,
@@ -158,18 +159,21 @@ interface VariantOrderControlProps {
 }
 
 const getVariantOrderConstraints = ({
+  backorders,
   mode,
   product,
   variant,
-}: Omit<VariantOrderControlProps, "onAdd">) => {
-  const item = getProductCartItem(product, variant);
+}: Omit<VariantOrderControlProps, "onAdd"> & { backorders: boolean }) => {
+  const item = getProductCartItem(product, variant, backorders);
   const isPackage = mode === "package";
   const sourcePackageQuantity = variant.packageQuantity ?? variant.minimumQuantity;
-  const packageQuantity = getPackagePurchaseQuantity(item, sourcePackageQuantity);
+  const packageQuantity = backorders
+    ? sourcePackageQuantity
+    : getPackagePurchaseQuantity(item, sourcePackageQuantity);
   const isAdjustedPackage = isPackage && packageQuantity !== sourcePackageQuantity;
   const countsPackages = isPackage && !isAdjustedPackage;
-  const packageConstraints = getPackageQuantityConstraints(item, packageQuantity);
-  let maximum = getMaximumOrderQuantity(item);
+  const packageConstraints = getPackageQuantityConstraints(item, packageQuantity, backorders);
+  let maximum = getMaximumOrderQuantity(item, backorders);
   let minimum = variant.minimumQuantity;
   let step = variant.quantityStep ?? variant.minimumQuantity;
   if (isAdjustedPackage) {
@@ -180,12 +184,14 @@ const getVariantOrderConstraints = ({
     ({ max: maximum, min: minimum, step } = packageConstraints);
   }
   return {
+    backorders,
     countsPackages,
     isAdjustedPackage,
     isPackage,
     item,
     maximum,
     minimum,
+    mismatch: backorders && countsPackages && step > 1,
     packageQuantity,
     step,
   };
@@ -204,18 +210,22 @@ const validateVariantOrder = (
     selectedQuantity >= minimum &&
     selectedQuantity <= maximum &&
     (!countsPackages || Number.isInteger(selectedQuantity)) &&
-    normalizeOrderQuantity(item, quantityToAdd) === quantityToAdd;
+    normalizeOrderQuantity(item, quantityToAdd, constraints.backorders) === quantityToAdd;
   return { quantityToAdd, validQuantity };
 };
 
-/** Announced next to the quantity field when the shopper asked for more than the stock. */
+/** Only locally fulfilled items use physical stock as the order limit. */
 const StockLimitNotice = ({ item }: { item: CartItemSnapshot }) => {
   const cs = useDictionary();
   const money = useMoney();
+  const backorders = useBackorders();
+  const limit = backorders ? cs.cart.orderLimit : cs.cart.quantityStockLimit;
   return (
     <NumericInput.StatusText className="col-span-full text-start" size="sm" status="warning">
-      {cs.cart.quantityStockLimit(
-        getMaximumOrderQuantity(item).toLocaleString(money.locale, { maximumFractionDigits: 6 }),
+      {limit(
+        getMaximumOrderQuantity(item, backorders).toLocaleString(money.locale, {
+          maximumFractionDigits: 6,
+        }),
         item.unit,
       )}
     </NumericInput.StatusText>
@@ -228,7 +238,8 @@ const usePurchaseQuantity = (
   minimum: number,
   isPackage: boolean,
 ) => {
-  const first = isPackage ? minimum : (typedOrderQuantity(item, minimum) ?? minimum);
+  const backorders = useBackorders();
+  const first = isPackage ? minimum : (typedOrderQuantity(item, minimum, backorders) ?? minimum);
   const [quantity, setQuantity] = useState(first);
   const [showError, setShowError] = useState(false);
   const [adjustedFrom, setAdjustedFrom] = useState<number>();
@@ -244,7 +255,7 @@ const usePurchaseQuantity = (
     if (isPackage) {
       return;
     }
-    const corrected = typedOrderQuantity(item, valueAsNumber);
+    const corrected = typedOrderQuantity(item, valueAsNumber, backorders);
     if (corrected !== undefined && corrected !== valueAsNumber) {
       setQuantity(corrected);
       setAdjustedFrom(valueAsNumber < corrected ? valueAsNumber : undefined);
@@ -253,12 +264,27 @@ const usePurchaseQuantity = (
   return { adjustedFrom, first, onChange, onValueCommit, quantity, showError, stockLimited };
 };
 
-const QuantityAdjustment = ({ from, to, unit }: { from: number; to: number; unit: string }) => {
+const QuantityAdjustment = ({
+  from,
+  id,
+  to,
+  unit,
+}: {
+  from: number;
+  id: string;
+  to: number;
+  unit: string;
+}) => {
   const cs = useDictionary();
   const { locale } = useMoney();
   const format = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 6 });
   return (
-    <NumericInput.StatusText className="col-span-full text-start" size="sm" status="warning">
+    <NumericInput.StatusText
+      className="col-span-full text-start"
+      id={id}
+      size="sm"
+      status="warning"
+    >
       {cs.cart.quantityAdjusted(format(from), format(to), unit)}
     </NumericInput.StatusText>
   );
@@ -309,13 +335,36 @@ const VariantBuyLabel = ({
   );
 };
 
+const quantityDescription = (
+  inputId: string,
+  error: boolean,
+  hint: boolean,
+  mismatch: boolean,
+  adjusted: boolean,
+) => {
+  const ids = [];
+  if (error) {
+    ids.push(`${inputId}-error`);
+  } else if (hint) {
+    ids.push(`${inputId}-hint`);
+  }
+  if (mismatch) {
+    ids.push(`${inputId}-pack`);
+  }
+  if (adjusted) {
+    ids.push(`${inputId}-adjustment`);
+  }
+  return ids.length > 0 ? ids.join(" ") : undefined;
+};
+
 /** A variant's quantity editor and purchase action, composed from UI-kit controls. */
 const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderControlProps) => {
   const { adding, ready } = useCart();
   const cs = useDictionary();
   const money = useMoney();
   const inputId = useId();
-  const constraints = getVariantOrderConstraints({ mode, product, variant });
+  const backorders = useBackorders();
+  const constraints = getVariantOrderConstraints({ backorders, mode, product, variant });
   const {
     countsPackages,
     isAdjustedPackage,
@@ -336,6 +385,7 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
     stockLimited,
   } = usePurchaseQuantity(item, maximum, minimum, isPackage);
   const { quantityToAdd, validQuantity } = validateVariantOrder(constraints, selectedQuantity);
+  const { mismatch } = constraints;
   const label = formatVariantLabel(variant);
   const disabled = isBuyDisabled({ adding, item: variant, maximum, ready, validQuantity });
   let error: string | undefined;
@@ -345,12 +395,13 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
       : orderQuantityError(selectedQuantity, minimum, step, variant.unit, cs, money.locale);
   }
   const hasError = Boolean(error);
-  let describedBy: string | undefined;
-  if (hasError) {
-    describedBy = `${inputId}-error`;
-  } else if (!isPackage && step !== 1) {
-    describedBy = `${inputId}-hint`;
-  }
+  const describedBy = quantityDescription(
+    inputId,
+    hasError,
+    !isPackage && step !== 1,
+    mismatch,
+    adjustedFrom !== undefined,
+  );
   return (
     <NumericInput
       clampValueOnBlur={isPackage}
@@ -424,8 +475,27 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
           {error}
         </NumericInput.StatusText>
       )}
+      {mismatch && (
+        <NumericInput.StatusText
+          className="col-span-full text-start"
+          id={`${inputId}-pack`}
+          size="sm"
+          status="warning"
+        >
+          {cs.product.packageMismatch(
+            packageQuantity.toLocaleString(money.locale),
+            (item.quantityStep ?? item.minimumQuantity).toLocaleString(money.locale),
+            item.unit,
+          )}
+        </NumericInput.StatusText>
+      )}
       {adjustedFrom !== undefined && (
-        <QuantityAdjustment from={adjustedFrom} to={selectedQuantity} unit={item.unit} />
+        <QuantityAdjustment
+          from={adjustedFrom}
+          id={`${inputId}-adjustment`}
+          to={selectedQuantity}
+          unit={item.unit}
+        />
       )}
       {stockLimited && <StockLimitNotice item={item} />}
     </NumericInput>
@@ -1031,13 +1101,15 @@ const SingleProductPurchase = ({
   const { adding, addItem, ready } = useCart();
   const cs = useDictionary();
   const money = useMoney();
-  const productCartItem = getProductCartItem(product, variant);
+  const backorders = useBackorders();
+  const productCartItem = getProductCartItem(product, variant, backorders);
   const purchaseItem = variant ?? product;
-  const maximumQuantity = getMaximumOrderQuantity(productCartItem);
+  const inputId = useId();
+  const maximumQuantity = getMaximumOrderQuantity(productCartItem, backorders);
   const { adjustedFrom, first, onChange, onValueCommit, quantity, showError, stockLimited } =
     usePurchaseQuantity(productCartItem, maximumQuantity, purchaseItem.minimumQuantity, false);
   const validQuantity =
-    quantity > 0 && normalizeOrderQuantity(productCartItem, quantity) === quantity;
+    quantity > 0 && normalizeOrderQuantity(productCartItem, quantity, backorders) === quantity;
   const step = purchaseItem.quantityStep ?? purchaseItem.minimumQuantity;
   const error =
     showError && !validQuantity && !stockLimited
@@ -1057,7 +1129,6 @@ const SingleProductPurchase = ({
       <NumericInput
         clampValueOnBlur={false}
         className="col-span-full grid! grid-cols-subgrid gap-(--dimension-8)!"
-        // Nothing to buy (stock below one first order): the quantity cannot be edited either.
         disabled={maximumQuantity <= 0}
         id={`quantity-${product.id}`}
         invalid={hasError}
@@ -1076,7 +1147,16 @@ const SingleProductPurchase = ({
             className="sf-purchase-form__quantity-trigger h-full"
             icon="token-icon-minus"
           />
-          <NumericInput.Input aria-label={cs.cart.quantity} />
+          <NumericInput.Input
+            aria-describedby={quantityDescription(
+              inputId,
+              hasError,
+              step !== 1,
+              false,
+              adjustedFrom !== undefined,
+            )}
+            aria-label={cs.cart.quantity}
+          />
           <NumericInput.IncrementTrigger
             aria-label={cs.product.incrementQuantity}
             className="sf-purchase-form__quantity-trigger h-full"
@@ -1112,18 +1192,29 @@ const SingleProductPurchase = ({
           <NumericInput.StatusText
             align="center"
             className="col-start-1 justify-center text-center"
+            id={`${inputId}-hint`}
             size="sm"
           >
             {cs.product.orderIncrement(step.toLocaleString(money.locale), purchaseItem.unit)}
           </NumericInput.StatusText>
         )}
         {hasError && (
-          <NumericInput.StatusText className="col-span-full text-start" size="sm" status="error">
+          <NumericInput.StatusText
+            className="col-span-full text-start"
+            id={`${inputId}-error`}
+            size="sm"
+            status="error"
+          >
             {error}
           </NumericInput.StatusText>
         )}
         {adjustedFrom !== undefined && (
-          <QuantityAdjustment from={adjustedFrom} to={quantity} unit={productCartItem.unit} />
+          <QuantityAdjustment
+            from={adjustedFrom}
+            id={`${inputId}-adjustment`}
+            to={quantity}
+            unit={productCartItem.unit}
+          />
         )}
         {stockLimited && <StockLimitNotice item={productCartItem} />}
       </NumericInput>
@@ -1135,9 +1226,10 @@ export const ProductPurchaseForm = (props: ProductPurchaseFormProps) => {
   const { allowConfiguredCutting = false, cuttingSettings, product, variant, variants } = props;
   const { addItem } = useCart();
   const table = useVariantTable(props);
+  const backorders = useBackorders();
   const addVariant: VariantOrderControlProps["onAdd"] = (selectedVariant, selectedQuantity) => {
     void addItem(
-      getProductCartItem(product, selectedVariant),
+      getProductCartItem(product, selectedVariant, backorders),
       selectedQuantity,
       selectedVariant.priceTiers,
     );
@@ -1151,6 +1243,14 @@ export const ProductPurchaseForm = (props: ProductPurchaseFormProps) => {
     return (
       <>
         {!cutOnly && <SingleProductPurchase product={product} variant={variant} />}
+        {!cutOnly && backorders && variant?.packageQuantity !== undefined && (
+          <VariantOrderControl
+            mode="package"
+            onAdd={addVariant}
+            product={product}
+            variant={variant}
+          />
+        )}
         {cutting !== undefined && variant !== undefined && (
           <ProductCutting
             cartItem={getProductCartItem(product, variant)}

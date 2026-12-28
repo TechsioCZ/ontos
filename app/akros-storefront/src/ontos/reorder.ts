@@ -3,7 +3,7 @@ import { createCatalog } from "./catalog-model";
 import type { ProductPage } from "./catalog-projection";
 import type { CatalogProduct } from "./catalog-types";
 import type { CustomerOrder } from "./order-model";
-import { purchaseConstraints } from "./purchase-constraints";
+import { cartPurchaseTerms } from "./purchase-constraints";
 
 /** Why one saved order line cannot go back into the cart; the browser words it from its dictionary. */
 export type ReorderSkipReason =
@@ -47,6 +47,7 @@ export type CartLineRequest = Pick<
 export const resolveCartLine = (
   line: CartLineRequest,
   product: CatalogProduct | undefined,
+  backorders: boolean,
 ): CartLine | ReorderResolution["skipped"][number] => {
   if (line.cut !== undefined) {
     return { reason: "configure-cut", sku: line.sku };
@@ -80,10 +81,9 @@ export const resolveCartLine = (
     quantity: line.quantity,
     sku: item.sku,
     slug: product.slug,
-    stockCount: item.stockCount,
     unit: item.unit,
     vatRate: product.vatRate,
-    ...purchaseConstraints(item.minimumQuantity, item.packageQuantity, item.orderQuantityMode),
+    ...cartPurchaseTerms(item, backorders),
   };
   if (unitWeightKg !== undefined) {
     resolved.unitWeightKg = unitWeightKg;
@@ -105,12 +105,13 @@ export const resolveCartLine = (
 export const resolveReorder = (
   order: Pick<CustomerOrder, "lines">,
   snapshot: ProductPage,
+  backorders = false,
 ): ReorderResolution => {
   const model = createCatalog(snapshot, { categories: [] });
   const items: CartLine[] = [];
   const skipped: ReorderResolution["skipped"] = [];
   for (const line of order.lines) {
-    const resolved = resolveCartLine(line, model.getProductById(line.productId));
+    const resolved = resolveCartLine(line, model.getProductById(line.productId), backorders);
     if ("reason" in resolved) {
       skipped.push(resolved);
     } else {

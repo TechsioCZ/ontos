@@ -11,6 +11,7 @@ import {
   getMaximumOrderQuantity,
   getPackageQuantityConstraints,
   normalizeOrderQuantity,
+  stockSplit,
   typedOrderQuantity,
 } from "@/features/cart/cart-state";
 import { parseStoredCart } from "@/features/cart/cart-storage";
@@ -28,6 +29,64 @@ const item = {
 };
 
 describe("AKROS order increments", () => {
+  it("projects minimum, zero-based step and pack as three independent constraints", () => {
+    const page = projectProducts({
+      products: [
+        {
+          active: true,
+          availability: "IN_STOCK",
+          currentPriceMinor: 100,
+          grossPriceMinor: 121,
+          id: "p",
+          minimumQuantity: 30,
+          name: "Screw",
+          orderQuantityMode: "MINIMUM_MULTIPLE",
+          packageQuantity: 500,
+          slug: "p",
+          sourceOrderMultiple: 20,
+          stockOnHand: 80,
+          unit: "ks",
+        },
+      ],
+    });
+    expect(page.products[0]).toMatchObject({
+      minimumQuantity: 40,
+      packageQuantity: 500,
+      quantityStep: 20,
+    });
+    expect(purchaseConstraints(100, 500, "MINIMUM_MULTIPLE", 1)).toEqual({
+      minimumQuantity: 100,
+      quantityStep: 1,
+    });
+    expect(stockSplit({ quantity: 100, stockCount: 95.5 })).toEqual({
+      available: 95.5,
+      backordered: 4.5,
+    });
+    expect(
+      typedOrderQuantity(
+        { ...item, minimumQuantity: 1, stockCount: 0, unit: "m" },
+        1.0000001,
+        true,
+      ),
+    ).toBeUndefined();
+  });
+  it("keeps loose stock and physical packages independent for AKROS backorders", () => {
+    const live = { ...item, minimumQuantity: 100, quantityStep: 1, stockCount: 80 };
+    expect(typedOrderQuantity(live, 1, true)).toBe(100);
+    expect(typedOrderQuantity(live, 100.5, true)).toBeUndefined();
+    expect(typedOrderQuantity(live, 1_000_001, true)).toBeUndefined();
+    const chain = { ...live, minimumQuantity: 0.5, quantityStep: 0.5, stockCount: 95.5, unit: "m" };
+    expect(getPackageQuantityConstraints(chain, 100, true)).toEqual({
+      max: 10_000,
+      min: 1,
+      step: 1,
+    });
+    expect(typedOrderQuantity(chain, 99.9, true)).toBe(100);
+    const first = cartReducer(createEmptyCart(), { item: live, quantity: 250, type: "add" }, true);
+    const second = cartReducer(first, { item: live, quantity: 250, type: "add" }, true);
+    expect(second.lines).toEqual([{ ...live, quantity: 500 }]);
+    expect(parseStoredCart(JSON.stringify(second), true)).toEqual(second);
+  });
   it.each([
     { expected: { max: 1, min: 1, step: 1 }, minimum: 10, pack: 200, stock: 280 },
     { expected: { max: 8, min: 2, step: 2 }, minimum: 500, pack: 250, stock: 2000 },

@@ -16,6 +16,12 @@ import type { MarketCurrency } from './market-offers.ts';
 import { PRODUCT_PHOTO_LIBRARY_LIMIT } from './product-images.ts';
 import { StorefrontVisibilitySchema } from './storefront-visibility.ts';
 
+/** A dealer discount needs a positive ERP opt-in. AKROS metal stock is never discountable, even on a misflagged card. */
+export const dealerDiscountAllowed = (
+  card: { readonly discountsExcluded?: boolean | undefined; readonly sku?: string | undefined },
+  akros: boolean,
+): boolean => card.discountsExcluded === false && !(akros && card.sku?.trim().startsWith('3') === true);
+
 const identifierLengthChecks = [Schema.isMinLength(1), Schema.isMaxLength(300)] as const;
 
 /** Legacy read projections accept opaque strings; writes also enforce the owner's identifier bounds. */

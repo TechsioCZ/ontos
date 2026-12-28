@@ -185,6 +185,7 @@ const sourceSchema = Schema.Struct({
   sku: Schema.optionalKey(parsedText),
   slug: Schema.optionalKey(parsedText),
   sourceId: Schema.optionalKey(parsedText),
+  sourceOrderMultiple: Schema.optionalKey(parsedNumber),
   sourceUnit: Schema.optionalKey(parsedText),
   stockOnHand: Schema.optionalKey(parsedNumber),
   stockTracked: Schema.optionalKey(Schema.Unknown),
@@ -725,9 +726,15 @@ const variantOf = (
         minimumQuantity: minimum,
         orderQuantityMode: orderQuantityModeOf(v.orderQuantityMode),
         packageQuantity,
+        sourceOrderMultiple: v.sourceOrderMultiple,
       }),
     ),
-    ...purchaseConstraints(minimum, packageQuantity, orderQuantityModeOf(v.orderQuantityMode)),
+    ...purchaseConstraints(
+      minimum,
+      packageQuantity,
+      orderQuantityModeOf(v.orderQuantityMode),
+      v.sourceOrderMultiple,
+    ),
     ...flags(v),
   };
   const catalogVariantId = filled(v.catalogVariantId);
@@ -790,6 +797,7 @@ const productInventoryOf = (
       minimumQuantity: p.minimumQuantity ?? 1,
       orderQuantityMode: orderQuantityModeOf(p.orderQuantityMode),
       packageQuantity,
+      sourceOrderMultiple: p.sourceOrderMultiple,
     }),
   );
 };
@@ -910,6 +918,16 @@ const addProductOffer = (
 };
 const isPublishedProduct = (p: CatalogSource): boolean =>
   p.active !== false && p.published !== false && text(p.id) !== "" && text(p.slug) !== "";
+const productConstraints = (p: CatalogSource, first: CatalogProductVariant | undefined) => {
+  const selected = first ?? p;
+  const packageQuantity = positivePackage(selected.packageQuantity);
+  const mode = orderQuantityModeOf(selected.orderQuantityMode);
+  const multiple = first === undefined ? p.sourceOrderMultiple : first.quantityStep;
+  return {
+    packageQuantity,
+    ...purchaseConstraints(selected.minimumQuantity ?? 1, packageQuantity, mode, multiple),
+  };
+};
 const productOf = (
   p: CatalogSource,
   market: CatalogMarket | undefined,
@@ -943,10 +961,7 @@ const productOf = (
   const productPackage = positivePackage(p.packageQuantity);
   const first = cheapestVariant(variants);
   const productTiers = isGroup ? [] : priceTiersOf(price, minimum, rows(p.priceTiers));
-  const packageQuantity = first ? first.packageQuantity : productPackage;
-  const orderQuantityMode = orderQuantityModeOf(
-    first ? first.orderQuantityMode : p.orderQuantityMode,
-  );
+  const orderQuantityMode = orderQuantityModeOf((first ?? p).orderQuantityMode);
   const product: CatalogProduct = {
     alternateSlugs: alternateSlugsOf(text(p.slug), localized),
     categoryId: text(p.categoryId),
@@ -955,7 +970,6 @@ const productOf = (
     featuredPosition: p.featuredPosition ?? null,
     id: text(p.id),
     name: nameIn(p, "", locale),
-    packageQuantity,
     priceMinor: price.issue === undefined ? price.gross : 0,
     relatedProductIds: strings(p.relatedProductIds).filter((id) => id.trim() !== ""),
     sku: text(p.sku),
@@ -964,7 +978,7 @@ const productOf = (
     vatRate: p.vatRate,
     ...productContentOf(p, variants, first?.priceTiers ?? productTiers, locale),
     ...productInventoryOf(p, summary, productPackage),
-    ...purchaseConstraints(first?.minimumQuantity ?? minimum, packageQuantity, orderQuantityMode),
+    ...productConstraints(p, first),
     ...flags(p),
   };
   addProductText(product, p);

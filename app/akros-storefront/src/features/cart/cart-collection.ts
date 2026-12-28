@@ -36,10 +36,15 @@ export const snapshotCartCollection = (
 });
 
 /** All or nothing: a move must never discard the part that did not fit. Cuts are indivisible. */
-export const combineCarts = (target: CartState, items: CartLine[]): CartState | null => {
+export const combineCarts = (
+  target: CartState,
+  items: CartLine[],
+  backorders = false,
+): CartState | null => {
   const { cart, notices } = addCartItems(
     target,
     items.filter((line) => line.cut === undefined),
+    backorders,
   );
   if (notices.length) {
     return null;

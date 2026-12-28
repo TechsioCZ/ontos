@@ -7,7 +7,7 @@ import {
   ESHOP_LEGAL_ENTITY_ID,
 } from '../../shared/actions/command-guard.ts';
 import { productHref } from '../../shared/storefront-urls.ts';
-import { productStorefrontOf } from '../../src/services/product-storefront.ts';
+import { storefrontKindOf, productStorefrontOf } from '../../src/services/product-storefront.ts';
 
 const origins = { akros: 'https://akros.example.test/', shop: 'https://shop.example.test' };
 const resolve = (id: string, env: Record<string, string>) =>
@@ -30,6 +30,10 @@ it.effect('routes deployed companies to the matching product page and visibility
       [randomUUID(), 'n1-storefront', 'n1'],
     ] as const) {
       const target = yield* resolve(id, env);
+      const kind = yield* storefrontKindOf(id).pipe(
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(env)),
+      );
+      expect(kind === 'akros').toBe(id === akros);
       expect(target?.storefrontAppId).toBe(app);
       expect(productHref(target?.origin, 'din-933')).toBe(`https://${host}.example.test/cs/produkt/din-933`);
       expect(productHref(target?.origin, null)).toBeUndefined();
@@ -45,6 +49,11 @@ it.effect('keeps the local storefront fixtures without deployment mappings', () 
       storefrontAppId: 'akros-storefront',
     });
     for (const env of [{}, { ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: AKROS_LEGAL_ENTITY_ID }]) {
+      expect(
+        yield* storefrontKindOf(AKROS_LEGAL_ENTITY_ID).pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(env)),
+        ),
+      ).toBe('sroubshop');
       expect(yield* resolve(AKROS_LEGAL_ENTITY_ID, env)).toEqual({
         origin: 'https://shop.example.test/cs',
         storefrontAppId: 'sroubshop-storefront',

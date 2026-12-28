@@ -420,6 +420,61 @@ describe("server cart quote", () => {
       quantityStep: 10,
     });
   });
+  it.each([0, 80, 100, 400])(
+    "quotes all 500 AKROS pieces against %s on hand at the 500 tier",
+    async (stockOnHand) => {
+      rstest.stubEnv("STOREFRONT_BRAND", "akros");
+      try {
+        catalog = {
+          products: [
+            product({
+              availability: stockOnHand < 100 ? "OUT_OF_STOCK" : "IN_STOCK",
+              minimumQuantity: 100,
+              stockOnHand,
+            }),
+          ],
+          revision: 3,
+        };
+        const quote = await quoteInRequest(cart(500, 121));
+        expect(quote.canCheckout).toBe(true);
+        expect(quote.cart.lines[0]).toMatchObject({
+          priceExcludingVatMinor: 90,
+          quantity: 500,
+          stockCount: stockOnHand,
+        });
+        const payload = await actionRequests()[0].json();
+        expect(payload.command.lines[0]).toMatchObject({
+          expectedUnitPriceMinor: 90,
+          quantity: 500,
+        });
+      } finally {
+        rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+      }
+    },
+  );
+
+  it("retains priced lines and totals when only the order minimum blocks checkout", async () => {
+    ownerAnswer = {
+      storefrontOrder: {
+        issues: [{ code: "MINIMUM_QUANTITY" }],
+        outcome: "REJECTED",
+        totalMinor: 5445,
+        totalVatMinor: 945,
+      },
+    };
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    const quote = await quoteInRequest(cart(45, 121)).finally(() => {
+      rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    });
+    expect(quote).toMatchObject({
+      belowMinimum: true,
+      canCheckout: false,
+      lineIssues: [],
+      totals: { netMinor: 4500, totalMinor: 5445 },
+    });
+    expect(quote.issues[0]).toMatch(/50.*bez DPH/u);
+  });
+
   it("blocks an item whose owner availability is UNKNOWN, naming the variant, without asking OntOS to order", async () => {
     catalog = { products: [product({ availability: "UNKNOWN" })], revision: 3 };
     const quote = await quoteInRequest(cart(10, 121));

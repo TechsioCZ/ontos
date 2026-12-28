@@ -61,8 +61,13 @@ export const parseReorderResolution = flow(decodeReorderResolution, Option.getOr
  * Adds the resolved order lines to `cart` the way the cart provider's `reorder` action does (merging matching
  * variants, never reducing existing quantities, limited by stock and order quantities) and words the outcome.
  */
-export const prepareReorder = (cart: CartState, resolution: ReorderResolution, cs: Dictionary) => {
-  const { addedLines, notices } = addCartItems(cart, resolution.items);
+export const prepareReorder = (
+  cart: CartState,
+  resolution: ReorderResolution,
+  cs: Dictionary,
+  backorders = false,
+) => {
+  const { addedLines, notices } = addCartItems(cart, resolution.items, backorders);
   return {
     items: resolution.items,
     result: {

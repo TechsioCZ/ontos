@@ -385,6 +385,8 @@ export const en: Dictionary = {
         "Price and stock cannot be verified in OntOS right now. The item was not added.",
     },
     availability: "Availability",
+    backorder: (available: string, missing: string, unit: string) =>
+      `${available} ${unit} in stock, ${missing} ${unit} on backorder`,
     backToShop: "Back to the shop",
     chooseDelivery: "Choose shipping and payment",
     decrementQuantityOf: (label: string) => `Decrease quantity: ${label}`,
@@ -467,6 +469,7 @@ export const en: Dictionary = {
       openCart: "Go to cart",
       title: "Cart preview",
     },
+    orderLimit: (quantity: string, unit: string) => `You can order at most ${quantity} ${unit}.`,
     price: "Price",
     priceCheckNote: "The cart verifies the current price",
     product: "Product",
@@ -652,6 +655,8 @@ export const en: Dictionary = {
       methodsNoLongerOffered:
         "OntOS no longer offers the chosen shipping or payment method. Please choose again.",
       methodsUnavailable: "Shipping and payment options cannot be verified in OntOS right now.",
+      minimumGoods:
+        "Add goods to reach CZK 50.00 excluding VAT after discounts. Shipping and payment fees do not count.",
       notOfferedInMarket:
         "Some items are not offered in this market. Remove them from the cart and send the order again.",
       notPlaced:
@@ -1124,10 +1129,13 @@ export const en: Dictionary = {
     noValidPrice: "OntOS did not return a valid price for this item.",
     noVariantsForFilters: "No variant matches the selected filters.",
     oneVariant: "Single variant",
+    onOrder: "On backorder",
     orderIncrement: (quantity: string, unit: string) =>
       `Order in increments of ${quantity} ${unit}`,
     originalPrice: "Original price",
     otherActions: "More product actions",
+    packageMismatch: (pack: string, step: string, unit: string) =>
+      `The pack of ${pack} ${unit} does not match the ${step} ${unit} increment. Check the pack count.`,
     packageQuantity: "Items per package",
     packageQuantityInvalid: "Enter a valid number of whole packages within available stock.",
     packagesOf: (label: string) => `Number of whole packages ${label}`,

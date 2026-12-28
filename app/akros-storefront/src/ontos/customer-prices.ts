@@ -1,8 +1,10 @@
+import { getBrandId } from "@/brand/market-policy";
 import type { readProducts as catalogRead } from "./catalog-server";
 import "server-only";
 import { requestChannel } from "./channel";
 import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
 import {
+  dealerDiscountAllowed,
   discountedNetMinor,
   grossUnitPriceMinor,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
@@ -330,7 +332,7 @@ const offerOf = (
     return undefined;
   }
   const group = prices.groups.get(catalogVariantId);
-  const bps = unit.discountsExcluded === false ? prices.bps : 0;
+  const bps = dealerDiscountAllowed(unit, getBrandId() === "akros") ? prices.bps : 0;
   if (group === undefined && bps === 0) {
     return undefined;
   }

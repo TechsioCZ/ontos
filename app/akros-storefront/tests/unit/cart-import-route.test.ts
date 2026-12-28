@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { POST } from "@/app/api/ontos/cart/import/route";
 import { parseCartImportResolution } from "@/features/cart/cart-import-resolution";
+import { clearSharedReads } from "@/ontos/shared-read";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { serveHttp } from "../support/http";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
@@ -168,6 +169,7 @@ describe("POST /api/ontos/cart/import", () => {
     });
 
   beforeEach(async () => {
+    clearSharedReads();
     searches.length = 0;
     network = await serveHttp(async (incoming) => {
       if (new URL(incoming.url).pathname === "/api/ontos/cart/import") {
@@ -196,7 +198,33 @@ describe("POST /api/ontos/cart/import", () => {
     }
   });
 
-  it("previews every code against the catalogue and returns the lines the cart may take", async () => {
+  it("combines AKROS imports before rounding up, reprices the whole line and allows empty shelves", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    const response = await request({
+      rows: [
+        { code: "SKU-A", quantity: 50, row: 1 },
+        { code: "sku-a", quantity: 41, row: 2 },
+        { code: "SKU-B", quantity: 5, row: 3 },
+        { code: "SKU-C", quantity: 51, row: 4 },
+        { code: "SKU-D", quantity: 1.5, row: 5 },
+      ],
+    });
+    const body = parseCartImportResolution(await response.json());
+    expect(body?.rows).toMatchObject([
+      { quantity: 100, requested: 91, rows: [1, 2], status: "adjusted" },
+      { quantity: 5, requested: 5, status: "ok" },
+      { quantity: 60, reason: "multiple", requested: 51 },
+      { quantity: 0, requested: 1.5, status: "invalid" },
+    ]);
+    expect(body?.items).toMatchObject([
+      { priceExcludingVatMinor: 90, quantity: 100, sku: "SKU-A" },
+      { quantity: 5, sku: "SKU-B", stockCount: 0 },
+      { quantity: 60, sku: "SKU-C", stockCount: 25 },
+    ]);
+  });
+
+  it("previews only stocked items for the stock-limited shop", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
     const response = await request({
       rows: [
         { code: "sku-a", quantity: 95, row: 2 },
@@ -245,7 +273,8 @@ describe("POST /api/ontos/cart/import", () => {
     expect(searches.toSorted()).toStrictEqual(["GROUP-P", "NOPE", "SKU-B", "sku-a"]);
   });
 
-  it("reports why a quantity was adjusted and keeps loose pieces when the order multiple is smaller", async () => {
+  it("reports adjustments and keeps the stock limit for the stock-limited shop", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
     const minimumResponse = await request({ rows: [{ code: "SKU-C", quantity: 5, row: 2 }] });
     const minimum = parseCartImportResolution(await minimumResponse.json());
     expect(minimum?.rows).toMatchObject([

@@ -1,3 +1,4 @@
+import { isStockQuantity } from "@app/merchandise-storefront-contracts/order-quantity";
 import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
@@ -18,7 +19,7 @@ const decodeImportRequest = Schema.decodeUnknownOption(
     rows: Schema.Array(
       Schema.Struct({
         code: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
-        quantity: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThan(0)),
+        quantity: Schema.Finite.check(Schema.isGreaterThan(0), Schema.makeFilter(isStockQuantity)),
         row: Schema.Int.check(Schema.isGreaterThan(0)),
       }),
     ).check(Schema.isMinLength(1), Schema.isMaxLength(CART_FILE_MAX_ROWS)),

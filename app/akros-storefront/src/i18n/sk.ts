@@ -381,6 +381,8 @@ export const sk: Dictionary = {
       verifyFailed: "Cenu a skladovú dostupnosť teraz nemožno overiť v OntOS. Tovar nebol pridaný.",
     },
     availability: availabilityLabel,
+    backorder: (available: string, missing: string, unit: string) =>
+      `${available} ${unit} na sklade, ${missing} ${unit} na objednávku`,
     backToShop: "Späť do obchodu",
     chooseDelivery: "Vybrať dopravu a platbu",
     decrementQuantityOf: (label: string) => `Znížiť množstvo: ${label}`,
@@ -465,6 +467,7 @@ export const sk: Dictionary = {
       openCart: "Prejsť do košíka",
       title: "Náhľad nákupného košíka",
     },
+    orderLimit: (quantity: string, unit: string) => `Možno objednať najviac ${quantity} ${unit}.`,
     price: "Cena",
     priceCheckNote: "Aktuálnu cenu overí košík",
     product: "Produkt",
@@ -651,6 +654,8 @@ export const sk: Dictionary = {
       methodsNoLongerOffered:
         "Zvolenú dopravu alebo platbu už OntOS neponúka. Vyberte ju prosím znova.",
       methodsUnavailable: "Možnosti dopravy a platby teraz nemožno overiť v OntOS.",
+      minimumGoods:
+        "Hodnota tovaru po zľavách musí byť aspoň 50,00 Kč bez DPH. Pridajte tovar. Doprava ani dobierka sa nezapočítavajú.",
       notOfferedInMarket:
         "Časť tovaru nie je v ponuke tohto trhu. Odoberte ho z košíka a objednávku odošlite znova.",
       notPlaced:
@@ -1124,9 +1129,12 @@ export const sk: Dictionary = {
     noValidPrice: "OntOS pre túto položku nevrátil platnú cenu.",
     noVariantsForFilters: "Pre zadané filtre sa nenašiel žiadny variant.",
     oneVariant: "Jeden variant",
+    onOrder: "Na objednávku",
     orderIncrement: (quantity: string, unit: string) => `Odber po ${quantity} ${unit}`,
     originalPrice: "Pôvodná cena",
     otherActions: "Ďalšie akcie produktu",
+    packageMismatch: (pack: string, step: string, unit: string) =>
+      `Balenie po ${pack} ${unit} nezodpovedá kroku ${step} ${unit}. Skontrolujte počet balení.`,
     packageQuantity: "Počet v balení",
     packageQuantityInvalid: "Zadajte platný počet celých balení podľa dostupného skladu.",
     packagesOf: (label: string) => `Počet celých balení ${label}`,
