@@ -14,7 +14,10 @@ export default defineConfig({
       setupFiles: ['../../scripts/ci/integration-worker-setup.mts'],
       testEnvironment: 'node',
       testTimeout: 30_000,
-      tools: { swc },
+      // Rstest decodes a chunk's source map synchronously on the first failed span. A single API-sized map
+      // stalled the first 429 for 1.5 s, starving concurrent sends of their 1 s database checkout. Keep full
+      // source maps, split at the same 1 MiB target Rstest uses for its inspector.
+      tools: { rspack: { optimization: { splitChunks: { chunks: 'all', maxSize: 1_048_576 } } }, swc },
     },
     {
       include: ['tests/unit/**/*.test.ts'],

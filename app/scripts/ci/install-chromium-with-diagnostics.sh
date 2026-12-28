@@ -1,59 +1,58 @@
 #!/usr/bin/env bash
-# Keep the existing finite workflow deadline. Separate apt from the browser CDN and retain package provenance.
+# Downloads the Chromium that a package's Playwright pins and proves that this runner can run it:
+#   install-chromium-with-diagnostics.sh <playwright module> [pnpm selector...]
+# Nothing comes from apt. The hosted image ships Google Chrome, so it already holds every library Chromium links;
+# `playwright install-deps` only refreshed 15 MB of indexes, upgraded those libraries by a patch and added X11 bitmap,
+# Chinese, Japanese and Thai fonts, which no page under test renders. That took 18 s to more than 10 minutes a job.
+# The image versions rotate, so every job proves its own image and fails here, naming what is missing. Playwright's own
+# host check cannot: it looks for `chrome-linux`, and the pinned builds unpack to `chrome-linux64`.
 set -euo pipefail
-started=$SECONDS
-phase=seed-cache
-phase_started=$SECONDS
+module="${1:?usage: install-chromium-with-diagnostics.sh <playwright module> [pnpm selector...]}"
+shift
+in_package=(mise exec -- pnpm "$@" exec)
+cli=playwright
+if [[ "$module" == playwright-core ]]; then cli=playwright-core; fi
+
 log="${RUNNER_TEMP:?}/chromium-install"
 mkdir -p "$log"
-dpkg-query -W -f='${Package}:${Architecture}\t${Version}\n' | sort > "$log/before.tsv"
-: > "$log/cache.tsv"
-: > "$log/apt.log"
+phase=''
 phase_event() { printf '%s\n' "$*" | tee -a "$log/phases.log"; }
+start_phase() {
+  phase="$1"
+  phase_started=$SECONDS
+  phase_event "Chromium phase start: $phase image=${ImageVersion:-unknown}"
+}
 finish() {
-  status=$?
-  phase_event "Chromium phase end: $phase elapsed=$((SECONDS - phase_started))s total=$((SECONDS - started))s status=$status"
-  # apt prints Get: only for network transfers (including indexes); the complete output remains in the step log.
-  if [[ -f "$log/apt.log" ]]; then
-    awk '/^Get:[0-9]+ / {print "apt network: " $0}' "$log/apt.log"
-  fi
-  dpkg-query -W -f='${Package}:${Architecture}\t${Version}\n' | sort > "$log/after.tsv"
-  : >> "$log/apt.log"
-  awk '
-    /^Get:[0-9]+ https?:/ && $6 ~ /^(all|amd64|arm64|i386)$/ {print $5 ":" $6 "\t" $7}
-  ' "$log/apt.log" > "$log/network.tsv"
-  awk -F '\t' '
-    FILENAME == ARGV[1] {before[$1]=$2; next}
-    FILENAME == ARGV[2] {cached[$1]=$2; next}
-    FILENAME == ARGV[3] {network[$1]=$2; next}
-    before[$1] != $2 {printf "apt installed: %s version=%s source=%s\n", $1, $2,
-      (network[$1] == $2 ? "network" : cached[$1] == $2 ? "cache" : "unresolved (see apt log)" )}
-  ' "$log/before.tsv" "$log/cache.tsv" "$log/network.tsv" "$log/after.tsv"
+  local status=$?
+  phase_event "Chromium phase end: $phase elapsed=$((SECONDS - phase_started))s total=${SECONDS}s status=$status"
 }
 trap finish EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
-phase_event "Chromium phase start: $phase"
-if [[ -d ~/.cache/playwright-apt-debs ]]; then
-  while IFS= read -r -d '' archive; do
-    dpkg-deb -W --showformat='${Package}:${Architecture}\t${Version}\n' "$archive" >> "$log/cache.tsv"
-    sudo cp "$archive" /var/cache/apt/archives/
-  done < <(find ~/.cache/playwright-apt-debs -maxdepth 1 -name '*.deb' -print0)
-fi
-printf 'apt cache-seeded packages:\n'
-cat "$log/cache.tsv"
+
+start_phase chromium-browser
+"${in_package[@]}" "$cli" install chromium
 phase_event "Chromium phase end: $phase elapsed=$((SECONDS - phase_started))s"
-phase=apt-runtime-dependencies
-phase_started=$SECONDS
-phase_event "Chromium phase start: $phase"
-mise exec -- pnpm --filter @app/shell-super-app exec playwright install-deps chromium 2>&1 | tee "$log/apt.log"
+
+# The pages under test render Czech, Slovak and English text and emoji.
+start_phase required-fonts
+for font in ':lang=cs' ':lang=sk' ':charset=1f600'; do
+  if [[ -z "$(fc-list "$font")" ]]; then
+    echo "::error title=Chromium setup::The runner image has no font for $font."
+    exit 1
+  fi
+done
 phase_event "Chromium phase end: $phase elapsed=$((SECONDS - phase_started))s"
-# Gates previously only restored the broad prefix; persist downloads under this exact OS/version key.
-mkdir -p ~/.cache/playwright-apt-debs
-find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -exec cp {} ~/.cache/playwright-apt-debs/ \;
-phase=chromium-browser
-phase_started=$SECONDS
-phase_event "Chromium phase start: $phase cache-hit=${CHROMIUM_CACHED:-false}"
-if [[ "${CHROMIUM_CACHED:-}" != true ]]; then
-  mise exec -- pnpm --filter @app/shell-super-app exec playwright install chromium
-fi
+
+# A launch and a painted page load every linked library and the fonts. A launch failure prints the missing library.
+start_phase launch
+# shellcheck disable=SC2016 # Node expands the template literals.
+"${in_package[@]}" node --input-type=module --eval '
+  const { chromium } = await import(process.argv[1]);
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  await page.setContent("<p>Příliš žluťoučký kôň 😀</p>");
+  const image = await page.screenshot();
+  console.log(`Chromium ${browser.version()} painted ${image.length} bytes`);
+  await browser.close();
+' "$module" 2>&1 | tee "$log/launch.log"

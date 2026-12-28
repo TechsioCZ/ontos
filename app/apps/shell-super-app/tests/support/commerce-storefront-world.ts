@@ -1723,7 +1723,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const originOf = (unit: Unit) => processes.get(unit)?.origin ?? '';
   const startedEnvironmentOf = (unit: Unit) =>
     processEnvironment(worldOptions, unit, unit === availability ? stockEnvironment() : environmentOf(unit));
-  const ownerScope = yield* Effect.scope;
+  // Shut down independent owners together, before the enclosing case closes their shared infrastructure.
+  const ownerScope = yield* Scope.fork(yield* Effect.scope, 'parallel');
   /** Starts the real process of one owner on the port the composition places it at. */
   const startOwner = Effect.fn(function* startOwner(unit: Unit) {
     const contract = contracts.find(({ deployment }) => deployment.appId === unit);
@@ -1731,18 +1732,19 @@ export const makeWorld = Effect.fn(function* makeWorld(
     if (contract === undefined || port === undefined) {
       return yield* new ComposedFixtureFailure({ reason: `No release contract of ${unit}` });
     }
-    processes.set(
-      unit,
-      yield* startProductOwner({
-        artifacts: yield* buildProductOwner(contract),
-        contract,
-        environment: startedEnvironmentOf(unit),
-        moduleKey: handedKeyOf(unit),
-        port,
-        portalAuthRealm: unit === customerContext,
-        prefix: prefixes[unit],
-      }),
-    );
+    // Inside one owner, keep its process, output collectors and build resources in release order.
+    const processScope = yield* Scope.fork(ownerScope);
+    const artifacts = yield* buildProductOwner(contract).pipe(Scope.provide(processScope));
+    const started = yield* startProductOwner({
+      artifacts,
+      contract,
+      environment: startedEnvironmentOf(unit),
+      moduleKey: handedKeyOf(unit),
+      port,
+      portalAuthRealm: unit === customerContext,
+      prefix: prefixes[unit],
+    }).pipe(Scope.provide(processScope));
+    processes.set(unit, started);
     return yield* Effect.void;
   });
   yield* Effect.forEach([...delegation.units, ...stock.units], startOwner, { concurrency: 4, discard: true });
@@ -1758,7 +1760,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     }
   });
   /** The owner's process started again on its own port, ready when this returns; the world's scope ends it. */
-  const restartOwner = (unit: Unit) => startOwner(unit).pipe(Scope.provide(ownerScope), Effect.orDie);
+  const restartOwner = (unit: Unit) => startOwner(unit).pipe(Effect.orDie);
 
   const { applicationId, marketId, staff } = yield* worldFactsOf(
     accessCase,

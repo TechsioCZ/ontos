@@ -526,78 +526,51 @@ jobs:
             echo 'required=true' >>"$GITHUB_OUTPUT"
           fi
 
-      - name: Restore the checkout proof's pinned Chromium and system-library packages
+      - name: Restore the checkout proof's pinned Chromium
         if: steps.checkout-browser.outputs.required == 'true'
         id: checkout-chromium-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cache/ms-playwright
-            ~/.cache/playwright-apt-debs
+          path: ~/.cache/ms-playwright
           key: playwright-checkout-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/pnpm-lock.yaml') }}
 
       # The probe and stage-proofs.sh resolve Shell's @playwright/test, not the root playwright-core used by N1.
-      - name: Install the checkout proof's pinned Chromium and system libraries
+      - name: Install the checkout proof's pinned Chromium and prove it on this runner
         if: steps.checkout-browser.outputs.required == 'true'
         working-directory: app
-        run: |
-          if [[ -d ~/.cache/playwright-apt-debs ]]; then
-            find ~/.cache/playwright-apt-debs -maxdepth 1 -name '*.deb' -exec sudo cp {} /var/cache/apt/archives/ \;
-          fi
-          mise exec -- pnpm --filter @app/shell-super-app exec playwright install --with-deps chromium
-          mkdir -p ~/.cache/playwright-apt-debs
-          find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -exec cp {} ~/.cache/playwright-apt-debs/ \;
+        run: bash scripts/ci/install-chromium-with-diagnostics.sh @playwright/test --filter @app/shell-super-app
 
-      - name: Save the checkout proof's pinned Chromium and system-library packages
+      - name: Save the checkout proof's pinned Chromium
         if: >-
           success() && steps.checkout-browser.outputs.required == 'true' &&
           steps.checkout-chromium-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/demo/sales-crm'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cache/ms-playwright
-            ~/.cache/playwright-apt-debs
+          path: ~/.cache/ms-playwright
           key: ${{ steps.checkout-chromium-cache.outputs.cache-primary-key }}
 
       # N1's native-control unit test uses the root playwright-core pin, not Shell's @playwright/test pin.
-      # Cache downloaded browsers and apt archives only; the setup still validates Chromium and its OS libraries.
-      - name: Restore N1's pinned Chromium and system-library packages
+      # Cache the downloaded browser only; the setup still proves Chromium and its OS libraries on this runner.
+      - name: Restore N1's pinned Chromium
         if: contains(matrix.commands, 'pnpm --filter ./n1-storefront run test run')
         id: n1-chromium-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cache/ms-playwright
-            ~/.cache/playwright-apt-debs
+          path: ~/.cache/ms-playwright
           key: playwright-core-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/pnpm-lock.yaml') }}
 
-      - name: Seed apt with N1's cached Chromium system-library packages
-        if: contains(matrix.commands, 'pnpm --filter ./n1-storefront run test run')
-        run: |
-          if [[ -d ~/.cache/playwright-apt-debs ]]; then
-            find ~/.cache/playwright-apt-debs -maxdepth 1 -name '*.deb' -exec sudo cp {} /var/cache/apt/archives/ \;
-          fi
-
-      - name: Install N1's pinned Chromium and system libraries
+      - name: Install N1's pinned Chromium and prove it on this runner
         if: contains(matrix.commands, 'pnpm --filter ./n1-storefront run test run')
         working-directory: app
-        run: mise exec -- pnpm exec playwright-core install --with-deps chromium
+        run: bash scripts/ci/install-chromium-with-diagnostics.sh playwright-core
 
-      - name: Collect N1's Chromium system-library packages
-        if: contains(matrix.commands, 'pnpm --filter ./n1-storefront run test run')
-        run: |
-          mkdir -p ~/.cache/playwright-apt-debs
-          find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -exec cp {} ~/.cache/playwright-apt-debs/ \;
-
-      - name: Save N1's pinned Chromium and system-library packages
+      - name: Save N1's pinned Chromium
         if: >-
           success() && contains(matrix.commands, 'pnpm --filter ./n1-storefront run test run') && steps.n1-chromium-cache.outputs.cache-hit != 'true' &&
           github.ref == 'refs/heads/demo/sales-crm'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cache/ms-playwright
-            ~/.cache/playwright-apt-debs
+          path: ~/.cache/ms-playwright
           key: ${{ steps.n1-chromium-cache.outputs.cache-primary-key }}
 
       - name: Run ${{ matrix.name }}
@@ -1193,7 +1166,7 @@ jobs:
         with:
           lockfile-verdict: ${{ needs.node-artifact-build.result == 'success' && 'reuse' || '' }}
 
-      # The Chromium build is pinned by the Playwright version in the lockfile; its system libraries are not cached.
+      # The Chromium build is pinned by the Playwright version in the lockfile; its system libraries are the image's.
       # main's cache warmer saves it for main's lockfile; the demo trunk saves its own below, from its one browser row.
       # Numbered Shell shards and standalone Cart browser worlds also launch Chromium.
       - name: Restore the Playwright Chromium build
@@ -1204,35 +1177,15 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('app/pnpm-lock.yaml') }}
 
-      # Chromium's system libraries come from apt, whose mirror can serve them at 100 kB/s; their downloaded
-      # packages are cached by image OS and Playwright version, as in stage delivery. apt validates against its index.
-      - name: Name the Chromium system-library package cache
-        id: chromium-debs
-        if: *requires-chromium
-        working-directory: app
-        run: |
-          version="$(mise exec -- pnpm --filter @app/shell-super-app exec playwright --version)"
-          echo "key=playwright-apt-debs-$ImageOS-${version// /-}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the Chromium system-library packages
-        id: chromium-debs-cache
-        if: *requires-chromium
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/playwright-apt-debs
-          key: ${{ steps.chromium-debs.outputs.key }}
-
-      # The system-library install goes through apt and can take minutes on a slow mirror, so it runs in the
-      # background while the services start and the migrations run; the browser tests wait for it below.
-      - name: Install Chromium and its runtime dependencies
+      # The download runs in the background while the services start and the migrations run; the browser tests wait
+      # for it below.
+      - name: Install Chromium and prove it on this runner
         id: chromium-install
         background: true
         if: *requires-chromium
         timeout-minutes: 10
         working-directory: app
-        env:
-          CHROMIUM_CACHED: ${{ steps.playwright-cache.outputs.cache-hit }}
-        run: bash scripts/ci/install-chromium-with-diagnostics.sh
+        run: bash scripts/ci/install-chromium-with-diagnostics.sh @playwright/test --filter @app/shell-super-app
 
       - name: Create the local SpiceDB TLS certificate
         working-directory: app
@@ -1504,15 +1457,6 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.playwright-cache.outputs.cache-primary-key }}
-
-      - name: Save the Chromium system-library packages of the demo trunk
-        if: >-
-          success() && matrix.suite == 'browser' && steps.chromium-debs-cache.outputs.cache-hit != 'true' &&
-          github.ref == 'refs/heads/demo/sales-crm'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/playwright-apt-debs
-          key: ${{ steps.chromium-debs.outputs.key }}
 
       - name: Run parallel authenticated browser tests without retries
         if: matrix.suite == 'browser'
