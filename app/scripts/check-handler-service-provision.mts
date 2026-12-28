@@ -387,6 +387,20 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
     visit(layer);
     return discharged;
   };
+  // The receiver can be an Effect or a service tag. Identify the conversion by its declaration instead.
+  const convertsToLayer = (step: Node): boolean => {
+    const operation = unwrap(step);
+    const member = isCall(operation) ? unwrap(operation.expression) : operation;
+    if (!isPropertyAccessExpression(member) || member.name.text !== (isCall(operation) ? 'effect' : 'unwrap')) {
+      return false;
+    }
+    const symbol = checker.getSymbolAtLocation(member.name);
+    return (
+      symbol?.declarations.some(
+        ({ path }) => EFFECT_DECLARATION.test(path) && path.toLowerCase().endsWith('/layer.d.ts'),
+      ) === true
+    );
+  };
   /** Services a Layer outputs: plain services, and the request services a global route middleware provides. */
   const outputsOf = (node: Node, visited: ReadonlySet<Node>): Services => {
     const layer = unwrap(node);
@@ -448,18 +462,9 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
     const receiver = calleeObject(layer);
     const input = checker.getTypeAtLocation(receiver);
     const conversion =
-      input !== undefined && isTypeReference(input) && input.getSymbol()?.name === 'Effect'
-        ? layer.arguments.findIndex((step) => {
-            const operation = unwrap(step);
-            const memberAccess = isCall(operation) ? unwrap(operation.expression) : operation;
-            return (
-              isPropertyAccessExpression(memberAccess) &&
-              isIdentifier(memberAccess.expression) &&
-              memberAccess.expression.text === 'Layer' &&
-              memberAccess.name.text === (isCall(operation) ? 'effect' : 'unwrap')
-            );
-          })
-        : -1;
+      input === undefined || input.flags === TypeFlags.Any || input.flags === TypeFlags.Unknown
+        ? -1
+        : layer.arguments.findIndex(convertsToLayer);
     const merged = layer.arguments.slice(conversion + 1).flatMap((step) => {
       const operation = unwrap(step);
       const operationMember = calledMember(operation);

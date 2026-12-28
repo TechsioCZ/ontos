@@ -142,12 +142,32 @@ it.live(
   120_000,
 );
 
+const serviceTagApi = convertedApi
+  .replace('Effect.context<never>().pipe(', 'RoutePort.pipe(Effect.service,')
+  .replace(
+    'Layer.effect(ReadPort),',
+    "Layer.effect(ReadPort),\n  Layer.provide(Layer.succeed(RoutePort, { value: 'route' })),",
+  );
+
+it.live(
+  'reads a Layer built from a Context.Service tag through Effect.service',
+  () =>
+    Effect.gen(function* testEffect() {
+      const root = yield* fixtureWorkspace({
+        [API_ROOT]: serviceTagApi,
+        'verticals/fixture/tsconfig.json': fixtureTsconfig,
+      });
+      expect(yield* findHandlerServiceGaps(root, [API_ROOT])).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  120_000,
+);
+
 it.live(
   'still reports a missing handler service when the unwrapped Layer provides a different port',
   () =>
     Effect.gen(function* testEffect() {
       const root = yield* fixtureWorkspace({
-        [API_ROOT]: convertedApi.replace('Layer.succeed(ActionPort,', 'Layer.succeed(RoutePort,'),
+        [API_ROOT]: serviceTagApi.replace('Layer.succeed(ActionPort,', 'Layer.succeed(RoutePort,'),
         'verticals/fixture/tsconfig.json': fixtureTsconfig,
       });
       const gaps = yield* findHandlerServiceGaps(root, [API_ROOT]);
