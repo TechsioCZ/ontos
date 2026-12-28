@@ -10,7 +10,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { runQualityCli } from '../quality-cli-lifecycle.mts';
 import { addedLines, diagnosticLedger } from './typecheck-diagnostics.mts';
 import { partitionSources, projectFiles } from './typecheck-inventory.mts';
-import { auditOptions, PluginSettings } from './typecheck-policy.mts';
+import { auditOptions, buildOutputs, PluginSettings } from './typecheck-policy.mts';
 
 class TypecheckFailed extends Schema.TaggedError<TypecheckFailed, { readonly brand: unique symbol }>()(
   'TypecheckFailed',
@@ -21,6 +21,7 @@ const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeConfig = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
+      compilerOptions: Schema.optional(Schema.Struct({ noEmit: Schema.optional(Schema.Boolean) })),
       files: Schema.optional(Schema.Array(Schema.String)),
       references: Schema.optional(Schema.Array(Schema.Struct({ path: Schema.String }))),
     }),
@@ -105,6 +106,7 @@ const configure = Effect.fn('Typecheck.configure')(function* configure(mode: 'fo
   const roots = new Map<string, string[]>();
   const write = Effect.fn('Typecheck.write')(function* write(
     project: string,
+    noEmit: boolean,
     config: {
       readonly compilerOptions?: {
         readonly customConditions: readonly string[];
@@ -125,8 +127,7 @@ const configure = Effect.fn('Typecheck.configure')(function* configure(mode: 'fo
         compilerOptions: {
           ...options,
           ...config.compilerOptions,
-          outDir: path.join(dir, 'declarations'),
-          tsBuildInfoFile: path.join(dir, 'build.tsbuildinfo'),
+          ...buildOutputs(dir, noEmit),
         },
       }),
     );
@@ -143,7 +144,7 @@ const configure = Effect.fn('Typecheck.configure')(function* configure(mode: 'fo
         resolved.files.map((name) => path.join(path.dirname(file), name)),
       );
       const original = `./${path.basename(file)}`;
-      return yield* write(file, {
+      return yield* write(file, resolved.compilerOptions?.noEmit === true, {
         extends:
           file === 'tools/oxlint/effect-native/tsconfig.json' ? ['../../../tsconfig.base.json', original] : original,
         files: resolved.files,
@@ -163,7 +164,7 @@ const configure = Effect.fn('Typecheck.configure')(function* configure(mode: 'fo
   for (const [name, files] of Object.entries(groups)) {
     if (files.length > 0) {
       targets.push(
-        yield* write(`${name}.json`, {
+        yield* write(`${name}.json`, true, {
           compilerOptions: {
             customConditions: ['node'],
             noEmit: true,

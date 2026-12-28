@@ -1,5 +1,6 @@
 import { ok } from 'node:assert/strict';
 import { hash } from 'node:crypto';
+import path from 'node:path';
 
 import { Schema } from 'effect';
 
@@ -57,6 +58,13 @@ const selectedRules = (mode: typeof Mode.Type, readme: string) => {
     'Review changed @effect/tsgo diagnostic inventory',
   );
   return Object.fromEntries(selected.map((name) => [name, 'error'] as const));
+};
+
+// In TS 7 an outDir also constrains the implicit rootDir, even when noEmit is true. Test and
+// tooling projects import sibling sources; only emitters need a redirected declaration tree.
+export const buildOutputs = (directory: string, noEmit: boolean) => {
+  const tsBuildInfoFile = path.join(directory, 'build.tsbuildinfo');
+  return noEmit ? { tsBuildInfoFile } : { outDir: path.join(directory, 'declarations'), tsBuildInfoFile };
 };
 
 export const auditOptions = (mode: typeof Mode.Type, plugin: typeof PluginSettings.Type, readme: string) => {
