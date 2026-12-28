@@ -2670,7 +2670,8 @@ it.live(
     const owner = 'verticals/manual-cli';
     const nativeImport = "import { NodeRuntime } from '@effect/platform-node'; import { Effect, Layer } from 'effect';";
     const main = 'NodeRuntime.runMain(Effect.scoped(Layer.build(runtimeLive)));';
-    const source = `${nativeImport}\nconst runtimeLive = Layer.empty;\n${main}`;
+    const emptyLayer = 'Layer.empty';
+    const source = `${nativeImport}\nconst runtimeLive = ${emptyLayer};\n${main}`;
     write(root, `${owner}/package.json`, '{"name":"@fixture/manual-cli","type":"module"}');
     write(root, `${owner}/src/index.ts`, emptyModuleSource);
     write(root, `${owner}/scripts/operator.mts`, source);
@@ -2684,7 +2685,19 @@ it.live(
       'const scopedProgram = runtimeLive.pipe(Layer.build, Effect.scoped); NodeRuntime.runMain(scopedProgram);',
     );
     write(root, `${owner}/scripts/piped.mts`, piped);
+    const command = `import { Command } from 'effect/cli';\n${piped.replace(
+      'const runtimeLive = Layer.empty;',
+      `const command = Command.make('run', () => Effect.void);
+       const runtimeLive = command.pipe(Command.run({ version: '1' }), Layer.effectDiscard);`,
+    )}`;
+    write(root, `${owner}/scripts/command.mts`, command);
     const invalid = [
+      command.replace('const command =', 'let command ='),
+      command.replace('const runtimeLive =', 'command.pipe = replacement; const runtimeLive ='),
+      command.replace("Command.make('run', () => Effect.void)", '{ pipe: () => undefined }'),
+      piped.replace(emptyLayer, '{ pipe: () => undefined }'),
+      piped.replace(emptyLayer, 'foreign.effectDiscard(program).pipe(Layer.provide(admin))'),
+      piped.replace(emptyLayer, 'Layer.effectDiscard(program).pipe(foreign.provide(admin))'),
       piped.replace('Layer.build', 'foreign.build'),
       piped.replace('Effect.scoped', 'foreign.scoped'),
       piped.replace('Layer.build, Effect.scoped', 'Effect.scoped, Layer.build'),
@@ -2723,13 +2736,14 @@ it.live(
           .map((fact) => fact.target),
         Order.String,
       ),
-    ).toEqual(['scripts/alias.mts', operatorFile, 'scripts/piped.mts']);
+    ).toEqual(['scripts/alias.mts', 'scripts/command.mts', operatorFile, 'scripts/piped.mts']);
     const run = yield* runPinnedKnip(root, consumerPath, model).pipe(Effect.provide(NodeServices.layer));
     expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(1);
     const report = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReportSchema))(run.stdout);
     const files = report.issues.filter((issue) => issue.files.length > 0).map((issue) => issue.file);
     expect(files).not.toContain(`${owner}/scripts/operator.mts`);
     expect(files).not.toContain(`${owner}/scripts/alias.mts`);
+    expect(files).not.toContain(`${owner}/scripts/command.mts`);
     expect(files).not.toContain(`${owner}/scripts/piped.mts`);
     for (const [index] of invalid.entries()) {
       expect(files).toContain(`${owner}/scripts/invalid-${index}.mts`);
@@ -2742,6 +2756,8 @@ it.live(
       'verticals/finance-billing/scripts/repair-demo-v2.mts',
       'verticals/finance-billing/scripts/repair-invoice-parties.mts',
       'verticals/finance-billing/scripts/repair-prepared-step.mts',
+      'verticals/finance-billing/scripts/seed-demo-v2.mts',
+      'verticals/legal-agreements/scripts/retire-legacy-rental.mts',
       'verticals/work-tasks/scripts/prune-demo-leftovers.mts',
     ];
     for (const file of operators) {
@@ -2753,7 +2769,10 @@ it.live(
       workspaces: { '.': { entry: [], project: [] }, 'verticals/*': { entry: [], project: ['**/*.mts'] } },
     }).pipe(Effect.provide(NodeServices.layer));
     for (const file of operators) {
-      expect(real.evidence.some((fact) => fact.source === file && fact.kind === 'entry')).toBe(true);
+      expect(
+        real.evidence.some((fact) => fact.source === file && fact.kind === 'entry'),
+        file,
+      ).toBe(true);
     }
   }),
 );

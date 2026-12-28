@@ -2858,23 +2858,21 @@ const isJoinedSourceSpecifier = (
   node.arguments[0].name === directory &&
   staticString(node.arguments[1], variables) === file;
 
-const immutableModelBinding = (facts: SourceFacts, name: string, scope: Node = facts.program): boolean => {
+const immutableModelBinding = (facts: SourceFacts, name: string, binding?: Node): boolean => {
   let mutable = false;
-  const inside = (node: Node) => scope.start <= node.start && node.end <= scope.end;
+  const recordWrite = (node: Node) => {
+    if (binding === undefined || subprocessScope(facts, node.start).get(name) === binding) {
+      mutable = true;
+    }
+  };
   new Visitor({
     AssignmentExpression: (node) => {
-      if (!inside(node)) {
-        return;
-      }
       const target = node.left.type === 'MemberExpression' ? node.left.object : node.left;
       if (identifierName(target) === name) {
-        mutable = true;
+        recordWrite(node);
       }
     },
     CallExpression: (node) => {
-      if (!inside(node)) {
-        return;
-      }
       if (
         node.callee.type === 'MemberExpression' &&
         identifierName(node.callee.object) === name &&
@@ -2882,23 +2880,17 @@ const immutableModelBinding = (facts: SourceFacts, name: string, scope: Node = f
           propertyName(node.callee.property) ?? '',
         )
       ) {
-        mutable = true;
+        recordWrite(node);
       }
     },
     UpdateExpression: (node) => {
-      if (!inside(node)) {
-        return;
-      }
       if (identifierName(node.argument) === name) {
-        mutable = true;
+        recordWrite(node);
       }
     },
     VariableDeclaration: (node) => {
-      if (!inside(node)) {
-        return;
-      }
       if (node.kind !== 'const' && node.declarations.some((binding) => identifierName(binding.id) === name)) {
-        mutable = true;
+        recordWrite(node);
       }
     },
   }).visit(facts.program);
@@ -3449,8 +3441,59 @@ const statementExpressions = (statement: Node): readonly Node[] => {
   return statement.declarations.flatMap((binding) => (binding.init === null ? [] : [binding.init]));
 };
 
-const nativeLayerBinding = (facts: SourceFacts, layer: Node | undefined): boolean =>
-  layer?.type === 'Identifier' && immutableModelBinding(facts, layer.name) && facts.variables.has(layer.name);
+const nativeLayerProviders = (facts: SourceFacts, stages: readonly Node[]): boolean =>
+  stages.every(
+    (stage) =>
+      stage.type === 'CallExpression' &&
+      stage.arguments.length === 1 &&
+      nativeModelCall(facts, stage, 'effect', 'Layer.provide'),
+  );
+
+const nativeCommandLayer = (facts: SourceFacts, command: Node, stages: readonly Node[]): boolean => {
+  const offset = nativeModelCall(facts, stages[0], EFFECT_CLI_MODULE, 'Command.provideEffect') ? 1 : 0;
+  const run = stages[offset];
+  const discard = stages[offset + 1];
+  return (
+    nativeCommandDeclaration(facts, command) &&
+    run?.type === 'CallExpression' &&
+    run.arguments.length === 1 &&
+    nativeModelCall(facts, run, EFFECT_CLI_MODULE, 'Command.run') &&
+    discard !== undefined &&
+    isConsumerFunction(facts, discard, 'effect', 'Layer.effectDiscard', discard.start) &&
+    nativeLayerProviders(facts, stages.slice(offset + 2))
+  );
+};
+
+const nativeLayerBinding = (facts: SourceFacts, layer: Node | undefined): boolean => {
+  if (layer?.type !== 'Identifier' || !immutableModelBinding(facts, layer.name)) {
+    return false;
+  }
+  const value = facts.variables.get(layer.name);
+  if (isConsumerFunction(facts, value, 'effect', 'Layer.empty', layer.start)) {
+    return true;
+  }
+  if (value?.type !== 'CallExpression' || value.optional) {
+    return false;
+  }
+  const { callee } = value;
+  if (
+    callee.type !== 'MemberExpression' ||
+    callee.computed ||
+    callee.optional ||
+    propertyName(callee.property) !== 'pipe'
+  ) {
+    return false;
+  }
+  const receiver = callee.object;
+  if (
+    receiver.type === 'CallExpression' &&
+    receiver.arguments.length === 1 &&
+    nativeModelCall(facts, receiver, 'effect', 'Layer.effectDiscard')
+  ) {
+    return nativeLayerProviders(facts, value.arguments);
+  }
+  return nativeCommandLayer(facts, receiver, value.arguments);
+};
 
 const nativeLayerArgument = (facts: SourceFacts, node: Node | undefined): boolean => {
   if (node?.type === 'Identifier' && immutableModelBinding(facts, node.name)) {
@@ -3609,9 +3652,13 @@ const nativeCommandDeclaration = (facts: SourceFacts, node: Node | undefined, de
     return false;
   }
   if (node.type === 'Identifier') {
+    // An operator may update a same-named local command inside the handler, not the CLI declaration.
+    const binding = facts.variables.get(node.name);
     return (
-      immutableModelBinding(facts, node.name) &&
-      nativeCommandDeclaration(facts, facts.variables.get(node.name), depth + 1)
+      binding !== undefined &&
+      subprocessScope(facts, node.start).get(node.name) === binding &&
+      immutableModelBinding(facts, node.name, binding) &&
+      nativeCommandDeclaration(facts, binding, depth + 1)
     );
   }
   if (node.type === 'CallExpression' && nativeModelCall(facts, node, EFFECT_CLI_MODULE, COMMAND_MAKE_MEMBER)) {

@@ -17,7 +17,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { Match, Predicate, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { parseSync, Visitor } from 'oxc-parser';
-import type { Expression, ObjectExpression } from 'oxc-parser';
+import type { Expression, Node, ObjectExpression } from 'oxc-parser';
 import { parse, stringify } from 'yaml';
 
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
@@ -1515,50 +1515,86 @@ const importsBinding = (source: ReturnType<typeof parseSync>, provider: string, 
         (entry) => !entry.isType && entry.importName.name === name && entry.localName.value === name,
       ),
   );
+const handoffCall = (text: string, node: Node | null | undefined, target: string) =>
+  node?.type === 'CallExpression' && !node.optional && text.slice(node.callee.start, node.callee.end) === target
+    ? node
+    : undefined;
+const handoffYields = (generator: Node | undefined) => {
+  if (generator?.type !== 'FunctionExpression' || !generator.generator || generator.body === null) {
+    return [];
+  }
+  return generator.body.body
+    .flatMap((step) => (step.type === 'VariableDeclaration' && step.kind === 'const' ? step.declarations : []))
+    .flatMap(({ init }) =>
+      init?.type === 'YieldExpression' && init.delegate && init.argument?.type === 'CallExpression'
+        ? [init.argument]
+        : [],
+    );
+};
+const runsHandoffRestart = (host: string, statement: Node) => {
+  if (statement.type !== 'ExpressionStatement') {
+    return false;
+  }
+  const suite = handoffCall(host, statement.expression, 'describe')?.arguments[1];
+  if (suite?.type !== 'ArrowFunctionExpression' || suite.body.type !== 'BlockStatement') {
+    return false;
+  }
+  return suite.body.body.some((test) => {
+    if (test.type !== 'ExpressionStatement') {
+      return false;
+    }
+    const run = handoffCall(host, test.expression, 'it.live')?.arguments[1];
+    if (run?.type !== 'ArrowFunctionExpression') {
+      return false;
+    }
+    const scenario = handoffCall(host, run.body, 'scenario');
+    const program = handoffCall(host, scenario?.arguments[0], 'Effect.gen');
+    return (
+      handoffYields(program?.arguments[0]).filter(
+        (call) => host.slice(call.start, call.end) === 'workerStep(tenantId, intentId)',
+      ).length === 2
+    );
+  });
+};
+const spawnsHandoffWorker = (host: string, statement: Node) => {
+  if (statement.type !== 'VariableDeclaration' || statement.kind !== 'const') {
+    return false;
+  }
+  const step = statement.declarations.find(({ id }) => id.type === 'Identifier' && id.name === 'workerStep');
+  const helper = handoffCall(host, step?.init, 'Effect.fnUntraced');
+  const relative = path.posix.relative(path.posix.dirname(handoffHost), handoffWorker);
+  const invocation = `[fileURLToPath(new URL('${relative}', import.meta.url))]`;
+  return handoffYields(helper?.arguments[0]).some((call) => {
+    const [executable, args] = call.arguments;
+    return (
+      executable !== undefined &&
+      args !== undefined &&
+      handoffCall(host, call, 'ChildProcess.make') !== undefined &&
+      host.slice(executable.start, executable.end) === 'process.execPath' &&
+      host.slice(args.start, args.end) === invocation
+    );
+  });
+};
 const launchesHandoffWorker = (host: string, worker: string) => {
   const source = parseSync(handoffHost, host);
   const child = parseSync(handoffWorker, worker);
-  if (
-    source.errors.length > 0 ||
-    declaresTests(worker, handoffWorker) ||
-    !importsBinding(source, 'effect/process', 'ChildProcess') ||
-    !importsBinding(source, 'node:url', 'fileURLToPath') ||
-    !importsBinding(child, '@effect/platform-node', 'NodeRuntime') ||
-    !child.program.body.some(
+  return (
+    source.errors.length === 0 &&
+    !declaresTests(worker, handoffWorker) &&
+    importsBinding(source, 'effect-rstest', 'describe') &&
+    importsBinding(source, 'effect-rstest', 'it') &&
+    importsBinding(source, 'effect', 'Effect') &&
+    importsBinding(source, 'effect/process', 'ChildProcess') &&
+    importsBinding(source, 'node:url', 'fileURLToPath') &&
+    importsBinding(child, '@effect/platform-node', 'NodeRuntime') &&
+    child.program.body.some(
       (node) =>
         node.type === 'ExpressionStatement' &&
-        node.expression.type === 'CallExpression' &&
-        worker.slice(node.expression.callee.start, node.expression.callee.end) === 'NodeRuntime.runMain',
-    )
-  ) {
-    return false;
-  }
-  const relative = path.posix.relative(path.posix.dirname(handoffHost), handoffWorker);
-  const invocation = `[fileURLToPath(new URL('${relative}', import.meta.url))]`;
-  let spawned = false;
-  let called = false;
-  new Visitor({
-    YieldExpression(node) {
-      const call = node.argument;
-      if (!node.delegate || call?.type !== 'CallExpression') {
-        return;
-      }
-      if (host.slice(call.start, call.end) === 'workerStep(tenantId, intentId)') {
-        called = true;
-      }
-      const [executable, args] = call.arguments;
-      if (
-        executable &&
-        args &&
-        host.slice(call.callee.start, call.callee.end) === 'ChildProcess.make' &&
-        host.slice(executable.start, executable.end) === 'process.execPath' &&
-        host.slice(args.start, args.end) === invocation
-      ) {
-        spawned = true;
-      }
-    },
-  }).visit(source.program);
-  return called && spawned;
+        handoffCall(worker, node.expression, 'NodeRuntime.runMain') !== undefined,
+    ) &&
+    source.program.body.some((statement) => runsHandoffRestart(host, statement)) &&
+    source.program.body.some((statement) => spawnsHandoffWorker(host, statement))
+  );
 };
 
 const missingExecutableTests = (
@@ -2069,6 +2105,15 @@ it('credits the handoff worker only through the collected process launch', () =>
     missingExecutableTests([handoffWorker], new Set(collected), (file) => (file === handoffHost ? parent : worker));
   expect(missing(host, child)).toEqual([]);
   expect(missing(host, child, [])).toEqual([handoffWorker]);
+  const disabled = host.replace(/it\.live\((?=\s*'after a worker dies mid-call)/u, 'it.skip(');
+  expect(disabled).not.toBe(host);
+  expect(missing(disabled, child)).toEqual([handoffWorker]);
+  expect(missing(host.replace('describe(', 'describe.skip('), child)).toEqual([handoffWorker]);
+  const disconnected = host.replace('const workerStep =', 'const unused =');
+  expect(missing(disconnected, child)).toEqual([handoffWorker]);
+  expect(
+    missing(host.replace('const redelivery = yield* workerStep(', 'const redelivery = yield* other('), child),
+  ).toEqual([handoffWorker]);
   expect(missing(host.replace('yield* ChildProcess.make(', 'ChildProcess.make('), child)).toEqual([handoffWorker]);
   expect(missing(host.replace('process.execPath', 'anotherExecutable'), child)).toEqual([handoffWorker]);
   expect(missing(host, child.replace('NodeRuntime.runMain(', 'other('))).toEqual([handoffWorker]);
