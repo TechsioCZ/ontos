@@ -53,7 +53,7 @@
     "@modern-js/app-tools-extensions": "catalog:ultramodern",
     "@modern-js/plugin-bff-build-extensions": "catalog:ultramodern",
     "@modern-js/ultramodern-app-tools": "catalog:ultramodern",
-    "@types/node": "^26.6.6",
+    "@types/node": "26.6.12",
     "typescript": "7.1.2",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
     "effect-rstest": "1.0.0",

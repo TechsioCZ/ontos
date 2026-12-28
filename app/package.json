@@ -43,10 +43,10 @@
     "check": "node ./scripts/check.mts",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "lint": "bash scripts/lint-oxlint.sh effect-tsgo --tsrs-lint=7.1.0-rc.3 oxlint && pnpm lint:effect-diagnostics && pnpm lint:semantic",
+    "lint": "bash scripts/lint-oxlint.sh effect-tsgo --tsrs-lint=7.1.0 oxlint && pnpm lint:effect-diagnostics && pnpm lint:semantic",
     "lint:semantic": "ultramodern-create ultramodern semantic-lint apps verticals packages scripts \"tools/oxlint/effect-native/tests/*.test.mts\"",
     "lint:effect-diagnostics": "node scripts/check-effect-diagnostics.mts apps/shell-super-app/tests/tsconfig.json apps/shell-super-app/tests/integration/tsconfig.json packages/shared-contracts/tests/tsconfig.json packages/shared-contracts/tests/client-runtime-types.tsconfig.json scripts/scaffolding/tsconfig.json",
-    "lint:fix": "effect-tsgo --tsrs-lint=7.1.0-rc.3 oxlint apps verticals packages scripts tools/oxlint/effect-native/tests/*.test.mts --fix && pnpm lint:semantic",
+    "lint:fix": "effect-tsgo --tsrs-lint=7.1.0 oxlint apps verticals packages scripts tools/oxlint/effect-native/tests/*.test.mts --fix && pnpm lint:semantic",
     "lint:suppressions": "node ./scripts/lint-suppression-ratchet.mts",
     "lint:repository-policy": "node tools/oxlint/effect-native/repository-policy.mts",
     "ui:module-css:check": "node ./scripts/check-module-browser-css.mts",
@@ -188,7 +188,7 @@
     "@babel/types": "8.1.8",
     "@effect/opentelemetry": "4.2.2",
     "@effect/platform-node": "4.2.2",
-    "@effect/tsgo": "0.78.0",
+    "@effect/tsgo": "0.80.0",
     "@modern-js/app-tools": "catalog:ultramodern",
     "@modern-js/app-tools-extensions": "catalog:ultramodern",
     "@modern-js/bff-effect": "catalog:ultramodern",
@@ -200,9 +200,9 @@
     "@modern-js/ultramodern-create": "catalog:ultramodern",
     "@nkzw/eslint-plugin": "2.0.0",
     "@noble/hashes": "2.2.0",
-    "@oxlint/plugins": "1.97.0",
+    "@oxlint/plugins": "1.99.0",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
-    "@types/node": "^26.4.1",
+    "@types/node": "26.6.12",
     "effect": "4.2.2",
     "effect-rstest": "1.0.0",
     "esbuild": "0.28.2",
@@ -218,9 +218,9 @@
     "miniflare": "5.20261113.0-beta",
     "oxc-parser": "0.147.0",
     "oxfmt": "0.83.0",
-    "oxlint": "1.97.0",
+    "oxlint": "1.99.0",
     "oxlint-plugin-react-doctor": "0.9.23",
-    "tsrs": "7.1.0-rc.3",
+    "tsrs": "7.1.0",
     "typescript": "7.1.2",
     "ultracite": "8.3.2",
     "yaml": "2.9.1",
@@ -234,7 +234,7 @@
     "node": ">=26",
     "pnpm": ">=11"
   },
-  "packageManager": "pnpm@12.30.1",
+  "packageManager": "pnpm@12.31.0",
   "modernjs": {
     "preset": "presetUltramodern",
     "workspace": "ultramodern-superapp",
@@ -245,6 +245,11 @@
     }
   },
   "ultramodern": {
+    "typecheck": {
+      "fast": true,
+      "builders": 2,
+      "checkers": 2
+    },
     "supportArtifacts": {
       "manifest": {
         "request": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/support-artifacts.json",

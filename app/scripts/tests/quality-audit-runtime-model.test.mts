@@ -53,9 +53,9 @@ const fixture = () =>
     write(
       root,
       packageJson,
-      '{"name":"runtime-controls","private":true,"type":"module","devDependencies":{"@effect/tsgo":"0.78.0"},"scripts":{"typecheck":"ultramodern-create ultramodern typecheck --build tsconfig.json","performance:readiness":"ultramodern-create ultramodern performance-readiness"}}',
+      '{"name":"runtime-controls","private":true,"type":"module","devDependencies":{"@effect/tsgo":"0.80.0"},"scripts":{"typecheck":"ultramodern-create ultramodern typecheck --build tsconfig.json","performance:readiness":"ultramodern-create ultramodern performance-readiness"}}',
     );
-    write(root, tsgoPackage, '{"name":"@effect/tsgo","version":"0.78.0"}');
+    write(root, tsgoPackage, '{"name":"@effect/tsgo","version":"0.80.0"}');
     write(
       root,
       `${shellRoot}/package.json`,
@@ -596,7 +596,7 @@ it.live(
     write(root, tsgoPackage, '{"name":"@effect/tsgo","version":"0.0.0"}');
     const wrongVersion = yield* facts(root);
     expect(!wrongVersion.some((fact) => fact.kind === compilerOptionKind)).toBe(true);
-    write(root, tsgoPackage, '{"name":"@effect/tsgo","version":"0.78.0"}');
+    write(root, tsgoPackage, '{"name":"@effect/tsgo","version":"0.80.0"}');
     write(
       root,
       compilerConfig,
