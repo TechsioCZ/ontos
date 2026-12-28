@@ -24,7 +24,10 @@ export interface Purchasable {
   readonly variantId: string;
 }
 
-/** One purchasable Variant: every owner of the candidate (Quantity, Assortment, Availability, Pricing, TAX) can answer for it. */
+/**
+ * One purchasable Variant. Only its IDs escape: close the seeders' database pools before the
+ * concurrent Cart requests need those same PostgreSQL connection slots.
+ */
 export const seedPurchasableVariant = (accessCase: AccessAdminCase, world: World) =>
   Effect.gen(function* seed() {
     const [product] = yield* seedCatalogProducts(accessCase, { count: 1, tenantId: world.tenantA });
@@ -70,7 +73,7 @@ export const seedPurchasableVariant = (accessCase: AccessAdminCase, world: World
       unitId,
     });
     return { productId, unitId, variantId } satisfies Purchasable;
-  });
+  }).pipe(Effect.scoped);
 
 export const addBodyOf = (line: Purchasable, amount: string): Schema.JsonObject => ({
   additions: [{ productId: line.productId, quantity: { amount, unitId: line.unitId }, variantId: line.variantId }],
