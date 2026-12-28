@@ -3441,22 +3441,25 @@ const statementExpressions = (statement: Node): readonly Node[] => {
   return statement.declarations.flatMap((binding) => (binding.init === null ? [] : [binding.init]));
 };
 
+// Effect's dual functions return a value instead of a pipe stage at their data-first arity.
+const hasFixedArity = (node: Node | undefined, arity: number): boolean =>
+  node?.type === 'CallExpression' &&
+  node.arguments.length === arity &&
+  node.arguments.every((argument) => argument.type !== 'SpreadElement');
+
 const nativeLayerProviders = (facts: SourceFacts, stages: readonly Node[]): boolean =>
-  stages.every(
-    (stage) =>
-      stage.type === 'CallExpression' &&
-      stage.arguments.length === 1 &&
-      nativeModelCall(facts, stage, 'effect', 'Layer.provide'),
-  );
+  stages.every((stage) => hasFixedArity(stage, 1) && nativeModelCall(facts, stage, 'effect', 'Layer.provide'));
 
 const nativeCommandLayer = (facts: SourceFacts, command: Node, stages: readonly Node[]): boolean => {
-  const offset = nativeModelCall(facts, stages[0], EFFECT_CLI_MODULE, 'Command.provideEffect') ? 1 : 0;
+  const offset =
+    hasFixedArity(stages[0], 2) && nativeModelCall(facts, stages[0], EFFECT_CLI_MODULE, 'Command.provideEffect')
+      ? 1
+      : 0;
   const run = stages[offset];
   const discard = stages[offset + 1];
   return (
     nativeCommandDeclaration(facts, command) &&
-    run?.type === 'CallExpression' &&
-    run.arguments.length === 1 &&
+    hasFixedArity(run, 1) &&
     nativeModelCall(facts, run, EFFECT_CLI_MODULE, 'Command.run') &&
     discard !== undefined &&
     isConsumerFunction(facts, discard, 'effect', 'Layer.effectDiscard', discard.start) &&
@@ -3485,11 +3488,7 @@ const nativeLayerBinding = (facts: SourceFacts, layer: Node | undefined): boolea
     return false;
   }
   const receiver = callee.object;
-  if (
-    receiver.type === 'CallExpression' &&
-    receiver.arguments.length === 1 &&
-    nativeModelCall(facts, receiver, 'effect', 'Layer.effectDiscard')
-  ) {
+  if (hasFixedArity(receiver, 1) && nativeModelCall(facts, receiver, 'effect', 'Layer.effectDiscard')) {
     return nativeLayerProviders(facts, value.arguments);
   }
   return nativeCommandLayer(facts, receiver, value.arguments);

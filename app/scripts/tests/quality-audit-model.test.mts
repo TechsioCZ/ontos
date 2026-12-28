@@ -2691,13 +2691,20 @@ it.live(
        const runtimeLive = command.pipe(Command.run({ version: '1' }), Layer.effectDiscard);`,
     )}`;
     write(root, `${owner}/scripts/command.mts`, command);
+    const withProvider = (args: string) =>
+      command.replace('command.pipe(', `command.pipe(Command.provideEffect(${args}), `);
     const invalid = [
+      withProvider('command, tag, dependency'),
+      withProvider('...[command, tag], dependency'),
+      withProvider('tag'),
+      command.replace("Command.run({ version: '1' })", "Command.run(...[command, { version: '1' }])"),
       command.replace('const command =', 'let command ='),
       command.replace('const runtimeLive =', 'command.pipe = replacement; const runtimeLive ='),
       command.replace("Command.make('run', () => Effect.void)", '{ pipe: () => undefined }'),
       piped.replace(emptyLayer, '{ pipe: () => undefined }'),
       piped.replace(emptyLayer, 'foreign.effectDiscard(program).pipe(Layer.provide(admin))'),
       piped.replace(emptyLayer, 'Layer.effectDiscard(program).pipe(foreign.provide(admin))'),
+      piped.replace(emptyLayer, 'Layer.effectDiscard(program).pipe(Layer.provide(...[Layer.empty, admin]))'),
       piped.replace('Layer.build', 'foreign.build'),
       piped.replace('Effect.scoped', 'foreign.scoped'),
       piped.replace('Layer.build, Effect.scoped', 'Effect.scoped, Layer.build'),
