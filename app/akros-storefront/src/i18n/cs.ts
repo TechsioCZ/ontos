@@ -468,7 +468,8 @@ export const cs = {
     priceCheckNote: "Aktuální cenu ověří košík",
     product: "Produkt",
     quantity: "Množství",
-    quantityAdjusted: (quantity: string, unit: string) => `Upraveno na ${quantity} ${unit}`,
+    quantityAdjusted: (requested: string, quantity: string, unit: string) =>
+      `Upraveno z ${requested} ${unit} na ${quantity} ${unit}`,
     quantityOf: (label: string) => `Množství: ${label}`,
     quantityPriceFrom: (quantity: string, unit: string) => `Množstevní cena od ${quantity} ${unit}`,
     quantityStep: (quantity: string, unit: string) => `Po ${quantity} ${unit}`,

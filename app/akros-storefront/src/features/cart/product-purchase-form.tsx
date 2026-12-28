@@ -27,6 +27,7 @@ import {
   getPackageQuantityConstraints,
   getPackagePurchaseQuantity,
   normalizeOrderQuantity,
+  typedOrderQuantity,
 } from "@/features/cart/cart-state";
 import type { CartItemSnapshot } from "@/features/cart/cart-state";
 import type { CatalogPurchaseProduct, CatalogPurchaseVariant } from "@/ontos/catalog-types";
@@ -221,6 +222,48 @@ const StockLimitNotice = ({ item }: { item: CartItemSnapshot }) => {
   );
 };
 
+const usePurchaseQuantity = (
+  item: CartItemSnapshot,
+  maximum: number,
+  minimum: number,
+  isPackage: boolean,
+) => {
+  const first = isPackage ? minimum : (typedOrderQuantity(item, minimum) ?? minimum);
+  const [quantity, setQuantity] = useState(first);
+  const [showError, setShowError] = useState(false);
+  const [adjustedFrom, setAdjustedFrom] = useState<number>();
+  const [stockLimited, trackStockLimit] = useStockLimit(maximum);
+  const onChange = (value: number) => {
+    setQuantity(value);
+    setAdjustedFrom(undefined);
+    setShowError(false);
+    trackStockLimit(value);
+  };
+  const onValueCommit = ({ valueAsNumber }: { valueAsNumber: number }) => {
+    setShowError(true);
+    if (isPackage) {
+      return;
+    }
+    const corrected = typedOrderQuantity(item, valueAsNumber);
+    if (corrected !== undefined && corrected !== valueAsNumber) {
+      setQuantity(corrected);
+      setAdjustedFrom(valueAsNumber < corrected ? valueAsNumber : undefined);
+    }
+  };
+  return { adjustedFrom, first, onChange, onValueCommit, quantity, showError, stockLimited };
+};
+
+const QuantityAdjustment = ({ from, to, unit }: { from: number; to: number; unit: string }) => {
+  const cs = useDictionary();
+  const { locale } = useMoney();
+  const format = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 6 });
+  return (
+    <NumericInput.StatusText className="col-span-full text-start" size="sm" status="warning">
+      {cs.cart.quantityAdjusted(format(from), format(to), unit)}
+    </NumericInput.StatusText>
+  );
+};
+
 const VariantBuyLabel = ({
   isAdjustedPackage,
   isPackage,
@@ -283,9 +326,15 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
     packageQuantity,
     step,
   } = constraints;
-  const [selectedQuantity, setSelectedQuantity] = useState(minimum);
-  const [showError, setShowError] = useState(false);
-  const [stockLimited, trackStockLimit] = useStockLimit(maximum);
+  const {
+    adjustedFrom,
+    first,
+    onChange,
+    onValueCommit,
+    quantity: selectedQuantity,
+    showError,
+    stockLimited,
+  } = usePurchaseQuantity(item, maximum, minimum, isPackage);
   const { quantityToAdd, validQuantity } = validateVariantOrder(constraints, selectedQuantity);
   const label = formatVariantLabel(variant);
   const disabled = isBuyDisabled({ adding, item: variant, maximum, ready, validQuantity });
@@ -304,20 +353,16 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
   }
   return (
     <NumericInput
-      clampValueOnBlur
+      clampValueOnBlur={isPackage}
       className={`sf-variant-table__order sf-variant-table__order--${mode} items-start! @max-sf-variant-table/sf-variants:grid-cols-2! @max-sf-variant-table/sf-variants:gap-(--dimension-8)! @max-sf-variant-table/sf-variants:border-0! @max-sf-variant-table/sf-variants:px-(--dimension-0)!`}
       disabled={maximum <= 0}
       id={inputId}
       invalid={hasError}
       locale={money.locale}
       max={maximum}
-      min={minimum}
-      onChange={(quantity) => {
-        setSelectedQuantity(quantity);
-        setShowError(false);
-        trackStockLimit(quantity);
-      }}
-      onValueCommit={() => setShowError(true)}
+      min={first}
+      onChange={onChange}
+      onValueCommit={onValueCommit}
       size="sm"
       step={step}
       value={selectedQuantity}
@@ -331,11 +376,6 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
           aria-describedby={describedBy}
           aria-errormessage={hasError ? `${inputId}-error` : undefined}
           aria-label={countsPackages ? cs.product.packagesOf(label) : cs.product.quantityOf(label)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              setShowError(true);
-            }
-          }}
         />
         <NumericInput.IncrementTrigger
           aria-label={countsPackages ? cs.product.incrementPackages : cs.product.incrementQuantity}
@@ -383,6 +423,9 @@ const VariantOrderControl = ({ mode, onAdd, product, variant }: VariantOrderCont
         >
           {error}
         </NumericInput.StatusText>
+      )}
+      {adjustedFrom !== undefined && (
+        <QuantityAdjustment from={adjustedFrom} to={selectedQuantity} unit={item.unit} />
       )}
       {stockLimited && <StockLimitNotice item={item} />}
     </NumericInput>
@@ -980,17 +1023,9 @@ const purchaseUnavailableTitle = (
 
 const SingleProductPurchase = ({
   product,
-  quantity,
-  setQuantity,
-  setShowQuantityError,
-  showQuantityError,
   variant,
 }: {
   product: CatalogPurchaseProduct;
-  quantity: number;
-  setQuantity: (quantity: number) => void;
-  setShowQuantityError: (show: boolean) => void;
-  showQuantityError: boolean;
   variant?: CatalogPurchaseVariant;
 }) => {
   const { adding, addItem, ready } = useCart();
@@ -999,12 +1034,13 @@ const SingleProductPurchase = ({
   const productCartItem = getProductCartItem(product, variant);
   const purchaseItem = variant ?? product;
   const maximumQuantity = getMaximumOrderQuantity(productCartItem);
-  const [stockLimited, trackStockLimit] = useStockLimit(maximumQuantity);
+  const { adjustedFrom, first, onChange, onValueCommit, quantity, showError, stockLimited } =
+    usePurchaseQuantity(productCartItem, maximumQuantity, purchaseItem.minimumQuantity, false);
   const validQuantity =
-    Number.isFinite(quantity) && normalizeOrderQuantity(productCartItem, quantity) === quantity;
+    quantity > 0 && normalizeOrderQuantity(productCartItem, quantity) === quantity;
   const step = purchaseItem.quantityStep ?? purchaseItem.minimumQuantity;
   const error =
-    showQuantityError && !validQuantity && !stockLimited
+    showError && !validQuantity && !stockLimited
       ? orderQuantityError(
           quantity,
           purchaseItem.minimumQuantity,
@@ -1019,6 +1055,7 @@ const SingleProductPurchase = ({
   return (
     <div className="sf-purchase-form">
       <NumericInput
+        clampValueOnBlur={false}
         className="col-span-full grid! grid-cols-subgrid gap-(--dimension-8)!"
         // Nothing to buy (stock below one first order): the quantity cannot be edited either.
         disabled={maximumQuantity <= 0}
@@ -1026,14 +1063,9 @@ const SingleProductPurchase = ({
         invalid={hasError}
         locale={money.locale}
         max={Math.max(maximumQuantity, purchaseItem.minimumQuantity)}
-        min={purchaseItem.minimumQuantity}
-        onChange={(value) => {
-          setQuantity(value);
-          setShowQuantityError(false);
-          trackStockLimit(value);
-        }}
-        // A typed quantity out of range is clamped on blur; an off-step one is flagged then.
-        onValueCommit={() => setShowQuantityError(true)}
+        min={first}
+        onChange={onChange}
+        onValueCommit={onValueCommit}
         size="lg"
         step={step}
         value={quantity}
@@ -1090,6 +1122,9 @@ const SingleProductPurchase = ({
             {error}
           </NumericInput.StatusText>
         )}
+        {adjustedFrom !== undefined && (
+          <QuantityAdjustment from={adjustedFrom} to={quantity} unit={productCartItem.unit} />
+        )}
         {stockLimited && <StockLimitNotice item={productCartItem} />}
       </NumericInput>
     </div>
@@ -1100,8 +1135,6 @@ export const ProductPurchaseForm = (props: ProductPurchaseFormProps) => {
   const { allowConfiguredCutting = false, cuttingSettings, product, variant, variants } = props;
   const { addItem } = useCart();
   const table = useVariantTable(props);
-  const [quantity, setQuantity] = useState(variant?.minimumQuantity ?? product.minimumQuantity);
-  const [showQuantityError, setShowQuantityError] = useState(false);
   const addVariant: VariantOrderControlProps["onAdd"] = (selectedVariant, selectedQuantity) => {
     void addItem(
       getProductCartItem(product, selectedVariant),
@@ -1117,16 +1150,7 @@ export const ProductPurchaseForm = (props: ProductPurchaseFormProps) => {
     const cutOnly = variant?.sku === AKROS_CUT_PILOT.sku && cuttingSettings !== undefined;
     return (
       <>
-        {!cutOnly && (
-          <SingleProductPurchase
-            product={product}
-            quantity={quantity}
-            setQuantity={setQuantity}
-            setShowQuantityError={setShowQuantityError}
-            showQuantityError={showQuantityError}
-            variant={variant}
-          />
-        )}
+        {!cutOnly && <SingleProductPurchase product={product} variant={variant} />}
         {cutting !== undefined && variant !== undefined && (
           <ProductCutting
             cartItem={getProductCartItem(product, variant)}

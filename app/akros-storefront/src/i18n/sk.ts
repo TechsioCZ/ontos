@@ -469,7 +469,8 @@ export const sk: Dictionary = {
     priceCheckNote: "Aktuálnu cenu overí košík",
     product: "Produkt",
     quantity: "Množstvo",
-    quantityAdjusted: (quantity: string, unit: string) => `Upravené na ${quantity} ${unit}`,
+    quantityAdjusted: (requested: string, quantity: string, unit: string) =>
+      `Upravené z ${requested} ${unit} na ${quantity} ${unit}`,
     quantityOf: (label: string) => `Množstvo: ${label}`,
     quantityPriceFrom: (quantity: string, unit: string) => `Množstevná cena od ${quantity} ${unit}`,
     quantityStep: (quantity: string, unit: string) => `Po ${quantity} ${unit}`,
