@@ -117,9 +117,10 @@ type AnyNode = ESTree.Node;
 function readOptions(raw: unknown): RuleOptions {
   const given = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   return {
-    allowPaths: stringArray(given.allowPaths, DEFAULTS.allowPaths),
-    ignoreTestFiles: typeof given.ignoreTestFiles === 'boolean' ? given.ignoreTestFiles : DEFAULTS.ignoreTestFiles,
-    scopePaths: stringArray(given.scopePaths, DEFAULTS.scopePaths),
+    allowPaths: stringArray(given['allowPaths'], DEFAULTS.allowPaths),
+    ignoreTestFiles:
+      typeof given['ignoreTestFiles'] === 'boolean' ? given['ignoreTestFiles'] : DEFAULTS.ignoreTestFiles,
+    scopePaths: stringArray(given['scopePaths'], DEFAULTS.scopePaths),
   };
 }
 
@@ -182,6 +183,7 @@ function createTracker(context: Context): Tracker {
       // Do not infer the current value after a reassignment.
       if (variable.references.some((reference) => reference.isWrite() && !reference.init)) return null;
       const definition = variable.defs[0];
+      if (definition === undefined) return null;
       return (
         anchored.get(startOf(definition.name as AnyNode) ?? -1) ??
         anchored.get(startOf(definition.node as AnyNode) ?? -1) ??

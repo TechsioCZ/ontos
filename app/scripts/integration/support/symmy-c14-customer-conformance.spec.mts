@@ -761,7 +761,8 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
           values(${legalEntityId},${tenantId},'INTERNAL_C14 selling legal entity','CZ','INTERNAL_C14_ONLY','active')`;
     const integration = yield* seedPrincipal(admin, tenantId, 'integration', shell.providerUserId);
-    assert.isOk(shell.relaySourceProviderUserId);
+    assert.isDefined(shell.relaySourceProviderUserId);
+    assert.isTrue(shell.relaySourceProviderUserId !== shell.providerUserId);
     const symmyPrincipal = yield* seedPrincipal(admin, tenantId, 'service', shell.relaySourceProviderUserId);
     const systemId = yield* uuid;
     const governancePrincipalId = yield* uuid;

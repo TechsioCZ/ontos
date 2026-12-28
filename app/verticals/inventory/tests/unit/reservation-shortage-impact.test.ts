@@ -213,7 +213,6 @@ const expectDeterminateDecisions = (
     }),
     Match.tag('INDETERMINATE', () => {
       expect.fail('expected determinate shortage impact');
-      return false;
     }),
     Match.exhaustive,
   );
@@ -223,7 +222,6 @@ const expectIndeterminateOrder = (evaluation: ReservationShortageImpactEvaluatio
   Match.value(evaluation).pipe(
     Match.tag('DETERMINATE', () => {
       expect.fail('expected indeterminate shortage impact');
-      return false;
     }),
     Match.tag('INDETERMINATE', (indeterminate) => {
       expect(indeterminate).toMatchObject({

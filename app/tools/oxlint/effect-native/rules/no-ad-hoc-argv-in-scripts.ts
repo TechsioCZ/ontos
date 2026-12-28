@@ -72,9 +72,9 @@ function numberList(value: unknown, fallback: readonly number[]): readonly numbe
 function readOptions(raw: unknown): RuleOptions {
   const given = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   return {
-    allowPaths: stringList(given.allowPaths, DEFAULTS.allowPaths),
-    allowEntryGuardIndices: numberList(given.allowEntryGuardIndices, DEFAULTS.allowEntryGuardIndices),
-    forbiddenCliModules: stringList(given.forbiddenCliModules, DEFAULTS.forbiddenCliModules),
+    allowPaths: stringList(given['allowPaths'], DEFAULTS.allowPaths),
+    allowEntryGuardIndices: numberList(given['allowEntryGuardIndices'], DEFAULTS.allowEntryGuardIndices),
+    forbiddenCliModules: stringList(given['forbiddenCliModules'], DEFAULTS.forbiddenCliModules),
   };
 }
 

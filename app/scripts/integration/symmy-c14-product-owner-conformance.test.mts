@@ -372,7 +372,8 @@ it.live(
         yield* admin`insert into core.tenants(tenant_id,name,slug,status,default_locale) values(${tenantId},'INTERNAL_C14 actual assembled Product fixture',${slug},'active','en')`;
         const issuerHuman = yield* seedProviderHuman(admin, tenantId, shell.providerUserId);
         const integration = yield* seedMachine(admin, tenantId, 'integration');
-        assert.isOk(shell.relaySourceProviderUserId);
+        assert.isDefined(shell.relaySourceProviderUserId);
+        assert.isTrue(shell.relaySourceProviderUserId !== shell.providerUserId);
         const moduleIssuerHuman = yield* seedProviderHuman(admin, tenantId, shell.relaySourceProviderUserId);
         const modulePrincipal = yield* seedMachine(admin, tenantId, 'service');
         const governanceLegalEntityId = randomUUID();

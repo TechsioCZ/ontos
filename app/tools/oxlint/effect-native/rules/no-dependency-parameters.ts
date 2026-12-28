@@ -66,17 +66,17 @@ interface RuleOptions {
 
 function readOptions(raw: unknown): RuleOptions {
   const given = (raw ?? {}) as Record<string, unknown>;
-  const includePaths = stringList(given.includePaths, DEFAULT_INCLUDE_PATHS);
-  const indexKeys = stringList(given.serviceIndexKeys, DEFAULT_SERVICE_INDEX_KEYS);
+  const includePaths = stringList(given['includePaths'], DEFAULT_INCLUDE_PATHS);
+  const indexKeys = stringList(given['serviceIndexKeys'], DEFAULT_SERVICE_INDEX_KEYS);
   return {
-    allowTypeNames: new Set(stringList(given.allowTypeNames, DEFAULT_ALLOW_TYPE_NAMES)),
-    dependencyTypePattern: compile(given.dependencyTypePattern, DEFAULT_DEPENDENCY_TYPE_PATTERN),
-    expandLocalTypes: boolean(given.expandLocalTypes, true),
-    flagInlineServiceRecords: boolean(given.flagInlineServiceRecords, true),
-    ignore: stringList(given.ignore, DEFAULT_IGNORE),
+    allowTypeNames: new Set(stringList(given['allowTypeNames'], DEFAULT_ALLOW_TYPE_NAMES)),
+    dependencyTypePattern: compile(given['dependencyTypePattern'], DEFAULT_DEPENDENCY_TYPE_PATTERN),
+    expandLocalTypes: boolean(given['expandLocalTypes'], true),
+    flagInlineServiceRecords: boolean(given['flagInlineServiceRecords'], true),
+    ignore: stringList(given['ignore'], DEFAULT_IGNORE),
     includePaths: includePaths.length > 0 ? includePaths : DEFAULT_INCLUDE_PATHS,
-    includeScripts: boolean(given.includeScripts, false),
-    includeTests: boolean(given.includeTests, false),
+    includeScripts: boolean(given['includeScripts'], false),
+    includeTests: boolean(given['includeTests'], false),
     serviceIndexKeys: new Set(indexKeys.length > 0 ? indexKeys : DEFAULT_SERVICE_INDEX_KEYS),
   };
 }
@@ -271,7 +271,7 @@ export const rule = defineRule({
         if (/^(?:root\.)?Context\.Service$/u.test(importedPath(base.callee) ?? '')) {
           const arguments_ = base.typeArguments?.params;
           const contract =
-            arguments_?.length === 2 && arguments_[1].type === 'TSTypeReference'
+            arguments_?.length === 2 && arguments_[1]?.type === 'TSTypeReference'
               ? asNode(localType(arguments_[1].typeName))
               : null;
           if (contract?.type === 'TSInterfaceDeclaration') taggedContracts.add(contract);

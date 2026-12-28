@@ -161,7 +161,8 @@ export const makeSymmyC14PolicyFixture = Effect.fn('SymmyC14Policy.makeFixture')
     tenantId,
   });
   yield* initializeScopes({ admin, principalId: issuer.principalId, sellerId, tenantId });
-  assert.isOk(shell.relaySourceProviderUserId);
+  assert.isDefined(shell.relaySourceProviderUserId);
+  assert.isTrue(shell.relaySourceProviderUserId !== shell.providerUserId);
   yield* bindPrincipal(admin, issuer, 'user', shell.providerUserId);
   yield* bindPrincipal(admin, relayIssuer, 'user', shell.relaySourceProviderUserId);
   for (const [principalId, workload] of [

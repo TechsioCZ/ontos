@@ -555,7 +555,6 @@ const rejectUnrepresentable = Effect.fn('CatchUpIntegration.rejectUnrepresentabl
   });
   if (command.mutations[0].kind !== 'upsert') {
     expect.unreachable('the covered command is an upsert');
-    return;
   }
   const [mutation] = command.mutations;
   const read = ({ projectionStore }: Store) => projectionStore.readGeneration(unit, fixture.scope);
@@ -613,7 +612,6 @@ const rejectUnrepresentable = Effect.fn('CatchUpIntegration.rejectUnrepresentabl
   const [document] = patch.documents;
   if (document === undefined) {
     expect.unreachable('the boundary patch has one document');
-    return;
   }
   const beforePatch = yield* both(read);
   const stageBeforePatch = yield* successful(workerProgress);
@@ -718,7 +716,6 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('catch-up PostgreSQ
       const { fixture, live, memory } = yield* fixtureEffect(true);
       if (live === undefined || memory === undefined) {
         expect.unreachable('both catch-up stores exist');
-        return;
       }
       yield* advanceResidentTombstone(fixture, compare({ ...fixture.postgres, catchUpStore: live }, memory));
     }),
@@ -729,7 +726,6 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('catch-up PostgreSQ
       const { clean, fixture, live, memory } = yield* fixtureEffect(true);
       if (clean === undefined || live === undefined || memory === undefined) {
         expect.unreachable('both catch-up stores exist');
-        return;
       }
       yield* rejectUnrepresentable(fixture, compare({ ...fixture.postgres, catchUpStore: live }, memory), clean);
     }),

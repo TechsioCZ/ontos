@@ -151,20 +151,20 @@ type RuleOptions = Readonly<ReturnType<typeof readOptions>>;
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    joseModules: stringArray(record.joseModules, DEFAULT_JOSE_MODULES),
-    joseMembers: stringArray(record.joseMembers, DEFAULT_JOSE_MEMBERS),
-    nodeCryptoModules: stringArray(record.nodeCryptoModules, DEFAULT_NODE_CRYPTO_MODULES),
-    nodeCryptoMembers: stringArray(record.nodeCryptoMembers, DEFAULT_NODE_CRYPTO_MEMBERS),
-    subtleMembers: stringArray(record.subtleMembers, DEFAULT_SUBTLE_MEMBERS),
-    layerWrappers: stringArray(record.layerWrappers, DEFAULT_LAYER_WRAPPERS),
-    layerBuilderWrappers: stringArray(record.layerBuilderWrappers, DEFAULT_LAYER_BUILDER_WRAPPERS),
-    effectWrappers: stringArray(record.effectWrappers, DEFAULT_EFFECT_WRAPPERS),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
-    includeTests: record.includeTests === true,
-    scanGeneratorTemplates: record.scanGeneratorTemplates !== false,
-    generatorFiles: stringArray(record.generatorFiles, DEFAULT_GENERATOR_FILES),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    joseModules: stringArray(record['joseModules'], DEFAULT_JOSE_MODULES),
+    joseMembers: stringArray(record['joseMembers'], DEFAULT_JOSE_MEMBERS),
+    nodeCryptoModules: stringArray(record['nodeCryptoModules'], DEFAULT_NODE_CRYPTO_MODULES),
+    nodeCryptoMembers: stringArray(record['nodeCryptoMembers'], DEFAULT_NODE_CRYPTO_MEMBERS),
+    subtleMembers: stringArray(record['subtleMembers'], DEFAULT_SUBTLE_MEMBERS),
+    layerWrappers: stringArray(record['layerWrappers'], DEFAULT_LAYER_WRAPPERS),
+    layerBuilderWrappers: stringArray(record['layerBuilderWrappers'], DEFAULT_LAYER_BUILDER_WRAPPERS),
+    effectWrappers: stringArray(record['effectWrappers'], DEFAULT_EFFECT_WRAPPERS),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
+    includeTests: record['includeTests'] === true,
+    scanGeneratorTemplates: record['scanGeneratorTemplates'] !== false,
+    generatorFiles: stringArray(record['generatorFiles'], DEFAULT_GENERATOR_FILES),
   };
 }
 
@@ -590,7 +590,7 @@ export const rule = defineRule({
       )
         return null;
       const reads = lookupVariable(context, declaration.id)?.references.filter((ref) => ref.isRead());
-      return reads?.length === 1 ? reads[0].identifier : null;
+      return reads?.length === 1 ? (reads[0]?.identifier ?? null) : null;
     };
     const cachedLayerFactory = (declaration: ESTree.VariableDeclarator): boolean => {
       const stage = singleUse(declaration);

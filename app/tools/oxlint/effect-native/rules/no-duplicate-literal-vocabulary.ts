@@ -118,13 +118,13 @@ type RuleOptions = Readonly<ReturnType<typeof readOptions>>;
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    ignoreTests: booleanOption(record.ignoreTests, false),
-    reportSubsets: booleanOption(record.reportSubsets, false),
-    minMembers: positiveInteger(record.minMembers, DEFAULT_MIN_MEMBERS),
-    factories: stringArray(record.factories, DEFAULT_FACTORIES),
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    ignoreTests: booleanOption(record['ignoreTests'], false),
+    reportSubsets: booleanOption(record['reportSubsets'], false),
+    minMembers: positiveInteger(record['minMembers'], DEFAULT_MIN_MEMBERS),
+    factories: stringArray(record['factories'], DEFAULT_FACTORIES),
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
   };
 }
 

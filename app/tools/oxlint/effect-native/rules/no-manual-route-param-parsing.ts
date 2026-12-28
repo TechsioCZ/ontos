@@ -88,14 +88,14 @@ const MAX_ALIAS_DEPTH = 6;
 function readOptions(context: Context) {
   const record = optionRecord(context.options?.[0]);
   return {
-    routeGlobs: stringArray(record.routeGlobs, DEFAULT_ROUTE_GLOBS),
-    exclude: stringArray(record.exclude, DEFAULT_EXCLUDE),
-    untypedHooks: stringArray(record.untypedHooks, DEFAULT_UNTYPED_HOOKS),
-    routerModules: stringArray(record.routerModules, DEFAULT_ROUTER_MODULES),
-    manualConstructors: stringArray(record.manualConstructors, DEFAULT_MANUAL_CONSTRUCTORS),
-    flagStrictFalseOnly: record.flagStrictFalseOnly !== false,
-    flagUrlSearchParams: record.flagUrlSearchParams !== false,
-    allowTestFiles: record.allowTestFiles === true,
+    routeGlobs: stringArray(record['routeGlobs'], DEFAULT_ROUTE_GLOBS),
+    exclude: stringArray(record['exclude'], DEFAULT_EXCLUDE),
+    untypedHooks: stringArray(record['untypedHooks'], DEFAULT_UNTYPED_HOOKS),
+    routerModules: stringArray(record['routerModules'], DEFAULT_ROUTER_MODULES),
+    manualConstructors: stringArray(record['manualConstructors'], DEFAULT_MANUAL_CONSTRUCTORS),
+    flagStrictFalseOnly: record['flagStrictFalseOnly'] !== false,
+    flagUrlSearchParams: record['flagUrlSearchParams'] !== false,
+    allowTestFiles: record['allowTestFiles'] === true,
   };
 }
 

@@ -36,7 +36,7 @@ declare const rebound: Rebound<Promise<void>>;
 // The Promise is data nested below a function return, not a first-party operation.
 interface Fluent<T> extends Service<{ run(): T }> {}
 declare const fluent: Fluent<Promise<void>>;
-interface GenericMethod<T> extends Service<<T>() => T> {}
+interface GenericMethod<T> extends Service<(<T>() => T)> {}
 declare const genericMethod: GenericMethod<Promise<void>>;
 
 export type SynchronousAlias = Service<void>;

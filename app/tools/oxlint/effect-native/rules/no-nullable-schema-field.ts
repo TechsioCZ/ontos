@@ -165,11 +165,11 @@ interface RuleOptions {
 function readOptions(context: Context): RuleOptions {
   const record = optionRecord(context.options?.[0]);
   return {
-    ignore: stringArray(record.ignore, DEFAULT_IGNORE),
-    ignoreTests: record.ignoreTests === true,
-    include: stringArray(record.include, DEFAULT_INCLUDE),
-    includeOptionalKeys: record.includeOptionalKeys === true,
-    reexportModules: stringArray(record.reexportModules, DEFAULT_REEXPORT_MODULES),
+    ignore: stringArray(record['ignore'], DEFAULT_IGNORE),
+    ignoreTests: record['ignoreTests'] === true,
+    include: stringArray(record['include'], DEFAULT_INCLUDE),
+    includeOptionalKeys: record['includeOptionalKeys'] === true,
+    reexportModules: stringArray(record['reexportModules'], DEFAULT_REEXPORT_MODULES),
   };
 }
 

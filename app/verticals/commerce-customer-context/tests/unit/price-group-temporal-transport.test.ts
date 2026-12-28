@@ -194,7 +194,7 @@ it.layer(
         const peer = yield* Effect.scoped(
           Effect.gen(function* undecodablePeer() {
             const socket = yield* NodeSocket.makeNet({ openTimeout: '2 seconds', path: channel.socketPath });
-            yield* Socket.readerBytes(socket);
+            yield* Effect.asVoid(Socket.readerBytes(socket));
             const writer = yield* socket.writer;
             yield* writer.write('{"type":"UNKNOWN"}\n');
           }),

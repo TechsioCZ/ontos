@@ -222,7 +222,8 @@ const enrolIdentities = Effect.fn('CoreMediaHandoff.enrol')(function* enrolIdent
   const key = yield* shell.issueFixtureProviderKey({ ...integration, issuerPrincipalId: person.principalId });
   yield* bindProviderKey(admin, integration, key.providerKeyId);
   yield* key.acknowledgeBinding;
-  assert.isOk(shell.relaySourceProviderUserId);
+  assert.isDefined(shell.relaySourceProviderUserId);
+  assert.isTrue(shell.relaySourceProviderUserId !== shell.providerUserId);
   const marketIssuer = yield* seedPrincipal(admin, tenantId, 'human', shell.relaySourceProviderUserId);
   const marketPrincipal = yield* seedPrincipal(admin, tenantId, 'service');
   const marketKey = yield* shell.issueFixtureRelaySourceProviderKey({

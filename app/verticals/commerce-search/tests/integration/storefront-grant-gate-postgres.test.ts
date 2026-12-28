@@ -239,10 +239,12 @@ const searchGateScenario = Effect.fn('StorefrontGrantGate.scenario')(function* s
       roleRevisionId,
       scopeId,
     });
-    return admin.unsafe(
-      `update core.access_assignments set status = 'revoked' where tenant_id = $1 and incarnation_id = $2`,
-      [tenantId, incarnationId],
-    );
+    return {
+      revoke: admin.unsafe(
+        `update core.access_assignments set status = 'revoked' where tenant_id = $1 and incarnation_id = $2`,
+        [tenantId, incarnationId],
+      ),
+    };
   });
   const reconcile = writer.reconcileTenant({ scope: owner });
 
@@ -586,7 +588,7 @@ it.live('revoking the shop grant after READY prevents activation and leaves the 
       const shop = 'shop-a';
       const shopGrant = { _tag: 'targets', recordKeys: [RecordKeySchema.make(shop)] } as const;
       const shopKeys = [storefrontKey, validateKey, activateKey];
-      const revoke = yield* scenario.grant(principalId, shopKeys, shopGrant);
+      const { revoke } = yield* scenario.grant(principalId, shopKeys, shopGrant);
       // The positive control: the same shop grant for another person, never revoked.
       yield* scenario.grant(controlId, shopKeys, shopGrant);
       yield* scenario.reconcile;

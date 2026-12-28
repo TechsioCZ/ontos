@@ -192,7 +192,8 @@ export const makeInternalC14PricingRouteFixture = Effect.fn('InternalC14PricingR
       'integration',
       shell.providerUserId,
     );
-    assert.isOk(shell.relaySourceProviderUserId);
+    assert.isDefined(shell.relaySourceProviderUserId);
+    assert.isTrue(shell.relaySourceProviderUserId !== shell.providerUserId);
     const modulePrincipal = yield* seedCustomerFixtureProviderPrincipal(
       admin,
       tenantId,

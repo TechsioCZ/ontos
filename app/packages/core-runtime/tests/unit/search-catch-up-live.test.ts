@@ -1292,7 +1292,6 @@ describe('structured catch-up compares content, not the profile', () => {
       const baseChange = priced('100');
       if (baseChange.mutations[0].kind !== 'upsert') {
         expect.unreachable('the priced command is an upsert');
-        return;
       }
       const change = yield* Schema.decodeUnknownEffect(CoreSearchCoveredChangeSchema)({
         ...baseChange,
@@ -1352,7 +1351,6 @@ describe('structured catch-up compares content, not the profile', () => {
       const [, resident] = upsert.inserted;
       if (resident === undefined) {
         expect.unreachable('the covered delete inserted a tombstone');
-        return;
       }
       const partlyAdvancing = yield* executeScenario('change', 'success', {
         ...options,
@@ -1409,7 +1407,6 @@ describe('structured catch-up compares content, not the profile', () => {
       const [row] = upsert.inserted;
       if (row === undefined) {
         expect.unreachable('the covered upsert inserted its row');
-        return;
       }
       const deletion = yield* Schema.decodeUnknownEffect(CoreSearchCoveredChangeSchema)({
         ...catchUpCommands.change,
