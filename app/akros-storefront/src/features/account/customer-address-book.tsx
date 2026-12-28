@@ -49,9 +49,20 @@ const addressMessage = (body: Schema.Json, fallback: string) =>
     onSome: ({ message }) => message,
   });
 
-const fetchAddressBook = async (): Promise<AddressBook | null> => {
+const withContext = (endpoint: string, context: Readonly<Record<string, string>> | undefined) => {
+  const query = new URLSearchParams(context ?? undefined).toString();
+  if (query === "") {
+    return endpoint;
+  }
+  return `${endpoint}${endpoint.includes("?") ? "&" : "?"}${query}`;
+};
+
+const fetchAddressBook = async (
+  endpoint: string,
+  context: Readonly<Record<string, string>> | undefined,
+): Promise<AddressBook | null> => {
   try {
-    const response = await fetch("/api/ontos/account/address-book", {
+    const response = await fetch(withContext(endpoint, context), {
       cache: "no-store",
       headers: marketRequestHeaders(),
       signal: AbortSignal.timeout(12_000),
@@ -430,6 +441,7 @@ const AddressCard = ({
   copy,
   defaults,
   locale,
+  manage,
   onChangeDefault,
   onDeleteCancel,
   onDeleteConfirm,
@@ -442,6 +454,7 @@ const AddressCard = ({
   readonly copy: AddressCopy;
   readonly defaults: AddressDefaults | undefined;
   readonly locale: string;
+  readonly manage: boolean;
   readonly onChangeDefault: (address: SavedAddress, purpose: "billing" | "delivery") => void;
   readonly onDeleteCancel: () => void;
   readonly onDeleteConfirm: (address: SavedAddress) => void;
@@ -507,80 +520,82 @@ const AddressCard = ({
             .join(" · ")}
         </p>
       )}
-      <div className="flex flex-wrap gap-(--dimension-8)">
-        {address.purposes.includes("BILLING") && (
-          <Button
-            appearance="outline"
-            disabled={disabled}
-            onClick={() => onChangeDefault(address, "billing")}
-            severity="secondary"
-            size="sm"
-            type="button"
-          >
-            {isDefaultBilling ? copy.clearDefaultBilling : copy.setDefaultBilling}
-          </Button>
-        )}
-        {address.purposes.includes("DELIVERY") && (
-          <Button
-            appearance="outline"
-            disabled={disabled}
-            onClick={() => onChangeDefault(address, "delivery")}
-            severity="secondary"
-            size="sm"
-            type="button"
-          >
-            {isDefaultDelivery ? copy.clearDefaultDelivery : copy.setDefaultDelivery}
-          </Button>
-        )}
-        {editable && (
-          <>
+      {manage && (
+        <div className="flex flex-wrap gap-(--dimension-8)">
+          {address.purposes.includes("BILLING") && (
             <Button
               appearance="outline"
               disabled={disabled}
-              onClick={() => onEdit(address)}
+              onClick={() => onChangeDefault(address, "billing")}
               severity="secondary"
               size="sm"
               type="button"
             >
-              {copy.edit}
+              {isDefaultBilling ? copy.clearDefaultBilling : copy.setDefaultBilling}
             </Button>
-            {confirmDeleteId === address.addressId ? (
-              <>
-                <Button
-                  disabled={disabled}
-                  onClick={() => onDeleteConfirm(address)}
-                  severity="secondary"
-                  size="sm"
-                  type="button"
-                >
-                  {copy.deleteConfirm}
-                </Button>
-                <Button
-                  appearance="outline"
-                  disabled={disabled}
-                  onClick={onDeleteCancel}
-                  severity="secondary"
-                  size="sm"
-                  type="button"
-                >
-                  {copy.cancel}
-                </Button>
-              </>
-            ) : (
+          )}
+          {address.purposes.includes("DELIVERY") && (
+            <Button
+              appearance="outline"
+              disabled={disabled}
+              onClick={() => onChangeDefault(address, "delivery")}
+              severity="secondary"
+              size="sm"
+              type="button"
+            >
+              {isDefaultDelivery ? copy.clearDefaultDelivery : copy.setDefaultDelivery}
+            </Button>
+          )}
+          {editable && (
+            <>
               <Button
                 appearance="outline"
                 disabled={disabled}
-                onClick={() => onDeleteRequest(address.addressId)}
+                onClick={() => onEdit(address)}
                 severity="secondary"
                 size="sm"
                 type="button"
               >
-                {copy.delete}
+                {copy.edit}
               </Button>
-            )}
-          </>
-        )}
-      </div>
+              {confirmDeleteId === address.addressId ? (
+                <>
+                  <Button
+                    disabled={disabled}
+                    onClick={() => onDeleteConfirm(address)}
+                    severity="secondary"
+                    size="sm"
+                    type="button"
+                  >
+                    {copy.deleteConfirm}
+                  </Button>
+                  <Button
+                    appearance="outline"
+                    disabled={disabled}
+                    onClick={onDeleteCancel}
+                    severity="secondary"
+                    size="sm"
+                    type="button"
+                  >
+                    {copy.cancel}
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  appearance="outline"
+                  disabled={disabled}
+                  onClick={() => onDeleteRequest(address.addressId)}
+                  severity="secondary"
+                  size="sm"
+                  type="button"
+                >
+                  {copy.delete}
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      )}
     </li>
   );
 };
@@ -613,21 +628,202 @@ const defaultCommand = (
       };
 };
 
+const AddressBookHeader = ({
+  description,
+  heading,
+  headingId,
+  hideHeading,
+}: {
+  readonly description: string | undefined;
+  readonly heading: string | undefined;
+  readonly headingId: string;
+  readonly hideHeading: boolean;
+}) => {
+  const copy = useDictionary().account.addresses;
+  if (hideHeading) {
+    return null;
+  }
+  return (
+    <>
+      <h2
+        className="mb-(--dimension-16) text-(length:--sf-account-section-size) font-bold"
+        id={headingId}
+      >
+        {heading ?? copy.title}
+      </h2>
+      <p className="mb-(--dimension-24) text-(--sf-account-muted)">
+        {description ?? copy.description}
+      </p>
+    </>
+  );
+};
+
+const AddressBookMessages = ({
+  disabled,
+  loadFailed,
+  loading,
+  onRetry,
+}: {
+  readonly disabled: boolean;
+  readonly loadFailed: boolean;
+  readonly loading: boolean;
+  readonly onRetry: () => void;
+}) => {
+  const copy = useDictionary().account.addresses;
+  return (
+    <>
+      {loading && <p>{copy.loading}</p>}
+      {!loading && loadFailed && (
+        <>
+          <p role="alert">{copy.loadFailed}</p>
+          <Button
+            appearance="outline"
+            disabled={disabled}
+            onClick={onRetry}
+            severity="secondary"
+            size="sm"
+            type="button"
+          >
+            {copy.retry}
+          </Button>
+        </>
+      )}
+    </>
+  );
+};
+
+const AddressBookList = ({
+  book,
+  confirmDeleteId,
+  manage,
+  onChangeDefault,
+  onDeleteCancel,
+  onDeleteConfirm,
+  onDeleteRequest,
+  onEdit,
+  pending,
+}: {
+  readonly book: AddressBook;
+  readonly confirmDeleteId: string | null;
+  readonly manage: boolean;
+  readonly onChangeDefault: (address: SavedAddress, purpose: "billing" | "delivery") => void;
+  readonly onDeleteCancel: () => void;
+  readonly onDeleteConfirm: (address: SavedAddress) => void;
+  readonly onDeleteRequest: (id: string) => void;
+  readonly onEdit: (address: SavedAddress) => void;
+  readonly pending: string | null;
+}) => {
+  const copy = useDictionary().account.addresses;
+  const locale = useMarket()?.formatLocale ?? "cs-CZ";
+  if (book.addresses.length === 0) {
+    return <p>{copy.empty}</p>;
+  }
+  return (
+    <ul className="grid gap-(--dimension-16)" data-account-address-list>
+      {book.addresses.map((address) => (
+        <AddressCard
+          address={address}
+          confirmDeleteId={confirmDeleteId}
+          copy={copy}
+          defaults={book.defaults}
+          key={address.addressId}
+          locale={locale}
+          manage={manage}
+          onChangeDefault={onChangeDefault}
+          onDeleteCancel={onDeleteCancel}
+          onDeleteConfirm={onDeleteConfirm}
+          onDeleteRequest={onDeleteRequest}
+          onEdit={onEdit}
+          pending={pending}
+        />
+      ))}
+    </ul>
+  );
+};
+
+const AddressBookEditor = ({
+  countries,
+  disabled,
+  editing,
+  manage,
+  onEditClose,
+  onStartAdd,
+  onSubmit,
+}: {
+  readonly countries: readonly string[];
+  readonly disabled: boolean;
+  readonly editing: { readonly address: SavedAddress | null } | null;
+  readonly manage: boolean;
+  readonly onEditClose: () => void;
+  readonly onStartAdd: () => void;
+  readonly onSubmit: (draft: AddressBookCommandDraft) => Promise<boolean>;
+}) => {
+  const copy = useDictionary().account.addresses;
+  const locale = useMarket()?.formatLocale ?? "cs-CZ";
+  if (!manage) {
+    return null;
+  }
+  if (editing === null) {
+    return (
+      <Button
+        className="mt-(--dimension-24)"
+        disabled={disabled}
+        onClick={onStartAdd}
+        severity="primary"
+        size="sm"
+        type="button"
+      >
+        {copy.add}
+      </Button>
+    );
+  }
+  return (
+    <AddressForm
+      address={editing.address}
+      copy={copy}
+      countries={countries}
+      disabled={disabled}
+      initialCountry={countries[0] ?? ""}
+      key={editing.address?.addressId ?? "new"}
+      locale={locale}
+      onCancel={onEditClose}
+      onSubmit={onSubmit}
+    />
+  );
+};
+
 /**
  * The signed-in customer's own saved addresses: the same Commerce Portal address book checkout uses, with
  * additions, edits, removals and the billing and delivery defaults.
  */
-export const CustomerAddressBook = ({ initial }: { initial: CustomerAddressBookInitial }) => {
+export const CustomerAddressBook = ({
+  description,
+  endpoint = "/api/ontos/account/address-book",
+  heading,
+  headingId = "address-book-heading",
+  hideHeading = false,
+  initial,
+  manage = true,
+  requestContext,
+}: {
+  readonly description?: string;
+  readonly endpoint?: string;
+  readonly heading?: string;
+  readonly headingId?: string;
+  readonly hideHeading?: boolean;
+  readonly initial: CustomerAddressBookInitial;
+  readonly manage?: boolean;
+  readonly requestContext?: Readonly<Record<string, string>>;
+}) => {
   const copy = useDictionary().account.addresses;
   const countries = useMarketCountries();
-  const locale = useMarket()?.formatLocale ?? "cs-CZ";
   const [state, dispatch] = useReducer(reduce, initial, initialState);
   const busy = useRef(false);
   const request = useRef<{ readonly identity: string; readonly operationId: string } | null>(null);
 
   const loadBook = async () => {
     dispatch({ type: "loadStart" });
-    const loaded = await fetchAddressBook();
+    const loaded = await fetchAddressBook(endpoint, requestContext);
     if (loaded === null) {
       dispatch({ type: "loadFailed" });
     } else {
@@ -651,10 +847,14 @@ export const CustomerAddressBook = ({ initial }: { initial: CustomerAddressBookI
     if (request.current?.identity !== identity) {
       request.current = { identity, operationId: crypto.randomUUID() };
     }
-    const payload = { ...command, operationId: request.current.operationId };
+    const payload = {
+      ...requestContext,
+      ...command,
+      operationId: request.current.operationId,
+    };
     let ok = false;
     try {
-      const response = await fetch("/api/ontos/account/address-book", {
+      const response = await fetch(endpoint, {
         body: JSON.stringify(payload),
         cache: "no-store",
         headers: { "content-type": "application/json", ...marketRequestHeaders() },
@@ -663,7 +863,7 @@ export const CustomerAddressBook = ({ initial }: { initial: CustomerAddressBookI
       });
       if (response.ok) {
         request.current = null;
-        const refreshed = await fetchAddressBook();
+        const refreshed = await fetchAddressBook(endpoint, requestContext);
         if (refreshed !== null) {
           dispatch({ book: refreshed, type: "bookUpdated" });
         }
@@ -676,7 +876,7 @@ export const CustomerAddressBook = ({ initial }: { initial: CustomerAddressBookI
         });
         if (response.status === 409 || response.status === 422) {
           request.current = null;
-          const refreshed = await fetchAddressBook();
+          const refreshed = await fetchAddressBook(endpoint, requestContext);
           if (refreshed !== null) {
             dispatch({ book: refreshed, type: "bookUpdated" });
           }
@@ -710,10 +910,10 @@ export const CustomerAddressBook = ({ initial }: { initial: CustomerAddressBookI
   };
 
   const changeDefault = async (address: SavedAddress, purpose: "billing" | "delivery") => {
-    const current =
-      purpose === "billing" ? state.book?.defaults.billing : state.book?.defaults.delivery;
+    const defaults = state.book?.defaults;
+    const current = purpose === "billing" ? defaults?.billing : defaults?.delivery;
     const isDefault = current === address.addressId;
-    const command = defaultCommand(address, purpose, state.book?.defaults, isDefault);
+    const command = defaultCommand(address, purpose, defaults, isDefault);
     if (command === null) {
       return;
     }
@@ -724,22 +924,22 @@ export const CustomerAddressBook = ({ initial }: { initial: CustomerAddressBookI
     );
   };
 
-  const editingAddress = state.editing?.address ?? null;
   const disabled = state.pending !== null;
+  const showBook = !state.loading && !state.loadFailed && state.book !== null;
 
   return (
     <section
-      aria-labelledby="address-book-heading"
-      className="mt-(--dimension-40) max-w-(--sf-account-field-width)"
+      aria-label={hideHeading ? (heading ?? copy.title) : undefined}
+      aria-labelledby={hideHeading ? undefined : headingId}
+      className={`${hideHeading ? "" : "mt-(--dimension-40) "}max-w-(--sf-account-field-width)`}
       data-account-address-book
     >
-      <h2
-        className="mb-(--dimension-16) text-(length:--sf-account-section-size) font-bold"
-        id="address-book-heading"
-      >
-        {copy.title}
-      </h2>
-      <p className="mb-(--dimension-24) text-(--sf-account-muted)">{copy.description}</p>
+      <AddressBookHeader
+        description={description}
+        heading={heading}
+        headingId={headingId}
+        hideHeading={hideHeading}
+      />
       {state.actionError !== "" && (
         <p className="mb-(--dimension-16)" role="alert">
           {state.actionError}
@@ -748,76 +948,40 @@ export const CustomerAddressBook = ({ initial }: { initial: CustomerAddressBookI
       {state.savedMessage !== "" && (
         <output className="mb-(--dimension-16) block">{state.savedMessage}</output>
       )}
-      {state.loading && <p>{copy.loading}</p>}
-      {!state.loading && state.loadFailed && (
+      <AddressBookMessages
+        disabled={disabled}
+        loadFailed={state.loadFailed}
+        loading={state.loading}
+        onRetry={() => {
+          void loadBook();
+        }}
+      />
+      {showBook && state.book !== null && (
         <>
-          <p role="alert">{copy.loadFailed}</p>
-          <Button
-            appearance="outline"
-            disabled={disabled}
-            onClick={() => {
-              void loadBook();
+          <AddressBookList
+            book={state.book}
+            confirmDeleteId={state.confirmDeleteId}
+            manage={manage}
+            onChangeDefault={(item, purpose) => {
+              void changeDefault(item, purpose);
             }}
-            severity="secondary"
-            size="sm"
-            type="button"
-          >
-            {copy.retry}
-          </Button>
-        </>
-      )}
-      {!state.loading && !state.loadFailed && state.book !== null && (
-        <>
-          {state.book.addresses.length === 0 ? (
-            <p>{copy.empty}</p>
-          ) : (
-            <ul className="grid gap-(--dimension-16)" data-account-address-list>
-              {state.book.addresses.map((address) => (
-                <AddressCard
-                  address={address}
-                  confirmDeleteId={state.confirmDeleteId}
-                  copy={copy}
-                  defaults={state.book?.defaults}
-                  key={address.addressId}
-                  locale={locale}
-                  onChangeDefault={(item, purpose) => {
-                    void changeDefault(item, purpose);
-                  }}
-                  onDeleteCancel={() => dispatch({ id: null, type: "deleteConfirm" })}
-                  onDeleteConfirm={(item) => {
-                    void removeAddress(item);
-                  }}
-                  onDeleteRequest={(id) => dispatch({ id, type: "deleteConfirm" })}
-                  onEdit={(item) => dispatch({ editing: { address: item }, type: "editStart" })}
-                  pending={state.pending}
-                />
-              ))}
-            </ul>
-          )}
-          {state.editing === null ? (
-            <Button
-              className="mt-(--dimension-24)"
-              disabled={disabled}
-              onClick={() => dispatch({ editing: { address: null }, type: "editStart" })}
-              severity="primary"
-              size="sm"
-              type="button"
-            >
-              {copy.add}
-            </Button>
-          ) : (
-            <AddressForm
-              address={editingAddress}
-              copy={copy}
-              countries={countries}
-              disabled={disabled}
-              initialCountry={countries[0] ?? ""}
-              key={editingAddress?.addressId ?? "new"}
-              locale={locale}
-              onCancel={() => dispatch({ type: "editClose" })}
-              onSubmit={saveAddress}
-            />
-          )}
+            onDeleteCancel={() => dispatch({ id: null, type: "deleteConfirm" })}
+            onDeleteConfirm={(item) => {
+              void removeAddress(item);
+            }}
+            onDeleteRequest={(id) => dispatch({ id, type: "deleteConfirm" })}
+            onEdit={(item) => dispatch({ editing: { address: item }, type: "editStart" })}
+            pending={state.pending}
+          />
+          <AddressBookEditor
+            countries={countries}
+            disabled={disabled}
+            editing={state.editing}
+            manage={manage}
+            onEditClose={() => dispatch({ type: "editClose" })}
+            onStartAdd={() => dispatch({ editing: { address: null }, type: "editStart" })}
+            onSubmit={saveAddress}
+          />
         </>
       )}
     </section>

@@ -1,4 +1,9 @@
 import type { Dictionary } from "./index";
+import type {
+  CompanyInvitationDeliveryState,
+  CompanyInvitationState,
+  CompanyPermission,
+} from "@/ontos/company-account-model";
 
 /** Counts in the English sentence, in the English number format (`1,234`). */
 const formatCount = (value: number) => value.toLocaleString("en-GB");
@@ -66,6 +71,113 @@ export const en: Dictionary = {
       goToContacts: "Go to contacts",
       openOrders: "Open orders",
       pageTitle: "Complaints in your account",
+    },
+    company: {
+      accessDescription: "The company's users and their permissions in this storefront.",
+      accessFailed: "The permission could not be saved.",
+      accessForbidden: "You are not allowed to view the company's users and permissions.",
+      accessReadOnly: "You can only view users and permissions.",
+      accessTitle: "Users and permissions",
+      accessUnavailable: "Users and permissions could not be loaded.",
+      actionFailed: "The permission change could not be saved. Please try again.",
+      activeGrants: "Active permissions",
+      addressesDescription:
+        "Shared billing and delivery addresses of the company for faster ordering.",
+      addressesForbidden: "You are not allowed to view company addresses.",
+      addressesTitle: "Company addresses",
+      addressManageForbidden:
+        "You can only view company addresses. Managing them requires the address management permission.",
+      companiesLabel: "Company accounts",
+      companyIdLabel: "Company identifier",
+      companyLabel: "Company",
+      completeness: { FULL: "Complete", PARTIAL: "Partial" },
+      completenessLabel: "Profile completeness",
+      contactPointLabel: "E-mail contact ID (Contact Point ID)",
+      contactPointRevisionLabel: "Contact revision",
+      deliveryStateLabel: (state: CompanyInvitationDeliveryState) => {
+        const labels = {
+          FAILED: "delivery failed",
+          NOT_OBSERVED: "delivery not observed yet",
+          NOT_SENT: "not sent",
+          NOT_SUBMITTED: "not submitted for sending",
+          PENDING: "awaiting sending",
+          PROVIDER_ACCEPTED: "accepted by provider",
+          UNCERTAIN: "delivery uncertain",
+          UNKNOWN: "delivery state unknown",
+        };
+        return labels[state];
+      },
+      description: "Overview of the company, shared addresses, users and their permissions.",
+      expiresAtLabel: "Valid until",
+      grantAction: "Grant permission",
+      grantRemoved: "The permission was removed.",
+      grantSaved: "The permission was saved.",
+      grantTitle: "Add permission",
+      invalid: "Check the user ID and permission.",
+      invitationAction: "Create invitation",
+      invitationAlreadyPending: "There is already a pending invitation for this contact.",
+      invitationCreated: "The invitation was created.",
+      invitationCreateTitle: "New invitation",
+      invitationFailed: "The invitation could not be saved.",
+      invitationInvalid: "Check the invitation details.",
+      invitationPermissionsLabel: "Permissions in the invitation",
+      invitationResent: "The invitation was sent again.",
+      invitationRevoked: "The invitation was revoked.",
+      invitationsDescription:
+        "Invite a user to the company using an e-mail contact from the party registry.",
+      invitationsNotice:
+        "The interface does not provide a list of previously sent invitations. Invitations created in this session are shown here.",
+      invitationStateLabel: (state: CompanyInvitationState) => {
+        const labels = {
+          CLAIMED: "claimed",
+          CLAIMING: "claiming",
+          EXPIRED: "expired",
+          PENDING: "pending",
+          REVOKED: "revoked",
+        };
+        return labels[state];
+      },
+      invitationsTitle: "Invitations",
+      loadFailed: "The company account could not be loaded.",
+      noCompanies: "You do not have active access to a company account.",
+      noGrants: "The company has no permissions yet.",
+      permissionLabel: (code: CompanyPermission) => {
+        const labels = {
+          "counterparty.access.manage": "Manage users and permissions",
+          "counterparty.access.read": "Read permissions",
+          "counterparty.address_book.manage": "Manage addresses",
+          "counterparty.address_book.use": "Use addresses",
+          "counterparty.approval_hierarchy.manage": "Manage approval hierarchy",
+          "counterparty.approval.decide": "Approve order",
+          "counterparty.approval.request.manage": "Manage approval requests",
+          "counterparty.history.read_all": "All orders history",
+          "counterparty.history.read_own": "Own orders history",
+          "counterparty.profile.read": "Read profile",
+          "counterparty.purchase_limit.manage": "Manage purchase limit",
+          "counterparty.purchase.prepare": "Prepare order",
+          "counterparty.purchase.submit": "Submit order",
+          "counterparty.settings.payment_terms.manage": "Manage payment terms",
+          "counterparty.settings.price_group.manage": "Manage price group",
+        };
+        return labels[code];
+      },
+      permissionLabelTitle: "Permission",
+      principalIdLabel: "User ID (Principal ID)",
+      principalLabel: "User ID (Principal ID)",
+      profileTitle: "Company profile",
+      profileUnavailable: "The company profile could not be loaded.",
+      removed: "The permission was removed.",
+      resendAction: "Send again",
+      revokeAction: "Remove",
+      revokedGrants: "Removed permissions",
+      revokeInvitationAction: "Revoke invitation",
+      saved: "The permission was saved.",
+      scope: { COUNTERPARTY: "Whole company", STOREFRONT: "This storefront" },
+      scopeLabel: "Scope",
+      state: { ACTIVE: "Active", ARCHIVED: "Archived", SUSPENDED: "Suspended" },
+      stateLabel: "Profile state",
+      title: "Company account",
+      yourPermissions: "Your permissions",
     },
     invoices: {
       empty: "You have no invoices yet.",
@@ -1380,6 +1492,21 @@ export const en: Dictionary = {
     cartImport: {
       invalid: "Invalid item list.",
       unavailable: "The items cannot be checked in OntOS right now. Please try again.",
+    },
+    company: {
+      accessFailed: "The permission could not be saved.",
+      accessRefused: "You are not allowed to make this permission change.",
+      conflict: "The data changed in the meantime. Reload the current state and try again.",
+      invalid: "Check the submitted details.",
+      invitationFailed: "The invitation could not be saved.",
+      invitationInvalid: "Check the invitation details.",
+      invitationNotFound: "The invitation was not found.",
+      invitationRefused: "You are not allowed to make this invitation change.",
+      loadFailed: "The company account could not be loaded from OntOS right now.",
+      rateLimited: "Too many requests. Please try again later.",
+      refused: "You are not allowed to make this company change.",
+      saveFailed: "The company change could not be saved.",
+      signIn: "Please sign in to manage the company account.",
     },
     consent: {
       changed: "The consent information has changed. Load the current wording again.",
