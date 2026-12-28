@@ -22,6 +22,7 @@ import { parse, stringify } from 'yaml';
 
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
 import { isNativeScriptTest } from '../../tools/oxlint/effect-native/shared/native-script-test-filenames.ts';
+import { demoRelayExceptions, recordIntegrationLaunches } from './support/integration-launches.mts';
 
 /**
  * What this guard is for: a test file that no CI job collects, the accident that once left 84 files unrun. It reads the
@@ -321,14 +322,8 @@ const manual = new Map([
     'scripts/integration/commerce-search-discovery.test.mts',
     'demo trunk only: H1–H6 is no hang, every scenario completes, but the journey needs more than its 600 s on this trunk (run 50575512579: owners up in 35 s, H1–H2 4 m 15 s, H3 to G2 2 m 11 s, G2 to I1 1 m 39 s, timed out inside G5 with E3 and G4 still ahead); put back by the repair "D26 trunk repair R" (#1599)',
   ],
-  ...[
-    'commerce-storefront-invitations',
-    'commerce-storefront-invitation-chain',
-    'commerce-storefront-invitation-claim-recovery',
-    'commerce-storefront-payment-terms',
-    'commerce-storefront-consent',
-  ].map((name): [string, string] => [
-    `apps/shell-super-app/tests/integration/${name}.test.ts`,
+  ...demoRelayExceptions.map((file): [string, string] => [
+    `apps/shell-super-app/${file}`,
     'demo trunk only: the Shell refuses to relay a signed-in storefront customer between modules (subject_authentication_unavailable); put back by the repair "D26 trunk repair R" (#1599)',
   ]),
   ...['first-html-js-off', 'own-bff-js-on', 'untrusted-text-js-on', 'variant-states-js-on'].map(
@@ -544,58 +539,27 @@ printf '%s\\0' "$2" >> launches`,
   }
 };
 
-// Let Bash select the runner and expand its arguments. Only the launchers are available on PATH;
-// a missing launch, a second launch or a swallowed runner failure must not earn collection credit.
-const integrationCommands = (executor: string, tasks: readonly string[]) => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'ontos-executor-'));
-  try {
-    const script = path.join(root, 'executor.sh');
-    const output = path.join(root, 'argv');
-    writeFileSync(script, executor);
-    symlinkSync('/bin/bash', path.join(root, 'bash'));
-    const stub = (name: string, body: string) =>
-      writeFileSync(path.join(root, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
-    stub('mise', `printf '%s\\0' "$@" >> "$OUTPUT"\nexit 17`);
-    stub('setsid', 'exec "$@"');
-    stub(
-      'timeout',
-      `while [[ "$1" == --foreground || "$1" =~ ^--kill-after=[0-9]+s$ ]]; do shift; done
-[[ "$1" =~ ^[0-9]+[sm]$ ]] || exit 2
-printf '%s' "$1" > "$OUTPUT.duration"
-shift
-exec "$@"`,
-    );
-    return tasks.map((task) => {
-      writeFileSync(output, '');
-      writeFileSync(`${output}.duration`, '');
-      const result = spawnSync('/bin/bash', [script, '--task', task], {
-        cwd: root,
-        env: { ONTOS_CI_WORKER_SLOT: '0', OUTPUT: output, PATH: root },
-        timeout: 5000,
-      });
-      const tokens = readFileSync(output, 'utf-8').split('\0').slice(0, -1);
-      const launches = tokens.filter((token) => token === 'pnpm').length;
-      if (launches !== 1) {
-        rejectCollection(runnerCount, { launches, status: result.status, task });
-      }
-      expect(tokens.slice(0, 3), task).toEqual(['exec', '--', 'pnpm']);
-      if (result.status !== 17) {
-        rejectCollection('runner-status', { status: result.status, stderr: String(result.stderr), task });
-      }
-      if (
-        task.startsWith(shellShardPrefix) ||
-        cartWorlds.some((world) => world.task === task) ||
-        task === 'whole:shell-agent-entities-replay' ||
-        task === 'whole:reviewed-people-apply'
-      ) {
-        expect(readFileSync(`${output}.duration`, 'utf-8'), task).toBe('12m');
-      }
-      return tokens.slice(2);
-    });
-  } finally {
-    rmSync(root, { force: true, recursive: true });
-  }
-};
+// A missing launch, a second launch or a swallowed runner failure must not earn collection credit.
+const integrationCommands = (executor: string, tasks: readonly string[]) =>
+  recordIntegrationLaunches(executor, tasks).map(({ duration, status, stderr, task, tokens }) => {
+    const launches = tokens.filter((token) => token === 'pnpm').length;
+    if (launches !== 1) {
+      rejectCollection(runnerCount, { launches, status, task });
+    }
+    expect(tokens.slice(0, 3), task).toEqual(['exec', '--', 'pnpm']);
+    if (status !== 17) {
+      rejectCollection('runner-status', { status, stderr, task });
+    }
+    if (
+      task.startsWith(shellShardPrefix) ||
+      cartWorlds.some((world) => world.task === task) ||
+      task === 'whole:shell-agent-entities-replay' ||
+      task === 'whole:reviewed-people-apply'
+    ) {
+      expect(duration, task).toBe('12m');
+    }
+    return tokens.slice(2);
+  });
 
 const dependencies = Schema.optionalKey(Schema.Record(Schema.String, Schema.String));
 const PackageSchema = Schema.Struct({
