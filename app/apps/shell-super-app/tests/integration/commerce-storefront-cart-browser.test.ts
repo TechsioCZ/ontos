@@ -15,13 +15,13 @@ import { cartWorldOptions, seedCartPopulationAuthority } from '../support/commer
 import { makeWorld, signIn } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 import { bootBrowserWorld } from '../support/storefront-acceptance/cart/browser-world.ts';
-import { runJourneys } from '../support/storefront-acceptance/cart/browser-journeys.ts';
+import { runJourneys, selectedJourneyIds } from '../support/storefront-acceptance/cart/browser-journeys.ts';
 import { checkoutRevision } from '../support/storefront-acceptance/repository.ts';
 
 /*
  * The browser journeys of E29 Cart (#1906, #1915): the reference Storefront Application, served by its own `modern serve`
  * with its real BFF, reads and writes the Cart of the real D24 of the composed world, and Chromium drives it as a visitor:
- * a Guest, a signed-in Retail customer and a Counterparty Buyer. What each journey saw is recorded in
+ * a Guest or a signed-in Retail customer. What each journey saw is recorded in
  * `.cache/cart-browser/journeys.json` for the commit it ran on, which the acceptance harness of the Cart reads. A journey
  * fails this test only when the page or the owners do something no scenario expects; where the owner chain stops, the
  * journey asserts the exact words on the page and the typed refusal, and records who owes the missing piece.
@@ -49,7 +49,7 @@ const journeyRun = withAccessAdminCase((accessCase) =>
       yield* seedCartPopulationAuthority(accessCase, { tenantId: world.tenantA });
       const browserWorld = yield* bootBrowserWorld(accessCase, world);
       const session = yield* signIn(world);
-      const records = yield* runJourneys(browserWorld, session);
+      const records = yield* runJourneys(browserWorld, session, 'base');
       const fileSystem = yield* FileSystem.FileSystem;
       const sha = (yield* checkoutRevision).trim();
       yield* fileSystem.makeDirectory(`${appRoot}.cache/cart-browser`, { recursive: true });
@@ -62,7 +62,26 @@ const journeyRun = withAccessAdminCase((accessCase) =>
         failed.map(({ firstFailingStep, id }) => `${id}: ${firstFailingStep ?? ''}`),
         JSON.stringify(failed),
       ).toEqual([]);
-      expect(records.map(({ id }) => id)).toContain('i1.first-add');
+      expect(records.length).toBeGreaterThan(0);
+      expect(records.map(({ id }) => id)).toEqual(
+        selectedJourneyIds([
+          'i1.browse',
+          'i1.first-add',
+          'i1.guest-path',
+          'i1.guest-recap',
+          'i1.refused-add',
+          'i1.change-reload-remove',
+          'i1.second-session',
+          'i1.session-lost',
+          'i4.stale-revision',
+          'i2.signin-add-read',
+          'i2.retail-lifecycle',
+          'i2.revoked',
+          'i4.lost-reply',
+          'i4.owner-outage',
+          'i4.parallel',
+        ]),
+      );
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
   ),
 );

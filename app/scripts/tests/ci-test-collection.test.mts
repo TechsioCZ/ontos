@@ -1309,6 +1309,7 @@ const cartSource = (file: string, readInput: typeof read) => {
 };
 const marketJourneys = 'journeys-market';
 const buyerJourneys = 'journeys-buyer';
+const promotionJourneys = 'journeys-i3';
 const cartRunner = (name: string, readInput: typeof read) => {
   const { calls, code } = cartSource(cartSupport(name), readInput);
   const market = name === marketJourneys;
@@ -1338,37 +1339,38 @@ const collectSharedCartJourneys = (
   support: (name: string) => ReturnType<typeof cartSource>,
   dispatch: (name: string, runner: string, title: string) => void,
 ) => {
-  const buyer = host('buyer-browser', 'journeys', 'runJourneys(withBuyer, yield* signIn(world))');
+  const base = host('browser', 'journeys', "runJourneys(browserWorld, session, 'base')");
+  const promotion = host('w68-browser', 'journeys', "runJourneys(browserWorld, session, 'w68')");
+  const buyer = host('buyer-browser', 'journeys', "runJourneys(withBuyer, yield* signIn(world), 'buyer')");
+  if (!base && !promotion && !buyer) {
+    return;
+  }
+  const journeys = support('journeys');
   if (
-    buyer ||
-    ['browser', 'w68-browser'].some((suffix) => host(suffix, 'journeys', 'runJourneys(browserWorld, session)'))
+    buyer &&
+    journeys.calls.has('buyerJourneys({ bw, directory, journey })') &&
+    journeys.code.includes("from './browser-journeys-buyer.ts'")
   ) {
-    const journeys = support('journeys');
+    const b2b = support(buyerJourneys);
     if (
-      buyer &&
-      journeys.calls.has('buyerJourneys({ bw, directory, journey })') &&
-      journeys.code.includes("from './browser-journeys-buyer.ts'")
+      b2b.calls.has("run('buyer.path')") &&
+      b2b.code.includes('const run = (id: string) => buyerSpec(bw, directory, id);')
     ) {
-      const b2b = support(buyerJourneys);
-      if (
-        b2b.calls.has("run('buyer.path')") &&
-        b2b.code.includes('const run = (id: string) => buyerSpec(bw, directory, id);')
-      ) {
-        dispatch(buyerJourneys, buyerJourneys, 'buyer.path');
-      }
+      dispatch(buyerJourneys, buyerJourneys, 'buyer.path');
     }
-    if (journeys.code.includes('const run = (id: string) => spec(bw, directory, id);')) {
-      if (journeys.calls.has("run('i1.browse')")) {
-        dispatch('journeys', 'journeys', 'i1.browse');
-      }
-      if (
-        journeys.code.includes("from './browser-journeys-i3.ts'") &&
-        journeys.code.includes('const guestI3 = { bw, directory, journey, run };') &&
-        journeys.calls.has('guestVoucherJourney(guestI3)') &&
-        support('journeys-i3').calls.has("context.run('voucher.code')")
-      ) {
-        dispatch('journeys-i3', 'journeys', 'voucher.code');
-      }
+  }
+  if (journeys.code.includes('const run = (id: string) => spec(bw, directory, id);')) {
+    if (base && journeys.calls.has("run('i1.browse')")) {
+      dispatch('journeys', 'journeys', 'i1.browse');
+    }
+    if (
+      promotion &&
+      journeys.code.includes("from './browser-journeys-i3.ts'") &&
+      journeys.code.includes('const guestI3 = { bw, directory, journey, run };') &&
+      journeys.calls.has('guestVoucherJourney(guestI3)') &&
+      support(promotionJourneys).calls.has("context.run('voucher.code')")
+    ) {
+      dispatch(promotionJourneys, 'journeys', 'voucher.code');
     }
   }
 };
@@ -2139,6 +2141,20 @@ it('requires a collected Cart host, the actual Playwright selection and a dispat
   expect(collect([host], `${cartRoot}/${cartConfig}`, './tests/cart-browser', './tests/other')).toBe(false);
   expect(collect([host], cartSupport('journeys-a11y'), "'a11y.states'", "'a11y.other'")).toBe(false);
   expect(collect([host], file, "test('a11y.states'", "test('a11y.other'")).toBe(false);
+});
+
+it('credits each Cart browser spec only to the deployment that drives it', () => {
+  const deployments = [
+    ['browser', 'journeys'],
+    ['w68-browser', promotionJourneys],
+    ['buyer-browser', buyerJourneys],
+  ] as const;
+  const tests = deployments.map(([, spec]) => cartSpec(spec));
+  for (const [host, spec] of deployments) {
+    expect(cartCollection({ appRoot: app, read, tests }, new Set([cartHost(host)])), host).toEqual(
+      new Set([cartSpec(spec)]),
+    );
+  }
 });
 
 it('separates the Shell replay files into one bounded whole task, outside every ordinary shard', () => {

@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 
-import { Effect, FileSystem, Path, Result, Schema } from 'effect';
+import { Clock, Effect, FileSystem, Path, Result, Schema } from 'effect';
 
 import {
   assortment,
@@ -325,8 +325,23 @@ const guestPathExpectations = ({
   ];
 };
 
-/** Runs every journey of the browser run in order, in one world, and returns what each recorded. */
-export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourneys(bw: BrowserWorld, session: string) {
+const CartBrowserLane = Schema.Literals(['base', 'w68', 'buyer']);
+
+const journeySelector = () => {
+  const only = (process.getBuiltinModule('node:process').env['ONTOS_CART_BROWSER_ONLY'] ?? '')
+    .split(',')
+    .filter((id) => id !== '');
+  return (id: string) => only.length === 0 || only.some((prefix) => id.startsWith(prefix));
+};
+
+export const selectedJourneyIds = (ids: readonly string[]) => ids.filter(journeySelector());
+
+/** Each deployment runs only the journeys owned by its fixture, in order. */
+export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourneys(
+  bw: BrowserWorld,
+  session: string,
+  lane: typeof CartBrowserLane.Type,
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* fileSystem.makeTempDirectoryScoped();
@@ -360,10 +375,7 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
     }),
   );
   const records: JourneyRecord[] = [];
-  const only = (process.getBuiltinModule('node:process').env['ONTOS_CART_BROWSER_ONLY'] ?? '')
-    .split(',')
-    .filter((id) => id !== '');
-  const selected = (id: string) => only.length === 0 || only.some((prefix) => id.startsWith(prefix));
+  const selected = journeySelector();
   const journey = <Requirements>(
     id: string,
     body: Effect.Effect<Verdict, DeploymentStartupFailure | JourneyFailure | PlatformError, Requirements>,
@@ -372,6 +384,8 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
       if (!selected(id)) {
         return;
       }
+      const started = yield* Clock.currentTimeMillis;
+      yield* Effect.logInfo('Cart journey started', { id, lane });
       const mark = bw.relay.calls().length;
       const verdict = yield* body.pipe(
         Effect.catch((error) => {
@@ -392,8 +406,28 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
             `${request.method} ${request.path.slice(API.length).split('?')[0] ?? ''} -> ${String(response.status)}`,
         );
       records.push({ calls, id, ...verdict });
+      const ms = (yield* Clock.currentTimeMillis) - started;
+      yield* Effect.logInfo('Cart journey finished', { id, lane, ms, outcome: verdict.outcome });
     });
   const run = (id: string) => spec(bw, directory, id);
+  if (lane === 'buyer') {
+    yield* buyerJourneys({ bw, directory, journey });
+    return records;
+  }
+  if (lane === 'w68') {
+    const guestI3 = { bw, directory, journey, run };
+    yield* guestPriceJourney(guestI3);
+    yield* guestHeldChangeJourney(guestI3);
+    yield* guestVoucherJourney(guestI3);
+    yield* guestNormalizationJourney(guestI3);
+    yield* guestExpiryJourney(guestI3);
+    yield* guestSessionEndedJourney(guestI3);
+    yield* guestConcurrentFirstAddJourney(guestI3);
+    yield* guestIdempotencyWindowJourney(guestI3);
+
+    return records;
+  }
+
   const firstAdd = (id: string, specId: string, what: string) =>
     journey(
       id,
@@ -433,11 +467,28 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
 
   yield* firstAdd('i1.first-add', 'add.guest.purchasable', 'Guest first add');
 
+  // These browser runs precede the individual verdicts that share their facts.
+  const sharedSpec = (id: string) =>
+    Effect.gen(function* shared() {
+      const started = yield* Clock.currentTimeMillis;
+      yield* Effect.logInfo('Cart shared spec started', { id, lane });
+      return yield* run(id).pipe(
+        Effect.ensuring(
+          Effect.gen(function* finished() {
+            const ms = (yield* Clock.currentTimeMillis) - started;
+            yield* Effect.logInfo('Cart shared spec finished', { id, lane, ms });
+          }),
+        ),
+      );
+    });
+
   // The whole Guest path as one visitor lives it, once; its facts are judged by two journeys: the path, and the recap.
   const pathMark = bw.relay.calls().length;
   const pathOwnerSince = bw.trail.calls.length;
   const guestPath = yield* Effect.result(
-    selected('i1.guest') ? run('guest.path') : Effect.fail(new JourneyFailure({ step: 'not selected' })),
+    ['i1.guest-path', 'i1.guest-recap'].some(selected)
+      ? sharedSpec('guest.path')
+      : Effect.fail(new JourneyFailure({ step: 'not selected' })),
   );
   const ofPath = (id: string, judge: (facts: Facts) => Effect.Effect<Verdict, JourneyFailure>) =>
     journey(id, Result.isFailure(guestPath) ? Effect.fail(guestPath.failure) : judge(guestPath.success));
@@ -525,8 +576,8 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
   );
 
   const lifecycle = yield* Effect.result(
-    selected('i1.change') || selected('i1.second') || selected('i1.session')
-      ? run('guest.lifecycle')
+    ['i1.change-reload-remove', 'i1.second-session', 'i1.session-lost'].some(selected)
+      ? sharedSpec('guest.lifecycle')
       : Effect.fail(new JourneyFailure({ step: 'not selected' })),
   );
   const lifeOf = (id: string, what: string, judge: (facts: Facts) => Effect.Effect<Verdict, JourneyFailure>) => {
@@ -672,8 +723,6 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
       } satisfies Verdict;
     }),
   );
-
-  yield* buyerJourneys({ bw, directory, journey });
 
   yield* journey(
     'i4.lost-reply',
@@ -842,16 +891,6 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
       } satisfies Verdict;
     }),
   );
-
-  const guestI3 = { bw, directory, journey, run };
-  yield* guestPriceJourney(guestI3);
-  yield* guestHeldChangeJourney(guestI3);
-  yield* guestVoucherJourney(guestI3);
-  yield* guestNormalizationJourney(guestI3);
-  yield* guestExpiryJourney(guestI3);
-  yield* guestSessionEndedJourney(guestI3);
-  yield* guestConcurrentFirstAddJourney(guestI3);
-  yield* guestIdempotencyWindowJourney(guestI3);
 
   return records;
 });

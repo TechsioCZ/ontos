@@ -17,7 +17,7 @@ import { makeWorld, signIn } from '../support/commerce-storefront-world.ts';
 import type { WorldOptions } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 import { bootBrowserWorld } from '../support/storefront-acceptance/cart/browser-world.ts';
-import { runJourneys } from '../support/storefront-acceptance/cart/browser-journeys.ts';
+import { runJourneys, selectedJourneyIds } from '../support/storefront-acceptance/cart/browser-journeys.ts';
 import { checkoutRevision } from '../support/storefront-acceptance/repository.ts';
 
 /*
@@ -57,7 +57,7 @@ const journeyRun = withAccessAdminCase((accessCase) =>
       });
       const browserWorld = yield* bootBrowserWorld(accessCase, world);
       const session = yield* signIn(world);
-      const records = yield* runJourneys(browserWorld, session);
+      const records = yield* runJourneys(browserWorld, session, 'w68');
       const fileSystem = yield* FileSystem.FileSystem;
       const sha = (yield* checkoutRevision).trim();
       yield* fileSystem.makeDirectory(`${appRoot}.cache/cart-browser-w68`, { recursive: true });
@@ -71,6 +71,18 @@ const journeyRun = withAccessAdminCase((accessCase) =>
         JSON.stringify(failed),
       ).toEqual([]);
       expect(records.length).toBeGreaterThan(0);
+      expect(records.map(({ id }) => id)).toEqual(
+        selectedJourneyIds([
+          'i3.guest-price-change',
+          'i3.guest-held-cart-change',
+          'i3.guest-voucher',
+          'i3.guest-quantity-normalization',
+          'i4.guest-inactivity-30d',
+          'i4.guest-session-ended',
+          'i4.guest-concurrent-first-adds',
+          'i4.guest-idempotency-7d',
+        ]),
+      );
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
   ),
 );

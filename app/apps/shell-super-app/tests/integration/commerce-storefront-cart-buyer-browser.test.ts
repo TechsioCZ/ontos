@@ -25,7 +25,7 @@ import { makeWorld, signIn } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 import type { BuyerKit } from '../support/storefront-acceptance/cart/browser-journeys-buyer.ts';
 import { startBuyerDeployment } from '../support/storefront-acceptance/cart/browser-b2b.ts';
-import { runJourneys } from '../support/storefront-acceptance/cart/browser-journeys.ts';
+import { runJourneys, selectedJourneyIds } from '../support/storefront-acceptance/cart/browser-journeys.ts';
 import { bootBrowserWorld } from '../support/storefront-acceptance/cart/browser-world.ts';
 import { checkoutRevision } from '../support/storefront-acceptance/repository.ts';
 
@@ -111,7 +111,7 @@ const journeyRun = withAccessAdminCase((accessCase) =>
         marketId: b2b.marketId,
         session: yield* signIn(world, buyers.first.email),
       });
-      const records = yield* runJourneys(withBuyer, yield* signIn(world));
+      const records = yield* runJourneys(withBuyer, yield* signIn(world), 'buyer');
       const fileSystem = yield* FileSystem.FileSystem;
       const sha = (yield* checkoutRevision).trim();
       yield* fileSystem.makeDirectory(`${appRoot}.cache/cart-browser-buyer`, { recursive: true });
@@ -121,7 +121,10 @@ const journeyRun = withAccessAdminCase((accessCase) =>
       );
       // The plumbing is what this test judges: the Buyer's browser reached the B2B deployment over https, which asked D24 for
       // the B2B Product reads as Channel B2B. Each journey (`i2.buyer*`) is recorded with its own verdict, which the plan reads.
-      expect(records.map(({ id }) => id)).toContain('i2.buyer');
+      expect(records.length).toBeGreaterThan(0);
+      expect(records.map(({ id }) => id)).toEqual(
+        selectedJourneyIds(['i2.buyer', 'i2.buyer-pair', 'i2.buyer-foreign', 'i2.buyer-rights', 'i2.buyer-revoke']),
+      );
       expect(
         withBuyer.relay.calls().some(({ request }) => request.path.includes('/b2b-products/')),
         'D24 was asked the B2B Product read',

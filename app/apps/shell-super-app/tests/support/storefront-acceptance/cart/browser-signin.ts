@@ -586,6 +586,8 @@ export const runSignInJourneys = Effect.fn('CartBrowser.signInJourneys')(functio
       if (only.length > 0 && !only.some((prefix) => id.startsWith(prefix))) {
         return;
       }
+      const started = yield* Clock.currentTimeMillis;
+      yield* Effect.logInfo('Cart sign-in journey started', { id });
       const mark = bw.relay.calls().length;
       const verdict = yield* body.pipe(
         Effect.catch((error) => {
@@ -606,10 +608,13 @@ export const runSignInJourneys = Effect.fn('CartBrowser.signInJourneys')(functio
             `${request.method} ${request.path.slice(API.length).split('?')[0] ?? ''} -> ${String(response.status)}`,
         );
       records.push({ calls, id, ...verdict });
+      const ms = (yield* Clock.currentTimeMillis) - started;
+      yield* Effect.logInfo('Cart sign-in journey finished', { id, ms, outcome: verdict.outcome });
     });
 
-  /** The portal throttles sign-ins (five a minute): a spec waits until its own would not exceed it. */
-  const signIns: number[] = [];
+  // Enrollment signed this customer in once to resume the verified account. Count it conservatively
+  // from now, just as each spec's sign-ins are counted from the end of the spec.
+  const signIns = [yield* Clock.currentTimeMillis];
   const wait = (needed: number): Effect.Effect<number> =>
     Clock.currentTimeMillis.pipe(
       Effect.flatMap((now) =>
@@ -618,12 +623,11 @@ export const runSignInJourneys = Effect.fn('CartBrowser.signInJourneys')(functio
           : Effect.succeed(needed),
       ),
     );
-  const pace = (id: string) => wait((SIGN_INS.get(id) ?? 1) * 2);
-
   /** One spec of the sign-in project run against the deployment, with the account it signs in as. */
   const run: Run = (id, environment = {}, who = 'customer') =>
     Effect.gen(function* runSpec() {
-      const needed = yield* pace(id);
+      // One Chromium project, no retries. Each form submission spends one portal sign-in.
+      const needed = yield* wait(SIGN_INS.get(id) ?? 1);
       const pattern = [String.raw`(^|\s)`, id.replaceAll(/[.-]/gu, String.raw`\$&`), '$'].join('');
       // The facts of an earlier run of the same spec are not the facts of this one.
       yield* fileSystem.remove(path.join(directory, 'facts', `${id}.json`), { force: true });
