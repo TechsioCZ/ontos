@@ -16754,6 +16754,10 @@
           "suite": "composed-world"
         },
         {
+          "file": "tests/integration/commerce-storefront-cart-recovery-browser.test.ts",
+          "suite": "composed-world"
+        },
+        {
           "file": "tests/integration/commerce-storefront-cart-retail-journey.test.ts",
           "suite": "composed-world"
         },
@@ -16795,6 +16799,10 @@
         },
         {
           "file": "tests/integration/commerce-storefront-cart-signin-browser.test.ts",
+          "suite": "composed-world"
+        },
+        {
+          "file": "tests/integration/commerce-storefront-cart-permissions-browser.test.ts",
           "suite": "composed-world"
         },
         {

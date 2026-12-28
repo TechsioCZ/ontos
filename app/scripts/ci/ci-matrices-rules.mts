@@ -16,6 +16,8 @@ export const SHELL_CART_WORLDS = [
   'cart-pricing-journeys-lines',
   'cart-resilience-owner-faults',
   'commerce-storefront-cart-browser',
+  'commerce-storefront-cart-permissions-browser',
+  'commerce-storefront-cart-recovery-browser',
   'commerce-storefront-cart-signin-browser',
 ] as const;
 

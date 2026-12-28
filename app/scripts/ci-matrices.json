@@ -139,7 +139,6 @@
         "./verticals/commerce-customer-context#27/56",
         "./verticals/commerce-customer-context#32/56",
         "root:47/56",
-        "./apps/shell-super-app#9/44",
         "./verticals/commerce-customer-context#23/56",
         "./verticals/privacy#5/8",
         "./apps/shell-super-app#25/44",
@@ -152,7 +151,8 @@
         "./packages/email-dispatch",
         "root:35/56",
         "./apps/shell-super-app#36/44",
-        "./apps/shell-super-app#38/44"
+        "./apps/shell-super-app#38/44",
+        "./apps/shell-super-app#16/44"
       ]
     },
     {
@@ -163,7 +163,6 @@
       "tasks": [
         "whole:shell-hosted-native",
         "root:52/56",
-        "./apps/shell-super-app#17/44",
         "./verticals/merchandise",
         "root:33/56",
         "./verticals/commerce-market-catalog#3/4",
@@ -244,7 +243,8 @@
         "root:44/56",
         "./verticals/commerce-customer-context#52/56",
         "root:39/56",
-        "./apps/shell-super-app#39/44"
+        "./apps/shell-super-app#39/44",
+        "./apps/shell-super-app#43/44"
       ]
     },
     {
@@ -267,7 +267,8 @@
         "./verticals/privacy#4/8",
         "./verticals/commerce-customer-context#38/56",
         "./verticals/commerce-customer-context#37/56",
-        "whole:vat-deploy-sequence"
+        "whole:vat-deploy-sequence",
+        "./apps/shell-super-app#28/44"
       ]
     },
     {
@@ -295,7 +296,8 @@
         "whole:stage-recovery",
         "root:49/56",
         "./apps/shell-super-app#40/44",
-        "./apps/shell-super-app#27/44"
+        "./apps/shell-super-app#27/44",
+        "./apps/shell-super-app#35/44"
       ]
     },
     {
@@ -329,7 +331,7 @@
       "lanes": 2,
       "tasks": [
         "root:46/56",
-        "whole:shell-commerce-storefront-cart-signin-browser",
+        "whole:shell-commerce-storefront-cart-permissions-browser",
         "./apps/shell-super-app#41/44",
         "./apps/shell-super-app#23/44"
       ]
@@ -358,7 +360,8 @@
         "./verticals/payment-term-catalog#3/3",
         "./apps/shell-super-app#42/44",
         "./apps/shell-super-app#1/44",
-        "./apps/shell-super-app#14/44"
+        "./apps/shell-super-app#14/44",
+        "./apps/shell-super-app#17/44"
       ]
     },
     {
@@ -383,8 +386,6 @@
         "./verticals/commerce-customer-context#33/56",
         "./verticals/payment-term-catalog#2/3",
         "root:43/56",
-        "./apps/shell-super-app#43/44",
-        "./apps/shell-super-app#28/44",
         "./apps/shell-super-app#4/44"
       ]
     },
@@ -512,8 +513,6 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./apps/shell-super-app#35/44",
-        "./apps/shell-super-app#16/44",
         "./packages/core-runtime#6/8",
         "whole:organization",
         "./verticals/party-registry#4/4",
@@ -528,7 +527,8 @@
         "./verticals/crm-activities",
         "root:25/56",
         "./verticals/tax#3/4",
-        "./verticals/commerce-customer-context#51/56"
+        "./verticals/commerce-customer-context#51/56",
+        "./apps/shell-super-app#9/44"
       ]
     },
     {

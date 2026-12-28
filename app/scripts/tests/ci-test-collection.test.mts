@@ -41,6 +41,8 @@ const cartWorlds = [
   'cart-pricing-journeys-lines',
   'cart-resilience-owner-faults',
   'commerce-storefront-cart-browser',
+  'commerce-storefront-cart-permissions-browser',
+  'commerce-storefront-cart-recovery-browser',
   'commerce-storefront-cart-signin-browser',
 ].map((name) => ({ file: `tests/integration/${name}.test.ts`, task: `whole:shell-${name}` }));
 const integrationExecutorFile = 'scripts/ci/run-integration-suites.sh';
@@ -1348,10 +1350,9 @@ const collectSharedCartJourneys = (
   support: (name: string) => ReturnType<typeof cartSource>,
   dispatch: (name: string, runner: string, title: string) => void,
 ) => {
-  const base = host('browser', 'journeys', "runJourneys(browserWorld, session, 'base')");
   const promotion = host('w68-browser', 'journeys', "runJourneys(browserWorld, session, 'w68')");
   const buyer = host('buyer-browser', 'journeys', "runJourneys(withBuyer, yield* signIn(world), 'buyer')");
-  if (!base && !promotion && !buyer) {
+  if (!promotion && !buyer) {
     return;
   }
   const journeys = support('journeys');
@@ -1368,18 +1369,64 @@ const collectSharedCartJourneys = (
       dispatch(buyerJourneys, buyerJourneys, 'buyer.path');
     }
   }
-  if (journeys.code.includes('const run = (id: string) => spec(bw, directory, id);')) {
-    if (base && journeys.calls.has("run('i1.browse')")) {
-      dispatch('journeys', 'journeys', 'i1.browse');
+  if (
+    promotion &&
+    journeys.code.includes('const run = (id: string) => spec(bw, directory, id);') &&
+    journeys.code.includes("from './browser-journeys-i3.ts'") &&
+    journeys.code.includes('const guestI3 = { bw, directory, journey, run };') &&
+    journeys.calls.has('guestVoucherJourney(guestI3)') &&
+    support(promotionJourneys).calls.has("context.run('voucher.code')")
+  ) {
+    dispatch(promotionJourneys, 'journeys', 'voucher.code');
+  }
+};
+const cartDeploymentRuns = (setup: ReturnType<typeof cartSource>, driver: string, module: string) =>
+  setup.code.includes(`from './storefront-acceptance/cart/browser-${module}.ts'`) &&
+  setup.calls.has(driver) &&
+  setup.code.includes(`yield* ${driver}`) &&
+  [...setup.calls].some((call) => call.startsWith('it.layer(accessAdminTemplateLayer,')) &&
+  [...setup.calls].some((call) => call.startsWith('suite.effect(') && call.includes('() => journeyRun'));
+
+// Two pairs of deployments share setup, not the journeys they drive. Trace each collected entry through
+// the suite registration and its world to a concrete Playwright title in that lane.
+const collectCartLanes = (
+  collected: ReadonlySet<string>,
+  readInput: typeof read,
+  dispatch: (name: string, runner: string, title: string) => void,
+) => {
+  for (const [suffix, lane, title, id] of [
+    ['browser', 'base', 'i1.browse', 'i1.browse'],
+    ['recovery-browser', 'recovery', 'lost-reply', 'i4.lost-reply'],
+    ['signin-browser', 'sessions', 'signin.lifecycle', 'i2.signin.lifecycle'],
+    ['permissions-browser', 'permissions', 'retail.lost-reply-revoked', 'i2.signin.revoked-write-reply'],
+  ] as const) {
+    const file = cartHost(suffix);
+    if (!collected.has(file)) {
+      continue;
     }
+    const signin = lane === 'sessions' || lane === 'permissions';
+    const module = signin ? 'signin' : 'journeys';
+    const register = signin ? 'cartSignInSuite' : 'cartBrowserSuite';
+    const suite = `commerce-storefront-cart-${signin ? 'signin' : 'browser'}-suite.ts`;
+    const driver = signin ? 'runSignInJourneys(bw, kit, lane)' : 'runJourneys(browserWorld, session, lane)';
+    const entry = cartSource(file, readInput);
+    const setup = cartSource(`${cartRoot}/tests/support/${suite}`, readInput);
+    const runner = cartSource(cartSupport(module), readInput);
     if (
-      promotion &&
-      journeys.code.includes("from './browser-journeys-i3.ts'") &&
-      journeys.code.includes('const guestI3 = { bw, directory, journey, run };') &&
-      journeys.calls.has('guestVoucherJourney(guestI3)') &&
-      support(promotionJourneys).calls.has("context.run('voucher.code')")
+      entry.code.includes(`from '../support/${suite}'`) &&
+      [...entry.calls].some(
+        (call) => call.replaceAll(/\s+/gu, '').startsWith(`${register}('${lane}',`) && call.includes(`'${id}'`),
+      ) &&
+      cartDeploymentRuns(setup, driver, module) &&
+      runner.code.includes(
+        signin ? 'const ctx: Context = { bw, kit, run };' : 'const run = (id: string) => spec(bw, directory, id);',
+      ) &&
+      runner.calls.has(`${signin ? 'ctx.' : ''}run('${title}')`) &&
+      (lane === 'sessions'
+        ? runner.calls.has("journey('i2.signin.lifecycle', lifecycleJourney(ctx))")
+        : [...runner.calls].some((call) => call.startsWith('journey(') && call.includes(`'${id}'`)))
     ) {
-      dispatch(promotionJourneys, 'journeys', 'voucher.code');
+      dispatch(module, module, title);
     }
   }
 };
@@ -1440,16 +1487,7 @@ const cartCollection = (inputs: Pick<BrowserInputs, 'appRoot' | 'tests' | 'read'
       dispatch(module, 'spec', title);
     }
   }
-  if (host('signin-browser', 'signin', 'runSignInJourneys(bw, kit)')) {
-    const signin = support('signin');
-    if (
-      signin.calls.has("ctx.run('signin.lifecycle')") &&
-      signin.calls.has("journey('i2.signin.lifecycle', lifecycleJourney(ctx))") &&
-      signin.code.includes('const ctx: Context = { bw, kit, run };')
-    ) {
-      dispatch('signin', 'signin', 'signin.lifecycle');
-    }
-  }
+  collectCartLanes(collected, inputs.read, dispatch);
   collectSharedCartJourneys(host, support, dispatch);
   return result;
 };
@@ -2154,15 +2192,29 @@ it('requires a collected Cart host, the actual Playwright selection and a dispat
 
 it('credits each Cart browser spec only to the deployment that drives it', () => {
   const deployments = [
-    ['browser', 'journeys'],
-    ['w68-browser', promotionJourneys],
-    ['buyer-browser', buyerJourneys],
+    ['browser', 'journeys', 'i1.browse', 'browser'],
+    ['recovery-browser', 'journeys', 'lost-reply', 'browser'],
+    ['signin-browser', 'signin', 'signin.lifecycle', 'signin'],
+    ['permissions-browser', 'signin', 'retail.lost-reply-revoked', 'signin'],
+    ['w68-browser', promotionJourneys, 'voucher.code'],
+    ['buyer-browser', buyerJourneys, 'buyer.path'],
   ] as const;
   const tests = deployments.map(([, spec]) => cartSpec(spec));
-  for (const [host, spec] of deployments) {
-    expect(cartCollection({ appRoot: app, read, tests }, new Set([cartHost(host)])), host).toEqual(
-      new Set([cartSpec(spec)]),
-    );
+  for (const [host, spec, title, suite] of deployments) {
+    const hosts = new Set([cartHost(host)]);
+    const collect = (changed = '', before = '', after = '') =>
+      cartCollection(
+        { appRoot: app, read: (name) => (name === changed ? read(name).replace(before, after) : read(name)), tests },
+        hosts,
+      );
+    expect(collect(), host).toEqual(new Set([cartSpec(spec)]));
+    expect(collect(cartSpec(spec), `test('${title}'`, "test('another.title'"), host).toEqual(new Set());
+    if (suite !== undefined) {
+      expect(
+        collect(`${cartRoot}/tests/support/commerce-storefront-cart-${suite}-suite.ts`, 'yield* run', 'yield* other'),
+        host,
+      ).toEqual(new Set());
+    }
   }
 });
 

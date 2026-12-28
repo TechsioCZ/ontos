@@ -325,7 +325,7 @@ const guestPathExpectations = ({
   ];
 };
 
-const CartBrowserLane = Schema.Literals(['base', 'w68', 'buyer']);
+const CartBrowserLane = Schema.Literals(['base', 'recovery', 'w68', 'buyer']);
 
 const journeySelector = () => {
   const only = (process.getBuiltinModule('node:process').env['ONTOS_CART_BROWSER_ONLY'] ?? '')
@@ -424,6 +424,178 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
     yield* guestSessionEndedJourney(guestI3);
     yield* guestConcurrentFirstAddJourney(guestI3);
     yield* guestIdempotencyWindowJourney(guestI3);
+
+    return records;
+  }
+
+  if (lane === 'recovery') {
+    yield* journey(
+      'i4.lost-reply',
+      Effect.gen(function* lostReply() {
+        const ownerSince = bw.trail.calls.length;
+        const mark = bw.relay.calls().length;
+        bw.relay.loseNextReply(isAddition);
+        const facts = yield* run('lost-reply');
+        const { add, retry } = facts;
+        yield* check(
+          add?.state === 'UNCERTAIN',
+          `after the lost reply the page said ${quoted(add?.text ?? '')}, not that it cannot confirm`,
+        );
+        yield* check(retry !== undefined, 'the page offered no repeat');
+        const posts = additionsSince(bw, mark);
+        const key = yield* sameRepeat(posts);
+        if (retry?.state === 'ADDED') {
+          yield* check(
+            facts.cart?.state === 'LINES' && facts.steps['lines'] === '1',
+            'the repeated addition did not leave exactly one line',
+          );
+          return {
+            observed: 'the lost reply was repeated with the same key and the Cart holds exactly one line',
+            outcome: 'PASSED',
+          } satisfies Verdict;
+        }
+        yield* check(
+          retry?.state === 'REJECTED' && stoppedAtPricing(bw, ownerSince),
+          `the repeat ended as ${retry?.state ?? 'nothing'}, not at the Pricing stop`,
+        );
+        return {
+          blockedBy: PRICING_STOP,
+          firstFailingStep: `a lost reply was repeated with the very same key and request (offered by “${WORDS.retry}”), but the repeat is refused at the Pricing stop, so that it applies once cannot be shown`,
+          observed: `the page said ${quoted(add?.text ?? '')} and offered “${WORDS.retry}”; D24 saw two POSTs with Idempotency-Key ${key} (statuses ${posts.map(({ response }) => String(response.status)).join(', ')}); the repeat ended ${quoted(WORDS.rejected)}`,
+          outcome: 'BLOCKED_UPSTREAM',
+        } satisfies Verdict;
+      }),
+    );
+
+    /** The owners a Guest's Cart depends on, as the visitor meets them: each can be put out at the Shell's relay. */
+    const BOUNDARIES: readonly Unit[] = [assortment, availability, pricing, tax, catalog, customerContext, cart];
+    const outOf = (owner: Unit | null) =>
+      Effect.sync(() => {
+        bw.trail.failing(owner);
+      });
+
+    /** A Guest presses Add while `owner` is out: the page says it cannot change the Cart (TAX never stops an add); no Cart is left. */
+    const addWithOut = (owner: Unit) =>
+      Effect.gen(function* addOut() {
+        bw.relay.beforeNext(isAddition, outOf(owner));
+        const { add, cart: shown } = yield* run('outage.add').pipe(Effect.ensuring(outOf(null)));
+        const expected = owner === tax ? 'ADDED' : 'UNAVAILABLE';
+        yield* check(
+          add?.state === expected,
+          `with ${owner} out the page said ${quoted(add?.text ?? '')}, not the ${expected === 'ADDED' ? 'acceptance of the add' : quoted(WORDS.unavailable)}`,
+        );
+        yield* check(
+          shown?.state === (owner === tax ? 'LINES' : 'EMPTY'),
+          `after the add with ${owner} out the Cart screen shows ${shown?.state ?? 'nothing'}: nothing may be half-written, and the outage is never an empty Cart`,
+        );
+        return `${owner} (${String(add?.status)})`;
+      });
+
+    /** A Guest returns to a READY Cart while `owner` is out: the lines stay, nothing is empty, and it cannot go on. */
+    const returnWithOut = (owner: Unit) =>
+      Effect.gen(function* returnOut() {
+        yield* outOf(owner);
+        const read = yield* run('guest.held-read').pipe(Effect.ensuring(outOf(null)));
+        const state = read.cart?.state ?? 'nothing';
+        const enabled = read.steps['continueEnabled'] === 'true';
+        yield* check(
+          (state === 'LINES' || (owner === cart && state === 'UNAVAILABLE')) && !enabled,
+          `returning with ${owner} out the Cart screen shows ${state} and Continue is ${enabled ? 'enabled' : 'disabled'}: ${(read.steps['screen'] ?? '').slice(0, 500)}`,
+        );
+        return `${owner}: ${state}${enabled ? ' CONTINUE-ENABLED' : ''}`;
+      });
+
+    yield* journey(
+      'i4.owner-outage',
+      Effect.gen(function* ownerOutage() {
+        const said: string[] = [];
+        for (const owner of BOUNDARIES) {
+          said.push(yield* addWithOut(owner));
+        }
+        yield* run('guest.hold');
+        const back: string[] = [];
+        for (const owner of BOUNDARIES) {
+          back.push(yield* returnWithOut(owner));
+        }
+        const recovered = yield* run('guest.held-read');
+        yield* check(
+          recovered.steps['ready'] === 'true' && recovered.steps['continueEnabled'] === 'true',
+          `after every owner is back the held Cart is not READY again: ${(recovered.steps['screen'] ?? '').slice(0, 300)}`,
+        );
+        return {
+          observed: `adding with each owner out in turn (${said.join(', ')}) said ${quoted(WORDS.unavailable)} (TAX: the add is accepted and its Tax verified again later) and left no half-written Cart; returning to a READY Cart with each owner out (${back.join('; ')}) kept the lines, never an empty Cart, and blocked Continue; after recovery the same Cart is READY and Continue is enabled`,
+          outcome: 'PASSED',
+        } satisfies Verdict;
+      }),
+    );
+
+    yield* journey(
+      'i4.parallel',
+      Effect.gen(function* parallel() {
+        // One Guest, two real overlapping changes of the very same revision, straight to D24 (no browser: the page serialises).
+        const { world } = bw;
+        const bearer = yield* world.accessToken(world.storefront);
+        const product = bw.products.purchasable;
+        const market = `marketId=${world.marketId}`;
+        const added = yield* bw.directAdd(product);
+        yield* check(added.status === 200, `the first add answered ${String(added.status)}`);
+        const guestSession = /"guestSessionRef"\s*:\s*"(?<ref>[^"]+)"/u.exec(added.text)?.groups?.['ref'];
+        yield* check(guestSession !== undefined, 'the first add issued no Guest session');
+        const holding = { bearer, guestSession };
+        const read = () => world.storefrontCall({ ...holding, path: `carts/current?${market}` });
+        const held = yield* read();
+        const etag = held.headers.get('etag') ?? '';
+        const lineId = /"lineId"\s*:\s*"(?<id>[^"]+)"/u.exec(held.text)?.groups?.['id'] ?? '';
+        const change = (amount: string) =>
+          world.storefrontCall({
+            ...holding,
+            body: { quantity: { amount, unitId: product.unitId } },
+            idempotencyKey: globalThis.crypto.randomUUID(),
+            ifMatch: etag,
+            method: 'PATCH',
+            path: `carts/current/lines/${lineId}?${market}`,
+          });
+        const answers = yield* Effect.all([change('3'), change('4')], { concurrency: 2 });
+        const statuses = answers.map(({ status }) => status).toSorted((left, right) => left - right);
+        yield* check(
+          statuses[0] === 200 && [409, 412].includes(statuses[1] ?? 0),
+          `two changes of one revision answered ${statuses.join(', ')}, not one success and one typed conflict`,
+        );
+        const after = yield* read();
+        const winner = answers.find(({ status }) => status === 200) === answers[0] ? '3' : '4';
+        yield* check(
+          revisionOf(after.text) === String(Number(revisionOf(held.text)) + 1) &&
+            new RegExp(`"amount"\\s*:\\s*"${winner}"`, 'u').test(after.text),
+          `the Cart holds revision ${revisionOf(after.text)} after one winner (${winner}) over revision ${revisionOf(held.text)}`,
+        );
+        // The very same delivery twice at once (a double click): one effect, the stored answer for the other.
+        const key = globalThis.crypto.randomUUID();
+        const again = () =>
+          world.storefrontCall({
+            ...holding,
+            body: {
+              additions: [
+                {
+                  productId: product.productId,
+                  quantity: { amount: '1', unitId: product.unitId },
+                  variantId: product.variantId,
+                },
+              ],
+            },
+            idempotencyKey: key,
+            path: `carts/current/lines?${market}`,
+          });
+        const twice = yield* Effect.all([again(), again()], { concurrency: 2 });
+        const settled = yield* read();
+        const quantities = [...settled.text.matchAll(/"amount"\s*:\s*"(?<amount>\d+)"/gu)].map(
+          (match) => match.groups?.['amount'],
+        );
+        return {
+          observed: `two overlapping changes of revision ${revisionOf(held.text)} answered ${statuses.join(' and ')} (revision ${revisionOf(after.text)}, winner ${winner}); the same add delivered twice at once answered ${twice.map(({ status }) => String(status)).join(' and ')} and the Cart then holds revision ${revisionOf(settled.text)} with amounts ${quantities.join(', ')}`,
+          outcome: 'PASSED',
+        } satisfies Verdict;
+      }),
+    );
 
     return records;
   }
@@ -719,174 +891,6 @@ export const runJourneys = Effect.fn('CartBrowser.journeys')(function* runJourne
       );
       return {
         observed: `after the owner revoked retail.cart.read the Cart screen says ${quoted(WORDS.cartForbidden)}`,
-        outcome: 'PASSED',
-      } satisfies Verdict;
-    }),
-  );
-
-  yield* journey(
-    'i4.lost-reply',
-    Effect.gen(function* lostReply() {
-      const ownerSince = bw.trail.calls.length;
-      const mark = bw.relay.calls().length;
-      bw.relay.loseNextReply(isAddition);
-      const facts = yield* run('lost-reply');
-      const { add, retry } = facts;
-      yield* check(
-        add?.state === 'UNCERTAIN',
-        `after the lost reply the page said ${quoted(add?.text ?? '')}, not that it cannot confirm`,
-      );
-      yield* check(retry !== undefined, 'the page offered no repeat');
-      const posts = additionsSince(bw, mark);
-      const key = yield* sameRepeat(posts);
-      if (retry?.state === 'ADDED') {
-        yield* check(
-          facts.cart?.state === 'LINES' && facts.steps['lines'] === '1',
-          'the repeated addition did not leave exactly one line',
-        );
-        return {
-          observed: 'the lost reply was repeated with the same key and the Cart holds exactly one line',
-          outcome: 'PASSED',
-        } satisfies Verdict;
-      }
-      yield* check(
-        retry?.state === 'REJECTED' && stoppedAtPricing(bw, ownerSince),
-        `the repeat ended as ${retry?.state ?? 'nothing'}, not at the Pricing stop`,
-      );
-      return {
-        blockedBy: PRICING_STOP,
-        firstFailingStep: `a lost reply was repeated with the very same key and request (offered by “${WORDS.retry}”), but the repeat is refused at the Pricing stop, so that it applies once cannot be shown`,
-        observed: `the page said ${quoted(add?.text ?? '')} and offered “${WORDS.retry}”; D24 saw two POSTs with Idempotency-Key ${key} (statuses ${posts.map(({ response }) => String(response.status)).join(', ')}); the repeat ended ${quoted(WORDS.rejected)}`,
-        outcome: 'BLOCKED_UPSTREAM',
-      } satisfies Verdict;
-    }),
-  );
-
-  /** The owners a Guest's Cart depends on, as the visitor meets them: each can be put out at the Shell's relay. */
-  const BOUNDARIES: readonly Unit[] = [assortment, availability, pricing, tax, catalog, customerContext, cart];
-  const outOf = (owner: Unit | null) =>
-    Effect.sync(() => {
-      bw.trail.failing(owner);
-    });
-
-  /** A Guest presses Add while `owner` is out: the page says it cannot change the Cart (TAX never stops an add); no Cart is left. */
-  const addWithOut = (owner: Unit) =>
-    Effect.gen(function* addOut() {
-      bw.relay.beforeNext(isAddition, outOf(owner));
-      const { add, cart: shown } = yield* run('outage.add').pipe(Effect.ensuring(outOf(null)));
-      const expected = owner === tax ? 'ADDED' : 'UNAVAILABLE';
-      yield* check(
-        add?.state === expected,
-        `with ${owner} out the page said ${quoted(add?.text ?? '')}, not the ${expected === 'ADDED' ? 'acceptance of the add' : quoted(WORDS.unavailable)}`,
-      );
-      yield* check(
-        shown?.state === (owner === tax ? 'LINES' : 'EMPTY'),
-        `after the add with ${owner} out the Cart screen shows ${shown?.state ?? 'nothing'}: nothing may be half-written, and the outage is never an empty Cart`,
-      );
-      return `${owner} (${String(add?.status)})`;
-    });
-
-  /** A Guest returns to a READY Cart while `owner` is out: the lines stay, nothing is empty, and it cannot go on. */
-  const returnWithOut = (owner: Unit) =>
-    Effect.gen(function* returnOut() {
-      yield* outOf(owner);
-      const read = yield* run('guest.held-read').pipe(Effect.ensuring(outOf(null)));
-      const state = read.cart?.state ?? 'nothing';
-      const enabled = read.steps['continueEnabled'] === 'true';
-      yield* check(
-        (state === 'LINES' || (owner === cart && state === 'UNAVAILABLE')) && !enabled,
-        `returning with ${owner} out the Cart screen shows ${state} and Continue is ${enabled ? 'enabled' : 'disabled'}: ${(read.steps['screen'] ?? '').slice(0, 500)}`,
-      );
-      return `${owner}: ${state}${enabled ? ' CONTINUE-ENABLED' : ''}`;
-    });
-
-  yield* journey(
-    'i4.owner-outage',
-    Effect.gen(function* ownerOutage() {
-      const said: string[] = [];
-      for (const owner of BOUNDARIES) {
-        said.push(yield* addWithOut(owner));
-      }
-      yield* run('guest.hold');
-      const back: string[] = [];
-      for (const owner of BOUNDARIES) {
-        back.push(yield* returnWithOut(owner));
-      }
-      const recovered = yield* run('guest.held-read');
-      yield* check(
-        recovered.steps['ready'] === 'true' && recovered.steps['continueEnabled'] === 'true',
-        `after every owner is back the held Cart is not READY again: ${(recovered.steps['screen'] ?? '').slice(0, 300)}`,
-      );
-      return {
-        observed: `adding with each owner out in turn (${said.join(', ')}) said ${quoted(WORDS.unavailable)} (TAX: the add is accepted and its Tax verified again later) and left no half-written Cart; returning to a READY Cart with each owner out (${back.join('; ')}) kept the lines, never an empty Cart, and blocked Continue; after recovery the same Cart is READY and Continue is enabled`,
-        outcome: 'PASSED',
-      } satisfies Verdict;
-    }),
-  );
-
-  yield* journey(
-    'i4.parallel',
-    Effect.gen(function* parallel() {
-      // One Guest, two real overlapping changes of the very same revision, straight to D24 (no browser: the page serialises).
-      const { world } = bw;
-      const bearer = yield* world.accessToken(world.storefront);
-      const product = bw.products.purchasable;
-      const market = `marketId=${world.marketId}`;
-      const added = yield* bw.directAdd(product);
-      yield* check(added.status === 200, `the first add answered ${String(added.status)}`);
-      const guestSession = /"guestSessionRef"\s*:\s*"(?<ref>[^"]+)"/u.exec(added.text)?.groups?.['ref'];
-      yield* check(guestSession !== undefined, 'the first add issued no Guest session');
-      const holding = { bearer, guestSession };
-      const read = () => world.storefrontCall({ ...holding, path: `carts/current?${market}` });
-      const held = yield* read();
-      const etag = held.headers.get('etag') ?? '';
-      const lineId = /"lineId"\s*:\s*"(?<id>[^"]+)"/u.exec(held.text)?.groups?.['id'] ?? '';
-      const change = (amount: string) =>
-        world.storefrontCall({
-          ...holding,
-          body: { quantity: { amount, unitId: product.unitId } },
-          idempotencyKey: globalThis.crypto.randomUUID(),
-          ifMatch: etag,
-          method: 'PATCH',
-          path: `carts/current/lines/${lineId}?${market}`,
-        });
-      const answers = yield* Effect.all([change('3'), change('4')], { concurrency: 2 });
-      const statuses = answers.map(({ status }) => status).toSorted((left, right) => left - right);
-      yield* check(
-        statuses[0] === 200 && [409, 412].includes(statuses[1] ?? 0),
-        `two changes of one revision answered ${statuses.join(', ')}, not one success and one typed conflict`,
-      );
-      const after = yield* read();
-      const winner = answers.find(({ status }) => status === 200) === answers[0] ? '3' : '4';
-      yield* check(
-        revisionOf(after.text) === String(Number(revisionOf(held.text)) + 1) &&
-          new RegExp(`"amount"\\s*:\\s*"${winner}"`, 'u').test(after.text),
-        `the Cart holds revision ${revisionOf(after.text)} after one winner (${winner}) over revision ${revisionOf(held.text)}`,
-      );
-      // The very same delivery twice at once (a double click): one effect, the stored answer for the other.
-      const key = globalThis.crypto.randomUUID();
-      const again = () =>
-        world.storefrontCall({
-          ...holding,
-          body: {
-            additions: [
-              {
-                productId: product.productId,
-                quantity: { amount: '1', unitId: product.unitId },
-                variantId: product.variantId,
-              },
-            ],
-          },
-          idempotencyKey: key,
-          path: `carts/current/lines?${market}`,
-        });
-      const twice = yield* Effect.all([again(), again()], { concurrency: 2 });
-      const settled = yield* read();
-      const quantities = [...settled.text.matchAll(/"amount"\s*:\s*"(?<amount>\d+)"/gu)].map(
-        (match) => match.groups?.['amount'],
-      );
-      return {
-        observed: `two overlapping changes of revision ${revisionOf(held.text)} answered ${statuses.join(' and ')} (revision ${revisionOf(after.text)}, winner ${winner}); the same add delivered twice at once answered ${twice.map(({ status }) => String(status)).join(' and ')} and the Cart then holds revision ${revisionOf(settled.text)} with amounts ${quantities.join(', ')}`,
         outcome: 'PASSED',
       } satisfies Verdict;
     }),

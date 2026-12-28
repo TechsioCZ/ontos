@@ -53,10 +53,10 @@ import { accessCatalogOwnerPin } from '../../packages/core-runtime/src/access/ca
 import { PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import {
   preserveSystemPrincipalContextTrust,
+  readVerifiedGatewayActor,
+  readVerifiedGatewayScopeAssertion,
   readVerifiedGatewayWorkload,
-  trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistryLayer,
@@ -109,7 +109,10 @@ import { INVITATION_HANDOFF_SIGNED_VARIABLE } from '../../apps/shell-super-app/a
 import { issueDelegatedGatewayContextAssertion } from '../../apps/shell-super-app/api/auth/gateway-delegation-issuer.ts';
 import { GatewayDelegationVerificationLive } from '../../apps/shell-super-app/api/auth/gateway-delegation-verification.ts';
 import { parseGatewayIssuerConfig } from '../../apps/shell-super-app/api/auth/gateway-issuer-config.ts';
-import { makeGatewayIssuerLayer } from '../../apps/shell-super-app/api/auth/gateway-issuer.ts';
+import {
+  issueGatewayContextAssertion,
+  makeGatewayIssuerLayer,
+} from '../../apps/shell-super-app/api/auth/gateway-issuer.ts';
 import { GatewayOriginatorEvidenceLive } from '../../apps/shell-super-app/api/auth/gateway-originator-evidence.service.ts';
 import {
   makeInstalledModuleCatalogLoader,
@@ -794,6 +797,28 @@ const world = Effect.gen(function* admissionWorld() {
       })
       .pipe(Effect.provide(composition));
 
+  // Party's dedicated request role needs a redeemed assertion even to identify a refused caller.
+  // Issue the relay's own API key without an acting module or a registered workload, freshly for each Read.
+  const directPartyRelay = Effect.gen(function* directPartyRelay() {
+    const issued = yield* issueGatewayContextAssertion({
+      audience: PARTY_APP,
+      compositionRevision: snapshot.composition.revision,
+      principal: {
+        authBindingId: handoffRelayKey,
+        authContextRef: 'better-auth-api-key:l2-handoff-relay-key',
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'api_key',
+        principalId: handoffRelay,
+        tenantId,
+      },
+    }).pipe(Effect.provide(signer));
+    const principal = yield* received(PARTY_APP, issued.token);
+    expect(readVerifiedGatewayScopeAssertion(principal)?.audience).toBe(PARTY_APP);
+    expect(readVerifiedGatewayActor(principal)).toBeUndefined();
+    expect(readVerifiedGatewayWorkload(principal)).toBeUndefined();
+    return principal;
+  });
+
   // the owners' real runtimes
   const shared = Layer.mergeAll(
     persistence,
@@ -1048,11 +1073,11 @@ const world = Effect.gen(function* admissionWorld() {
     composition,
     customerContext,
     deliver,
+    directPartyRelay,
     eligibility,
     handoffAsk,
     handoffIdentity,
     handoffRelay,
-    handoffRelayKey,
     handoffSystem,
     intakeAsk,
     invitationRelay,
@@ -1970,18 +1995,7 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
           },
           revision: 1,
         });
-        const relayItself = trustVerifiedGatewayPrincipalContext(
-          Schema.decodeSync(TrustedPrincipalContextSchema)({
-            authBindingId: w.handoffRelayKey,
-            authContextRef: 'better-auth-api-key:l2-handoff-relay-key',
-            authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-            authMethod: 'api_key',
-            principalId: w.handoffRelay,
-            tenantId: w.tenantId,
-          }),
-          w.snapshotRevision,
-        );
-        expect(yield* refusalTagOf(readParty(relayItself, partyInput))).toMatch(OWNER_REFUSAL);
+        expect(yield* refusalTagOf(readParty(yield* w.directPartyRelay, partyInput))).toMatch(OWNER_REFUSAL);
         // another Customer Context Read's assertion, asked for a Portal Auth message, carries no original-address call
         const otherIncoming = yield* w.handoffAsk('assessment', w.claimed.prepare);
         yield* refusedByShell(
@@ -2004,7 +2018,7 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
             tenantId: w.tenantId,
           },
         });
-        expect(yield* refusalTagOf(readLink(relayItself, linkInput))).toMatch(OWNER_REFUSAL);
+        expect(yield* refusalTagOf(readLink(yield* w.directPartyRelay, linkInput))).toMatch(OWNER_REFUSAL);
 
         // N1: the person leaves the company after the invitation was created, and nothing is released
         const leave = (leaves: boolean) =>

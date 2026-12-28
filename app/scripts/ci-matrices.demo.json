@@ -145,7 +145,8 @@
       "tasks": [
         "./verticals/work-tasks",
         "./verticals/workforce",
-        "whole:shell-cart-resilience-owner-faults"
+        "whole:shell-cart-resilience-owner-faults",
+        "whole:shell-commerce-storefront-cart-signin-browser"
       ]
     },
     {
@@ -156,7 +157,8 @@
       "tasks": [
         "./verticals/property-portfolio",
         "whole:shell-cart-pricing-journeys-lines",
-        "whole:shell-cart-price-confirmation-guest"
+        "whole:shell-cart-price-confirmation-guest",
+        "whole:shell-commerce-storefront-cart-recovery-browser"
       ]
     },
     {

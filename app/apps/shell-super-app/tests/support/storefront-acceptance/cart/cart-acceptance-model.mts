@@ -181,11 +181,15 @@ export type ScenarioSpec = typeof ScenarioSpecSchema.Type;
 
 /**
  * The browser suites of the plan runner: the reference Storefront with its real BFF over the composed world, driven by
- * Chromium. Each writes the journeys it ran for the commit; the second (Promotion installed: voucher, quantity, expiry)
- * runs only when the first left a journey of the selected scenarios unrecorded.
+ * Chromium. Each writes the journeys it ran for the commit; each later suite runs only when earlier suites
+ * left a journey of the selected scenarios unrecorded.
  */
 export const BROWSER_SUITES = [
   { file: 'tests/integration/commerce-storefront-cart-browser.test.ts', journeys: '.cache/cart-browser/journeys.json' },
+  {
+    file: 'tests/integration/commerce-storefront-cart-recovery-browser.test.ts',
+    journeys: '.cache/cart-browser-recovery/journeys.json',
+  },
   {
     file: 'tests/integration/commerce-storefront-cart-w68-browser.test.ts',
     journeys: '.cache/cart-browser-w68/journeys.json',
@@ -201,6 +205,10 @@ export const BROWSER_SUITES = [
   {
     file: 'tests/integration/commerce-storefront-cart-signin-browser.test.ts',
     journeys: '.cache/cart-browser-w85/journeys.json',
+  },
+  {
+    file: 'tests/integration/commerce-storefront-cart-permissions-browser.test.ts',
+    journeys: '.cache/cart-browser-permissions/journeys.json',
   },
   {
     file: 'tests/integration/commerce-storefront-cart-a11y-browser.test.ts',

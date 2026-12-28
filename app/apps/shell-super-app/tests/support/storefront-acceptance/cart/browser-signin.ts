@@ -580,10 +580,14 @@ const bindingRevokedJourney = Effect.fn('SignInJourneys.bindingRevoked')(functio
   } satisfies Verdict;
 });
 
-/** Runs every sign-in journey of the browser run in order, in one world, and returns what each recorded. */
+const SignInLaneSchema = Schema.Literals(['sessions', 'permissions']);
+export type SignInLane = typeof SignInLaneSchema.Type;
+
+/** Each lane runs in order with its own freshly enrolled customer. */
 export const runSignInJourneys = Effect.fn('CartBrowser.signInJourneys')(function* runSignInJourneys(
   bw: BrowserWorld,
   kit: SignInKit,
+  lane: SignInLane,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -680,12 +684,15 @@ export const runSignInJourneys = Effect.fn('CartBrowser.signInJourneys')(functio
     });
 
   const ctx: Context = { bw, kit, run };
-  yield* journey('i2.signin.lifecycle', lifecycleJourney(ctx));
-  yield* journey('i2.signin.transfer-empty', emptyTransferJourney(ctx));
-  yield* journey('i2.signin.second-device', secondDeviceJourney(ctx));
-  yield* journey('i2.signin.old-session', oldSessionJourney(ctx));
-  yield* journey('i2.signin.old-tab', oldTabJourney(ctx));
-  yield* journey('i2.signin.inactivity', inactivityJourney(ctx));
+  if (lane === 'sessions') {
+    yield* journey('i2.signin.lifecycle', lifecycleJourney(ctx));
+    yield* journey('i2.signin.transfer-empty', emptyTransferJourney(ctx));
+    yield* journey('i2.signin.second-device', secondDeviceJourney(ctx));
+    yield* journey('i2.signin.old-session', oldSessionJourney(ctx));
+    yield* journey('i2.signin.old-tab', oldTabJourney(ctx));
+    yield* journey('i2.signin.inactivity', inactivityJourney(ctx));
+    return records;
+  }
   yield* journey('i2.signin.rights', rightsJourney(ctx).pipe(Effect.ensuring(grantBoth(ctx))));
   yield* journey('i2.signin.revoked-write-reply', revokedBetweenJourney(ctx).pipe(Effect.ensuring(grantBoth(ctx))));
   yield* journey('i2.signin.transfer-keep', keepTransferJourney(ctx));
