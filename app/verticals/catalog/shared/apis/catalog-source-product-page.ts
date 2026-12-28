@@ -9,7 +9,7 @@ import { StoredCatalogLocaleSchema } from '../domain/product-descriptive-facts.t
 
 /**
  * One page of the source products of a qualified source scope, in ascending source record id order.
- * `search` keeps the products whose name or description contains the text, ignoring case.
+ * `search` matches literal text in a name, description or current loose variant SKU of this source, ignoring case.
  */
 export const CatalogSourceProductPageRequestSchema = Schema.Struct({
   issuerId: CatalogSourceCorrelationSchema.fields.issuerId,
@@ -17,8 +17,8 @@ export const CatalogSourceProductPageRequestSchema = Schema.Struct({
   offset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   recordNamespace: CatalogSourceCorrelationSchema.fields.recordNamespace,
   routeScope: CatalogSourceCorrelationSchema.fields.routeScope,
-  /** Exact product or variant source keys. A variant selects its whole parent in this same source scope. */
   search: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  /** Exact product or variant source keys. A variant selects its whole parent in this same source scope. */
   sourceRecordIds: Schema.optionalKey(
     Schema.Array(CatalogSourceCorrelationSchema.fields.recordId).check(Schema.isMinLength(1), Schema.isMaxLength(600)),
   ),

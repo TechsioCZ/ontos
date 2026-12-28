@@ -1,5 +1,5 @@
 import { SYMMY_ROUTES } from '@app/shared-contracts/symmy';
-import { Result, Schema } from 'effect';
+import { Effect, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { SymmyCustomerGroupsBatchRequestSchema } from '../../api/symmy/customer-groups-batch-request-contract.ts';
@@ -24,7 +24,9 @@ import { symmyDocumentedRoutes, symmyOpenApiDocument } from '../../api/symmy/doc
 import { SymmyGroupCustomersBatchRequestSchema } from '../../api/symmy/group-customers-batch-request-contract.ts';
 import { SymmyPriceListsBatchRequestSchema } from '../../api/symmy/price-lists-batch-upsert-request-contract.ts';
 import { SymmyPriceListPricesBatchRequestSchema } from '../../api/symmy/price-lists-prices-batch-request-contract.ts';
+import { mapSymmyProductsBatchRequest } from '../../api/symmy/products-batch-public-contract.ts';
 import { SymmyProductsBatchRequestSchema } from '../../api/symmy/products-batch-request-contract.ts';
+import { mapSymmyStockBatchRequest } from '../../api/symmy/stock-batch-public-contract.ts';
 import { SymmyStockBatchRequestSchema } from '../../api/symmy/stock-batch-request-contract.ts';
 
 // The HTTP layer decodes with excess properties rejected; a documented request must hold under the same options.
@@ -231,4 +233,39 @@ describe('Symmy API documentation', () => {
       ],
     });
   });
+
+  it.effect('pairs physical balances with the imported variants, not the parent keys or the pack sizes', () =>
+    Effect.gen(function* matchBalances() {
+      const { orderMultiple, quantityTiers } = symmyDocumentedRoutes.productsBatch.requestExamples;
+      const request = yield* Schema.decodeUnknownEffect(SymmyProductsBatchRequestSchema)({
+        products: [...quantityTiers.value.products, ...orderMultiple.value.products],
+      });
+      const products = yield* mapSymmyProductsBatchRequest(request);
+      const stock = mapSymmyStockBatchRequest(
+        yield* Schema.decodeUnknownEffect(SymmyStockBatchRequestSchema)(
+          symmyDocumentedRoutes.inventoryStockBatch.requestExamples.stock.value,
+        ),
+      );
+      const variants = products.flatMap((product) => product.variants);
+      expect(stock).toHaveLength(variants.length);
+      expect(
+        variants.map(({ identifier, salesTerms, unitCode }) => ({
+          amount: stock.find(({ itemKey }) => itemKey === identifier.value)?.quantity.amount,
+          salesTerms,
+          unitCode,
+        })),
+      ).toMatchObject([
+        {
+          amount: '5000',
+          salesTerms: { minimumQuantity: '1', orderMultiple: '1', packageQuantity: '1000' },
+          unitCode: 'ks',
+        },
+        {
+          amount: '39',
+          salesTerms: { minimumQuantity: '30', orderMultiple: '20', packageQuantity: null },
+          unitCode: 'ks',
+        },
+      ]);
+    }),
+  );
 });

@@ -2,6 +2,7 @@ import type { OperationalScope, ReadServiceFactory, ScopedTransactionExecutor } 
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { and, asc, count, eq, getTableColumns, gt, ilike, inArray, isNull, or } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { Effect, Schema, Struct } from 'effect';
 import { encode as encodeHex } from 'effect/encoding/Hex';
 
@@ -352,6 +353,25 @@ export const containsPattern = (text: string) => {
   return `%${literal}%`;
 };
 
+// Search and projection must agree on which codes the source owns. Neither a package barcode nor a
+// previous assignment identifies the variant to update after an ERP restore.
+const skuVariant = and(
+  eq(catalogSourceCorrelations.tenantId, commercialSkuReservations.tenantId),
+  eq(catalogSourceCorrelations.productId, commercialSkuReservations.productId),
+  eq(catalogSourceCorrelations.variantId, commercialSkuReservations.variantId),
+);
+const currentSourceSku = (tenantId: string, input: CatalogSourceProductPageRequest, selection: SQL) =>
+  and(
+    eq(commercialSkuReservations.tenantId, tenantId),
+    eq(commercialSkuReservations.state, 'CURRENT'),
+    isNull(commercialSkuReservations.packageDefinitionId),
+    selection,
+    eq(catalogSourceCorrelations.entityKind, 'VARIANT'),
+    eq(catalogSourceCorrelations.issuerId, input.issuerId),
+    eq(catalogSourceCorrelations.routeScope, input.routeScope),
+    eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
+  );
+
 const sourceProductsMatching = (
   transaction: Parameters<ReadServiceFactory<void>>[0],
   tenantId: string,
@@ -388,6 +408,20 @@ const sourceProductsMatching = (
       : or(
           ilike(products.name, containsPattern(input.search)),
           ilike(products.description, containsPattern(input.search)),
+          inArray(
+            catalogSourceCorrelations.productId,
+            transaction
+              .select({ productId: commercialSkuReservations.productId })
+              .from(commercialSkuReservations)
+              .innerJoin(catalogSourceCorrelations, skuVariant)
+              .where(
+                currentSourceSku(
+                  tenantId,
+                  input,
+                  ilike(commercialSkuReservations.displayCode, containsPattern(input.search)),
+                ),
+              ),
+          ),
         ),
   );
 const onlyTotal = (rows: readonly { readonly total: number }[]) =>
@@ -399,7 +433,7 @@ const sourceProductOf = and(
 
 /**
  * A page of the source products of one qualified scope, ordered by source record id, with the total of the
- * same predicate. `search` keeps the products whose name or description contains the text, ignoring case.
+ * same predicate. Matching several current variant SKUs still selects the parent only once.
  */
 export const catalogSourceProductPageForScope = (
   transaction: Parameters<ReadServiceFactory<void>>[0],
@@ -458,25 +492,9 @@ export const catalogSourceProductPageForScope = (
               variantId: commercialSkuReservations.variantId,
             })
             .from(commercialSkuReservations)
-            .innerJoin(
-              catalogSourceCorrelations,
-              and(
-                eq(catalogSourceCorrelations.tenantId, commercialSkuReservations.tenantId),
-                eq(catalogSourceCorrelations.productId, commercialSkuReservations.productId),
-                eq(catalogSourceCorrelations.variantId, commercialSkuReservations.variantId),
-              ),
-            )
+            .innerJoin(catalogSourceCorrelations, skuVariant)
             .where(
-              and(
-                eq(commercialSkuReservations.tenantId, scope.tenantId),
-                eq(commercialSkuReservations.state, 'CURRENT'),
-                isNull(commercialSkuReservations.packageDefinitionId),
-                inArray(commercialSkuReservations.productId, [...productIds]),
-                eq(catalogSourceCorrelations.entityKind, 'VARIANT'),
-                eq(catalogSourceCorrelations.issuerId, input.issuerId),
-                eq(catalogSourceCorrelations.routeScope, input.routeScope),
-                eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
-              ),
+              currentSourceSku(scope.tenantId, input, inArray(commercialSkuReservations.productId, [...productIds])),
             )
             .groupBy(
               commercialSkuReservations.displayCode,

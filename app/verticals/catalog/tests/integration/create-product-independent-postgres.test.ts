@@ -948,11 +948,26 @@ it.live(
               ).toBe(true);
               const services = yield* catalogSourceProductPageForScope(transaction, scope);
               const page = yield* readCatalogSourceProductPage({ ...source, limit: 100, offset: 0 }, services);
-              const wrongIssuer = yield* readCatalogSourceProductPage(
-                { ...source, issuerId: 'other-issuer', limit: 100, offset: 0 },
-                services,
-              );
+              const query = { ...source, limit: 1, offset: 0 };
+              // Two current codes on the same product select one complete parent. A previous code is not an alias.
+              for (const search of ['shop-sku-', 'SHOP-SKU-2']) {
+                expect(yield* readCatalogSourceProductPage({ ...query, search }, services)).toEqual(page);
+              }
+              expect(
+                yield* readCatalogSourceProductPage({ ...query, offset: 1, search: 'shop-sku-' }, services),
+              ).toEqual({ count: 1, items: [] });
+              for (const search of ['SHOP-SKU-OLD', 'SHOP_SKU']) {
+                expect(yield* readCatalogSourceProductPage({ ...query, search }, services)).toEqual({
+                  count: 0,
+                  items: [],
+                });
+              }
+              const foreign = { ...source, issuerId: 'other-issuer', limit: 100, offset: 0 };
+              const wrongIssuer = yield* readCatalogSourceProductPage(foreign, services);
               expect(wrongIssuer).toEqual({ count: 0, items: [] });
+              expect(yield* readCatalogSourceProductPage({ ...foreign, search: 'SHOP-SKU-1' }, services)).toEqual(
+                wrongIssuer,
+              );
               expect(
                 yield* services.variantSkus({ ...source, issuerId: 'other-issuer', limit: 100, offset: 0 }, [
                   sourced.product.productRef.resourceId,

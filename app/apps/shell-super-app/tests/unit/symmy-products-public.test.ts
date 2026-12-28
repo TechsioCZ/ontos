@@ -37,7 +37,8 @@ const nativeProduct = (extra: { readonly description?: string; readonly name?: s
   variants: [{ lifecycle: 'WORK_IN_PROGRESS', productRef, variantId, variantRef }],
   ...extra,
 });
-const projection = () =>
+const variantSource = { id: readId('b'), source_record_id: 'source-variant-a', variantId };
+const projection = (sku?: string) =>
   Schema.decodeUnknownSync(SymmyInternalProductsProjectionSchema)({
     contractVersion: 'INTERNAL_C14',
     count: 3,
@@ -50,7 +51,7 @@ const projection = () =>
         localizedNames: [],
         product: nativeProduct({ description: 'About', name: 'Named' }),
         source_record_id: 'source-product-a',
-        variantSources: [{ id: readId('b'), source_record_id: 'source-variant-a', variantId }],
+        variantSources: [sku === undefined ? variantSource : { ...variantSource, sku }],
       },
       {
         id: readId('c'),
@@ -99,6 +100,19 @@ describe('Symmy public products body', () => {
     const product = mapSymmyProductsProjection(projection()).products[1]?.product;
     expect(product).not.toHaveProperty('name');
     expect(product).not.toHaveProperty('description');
+  });
+
+  it('distinguishes the current item code from the ERP key and never guesses a missing assignment', () => {
+    const body = Schema.decodeUnknownSync(SymmyProductsResponseSchema)(
+      mapSymmyProductsProjection(projection('SHOP-A')),
+    );
+    const selected = Schema.decodeUnknownSync(SymmyProductsSelectedResponseSchema)(
+      selectSymmyProductFields(body, ['variantSources']),
+    );
+    expect(selected.products[0]?.variantSources).toEqual([
+      { id: readId('b'), sku: 'SHOP-A', sourceRecordId: 'source-variant-a', variantId },
+    ]);
+    expect(mapSymmyProductsProjection(projection()).products[0]?.variantSources[0]).not.toHaveProperty('sku');
   });
 
   it('maps an empty page', () => {
