@@ -91,6 +91,23 @@ export function verifyCatalog(catalog, source) {
   }
 }
 
+// A second implementation supplies useful assertions, never results or changes to the candidate.
+export function withBlood(ctx, blood) {
+  assert.match(blood.sha, /^[a-f0-9]{40}$/u);
+  const cases = ctx.rows.filter((row) => row.mode);
+  assert.deepEqual(new Set(Object.keys(blood.items)), new Set(cases.map((row) => row.id)), 'Blood scenario IDs');
+  for (const { id } of cases) {
+    const item = blood.items[id];
+    assert.deepEqual(Object.keys(item).sort(), ['reuse', 'tests'], `${id}: Blood reference fields`);
+    requiredText(item, ['reuse'], id);
+    assert(Array.isArray(item.tests) && new Set(item.tests).size === item.tests.length, `${id}: Blood assertions`);
+    for (const ref of item.tests) {
+      assert.match(ref, /^(?:[\w-]+\/)+[\w.-]+\.(?:blood|e2e\.ts):[1-9]\d*$/u, `${id}: Blood assertion path`);
+    }
+  }
+  return { ...ctx, blood };
+}
+
 export function plan(catalog, release) {
   const { items } = catalog;
   const unresolved = [];
@@ -133,6 +150,8 @@ export function plan(catalog, release) {
     'web',
     'cms',
     'accountingPeriod',
+    'currentSamplesProof',
+    'orderDateProof',
     'fixtureRevision',
     'environmentProof',
     'scopeProof',
@@ -141,7 +160,12 @@ export function plan(catalog, release) {
   for (const f of ['isolated', 'anonymized', 'mailCaptured', 'shippingOff', 'comgateSandbox'])
     if (release[f] !== true) missing.push(f);
   if (release.database !== 'AKROS_WMS_TEST') missing.push('AKROS_WMS_TEST');
-  if (!validDate(release.copyDate) || Date.parse(release.copyDate) > Date.now()) missing.push('copyDate');
+  if (
+    !validDate(release.copyDate) ||
+    Date.parse(release.copyDate) > Date.now() ||
+    (catalog.revision === '0.4' && release.copyDate < '2026-01-01')
+  )
+    missing.push('copyDate');
   const hosts = new Set();
   for (const d of domains) {
     const origin = release.origins[d];
@@ -277,6 +301,8 @@ export function ingest(db, report, label, note) {
   db.prepare('INSERT INTO diagnostics VALUES(?,?,?)').run(run.id, run.startedAt, JSON.stringify(diagnostic));
 }
 
+const outcome = (statuses) => ['fail', 'blocked', 'unrun', 'pass'].find((s) => statuses.includes(s));
+
 export function assess(db, ctx) {
   const history = db
     .prepare('SELECT slot,body FROM results ORDER BY at,seq')
@@ -295,8 +321,13 @@ export function assess(db, ctx) {
   }
   const rows = ctx.rows.map((row) => {
     const statuses = row.keys.map((k) => latest.get(k)?.status ?? 'unrun');
-    const status = ['fail', 'blocked', 'unrun', 'pass'].find((s) => statuses.includes(s));
-    return { ...row, status, statuses };
+    const byDomain = Object.fromEntries(
+      row.domains.map((domain) => [
+        domain,
+        outcome(statuses.filter((_, i) => ctx.slots.get(row.keys[i]).domain === domain)),
+      ]),
+    );
+    return { ...row, status: outcome(statuses), statuses, byDomain };
   });
   const required = rows.filter((r) => r.required);
   const go =

@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assess, digest, ingest, openLedger, plan, record, signoff, template, verifyCatalog } from './ledger.mjs';
-import { render } from './report.mjs';
+import {
+  assess,
+  digest,
+  ingest,
+  openLedger,
+  plan,
+  record,
+  signoff,
+  template,
+  verifyCatalog,
+  withBlood,
+} from './ledger.mjs';
+import { priority, render } from './report.mjs';
 
 // Synthetic source and two-domain release. Never use a customer ledger in automated tests.
 const both = ['B2C', 'B2B'];
@@ -65,6 +76,8 @@ const release = {
   database: 'AKROS_WMS_TEST',
   copyDate: '2024-01-01',
   accountingPeriod: '2024',
+  currentSamplesProof: 'comparison-1',
+  orderDateProof: 'period-confirmation-1',
   fixtureRevision: 'v1',
   isolated: true,
   anonymized: true,
@@ -162,6 +175,8 @@ test('environment, scope and release identity cannot be bypassed with a stale te
     { shippingOff: false },
     { comgateSandbox: false },
     { copyDate: '2024-02-31' },
+    { currentSamplesProof: '' },
+    { orderDateProof: '' },
     { environmentProof: '' },
     { origins: { B2C: 'https://same.example', B2B: 'https://same.example' } },
   ]) {
@@ -180,6 +195,23 @@ test('environment, scope and release identity cannot be bypassed with a stale te
   }
   assert.throws(() => plan(catalog, { ...release, combinations: { 'UAT-05@B2B': [] } }), /combinations/);
   assert.throws(() => plan(catalog, { ...release, decisions: { 'AC-27-01': { outcome: 'defer' } } }), /Unexpected/);
+  assert(plan({ ...catalog, revision: '0.4' }, { ...release, copyDate: '2025-12-31' }).missing.includes('copyDate'));
+});
+
+test('a blocked B2C prerequisite is not shown as a B2B blocker, and precedes dependent work', (t) => {
+  const db = ledger(t);
+  record(db, ctx, { ...run('UAT-05@B2C@all'), status: 'blocked' });
+  record(db, ctx, { ...run('AC-27-01@B2C@all'), status: 'blocked' });
+  record(db, ctx, run(regular));
+  const state = assess(db, ctx);
+  const first = state.rows.toSorted((a, b) => priority(a) - priority(b))[0];
+  assert.equal(first.id, 'UAT-05');
+  assert.equal(first.status, 'blocked');
+  assert.deepEqual(first.byDomain, { B2C: 'blocked', B2B: 'unrun' });
+  record(db, ctx, run('UAT-05@B2B@b'));
+  const result = assess(db, ctx);
+  assert.deepEqual(result.rows.find((row) => row.id === 'UAT-05').byDomain, { B2C: 'blocked', B2B: 'pass' });
+  assert.match(render(ctx, result), /data-status="blocked" data-b2c="blocked" data-b2b="pass"/);
 });
 
 test('open mandatory expectations must be resolved, not waived; promoted proposals become required', (t) => {
@@ -231,4 +263,53 @@ test('a green reporter run stays separate, excludes raw details and escapes user
   assert.doesNotMatch(html, /<script>bad|<img src=x>/);
   assert.match(html, /&lt;img src=x&gt;/);
   assert.match(html, /NO-GO/);
+});
+
+test('Blood assertions are a complete reference layer, not a build change or acceptance credit', (t) => {
+  const db = ledger(t);
+  const tests = ['server/least_order_tests.blood:39', 'tests/e2e/journeys/review.e2e.ts:13'];
+  const reference = { sha: 'b'.repeat(40), items: { 'UAT-05': { tests, reuse: '<script>not a result</script>' } } };
+  const annotated = withBlood(ctx, reference);
+  assert.equal(annotated.key, ctx.key);
+  assert.equal(annotated.snapshot, ctx.snapshot);
+  assert.deepEqual(assess(db, annotated), assess(db, ctx));
+  const html = render(annotated, assess(db, annotated), [
+    { ids: ['UAT-05'], title: 'Boundary', text: 'Referral', journey: 'minimum' },
+  ]);
+  assert.match(html, /data-kind="case" data-evidence="blood-only"/);
+  assert.match(html, /server\/least_order_tests.blood:39/);
+  assert.match(html, /npm run run:parity -- parity\/minimum.e2e.ts/);
+  assert.match(html, /&lt;script&gt;not a result/);
+  assert.doesNotMatch(html, /<script>not a result/);
+  assert.throws(() => withBlood(ctx, { ...reference, items: {} }), /scenario IDs/);
+  assert.throws(() => withBlood(ctx, { ...reference, sha: 'main' }));
+  for (const sample of [
+    { reuse: '' },
+    { tests: ['../receipt.blood:1'] },
+    { tests: ['server/spec.blood:0'] },
+    { tests: [tests[0], tests[0]] },
+    { status: 'pass' },
+  ]) {
+    assert.throws(() =>
+      withBlood(ctx, { ...reference, items: { 'UAT-05': { ...reference.items['UAT-05'], ...sample } } }),
+    );
+  }
+});
+
+test('the side by side grid keeps absent targets distinct from a pass and never merges runs', (t) => {
+  const state = assess(ledger(t), ctx);
+  const signal = (target, status) => ({
+    started: '2024-01-02T09:00:00Z',
+    label: 'matrix',
+    note: 'diagnostic',
+    results: [{ file: 'parity/a.e2e.ts', line: 9, target, status, title: '<A>' }],
+  });
+  state.signals = [signal('blood-mobile', 'passed'), signal('current-desktop', 'failed')];
+  const html = render(ctx, state);
+  const matrices = html.match(/<table class="comparison">.*?<\/table>/gsu);
+  assert.equal(matrices.length, 2);
+  assert.match(matrices[0], /&lt;A&gt;<\/td><td>—<\/td><td>—<\/td><td>—<\/td><td><span class="tag pass"/);
+  assert.doesNotMatch(matrices[0], /tag fail/);
+  assert.match(matrices[1], /tag fail/);
+  assert.doesNotMatch(matrices[1], /tag pass/);
 });

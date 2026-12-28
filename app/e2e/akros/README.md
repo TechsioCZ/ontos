@@ -88,7 +88,9 @@ npm run test:acceptance                            # synthetic in-memory gate te
 
 `source.md` is the unmodified checklist and scenario table. `catalog.json` pins that source and the inspected
 Git revision; links between the two inventories do not transfer a pass. `release.json` identifies the actual
-builds, domains, isolated data, scope decisions and combinations. A slot ending in `@all` requires the entire
+builds, domains, isolated data, scope decisions and combinations. Include references to the comparison with
+current production samples (`currentSamplesProof`) and confirmation that the accounting period accepts the actual
+order dates (`orderDateProof`). A date alone is insufficient. A slot ending in `@all` requires the entire
 applicable row. A named combination narrows only the named input; every other step and expected outcome still
 applies. `observations.json` is optional commentary, separate from acceptance results. Each item has `title`,
 `text`, `ids`, and optionally `priority`, a relative `proof` under `evidence/`, a `probe` or a shared `journey`
