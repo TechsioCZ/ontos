@@ -29,7 +29,7 @@ export const CartPage = ({ language }: { readonly language: string }) => {
       <Helmet htmlAttributes={{ lang: language }}>
         <title>{labels.cart.title}</title>
       </Helmet>
-      <SessionBar language={language} onSignedOut={cart.actions.handleReload} />
+      <SessionBar language={language} onSignedOut={cart.handleSignedOut} />
       <CartScreen actions={cart.actions} labels={labels} language={language} pending={cart.pending} state={state} />
       {state.kind === 'PROBLEM' && state.problem.kind === 'SELECTION_REQUIRED' ? (
         <SubjectChooser onChoose={cart.handleChooseSubject} subjects={cart.subjects} words={labels.cart} />

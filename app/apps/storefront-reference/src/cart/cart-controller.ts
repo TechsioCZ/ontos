@@ -45,6 +45,7 @@ export interface CartController {
   readonly handleClearVoucher: () => void;
   /** A Voucher Code the customer typed, for the whole Cart: the owner identifies the Voucher, and the code is held nowhere. */
   readonly handleEnterVoucherCode: (voucherCode: string) => void;
+  readonly handleSignedOut: () => void;
   /** The customer's own choice between two Carts that both hold content; nothing is merged. */
   readonly handleTransferChoice: (choice: TransferChoice) => void;
   readonly pending: boolean;
@@ -222,6 +223,17 @@ export const useCartController = (): CartController => {
     runtime.runFork(askTransfer(display, generation.current, decided, previousOf(state)));
   };
 
+  /** Neither a new subject nor a signed-out guest inherits lines or pending answers from the previous scope. */
+  const changeScope = (operation: Effect.Effect<CartAnswer, CartFailure, CartPort>) => {
+    generation.current += 1;
+    setTransfer(undefined);
+    setSubjects(undefined);
+    setState({ kind: 'LOADING' });
+    setPending(true);
+    setCheckout(undefined);
+    runtime.runFork(showing(display, generation.current, operation, {}));
+  };
+
   // The Cart is opened once when the screen is, and its read is given up if the screen goes first.
   useEffect(() => {
     const opening: Display = { generation, setPending, setState, setTransfer };
@@ -285,19 +297,12 @@ export const useCartController = (): CartController => {
   return {
     actions,
     checkout,
-    handleChooseSubject: (id) => {
-      generation.current += 1;
-      setTransfer(undefined);
-      setSubjects(undefined);
-      setState({ kind: 'LOADING' });
-      setPending(true);
-      setCheckout(undefined);
-      runtime.runFork(showing(display, generation.current, switchSubject(id), {}));
-    },
+    handleChooseSubject: (id) => changeScope(switchSubject(id)),
     handleClearPaymentTerm: () => choose({ kind: 'CLEAR_PAYMENT_TERM' }),
     handleClearVoucher: () => choose({ kind: 'CLEAR_CART_VOUCHER' }),
     handleEnterVoucherCode: (voucherCode) =>
       choose({ kind: 'ENTER_VOUCHER_CODE', target: { kind: 'CART' }, voucherCode }),
+    handleSignedOut: () => changeScope(openCart),
     handleTransferChoice: (choice) =>
       decideTransfer({ kind: 'TRANSFER', transfer: { choice, operationKey: decisionKey() } }),
     pending,

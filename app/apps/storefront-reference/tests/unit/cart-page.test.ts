@@ -1,5 +1,5 @@
 // @rstest-environment happy-dom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Deferred, Effect, Layer, ManagedRuntime } from 'effect';
 import { afterEach, describe, expect, it } from 'effect-rstest';
@@ -19,6 +19,7 @@ import type { CartLine, CartView } from '../../src/cart/cart-view.ts';
 import { CartWriteUncertain } from '../../src/cart/cart-write-uncertain-error.ts';
 import { czk, scriptedPort } from '../support/cart-screen-world.ts';
 import type { PortScript } from '../support/cart-screen-world.ts';
+import { sessionAnswer, sessionWorld } from '../support/session-world.ts';
 
 const line = (extra: Partial<CartLine> = {}): CartLine => ({
   id: 'line-1',
@@ -39,8 +40,9 @@ const CONTINUE = 'Pokračovat';
 const REMOVED_ROWS = (calls: readonly unknown[][]) => calls.filter(([name]) => name === 'remove');
 const OPENS = (calls: readonly unknown[][]) => calls.filter(([name]) => name === 'open');
 
-const show = (runtime: CartRuntime) =>
-  render(createElement(CartRuntimeContext.Provider, { value: runtime }, createElement(CartPage, { language: 'cs' })));
+const cartPage = (runtime: CartRuntime) =>
+  createElement(CartRuntimeContext.Provider, { value: runtime }, createElement(CartPage, { language: 'cs' }));
+const show = (runtime: CartRuntime) => render(cartPage(runtime));
 const button = (name: RegExp | string) => screen.getByRole('button', { name });
 const press = (name: RegExp | string) => Effect.promise(async () => await userEvent.click(button(name)));
 const settled = Effect.promise(
@@ -444,6 +446,48 @@ describe('the Cart page over a port', () => {
       yield* press('Načíst košík znovu');
       yield* eventually(() => expect(screen.getByText('Pila')).toBeTruthy());
       expect(calls).toEqual({ open: 3, transfer: 2 });
+    }),
+  );
+
+  it.effect('keeps the guest Cart after sign-out even when the account transfer refresh finishes last', () =>
+    Effect.gen(function* scenario() {
+      const session = sessionWorld();
+      session.answer(
+        sessionAnswer(200, { signedIn: true }),
+        sessionAnswer(200, { outcome: 'SIGNED_OUT', revoked: true }),
+      );
+      const refresh = Promise.withResolvers<CartAnswer>();
+      const calls = { open: 0 };
+      const port: (typeof CartPort)['Service'] = {
+        ...missingCartPort,
+        open: () => {
+          calls.open += 1;
+          if (calls.open === 2) {
+            return Effect.promise(() => refresh.promise);
+          }
+          return Effect.succeed(calls.open === 1 ? cart() : { kind: 'NO_CART' });
+        },
+        transfer: ({ choice }) => Effect.succeed({ outcome: choice === undefined ? 'CHOICE_REQUIRED' : 'TRANSFERRED' }),
+      };
+      render(session.inside(cartPage(ManagedRuntime.make(Layer.succeed(CartPort, port)))));
+      yield* eventually(() => expect(button('Použít košík z doby před přihlášením')).toBeTruthy());
+      yield* press('Použít košík z doby před přihlášením');
+      const notice = 'Košík z doby před přihlášením je nyní váš košík.';
+      yield* eventually(() => expect(screen.getByText(notice)).toBeTruthy());
+      expect(calls.open).toBe(2);
+      yield* press('Odhlásit');
+      const empty = 'Košík je prázdný. Přidejte produkt.';
+      yield* eventually(() => expect(screen.getByText(empty)).toBeTruthy());
+      expect(calls.open).toBe(3);
+      yield* Effect.promise(async () => {
+        await act(async () => {
+          refresh.resolve(cart({ lines: [line({ title: 'Pila' })], revision: '8' }));
+          await refresh.promise;
+        });
+      });
+      expect(screen.queryByText('Pila')).toBeNull();
+      expect(screen.getByText(empty)).toBeTruthy();
+      expect(screen.queryByText(notice)).toBeNull();
     }),
   );
 
