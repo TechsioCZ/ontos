@@ -17,6 +17,13 @@ import { Effect, Exit, Layer, Match, Option, Redacted, Result, Schema, Tracer } 
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
+import { getReadStages } from '../../../../packages/core-runtime/src/reads/definition.ts';
+import {
+  insideDatabaseTransaction,
+  refuseInsideDatabaseTransaction,
+} from '../../../../packages/core-runtime/src/db/transaction-io-guard.ts';
+import { counterpartyInvitationAssessmentRead } from '../../src/api/counterparty-invitation-assessment.read.ts';
+import { counterpartyInvitationReleaseRead } from '../../src/api/counterparty-invitation-release.read.ts';
 import {
   counterpartyInvitationMessageFactsLive,
   InvitationContactTieTransportOverride,
@@ -24,10 +31,17 @@ import {
 } from '../../src/integrations/invitation-message-facts.ts';
 
 import {
-  counterpartyInvitationAssessmentAnswer,
-  counterpartyInvitationReleaseAnswer,
+  counterpartyInvitationAssessmentAnswer as assess,
+  counterpartyInvitationReleaseAnswer as releaseInvitation,
+  loadCounterpartyInvitation,
+  loadCounterpartyInvitationRelease,
 } from '../../src/services/counterparty-invitation-owner-answers.service.ts';
 import type { CounterpartyInvitationReadServices } from '../../src/services/counterparty-invitation-owner-answers.service.ts';
+import { CommerceAuthSha256, makeCommerceAuthSha256 } from '../../src/portal-auth/sha256.ts';
+import {
+  CounterpartyInvitationProofSealer,
+  unavailableCounterpartyInvitationProofSealer,
+} from '../../shared/domain/invitation-proof-sealer.ts';
 import { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-access-unavailable.ts';
 import { InvitationClaimProofReferenceSchema } from '../../shared/domain/invitation-contract.ts';
 import { CounterpartyInvitationMessageFacts } from '../../shared/domain/invitation-release-owner-ports.ts';
@@ -130,6 +144,19 @@ const services = (calls: Calls, overrides: Overrides = {}): CounterpartyInvitati
   ...overrides,
 });
 
+const counterpartyInvitationAssessmentAnswer = (
+  input: typeof request,
+  ownerServices: CounterpartyInvitationReadServices,
+) => loadCounterpartyInvitation(input, ownerServices).pipe(Effect.flatMap((loaded) => assess(input, loaded)));
+
+const counterpartyInvitationReleaseAnswer = (
+  input: typeof request,
+  ownerServices: CounterpartyInvitationReadServices,
+) =>
+  loadCounterpartyInvitationRelease(input, ownerServices).pipe(
+    Effect.flatMap((loaded) => releaseInvitation(input, loaded, (use) => use(ownerServices))),
+  );
+
 const noCalls = (): Calls => ({ decide: 0, links: 0, recipients: [], release: 0 });
 
 const isUnavailable = (result: Result.Result<unknown, ReadHandlerUnavailable>) =>
@@ -171,7 +198,10 @@ it.effect('answers a contact that is not the occurrence proof as a mismatch with
 );
 
 /** The asking Read as the Shell signed it; without a handoff, as a Shell that does not trace one yet signs it. */
-const signedOperation = (invitationHandoff?: RegisteredGatewayInvitationHandoff): OperationalScope => {
+const signedOperation = (
+  invitationHandoff?: RegisteredGatewayInvitationHandoff,
+  workloadKey = 'commerce.customer-context.communications-invitation-release',
+): OperationalScope => {
   const run = '80000000-0000-4000-8000-000000000001';
   const workload = {
     admissionInvocationId: run,
@@ -193,7 +223,7 @@ const signedOperation = (invitationHandoff?: RegisteredGatewayInvitationHandoff)
     sourceMode: 'worker',
     workerKey: 'communications.core.prepare-message-handoff',
     workerModuleKey: 'communications.core',
-    workloadKey: 'commerce.customer-context.communications-invitation-release',
+    workloadKey,
   };
   const principal = trustVerifiedGatewayPrincipalContext(
     Schema.decodeSync(TrustedPrincipalContextSchema)({
@@ -215,6 +245,48 @@ const signedOperation = (invitationHandoff?: RegisteredGatewayInvitationHandoff)
     legalEntityId: owner.legalEntityId,
   });
 };
+
+const unexpectedTransaction = () => Effect.die('an untied contact must never reach the release transaction');
+
+it.effect('both registered Reads ask Party Registry after commit and stop before release on a lost company tie', () =>
+  Effect.gen(function* partyAfterCommit() {
+    const calls = noCalls();
+    const remote = facts(calls, {
+      contactTied: () => refuseInsideDatabaseTransaction('module-transport', 'company tie').pipe(Effect.as(false)),
+      originalAddress: () =>
+        refuseInsideDatabaseTransaction('module-transport', 'original address').pipe(
+          Effect.as(Option.some(Redacted.make(ADDRESS))),
+        ),
+    });
+    const assessment = signedOperation(undefined, 'commerce.customer-context.communications-invitation-assessment');
+    const release = signedOperation();
+    const assessmentKey = counterpartyInvitationAssessmentRead.descriptor.readKey;
+    const releaseKey = counterpartyInvitationReleaseRead.descriptor.readKey;
+    const loadAssessment = yield* getReadStages(counterpartyInvitationAssessmentRead)(request, {
+      readKey: assessmentKey,
+      scope: assessment,
+      transaction: unexpectedTransaction,
+    });
+    const loadRelease = yield* getReadStages(counterpartyInvitationReleaseRead)(request, {
+      readKey: releaseKey,
+      scope: release,
+      transaction: unexpectedTransaction,
+    });
+    const finishAssessment = yield* loadAssessment(services(calls, { facts: remote, operation: assessment })).pipe(
+      insideDatabaseTransaction(assessmentKey),
+    );
+    const finishRelease = yield* loadRelease(services(calls, { facts: remote, operation: release })).pipe(
+      insideDatabaseTransaction(releaseKey),
+    );
+    const refused = { evidence: { resultCount: 0 }, result: { kind: 'REFUSED', reason: 'CONTACT_NOT_TIED' } };
+    expect(yield* finishAssessment).toEqual(refused);
+    expect(yield* finishRelease).toEqual(refused);
+    expect(calls).toEqual({ decide: 2, links: 0, recipients: [], release: 0 });
+  }).pipe(
+    Effect.provideService(CommerceAuthSha256, makeCommerceAuthSha256(globalThis.crypto)),
+    Effect.provideService(CounterpartyInvitationProofSealer, unavailableCounterpartyInvitationProofSealer()),
+  ),
+);
 
 it.effect('releases under a signed handoff only what that handoff is for, and opens nothing otherwise (#2380)', () =>
   Effect.gen(function* handoffBound() {
@@ -239,6 +311,31 @@ it.effect('releases under a signed handoff only what that handoff is for, and op
       expect(answer.kind).toBe('RELEASED');
     }
   }),
+);
+
+it.effect(
+  'rechecks authority and the original delivery binding after contact verification before recording a recipient',
+  () =>
+    Effect.gen(function* changedDuringLookup() {
+      const calls = noCalls();
+      const loaded = yield* loadCounterpartyInvitation(request, services(calls));
+      expect(loaded).not.toHaveProperty('sealed');
+      expect(loaded).not.toHaveProperty('release');
+      for (const changed of [
+        { kind: 'REFUSED' as const, reason: 'REVOKED' as const },
+        { kind: 'UNCONFIRMED' as const },
+        { ...released, deliveryReference: 'another-contact' },
+        { ...released, deliveryMethod: 'APPROVED_RECIPIENT_DISCOVERY' as const },
+        { ...released, contactRule: 'PARTY_READ' as const },
+      ]) {
+        const answer = yield* releaseInvitation(request, loaded, (use) =>
+          use(services(calls, { release: () => Effect.succeed(changed) })),
+        );
+        expect(answer).toEqual(changed.kind === 'RELEASED' ? { kind: 'REFUSED', reason: 'BINDING_MISMATCH' } : changed);
+      }
+      expect(calls.recipients).toEqual([]);
+      expect(calls.links).toBe(0);
+    }),
 );
 
 it.effect('records the address a proof is released to before composing its link, and releases nothing else', () =>
