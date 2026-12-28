@@ -130,8 +130,9 @@ const evidenceRefs = ['assortment:purchase-catalog-readers'];
 const effectiveAt = new Date('2026-09-01T00:00:00.000Z');
 
 const scope = {
-  authContextRef: 'job:assortment-purchase-catalog:run:1',
-  authMethod: 'system',
+  authBindingId: randomUUID(),
+  authContextRef: `better-auth-api-key:${randomUUID()}`,
+  authMethod: 'api_key',
   correlationId: randomUUID(),
   legalEntityId,
   principalId,
@@ -141,7 +142,7 @@ const scope = {
 /** Catalog forbids a company, so it answers under the Tenant alone. */
 const catalogScope: OperationalScope = {
   ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-    authContextRef: scope.authContextRef,
+    authContextRef: 'job:assortment-purchase-catalog:run:1',
     authMethod: 'system',
     principalId,
     tenantId,

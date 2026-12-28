@@ -297,6 +297,7 @@ const membershipAdmissionHolds = (claims: typeof delegatedClaims.Type): boolean 
     claims.principal.principalId === claims.membershipAdmission.principalId &&
     claims.principal.tenantId === claims.membershipAdmission.tenantId &&
     claims.membershipAdmission.nativeReadReceiver === undefined &&
+    claims.membershipAdmission.membershipWriteEnrolled === true &&
     claims.membershipAdmission.routeKey === 'customerGroupCustomersBatch' &&
     claims.membershipAdmission.routeCode !== undefined &&
     claims.membershipAdmission.operations.length === 1 &&

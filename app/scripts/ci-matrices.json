@@ -202,8 +202,7 @@
         "root:50/56",
         "root:42/56",
         "root:15/56",
-        "root:17/56",
-        "./apps/shell-super-app#38/44"
+        "root:17/56"
       ],
       "proof-packages": [
         "@app/shell-super-app",
@@ -454,6 +453,7 @@
         "./packages/core-runtime#8/8",
         "./verticals/privacy#1/8",
         "./apps/shell-super-app#23/44",
+        "./apps/shell-super-app#38/44",
         "./verticals/commerce-customer-context#5/56",
         "./verticals/commerce-customer-context#21/56",
         "root:7/56",

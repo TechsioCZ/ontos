@@ -131,14 +131,26 @@ export const enrollRetailCustomer = Effect.fn('Enrollment.enrollRetailCustomer')
   const { attemptId } = Schema.decodeUnknownSync(EnrollmentSchema)(JSON.parse(started.text));
 
   // The shopper follows the link of the mail the realm sent.
-  const sent = mail.mails().find((candidate) => candidate.to.includes(email));
+  const sent = mail.mails().find((candidate) => candidate.to === email);
   const link = sent === undefined ? undefined : verificationLinkOf(sent);
   expect(link, 'the realm mailed no verification link').toBeDefined();
-  const verified = yield* Effect.promise(async () => {
-    const response = await fetch(link ?? '', { headers: { origin: PORTAL_TRUSTED_ORIGIN }, redirect: 'manual' });
-    return { status: response.status, text: await response.text() };
+  // The trusted storefront exchanges the mailed credential through its B2C API, not the public DNS host.
+  const url = link !== undefined && URL.canParse(link) ? new URL(link) : undefined;
+  expect(url?.origin).toBe(PORTAL_TRUSTED_ORIGIN);
+  expect(url?.pathname).toBe('/commerce-customer-context-api/api/portal-auth/verify-email');
+  const token = url?.searchParams.get('token');
+  if (token === null || token === undefined || token === '') {
+    return yield* Effect.die('Missing enrollment verification credential');
+  }
+  const verified = yield* world.storefrontCall({
+    bearer,
+    body: { token },
+    idempotencyKey: `verify-${randomUUID()}`,
+    origin: PORTAL_TRUSTED_ORIGIN,
+    path: 'email-verifications',
   });
-  expect(verified.status, verified.text).toBe(200);
+  expect(verified.status).toBe(200);
+  expect(JSON.parse(verified.text)).toMatchObject({ outcome: 'EMAIL_VERIFICATION_COMPLETED_SAME_SUBJECT' });
 
   // SUBSTITUTED: the Principal and its Auth Binding of the account the realm created (see the note above).
   const [subject] = yield* world.accessCase.admin

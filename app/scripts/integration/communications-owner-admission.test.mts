@@ -462,6 +462,12 @@ const world = Effect.gen(function* admissionWorld() {
       values (${scopeId}::uuid, ${tenantId}::uuid, ${tenantId}::uuid)`;
     yield* sql`insert into core.access_scope_fences (tenant_id, scope_id, state, revision)
       values (${tenantId}::uuid, ${scopeId}::uuid, 'Ready', 1)`;
+    // Live workload admission checks the issuing company's ownership against access_scopes.
+    const companyScopeId = randomUUID();
+    yield* sql`insert into core.access_scopes (scope_id, tenant_id, legal_entity_id)
+      values (${companyScopeId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid)`;
+    yield* sql`insert into core.access_scope_fences (tenant_id, scope_id, state, revision)
+      values (${tenantId}::uuid, ${companyScopeId}::uuid, 'Ready', 1)`;
     yield* sql`create table public.l2_gateway_redemptions (issuer text not null, audience text not null, jti uuid not null, primary key (issuer, audience, jti))`;
     yield* sql`grant insert, select on public.l2_gateway_redemptions to ontos_runtime`;
   });

@@ -1,62 +1,69 @@
-import { Effect, FileSystem, Option, Path, Schema } from 'effect';
+import { Buffer } from 'node:buffer';
 
-import { startNativeHttpServer } from './native-http-server.ts';
-import { localTlsMaterial, terminateTls } from './storefront-acceptance/local-tls.ts';
+import { NodeSocketServer } from '@effect/platform-node';
+import { Effect } from 'effect';
+import { NetAddress } from 'effect/net';
+import { Socket } from 'effect/socket';
 
-/*
- * The capture of the mail transport of the composed enrollment proofs (E29 #1998). SUBSTITUTED: the mail provider. Customer
- * Context's portal realm delivers its mail through the email-delivery package, whose only transport port is the Resend HTTP
- * endpoint it reads from `RESEND_API_URL`; this server is that endpoint. It accepts every mail as the provider does
- * (`{ "id": ... }`) and keeps the message, so a proof reads the verification link the realm sent to the shopper. The
- * transport accepts an `https` endpoint only, so the sink is served over TLS with a certificate made for the run
- * (`local-tls.ts`); the realm's process trusts exactly that certificate through `NODE_EXTRA_CA_CERTS`.
- */
-
-const MailSchema = Schema.Struct({
-  html: Schema.optionalKey(Schema.String),
-  subject: Schema.optionalKey(Schema.String),
-  text: Schema.optionalKey(Schema.String),
-  to: Schema.Union([Schema.String, Schema.Array(Schema.String)]),
-});
-
-export interface CapturedMail {
+interface CapturedMail {
   readonly body: string;
-  readonly subject: string;
-  readonly to: readonly string[];
+  readonly to: string;
 }
 
 export interface MailSink {
-  /** The certificate file the realm's process trusts (`NODE_EXTRA_CA_CERTS`). */
-  readonly certificateFile: string;
-  /** The endpoint to name as `RESEND_API_URL`. */
-  readonly endpoint: string;
-  /** Every mail accepted so far, oldest first. */
   readonly mails: () => readonly CapturedMail[];
+  readonly port: number;
 }
 
-/** Starts the capture; it ends with the scope of the world. */
+/** The platform SMTP transport sends multipart/alternative with wrapped base64 text and HTML parts. */
+const bodyOf = (message: string) =>
+  [...message.matchAll(/Content-Transfer-Encoding: base64\r\n\r\n(?<encoded>[\s\S]*?)\r\n--/gu)]
+    .map(({ groups }) => Buffer.from(groups?.['encoded'] ?? '', 'base64').toString('utf-8'))
+    .join('\n');
+
+/** One submission per connection, as in email-dispatch's SMTP transport proof. */
+const receive = (socket: Socket.Socket, captured: CapturedMail[]) =>
+  Effect.gen(function* receiveMail() {
+    const pull = yield* Socket.readerString(socket, 'utf-8');
+    const { write } = yield* socket.writer;
+    yield* write('220 localhost ESMTP\r\n');
+    let buffer = '';
+    let to = '';
+    let inData = false;
+    while (true) {
+      const separator = inData ? '\r\n.\r\n' : '\r\n';
+      const end = buffer.indexOf(separator);
+      if (end === -1) {
+        buffer += (yield* pull).join('');
+        continue;
+      }
+      const unit = buffer.slice(0, end);
+      buffer = buffer.slice(end + separator.length);
+      if (inData) {
+        captured.push({ body: bodyOf(unit), to });
+        inData = false;
+      } else if (unit.startsWith('RCPT TO:<')) {
+        to = unit.slice('RCPT TO:<'.length, -1);
+      } else if (unit === 'DATA' && to !== '') {
+        inData = true;
+      } else if (unit === 'QUIT') {
+        return yield* write('221 Bye\r\n');
+      } else if (!(unit.startsWith('EHLO ') || unit.startsWith('MAIL FROM:'))) {
+        return yield* write('500 Unexpected command\r\n');
+      }
+      yield* write(inData ? '354 Send message\r\n' : '250 OK\r\n');
+    }
+  });
+
+/** Substitute only the reserved-domain SMTP receiver, scoped to this world's lifetime. */
 export const startMailSink = Effect.fn('EnrollmentMail.start')(function* startMailSink() {
   const captured: CapturedMail[] = [];
-  const server = yield* startNativeHttpServer(async (request) => {
-    const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(MailSchema))(await request.text());
-    if (Option.isSome(parsed)) {
-      const { html, subject, text, to } = parsed.value;
-      captured.push({ body: `${html ?? ''}\n${text ?? ''}`, subject: subject ?? '', to: [to].flat() });
-    }
-    return Response.json({ id: `captured-${String(captured.length)}` });
-  });
-  const material = yield* localTlsMaterial();
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: 'ontos-enrollment-mail-' });
-  const certificateFile = path.join(directory, 'certificate.pem');
-  yield* fileSystem.writeFileString(certificateFile, material.certificate);
-  const port = yield* terminateTls(material, Number(new URL(server.origin).port));
-  return {
-    certificateFile,
-    endpoint: `https://localhost:${String(port)}/emails`,
-    mails: () => captured,
-  } satisfies MailSink;
+  const server = yield* NodeSocketServer.make({ host: '127.0.0.1', port: 0 });
+  if (!NetAddress.isInetAddress(server.address)) {
+    return yield* Effect.die('Enrollment SMTP capture requires an IP socket');
+  }
+  yield* server.run((socket) => receive(socket, captured).pipe(Effect.scoped)).pipe(Effect.forkScoped);
+  return { mails: () => captured, port: server.address.port } satisfies MailSink;
 });
 
 /** The first link of a captured mail that carries the realm's one-time token. */

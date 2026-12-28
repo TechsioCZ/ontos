@@ -1,3 +1,10 @@
+import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { getReadServiceFactory } from '@app/core-runtime/testing/reads';
+import { getReadStages } from '../../../../packages/core-runtime/src/reads/definition.ts';
+import {
+  insideDatabaseTransaction,
+  refuseInsideDatabaseTransaction,
+} from '../../../../packages/core-runtime/src/db/transaction-io-guard.ts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { CurrentSupportedCurrenciesResponseSchema } from '@app/pricing-contracts';
 import { Effect, Match, Predicate, Redacted, Schema } from 'effect';
@@ -12,6 +19,7 @@ import type { PurchaseCurrencyPricingPortService } from '../../shared/domain/pur
 import { ExplicitPurchaseCurrencyChoiceInvalid } from '../../shared/domain/purchase-currency-resolution.ts';
 import {
   handlePurchaseCurrencyResolution,
+  purchaseCurrencyResolutionRead,
   makePurchaseCurrencyResolutionServices,
 } from '../../src/api/purchase-currency-resolution.read.ts';
 import { purchaseCurrencyPricingPortFromEnvironment } from '../../src/integrations/purchase-currency-pricing.ts';
@@ -300,3 +308,41 @@ describe('Purchase Currency Pricing runtime proof', () => {
     }),
   );
 });
+
+it.effect('commits the registered Currency load before resolving the Cart purchasing context', () =>
+  Effect.gen(function* committedCurrency() {
+    const { readKey } = purchaseCurrencyResolutionRead.descriptor;
+    const executor: ScopedTransactionExecutor = Object.assign(Object.create(null), {
+      invoke: () => Effect.die('the initial transaction must not be used by a resolution'),
+    });
+    const load = yield* getReadStages(purchaseCurrencyResolutionRead)(request, {
+      readKey,
+      scope: handlerScope,
+      transaction: () => Effect.die('a refused context must not read policy'),
+    });
+    const finish = yield* getReadServiceFactory(purchaseCurrencyResolutionRead)(
+      executor,
+      handlerScope,
+      'composition-revision-1',
+    ).pipe(Effect.flatMap(load), insideDatabaseTransaction(readKey));
+    const failure = yield* Effect.flip(finish);
+    expect(Schema.is(PurchaseCurrencyDependencyUnavailable)(failure)).toBe(true);
+    expect(failure).toMatchObject({ reason: 'cart unavailable' });
+  }).pipe(
+    Effect.provideService(PurchaseCurrencyPurchasingContextPort, {
+      resolveCurrent: () =>
+        refuseInsideDatabaseTransaction('module-transport', 'cart').pipe(
+          Effect.andThen(
+            Effect.fail(
+              new PurchaseCurrencyDependencyUnavailable({
+                code: 'purchasing_context_unavailable',
+                reason: 'cart unavailable',
+                retryable: true,
+              }),
+            ),
+          ),
+        ),
+    }),
+    Effect.provide(nodeCryptoLayer),
+  ),
+);

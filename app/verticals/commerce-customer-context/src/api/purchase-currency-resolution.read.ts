@@ -11,7 +11,15 @@ import {
   defineRead,
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
-import type { OperationalScope, OwnerAccessFacts, ReadHandlerContext, ReadHandlerResult } from '@app/core-runtime';
+import type {
+  OperationalScope,
+  OwnerAccessFacts,
+  ReadHandlerContext,
+  ReadHandlerResult,
+  ReadFinishContext,
+  ReadLoadContext,
+  ScopedTransactionExecutor,
+} from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import {
   PurchaseCurrencyResolutionRequestSchema,
@@ -45,22 +53,17 @@ import { purchaseCurrencyPolicyPortForRepository } from '../integrations/purchas
 import { purchaseCurrencyPricingPortFromEnvironment } from '../integrations/purchase-currency-pricing.ts';
 import { customerCommercePolicyRepositoryForScope } from '../persistence/customer-commerce-policy-persistence.ts';
 import { candidateEvidenceStoreForTransaction } from '../persistence/purchase-candidate-evidence-persistence.ts';
-import type { CandidateEvidenceStore } from '../persistence/purchase-candidate-evidence-persistence.ts';
 import { issueCurrencyEvidence, withCurrencyEvidence } from '../services/currency-candidate-evidence.ts';
 import { purchaseCurrencyPortForCandidates } from '../services/purchase-currency-purchase-purpose-context.ts';
-import { counterpartyPurchasingProfileLookupForTransaction } from '../persistence/counterparty-subject-persistence.ts';
-import { purchasePurposeMarketPortFromEnvironment } from '../integrations/purchase-purpose-market-gateway.ts';
-import {
-  purchasePurposeAuthorityForTransaction,
-  workloadHolderVerificationForTransaction,
-} from '../services/purchase-purpose-context-production.ts';
+import { purchaseResolutionPorts } from '../integrations/purchase-purpose-market-gateway.ts';
 import { evidenceHolderPrincipalOf } from '../services/purchase-candidate-binding.ts';
-import { purchasePurposeSubjectRestrictionsForTransaction } from '../persistence/purchase-purpose-subject-restrictions.ts';
 import { counterpartyOwnerFacts, retailOwnerFacts } from '../actions/owner-access-facts.ts';
 
 export interface PurchaseCurrencyResolutionServices {
   /** Keeps the evidence of a candidate-bound answer, append-only, under the trusted scope (#1959). */
-  readonly evidence?: CandidateEvidenceStore;
+  readonly issueEvidence?: (
+    facts: Omit<Parameters<typeof issueCurrencyEvidence>[0], 'store'>,
+  ) => Effect.Effect<Effect.Success<ReturnType<typeof issueCurrencyEvidence>>, PurchaseCurrencyDependencyUnavailable>;
   /** Resolves Current Commerce policy, pricing support, and trusted purchasing context. */
   readonly loadCurrent: (
     input: PurchaseCurrencyResolutionRequest,
@@ -79,7 +82,7 @@ const purchaseCurrencyResolutionServicesFromPorts = (
   contextPort: PurchaseCurrencyPurchasingContextPortService,
   policyPort: PurchaseCurrencyPolicyPortService,
   pricingPort: PurchaseCurrencyPricingPortService,
-  evidence?: CandidateEvidenceStore,
+  issueEvidence?: PurchaseCurrencyResolutionServices['issueEvidence'],
 ): PurchaseCurrencyResolutionServices => {
   const loadCurrent = Effect.fn('PurchaseCurrencyResolutionRead.loadCurrent')(
     function* loadCurrentPurchaseCurrencyFacts(request: PurchaseCurrencyResolutionRequest, observedAt: string) {
@@ -112,7 +115,7 @@ const purchaseCurrencyResolutionServicesFromPorts = (
     },
   );
   const services: PurchaseCurrencyResolutionServices = { loadCurrent };
-  return evidence === undefined ? services : { ...services, evidence };
+  return issueEvidence === undefined ? services : { ...services, issueEvidence };
 };
 /* oxlint-enable effect-native/no-dependency-parameters */
 
@@ -268,18 +271,17 @@ export const handlePurchaseCurrencyResolution = Effect.fn(
   const observedAt = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const current = yield* context.services.loadCurrent(input, observedAt);
   const outcome = resolvePurchaseCurrencyReadOutcome(input, current, observedAt);
-  const { evidence } = context.services;
+  const { issueEvidence } = context.services;
   const bound =
-    evidence === undefined
+    issueEvidence === undefined
       ? Option.none()
-      : yield* issueCurrencyEvidence({
+      : yield* issueEvidence({
           outcome,
           pricing: current.pricing,
           principalId: yield* evidenceHolderPrincipalOf(context.scope, input.contextRevision).pipe(
             Effect.map(Option.getOrElse(() => context.scope.principalId)),
           ),
           request: input,
-          store: evidence,
         });
   const result = Option.match(bound, {
     onNone: () => outcome,
@@ -317,6 +319,104 @@ const purchaseCurrencyOwnerFacts = (
     : counterpartyOwnerFacts(subject.authorizationSubject.counterpartyRef.resourceId, scope.trustedStorefrontId);
 };
 
+const currencyTrust = Effect.fn('PurchaseCurrencyResolutionRead.serviceFactory')(function* currencyTrust(
+  _tx: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  compositionRevision: string | undefined,
+) {
+  if (compositionRevision === undefined) {
+    return yield* new OperationContextUnavailable({
+      code: 'operation_context_unavailable',
+      reason: 'Cross-owner Read credentials require a verified composition revision',
+    });
+  }
+  if (scope.legalEntityId === undefined) {
+    return yield* new OperationContextUnavailable({
+      code: 'operation_context_unavailable',
+      reason: 'Purchase Currency Resolution requires a trusted Legal Entity scope',
+    });
+  }
+  const storefrontId = scope.trustedStorefrontId;
+  if (storefrontId === undefined) {
+    return yield* new OperationContextUnavailable({
+      code: 'operation_context_unavailable',
+      reason: 'Purchase Currency Resolution requires a trusted Storefront scope',
+    });
+  }
+  return { legalEntityId: scope.legalEntityId, storefrontId };
+});
+
+type CurrencyTrust = Effect.Success<ReturnType<typeof currencyTrust>>;
+
+const currencyOwnerUnavailable = (cause: unknown) =>
+  Object.defineProperty(
+    new PurchaseCurrencyDependencyUnavailable({
+      code: 'currency_policy_unavailable',
+      reason: 'The Purchase Currency owner transaction is unavailable',
+      retryable: true,
+    }),
+    'cause',
+    { configurable: true, value: cause },
+  );
+
+const finishCurrency = Effect.fn('PurchaseCurrencyResolutionRead.finish')(function* finishCurrency(
+  input: PurchaseCurrencyResolutionRequest,
+  context: ReadFinishContext<undefined, CurrencyTrust>,
+) {
+  const { loaded, scope, transaction } = context;
+  const cartContextPort = yield* PurchaseCurrencyPurchasingContextPort;
+  const [{ authority, workload }, pricingPort] = yield* Effect.all(
+    [
+      purchaseResolutionPorts(
+        context,
+        loaded,
+        'commerce.customer-context.requirement.purchase-currency-purchase-purpose-market',
+      ),
+      purchaseCurrencyPricingPortFromEnvironment({
+        requestCorrelation: scope.correlationId,
+        subject: { _tag: 'Assertion', scope },
+      }),
+    ],
+    { concurrency: 1 },
+  );
+  const services = purchaseCurrencyResolutionServicesFromPorts(
+    { ...loaded, principalId: scope.principalId, tenantId: scope.tenantId },
+    purchaseCurrencyPortForCandidates(authority, cartContextPort, workload),
+    {
+      // Preserve typed policy refusals across the transaction boundary; only connection failures are outages.
+      resolveCurrent: (request) =>
+        transaction((tx) =>
+          customerCommercePolicyRepositoryForScope(tx, scope).pipe(
+            Effect.flatMap((repository) => purchaseCurrencyPolicyPortForRepository(repository).resolveCurrent(request)),
+            Effect.result,
+          ),
+        ).pipe(Effect.mapError(currencyOwnerUnavailable), Effect.flatMap(Effect.fromResult)),
+    },
+    {
+      resolveCurrent: (request) =>
+        requireModuleOperation('commerce.customer-context.requirement.purchase-currency-support').pipe(
+          Effect.mapError((cause) =>
+            Object.defineProperty(
+              new PurchaseCurrencyDependencyUnavailable({
+                code: 'pricing_currency_support_unavailable',
+                reason: 'Required Pricing currency support operation is unavailable',
+                retryable: true,
+              }),
+              'cause',
+              { configurable: true, value: cause },
+            ),
+          ),
+          Effect.flatMap(() => pricingPort.resolveCurrent(request)),
+        ),
+    },
+    (facts) =>
+      transaction((tx) => issueCurrencyEvidence({ ...facts, store: candidateEvidenceStoreForTransaction(tx) })).pipe(
+        Effect.mapError(currencyOwnerUnavailable),
+      ),
+  );
+  return yield* handlePurchaseCurrencyResolution(input, { ...context, services });
+});
+
 export const purchaseCurrencyResolutionRead = defineRead(
   {
     accessActor: {
@@ -350,90 +450,9 @@ export const purchaseCurrencyResolutionRead = defineRead(
     resultSchema: PurchaseCurrencyResolutionResponseSchema,
     schemaVersion: '1',
   },
-  handlePurchaseCurrencyResolution,
-  Effect.fn('PurchaseCurrencyResolutionRead.serviceFactory')(
-    function* purchaseCurrencyResolutionServiceFactory(transaction, scope, compositionRevision) {
-      if (compositionRevision === undefined) {
-        return yield* new OperationContextUnavailable({
-          code: 'operation_context_unavailable',
-          reason: 'Cross-owner Read credentials require a verified composition revision',
-        });
-      }
-      if (scope.legalEntityId === undefined) {
-        return yield* new OperationContextUnavailable({
-          code: 'operation_context_unavailable',
-          reason: 'Purchase Currency Resolution requires a trusted Legal Entity scope',
-        });
-      }
-      const storefrontId = scope.trustedStorefrontId;
-      if (storefrontId === undefined) {
-        return yield* new OperationContextUnavailable({
-          code: 'operation_context_unavailable',
-          reason: 'Purchase Currency Resolution requires a trusted Storefront scope',
-        });
-      }
-      const repository = yield* customerCommercePolicyRepositoryForScope(transaction, scope);
-      const cartContextPort = yield* PurchaseCurrencyPurchasingContextPort;
-      // A purchase that names a pre-write candidate is verified from the owner facts (#1959), the Market included.
-      const market = yield* purchasePurposeMarketPortFromEnvironment(
-        {
-          requestCorrelation: scope.correlationId,
-          requirementKey: 'commerce.customer-context.requirement.purchase-currency-purchase-purpose-market',
-          subject: { _tag: 'Assertion', scope },
-        },
-        { legalEntityId: scope.legalEntityId, storefrontId, tenantId: scope.tenantId },
-        undefined,
-        undefined,
-        counterpartyPurchasingProfileLookupForTransaction(transaction, scope),
-        purchasePurposeSubjectRestrictionsForTransaction(transaction, scope),
-      );
-      const contextPort = purchaseCurrencyPortForCandidates(
-        purchasePurposeAuthorityForTransaction(
-          transaction,
-          scope,
-          { legalEntityId: scope.legalEntityId, storefrontId },
-          market,
-        ),
-        cartContextPort,
-        workloadHolderVerificationForTransaction(
-          transaction,
-          scope,
-          { legalEntityId: scope.legalEntityId, storefrontId },
-          market,
-        ),
-      );
-      const pricingPort = yield* purchaseCurrencyPricingPortFromEnvironment({
-        requestCorrelation: scope.correlationId,
-        subject: { _tag: 'Assertion', scope },
-      });
-      return purchaseCurrencyResolutionServicesFromPorts(
-        {
-          legalEntityId: scope.legalEntityId,
-          principalId: scope.principalId,
-          storefrontId,
-          tenantId: scope.tenantId,
-        },
-        contextPort,
-        purchaseCurrencyPolicyPortForRepository(repository),
-        {
-          resolveCurrent: (request) =>
-            requireModuleOperation('commerce.customer-context.requirement.purchase-currency-support').pipe(
-              Effect.mapError((cause) =>
-                Object.defineProperty(
-                  new PurchaseCurrencyDependencyUnavailable({
-                    code: 'pricing_currency_support_unavailable',
-                    reason: 'Required Pricing currency support operation is unavailable',
-                    retryable: true,
-                  }),
-                  'cause',
-                  { configurable: true, value: cause },
-                ),
-              ),
-              Effect.flatMap(() => pricingPort.resolveCurrent(request)),
-            ),
-        },
-        candidateEvidenceStoreForTransaction(transaction),
-      );
-    },
-  ),
+  {
+    load: (_input, context: ReadLoadContext<CurrencyTrust>) => Effect.succeed(context.services),
+    finish: finishCurrency,
+  },
+  currencyTrust,
 );

@@ -1,9 +1,11 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Schema } from 'effect';
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { expect, it } from 'effect-rstest';
 
+import { getReadStages } from '../../../../packages/core-runtime/src/reads/definition.ts';
+import { insideDatabaseTransaction } from '../../../../packages/core-runtime/src/db/transaction-io-guard.ts';
 import { getReadServiceFactory } from '@app/core-runtime/testing/reads';
 
 import {
@@ -164,3 +166,27 @@ it('declares one scope-wide capability and keeps no per-record permission plan',
   });
   expect(commerceQuantityResolutionRead.descriptor.accessOwnerFacts).toBeUndefined();
 });
+
+it.effect('commits the registered Quantity load before asking Catalog or opening the policy transaction', () =>
+  Effect.gen(function* committedQuantity() {
+    const { readKey } = commerceQuantityResolutionRead.descriptor;
+    const executor: ScopedTransactionExecutor = Object.assign(Object.create(null), {
+      invoke: () => Effect.die('the initial transaction must not be used by a resolution'),
+    });
+    const load = yield* getReadStages(commerceQuantityResolutionRead)(request, {
+      readKey,
+      scope,
+      transaction: () =>
+        Effect.fail(
+          new OperationContextUnavailable({ code: 'operation_context_unavailable', reason: 'policy unavailable' }),
+        ),
+    });
+    const finish = yield* getReadServiceFactory(commerceQuantityResolutionRead)(
+      executor,
+      scope,
+      'composition-revision-1',
+    ).pipe(Effect.flatMap(load), insideDatabaseTransaction(readKey));
+    // There is no active Catalog lease and no policy database in this test: only finish can report that failure.
+    expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(finish))).toBe(true);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);

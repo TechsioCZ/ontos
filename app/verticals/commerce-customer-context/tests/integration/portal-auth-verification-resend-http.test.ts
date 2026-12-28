@@ -57,7 +57,7 @@ const api = Effect.fn('VerificationResendHttp.api')(function* buildApi(options: 
     return await answer.current();
   };
   const textsTo = (address: string) => received.filter(({ to }) => to.includes(address)).map(({ text }) => text);
-  const provider = { answer, textsTo };
+  const provider = { answer, receivedCount: () => received.length, textsTo };
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(yield* databaseUrl),
     COMMERCE_PORTAL_AUTH_SECRET: SECRET,
@@ -311,10 +311,17 @@ describe('the public request for a new verification e-mail (#1616)', () => {
         yield* eventually(
           Effect.sync(() => provider.textsTo(account.email)),
           (texts) => texts.length === 3,
+        ).pipe(
+          Effect.tapError(() =>
+            Effect.logWarning('Verification resend provider counts at timeout', {
+              matching: provider.textsTo(account.email).length,
+              total: provider.receivedCount(),
+            }),
+          ),
         );
         yield* settle;
         // the refused request sent nothing
-        expect(provider.textsTo(account.email)).toHaveLength(3);
+        expect(provider.textsTo(account.email).length).toBe(3);
       }).pipe(Effect.scoped),
     ),
   );

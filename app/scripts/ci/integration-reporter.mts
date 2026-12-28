@@ -37,19 +37,17 @@ export const integrationReporter = (output: string, app: string) => {
       }
       const file = path.relative(app, testPath);
       if (/^(?:[\w@-][\w.@-]*\/)*[\w@-][\w.@-]*\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(file)) {
-        let reported = false;
+        const failures: string[] = [];
         for (const [index, result] of results.entries()) {
           if (result.status !== 'fail') {
             continue;
           }
           const ms = Math.round(result.duration ?? -1);
           const duration = Number.isSafeInteger(ms) && ms >= 0 ? ` duration_ms=${ms}` : '';
-          record(`${file} case=${index + 1}${duration} reason=${failureReason(result)}`);
-          reported = true;
+          failures.push(`${file} case=${index + 1}${duration} reason=${failureReason(result)}`);
         }
-        if (!reported) {
-          record(file);
-        }
+        // Concurrent appends can reorder cases even within one file. Emit each native result in order.
+        record(failures.length === 0 ? file : failures.join('\n'));
       }
     },
     onTestFileStart() {

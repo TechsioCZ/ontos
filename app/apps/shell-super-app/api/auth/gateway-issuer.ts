@@ -1002,6 +1002,7 @@ export const issueMembershipAdmissionAssertion: (
     route.legalEntityId !== source.principal.legalEntityId ||
     route.nativeReadReceiver !== undefined ||
     route.routeKey !== 'customerGroupCustomersBatch' ||
+    route.membershipWriteEnrolled !== true ||
     route.routeCode === undefined ||
     !route.operations.some(
       ({ entrypointKey, schemaVersion }) =>

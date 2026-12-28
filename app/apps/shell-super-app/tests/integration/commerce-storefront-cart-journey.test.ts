@@ -51,6 +51,15 @@ const composed = {
   makeShellAuthenticationApiRuntime,
 };
 
+const addDiagnostic = (calls: Parameters<typeof expectPricedAndVerified>[0]) =>
+  calls
+    .map(({ owner, path, status }) => {
+      const operation =
+        /(?:^|\/)(?:reads|actions)\/(?<operation>[a-z][a-z-]+)$/u.exec(path)?.groups?.['operation'] ?? 'other';
+      return `${owner}/${operation}:${status}`;
+    })
+    .join(' → ');
+
 const guestJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
   Effect.scoped(
     Effect.gen(function* guest() {
@@ -84,7 +93,7 @@ const guestJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
         idempotencyKey,
         path: `carts/current/lines?${market}`,
       });
-      expect(add.status, add.text).toBe(200);
+      expect(add.status, addDiagnostic(traced.calls)).toBe(200);
       const issued = traced.calls.find(({ path }) => path.endsWith('issue-guest-session'));
       expect(issued?.status).toBe(200);
       expect(issued?.body).toContain('"continuity":"ISSUED"');
@@ -142,7 +151,7 @@ const retailJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
         idempotencyKey,
         path: `carts/current/lines?marketId=${world.marketId}`,
       });
-      expect(add.status, add.text).toBe(200);
+      expect(add.status, addDiagnostic(traced.calls)).toBe(200);
       const admissions = traced.calls.filter(({ path }) => path.endsWith('admit-purchase-candidate'));
       expect(
         admissions

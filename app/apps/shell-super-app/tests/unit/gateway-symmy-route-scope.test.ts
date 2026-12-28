@@ -730,13 +730,27 @@ it.effect(
         buildMarker: 'native-route-build',
         principalId: '60000000-0000-4000-8000-000000000004',
       });
-      for (const [receiver, routeKey] of [
-        ['system', 'customersBatch'],
-        ['service', 'customersBatch'],
-        ['system', 'customerGroupCustomersBatch'],
-        ['service', 'customerGroupCustomersBatch'],
+      const membershipWrite = {
+        entrypointKey: 'commerce.customer-context.apply-customer-group-membership-source',
+        moduleId: 'commerce.customer-context',
+        schemaVersion: '1',
+      };
+      const contactWrite = {
+        entrypointKey: 'party.registry.add-contact-point',
+        moduleId: 'party.registry',
+        schemaVersion: '1',
+      };
+      for (const [receiver, routeKey, operation, permitsProfile] of [
+        ['system', 'customersBatch', contactWrite, false],
+        ['service', 'customersBatch', contactWrite, false],
+        // A selected-group path can also carry a contact or assignment plan with no Membership authority.
+        ['system', 'customerGroupCustomersBatch', contactWrite, false],
+        ['service', 'customerGroupCustomersBatch', { ...membershipWrite, schemaVersion: '2' }, false],
+        ['system', 'customerGroupCustomersBatch', membershipWrite, true],
+        ['service', 'customerGroupCustomersBatch', membershipWrite, true],
       ] as const) {
-        const current = yield* fixture({ catalog: installed, receiver });
+        const enrolled = [operation];
+        const current = yield* fixture({ allowedOwnerOperations: enrolled, catalog: installed, receiver });
         const publicJwk = yield* Effect.promise(() => exportJWK(current.publicKey));
         const verification = Layer.succeed(GatewayDelegationVerification, {
           load: Effect.succeed({
@@ -843,17 +857,15 @@ it.effect(
           ]) {
             expect(yield* admitNativeRouteRead(invalid).pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
           }
-          if (routeKey === 'customersBatch') {
-            expect(yield* issueMembershipAdmissionAssertion(actor, input.source).pipe(Effect.flip)).toMatchObject({
-              stage: 'principal',
-            });
-          } else {
+          if (permitsProfile) {
             const delegated = yield* issueMembershipAdmissionAssertion(actor, input.source);
             const delegatedClaims = yield* decodeSupportedGatewayContextClaims(decodeJwt(delegated.token));
             if (delegatedClaims.ver !== 3 || delegatedClaims.membershipAdmission === undefined) {
               throw new Error('Expected the signed Membership prerequisite');
             }
             const route = delegatedClaims.membershipAdmission;
+            const { membershipWriteEnrolled, ...unenrolled } = route;
+            expect(membershipWriteEnrolled).toBe(true);
             expect(
               yield* issueGatewayContextAssertion({
                 actor,
@@ -864,6 +876,7 @@ it.effect(
               }).pipe(Effect.flip),
             ).toMatchObject({ stage: 'principal' });
             for (const altered of [
+              { ...delegatedClaims, membershipAdmission: unenrolled },
               { ...delegatedClaims, aud: 'party-registry' },
               { ...delegatedClaims, act: { ...actor, appId: 'commerce-customer-context' } },
               { ...delegatedClaims, membershipAdmission: { ...route, legalEntityId: actor.principalId } },
@@ -972,8 +985,21 @@ it.effect(
             ]) {
               expect(yield* admitNativeRouteRead(refused).pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
             }
+            // The selected path is unchanged, but losing the exact enrollment must still block the nested Read.
+            enrolled[0] = contactWrite;
+            expect(yield* admitNativeRouteRead(profileInput).pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
+            enrolled[0] = operation;
             current.nativeState.originalReadActive = false;
             expect(yield* admitNativeRouteRead(profileInput).pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
+          } else {
+            const rejected = yield* issueMembershipAdmissionAssertion(actor, input.source).pipe(
+              Effect.as(false),
+              Effect.catch((error) => Effect.succeed(error.stage === 'principal')),
+            );
+            expect(
+              rejected,
+              'only a route enrolled for the actual Membership write may delegate the profile proof',
+            ).toBe(true);
           }
           const copied = Object.assign(Object.create(Object.getPrototypeOf(witness)), witness);
           expect(readAdmittedNativeRouteRead(copied)).toBeUndefined();

@@ -100,7 +100,7 @@ const journeyRun = withAccessAdminCase((accessCase) =>
       const mail = yield* startMailSink();
       const world = yield* makeWorld(accessCase, composed, {
         ...cartWorldOptions(true, true),
-        enrollment: { mailCertificateFile: mail.certificateFile, mailEndpoint: mail.endpoint },
+        enrollment: { mailPort: mail.port },
         invitations: true,
       });
       const bw = yield* bootBrowserWorld(accessCase, world, 'https', { directGrants: false, portalSignIn: true });

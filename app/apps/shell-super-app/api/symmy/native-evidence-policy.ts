@@ -417,6 +417,7 @@ const publishesMembershipAdmission = (
 
 const isMembershipAdmissionRoute = (route: NativeReadRouteScope): boolean =>
   route.routeKey === 'customerGroupCustomersBatch' &&
+  route.membershipWriteEnrolled === true &&
   route.routeCode !== undefined &&
   route.operations.length === 1 &&
   route.operations[0]?.entrypointKey === membershipAdmission &&

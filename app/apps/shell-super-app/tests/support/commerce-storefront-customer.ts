@@ -107,8 +107,6 @@ export const grantCustomerRuntimePrivileges = Effect.fn(function* grantRuntimePr
 /** The realm configuration of the Customer Context process, and who may ask it about a session, per Tenant. */
 export const portalRealmEnvironment = (input: {
   readonly databaseUrl: string;
-  /** Where the realm's e-mail goes: a suite's own capture of the mail transport (`RESEND_API_URL`). */
-  readonly mailEndpoint?: string | undefined;
   readonly origin: string;
   readonly workloads: readonly { readonly principalId: string; readonly tenantId: string }[];
 }) => ({
@@ -128,11 +126,6 @@ export const portalRealmEnvironment = (input: {
     })),
     providerEndpointAudience: OWNER_AUDIENCE,
   }),
-  // Sign-in delivers no mail; the transport is a required operator value of the realm. A world that enrolls customers
-  // points it at the suite's own capture of the mail transport.
-  RESEND_API_KEY: 're_commerce_storefront_composed',
-  RESEND_API_URL: input.mailEndpoint ?? 'https://127.0.0.1:9/emails',
-  RESEND_FROM_EMAIL: 'no-reply@commerce.example.test',
 });
 
 /** A binding read names only the Portal namespace; customer admission also names a target audience. */

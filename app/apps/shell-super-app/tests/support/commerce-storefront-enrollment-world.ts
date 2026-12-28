@@ -9,14 +9,11 @@ import { coreIdentityGrant, sqlOf } from './commerce-storefront-customer.ts';
  * What the composed world adds when its customers enroll through the owners' own public flow (E29 #1998, lane w93): the
  * service credential Customer Context presents to Core's identity API, the operator's grants of that credential, the
  * realm's questions it may be asked, and the process settings of the two transports the flow needs (`COMMERCE_CORE_IDENTITY_BASE_URL`, `COMMERCE_TENANT_CREDENTIALS`
- * and the realm's mail, `RESEND_API_URL`, which the suite captures).
+ * and the realm's mail, SMTP test sink, which the suite captures).
  */
 
 export interface EnrollmentOption {
-  /** The certificate file the realm's process trusts, for the https mail endpoint the suite serves. */
-  readonly mailCertificateFile: string;
-  /** The endpoint the realm's mail goes to (`RESEND_API_URL`). */
-  readonly mailEndpoint: string;
+  readonly mailPort: number;
 }
 
 export interface CoreIdentityClient {
@@ -91,5 +88,7 @@ export const enrollmentEnvironment = (
         COMMERCE_TENANT_CREDENTIALS: JSON.stringify({
           [client.tenantId]: { coreIdentityApiKey: client.secret, gatewayApiKey: client.secret },
         }),
-        NODE_EXTRA_CA_CERTS: option.mailCertificateFile,
+        EMAIL_TEST_SMTP_HOST: '127.0.0.1',
+        EMAIL_TEST_SMTP_PORT: String(option.mailPort),
+        SMTP_FROM: 'no-reply@commerce.example.test',
       };

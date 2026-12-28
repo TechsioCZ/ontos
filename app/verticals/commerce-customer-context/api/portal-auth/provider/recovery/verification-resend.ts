@@ -26,6 +26,11 @@ const unavailable = (cause: unknown) =>
     cause,
   );
 
+const sendFailure = (stage: 'account-lookup' | 'original-route' | 'provider-send') => (cause: unknown) => ({
+  failure: unavailable(cause),
+  stage,
+});
+
 /**
  * A user's own request for a new verification e-mail (#1616): an explicit new request to Auth, so it is neither a replay
  * of an enrollment nor limited by what an earlier send did.
@@ -64,7 +69,7 @@ export const makeCommercePortalAuthVerificationResend = Effect.fn('CommercePorta
       storefrontOrigin: URL,
     ) {
       // each failure is made safe here, before the span of this send closes over it: it may hold the address
-      const account = yield* accounts.accountByAddress({ email }).pipe(Effect.mapError(unavailable));
+      const account = yield* accounts.accountByAddress({ email }).pipe(Effect.mapError(sendFailure('account-lookup')));
       if (Option.isNone(account) || account.value.emailVerified) {
         return;
       }
@@ -72,11 +77,11 @@ export const makeCommercePortalAuthVerificationResend = Effect.fn('CommercePorta
       if (Option.isSome(enrollmentOwnerInvocationId)) {
         yield* replay
           .requireOriginalRoute({ ownerInvocationId: enrollmentOwnerInvocationId.value, pinnedRoute })
-          .pipe(Effect.mapError(unavailable));
+          .pipe(Effect.mapError(sendFailure('original-route')));
       }
       yield* provider
         .sendVerificationEmail({ body: { callbackURL: storefrontVerificationCallback(storefrontOrigin), email } })
-        .pipe(Effect.mapError(unavailable));
+        .pipe(Effect.mapError(sendFailure('provider-send')));
     });
 
     const request = Effect.fn('CommercePortalAuthVerificationResend.request')(function* requestNewMessage(
@@ -106,11 +111,12 @@ export const makeCommercePortalAuthVerificationResend = Effect.fn('CommercePorta
         })
         .pipe(Effect.mapError(unavailable));
       // Detached, so neither the answer nor its timing depends on whether there is an account or a message to send.
-      // Only the failure's tag is logged: a statement, a link or an address could be in the rest of it.
+      // Only the failure's tag and fixed stage are logged: a statement, a link or an address could be in the rest of it.
       yield* send(normalizeCommercePortalAuthEmail(decoded.email), storefrontOrigin).pipe(
         Effect.catch((error) =>
           Effect.annotateLogs(Effect.logWarning('A requested Portal Auth verification e-mail was not sent'), {
-            failure: error._tag,
+            failure: error.failure._tag,
+            stage: error.stage,
           }),
         ),
         Effect.forkDetach,

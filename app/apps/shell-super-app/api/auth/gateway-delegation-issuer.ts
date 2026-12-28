@@ -372,7 +372,7 @@ const selectedMembershipPrerequisite = (
   actor.appId === 'symmy-integration' &&
   payload.audience === 'privacy' &&
   subject.verifiedAssertion !== undefined &&
-  readVerifiedGatewayAssertion(subject.verifiedAssertion)?.routeScope?.routeKey === 'customerGroupCustomersBatch'
+  readVerifiedGatewayAssertion(subject.verifiedAssertion)?.routeScope?.membershipWriteEnrolled === true
     ? subject.verifiedAssertion
     : undefined;
 

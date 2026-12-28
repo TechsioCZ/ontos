@@ -178,6 +178,8 @@ export const NativeRouteReadReceiverSchema = Schema.Struct({
 export const RegisteredGatewayRouteScopeSchema = Schema.Struct({
   legalEntityId: Schema.optionalKey(LegalEntityIdSchema),
   mappingVersion: Schema.optionalKey(routeIdentity),
+  /** Enrolled Membership write on the selected source route, attested by Shell, never a request flag. */
+  membershipWriteEnrolled: Schema.optionalKey(Schema.Literal(true)),
   nativeReadReceiver: Schema.optionalKey(NativeRouteReadReceiverSchema),
   operations: Schema.Array(routeOperation).check(
     Schema.isMinLength(1),

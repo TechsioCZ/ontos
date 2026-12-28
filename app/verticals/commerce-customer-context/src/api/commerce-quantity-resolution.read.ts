@@ -3,6 +3,7 @@ import type {
   OperationalScope,
   ScopedTransactionExecutor,
   ReadLoadContext,
+  ReadFinishContext,
   ReadHandlerResult,
 } from '@app/core-runtime';
 import {
@@ -45,7 +46,6 @@ import {
   withQuantityEvidence,
 } from '../services/quantity-candidate-evidence.ts';
 import { candidateEvidenceStoreForTransaction } from '../persistence/purchase-candidate-evidence-persistence.ts';
-import type { CandidateEvidenceStore } from '../persistence/purchase-candidate-evidence-persistence.ts';
 import {
   evidenceHolderPrincipalOf,
   purchaseCandidatePort,
@@ -55,18 +55,11 @@ import type { PurchaseCandidatePort } from '../services/purchase-candidate-bindi
 import { customerCommercePolicyAdministrationServiceFactory } from '../services/customer-commerce-policy-administration.service.ts';
 import type { CustomerCommercePolicyAdministrationRejected } from '../../shared/domain/customer-commerce-policy-administration.ts';
 import { commerceQuantityCatalogPortFromEnvironment } from '../integrations/commerce-quantity-catalog.ts';
-import { purchasePurposeMarketPortFromEnvironment } from '../integrations/purchase-purpose-market-gateway.ts';
-import { counterpartyPurchasingProfileLookupForTransaction } from '../persistence/counterparty-subject-persistence.ts';
-import {
-  purchasePurposeAuthorityForTransaction,
-  workloadHolderVerificationForTransaction,
-} from '../services/purchase-purpose-context-production.ts';
-
+import { purchaseResolutionPorts } from '../integrations/purchase-purpose-market-gateway.ts';
 import {
   requireCandidateFromStorefront,
   requireStorefrontClientForSignedIn,
 } from '../services/storefront-candidate-required.ts';
-import { purchasePurposeSubjectRestrictionsForTransaction } from '../persistence/purchase-purpose-subject-restrictions.ts';
 
 const moduleKey = 'commerce.customer-context';
 const decodePolicyInstant = (value: string) =>
@@ -76,7 +69,9 @@ export interface CommerceQuantityResolutionServices {
   /** Binds a candidate-bound request to the purchase-purpose context the owner issued for it (#1950). */
   readonly candidates?: PurchaseCandidatePort;
   /** Keeps the evidence of a candidate-bound answer, append-only, under the trusted scope (#1950). */
-  readonly evidence?: CandidateEvidenceStore;
+  readonly issueEvidence?: (
+    facts: Omit<Parameters<typeof issueQuantityEvidence>[0], 'store'>,
+  ) => Effect.Effect<Effect.Success<ReturnType<typeof issueQuantityEvidence>>, ReadHandlerUnavailable>;
   readonly resolve: (
     request: CommerceQuantityResolutionRequest,
   ) => Effect.Effect<
@@ -188,16 +183,15 @@ export const handleCommerceQuantityResolution = Effect.fn(
   const evidence =
     input.candidate === undefined ||
     Option.isNone(holderPrincipal) ||
-    services.evidence === undefined ||
+    services.issueEvidence === undefined ||
     services.resolveBasis === undefined
       ? Option.none()
-      : yield* issueQuantityEvidence({
+      : yield* services.issueEvidence({
           binding: input.candidate,
           catalogLines: resolved.catalogLines,
           outcome,
           principalId: holderPrincipal.value,
           request: asked,
-          store: services.evidence,
         });
   const result = Option.match(evidence, {
     onNone: () => outcome,
@@ -265,7 +259,7 @@ export const commerceQuantityResolutionServicesFromPorts = (
   catalog: CommerceQuantityCatalogPortService,
   policy: CommerceQuantityPolicyPortService,
   candidates: PurchaseCandidatePort = unavailablePurchaseCandidatePort,
-  evidence?: CandidateEvidenceStore,
+  issueEvidence?: CommerceQuantityResolutionServices['issueEvidence'],
 ): CommerceQuantityResolutionServices => {
   const resolveBasis = Effect.fn('CommerceQuantityResolutionRead.resolveBasis')(function* resolveBasis(
     request: CommerceQuantityResolutionRequest,
@@ -325,7 +319,7 @@ export const commerceQuantityResolutionServicesFromPorts = (
     resolve: (request) => resolveBasis(request).pipe(Effect.map(({ outcome }) => outcome)),
     resolveBasis,
   };
-  return evidence === undefined ? services : { ...services, evidence };
+  return issueEvidence === undefined ? services : { ...services, issueEvidence };
 };
 /* oxlint-enable effect-native/no-dependency-parameters */
 
@@ -348,18 +342,12 @@ export const commerceQuantityPolicyReadOf =
   (at) =>
     read(at).pipe(Effect.mapError(policyUnavailable));
 
-/**
- * The production services (#1950): the policy is read from this owner's own Customer Commerce Policy repository, and a
- * candidate-bound request is verified through the purchase-purpose authority. The Catalog port stays explicitly
- * unavailable: reaching Catalog for the Current Selection and Quantity Normalization is a second cross-module hop that
- * needs its own declared requirement, which this owner may not add alone. Every resolution is therefore `UNAVAILABLE`
- * until it is admitted; none is answered from a guess.
- */
+/** Load carries only the trusted seller and Storefront across commit, never a transaction-bound repository. */
 export const makeCommerceQuantityResolutionServices = Effect.fn('CommerceQuantityResolutionRead.makeServices')(
   function* quantityResolutionServices(
-    transaction: ScopedTransactionExecutor,
+    _transaction: ScopedTransactionExecutor,
     scope: OperationalScope,
-    compositionRevision: string | undefined,
+    _compositionRevision: string | undefined,
   ) {
     const { legalEntityId, trustedStorefrontId } = scope;
     if (legalEntityId === undefined || trustedStorefrontId === undefined) {
@@ -368,54 +356,59 @@ export const makeCommerceQuantityResolutionServices = Effect.fn('CommerceQuantit
         reason: 'Commerce Quantity Resolution requires a trusted seller and Storefront context',
       });
     }
-    // The Market owner is asked as the requester this Read serves; without it no candidate is ever verified (#346).
-    const [administration, catalog, market] = yield* Effect.all(
-      [
-        customerCommercePolicyAdministrationServiceFactory(transaction, scope, compositionRevision),
-        commerceQuantityCatalogPortFromEnvironment({
-          requestCorrelation: scope.correlationId,
-          requirementKey: 'commerce.customer-context.requirement.commerce-quantity-resolution-catalog',
-          subject: { _tag: 'Assertion', scope },
-        }),
-        purchasePurposeMarketPortFromEnvironment(
-          {
-            requestCorrelation: scope.correlationId,
-            requirementKey:
-              'commerce.customer-context.requirement.commerce-quantity-resolution-purchase-purpose-market',
-            subject: { _tag: 'Assertion', scope },
-          },
-          { legalEntityId, storefrontId: trustedStorefrontId, tenantId: scope.tenantId },
-          undefined,
-          undefined,
-          counterpartyPurchasingProfileLookupForTransaction(transaction, scope),
-          purchasePurposeSubjectRestrictionsForTransaction(transaction, scope),
-        ),
-      ],
-      { concurrency: 1 },
-    );
-    return commerceQuantityResolutionServicesFromPorts(
-      catalog,
-      { readCurrent: commerceQuantityPolicyReadOf(administration.readCurrentCommerceQuantityPolicy) },
-      purchaseCandidatePort(
-        purchasePurposeAuthorityForTransaction(
-          transaction,
-          scope,
-          { legalEntityId, storefrontId: trustedStorefrontId },
-          market,
-        ),
-        scope.principalId,
-        counterpartyPurchasingProfileLookupForTransaction(transaction, scope),
-        workloadHolderVerificationForTransaction(
-          transaction,
-          scope,
-          { legalEntityId, storefrontId: trustedStorefrontId },
-          market,
-        ),
-      ),
-      candidateEvidenceStoreForTransaction(transaction),
-    );
+    return { legalEntityId, storefrontId: trustedStorefrontId };
   },
 );
+
+type QuantityTrust = Effect.Success<ReturnType<typeof makeCommerceQuantityResolutionServices>>;
+
+const finishQuantity = Effect.fn('CommerceQuantityResolutionRead.finish')(function* finishQuantity(
+  input: CommerceQuantityResolutionRequest,
+  context: ReadFinishContext<undefined, QuantityTrust>,
+) {
+  const { compositionRevision, scope, transaction } = context;
+  const [{ authority, counterpartyProfile, workload }, catalog] = yield* Effect.all(
+    [
+      purchaseResolutionPorts(
+        context,
+        context.loaded,
+        'commerce.customer-context.requirement.commerce-quantity-resolution-purchase-purpose-market',
+      ),
+      commerceQuantityCatalogPortFromEnvironment({
+        requestCorrelation: scope.correlationId,
+        requirementKey: 'commerce.customer-context.requirement.commerce-quantity-resolution-catalog',
+        subject: { _tag: 'Assertion', scope },
+      }),
+    ],
+    { concurrency: 1 },
+  );
+  const services = commerceQuantityResolutionServicesFromPorts(
+    catalog,
+    {
+      readCurrent: (at) =>
+        transaction((tx) =>
+          customerCommercePolicyAdministrationServiceFactory(tx, scope, compositionRevision).pipe(
+            Effect.flatMap((administration) => administration.readCurrentCommerceQuantityPolicy(at)),
+          ),
+        ).pipe(Effect.mapError(policyUnavailable)),
+    },
+    purchaseCandidatePort(authority, scope.principalId, counterpartyProfile, workload),
+    (facts) =>
+      transaction((tx) => issueQuantityEvidence({ ...facts, store: candidateEvidenceStoreForTransaction(tx) })).pipe(
+        Effect.mapError((cause) =>
+          Object.defineProperty(
+            new ReadHandlerUnavailable({
+              code: 'read_handler_unavailable',
+              reason: 'The Quantity evidence transaction is unavailable',
+            }),
+            'cause',
+            { configurable: true, value: cause },
+          ),
+        ),
+      ),
+  );
+  return yield* handleCommerceQuantityResolution(input, { ...context, services });
+});
 
 const commerceQuantityResolutionEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -456,6 +449,9 @@ export const commerceQuantityResolutionRead = defineRead(
     resultSchema: CommerceQuantityResolutionResponseSchema,
     schemaVersion: '1',
   },
-  { load: handleCommerceQuantityResolution },
+  {
+    load: (_input, context: ReadLoadContext<QuantityTrust>) => Effect.succeed(context.services),
+    finish: finishQuantity,
+  },
   makeCommerceQuantityResolutionServices,
 );

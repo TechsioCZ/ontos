@@ -37,8 +37,9 @@ const legalEntityId = randomUUID();
 const principalId = randomUUID();
 const operationTime = '2030-02-01T00:00:00.000Z';
 const scope = {
-  authContextRef: `job:assortment-purchase-source:${randomUUID()}`,
-  authMethod: 'system',
+  authBindingId: randomUUID(),
+  authContextRef: `better-auth-api-key:${randomUUID()}`,
+  authMethod: 'api_key',
   correlationId: randomUUID(),
   legalEntityId,
   principalId,

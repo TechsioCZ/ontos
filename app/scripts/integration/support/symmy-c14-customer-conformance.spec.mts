@@ -408,9 +408,9 @@ interface PublicCustomersInput {
   readonly client: HttpClient.HttpClient;
   readonly headers: Readonly<Record<string, string>>;
   readonly legalEntityId: string;
+  readonly owners: ReadonlyMap<string, OwnerRuntime>;
   readonly principalId: string;
   readonly shell: Effect.Success<ReturnType<typeof makeApiKeyGatewayNativeFixture>>;
-  readonly symmyDiagnostic: Effect.Effect<string>;
   readonly systemId: string;
   readonly tenantId: string;
 }
@@ -444,10 +444,22 @@ const customerImportRows = ({ admin, tenantId }: PublicCustomersInput) =>
     (select count(*)::integer from party.parties where tenant_id=${tenantId}) as parties,
     (select count(*)::integer from commerce_customer_context.customer_profiles where tenant_id=${tenantId}) as profiles`;
 
-/** The refusals the Symmy job admission itself logged: an import refused before it reached that step adds none. */
-const admissionRefusals = (diagnostic: string) =>
-  diagnostic.split('\n').filter((line) => line.includes("boundary: 'symmy-job-admission', code: 'route_denied'"))
-    .length;
+// Match the action warning as one object, not the store's separate missing-operations warning.
+// Only counts leave the full transcript; the redacted diagnostic tail can evict earlier events.
+const admissionRefusals = (text: string) => {
+  const events = text.matchAll(
+    /\{\s*boundary:\s*'symmy-job-admission',\s*code:\s*'route_denied',\s*refusal:\s*'(?<reason>[a-z_]+)'\s*\}/gu,
+  );
+  let total = 0;
+  let missingOperation = 0;
+  for (const event of events) {
+    total += 1;
+    if (event.groups?.['reason'] === 'route_operation_not_enrolled') {
+      missingOperation += 1;
+    }
+  }
+  return { missingOperation, total };
+};
 
 // Count only the finite markers emitted by the actual owner transports. Never print their transcript.
 const commerceApp = 'commerce-customer-context';
@@ -461,6 +473,7 @@ const customerCalls = (owners: ReadonlyMap<string, OwnerRuntime>) => {
     admission: count(symmyAppId, 'customer-admission'),
     checks: count('privacy', 'customer-eligibility'),
     denied: count(commerceApp, 'CustomerProfileSourceForbiddenProblem'),
+    refusals: (owners.get(symmyAppId)?.receiver.transcript ?? Effect.succeed('')).pipe(Effect.map(admissionRefusals)),
     subjects: count('privacy', 'subject-admission'),
   });
 };
@@ -486,7 +499,7 @@ const verifyMissingProfileReader = Effect.fn('SymmyC14Customer.verifyMissingProf
 const verifyReadOnlyKey = Effect.fn('SymmyC14Customer.verifyReadOnlyKey')(function* verifyReadOnlyKey(
   input: PublicCustomersInput & { readonly receivers: readonly string[]; readonly workloads: readonly string[] },
 ) {
-  const { admin, client, headers, principalId, shell, symmyDiagnostic, tenantId } = input;
+  const { admin, client, headers, principalId, shell, tenantId } = input;
   const read = client.get(`${shell.baseUrl}/api/symmy/v1/admin/customers?limit=1`, { headers });
   const before = yield* read;
   expect(before.status).toBe(200);
@@ -523,7 +536,7 @@ const verifyReadOnlyKey = Effect.fn('SymmyC14Customer.verifyReadOnlyKey')(functi
   expect(yield* readBack.json).toEqual(exported);
 
   const stored = yield* customerImportRows(input);
-  const refusedBefore = admissionRefusals(yield* symmyDiagnostic);
+  const refusedBefore = yield* customerCalls(input.owners);
   for (const [name, customer] of [
     ['PERSON', reportedPerson],
     ['ORGANIZATION', reportedOrganization],
@@ -534,7 +547,7 @@ const verifyReadOnlyKey = Effect.fn('SymmyC14Customer.verifyReadOnlyKey')(functi
       detail: 'The authenticated principal cannot use the requested gateway context.',
     });
     // The Shell's route context refuses both kinds first, so neither reaches the Symmy job admission.
-    expect(admissionRefusals(yield* symmyDiagnostic), name).toBe(refusedBefore);
+    expect(yield* customerCalls(input.owners), name).toEqual(refusedBefore);
   }
   expect(yield* customerImportRows(input)).toEqual(stored);
 
@@ -581,25 +594,26 @@ const verifyReportedImports = Effect.fn('SymmyC14Customer.verifyReportedImports'
   input: PublicCustomersInput & {
     readonly environment: Readonly<Record<string, string>>;
     readonly moduleKey: Redacted.Redacted;
-    readonly owners: ReadonlyMap<string, OwnerRuntime>;
     readonly workerArtifact: Parameters<typeof startProductWorker>[0];
   },
 ) {
-  const { client, environment, headers, shell, symmyDiagnostic } = input;
+  const { client, environment, headers, shell } = input;
   const stored = yield* customerImportRows(input);
   const prior = yield* customerCalls(input.owners);
-  const refusedBefore = admissionRefusals(yield* symmyDiagnostic);
   const organizationKey = 'INTERNAL_C14_REPORTED_ORGANIZATION';
   const organizationBody = customersBody(reportedOrganization);
   const refused = yield* postCustomers(input, organizationKey, organizationBody);
   expect(refused.status).toBe(403);
-  expect(admissionRefusals(yield* symmyDiagnostic)).toBe(refusedBefore + 1);
   const insufficient = yield* observeUntil(
     customerCalls(input.owners),
-    ({ admission }) => admission > prior.admission,
+    ({ admission, refusals }) => admission > prior.admission && refusals.total > prior.refusals.total,
     40,
   );
-  expect(insufficient).toEqual({ ...prior, admission: prior.admission + 1 });
+  expect(insufficient).toEqual({
+    ...prior,
+    admission: prior.admission + 1,
+    refusals: { missingOperation: prior.refusals.missingOperation + 1, total: prior.refusals.total + 1 },
+  });
   expect(yield* customerImportRows(input)).toEqual(stored);
 
   const personKey = 'INTERNAL_C14_REPORTED_PERSON';
@@ -1080,9 +1094,9 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       client,
       headers,
       legalEntityId,
+      owners: ownerRuntimes,
       principalId: integration.principalId,
       shell,
-      symmyDiagnostic: ownerDiagnostics.get(symmyAppId) ?? Effect.succeed(''),
       systemId,
       tenantId,
     };
@@ -1414,7 +1428,6 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         ...publicInput,
         environment,
         moduleKey,
-        owners: ownerRuntimes,
         workerArtifact,
       });
       // Fill one normal partner page through the actual governed intake and owners, without inserting profiles,

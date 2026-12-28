@@ -1,9 +1,10 @@
 /**
  * The Market owner's answer for a purchase-purpose context, asked through a delegated gateway credential from inside
- * a Read that still runs as one handler (Quantity and Currency resolution). The Reads that run on the Core SDK ask
+ * the after-commit step of the Quantity and Currency Reads. The Reads that run on the Core SDK ask
  * through their declared call instead (`purchase-purpose-market.ts`); both put the same question and read the same
  * answer, and neither ever turns an owner that cannot answer into an eligible Market.
  */
+import type { OperationalScope, ReadOwnerTransaction } from '@app/core-runtime';
 import { requireModuleOperation } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { executeResolveCommerceMarketWithAuthorization } from '@app/commerce-market-catalog-contracts/resolve-commerce-market/client';
@@ -17,7 +18,14 @@ import { Effect, Redacted, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import type { PurchasePurposeMarketEligibility } from '../services/purchase-purpose-context.service.ts';
-import { purchasePurposeMarketEligibility } from '../services/purchase-purpose-market.ts';
+import { counterpartyPurchasingProfileLookupForTransaction } from '../persistence/counterparty-subject-persistence.ts';
+import { purchasePurposeSubjectRestrictionsForTransaction } from '../persistence/purchase-purpose-subject-restrictions.ts';
+import { purchaseResolutionAuthorities } from '../services/purchase-purpose-context-production.ts';
+import {
+  counterpartyProfileInTransaction,
+  subjectRestrictionsInTransaction,
+  purchasePurposeMarketEligibility,
+} from '../services/purchase-purpose-market.ts';
 import type {
   CounterpartyPurchasingProfileLookup,
   PurchasePurposeMarketTrust,
@@ -97,5 +105,31 @@ export const purchasePurposeMarketPortFromEnvironment = Effect.fn('PurchasePurpo
             ).pipe(Effect.flatMap((answered) => answered.verify(claim))),
     };
     return port;
+  },
+);
+
+/** The two gateway-backed resolutions ask Market after commit, using scoped reads for local facts only. */
+export const purchaseResolutionPorts = Effect.fn('PurchasePurposeMarketGateway.resolutionPorts')(
+  function* resolutionPorts(
+    context: { readonly scope: OperationalScope; readonly transaction: ReadOwnerTransaction },
+    trusted: { readonly legalEntityId: string; readonly storefrontId: string },
+    requirementKey: string,
+  ) {
+    const { scope, transaction } = context;
+    const counterpartyProfile = counterpartyProfileInTransaction((lookup) =>
+      transaction((tx) => counterpartyPurchasingProfileLookupForTransaction(tx, scope)(lookup)),
+    );
+    const restrictions = subjectRestrictionsInTransaction((subject) =>
+      transaction((tx) => purchasePurposeSubjectRestrictionsForTransaction(tx, scope)(subject)),
+    );
+    const market = yield* purchasePurposeMarketPortFromEnvironment(
+      { requestCorrelation: scope.correlationId, requirementKey, subject: { _tag: 'Assertion', scope } },
+      { ...trusted, tenantId: scope.tenantId },
+      undefined,
+      undefined,
+      counterpartyProfile,
+      restrictions,
+    );
+    return { ...purchaseResolutionAuthorities(transaction, scope, trusted, market), counterpartyProfile };
   },
 );

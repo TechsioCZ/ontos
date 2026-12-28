@@ -689,6 +689,13 @@ it.live(
           expectNoIds(problem);
           yield* moveRoutes(foreignCompanyId, legalEntityId, routeIds);
         }
+        // Restoring the company advances the token too. Capture it once, before testing operator changes.
+        const [restoredRoute] = yield* admin<{
+          token: number;
+        }>`select change_token as token from symmy_integration.job_routes
+          where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and route_id=${memberRouteId}`;
+        assert.isDefined(restoredRoute);
+        expect(restoredRoute.token).not.toBe(enrollment.changeToken);
         expect(yield* membershipRows).toEqual(beforeForeign);
         expect(yield* foreignOwnerRows).toEqual(beforeForeignRows);
         // The route is an ERP membership route: it enrolls that contract alone, for the reserved membership source,
@@ -1122,7 +1129,7 @@ it.live(
         const refusalFor = (effectId: string) =>
           admin`select committed_reply_json->>'kind' as kind from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and idempotency_key=${effectId}`;
         // Only a committed change advances the token. A refused replacement must leave it usable for disable.
-        const routeToken = yield* Ref.make(enrollment.changeToken);
+        const routeToken = yield* Ref.make(restoredRoute.token);
         const changeRoute = Effect.fn('SymmyC14Membership.changeRoute')(function* changeRoute(
           kind: 'enable' | 'disable',
         ) {

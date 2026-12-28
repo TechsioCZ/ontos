@@ -316,7 +316,10 @@ sweep stays off unless `ONTOS_COMMERCE_CART_SWEEP_ENABLED` is `true`. `ONTOS_COM
 array of tenant IDs (`["<uuid>"]`), not legal entities. Each tick discovers the legal entities with open carts in each
 named tenant and runs the sweep under the tenant's system principal, bound to one active legal entity at a time.
 The build must be approved and the operator must enroll the tenant for `commerce.cart.inactivity-sweep` through
-`core.identity.change-system-workload-enrollment`. A failure in one legal entity does not stop the others. Each tick
+`core.identity.change-system-workload-enrollment`. On demo, enrollment alone gives no company access. Core bootstrap
+must explicitly register the sweep binding for the operator-selected company under [D6](AUTHORIZATION.md#the-company-of-a-standalone-workload-d6).
+A binding has one active company at a time; discovering open carts does not authorize sweeping them. Leave the sweep
+off if the company has not been registered. A failure in one legal entity does not stop the others. Each tick
 runs at most five full batches per legal entity and records why it skipped work.
 
 Channel Publication reads the values below from the `channel-publication` entry of `ONTOS_OWNER_SECRETS_JSON`.

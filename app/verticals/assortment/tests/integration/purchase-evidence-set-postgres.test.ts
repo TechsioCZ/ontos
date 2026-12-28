@@ -50,8 +50,9 @@ const legalEntityId = randomUUID();
 const principalId = randomUUID();
 const storefrontId = randomUUID();
 const scope = {
-  authContextRef: `job:assortment-purchase-source:${randomUUID()}`,
-  authMethod: 'system',
+  authBindingId: randomUUID(),
+  authContextRef: `better-auth-api-key:${randomUUID()}`,
+  authMethod: 'api_key',
   correlationId: randomUUID(),
   legalEntityId,
   principalId,

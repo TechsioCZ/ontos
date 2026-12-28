@@ -46,8 +46,9 @@ const legalEntityId = randomUUID();
 const principalId = randomUUID();
 const storefrontId = randomUUID();
 const scope = {
-  authContextRef: `job:assortment-purchase-source:${randomUUID()}`,
-  authMethod: 'system',
+  authBindingId: randomUUID(),
+  authContextRef: `better-auth-api-key:${randomUUID()}`,
+  authMethod: 'api_key',
   correlationId: randomUUID(),
   legalEntityId,
   principalId,
@@ -73,7 +74,12 @@ const workloadScope = trustVerifiedGatewayPrincipalContext(
   { appId: 'commerce-storefront-api', buildMarker: 'test-build', principalId: clientPrincipalId },
 );
 /** The customer's own session on the same operation: never the first hop. */
-const customerSessionScope = { ...scope, authMethod: 'session' } satisfies OperationalScope;
+const customerSessionScope = {
+  ...scope,
+  authBindingId: randomUUID(),
+  authContextRef: `session:${randomUUID()}`,
+  authMethod: 'session',
+} satisfies OperationalScope;
 
 const ref = (moduleId: string, resourceType: string, resourceId: string) => ({
   moduleId,

@@ -1,12 +1,6 @@
-/**
- * The purchase-purpose context authority (#1930) over one scoped transaction: the owner facts of this module read for
- * the verified Principal of the operation, and the trusted scope the governed operation itself establishes.
- *
- * Market eligibility has no production adapter: the owner of that fact is the Market Catalog, and calling it needs a
- * declared requirement of the calling entrypoint, which is a new cross-module admission this module may not add on its
- * own. Until that is admitted, every context that needs it is `UNAVAILABLE` (`MARKET_UNVERIFIABLE`), never verified.
- */
-import type { OperationalScope } from '@app/core-runtime';
+/** Customer Context verifies all rights for one holder together, under its own scoped transaction. */
+import type { OperationalScope, ReadOwnerTransaction } from '@app/core-runtime';
+import { Effect } from 'effect';
 import { readVerifiedGatewayActor } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import type { PurchasePurposeHolder } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
@@ -14,6 +8,7 @@ import type { PurchasePurposeHolder } from '@app/commerce-customer-context-contr
 import { counterpartyCartAuthorityForTransaction } from '../persistence/counterparty-subject-persistence.ts';
 import { profilePersistenceServicesForTransaction } from '../persistence/profile-persistence.ts';
 import {
+  PurchasePurposeOwnerUnavailable,
   purchasePurposeContextAuthority,
   purchasePurposeRightsFromServices,
   unavailablePurchasePurposeMarketEligibility,
@@ -29,37 +24,80 @@ import {
   purchasingContextRightsForTransaction,
 } from './storefront-purchasing-context.service.ts';
 
-/** The Market eligibility is a seam of the owner's tests; production never passes one (see above). */
+interface ResolutionTrust {
+  readonly legalEntityId: string;
+  readonly storefrontId: string;
+}
+
+const rightsForTransaction = (
+  transaction: Parameters<typeof purchasingContextRightsForTransaction>[0],
+  scope: OperationalScope,
+  trusted: ResolutionTrust,
+) =>
+  purchasePurposeRightsFromServices(
+    {
+      ...purchasingContextRightsForTransaction(transaction, scope),
+      counterpartyCart: counterpartyCartAuthorityForTransaction(transaction, scope),
+      retailAccess: profilePersistenceServicesForTransaction(transaction, {
+        legalEntityId: trusted.legalEntityId,
+        principalId: scope.principalId,
+        tenantId: scope.tenantId,
+      }).retailAccessDecision,
+    },
+    scope.tenantId,
+  );
+
+const trustedHolder = (scope: OperationalScope, trusted: ResolutionTrust) => ({
+  legalEntityId: trusted.legalEntityId,
+  principalId: scope.principalId,
+  relayedShopCustomer: isRelayedShopCustomer(scope),
+  storefrontId: trusted.storefrontId,
+  tenantId: scope.tenantId,
+});
+
 export const purchasePurposeAuthorityForTransaction = (
   transaction: Parameters<typeof purchasingContextRightsForTransaction>[0],
   scope: OperationalScope,
-  trusted: { readonly legalEntityId: string; readonly storefrontId: string },
+  trusted: ResolutionTrust,
   market: PurchasePurposeMarketEligibility = unavailablePurchasePurposeMarketEligibility,
 ): PurchasePurposeContextAuthority =>
   purchasePurposeContextAuthority(
-    {
-      market,
-      rights: purchasePurposeRightsFromServices(
-        {
-          ...purchasingContextRightsForTransaction(transaction, scope),
-          counterpartyCart: counterpartyCartAuthorityForTransaction(transaction, scope),
-          retailAccess: profilePersistenceServicesForTransaction(transaction, {
-            legalEntityId: trusted.legalEntityId,
-            principalId: scope.principalId,
-            tenantId: scope.tenantId,
-          }).retailAccessDecision,
-        },
-        scope.tenantId,
-      ),
-    },
-    {
-      legalEntityId: trusted.legalEntityId,
-      principalId: scope.principalId,
-      relayedShopCustomer: isRelayedShopCustomer(scope),
-      storefrontId: trusted.storefrontId,
-      tenantId: scope.tenantId,
-    },
+    { market, rights: rightsForTransaction(transaction, scope, trusted) },
+    trustedHolder(scope, trusted),
   );
+
+/** The seal is checked before Market I/O; no rights executor escapes its one post-Market transaction. */
+export const purchaseResolutionAuthorities = (
+  transaction: ReadOwnerTransaction,
+  scope: OperationalScope,
+  trusted: ResolutionTrust,
+  market: PurchasePurposeMarketEligibility,
+) => {
+  const authorityFor = (holder: OperationalScope) =>
+    purchasePurposeContextAuthority(
+      {
+        market,
+        rights: (check) =>
+          transaction((tx) => check(rightsForTransaction(tx, holder, trusted))).pipe(
+            Effect.mapError((cause) =>
+              Object.defineProperty(new PurchasePurposeOwnerUnavailable({ reason: 'OWNER_UNAVAILABLE' }), 'cause', {
+                configurable: true,
+                value: cause,
+              }),
+            ),
+          ),
+      },
+      trustedHolder(holder, trusted),
+    );
+  const workload: WorkloadHolderVerification | undefined = isStorefrontClientCaller(scope)
+    ? {
+        authorityFor: (principalId) =>
+          authorityFor({ ...scope, principalId, trustedStorefrontId: trusted.storefrontId }),
+        trusted: { ...trusted, tenantId: scope.tenantId },
+      }
+    : undefined;
+  return { authority: authorityFor(scope), workload };
+};
 
 /**
  * The owners that verify a context they were handed (AD-1 step 3): the Cart for the candidate it holds, and the owners

@@ -39,7 +39,7 @@ import type {
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { DateTime, Duration, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
+import { DateTime, Duration, Effect, Match, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { Base64Url, Hex } from 'effect/encoding';
 
@@ -103,8 +103,7 @@ export interface PurchasePurposeRights {
 
 /**
  * Whether the exact Commerce Market is an eligible one for this seller, Storefront and Channel (#346). The owner of
- * that fact is the Market Catalog with the Customer Commerce Policy; production has no adapter yet and answers
- * `MARKET_UNVERIFIABLE`, never `ELIGIBLE`.
+ * that fact is the Market Catalog with the Customer Commerce Policy; an absent answer is never eligibility.
  */
 /** `SELECTION_REQUIRED`: the owner could not take the claimed Market as the one choice and asks for a selection. */
 export const PurchasePurposeMarketVerdictSchema = Schema.Literals(['ELIGIBLE', 'NOT_ELIGIBLE', 'SELECTION_REQUIRED']);
@@ -419,10 +418,7 @@ const checkPrincipal = Effect.fn('PurchasePurposeContext.checkPrincipal')(functi
  * answer is `UNAVAILABLE`, an owner that answers "no" is a refusal, and neither is mistaken for the other.
  */
 const decideChecked = Effect.fn('PurchasePurposeContext.decide')(function* decide(
-  ports: {
-    readonly market: PurchasePurposeMarketEligibility;
-    readonly rights: PurchasePurposeRights;
-  },
+  ports: PurchasePurposePorts,
   trusted: PurchasePurposeTrustedScope,
   claim: Pick<PurchasePurposeContextRequest, 'operation' | 'scope'>,
 ) {
@@ -442,16 +438,15 @@ const decideChecked = Effect.fn('PurchasePurposeContext.decide')(function* decid
     return notAuthorized('MARKET_NOT_ELIGIBLE');
   }
   const { holder } = scope;
-  return holder.kind === 'GUEST'
-    ? yield* checkGuest(ports.rights, trusted, holder.continuity, claim.operation)
-    : yield* checkPrincipal(ports.rights, holder.principalId, holder.purchasingSubject, claim.operation);
+  const check = (rights: PurchasePurposeRights) =>
+    holder.kind === 'GUEST'
+      ? checkGuest(rights, trusted, holder.continuity, claim.operation)
+      : checkPrincipal(rights, holder.principalId, holder.purchasingSubject, claim.operation);
+  return yield* Predicate.isFunction(ports.rights) ? ports.rights(check) : check(ports.rights);
 });
 
 const decide = (
-  ports: {
-    readonly market: PurchasePurposeMarketEligibility;
-    readonly rights: PurchasePurposeRights;
-  },
+  ports: PurchasePurposePorts,
   trusted: PurchasePurposeTrustedScope,
   claim: Pick<PurchasePurposeContextRequest, 'operation' | 'scope'>,
 ): Effect.Effect<OwnerCheck> =>
@@ -533,7 +528,12 @@ const keyUnavailable = { _tag: 'PURCHASE_CONTEXT_UNAVAILABLE', reason: 'KEY_UNAV
 
 interface PurchasePurposePorts {
   readonly market: PurchasePurposeMarketEligibility;
-  readonly rights: PurchasePurposeRights;
+  /** A staged resolution opens one scoped transaction for all rights, only after the Market answered. */
+  readonly rights:
+    | PurchasePurposeRights
+    | ((
+        check: (rights: PurchasePurposeRights) => Effect.Effect<OwnerCheck, PurchasePurposeOwnerUnavailable>,
+      ) => Effect.Effect<OwnerCheck, PurchasePurposeOwnerUnavailable>);
 }
 
 const issueWithKey = Effect.fn('PurchasePurposeContext.issueWithKey')(function* issueWithKey(

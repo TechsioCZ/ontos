@@ -44,7 +44,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '900 se
             Effect.gen(function* enrollment() {
               const mail = yield* startMailSink();
               const world = yield* makeWorld(accessCase, composed, {
-                enrollment: { mailCertificateFile: mail.certificateFile, mailEndpoint: mail.endpoint },
+                enrollment: { mailPort: mail.port },
                 invitations: true,
                 realPortalRoles: true,
                 routeDeadlineMillis: 60_000,

@@ -331,7 +331,7 @@ export interface WorldOptions {
   /**
    * The Retail customer's account is made by the owners' own public enrollment (`POST /customer-enrollments`), E29 #1998:
    * Customer Context reaches Core's identity API with a service credential of its own (`COMMERCE_CORE_IDENTITY_*`) and its
-   * realm's mail goes to the suite's capture of the mail transport (`RESEND_API_URL`). Requires `invitations`, which
+   * realm's mail goes to the suite's capture of the mail transport (SMTP test sink). Requires `invitations`, which
    * installs Party Registry.
    */
   readonly enrollment?: EnrollmentOption;
@@ -1703,7 +1703,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
           ...ownerEnvironment,
           ...portalRealmEnvironment({
             databaseUrl: accessCase.databases.runtime.connectionString,
-            mailEndpoint: worldOptions.enrollment?.mailEndpoint,
             origin: customerContextOrigin,
             workloads: verificationWorkloads,
           }),

@@ -33,11 +33,18 @@ import {
   TenantIntentLoaderLive,
 } from '@app/core-runtime/actions/runtime-wiring';
 import { CorePersistenceLive, CoreDatabasePool, DatabaseConfigLive } from '@app/core-runtime/outbox/worker';
+import {
+  AccessWorkloadBindingIdSchema,
+  AccessWorkloadCompanyBindingIdSchema,
+  makeAccessWorkloadCompanyBindingDrizzleStore,
+} from '@app/core-runtime/access/enforcement';
+import { LegalEntityIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
+import { stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
 import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Effect, FileSystem, Layer, Predicate, Schema } from 'effect';
+import { DateTime, Effect, FileSystem, Layer, Predicate, Schema } from 'effect';
 import { Digest, SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -203,14 +210,43 @@ it.live(
       values (${tenantId}, 'commerce.cart', 'active')`;
       yield* admin`insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key)
       values (${systemPrincipalId}, ${tenantId}, 'system', 'Cart sweep', 'active', ${inactivitySweepWorkload.jobKey})`;
+      const workloadBindingId = AccessWorkloadBindingIdSchema.make(randomUUID());
       yield* admin`insert into core.access_workload_bindings (binding_id, incarnation, principal_id, tenant_id, status, workload_key)
-      values (${randomUUID()}, ${randomUUID()}, ${systemPrincipalId}, ${tenantId}, 'active', ${inactivitySweepWorkload.jobKey})`;
+      values (${workloadBindingId}, ${randomUUID()}, ${systemPrincipalId}, ${tenantId}, 'active', ${inactivitySweepWorkload.jobKey})`;
 
-      // The Tenant's access fence the governed Action runs under; the workload itself holds no tuple, only its binding.
-      yield* writeTestTenantScopes(yield* makeTestDatabaseFromClient(yield* PgClient.PgClient, coreRelations), {
-        legalEntityIds: [FIRST_ENTITY, SECOND_ENTITY],
-        principalId: systemPrincipalId,
-        tenantId,
+      // ENROLL supplies the job identity, not company authority. Use the same scoped registration writer
+      // as Core bootstrap, under the tenant fence. This binding may name only one company at a time (D6).
+      const executor = yield* makeTestDatabaseFromClient(yield* PgClient.PgClient, coreRelations);
+      const operator = { principalId: randomUUID(), tenantId };
+      yield* writeTestTenantScopes(executor, { ...operator, legalEntityIds: [FIRST_ENTITY, SECOND_ENTITY] });
+      const operatorScope = yield* stageScopeOf(operator);
+      const registrations = makeAccessWorkloadCompanyBindingDrizzleStore({
+        enrollment: defineDatabaseIdentityEnrollment([]),
+        executor,
+      });
+      const register = Effect.fn('CartSweepTest.registerCompany')(function* registerCompany(legalEntityId: string) {
+        const companyBindingId = AccessWorkloadCompanyBindingIdSchema.make(randomUUID());
+        yield* registrations.registerCompanyBindings(operatorScope, {
+          bindings: [
+            {
+              companyBindingId,
+              createdAt: yield* DateTime.nowAsDate,
+              incarnation: AccessWorkloadCompanyBindingIdSchema.make(randomUUID()),
+              legalEntityId: LegalEntityIdSchema.make(legalEntityId),
+              tenantId: TenantIdSchema.make(tenantId),
+              workloadBindingId,
+            },
+          ],
+        });
+        return companyBindingId;
+      });
+      const refuseUnregistered = Effect.fn('CartSweepTest.refuseUnregistered')(function* refuseUnregistered(
+        legalEntityId: string,
+      ) {
+        const denied = yield* actions
+          .sweep({ idempotencyKey: `cart-sweep-test:${randomUUID()}`, legalEntityId, tenantId })
+          .pipe(Effect.flip);
+        expect(denied).toMatchObject({ failure: 'OperationContextDenied', refused: true });
       });
 
       const cartOf = Effect.fn('CartSweepTest.cart')(function* cartOf(
@@ -241,6 +277,10 @@ it.live(
       expect(yield* actions.legalEntitiesWithOpenCarts(tenantId)).toEqual([FIRST_ENTITY, SECOND_ENTITY].toSorted());
       expect(yield* actions.legalEntitiesWithOpenCarts(other.tenantId)).toEqual([OTHER_TENANT_ENTITY]);
 
+      yield* refuseUnregistered(FIRST_ENTITY);
+      expect(yield* statusOf(first, firstExpired)).toEqual(['OPEN']);
+      const firstRegistration = yield* register(FIRST_ENTITY);
+      yield* refuseUnregistered(SECOND_ENTITY);
       const firstKey = `cart-sweep-test:${randomUUID()}`;
       const firstResult = yield* actions.sweep({ idempotencyKey: firstKey, legalEntityId: FIRST_ENTITY, tenantId });
       expect(firstResult).toMatchObject({ closed: 1, examined: 1, failed: 0, more: false });
@@ -248,6 +288,12 @@ it.live(
       // One Legal Entity's run reaches no Cart of the other Legal Entity of the same Tenant.
       expect(yield* statusOf(second, secondExpired)).toEqual(['OPEN']);
 
+      yield* registrations.revokeCompanyBinding(operatorScope, {
+        companyBindingId: firstRegistration,
+        revokedAt: yield* DateTime.nowAsDate,
+      });
+      const secondRegistration = yield* register(SECOND_ENTITY);
+      yield* refuseUnregistered(FIRST_ENTITY);
       const secondResult = yield* actions.sweep({
         idempotencyKey: `cart-sweep-test:${randomUUID()}`,
         legalEntityId: SECOND_ENTITY,
@@ -260,6 +306,11 @@ it.live(
       expect(yield* statusOf(other, otherExpired)).toEqual(['OPEN']);
 
       // The same occasion again is the one run: Core answers that it already committed, and nothing is written twice.
+      yield* registrations.revokeCompanyBinding(operatorScope, {
+        companyBindingId: secondRegistration,
+        revokedAt: yield* DateTime.nowAsDate,
+      });
+      expect(yield* register(FIRST_ENTITY)).not.toBe(firstRegistration);
       const replayed = yield* actions
         .sweep({ idempotencyKey: firstKey, legalEntityId: FIRST_ENTITY, tenantId })
         .pipe(Effect.flip);
