@@ -227,8 +227,8 @@ const pricingCommitmentConfirmationCurrentAuthorityLive = Layer.effect(
     const crypto = yield* SecureRandom.SecureRandom;
     const validation = yield* PricingExternalOwnerEvidenceValidation;
     return {
-      forScope: (transaction, scope, revision) =>
-        commitmentCurrentResolverForScope(installation, transaction, scope, revision).pipe(
+      forScope: (owners) =>
+        commitmentCurrentResolverForScope(installation, owners).pipe(
           Effect.provideService(PricingExternalOwnerEvidenceValidation, validation),
           Effect.provideService(SecureRandom.SecureRandom, crypto),
         ),

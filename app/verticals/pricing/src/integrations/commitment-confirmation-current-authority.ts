@@ -1,10 +1,5 @@
 import type { PreparedOrderPricingBindingResponse } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
-import type {
-  OperationContextUnavailable,
-  OperationalScope,
-  ReadOwnerTransaction,
-  ScopedTransactionExecutor,
-} from '@app/core-runtime';
+import type { OperationContextUnavailable, OperationalScope } from '@app/core-runtime';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingCommitmentConfirmationBindingSchema } from '@app/pricing-contracts/domain/commitment-confirmation';
@@ -21,6 +16,7 @@ import { Context, DateTime, Effect, Match, Option, Schema } from 'effect';
 
 import type {
   FreshCurrentAuthorityInstallation,
+  FreshCurrentOwners,
   ManageQuotationFreshCurrentResolver,
   ManageQuotationRejected,
 } from '../actions/manage-quotation.action.ts';
@@ -88,12 +84,7 @@ export const acceptedCurrentAttempt = (
 };
 
 export const commitmentCurrentResolverForScope = Effect.fn('PricingCommitmentConfirmationCurrentAuthority.forScope')(
-  function* forScope(
-    installation: FreshCurrentAuthorityInstallation,
-    transaction: ScopedTransactionExecutor | ReadOwnerTransaction,
-    scope: OperationalScope,
-    compositionRevision: string,
-  ) {
+  function* forScope(installation: FreshCurrentAuthorityInstallation, owners: FreshCurrentOwners) {
     const observed: CurrentPricingDecisionWholeAttempt[] = [];
     const observe = (whole: CurrentPricingDecisionWholeAttempt) =>
       Effect.sync(() => {
@@ -102,9 +93,7 @@ export const commitmentCurrentResolverForScope = Effect.fn('PricingCommitmentCon
     const resolveFresh = yield* freshCurrentResolverForScope(
       installation,
       manageCommitmentConfirmationRequirements,
-      transaction,
-      scope,
-      compositionRevision,
+      owners,
       (source) => ({
         loadFresh: (request, trusted, ordinal) => source.loadFresh(request, trusted, ordinal).pipe(Effect.tap(observe)),
       }),

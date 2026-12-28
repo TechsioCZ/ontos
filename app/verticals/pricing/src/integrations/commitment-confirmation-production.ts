@@ -1,9 +1,9 @@
-import { pricingPreparationTransaction } from '../actions/manage-quotation.action.ts';
+import { freshCurrentOwnersForPreparation, freshCurrentOwnersForScope } from '../actions/manage-quotation.action.ts';
+import type { FreshCurrentOwners } from '../actions/manage-quotation.action.ts';
 import { revalidatePreparedPricingOwnerEvidence } from './prepared-pricing-owner-evidence.ts';
 import { OperationContextUnavailable } from '@app/core-runtime';
 import type {
   OperationalScope,
-  ReadOwnerTransaction,
   ScopedTransactionExecutor,
   ActionServicePreparationContext,
   ActionServiceFactory,
@@ -202,9 +202,7 @@ type PreparedCommitmentConfirmationServices = ActionServiceFactory<
 >;
 
 const currentIssuanceFor = Effect.fn('PricingCommitmentConfirmation.currentIssuanceFor')(function* currentIssuanceFor(
-  transaction: ScopedTransactionExecutor | ReadOwnerTransaction,
-  scope: OperationalScope,
-  compositionRevision: string,
+  owners: FreshCurrentOwners,
   proof: Effect.Success<typeof pricingCommitmentOwnerProof>,
   verifyBinding: Effect.Success<ReturnType<typeof pricingFinalizationOwnerGateways>>['verifyBinding'],
 ) {
@@ -220,10 +218,8 @@ const currentIssuanceFor = Effect.fn('PricingCommitmentConfirmation.currentIssua
           ),
         ),
     // Resolved per issuance and only when installed: verification and the Quotation path never build it.
-    resolver: currentAuthority.pipe(
-      Option.map((authority) => authority.forScope(transaction, scope, compositionRevision)),
-    ),
-    trusted: scope,
+    resolver: currentAuthority.pipe(Option.map((authority) => authority.forScope(owners))),
+    trusted: owners.scope,
     verifyBinding,
   });
   const current: PricingCurrentBackedConfirmationIssuanceService = {
@@ -290,7 +286,11 @@ export const commitmentConfirmationProductionForScope = Effect.fn('PricingCommit
     const quotations = yield* quotationPersistenceForScope(transaction, scope);
     const current =
       observation === undefined
-        ? yield* currentIssuanceFor(transaction, scope, compositionRevision, proof, verifyBinding)
+        ? yield* currentIssuanceFor(
+            freshCurrentOwnersForScope(transaction, scope, compositionRevision),
+            proof,
+            verifyBinding,
+          )
         : issuanceFromObservation(observation);
     const verificationFactory = yield* PricingCommitmentConfirmationVerificationFactory;
     const verification = {
@@ -501,9 +501,7 @@ export const prepareCommitmentConfirmationProductionServices = Effect.fn(
   const prepared =
     payload.kind === 'ISSUE_CURRENT_BACKED_CONFIRMATION' || renewing === 'CURRENT_BACKED'
       ? yield* currentIssuanceFor(
-          pricingPreparationTransaction(context),
-          context.scope,
-          context.compositionRevision,
+          freshCurrentOwnersForPreparation(context),
           yield* pricingCommitmentOwnerProof.pipe(Effect.mapError(unavailable)),
           owners.verifyBinding,
         ).pipe(Effect.flatMap((service) => service.issue({ binding })))

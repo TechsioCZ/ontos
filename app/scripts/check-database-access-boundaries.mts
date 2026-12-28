@@ -223,20 +223,9 @@ const typeReferenceNamed = (annotation: TSTypeAnnotation | null | undefined, nam
 const parameterNamed = (parameter: ParamPattern, name: string, typeName: string): boolean =>
   parameter.type === 'Identifier' && parameter.name === name && typeReferenceNamed(parameter.typeAnnotation, typeName);
 
-const scopedFactoryUnion = (type: TSType, coreTransactions: ReadonlySet<string>): boolean =>
-  type.type === 'TSUnionType' &&
-  type.types.every(
-    (arm) =>
-      arm.type === 'TSTypeReference' &&
-      arm.typeName.type === 'Identifier' &&
-      (arm.typeArguments === null || arm.typeArguments === undefined) &&
-      coreTransactions.has(arm.typeName.name),
-  );
-
 const scopedFactoryTransactionSpan = (
   parameters: readonly ParamPattern[],
   executorNames: ReadonlySet<string>,
-  coreTransactions: ReadonlySet<string>,
 ): Span | undefined => {
   const hasOperationalScope = parameters.some((parameter) => parameterNamed(parameter, 'scope', 'OperationalScope'));
   if (!hasOperationalScope) {
@@ -246,20 +235,15 @@ const scopedFactoryTransactionSpan = (
     if (
       parameter.type === 'Identifier' &&
       parameter.name === 'transaction' &&
-      parameter.typeAnnotation !== null &&
-      parameter.typeAnnotation !== undefined &&
-      ((parameter.typeAnnotation.typeAnnotation.type === 'TSTypeReference' &&
-        parameter.typeAnnotation.typeAnnotation.typeName.type === 'Identifier' &&
-        executorNames.has(parameter.typeAnnotation.typeAnnotation.typeName.name)) ||
-        scopedFactoryUnion(parameter.typeAnnotation.typeAnnotation, coreTransactions))
+      parameter.typeAnnotation?.typeAnnotation.type === 'TSTypeReference' &&
+      parameter.typeAnnotation.typeAnnotation.typeName.type === 'Identifier' &&
+      executorNames.has(parameter.typeAnnotation.typeAnnotation.typeName.name)
     ) {
       return parameter.typeAnnotation.typeAnnotation;
     }
   }
   return undefined;
 };
-
-const coreRuntimeSpecifier = '@app/core-runtime';
 
 const executorImport = (
   declaration: ImportDeclaration,
@@ -1419,7 +1403,7 @@ const capturedExecutor = (value: ScopedCapturedValue, graph: ScopedProofGraph): 
   }
   const names = new Set<string>();
   for (const statement of module.program.body) {
-    if (statement.type === 'ImportDeclaration' && statement.source.value === coreRuntimeSpecifier) {
+    if (statement.type === 'ImportDeclaration' && statement.source.value === '@app/core-runtime') {
       const imported = executorImport(statement);
       if (imported?.typeOnly === true) {
         names.add(imported.localName);
@@ -2066,51 +2050,6 @@ const scopedProofFor = (graph: ScopedProofGraph | undefined, file: string): Scop
   return graph === undefined || module === undefined ? undefined : { graph, module };
 };
 
-const scopedTransactionImports = (program: Program) => {
-  const executorNames = new Set(['ScopedTransactionExecutor']);
-  const coreTransactions = new Set<string>();
-  const invalidImportSpans: Span[] = [];
-  for (const statement of program.body) {
-    if (statement.type !== 'ImportDeclaration') {
-      continue;
-    }
-    if (statement.source.value === coreRuntimeSpecifier) {
-      for (const specifier of statement.specifiers) {
-        if (
-          specifier.type === 'ImportSpecifier' &&
-          (statement.importKind === 'type' || specifier.importKind === 'type') &&
-          specifier.imported.type === 'Identifier' &&
-          ['ScopedTransactionExecutor', 'ReadOwnerTransaction'].includes(specifier.imported.name)
-        ) {
-          coreTransactions.add(specifier.local.name);
-        }
-      }
-    }
-    const imported = executorImport(statement);
-    if (imported !== undefined) {
-      executorNames.add(imported.localName);
-      if (!imported.typeOnly) {
-        invalidImportSpans.push(imported.span);
-      }
-    }
-  }
-
-  if (coreTransactions.size > 0) {
-    new Visitor({
-      TSInterfaceDeclaration: (node) => {
-        coreTransactions.delete(node.id.name);
-      },
-      TSTypeAliasDeclaration: (node) => {
-        coreTransactions.delete(node.id.name);
-      },
-      TSTypeParameter: (node) => {
-        coreTransactions.delete(node.name.name);
-      },
-    }).visit(program);
-  }
-  return { coreTransactions, executorNames, invalidImportSpans };
-};
-
 const scopedTransactionExposureIndexes = (
   sources: ReadonlyMap<string, string>,
   file: string,
@@ -2130,12 +2069,26 @@ const scopedTransactionExposureIndexes = (
     return [...source.matchAll(new RegExp(scopedTransactionExecutor, 'gu'))].map((match) => match.index);
   }
 
-  const { coreTransactions, executorNames, invalidImportSpans } = scopedTransactionImports(parsed.program);
+  const executorNames = new Set(['ScopedTransactionExecutor']);
+  const invalidImportSpans: Span[] = [];
+  for (const statement of parsed.program.body) {
+    if (statement.type !== 'ImportDeclaration') {
+      continue;
+    }
+    const imported = executorImport(statement);
+    if (imported !== undefined) {
+      executorNames.add(imported.localName);
+      if (!imported.typeOnly) {
+        invalidImportSpans.push(imported.span);
+      }
+    }
+  }
+
   const allowedFactoryParameters: Span[] = [];
   const contexts = scopedExecutorContexts(parsed.program, executorNames);
   const allowedContextUses = new Map<ExecutorContext, Span[]>();
   const allowScopedFactoryParameter = (parameters: readonly ParamPattern[]): void => {
-    const span = scopedFactoryTransactionSpan(parameters, executorNames, coreTransactions);
+    const span = scopedFactoryTransactionSpan(parameters, executorNames);
     if (span !== undefined) {
       allowedFactoryParameters.push(span);
     }
@@ -2611,7 +2564,7 @@ const isDeclaredCoreDatabaseBoundary = (
   dependency: string,
   relative: string,
 ): boolean =>
-  (specifier === coreRuntimeSpecifier || specifier.startsWith('@app/core-runtime/')) &&
+  (specifier === '@app/core-runtime' || specifier.startsWith('@app/core-runtime/')) &&
   context.packageExports.get(specifier) === dependency &&
   relative.startsWith(coreRuntimeSourcePrefix);
 

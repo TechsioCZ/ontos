@@ -19,6 +19,7 @@ import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
+import type { FreshCurrentOwners } from '../../src/actions/manage-quotation.action.ts';
 import {
   pricingCommitmentOwnerProof,
   PricingOwnerProofUnavailable,
@@ -296,21 +297,31 @@ const checkFactory = (
 const checkCurrentProbe = (probe: (forScopeCalls: () => number) => FactoryProbe, installedAuthority: boolean) =>
   Effect.gen(function* probeAfterRead() {
     const installed: InstalledProduction[] = [];
+    const received: FreshCurrentOwners[] = [];
     let forScopeCalls = 0;
     const install = checkFactory(production(revision, installed), orderScope, revision);
     yield* installedAuthority
       ? install.pipe(
           Effect.provideService(PricingCommitmentConfirmationCurrentAuthority, {
-            forScope: () =>
-              Effect.sync(() => {
+            forScope: (owners) => {
+              received.push(owners);
+              return Effect.sync(() => {
                 forScopeCalls += 1;
                 return unexpectedEvaluation;
-              }),
+              });
+            },
             issue: (input, ports) => issueProductionCurrent(input).pipe(Effect.provide(ports)),
           }),
         )
       : install;
     const { installedScope, services } = yield* Effect.fromNullishOr(installed[0]).pipe(Effect.orDie);
+    if (installedAuthority) {
+      const owners = yield* Effect.fromNullishOr(received[0]).pipe(Effect.orDie);
+      expect(owners).not.toHaveProperty('select');
+      expect(owners).not.toHaveProperty('transaction');
+      expect(owners.scope).toBe(installedScope);
+      expect(owners.compositionRevision).toBe(revision);
+    }
     yield* probe(() => forScopeCalls)(services, installedScope);
   });
 

@@ -1,10 +1,6 @@
-import type {
-  OperationContextUnavailable,
-  OperationalScope,
-  ReadOwnerTransaction,
-  ScopedTransactionExecutor,
-} from '@app/core-runtime';
+import type { OperationContextUnavailable } from '@app/core-runtime';
 import { Context } from 'effect';
+import type { FreshCurrentOwners } from '../actions/manage-quotation.action.ts';
 import type { Effect } from 'effect';
 import type { PricingCurrentBackedConfirmationIssuanceService } from '../services/current-backed-confirmation-issuance.service.ts';
 import type {
@@ -16,9 +12,7 @@ export class PricingCommitmentConfirmationCurrentAuthority extends Context.Servi
   PricingCommitmentConfirmationCurrentAuthority,
   {
     readonly forScope: (
-      transaction: ScopedTransactionExecutor | ReadOwnerTransaction,
-      scope: OperationalScope,
-      compositionRevision: string,
+      owners: FreshCurrentOwners,
     ) => Effect.Effect<PricingCommitmentCurrentResolver, OperationContextUnavailable>;
     readonly issue: (
       input: Parameters<PricingCurrentBackedConfirmationIssuanceService['issue']>[0],

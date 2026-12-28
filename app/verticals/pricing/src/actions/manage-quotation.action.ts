@@ -394,6 +394,33 @@ export const captureFreshCurrentAuthorityInstallation = Effect.gen(function* cap
   } satisfies FreshCurrentAuthorityInstallation;
 });
 
+/** Pricing authority receives the bound evaluation and fence, never the owner's SQL executor. */
+export interface FreshCurrentOwners {
+  readonly compositionRevision: string;
+  readonly evaluation: (requirements: PricingWholeEvaluationRequirements) => {
+    readonly pricingOwnerFinalFence: ReturnType<typeof pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope>;
+    readonly source: ReturnType<typeof currentPricingDecisionWholeEvaluationForScope>;
+  };
+  readonly scope: OperationalScope;
+}
+
+export const freshCurrentOwnersForScope = (
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  compositionRevision: string,
+): FreshCurrentOwners => ({
+  compositionRevision,
+  evaluation: (requirements) => ({
+    pricingOwnerFinalFence: pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope(
+      transaction,
+      scope,
+      compositionRevision,
+    ),
+    source: currentPricingDecisionWholeEvaluationForScope(transaction, scope, compositionRevision, requirements),
+  }),
+  scope,
+});
+
 /**
  * Fresh #790 evaluation plus Customer Context subject proof, under the fixed owner requirements of the one entrypoint
  * that runs it. `observeSource` may only watch the owner's whole attempts; it must return the same attempts unchanged.
@@ -401,11 +428,10 @@ export const captureFreshCurrentAuthorityInstallation = Effect.gen(function* cap
 export const freshCurrentResolverForScope = (
   installation: FreshCurrentAuthorityInstallation,
   requirements: PricingWholeEvaluationRequirements,
-  transaction: ScopedTransactionExecutor | ReadOwnerTransaction,
-  scope: OperationalScope,
-  compositionRevision: string,
+  owners: FreshCurrentOwners,
   observeSource: (source: CurrentPricingDecisionWholeSource) => CurrentPricingDecisionWholeSource = (source) => source,
 ) => {
+  const { compositionRevision, scope } = owners;
   // The verified scope object is passed on unchanged: a copy would drop the gateway provenance owners require.
   const { legalEntityId } = scope;
   if (legalEntityId === undefined) {
@@ -432,17 +458,8 @@ export const freshCurrentResolverForScope = (
   });
   return Effect.all(
     {
+      ...owners.evaluation(requirements),
       authority,
-      pricingOwnerFinalFence:
-        'authority' in transaction
-          ? pricingCurrentDecisionPricingOwnerFinalFenceGatewayForScope(transaction, scope, compositionRevision)
-          : Effect.succeed(
-              pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead(transaction, scope, compositionRevision),
-            ),
-      source:
-        'authority' in transaction
-          ? currentPricingDecisionWholeEvaluationForScope(transaction, scope, compositionRevision, requirements)
-          : currentPricingDecisionWholeEvaluationPerRead(transaction, scope, compositionRevision, requirements),
     },
     { concurrency: 3 },
   ).pipe(
@@ -466,7 +483,7 @@ export const freshCurrentResolverForScope = (
   );
 };
 
-export const pricingPreparationTransaction =
+const pricingPreparationTransaction =
   (context: ActionServicePreparationContext): ReadOwnerTransaction =>
   (use) =>
     context.transaction(use).pipe(
@@ -483,17 +500,21 @@ export const pricingPreparationTransaction =
         ),
       ),
     );
-const makeQuotationResolver =
-  (
-    installation: FreshCurrentAuthorityInstallation,
-    externalValidation: PricingExternalOwnerEvidenceValidation['Service'],
-    crypto: SecureRandom.SecureRandom['Service'],
-  ) =>
-  (transaction: ScopedTransactionExecutor | ReadOwnerTransaction, scope: OperationalScope, revision: string) =>
-    freshCurrentResolverForScope(installation, manageQuotationRequirements, transaction, scope, revision).pipe(
-      Effect.provideService(PricingExternalOwnerEvidenceValidation, externalValidation),
-      Effect.provideService(SecureRandom.SecureRandom, crypto),
-    );
+
+export const freshCurrentOwnersForPreparation = (context: ActionServicePreparationContext): FreshCurrentOwners => {
+  const { compositionRevision, scope } = context;
+  const transaction = pricingPreparationTransaction(context);
+  return {
+    compositionRevision,
+    evaluation: (requirements) => ({
+      pricingOwnerFinalFence: Effect.succeed(
+        pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead(transaction, scope, compositionRevision),
+      ),
+      source: currentPricingDecisionWholeEvaluationPerRead(transaction, scope, compositionRevision, requirements),
+    }),
+    scope,
+  };
+};
 
 /** Production adapter: each preparation releases SQL before calling another owner. */
 export const manageQuotationFreshCurrentAuthorityLive = Layer.effect(
@@ -502,11 +523,14 @@ export const manageQuotationFreshCurrentAuthorityLive = Layer.effect(
     const crypto = yield* SecureRandom.SecureRandom;
     const externalValidation = yield* PricingExternalOwnerEvidenceValidation;
     const installation = yield* captureFreshCurrentAuthorityInstallation;
-    const resolve = makeQuotationResolver(installation, externalValidation, crypto);
+    const resolve = (owners: FreshCurrentOwners) =>
+      freshCurrentResolverForScope(installation, manageQuotationRequirements, owners).pipe(
+        Effect.provideService(PricingExternalOwnerEvidenceValidation, externalValidation),
+        Effect.provideService(SecureRandom.SecureRandom, crypto),
+      );
     return {
-      forPreparation: (context) =>
-        resolve(pricingPreparationTransaction(context), context.scope, context.compositionRevision),
-      forScope: resolve,
+      forPreparation: (context) => resolve(freshCurrentOwnersForPreparation(context)),
+      forScope: (transaction, scope, revision) => resolve(freshCurrentOwnersForScope(transaction, scope, revision)),
     } satisfies ManageQuotationFreshCurrentAuthorityService;
   }),
 );
