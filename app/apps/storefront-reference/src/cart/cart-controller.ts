@@ -185,13 +185,14 @@ export const useCartController = (): CartController => {
   const [transfer, setTransfer] = useState<TransferNotice>();
   // Bumped when the scope changes: what was asked in an earlier one is not shown in this one.
   const generation = useRef(0);
+  const openingCart = useRef<Fiber.Fiber<unknown> | undefined>(undefined);
   const display: Display = { generation, setPending, setState, setTransfer };
 
   const run = (operation: Effect.Effect<CartAnswer, CartFailure, CartPort>, context: FailureContext = {}) => {
     setPending(true);
     setCheckout(undefined);
     const previous = previousOf(state);
-    runtime.runFork(
+    openingCart.current = runtime.runFork(
       showing(display, generation.current, operation, previous === undefined ? context : { ...context, previous }),
     );
   };
@@ -220,7 +221,7 @@ export const useCartController = (): CartController => {
     setTransfer(undefined);
     setPending(true);
     setCheckout(undefined);
-    runtime.runFork(askTransfer(display, generation.current, decided, previousOf(state)));
+    openingCart.current = runtime.runFork(askTransfer(display, generation.current, decided, previousOf(state)));
   };
 
   /** Neither a new subject nor a signed-out guest inherits lines or pending answers from the previous scope. */
@@ -231,18 +232,25 @@ export const useCartController = (): CartController => {
     setState({ kind: 'LOADING' });
     setPending(true);
     setCheckout(undefined);
-    runtime.runFork(showing(display, generation.current, operation, {}));
+    // The port remembers units and terms before the screen sees an answer. Stop the old refresh before reading new ones.
+    const prior = openingCart.current;
+    const next = showing(display, generation.current, operation, {});
+    openingCart.current = runtime.runFork(
+      prior === undefined ? next : Fiber.interrupt(prior).pipe(Effect.andThen(next)),
+    );
   };
 
   // The Cart is opened once when the screen is, and its read is given up if the screen goes first.
   useEffect(() => {
     const opening: Display = { generation, setPending, setState, setTransfer };
     const asked = generation.current;
-    const fiber = runtime.runFork(
+    openingCart.current = runtime.runFork(
       showing(opening, asked, openCart, {}).pipe(Effect.andThen(askTransfer(opening, asked))),
     );
     return () => {
-      runtime.runFork(Fiber.interrupt(fiber));
+      if (openingCart.current !== undefined) {
+        runtime.runFork(Fiber.interrupt(openingCart.current));
+      }
     };
   }, [runtime]);
 

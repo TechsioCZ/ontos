@@ -28,11 +28,13 @@ const textOf = (body: HttpBody.HttpBody): string =>
     Match.orElse(() => ''),
   );
 
+type ScriptedAnswer = Response | Effect.Effect<Response>;
+
 export const sessionWorld = () => {
-  const queue: Response[] = [];
+  const queue: ScriptedAnswer[] = [];
   const seen: SeenCall[] = [];
   const client = HttpClient.make((request) =>
-    Effect.sync(() => {
+    Effect.gen(function* respond() {
       const { pathname } = new URL(request.url);
       seen.push({
         body: textOf(request.body),
@@ -47,13 +49,14 @@ export const sessionWorld = () => {
       if (rest.length > 0) {
         queue.splice(0, 1);
       }
-      return HttpClientResponse.fromWeb(request, answer?.clone() ?? new Response(null, { status: 599 }));
+      const response = Effect.isEffect(answer) ? yield* answer : answer;
+      return HttpClientResponse.fromWeb(request, response?.clone() ?? new Response(null, { status: 599 }));
     }),
   );
   const runtime = ManagedRuntime.make(Layer.succeed(HttpClient.HttpClient, client));
   return {
     /** Queues what the session route answers next. */
-    answer: (...answers: readonly Response[]) => {
+    answer: (...answers: readonly ScriptedAnswer[]) => {
       queue.push(...answers);
     },
     /** The scripted backend as an HTTP client layer, for a runtime of atoms. */

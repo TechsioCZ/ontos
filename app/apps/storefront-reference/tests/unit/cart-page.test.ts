@@ -17,9 +17,10 @@ import type { CartRuntime } from '../../src/cart/cart-runtime.ts';
 import { CartSelectionRequired } from '../../src/cart/cart-selection-required-error.ts';
 import type { CartLine, CartView } from '../../src/cart/cart-view.ts';
 import { CartWriteUncertain } from '../../src/cart/cart-write-uncertain-error.ts';
+import { portLayerOver } from '../support/cart-port-world.ts';
 import { czk, scriptedPort } from '../support/cart-screen-world.ts';
 import type { PortScript } from '../support/cart-screen-world.ts';
-import { sessionAnswer, sessionWorld } from '../support/session-world.ts';
+import { sessionAnswer, sessionWorld, TOKEN } from '../support/session-world.ts';
 
 const line = (extra: Partial<CartLine> = {}): CartLine => ({
   id: 'line-1',
@@ -44,6 +45,7 @@ const cartPage = (runtime: CartRuntime) =>
   createElement(CartRuntimeContext.Provider, { value: runtime }, createElement(CartPage, { language: 'cs' }));
 const show = (runtime: CartRuntime) => render(cartPage(runtime));
 const button = (name: RegExp | string) => screen.getByRole('button', { name });
+const quantity = () => screen.getByRole<HTMLInputElement>('spinbutton');
 const press = (name: RegExp | string) => Effect.promise(async () => await userEvent.click(button(name)));
 const settled = Effect.promise(
   async () => await waitFor(() => expect(screen.queryByText('Načítáme váš košík')).toBeNull()),
@@ -488,6 +490,62 @@ describe('the Cart page over a port', () => {
       expect(screen.queryByText('Pila')).toBeNull();
       expect(screen.getByText(empty)).toBeTruthy();
       expect(screen.queryByText(notice)).toBeNull();
+    }),
+  );
+
+  it.effect('edits the guest quantity after sign-out even if the kept account Cart answers last', () =>
+    Effect.gen(function* scenario() {
+      const session = sessionWorld();
+      session.answer(
+        sessionAnswer(200, { signedIn: true }),
+        sessionAnswer(200, { outcome: 'SIGNED_OUT', revoked: true }),
+      );
+      const guestCart = '0198c000-0000-7000-8000-0000000000d2';
+      const guestLine = '0198c000-0000-7000-8000-0000000000e2';
+      const unitId = '0198c000-0000-7000-8000-0000000000f3';
+      const read = (cartId: string, lineId: string, amount: string, revision: number) =>
+        sessionAnswer(200, {
+          cartId,
+          lines: [
+            {
+              lineId,
+              productId: '0198c000-0000-7000-8000-0000000000f1',
+              quantity: { amount, unitId },
+              variantId: '0198c000-0000-7000-8000-0000000000f2',
+            },
+          ],
+          readiness: { blockers: [], state: 'READY' },
+          revision,
+          state: 'OPEN_CART',
+        });
+      const account = read('0198c000-0000-7000-8000-0000000000d1', '0198c000-0000-7000-8000-0000000000e1', '3', 4);
+      const refresh = yield* Deferred.make<Response>();
+      const network = sessionWorld();
+      network.answer(
+        account,
+        sessionAnswer(200, { outcome: 'CHOICE_REQUIRED' }),
+        sessionAnswer(200, { outcome: 'KEPT_TARGET' }),
+        Deferred.await(refresh),
+        read(guestCart, guestLine, '2', 7),
+        sessionAnswer(200, { cartId: guestCart, outcome: 'UPDATED', revision: 8 }),
+        read(guestCart, guestLine, '5', 8),
+      );
+      render(session.inside(cartPage(ManagedRuntime.make(portLayerOver(network.layer, { token: TOKEN })))));
+      yield* eventually(() => expect(button('Ponechat košík na mém účtu')).toBeTruthy());
+      yield* press('Ponechat košík na mém účtu');
+      yield* eventually(() => expect(screen.getByText('Váš košík na účtu zůstal zachován.')).toBeTruthy());
+      expect(network.calls()[3]).toBe('GET /_bff/carts/current');
+      yield* press('Odhlásit');
+      yield* eventually(() => expect(quantity().value).toBe('2'));
+      yield* Deferred.succeed(refresh, account);
+      yield* Effect.promise(() => userEvent.clear(quantity()));
+      yield* Effect.promise(() => userEvent.type(quantity(), '5'));
+      yield* Effect.promise(() => userEvent.tab());
+      const patch = network.seen().find(({ method }) => method === 'PATCH');
+      expect(patch?.path).toBe(`/_bff/carts/current/lines/${guestLine}`);
+      expect(patch?.headers['if-match']).toBe('"7"');
+      expect(JSON.parse(patch?.body ?? '')).toEqual({ quantity: { amount: '5', unitId } });
+      yield* eventually(() => expect(quantity().value).toBe('5'));
     }),
   );
 
