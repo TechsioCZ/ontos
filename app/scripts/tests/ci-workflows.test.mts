@@ -63,6 +63,8 @@ const WORKSPACE_UNIT_JOB = 'workspace-unit';
 const SERVICE_INTEGRATION_JOB = 'service-integration';
 const OWNER_INTEGRATION_JOB = 'owner-integration';
 const BROWSER_INTEGRATION_JOB = 'browser-integration';
+const REPO_TYPECHECK_JOB = 'whole-repo-typecheck';
+const REPO_TYPECHECK_STEP = 'Check the entire graph against the planner base';
 const STATIC_CONTRACTS_JOB = 'static-contracts';
 const TOPOLOGY_PROOF_JOB = 'node-topology-proof';
 const WORKSPACE_GATE_JOB = 'workspace-gate';
@@ -420,6 +422,7 @@ const STOPPED_CHECKS = {
   'stop-red-queue-run-after-source-contracts': SOURCE_CONTRACTS_JOB,
   'stop-red-queue-run-after-static-contracts': STATIC_CONTRACTS_JOB,
   'stop-red-queue-run-after-tooling': WORKSPACE_GATE_JOB,
+  'stop-red-queue-run-after-typecheck': REPO_TYPECHECK_JOB,
 } as const satisfies Readonly<Record<string, string>>;
 const CancelWorkflowSchema = Schema.Struct({
   concurrency: Schema.Struct({ 'cancel-in-progress': Schema.String, group: Schema.String }),
@@ -805,7 +808,7 @@ const ComparisonBaseWorkflowSchema = Schema.Struct({
   ),
 });
 
-it('publishes the planner comparison base only to the Lean Core row, which fetches that commit alone', () => {
+it('uses the exact planner base for Lean Core and whole-repo typechecking', () => {
   const { jobs } = Schema.decodeUnknownSync(ComparisonBaseWorkflowSchema)(readGateWorkflow());
   expect(jobs[CI_PLAN_JOB]?.outputs?.['base']).toBe(expression('steps.changes.outputs.base'));
   const readers = Object.entries(jobs).flatMap(([job, { steps = [] }]) =>
@@ -814,7 +817,14 @@ it('publishes the planner comparison base only to the Lean Core row, which fetch
       .filter((step) => JSON.stringify(step).includes(COMPARISON_BASE_OUTPUT))
       .map((step) => `${job}: ${step.name ?? ''}`),
   );
-  expect(readers).toEqual([`${STATIC_CONTRACTS_JOB}: ${LEAN_CORE_STEP}`]);
+  expect(readers).toEqual([
+    `${STATIC_CONTRACTS_JOB}: ${LEAN_CORE_STEP}`,
+    `${REPO_TYPECHECK_JOB}: ${REPO_TYPECHECK_STEP}`,
+  ]);
+  const typecheck = jobs[REPO_TYPECHECK_JOB]?.steps?.find(({ name }) => name === REPO_TYPECHECK_STEP);
+  expect(typecheck?.env).toEqual({ COMPARISON_BASE: expression(COMPARISON_BASE_OUTPUT) });
+  expect(typecheck?.run).toContain('git fetch --quiet --no-tags --depth=1 origin "$COMPARISON_BASE"');
+  expect(typecheck?.run).toContain('pnpm typecheck:repo --base "$COMPARISON_BASE"');
   // The checkout every static check shares stays one commit deep and credential-free, and the job holds no
   // token: the row fetches its one comparison commit over the public remote.
   const staticContracts = jobs[STATIC_CONTRACTS_JOB];
@@ -1095,6 +1105,7 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
     WORKSPACE_UNIT_JOB,
     STATIC_CONTRACTS_JOB,
     FORMAT_AND_LINT_JOB,
+    REPO_TYPECHECK_JOB,
     SERVICE_INTEGRATION_JOB,
     BROWSER_INTEGRATION_JOB,
     OWNER_INTEGRATION_JOB,
@@ -1117,6 +1128,7 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
     return {
       [CI_PLAN_JOB]: { outputs, result: 'success' },
       [QUEUE_PROOF_JOB]: { outputs: proven === undefined ? {} : { proven }, result: proof },
+      [REPO_TYPECHECK_JOB]: { result: nothing ? 'skipped' : 'success' },
       [SOURCE_CONTRACTS_JOB]: { result: nothing ? 'skipped' : 'success' },
       [TOPOLOGY_PROOF_JOB]: { result: nothing ? 'skipped' : 'success' },
       ...Object.fromEntries(PLANNED_HELPERS.map(([helper]) => [helper, { result: nothing ? 'skipped' : 'success' }])),
@@ -1167,6 +1179,12 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
     inconsistent[CI_PLAN_JOB].outputs[output] = '[{}]';
     expect(passes(inconsistent), helper).toBe(false);
   }
+  for (const result of ['failure', 'cancelled', 'skipped']) {
+    expect(passes({ ...needs('full', passed), [REPO_TYPECHECK_JOB]: { result } })).toBe(false);
+  }
+  expect(
+    passes(Object.fromEntries(Object.entries(needs('full', passed)).filter(([job]) => job !== REPO_TYPECHECK_JOB))),
+  ).toBe(false);
   expect(passes({ ...needs('full', passed), [TOPOLOGY_PROOF_JOB]: { result: 'failure' } })).toBe(false);
   expect(passes({ ...needs('full', passed), [SOURCE_CONTRACTS_JOB]: { result: 'failure' } })).toBe(false);
   expect(passes({ ...needs('full', passed), [SOURCE_CONTRACTS_JOB]: { result: 'skipped' } })).toBe(false);
@@ -1530,7 +1548,12 @@ it('warms the caches on the image of every gate job that restores them', () => {
     (jobs[job]?.steps ?? []).some(({ uses }) => uses === INSTALL_APP_ACTION),
   );
   expect(sorted(restorers)).toEqual(
-    sorted([...PLANNED_MATRIX_JOBS.map(([job]) => job), SOURCE_CONTRACTS_JOB, STATIC_CONTRACTS_JOB]),
+    sorted([
+      ...PLANNED_MATRIX_JOBS.map(([job]) => job),
+      SOURCE_CONTRACTS_JOB,
+      STATIC_CONTRACTS_JOB,
+      REPO_TYPECHECK_JOB,
+    ]),
   );
   for (const job of restorers) {
     expect(jobs[job]?.['runs-on'], job).toBe(image);
@@ -1731,7 +1754,17 @@ it('keeps every check in the source, unit or format gates without repeating a to
   const typecheck = readGateCommandJobs()[FORMAT_AND_LINT_JOB].steps.find(
     ({ name }) => name === 'Typecheck the workspace',
   );
-  expect(typecheck?.env).toEqual({ ULTRAMODERN_TYPECHECK_BUILDERS: '1' });
+  expect(typecheck?.env).toBeUndefined();
+  const manifest = Schema.decodeUnknownSync(
+    Schema.fromJsonString(
+      Schema.Struct({
+        ultramodern: Schema.Struct({
+          typecheck: Schema.Struct({ builders: Schema.Number, checkers: Schema.Number, fast: Schema.Boolean }),
+        }),
+      }),
+    ),
+  )(readFileSync(new URL('../../package.json', import.meta.url), 'utf-8'));
+  expect(manifest.ultramodern.typecheck).toEqual({ builders: 2, checkers: 2, fast: true });
   const apiAndGeneration =
     readGateCommandJobs()[FORMAT_AND_LINT_JOB].steps.find(
       ({ name }) => name === 'Check OntOS APIs and generator behavior',
@@ -3072,6 +3105,8 @@ it('bounds a full pull request at 48 simultaneous jobs including Quality Audit',
 it('starts checks after planning and waits only for the artifacts each check reads', () => {
   const { jobs } = Schema.decodeUnknownSync(GatedJobsSchema)(readGateWorkflow());
   // The six gate IDs and their exact dependencies are checked with their plan conditions above.
+  expect(jobs[REPO_TYPECHECK_JOB]?.needs).toEqual([CI_PLAN_JOB]);
+  expect(jobs[REPO_TYPECHECK_JOB]?.if).toBe(jobs[FORMAT_AND_LINT_JOB]?.if);
   expect(jobs[SOURCE_CONTRACTS_JOB]?.needs).toEqual([CI_PLAN_JOB]);
   expect(jobs[SOURCE_CONTRACTS_JOB]?.if).toBe(jobs[WORKSPACE_GATE_JOB]?.if);
   expect(jobs[BROWSER_INTEGRATION_JOB]?.needs).toEqual([CI_PLAN_JOB]);

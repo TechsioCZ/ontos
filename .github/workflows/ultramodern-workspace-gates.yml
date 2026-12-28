@@ -184,6 +184,15 @@ jobs:
           fi
           echo 'Cancelled this red merge group run; Workspace gates reports it and the queue removes the entry.'
 
+  stop-red-queue-run-after-typecheck:
+    name: Stop this red merge queue run (Whole-repository Effect typecheck)
+    needs: [whole-repo-typecheck]
+    if: ${{ !cancelled() && needs.whole-repo-typecheck.result == 'failure' && github.event_name == 'merge_group' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: *stop-red-queue-run-permissions
+    steps: *stop-red-queue-run-steps
+
   stop-red-queue-run-after-tooling:
     name: Stop this red merge queue run (Repository Tooling Tests)
     needs: [workspace-gate]
@@ -269,7 +278,7 @@ jobs:
       integrationBuild: ${{ steps.selection.outputs.integrationBuild || steps.changes.outputs.integrationBuild }}
       integrationOwners: ${{ steps.selection.outputs.integrationOwners || steps.changes.outputs.integrationOwners }}
       integrationTopology: ${{ steps.selection.outputs.integrationTopology || steps.changes.outputs.integrationTopology }}
-      # The commit Lean Core Dependencies holds its baseline to: the plan's exact comparison base, else a push's
+      # The commit Lean Core and whole-repository typecheck compare against: the plan's exact comparison base, else a push's
       # event.before (behind the merge queue) or newest green push, and the first parent on schedule and
       # dispatch; empty when there is none.
       base: ${{ steps.changes.outputs.base }}
@@ -404,6 +413,26 @@ jobs:
         with:
           path: app/node_modules/.cache/tsgo
           key: ${{ steps.install.outputs.typescript-build-key }}
+
+      - &restore-repo-build
+        name: Restore the whole-repository build
+        id: repo-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/node_modules/.cache/tsgo-repo/focused
+          key: repo-tsrs-${{ runner.os }}-${{ hashFiles('app/.mise.toml', 'app/pnpm-lock.yaml', 'app/tsconfig.base.json', 'app/scripts/ci/typecheck-*.mts') }}-${{ github.sha }}
+          restore-keys: repo-tsrs-${{ runner.os }}-${{ hashFiles('app/.mise.toml', 'app/pnpm-lock.yaml', 'app/tsconfig.base.json', 'app/scripts/ci/typecheck-*.mts') }}-
+
+      - name: Warm the isolated whole-repository build
+        working-directory: app
+        run: mise exec -- pnpm typecheck:repo
+
+      - name: Save the whole-repository build for pull requests
+        if: steps.repo-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/node_modules/.cache/tsgo-repo/focused
+          key: ${{ steps.repo-build.outputs.cache-primary-key }}
 
       - name: Restore the Playwright Chromium build
         id: playwright-cache
@@ -733,6 +762,60 @@ jobs:
             if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.row == 'contracts' }}
             working-directory: app
             run: mise exec -- pnpm i18n:boundaries
+  # Keep the graph build off the lint runner. The existing release and project-specific checks still block.
+  whole-repo-typecheck:
+    name: Whole-repository Effect typecheck
+    needs: [ci-plan]
+    if: ${{ !cancelled() && needs.ci-plan.result == 'success' && fromJSON(needs.ci-plan.outputs.expected)['format-and-lint'] == 'success' }}
+    runs-on: *gate-image
+    timeout-minutes: 30
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+
+      - *restore-repo-build
+
+      - name: Check the entire graph against the planner base
+        id: measure
+        working-directory: app
+        env:
+          COMPARISON_BASE: ${{ needs.ci-plan.outputs.base }}
+        run: |
+          [[ "$COMPARISON_BASE" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Missing comparison base'; exit 1; }
+          git fetch --quiet --no-tags --depth=1 origin "$COMPARISON_BASE"
+          output=.codex/reports/typecheck-focused
+          mkdir -p "$output"
+          /usr/bin/time -f 'Wall: %e s · Maximum process RSS: %M KiB' -o "$output/metrics.txt" \
+            mise exec -- pnpm typecheck:repo --base "$COMPARISON_BASE"
+
+      - name: Publish typecheck measurements and coverage
+        if: ${{ always() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        working-directory: app
+        run: |
+          output=.codex/reports/typecheck-focused
+          cat "$output/summary.md" "$output/metrics.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload typecheck inventory and full diagnostics
+        if: ${{ always() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: typecheck-focused-${{ github.run_id }}-${{ github.run_attempt }}
+          path: app/.codex/reports/typecheck-focused/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
   # The pre-commit hook is the format and lint gate, run from the git root in read-only mode.
   # It can only prove that already-committed files are formatted and linted, and the same lefthook hook
   # proves that at commit time, so it runs over the run's changed files instead of the whole tree. The one
@@ -784,9 +867,6 @@ jobs:
         id: typecheck
         background: true
         working-directory: app
-        env:
-          # Leave room for the runner and Effect diagnostics while checking the complete workspace.
-          ULTRAMODERN_TYPECHECK_BUILDERS: '1'
         shell: bash
         run: |
           log=$(mktemp)
@@ -1798,6 +1878,7 @@ jobs:
         workspace-unit,
         static-contracts,
         format-and-lint,
+        whole-repo-typecheck,
         service-integration,
         browser-integration,
         owner-integration,
