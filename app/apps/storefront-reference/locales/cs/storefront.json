@@ -298,6 +298,7 @@
     "continue": "Pokračovat",
     "ready": "Košík je připraven k pokračování.",
     "reload": "Načíst košík znovu",
+    "refreshUnavailable": "Aktuální obsah košíku se nepodařilo načíst.",
     "pending": "Ukládáme změnu",
     "copyStatus": "PROPOSED: the wording of the Cart keys added for E29 #1975 (selectionRequired, subject, voucher, paymentTerm, repeatOrder, checkout, transfer, line.untitled, line.totalPlain, totals.verified, totals.totalGross/totalNet/totalFinal/taxNet/notVatPayer (the display modes of E29 #1975), blockers.*, changedElsewhere, priceTermsChanged (E29 #2000), intent.*, rejected.NOT_ACCEPTED, rejected.NOT_IN_ASSORTMENT (E29 #1946/#1952/#1997), rejected.VOUCHER_NOT_ACCEPTED, rejected.QUANTITY_NORMALIZATION_REQUIRED/QUANTITY_NOT_PERMITTED, cart.expired (E29 #1977), rejected.VOUCHER_BASIS_MISSING (E29 #1957, #1808) and product.addToCart.quantityNormalizationRequired/quantityNotPermitted (E29 #1949/#1950), voucher.codeHelp for the typed Voucher Code of #1957, product.addToCart incl. notPurchasable) awaits the product owner's approval.",
     "selectionRequired": "Máte více nákupních subjektů. Vyberte, za který nakupujete; nic se nevybírá za vás.",

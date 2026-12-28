@@ -105,6 +105,27 @@ const signedOut = async (page: Page) => {
 const isCartRead = (response: Response) =>
   /\/_bff\/carts\/current(?:\?|$)/u.test(response.url()) && response.request().method() === 'GET';
 
+const isTransfer = (response: Response) =>
+  new URL(response.url()).pathname === '/_bff/carts/current/transfer' && response.request().method() === 'POST';
+
+const transferAnswer = Schema.decodeUnknownResult(
+  Schema.fromJsonString(
+    Schema.Struct({
+      outcome: Schema.Literals(['TRANSFERRED', 'KEPT_TARGET', 'NOTHING_TO_TRANSFER', 'CHOICE_REQUIRED']),
+    }),
+  ),
+);
+
+/** Observe the decision before any subsequent navigation can trigger another transfer probe. */
+const expectDecision = async (page: Page, expected: 'KEPT_TARGET' | 'TRANSFERRED') => {
+  const response = await page.waitForResponse(isTransfer, SETTLE);
+  const decoded = transferAnswer(await response.text());
+  const outcome = Result.isSuccess(decoded) ? decoded.success.outcome : 'INVALID';
+  if (response.status() !== 200 || outcome !== expected) {
+    throw new Error(`expected transfer ${expected}, received ${String(response.status())} ${outcome}`);
+  }
+};
+
 /** Ends the session of the page the way a person does, so that the account keeps no session of a finished journey. */
 const endSession = async (page: Page) => {
   const read = page.waitForResponse(isCartRead, SETTLE).catch(() => null);
@@ -518,10 +539,7 @@ test('retail.guest-to-retail', async ({ browser }) => {
   const guestCart = await cartState(page);
   s.set('guestCart', guestCart.text);
   s.set('guestState', guestCart.state);
-  const transferAsked = page.waitForResponse(
-    (response) => response.url().includes('/_bff/carts/current/transfer'),
-    SETTLE,
-  );
+  const transferAsked = page.waitForResponse(isTransfer, SETTLE);
   const cartOpened = page.waitForResponse(isCartRead, SETTLE);
   await signIn(page, WHO, '/cart');
   await cartOpened;
@@ -529,18 +547,24 @@ test('retail.guest-to-retail', async ({ browser }) => {
   const title = page.getByText('Váš košík z doby před přihlášením');
   const useGuest = page.getByRole('button', { name: /Použít košík z doby před přihlášením/u });
   const keepRetail = page.getByRole('button', { name: /Ponechat košík na mém účtu/u });
-  await title.or(page.locator(BUSY_OVER).first()).first().waitFor(SETTLE);
+  const choice = nodeProcess.env['ONTOS_CART_SIGNIN_CHOICE'] ?? '';
+  const transferred = page.getByText('Košík z doby před přihlášením je nyní váš košík.', { exact: true });
+  await (choice === '' ? transferred : title).waitFor(SETTLE);
   s.set('afterSignIn', await screenText(page));
   s.set('choiceOffered', String((await useGuest.isVisible()) && (await keepRetail.isVisible())));
-  const choice = nodeProcess.env['ONTOS_CART_SIGNIN_CHOICE'] ?? '';
-  if (choice !== '' && (await useGuest.isVisible())) {
-    await (choice === 'guest' ? useGuest : keepRetail).click();
-    await page
-      .getByText(/Košík z doby před přihlášením je nyní váš košík|Váš košík na účtu zůstal zachován/u)
-      .first()
-      .waitFor(SETTLE);
+  if (choice !== '') {
+    const guest = choice === 'guest';
+    const kept = page.getByText('Váš košík na účtu zůstal zachován.', { exact: true });
+    await Promise.all([
+      expectDecision(page, guest ? 'TRANSFERRED' : 'KEPT_TARGET'),
+      (guest ? transferred : kept).waitFor(SETTLE),
+      (guest ? useGuest : keepRetail).click(),
+    ]);
     s.set('afterChoice', await screenText(page));
   }
+  // The notice acknowledges the write. Let the independent read finish before testing a fresh navigation.
+  await page.locator(BUSY_OVER).first().waitFor(SETTLE);
+  await expect(page.getByRole('spinbutton', QUANTITY).first()).toBeVisible();
   const final = await cartState(page);
   s.set('finalState', final.state);
   s.set('finalScreen', final.text);

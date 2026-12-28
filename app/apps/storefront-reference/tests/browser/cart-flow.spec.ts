@@ -601,6 +601,8 @@ test('two Carts that both hold content are named and the customer chooses from t
   await page.getByRole('button', { name: 'Použít košík z doby před přihlášením' }).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByText('Košík z doby před přihlášením je nyní váš košík.')).toBeVisible();
+  await expect(page.getByRole('region', { exact: true, name: 'Váš košík' })).toHaveAttribute('aria-busy', 'false');
+  await expect(page.getByRole('spinbutton')).toHaveCount(1);
   await expect(page.getByRole('heading', { name: 'Váš košík z doby před přihlášením' })).toHaveCount(0);
   const asks = world.transferCalls();
   expect(asks).toHaveLength(2);

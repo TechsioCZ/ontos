@@ -158,13 +158,15 @@ export interface PriceConfirmation {
   readonly proposed: Money;
 }
 
-/** A write the customer decided, with the key it carries: what a repeat has to send again. */
-export type PendingWrite =
+/** Edits whose port answers with the Cart, unlike a transfer which answers with a decision. */
+export type CartEdit =
   | { readonly change: QuantityChange; readonly kind: 'CHANGE_QUANTITY' }
   | { readonly choice: ChoiceChange; readonly kind: 'SET_CHOICE' }
   | { readonly confirmation: PriceConfirmation; readonly kind: 'CONFIRM_PRICE' }
-  | { readonly kind: 'REMOVE_LINE'; readonly removal: LineRemoval }
-  | { readonly kind: 'TRANSFER'; readonly transfer: TransferDecision };
+  | { readonly kind: 'REMOVE_LINE'; readonly removal: LineRemoval };
+
+/** A write the customer decided, with the key it carries: what a repeat has to send again. */
+export type PendingWrite = CartEdit | { readonly kind: 'TRANSFER'; readonly transfer: TransferDecision };
 
 /**
  * Everything the Cart screen asks of the application. One method is one intent and one public request (ADR-0041): none
@@ -283,6 +285,7 @@ export type CartProblem =
   /** The Cart changed elsewhere and was read again: what the customer meant to do was not done and stays visible. */
   | { readonly intent: ConflictIntent; readonly kind: 'CHANGED_ELSEWHERE' }
   | { readonly current?: CartView; readonly kind: 'CONFLICT'; readonly priceTerms?: true }
+  | { readonly kind: 'REFRESH_UNAVAILABLE' }
   | { readonly kind: 'REJECTED'; readonly lineId?: string; readonly reason: RejectionReason }
   | { readonly kind: 'SELECTION_REQUIRED' }
   | { readonly capability: OwnerCapability; readonly kind: 'UNAVAILABLE' }
@@ -341,6 +344,8 @@ export const screenOfAnswer = (answer: CartAnswer): CartScreenState => {
 
 /** What the screen showed when an operation failed, and what the operation was. */
 export interface FailureContext {
+  /** The transfer already answered. Only the read of the resulting Cart can be repeated. */
+  readonly afterTransfer?: true;
   /** The row a rejected change concerned. */
   readonly lineId?: string;
   readonly previous?: { readonly freshness: Freshness; readonly view: CartView };
@@ -386,6 +391,9 @@ export const screenOfFailure = (failure: CartFailure, context: FailureContext = 
       : { kind: 'FORBIDDEN' };
   }
   const problem = found.value;
+  if (context.afterTransfer === true && problem.kind === 'UNAVAILABLE' && problem.capability === 'CART') {
+    return { kind: 'PROBLEM', problem: { kind: 'REFRESH_UNAVAILABLE' } };
+  }
   const { previous } = context;
   if (previous === undefined || previous.view.lines.length === 0) {
     return { kind: 'PROBLEM', problem };
@@ -398,8 +406,8 @@ export const screenOfFailure = (failure: CartFailure, context: FailureContext = 
   };
 };
 
-/** Runs a write as it was decided; a repeat of the same `PendingWrite` sends the same operation key. */
-export const performWrite = Effect.fn('CartModel.performWrite')(function* performing(write: PendingWrite) {
+/** Runs an edit as it was decided; a repeat sends the same operation key. */
+export const performWrite = Effect.fn('CartModel.performWrite')(function* performing(write: CartEdit) {
   const port = yield* CartPort;
   return yield* Match.value(write).pipe(
     Match.discriminatorsExhaustive('kind')({
@@ -407,8 +415,6 @@ export const performWrite = Effect.fn('CartModel.performWrite')(function* perfor
       CONFIRM_PRICE: ({ confirmation }) => port.confirmPrice(confirmation),
       REMOVE_LINE: ({ removal }) => port.removeLine(removal),
       SET_CHOICE: ({ choice }) => port.setChoice(choice),
-      // The customer's decision is one request; the Cart it leaves is read as a request of its own.
-      TRANSFER: ({ transfer }) => port.transfer(transfer).pipe(Effect.andThen(port.open())),
     }),
   );
 });

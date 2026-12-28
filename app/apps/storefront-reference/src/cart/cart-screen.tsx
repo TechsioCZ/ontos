@@ -360,6 +360,14 @@ const ProblemView = ({
           </Button>
         </>
       ),
+      REFRESH_UNAVAILABLE: () => (
+        <>
+          <Notice status="error">{words.refreshUnavailable}</Notice>
+          <Button disabled={pending} onClick={actions.handleReload} type="button">
+            {words.reload}
+          </Button>
+        </>
+      ),
       // A refusal tied to a row is said on that row; a refusal of a first add has no row and is said here.
       REJECTED: ({ lineId, reason }) =>
         lineId === undefined ? <Notice status="error">{words.rejected[reason]}</Notice> : null,

@@ -1,11 +1,12 @@
 // @rstest-environment happy-dom
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Effect } from 'effect';
+import { Deferred, Effect, Layer, ManagedRuntime } from 'effect';
 import { afterEach, describe, expect, it } from 'effect-rstest';
 import { createElement } from 'react';
 
 import { CartAccessDenied } from '../../src/cart/cart-access-denied-error.ts';
+import { CartPort, missingCartPort } from '../../src/cart/cart-model.ts';
 import type { CartAnswer } from '../../src/cart/cart-model.ts';
 import { CartOwnerUnavailable } from '../../src/cart/cart-owner-unavailable-error.ts';
 import { CartPage } from '../../src/cart/cart-page.tsx';
@@ -405,6 +406,60 @@ describe('the Cart page over a port', () => {
         expect(OPENS(calls)).toHaveLength(2);
         expect(screen.queryByRole('button', { name: 'Ponechat košík na mém účtu' })).toBeNull();
       }),
+  );
+
+  it.effect('acknowledges a transfer before the new Cart loads and retries only the read if it fails', () =>
+    Effect.gen(function* scenario() {
+      const refresh = yield* Deferred.make<CartAnswer, CartOwnerUnavailable>();
+      const calls = { open: 0, transfer: 0 };
+      const port: (typeof CartPort)['Service'] = {
+        ...missingCartPort,
+        open: () => {
+          calls.open += 1;
+          if (calls.open === 2) {
+            return Deferred.await(refresh);
+          }
+          return Effect.succeed(calls.open === 1 ? cart() : cart({ lines: [line({ title: 'Pila' })], revision: '8' }));
+        },
+        transfer: ({ choice }) => {
+          calls.transfer += 1;
+          return Effect.succeed({ outcome: choice === undefined ? 'CHOICE_REQUIRED' : 'TRANSFERRED' });
+        },
+      };
+      show(ManagedRuntime.make(Layer.succeed(CartPort, port)));
+      yield* eventually(() => expect(button('Použít košík z doby před přihlášením')).toBeTruthy());
+      yield* press('Použít košík z doby před přihlášením');
+      const notice = 'Košík z doby před přihlášením je nyní váš košík.';
+      yield* eventually(() => expect(screen.getByText(notice)).toBeTruthy());
+      expect(calls).toEqual({ open: 2, transfer: 2 });
+      expect(screen.queryByText('Kladivo')).toBeNull();
+      expect(screen.getByRole('region', { busy: true, name: 'Váš košík' })).toBeTruthy();
+      yield* Deferred.fail(refresh, new CartOwnerUnavailable({ capability: 'CART' }));
+      yield* eventually(() => expect(button('Načíst košík znovu')).toBeTruthy());
+      expect(screen.getByText(notice)).toBeTruthy();
+      expect(screen.getByText('Aktuální obsah košíku se nepodařilo načíst.')).toBeTruthy();
+      expect(screen.queryByText(/Nic se nezměnilo/u)).toBeNull();
+      expect(screen.queryByRole('button', { name: CONTINUE })).toBeNull();
+      expect(screen.queryByText('Zopakovat změnu')).toBeNull();
+      yield* press('Načíst košík znovu');
+      yield* eventually(() => expect(screen.getByText('Pila')).toBeTruthy());
+      expect(calls).toEqual({ open: 3, transfer: 2 });
+    }),
+  );
+
+  it.effect('does not claim the requested transfer succeeded when the owner had nothing to move', () =>
+    Effect.gen(function* scenario() {
+      pageOver({
+        open: () => cart(),
+        transfer: (call) => ({ outcome: call === 1 ? 'CHOICE_REQUIRED' : 'NOTHING_TO_TRANSFER' }),
+      });
+      yield* eventually(() => expect(button('Použít košík z doby před přihlášením')).toBeTruthy());
+      yield* press('Použít košík z doby před přihlášením');
+      yield* eventually(() => expect(screen.getByRole('region', { busy: false, name: 'Váš košík' })).toBeTruthy());
+      expect(screen.queryByText('Váš košík z doby před přihlášením')).toBeNull();
+      expect(screen.queryByText('Košík z doby před přihlášením je nyní váš košík.')).toBeNull();
+      expect(screen.queryByText('Váš košík na účtu zůstal zachován.')).toBeNull();
+    }),
   );
 
   it.effect(
