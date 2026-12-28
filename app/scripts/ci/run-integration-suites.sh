@@ -42,9 +42,11 @@ if [[ "${1:-}" == --task ]]; then
   export ONTOS_INTEGRATION_EVENTS=''
   report_failure() {
     local code=$? file event detail
+    local -a matrices=(scripts/ci-matrices.json)
+    if [[ -n "${CI_MATRICES_OVERLAY:-}" ]]; then matrices+=("$CI_MATRICES_OVERLAY"); fi
     set +e
     if [[ "$code" != 0 && -n "${INTEGRATION_FAILURES:-}" && "$task" =~ ^[a-z0-9./:#-]+$ ]] &&
-      jq -e --arg task "$task" 'any(.integration[].tasks[]?; . == $task)' scripts/ci-matrices.json >/dev/null; then
+      jq -se --arg task "$task" 'any(.[].integration[]?.tasks[]?; . == $task)' "${matrices[@]}" >/dev/null; then
       if [[ -s "$ONTOS_INTEGRATION_EVENTS" ]]; then
         phase=test
         while IFS= read -r event; do
@@ -109,6 +111,16 @@ party_migrations=(
   tests/integration/official-identifier-original-input-migration.test.ts
   tests/integration/verification-removal-migration.test.ts
 )
+# The three Guest pricing journeys alone took 520 s before the Lines worlds started in the same 720 s
+# shard. Keep these long, independently composed files out of the hash draw and under the same supervisor.
+cart_worlds=(
+  cart-price-confirmation-guest
+  cart-pricing-journeys-guest
+  cart-pricing-journeys-lines
+  cart-resilience-owner-faults
+  commerce-storefront-cart-browser
+  commerce-storefront-cart-signin-browser
+)
 excluding() {
   excluded=()
   for file in "$@"; do excluded+=(--exclude "$file"); done
@@ -118,6 +130,13 @@ if [[ "${1:-}" == --execute ]]; then
   task="${2:?}"
   set --
   if [[ -n "${ONTOS_INTEGRATION_EVENTS:-}" ]]; then set -- --config "$PWD/scripts/ci/gate.mts"; fi
+  for world in "${cart_worlds[@]}"; do
+    if [[ "$task" == "whole:shell-$world" ]]; then
+      exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
+        mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
+        "tests/integration/$world.test.ts" --pool.maxWorkers 1 "$@"
+    fi
+  done
   case "$task" in
     whole:party-worker)
       exec mise exec -- pnpm --filter ./verticals/party-registry run test:integration:worker-cycle --pool.maxWorkers 1 "$@" ;;
@@ -249,10 +268,13 @@ if [[ "${1:-}" == --execute ]]; then
   fi
   # The storefront acceptance and Current Price worlds run as their own whole: tasks, never inside a Shell shard.
   if [[ "$task" == ./apps/shell-super-app#* ]]; then
+    excluded=()
+    for world in "${cart_worlds[@]}"; do excluded+=(--exclude "tests/integration/$world.test.ts"); done
     # The command line replaces rstest.config.ts's exclude list, so the config's operator and replay files are repeated here.
     # The five commerce-storefront invitation, payment-terms and consent files: demo trunk only: the Shell refuses to relay a signed-in storefront customer between modules (subject_authentication_unavailable); put back by the repair "D26 trunk repair R" (#1599)
     exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
       mise exec -- pnpm --filter "${task%#*}" run test:integration --pool.maxWorkers 1 --shard "${task##*#}" \
+      "${excluded[@]}" \
       --exclude tests/integration/channel-publication-sitemap.test.ts \
       --exclude tests/integration/storefront-e0-acceptance.test.ts \
       --exclude tests/integration/commerce-storefront-price.test.ts \

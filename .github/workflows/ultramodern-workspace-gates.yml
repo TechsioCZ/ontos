@@ -1195,10 +1195,10 @@ jobs:
 
       # The Chromium build is pinned by the Playwright version in the lockfile; its system libraries are not cached.
       # main's cache warmer saves it for main's lockfile; the demo trunk saves its own below, from its one browser row.
-      # Shell integration shards also launch Chromium for their Cart journeys.
+      # Numbered Shell shards and standalone Cart browser worlds also launch Chromium.
       - name: Restore the Playwright Chromium build
         id: playwright-cache
-        if: matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#')
+        if: &requires-chromium matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#') || contains(toJSON(matrix.tasks), 'whole:shell-commerce-storefront-cart-')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
@@ -1208,7 +1208,7 @@ jobs:
       # packages are cached by image OS and Playwright version, as in stage delivery. apt validates against its index.
       - name: Name the Chromium system-library package cache
         id: chromium-debs
-        if: matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#')
+        if: *requires-chromium
         working-directory: app
         run: |
           version="$(mise exec -- pnpm --filter @app/shell-super-app exec playwright --version)"
@@ -1216,7 +1216,7 @@ jobs:
 
       - name: Restore the Chromium system-library packages
         id: chromium-debs-cache
-        if: matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#')
+        if: *requires-chromium
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/playwright-apt-debs
@@ -1227,7 +1227,7 @@ jobs:
       - name: Install Chromium and its runtime dependencies
         id: chromium-install
         background: true
-        if: matrix.suite == 'browser' || contains(toJSON(matrix.tasks), './apps/shell-super-app#')
+        if: *requires-chromium
         timeout-minutes: 10
         working-directory: app
         env:

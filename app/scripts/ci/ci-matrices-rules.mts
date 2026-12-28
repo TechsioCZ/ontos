@@ -9,6 +9,16 @@
 export const taskDirectory = (task: string) =>
   /^\.\/(?<directory>[a-z0-9-]+(?:\/[a-z0-9-]+)*)(?:#\d+\/\d+)?$/u.exec(task)?.groups?.['directory'];
 
+/** File stems for the long Cart worlds run separately from Shell's numbered shards. */
+export const SHELL_CART_WORLDS = [
+  'cart-price-confirmation-guest',
+  'cart-pricing-journeys-guest',
+  'cart-pricing-journeys-lines',
+  'cart-resilience-owner-faults',
+  'commerce-storefront-cart-browser',
+  'commerce-storefront-cart-signin-browser',
+] as const;
+
 /** Each whole proof scripts/ci/run-integration-suites.sh knows, by its task name after `whole:`. */
 const WHOLE_TASKS = new Set([
   'organization',
@@ -20,6 +30,7 @@ const WHOLE_TASKS = new Set([
   'privacy-recovery',
   'pricing',
   'shell-agent-entities-replay',
+  ...SHELL_CART_WORLDS.map((world) => `shell-${world}`),
   'shell-hosted-native',
   'reviewed-people-apply',
   'storefront-acceptance',

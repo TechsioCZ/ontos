@@ -151,7 +151,8 @@
         "root:4/56",
         "./packages/email-dispatch",
         "root:35/56",
-        "./apps/shell-super-app#36/44"
+        "./apps/shell-super-app#36/44",
+        "./apps/shell-super-app#38/44"
       ]
     },
     {
@@ -177,7 +178,10 @@
         "./verticals/tax#1/4",
         "root:48/56",
         "./verticals/legal-agreements",
-        "./apps/shell-super-app#37/44"
+        "./apps/shell-super-app#37/44",
+        "./apps/shell-super-app#26/44",
+        "./apps/shell-super-app#13/44",
+        "./apps/shell-super-app#18/44"
       ]
     },
     {
@@ -229,7 +233,6 @@
         "./verticals/commerce-customer-context#9/56",
         "./verticals/commerce-customer-context#28/56",
         "./apps/shell-super-app#31/44",
-        "./apps/shell-super-app#26/44",
         "root:32/56",
         "./verticals/symmy-integration#1/4",
         "whole:customer-context-migrations",
@@ -253,14 +256,12 @@
         "whole:shell-agent-entities-replay",
         "./apps/shell-super-app#29/44",
         "root:54/56",
-        "./apps/shell-super-app#28/44",
         "./verticals/party-registry#1/4",
         "./verticals/commerce-customer-context#13/56",
         "root:34/56",
         "./verticals/privacy#8/8",
         "root:22/56",
         "root:23/56",
-        "./apps/shell-super-app#4/44",
         "./verticals/commerce-customer-context#31/56",
         "./verticals/crm",
         "./verticals/privacy#4/8",
@@ -293,7 +294,8 @@
         "root:20/56",
         "whole:stage-recovery",
         "root:49/56",
-        "./apps/shell-super-app#40/44"
+        "./apps/shell-super-app#40/44",
+        "./apps/shell-super-app#27/44"
       ]
     },
     {
@@ -310,7 +312,6 @@
         "root:9/56",
         "root:10/56",
         "./apps/shell-super-app#33/44",
-        "./apps/shell-super-app#19/44",
         "./verticals/symmy-integration#3/4",
         "./verticals/privacy#2/8",
         "./verticals/commerce-customer-context#12/56",
@@ -318,7 +319,7 @@
         "./verticals/payment-term-catalog#1/3",
         "root:21/56",
         "./verticals/price-group-catalog#2/4",
-        "./apps/shell-super-app#41/44"
+        "./apps/shell-super-app#21/44"
       ]
     },
     {
@@ -327,7 +328,10 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "root:46/56"
+        "root:46/56",
+        "whole:shell-commerce-storefront-cart-signin-browser",
+        "./apps/shell-super-app#41/44",
+        "./apps/shell-super-app#23/44"
       ]
     },
     {
@@ -352,7 +356,9 @@
         "./verticals/tax#2/4",
         "./verticals/sales-pipeline",
         "./verticals/payment-term-catalog#3/3",
-        "./apps/shell-super-app#42/44"
+        "./apps/shell-super-app#42/44",
+        "./apps/shell-super-app#1/44",
+        "./apps/shell-super-app#14/44"
       ]
     },
     {
@@ -368,7 +374,6 @@
         "./verticals/commerce-customer-context#50/56",
         "./packages/core-runtime#1/8",
         "root:38/56",
-        "./apps/shell-super-app#21/44",
         "./verticals/finance-billing",
         "./verticals/payment#2/4",
         "whole:pricing",
@@ -378,7 +383,9 @@
         "./verticals/commerce-customer-context#33/56",
         "./verticals/payment-term-catalog#2/3",
         "root:43/56",
-        "./apps/shell-super-app#43/44"
+        "./apps/shell-super-app#43/44",
+        "./apps/shell-super-app#28/44",
+        "./apps/shell-super-app#4/44"
       ]
     },
     {
@@ -388,8 +395,6 @@
       "lanes": 2,
       "tasks": [
         "whole:storefront-sitemap",
-        "./apps/shell-super-app#27/44",
-        "./apps/shell-super-app#7/44",
         "./verticals/commerce-customer-context#49/56",
         "./verticals/commerce-customer-context#3/56",
         "./packages/core-runtime#3/8",
@@ -419,7 +424,6 @@
         "root:13/56",
         "root:14/56",
         "./apps/shell-super-app#34/44",
-        "./apps/shell-super-app#13/44",
         "root:24/56",
         "./verticals/pricing#2/4",
         "root:28/56",
@@ -432,11 +436,11 @@
         "root:12/56",
         "./verticals/commerce-customer-context#39/56",
         "./verticals/commerce-customer-context#17/56",
-        "./apps/shell-super-app#18/44",
         "root:29/56",
         "./verticals/commerce-customer-context#53/56",
         "./verticals/commerce-customer-context#46/56",
-        "./verticals/projects#1/1"
+        "./verticals/projects#1/1",
+        "./apps/shell-super-app#7/44"
       ]
     },
     {
@@ -452,8 +456,6 @@
         "./verticals/commerce-customer-context#25/56",
         "./packages/core-runtime#8/8",
         "./verticals/privacy#1/8",
-        "./apps/shell-super-app#23/44",
-        "./apps/shell-super-app#38/44",
         "./verticals/commerce-customer-context#5/56",
         "./verticals/commerce-customer-context#21/56",
         "root:7/56",
@@ -464,7 +466,8 @@
         "root:36/56",
         "./verticals/commerce-customer-context#55/56",
         "./verticals/price-group-catalog#1/4",
-        "./verticals/sales-insights"
+        "./verticals/sales-insights",
+        "whole:shell-commerce-storefront-cart-browser"
       ],
       "proof-packages": [
         "@app/shell-super-app",
@@ -489,7 +492,6 @@
         "./verticals/catalog#3/4",
         "./apps/shell-super-app#10/44",
         "./packages/core-runtime#4/8",
-        "./apps/shell-super-app#14/44",
         "./verticals/payment#3/4",
         "./apps/shell-super-app#2/44",
         "./verticals/commerce-customer-context#35/56",
@@ -500,7 +502,8 @@
         "./verticals/assortment#1/4",
         "./verticals/price-group-catalog#4/4",
         "./verticals/price-group-catalog#3/4",
-        "./verticals/tagging"
+        "./verticals/tagging",
+        "./apps/shell-super-app#19/44"
       ]
     },
     {
@@ -511,7 +514,6 @@
       "tasks": [
         "./apps/shell-super-app#35/44",
         "./apps/shell-super-app#16/44",
-        "./apps/shell-super-app#1/44",
         "./packages/core-runtime#6/8",
         "whole:organization",
         "./verticals/party-registry#4/4",

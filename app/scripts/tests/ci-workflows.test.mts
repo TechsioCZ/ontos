@@ -19,7 +19,7 @@ import { Array as EffectArray, Config, Effect, Order, Result, Schema } from 'eff
 import { expect, it } from 'effect-rstest';
 import { parse } from 'yaml';
 
-import { taskDirectory } from '../ci/ci-matrices-rules.mts';
+import { SHELL_CART_WORLDS, taskDirectory } from '../ci/ci-matrices-rules.mts';
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
 import {
   allowsNativeScriptImport,
@@ -919,6 +919,7 @@ const WHOLE_FILES = {
     'apps/shell-super-app/tests/integration/agent-entities-replay-authority.test.ts',
     'apps/shell-super-app/tests/integration/agent-entities-replay-targets.test.ts',
     'apps/shell-super-app/tests/integration/agent-entities-replay-withdrawal.test.ts',
+    ...SHELL_CART_WORLDS.map((world) => `apps/shell-super-app/tests/integration/${world}.test.ts`),
     'apps/shell-super-app/tests/integration/reviewed-people-apply.test.ts',
     'apps/shell-super-app/tests/integration/server-owner-relay-native.test.ts',
     'apps/shell-super-app/tests/integration/crm-party-intake-workload-native.test.ts',
@@ -1004,6 +1005,7 @@ const WHOLE_PROOFS = [
   'whole:storefront-sitemap',
   'whole:party-worker',
   'whole:shell-agent-entities-replay',
+  ...SHELL_CART_WORLDS.map((world) => `whole:shell-${world}`),
   'whole:shell-hosted-native',
   'whole:reviewed-people-apply',
 ];

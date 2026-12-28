@@ -35,6 +35,14 @@ const read = (file: string) => readFileSync(path.join(app, file), 'utf-8');
 const packageManifest = 'package.json';
 const matrixFile = 'scripts/ci-matrices.json';
 const shellShardPrefix = './apps/shell-super-app#';
+const cartWorlds = [
+  'cart-price-confirmation-guest',
+  'cart-pricing-journeys-guest',
+  'cart-pricing-journeys-lines',
+  'cart-resilience-owner-faults',
+  'commerce-storefront-cart-browser',
+  'commerce-storefront-cart-signin-browser',
+].map((name) => ({ file: `tests/integration/${name}.test.ts`, task: `whole:shell-${name}` }));
 const integrationExecutorFile = 'scripts/ci/run-integration-suites.sh';
 const poolMaxWorkersOption = '--pool.maxWorkers';
 const workflowFile = '../.github/workflows/ultramodern-workspace-gates.yml';
@@ -574,6 +582,7 @@ exec "$@"`,
       }
       if (
         task.startsWith(shellShardPrefix) ||
+        cartWorlds.some((world) => world.task === task) ||
         task === 'whole:shell-agent-entities-replay' ||
         task === 'whole:reviewed-people-apply'
       ) {
@@ -2199,23 +2208,42 @@ it('separates the Shell replay files into one bounded whole task, outside every 
   }
 });
 
-it('selects the reviewed role file exactly once outside all numbered Shell shards', () => {
-  const task = 'whole:reviewed-people-apply';
-  const file = 'tests/integration/reviewed-people-apply.test.ts';
-  const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile)));
+it('runs each long Cart world and the reviewed role file exactly once outside the numbered Shell shards', () => {
+  const workflow = Schema.decodeUnknownSync(WorkflowSchema)(parse(read(workflowFile)));
+  const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile), read(workflow.env.CI_MATRICES_OVERLAY)));
   const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
-  expect(tasks.filter((candidate) => candidate === task)).toEqual([task]);
+  const separate = [
+    { file: 'tests/integration/reviewed-people-apply.test.ts', task: 'whole:reviewed-people-apply' },
+    ...cartWorlds,
+  ];
   const shards = tasks.filter((candidate) => candidate.startsWith(shellShardPrefix));
   expect(shards.length).toBeGreaterThan(0);
   expect(shards.toSorted()).toEqual(
     Array.from({ length: shards.length }, (_, index) => `${shellShardPrefix}${index + 1}/${shards.length}`).toSorted(),
   );
-  const [whole, ...ordinary] = integrationCommands(read(integrationExecutorFile), [task, ...shards]);
-  expect(whole).toContain('test:integration');
-  expect(whole).toContain(file);
-  expect(whole).not.toContain('--shard');
-  for (const runner of ordinary) {
-    expect(runner.some((token, index) => token === '--exclude' && runner[index + 1] === file)).toBe(true);
+  const ordinary = integrationCommands(read(integrationExecutorFile), shards);
+  for (const { file, task } of separate) {
+    expect(
+      tasks.filter((candidate) => candidate === task),
+      task,
+    ).toEqual([task]);
+    const [whole] = integrationCommands(read(integrationExecutorFile), [task]);
+    expect(whole).toEqual([
+      'pnpm',
+      '--filter',
+      `./${cartRoot}`,
+      'run',
+      'test:integration',
+      file,
+      poolMaxWorkersOption,
+      '1',
+    ]);
+    for (const runner of ordinary) {
+      expect(
+        runner.some((token, index) => token === '--exclude' && runner[index + 1] === file),
+        file,
+      ).toBe(true);
+    }
   }
 });
 

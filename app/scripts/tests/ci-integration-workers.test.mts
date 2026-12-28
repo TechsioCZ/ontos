@@ -570,17 +570,28 @@ it('launches package and root suites with the assigned lane and propagates failu
     expect(existsSync(output)).toBe(false);
     const failures = path.join(directory, 'failures');
     const privacyShard = './verticals/privacy#2/8';
-    const runLane = (task: string, status: string) =>
+    const runLane = (task: string, status: string, overlay = '') =>
       spawnSync('/bin/bash', [script, '--task', task], {
         cwd: path.resolve(path.dirname(script), '../..'),
-        env: { ...launchEnvironment, INTEGRATION_FAILURES: failures, LAUNCH_STATUS: status },
+        env: {
+          ...launchEnvironment,
+          CI_MATRICES_OVERLAY: overlay,
+          INTEGRATION_FAILURES: failures,
+          LAUNCH_STATUS: status,
+        },
       }).status;
+    const overlayTask = './verticals/workforce';
     expect(runLane(privacyShard, '0')).toBe(0);
     expect(runLane('./verticals/not-in-matrix', '9')).toBe(9);
+    expect(runLane(overlayTask, '9')).toBe(9);
     expect(existsSync(failures)).toBe(false);
     expect(runLane(privacyShard, '9')).toBe(9);
+    expect(runLane(overlayTask, '9', 'scripts/ci-matrices.demo.json')).toBe(9);
     const lane = { slot: '2', task: privacyShard };
-    expect(records(failures).map(fields)).toEqual([{ ...lane, phase: 'execute', status: '9' }]);
+    expect(records(failures).map(fields)).toEqual([
+      { ...lane, phase: 'execute', status: '9' },
+      { ...lane, phase: 'execute', status: '9', task: overlayTask },
+    ]);
     const app = path.resolve(path.dirname(script), '../..');
     const tracked = 'verticals/privacy/tests/integration/privacy-composition-drain.test.ts';
     writeFileSync(

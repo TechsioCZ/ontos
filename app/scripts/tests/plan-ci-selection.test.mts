@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { knownTask, taskDirectory } from '../ci/ci-matrices-rules.mts';
+import { knownTask, SHELL_CART_WORLDS, taskDirectory } from '../ci/ci-matrices-rules.mts';
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
 import type { CiWorkspacePackage } from '../plan-ci-checks.mts';
 import { planCiChecks } from '../plan-ci-checks.mts';
@@ -333,6 +333,7 @@ it('selects the whole Shell replay exactly once whenever Shell is affected, and 
 
 it('selects each Shell storefront whole task exactly once whenever Shell is affected, and never otherwise', () => {
   const storefrontTasks = [
+    ...SHELL_CART_WORLDS.map((world) => `whole:shell-${world}`),
     'whole:storefront-acceptance',
     'whole:storefront-price-markets',
     'whole:storefront-price-availability',
@@ -348,6 +349,7 @@ it('selects each Shell storefront whole task exactly once whenever Shell is affe
   for (const changedPath of [
     'app/apps/shell-super-app/tests/integration/storefront-e0-acceptance.test.ts',
     'app/apps/shell-super-app/tests/integration/commerce-storefront-price.test.ts',
+    'app/apps/shell-super-app/tests/integration/cart-pricing-journeys-lines.test.ts',
     'app/apps/shell-super-app/src/internal.ts',
   ]) {
     const selected = ownerTasks(plan(changedPath).integration);

@@ -3,7 +3,15 @@
  * and only erasable types, so the plan job runs it on the hosted runner's Node before anything is installed
  * (scripts/plan-ci-without-install.sh reads the files and writes the outputs).
  */
-import { CI_TEXT, CI_TEXTS, knownTask, optionalField, requiredField, taskDirectory } from './ci/ci-matrices-rules.mts';
+import {
+  CI_TEXT,
+  CI_TEXTS,
+  knownTask,
+  optionalField,
+  requiredField,
+  SHELL_CART_WORLDS,
+  taskDirectory,
+} from './ci/ci-matrices-rules.mts';
 import type {
   CiAuthoredFields,
   CiAuthoredValue,
@@ -378,6 +386,7 @@ const packageWholeTasks = new Map([
   ['whole:privacy', 'verticals/privacy'],
   ['whole:privacy-recovery', 'verticals/privacy'],
   ['whole:shell-agent-entities-replay', shellDirectory],
+  ...SHELL_CART_WORLDS.map((world) => [`whole:shell-${world}`, shellDirectory] as const),
   ['whole:shell-hosted-native', shellDirectory],
   ['whole:reviewed-people-apply', shellDirectory],
   ['whole:storefront-acceptance', shellDirectory],

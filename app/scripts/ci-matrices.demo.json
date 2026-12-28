@@ -144,7 +144,8 @@
       "lanes": 2,
       "tasks": [
         "./verticals/work-tasks",
-        "./verticals/workforce"
+        "./verticals/workforce",
+        "whole:shell-cart-resilience-owner-faults"
       ]
     },
     {
@@ -153,7 +154,9 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./verticals/property-portfolio"
+        "./verticals/property-portfolio",
+        "whole:shell-cart-pricing-journeys-lines",
+        "whole:shell-cart-price-confirmation-guest"
       ]
     },
     {
@@ -162,7 +165,8 @@
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "whole:storefront-acceptance"
+        "whole:storefront-acceptance",
+        "whole:shell-cart-pricing-journeys-guest"
       ]
     }
   ],
