@@ -1962,11 +1962,41 @@ const continuedStock = (existing: Product, source: SourceVariantInput): Product 
         ),
       };
 
+/** Inventory positions can have new IDs too. A changed total must be newer than sales on the original shop row. */
+const currentHandoverCount = (existing: Product, single: SourceVariantInput, movements: readonly StockMovement[]) => {
+  const previous = existing.symmyStock?.find((balance) => balance.variantId === undefined);
+  if (!sourceHasStock(single)) {
+    return existing.stockTracked === false && previous === undefined;
+  }
+  if (previous !== undefined && previous.catalogVariantId !== existing.catalogVariantId) {
+    return false;
+  }
+  // Where no position can be paired, every part of the incoming total must cover the old checkpoint.
+  const [earliest] = Object.values(single.stockObservations ?? {}).toSorted(DateTime.Order);
+  for (const [position, checkpoint] of Object.entries(previous?.observations ?? {})) {
+    const observed = single.stockObservations?.[position] ?? earliest;
+    if (observed === undefined || DateTime.isLessThan(observed, checkpoint)) {
+      return false;
+    }
+  }
+  if (previous?.onHand === stockOf(single)) {
+    return true;
+  }
+  return !movements.some(
+    (movement) =>
+      movement.productId === existing.id &&
+      movement.variantId === undefined &&
+      movement.reason === 'ORDER' &&
+      (earliest === undefined || DateTime.isLessThanOrEqualTo(earliest, movement.at)),
+  );
+};
+
 const previousSourceRefusal = (
   value: CommandOf<'UpsertSourceProduct'>,
   link: NonNullable<CommandOf<'UpsertSourceProduct'>['sourceContinuation']>,
   existing: Product,
   single: SourceVariantInput,
+  movements: readonly StockMovement[],
 ): SourceUpsertResult['reason'] => {
   if (
     existing.importedVia !== 'symmy' ||
@@ -1979,12 +2009,7 @@ const previousSourceRefusal = (
   ) {
     return 'SOURCE_IDENTITY_CONFLICT';
   }
-  const previous = existing.symmyStock?.find((balance) => balance.variantId === undefined);
-  if (
-    (single.priceNetMinor ?? 0) <= 0 ||
-    (existing.stockTracked !== false && !sourceHasStock(single)) ||
-    staleSourceObservation(previous?.observations, single.stockObservations) !== undefined
-  ) {
+  if ((single.priceNetMinor ?? 0) <= 0 || !currentHandoverCount(existing, single, movements)) {
     return 'SOURCE_FIGURES_INCOMPLETE';
   }
   return undefined;
@@ -1994,6 +2019,7 @@ const sourceContinuationRefusal = (
   value: CommandOf<'UpsertSourceProduct'>,
   existing: Product | undefined,
   others: readonly Product[],
+  movements: readonly StockMovement[],
 ): SourceUpsertResult['reason'] => {
   const link = value.sourceContinuation;
   if (link === undefined) {
@@ -2019,7 +2045,7 @@ const sourceContinuationRefusal = (
   if (existing.catalogProductId === value.catalogProductId) {
     return existing.catalogVariantId === single.catalogVariantId ? undefined : 'SOURCE_IDENTITY_CONFLICT';
   }
-  return previousSourceRefusal(value, link, existing, single);
+  return previousSourceRefusal(value, link, existing, single, movements);
 };
 
 const sourceRows = Effect.fn('Merchandise.sourceRows')(function* sourceRows(
@@ -2053,7 +2079,7 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
   const { base, existing, holders, symmyId } = yield* sourceRows(state, value);
   const id = existing?.id ?? symmyId;
   const entity = yield* entityIdOf(id);
-  const refusal = sourceContinuationRefusal(value, existing, holders);
+  const refusal = sourceContinuationRefusal(value, existing, holders, state.movements);
   if (refusal !== undefined) {
     return {
       entityIds: [entity],

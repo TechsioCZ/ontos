@@ -541,13 +541,13 @@ it.effect('refuses an unconfirmed collision, incorrect predecessor, duplicate ro
   }),
 );
 
-const replacementAt = (time: DateTime.Utc) => ({
+const replacementAt = (time: DateTime.Utc, position = 'main') => ({
   ...confirmedReplacement,
   variants: [
     {
       ...confirmedReplacement.variants[0],
       sku: 'REVISED',
-      stockObservations: { main: DateTime.formatIso(time) },
+      stockObservations: { [position]: DateTime.formatIso(time) },
       stockOnHand: 11,
     },
   ],
@@ -563,12 +563,35 @@ it.effect('requires a current balance before adopting a replacement with its own
       },
       'original',
     );
-    const delayed = yield* apply(created.state, replacementAt(originalTime), 'old-observation');
-    expect(delayed.sourceUpsert?.reason).toBe('SOURCE_FIGURES_INCOMPLETE');
-    expect(delayed.state).toBe(created.state);
+    for (const position of ['main', 'new-position']) {
+      const delayed = yield* apply(created.state, replacementAt(originalTime, position), 'old-observation');
+      expect(delayed.sourceUpsert?.reason).toBe('SOURCE_FIGURES_INCOMPLETE');
+      expect(delayed.state).toBe(created.state);
+    }
     const current = yield* apply(created.state, replacementAt(newerTime), 'current');
     expect(current.state.products[0]).toMatchObject({ id: created.state.products[0]?.id, sku: 'REVISED' });
     expect(current.state.movements.map(({ delta }) => delta)).toEqual([7, 4]);
+  }),
+);
+
+it.effect('a replacement count taken before a sale cannot undo it, even with a new Inventory position', () =>
+  Effect.gen(function* saleBeforeHandover() {
+    const created = yield* apply(empty, source, 'original');
+    const product = yield* Effect.fromNullishOr(created.state.products[0]);
+    const ordered = yield* apply(
+      created.state,
+      { _tag: 'CreateOrder', id: 'later-sale', lines: [{ productId: product.id, quantity: 2 }], partyId: 'party-1' },
+      'order',
+      changedTime,
+    );
+    const delayed = yield* apply(ordered.state, replacementAt(originalTime, 'new-position'), 'delayed', newerTime);
+    expect(delayed.sourceUpsert?.reason).toBe('SOURCE_FIGURES_INCOMPLETE');
+    expect(delayed.state).toBe(ordered.state);
+    const fresh = replacementAt(newerTime, 'new-position');
+    const updated = yield* apply(delayed.state, fresh, 'fresh', newerTime);
+    expect(updated.sourceUpsert?.outcome).toBe('UPDATED');
+    expect(updated.state.movements.map(({ delta }) => delta)).toEqual([7, -2, 6]);
+    expect((yield* apply(updated.state, fresh, 'repeat', newerTime)).state).toBe(updated.state);
   }),
 );
 
