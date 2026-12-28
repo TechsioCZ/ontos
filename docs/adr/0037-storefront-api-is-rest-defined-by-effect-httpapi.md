@@ -571,3 +571,14 @@ Voucher switch or production rollout changes.
 - A route change is a change of the HttpApi definition and shows up in the committed OpenAPI document, which
   review sees.
 - A Product page asks up to three resources (Product, price, availability) where one request answered before.
+
+## Amendment, 28 December 2026: B2B customer registration company details
+
+> **Status.** Approved by the Product Owner in the HITL decision on issue #2457 (28 December 2026) for the v1
+> OpenAPI definition and released baseline.
+
+The `customer-enrollments.start` request gains an optional `company` object with `name` (required, 1 to 300 characters),
+`ico` (required Czech IČO as 8 digits) and `dic` (optional Czech VAT ID `CZ` followed by 8 to 10 digits). It is valid
+only for `journey: RETAIL_SELF_ENROLLMENT`; when absent (a B2C registration) the request is unchanged. The edge
+forwards the declared company details to the Commerce Portal realm with the rest of the Retail registration intent.
+No route, status, header or response changes.

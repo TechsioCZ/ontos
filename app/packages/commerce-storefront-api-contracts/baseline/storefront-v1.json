@@ -7439,6 +7439,26 @@
           "required": true,
           "type": "object"
         },
+        "body.company": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.company.dic": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.company.ico": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.company.name": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "body.displayName": {
           "enum": [],
           "required": false,

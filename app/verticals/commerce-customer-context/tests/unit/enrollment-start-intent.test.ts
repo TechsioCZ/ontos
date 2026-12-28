@@ -40,6 +40,7 @@ const SELLING_LEGAL_ENTITY_ID = randomUUID();
  * payload schema is meant to refuse: any journey, with or without an invitation.
  */
 interface EnrollmentStartRequestBody {
+  readonly company?: { readonly dic?: string; readonly ico: string; readonly name: string };
   readonly displayName?: string;
   readonly email: string;
   readonly invitationId?: string;
@@ -76,6 +77,8 @@ const startPayload = (
 
 const decodeStart = (payload: EnrollmentStartRequestBody) =>
   Schema.decodeUnknownEffect(CommercePortalAuthEnrollmentStartInputSchema)(payload);
+const strictDecode = (payload: EnrollmentStartRequestBody) =>
+  Schema.decodeUnknownEffect(CommercePortalAuthEnrollmentStartInputSchema, { onExcessProperty: 'error' })(payload);
 
 const intentFor = (payload: EnrollmentStartRequestBody) =>
   decodeStart(payload).pipe(
@@ -146,6 +149,39 @@ it.effect('retail registration is credential-free and changed contact intent can
     expect(rephoned.intentDigest).not.toBe(first.intentDigest);
     expect(JSON.stringify(first)).not.toContain('P'.repeat(24));
     expect(first.retailRegistration).not.toHaveProperty('password');
+  }),
+);
+
+it.effect('a B2B company registration is staged with the retail registration and changes the intent digest', () =>
+  Effect.gen(function* companyRegistrationIntent() {
+    const first = yield* intentFor(startPayload({ journey: 'RETAIL_SELF_ENROLLMENT' }));
+    const company = { ico: '12345678', name: 'AKROS Test s.r.o.' };
+    const withCompany = yield* intentFor(startPayload({ company, journey: 'RETAIL_SELF_ENROLLMENT' }));
+    const withDic = yield* intentFor(
+      startPayload({ company: { ...company, dic: 'CZ12345678' }, journey: 'RETAIL_SELF_ENROLLMENT' }),
+    );
+    expect(withCompany.intentKey).toBe(first.intentKey);
+    expect(withCompany.intentDigest).not.toBe(first.intentDigest);
+    expect(withCompany.retailRegistration).toEqual({
+      company,
+      displayName: 'Enrollment start intent',
+      email: 'first.person@example.test',
+    });
+    expect(withDic.intentDigest).not.toBe(withCompany.intentDigest);
+    expect(withDic.retailRegistration?.company).toEqual({ ...company, dic: 'CZ12345678' });
+    expect(first.retailRegistration).not.toHaveProperty('company');
+  }),
+);
+
+it.effect('a company registration is refused for an enrollment journey that does not register a new customer', () =>
+  Effect.gen(function* companyOnlyRetail() {
+    const company = { ico: '12345678', name: 'AKROS Test s.r.o.' };
+    const invitation = yield* strictDecode(
+      startPayload({ company, invitationId: randomUUID(), journey: 'COUNTERPARTY_INVITATION' }),
+    ).pipe(Effect.result);
+    const existing = yield* strictDecode(startPayload({ company, journey: 'EXISTING_ACCOUNT' })).pipe(Effect.result);
+    expect(Result.isFailure(invitation)).toBe(true);
+    expect(Result.isFailure(existing)).toBe(true);
   }),
 );
 

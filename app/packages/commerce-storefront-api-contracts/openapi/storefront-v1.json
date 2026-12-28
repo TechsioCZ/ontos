@@ -62549,6 +62549,42 @@
                   {
                     "type": "object",
                     "properties": {
+                      "company": {
+                        "type": "object",
+                        "properties": {
+                          "dic": {
+                            "type": "string",
+                            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                            "maxLength": 12,
+                            "allOf": [
+                              {
+                                "pattern": "^CZ\\d{8,10}$"
+                              }
+                            ]
+                          },
+                          "ico": {
+                            "type": "string",
+                            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                            "maxLength": 8,
+                            "allOf": [
+                              {
+                                "pattern": "^\\d{8}$"
+                              }
+                            ]
+                          },
+                          "name": {
+                            "type": "string",
+                            "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "ico",
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      },
                       "displayName": {
                         "type": "string",
                         "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",

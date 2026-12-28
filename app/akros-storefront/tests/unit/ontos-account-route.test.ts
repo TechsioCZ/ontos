@@ -329,16 +329,73 @@ describe("owner-backed customer account transport", () => {
     expect(headers.get("idempotency-key")).not.toContain(registration.password);
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
-  it.each([
-    { password: "a".repeat(11), passwordConfirmation: "a".repeat(11) },
-    { passwordConfirmation: `${testPassword}-different` },
-    { termsAccepted: false },
-    { requestId: "-".repeat(36) },
-  ])("rejects invalid registration before any owner call (%j)", async (invalid) => {
-    const response = await submit({ ...registration, ...invalid });
-    expect(response.status).toBe(400);
-    expect(ownerRequests).toHaveLength(0);
-    expect(issuerRequests).toHaveLength(0);
+  const invalidRegistrations: readonly Schema.JsonObject[] = [
+    { ...registration, password: "a".repeat(11), passwordConfirmation: "a".repeat(11) },
+    { ...registration, passwordConfirmation: `${testPassword}-different` },
+    { ...registration, termsAccepted: false },
+    { ...registration, requestId: "-".repeat(36) },
+    { ...registration, b2b: true },
+    { ...registration, b2b: true, companyName: "AKROS Test s.r.o." },
+    { ...registration, b2b: true, companyName: " ", ico: "12345678" },
+    { ...registration, b2b: true, companyName: "AKROS Test s.r.o.", ico: "1234" },
+    { ...registration, b2b: true, companyName: "AKROS Test s.r.o.", dic: "CZ123", ico: "12345678" },
+  ];
+  it.each(invalidRegistrations)(
+    "rejects invalid registration before any owner call (%j)",
+    async (invalid) => {
+      const response = await submit(invalid);
+      expect(response.status).toBe(400);
+      expect(ownerRequests).toHaveLength(0);
+      expect(issuerRequests).toHaveLength(0);
+    },
+  );
+  it("stages declared B2B company details with the retail enrollment and normalizes the optional VAT id", async () => {
+    ownerAnswer = () => Response.json({ attempt: { state: "IN_PROGRESS" }, outcome: "CREATED" });
+    const response = await submit({
+      ...registration,
+      b2b: true,
+      companyName: "  AKROS Test s.r.o.  ",
+      dic: " cz12345678 ",
+      ico: " 12345678 ",
+    });
+    expect(response.status).toBe(200);
+    const sent = requestAt(ownerRequests, 0);
+    expect(await sent.json()).toEqual({
+      company: { dic: "CZ12345678", ico: "12345678", name: "AKROS Test s.r.o." },
+      displayName: "Real Customer",
+      email: "real@example.test",
+      journey: "RETAIL_SELF_ENROLLMENT",
+      password: registration.password,
+      phone: registration.phone,
+    });
+  });
+  it("accepts a B2B registration without the optional VAT id", async () => {
+    ownerAnswer = () => Response.json({ attempt: { state: "IN_PROGRESS" }, outcome: "CREATED" });
+    const response = await submit({
+      ...registration,
+      b2b: true,
+      companyName: "AKROS Test s.r.o.",
+      dic: "",
+      ico: "12345678",
+    });
+    expect(response.status).toBe(200);
+    expect(await requestAt(ownerRequests, 0).json()).toMatchObject({
+      company: { ico: "12345678", name: "AKROS Test s.r.o." },
+      journey: "RETAIL_SELF_ENROLLMENT",
+    });
+  });
+  it("does not stage company fields for a B2C registration", async () => {
+    ownerAnswer = () => Response.json({ attempt: { state: "IN_PROGRESS" }, outcome: "CREATED" });
+    const response = await submit({
+      ...registration,
+      b2b: false,
+      companyName: "Unexpected s.r.o.",
+      dic: "CZ87654321",
+      ico: "87654321",
+    });
+    expect(response.status).toBe(200);
+    const sent = await requestAt(ownerRequests, 0).json();
+    expect(sent).not.toHaveProperty("company");
   });
   it("accepts the minimum password length", () => {
     expect(

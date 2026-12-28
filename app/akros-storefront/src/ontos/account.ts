@@ -200,8 +200,12 @@ export const accountMessage = (t: Dictionary, status: number, code?: string): st
 };
 
 const registrationSchema = Schema.Struct({
+  b2b: Schema.optional(Schema.Boolean),
+  companyName: Schema.optional(Schema.String.check(Schema.isMaxLength(300))),
+  dic: Schema.optional(Schema.String.check(Schema.isMaxLength(16))),
   email: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(320)),
   firstName: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  ico: Schema.optional(Schema.String.check(Schema.isMaxLength(16))),
   lastName: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(99)),
   password: Schema.String.check(Schema.isMinLength(12), Schema.isMaxLength(128)),
   passwordConfirmation: Schema.String,
@@ -211,9 +215,35 @@ const registrationSchema = Schema.Struct({
 const decodeRegistration = Schema.decodeUnknownOption(registrationSchema);
 /** The Storefront API's enrollment start; the seller is the one the storefront's access token names. */
 type RegistrationEnrollment = Pick<typeof registrationSchema.Type, "email" | "password"> & {
+  company?: Schema.JsonObject;
   displayName: string;
   journey: "RETAIL_SELF_ENROLLMENT";
   phone?: string;
+};
+
+const registrationCompany = (
+  registration: typeof registrationSchema.Type,
+  t: Dictionary,
+): Schema.JsonObject | undefined => {
+  if (registration.b2b !== true) {
+    return undefined;
+  }
+  const name = registration.companyName?.trim() ?? "";
+  if (name === "") {
+    throw new RequestError(400, t.auth.companyRequired);
+  }
+  const ico = registration.ico?.trim() ?? "";
+  if (ico === "") {
+    throw new RequestError(400, t.auth.icoRequired);
+  }
+  if (!/^\d{8}$/u.test(ico)) {
+    throw new RequestError(400, t.auth.icoInvalid);
+  }
+  const dic = registration.dic?.trim().toUpperCase() ?? "";
+  if (dic !== "" && !/^CZ\d{8,10}$/u.test(dic)) {
+    throw new RequestError(400, t.auth.dicInvalid);
+  }
+  return dic === "" ? { ico, name } : { dic, ico, name };
 };
 
 /** Passwords are never included in an idempotency key, digest, log or browser storage. */
@@ -234,6 +264,7 @@ export const registrationInput = (
   ) {
     throw new RequestError(400, t.server.account.invalidRegistration);
   }
+  const company = registrationCompany(registration, t);
   const enrollment: RegistrationEnrollment = {
     displayName: `${registration.firstName.trim()} ${registration.lastName.trim()}`.trim(),
     email: registration.email.trim().toLowerCase(),
@@ -243,6 +274,9 @@ export const registrationInput = (
   const phone = registration.phone?.trim();
   if (phone !== undefined && phone !== "") {
     enrollment.phone = phone;
+  }
+  if (company !== undefined) {
+    enrollment.company = company;
   }
   return enrollment;
 };

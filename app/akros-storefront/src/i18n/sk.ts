@@ -254,11 +254,12 @@ export const sk: Dictionary = {
   auth: {
     accountUnavailable: "Účet je dočasne nedostupný.",
     alreadyRegistered: "Už ste zaregistrovaní?",
+    b2bLabel: "Registrujem sa ako firma (B2B)",
     backToLogin: "Späť na prihlásenie",
     benefits: {
       discounts: {
-        text: "Špeciálne partnerské ceny pre stálych odberateľov a stavebné firmy.",
-        title: "Individuálne zľavové akcie",
+        text: "Pri registrácii na firmu uložíme názov firmy, IČO a voliteľne DIČ.",
+        title: "Firemný nákup (B2B)",
       },
       faster: {
         text: "Uložené fakturačné a dodacie adresy na bleskové dokončenie objednávok.",
@@ -273,11 +274,15 @@ export const sk: Dictionary = {
         title: "Zoznam želaní",
       },
     },
-    benefitsTitle: "Veľkoobchodné výhody",
+    benefitsTitle: "Výhody zákazníckeho účtu",
+    companyName: "Názov firmy",
+    companyRequired: "Vyplňte názov firmy.",
     consent: "Súhlasím s obchodnými podmienkami a zásadami spracúvania osobných údajov",
     create: "Vytvoriť účet",
     createAccountLink: "Vytvorte si ho tu",
     creating: "Vytváram účet…",
+    dic: "DIČ (nepovinné)",
+    dicInvalid: "DIČ musí mať tvar CZ a 8 až 10 číslic.",
     email: "E-mailová adresa",
     enrollment: {
       admitted: "Účet je pripravený.",
@@ -302,6 +307,9 @@ export const sk: Dictionary = {
     },
     firstName: "Meno",
     forgotPassword: "Zabudli ste heslo?",
+    ico: "IČO",
+    icoInvalid: "IČO musí mať 8 číslic.",
+    icoRequired: "Vyplňte IČO.",
     lastName: "Priezvisko",
     loggingIn: "Prihlasujem…",
     logIn: "Prihlásiť sa",
@@ -336,7 +344,7 @@ export const sk: Dictionary = {
     registrationFailed: "Registrácia sa nepodarila.",
     registrationHeading: "Registrácia nového zákazníka",
     registrationIntro:
-      "Vytvorte si profesionálny účet a získajte okamžitý prístup k veľkoobchodným výhodám.",
+      "Vytvorte si zákaznícky účet. Ak nakupujete na firmu, zaškrtnite B2B registráciu a doplňte názov firmy a IČO.",
     registrationNotAccepted: "Registrácia nebola prijatá.",
     registrationTitle: "Registrácia",
     rememberMe: "Zapamätať si ma",
