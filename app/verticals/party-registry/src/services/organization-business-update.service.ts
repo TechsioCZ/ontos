@@ -159,7 +159,7 @@ export const updateOrganizationBusinessRecord = Effect.fn('OrganizationBusinessU
       subjectEvidence: payload.subjectEvidence,
     }).pipe(
       Effect.flatMap(Schema.encodeEffect(PartyEvidenceEvaluationSchema)),
-      Effect.catchTag('SchemaError', (cause) => Effect.fail(unavailable(cause))),
+      Effect.catchTag('SchemaError', (cause) => cause.pipe(unavailable, Effect.fail)),
     );
     if (sameName) {
       const original = { partyRef: makePartyRef(input.tenantId, current.partyId), revision: current.revision };

@@ -122,6 +122,10 @@ jobs:
       - name: Install the app workspace
         uses: ./.github/actions/install-app
 
+      - name: Install the separately locked AKROS browser test dependencies
+        working-directory: app/e2e/akros
+        run: mise exec -- npm ci --ignore-scripts --no-audit --no-fund
+
       # Surface every active Effect rule and third-party declarations. Broken or incomplete runs still fail.
       - name: Measure the maximum whole-repository audit
         id: measure

@@ -46,8 +46,11 @@ export const browserStaleWhileRevalidateCache = <Key, A, E>(
   const revalidate = (key: Key) =>
     Effect.sync(() => refreshing.add(key)).pipe(
       Effect.andThen(
-        Effect.forkDetach(
-          Cache.refresh(cache, key).pipe(Effect.ignore, Effect.ensuring(Effect.sync(() => refreshing.delete(key)))),
+        cache.pipe(
+          Cache.refresh(key),
+          Effect.ignore,
+          Effect.ensuring(Effect.sync(() => refreshing.delete(key))),
+          Effect.forkDetach,
         ),
       ),
       Effect.asVoid,

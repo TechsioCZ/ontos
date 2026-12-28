@@ -42,7 +42,7 @@ export type OpportunityPatch = typeof OpportunityPatchSchema.Type;
 
 /** Owner clear is `null` on the wire and `None` in the decoded model. */
 export const BulkOpportunityPatchSchema = Schema.Struct({
-  ownerEmployeeId: Schema.optionalKey(Schema.OptionFromNullOr(EmployeeIdSchema)),
+  ownerEmployeeId: EmployeeIdSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   stage: Schema.optionalKey(OpportunityStageSchema),
 });
 export type BulkOpportunityPatch = typeof BulkOpportunityPatchSchema.Type;
@@ -153,7 +153,7 @@ export const ApplyCommandResultSchema = Schema.Struct({
   /** AI approval commands: the batch id (propose/revert) followed by change ids, or the decided change ids. */
   entityIds: Schema.optionalKey(AiResultEntityIdsSchema),
   opportunities: Schema.Array(OpportunitySchema),
-  results: Schema.optionalKey(Schema.Array(BulkOpportunityResultSchema)),
+  results: BulkOpportunityResultSchema.pipe(Schema.Array, Schema.optionalKey),
   revision: Schema.Int,
 });
 export type ApplyCommandResult = typeof ApplyCommandResultSchema.Type;

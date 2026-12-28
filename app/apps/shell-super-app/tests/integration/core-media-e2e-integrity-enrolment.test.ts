@@ -229,7 +229,7 @@ const holdDownload = Effect.fn('CoreMediaE2e.holdDownload')(function* holdDownlo
   );
   const release = yield* Effect.cached(Effect.sync(forward));
   yield* Effect.addFinalizer(() => release);
-  return release.pipe(Effect.andThen(Fiber.join(transfer)));
+  return { finish: release.pipe(Effect.andThen(Fiber.join(transfer))) };
 });
 
 const refusedDownload = Effect.fn('CoreMediaE2e.refusedDownload')(function* refusedDownload(
@@ -510,9 +510,9 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
             const first = yield* holdDownload(faults, edge, reader, id, storageKey);
             const second = yield* holdDownload(faults, edge, reader, id, storageKey);
             expect(yield* rowStateOf(world, id)).toBe('ready');
-            observeOutcome(ctx, 'first download aborted', true, Exit.isFailure(yield* first));
+            observeOutcome(ctx, 'first download aborted', true, Exit.isFailure(yield* first.finish));
             observeOutcome(ctx, 'row after first download', 'failed', yield* rowStateOf(world, id));
-            observeOutcome(ctx, 'second download aborted', true, Exit.isFailure(yield* second));
+            observeOutcome(ctx, 'second download aborted', true, Exit.isFailure(yield* second.finish));
             expect(yield* recordingOf(world, principalId)).toMatchObject(committedFinding(principalId));
             observeOutcome(ctx, 'unrecorded log lines', 0, unrecordedOf(logs).length);
             const commits = logs.filter(

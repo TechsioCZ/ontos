@@ -73,7 +73,7 @@ export const callRealm = Effect.fn('PortalRealm.call')(function* callRealm(
   const delegation = yield* channel.delegate(PORTAL_REALM);
   const presented = Option.fromNullishOr(request.headers['ontos-customer-session']);
   const headers = Record.getSomes({
-    authorization: Option.some(Redacted.value(delegation.authorization)),
+    authorization: delegation.authorization.pipe(Redacted.value, Option.some),
     cookie: presented.pipe(
       Option.flatMap((value) => portalCredential(Redacted.make(value))),
       Option.map(Redacted.value),

@@ -311,6 +311,14 @@ records that version with the Action, which refuses a request that differs from 
 with a value that does not decode or with two entries for one version the Action is refused. Retroactive applicability
 has no approval source and is refused. No rule ships with the release.
 
+The `commerce-cart` worker handles `privacy.measure.dispatched` for its own carts. In the same process, the inactivity
+sweep stays off unless `ONTOS_COMMERCE_CART_SWEEP_ENABLED` is `true`. `ONTOS_COMMERCE_CART_SWEEP_TENANTS` is a JSON
+array of tenant IDs (`["<uuid>"]`), not legal entities. Each tick discovers the legal entities with open carts in each
+named tenant and runs the sweep under the tenant's system principal, bound to one active legal entity at a time.
+The build must be approved and the operator must enroll the tenant for `commerce.cart.inactivity-sweep` through
+`core.identity.change-system-workload-enrollment`. A failure in one legal entity does not stop the others. Each tick
+runs at most five full batches per legal entity and records why it skipped work.
+
 Channel Publication reads the values below from the `channel-publication` entry of `ONTOS_OWNER_SECRETS_JSON`.
 The demo app host keeps worker-only values out of the request process.
 

@@ -26,7 +26,7 @@ export type BootWarmUpStepOutcome = typeof BootWarmUpStepOutcomeSchema.Type;
  * A step that did not complete. Its cause stays redacted and is never logged: the one WARN line names the step only.
  */
 export class BootWarmUpStepFailed extends Schema.TaggedError<BootWarmUpStepFailed>()('BootWarmUpStepFailed', {
-  cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())),
+  cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey),
   step: Schema.Union([BootWarmUpStepNameSchema, Schema.Literal(SERVING)]),
 }) {}
 
@@ -153,10 +153,10 @@ export const importsWarmUp = <ListFailure, ImportFailure>(
  * waiting, so a step that ignores interruption holds neither the warm-up past its budget nor the host's shutdown.
  */
 const settle = Effect.fnUntraced(function* settleStep(step: BootWarmUpStep, timeout: Duration.Input) {
-  const fiber = yield* Effect.forkDetach(Effect.exit(step.run));
+  const fiber = yield* step.run.pipe(Effect.exit, Effect.forkDetach);
   const settled = yield* Fiber.await(fiber).pipe(Effect.timeoutOption(timeout));
   if (Option.isNone(settled)) {
-    yield* Effect.forkDetach(Fiber.interrupt(fiber));
+    yield* fiber.pipe(Fiber.interrupt, Effect.forkDetach);
     return [step.name, 'timed-out'] as const;
   }
   const outcome: BootWarmUpStepOutcome =

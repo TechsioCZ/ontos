@@ -196,7 +196,7 @@ const ContentHistory = ({ product }: { readonly product: ProductRecord }) => {
             <Table.Body>
               {history.map((entry, index) => (
                 <Table.Row key={`${DateTime.formatIso(entry.at)}-${index}`}>
-                  <Table.Cell>{formatDateTime(DateTime.formatIso(entry.at))}</Table.Cell>
+                  <Table.Cell>{entry.at.pipe(DateTime.formatIso, formatDateTime)}</Table.Cell>
                   <Table.Cell>{entry.fields.join(', ')}</Table.Cell>
                   <Table.Cell className="max-w-80 break-words text-fg-secondary">{entry.before}</Table.Cell>
                   <Table.Cell className="max-w-80 break-words">{entry.after}</Table.Cell>

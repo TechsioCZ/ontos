@@ -17,7 +17,7 @@ export const PAYMENT_RECONCILIATION_CREDENTIALS_VARIABLE = 'ONTOS_PAYMENT_RECONC
 /** A missing key is an operator fact; repeating it every minute would only bury it. */
 const MISSING_KEY_LOG_INTERVAL_MS = 3_600_000;
 
-const CredentialDocumentSchema = Schema.fromJsonString(Schema.Array(Schema.Json));
+const CredentialDocumentSchema = Schema.Json.pipe(Schema.Array, Schema.fromJsonString);
 const CredentialEntrySchema = Schema.Struct({
   apiKey: Schema.RedactedFromValue(PaymentReconciliationApiKeySchema.check(Schema.isTrimmed())),
   tenantId: PaymentTenantIdSchema,
@@ -50,7 +50,9 @@ const readKeys = Effect.gen(function* readReconciliationKeys() {
   if (Option.isNone(configured)) {
     return new Map<string, readonly ReconciliationApiKey[]>();
   }
-  const entries = yield* decodeDocument(Redacted.value(configured.value)).pipe(
+  const entries = yield* configured.value.pipe(
+    Redacted.value,
+    decodeDocument,
     Effect.catchTag('SchemaError', () => Effect.succeed([])),
   );
   const keys = new Map<string, readonly ReconciliationApiKey[]>();

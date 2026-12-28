@@ -637,7 +637,7 @@ const describeRefusal = <Failure>(error: Failure) => {
   const cause = Cause.fail(error);
   const response = HttpClientError.isHttpClientError(error) ? error.response : undefined;
   return response === undefined
-    ? Effect.succeed(describe(cause))
+    ? cause.pipe(describe, Effect.succeed)
     : response.text.pipe(
         Effect.map((body) => `${String(response.status)} ${body.slice(0, 600)} (${describe(cause).slice(0, 200)})`),
         Effect.orElseSucceed(() => describe(cause)),
@@ -797,7 +797,7 @@ const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
   const baseUrl = yield* resolveSymmyOwnerReleaseBase(assertion.apiBaseUrl, 'merchandise');
   // One key per copy run and command: a retry inside the run is the owner's replay, while a later run always reaches
   // the upsert (which answers UNCHANGED without writing), so a return to an earlier value (A → B → A) is applied.
-  const idempotencyInput = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))([
+  const idempotencyInput = yield* Schema.encodeEffect(Schema.String.pipe(Schema.Array, Schema.fromJsonString))([
     yield* symmyDemoCatalogScopeIdentity(scope),
     'merchandise-copy-v2',
     runId,

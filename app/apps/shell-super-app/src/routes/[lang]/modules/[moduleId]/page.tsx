@@ -32,9 +32,9 @@ const notLoaded: RemoteState = { state: 'loading' };
 
 /** The settled answer of one page preparation: the loaded page, or why it is not shown. */
 const settledRemotePage = (target: ResolvedModulePageModel['target'], result: Option.Option<RemoteState>) =>
-  Option.getOrElse(
-    Option.orElse(result, () => peekRemotePage(target)),
-    (): RemoteState => ({ reason: 'timeout', state: 'unavailable' }),
+  result.pipe(
+    Option.orElse(() => peekRemotePage(target)),
+    Option.getOrElse((): RemoteState => ({ reason: 'timeout', state: 'unavailable' })),
   );
 
 /**
@@ -44,15 +44,18 @@ const settledRemotePage = (target: ResolvedModulePageModel['target'], result: Op
 const ownerRenderedPreparations = MutableHashMap.empty<string, Promise<RemoteState>>();
 const prepareOwnerRenderedPage = (target: ResolvedModulePageModel['target'], props: ModulePageProps) => {
   const identity = remotePageIdentity(target);
-  return Option.getOrElse(MutableHashMap.get(ownerRenderedPreparations, identity), () => {
-    const preparation = browserRuntime.runPromise(
-      prepareModulePage(target, props, globalThis.location.pathname, COLD_PREPARE_BUDGET).pipe(
-        Effect.map((result) => settledRemotePage(target, result)),
-      ),
-    );
-    MutableHashMap.set(ownerRenderedPreparations, identity, preparation);
-    return preparation;
-  });
+  return ownerRenderedPreparations.pipe(
+    MutableHashMap.get(identity),
+    Option.getOrElse(() => {
+      const preparation = browserRuntime.runPromise(
+        prepareModulePage(target, props, globalThis.location.pathname, COLD_PREPARE_BUDGET).pipe(
+          Effect.map((result) => settledRemotePage(target, result)),
+        ),
+      );
+      MutableHashMap.set(ownerRenderedPreparations, identity, preparation);
+      return preparation;
+    }),
+  );
 };
 
 interface RemotePageContentProps {

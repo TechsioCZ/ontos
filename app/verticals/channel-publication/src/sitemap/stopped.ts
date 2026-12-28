@@ -43,6 +43,6 @@ export class SitemapStopped extends Schema.TaggedError<SitemapStopped>()('Sitema
   /** The judged candidates behind a stop that came after the selection: every `missing` one, with its reason. */
   diagnostics: Schema.optionalKey(StopDiagnosticsSchema),
   /** The owner evidence that proved the set empty; present exactly for a confirmed empty set. */
-  evidence: Schema.optionalKey(Schema.Array(OwnerEvidenceSchema)),
+  evidence: OwnerEvidenceSchema.pipe(Schema.Array, Schema.optionalKey),
   reason: StopReasonSchema,
 }) {}

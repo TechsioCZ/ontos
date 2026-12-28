@@ -558,7 +558,7 @@ const validateProductMatch = (raw: typeof searchMatchSchema.Type, count: number)
     (raw.onlyVariant !== undefined && count !== 1) ||
     (count === 1 && raw.onlyVariant === undefined)
   ) {
-    return invalidSearchMatch();
+    invalidSearchMatch();
   }
 };
 

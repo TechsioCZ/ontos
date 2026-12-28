@@ -22,7 +22,7 @@ const Choice = Schema.Struct({
   kind: Schema.Literals(['SINGLE_CHOICE', 'MEASURED_VALUE']),
   label: Key,
   meaning: Key,
-  options: Schema.optionalKey(Schema.Array(Schema.Struct({ label: Key, meaning: Key, optionKey: OptionKey }))),
+  options: Schema.Struct({ label: Key, meaning: Key, optionKey: OptionKey }).pipe(Schema.Array, Schema.optionalKey),
   required: Schema.Boolean,
   unitId: Schema.optionalKey(UnitId),
 });

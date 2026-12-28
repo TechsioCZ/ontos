@@ -28,8 +28,9 @@ const unavailable = (cause: unknown) =>
 
 /** The verification evidence is restated through the published view, which states nothing the owner did not. */
 const viewOf = (resolved: Effect.Success<ReturnType<StorefrontPurchasingContextAuthority['resolve']>>) =>
-  Schema.decodeUnknownEffect(PurchasingContextResolutionResponseSchema)(
-    Option.getOrElse(resolved, () => ({ outcome: 'PURCHASE_CONTEXT_NOT_CURRENT' })),
+  resolved.pipe(
+    Option.getOrElse(() => ({ outcome: 'PURCHASE_CONTEXT_NOT_CURRENT' })),
+    Schema.decodeUnknownEffect(PurchasingContextResolutionResponseSchema),
   );
 
 const loadPurchasingContextResolution = (

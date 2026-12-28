@@ -939,9 +939,9 @@ const EmployeesPageContent = ({
   const [bulkBusy, setBulkBusy] = useState(false);
   const [tagFilter, setTagFilter] = useState<TagId | null>(null);
   const [tagDialogOpen, setTagDialogOpen] = useState(false);
-  const filterValues: EmployeeFilterValues = Option.getOrElse(
-    Option.filter(useAtomValue(employeeFilterForm.values), () => filtersReady),
-    () => noFilterValues,
+  const filterValues: EmployeeFilterValues = useAtomValue(employeeFilterForm.values).pipe(
+    Option.filter(() => filtersReady),
+    Option.getOrElse(() => noFilterValues),
   );
   const filters = filtersOfValues(filterValues);
   const setFilterValues = useAtomSet(employeeFilterForm.setValues);

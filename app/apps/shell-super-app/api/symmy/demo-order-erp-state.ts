@@ -68,7 +68,7 @@ export const recordSymmyDemoOrderErpReport = Effect.fn('SymmyDemoOrders.erpRepor
     return yield* Effect.fail(symmyUnavailableProblem);
   }
   const baseUrl = yield* resolveSymmyOwnerReleaseBase(assertion.apiBaseUrl, 'merchandise');
-  const idempotencyKey = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))([
+  const idempotencyKey = yield* Schema.encodeEffect(Schema.String.pipe(Schema.Array, Schema.fromJsonString))([
     yield* scopeIdentity(context.scope),
     context.idempotencyKey,
     `${keyScope}:${orderId}`,

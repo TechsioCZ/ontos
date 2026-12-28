@@ -28,7 +28,7 @@ export const SourceSyncProcessingPolicySchema = Schema.Struct({
   revision: Schema.Literal('v3'),
   tenantId: Schema.Literal('bceaa540-13eb-5508-9ac0-9ed7e40a2ee9'),
   /** The end of the authorization; `null` for an open-ended one (an operator ends it by deactivating it). */
-  validUntil: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyIsoTimestampSchema)),
+  validUntil: PrivacyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export type SourceSyncProcessingPolicy = typeof SourceSyncProcessingPolicySchema.Type;
 
@@ -45,7 +45,7 @@ export const SourceSyncProcessingEvidenceTargetSchema = Schema.Struct({
 
 // Decode absence as Option, then project it to an explicit transport null without unbranding populated targets.
 const EvidenceTargetTransportSchema = Schema.OptionFromNullOr(SourceSyncProcessingEvidenceTargetSchema).pipe(
-  Schema.decodeTo(Schema.flip(Schema.OptionFromNullOr(Schema.toType(SourceSyncProcessingEvidenceTargetSchema)))),
+  Schema.decodeTo(SourceSyncProcessingEvidenceTargetSchema.pipe(Schema.toType, Schema.OptionFromNullOr, Schema.flip)),
 );
 
 /** Source-scoped operational authority: does not fabricate subject identity, legal basis or consent. */

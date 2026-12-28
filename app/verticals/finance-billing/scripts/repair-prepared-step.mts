@@ -99,7 +99,10 @@ const command = Command.make(
   { apply: Flag.Boolean('apply').pipe(Flag.withDefault(false)) },
   ({ apply }) => repair(apply),
 );
-const runtimeLive = Layer.effectDiscard(Command.run(command, { version: '1.0.0' })).pipe(
+const runtimeLive = command.pipe(
+  Command.run({ version: '1.0.0' }),
+  Layer.effectDiscard,
   Layer.provide(Layer.mergeAll(admin, NodeServices.layer)),
 );
-NodeRuntime.runMain(Effect.scoped(Layer.build(runtimeLive)));
+const scopedProgram = runtimeLive.pipe(Layer.build, Effect.scoped);
+NodeRuntime.runMain(scopedProgram);

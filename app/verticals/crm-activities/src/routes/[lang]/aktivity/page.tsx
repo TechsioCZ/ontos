@@ -75,7 +75,7 @@ const requestId = Effect.all([Random.nextInt, Random.nextInt], { concurrency: 1 
 );
 
 /** Decodes a raw query string (`?resourceId=…`, the shape the Shell passes as `search`). */
-const searchCodec = Schema.toCodecJson(Schema.fromURLSearchParams(searchSchema));
+const searchCodec = searchSchema.pipe(Schema.fromURLSearchParams, Schema.toCodecJson);
 
 const resourceIdOf = (search: string): string | undefined =>
   Option.getOrUndefined(Schema.decodeOption(searchCodec)(search))?.resourceId;

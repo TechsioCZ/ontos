@@ -113,4 +113,5 @@ const program = Effect.gen(function* repair() {
 const runtimeLive = Layer.effectDiscard(program).pipe(
   Layer.provide(Layer.mergeAll(admin, NodeServices.layer, NodeCrypto.layerSecureRandom, Digest.layerWebCrypto)),
 );
-NodeRuntime.runMain(Effect.scoped(Layer.build(runtimeLive)));
+const scopedProgram = runtimeLive.pipe(Layer.build, Effect.scoped);
+NodeRuntime.runMain(scopedProgram);

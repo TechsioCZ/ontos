@@ -225,7 +225,7 @@ const OwnerSearch = () => {
   const items = currentOwners(candidates, input);
   const status = AsyncResult.match(candidates, {
     onFailure: () =>
-      Option.match(AsyncResult.error(candidates), { onNone: () => 'unavailable', onSome: ({ reason }) => reason }),
+      candidates.pipe(AsyncResult.error, Option.match({ onNone: () => 'unavailable', onSome: ({ reason }) => reason })),
     onInitial: () => 'idle',
     onSuccess: () =>
       items.length === 0 &&

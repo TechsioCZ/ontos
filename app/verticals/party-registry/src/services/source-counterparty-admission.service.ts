@@ -28,7 +28,7 @@ const unavailable = (cause?: unknown) =>
   );
 const notAdmissible: SourceCounterpartyAdmissionResponse = { outcome: 'NOT_ADMISSIBLE' };
 const encode = Schema.encodeResult(Schema.fromJsonString(Schema.Json));
-const revision = (value: Schema.Json) => Hex.encode(sha256(utf8ToBytes(Result.getOrThrow(encode(value)))));
+const revision = (value: Schema.Json) => encode(value).pipe(Result.getOrThrow, utf8ToBytes, sha256, Hex.encode);
 
 type AdmissionTransaction = Pick<PartyTransaction, 'select'>;
 export type SourceAdmissionCounterparty = typeof counterparties.$inferSelect;

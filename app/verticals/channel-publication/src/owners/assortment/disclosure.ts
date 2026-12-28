@@ -243,7 +243,7 @@ const sitemapScopes = Effect.fnUntraced(function* sitemapScopes(
         ? Option.some(
             answer.nextApplicabilityBoundary === undefined
               ? undefined
-              : DateTime.toEpochMillis(DateTime.makeUnsafe(answer.nextApplicabilityBoundary)),
+              : answer.nextApplicabilityBoundary.pipe(DateTime.makeUnsafe, DateTime.toEpochMillis),
           )
         : Option.none(),
   );

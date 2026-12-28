@@ -624,7 +624,10 @@ export const rule = defineRule({
     const isRedaction = (node: AnyNode): boolean => {
       const expression = unwrap(node);
       const member = resolveMember(expression.type === 'CallExpression' ? (expression.callee as AnyNode) : expression);
-      return member?.namespace === 'Schema' && (member.member === 'Redacted' || member.member === 'RedactedFromSelf');
+      return (
+        member?.namespace === 'Schema' &&
+        (member.member === 'Redacted' || member.member === 'RedactedFromSelf' || member.member === 'RedactedFromValue')
+      );
     };
 
     const isPipeIdentifier = (node: AnyNode): boolean => {

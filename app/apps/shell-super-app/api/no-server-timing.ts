@@ -9,7 +9,7 @@ import { HttpEffect, HttpRouter, HttpServerResponse } from 'effect/http';
  * hook that request added, on success and on failure alike.
  */
 const removeServerTiming = HttpEffect.appendPreResponseHandler((_request, response) =>
-  Effect.succeed(HttpServerResponse.removeHeader(response, 'server-timing')),
+  response.pipe(HttpServerResponse.removeHeader('server-timing'), Effect.succeed),
 );
 
 /** One request's handling, answered without `server-timing` whatever it added. */

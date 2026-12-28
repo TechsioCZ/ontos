@@ -18,6 +18,6 @@
     "types": ["node", "react", "react-dom", "next", "next/image-types/global"]
   },
   // A build-graph project must list the JSON files it imports (the generated catalogue).
-  "include": ["**/*.ts", "**/*.tsx", "src/**/*.json"],
+  "include": ["**/*.mts", "**/*.ts", "**/*.tsx", "src/**/*.json"],
   "exclude": ["node_modules", "next-env.d.ts", ".next"]
 }

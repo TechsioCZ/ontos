@@ -140,7 +140,7 @@ export const CategoryPatchSchema = Schema.Struct({
   localized: Schema.optionalKey(LocalizedNamesSchema),
   longDescription: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(50_000))),
   name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
-  parentId: Schema.optionalKey(Schema.OptionFromNullOr(CatalogCategoryIdSchema)),
+  parentId: CatalogCategoryIdSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   position: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   published: Schema.optionalKey(Schema.Boolean),
   slug: Schema.optionalKey(
@@ -646,40 +646,35 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
        * forced; a rule the ERP set goes and one staff set stays. Left out, the stored rule stays.
        */
       discountsExcluded: Schema.optionalKey(Schema.Boolean),
-      orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
+      orderMultiple: SourceOrderQuantitySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
       /**
        * The ERP's pieces per pack, sold as whole packs beside loose pieces (in whole steps, of the multiple or of 1); the
        * ERP then owns the pack (`sourcePackaging`). `null`: the ERP holds none; a pack it set goes, one staff set stays.
        * Left out, the stored pack stays.
        */
-      packageQuantity: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
+      packageQuantity: SourceOrderQuantitySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
       /**
        * The ERP's quantity breaks of the shop's base price table: each a minimum quantity and a net unit price in exact
        * haléře. The ERP then owns the variant's (or plain product's) tiers (`sourcePriceTiers`). An empty list states
        * the ERP has no breaks (what it set goes); a list replaces them; left out, the stored tiers stay.
        */
-      priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
-      priceTiers: Schema.optionalKey(
-        Schema.Array(Schema.Struct({ minimumQuantity: SourceOrderQuantitySchema, priceNetMinor: MinorAmountSchema })),
+      priceNetMinor: MinorAmountSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
+      priceTiers: Schema.Struct({ minimumQuantity: SourceOrderQuantitySchema, priceNetMinor: MinorAmountSchema }).pipe(
+        Schema.Array,
+        Schema.optionalKey,
       ),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
       stockObservations: Schema.optionalKey(StockObservationsSchema),
-      stockOnHand: Schema.optionalKey(
-        Schema.toEncoded(
-          Schema.OptionFromNullOr(
-            Schema.Finite.check(
-              Schema.isGreaterThanOrEqualTo(0),
-              Schema.makeFilter(
-                (quantity) =>
-                  Option.exists(
-                    BigDecimal.fromNumber(quantity),
-                    (amount) => BigDecimal.normalize(amount).scale <= QUANTITY_DECIMAL_PLACES,
-                  ) || 'Source stock must have at most six decimal places',
-              ),
-            ),
-          ),
+      stockOnHand: Schema.Finite.check(
+        Schema.isGreaterThanOrEqualTo(0),
+        Schema.makeFilter(
+          (quantity) =>
+            Option.exists(
+              BigDecimal.fromNumber(quantity),
+              (amount) => BigDecimal.normalize(amount).scale <= QUANTITY_DECIMAL_PLACES,
+            ) || 'Source stock must have at most six decimal places',
         ),
-      ),
+      ).pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
       unit: Schema.optionalKey(Schema.String),
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),

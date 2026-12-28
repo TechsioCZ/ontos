@@ -247,7 +247,7 @@ export const articleSlugForVariant = (
 /** The latest of the instants, none for no instant. */
 export const latestInstant = (instants: readonly DateTime.Utc[]): Option.Option<DateTime.Utc> =>
   Arr.reduce(instants, Option.none<DateTime.Utc>(), (latest, next) =>
-    Option.some(Option.match(latest, { onNone: () => next, onSome: (current) => DateTime.max(current, next) })),
+    latest.pipe(Option.match({ onNone: () => next, onSome: (current) => DateTime.max(current, next) }), Option.some),
   );
 
 const FORMATS = {

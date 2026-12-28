@@ -210,8 +210,14 @@ export type AdmitSymmyJobPayload = typeof AdmitSymmyJobPayloadSchema.Type;
 export const AdmitSymmyJobResultSchema = Schema.Struct({
   jobId: SymmyJobIdSchema,
   phase: Schema.Literal('admitted'),
-  sourceBindingCommitments: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)))),
-  sourceEffectCommitments: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)))),
+  sourceBindingCommitments: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)).pipe(
+    Schema.Array,
+    Schema.optionalKey,
+  ),
+  sourceEffectCommitments: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)).pipe(
+    Schema.Array,
+    Schema.optionalKey,
+  ),
   sourcePreparationId: Schema.optionalKey(
     Schema.String.check(Schema.isUUID()).pipe(
       Schema.brand('SourceAdmissionPreparationId'),

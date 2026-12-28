@@ -29,7 +29,7 @@ const unavailable = (operation: string, cause: unknown): CommercePortalAuthRecov
   );
 
 const expirationFrom = (now: Date, seconds: number): Date =>
-  DateTime.toDate(DateTime.add(DateTime.makeUnsafe(now), { seconds }));
+  DateTime.makeUnsafe(now).pipe(DateTime.add({ seconds }), DateTime.toDate);
 
 /**
  * Wrap the raw Better Auth callbacks at the provider boundary. Verification is recorded before

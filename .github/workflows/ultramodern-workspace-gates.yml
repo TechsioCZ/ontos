@@ -961,6 +961,10 @@ jobs:
       - name: Install the app workspace
         uses: ./.github/actions/install-app
 
+      - name: Install the separately locked AKROS browser test dependencies
+        working-directory: app/e2e/akros
+        run: mise exec -- npm ci --ignore-scripts --no-audit --no-fund
+
       - name: Restore the whole-repository build
         id: repo-build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

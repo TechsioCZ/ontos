@@ -551,15 +551,11 @@ it.effect('records what became of every Read under its correlation, without any 
       );
     }
     const records = yield* Schema.decodeUnknownEffect(
-      Schema.Array(
-        Schema.fromJsonString(
-          Schema.Struct({
-            annotations: Schema.Record(Schema.String, Schema.Unknown),
-            level: Schema.String,
-            message: Schema.Unknown,
-          }),
-        ),
-      ),
+      Schema.Struct({
+        annotations: Schema.Record(Schema.String, Schema.Unknown),
+        level: Schema.String,
+        message: Schema.Unknown,
+      }).pipe(Schema.fromJsonString, Schema.Array),
     )(logEntries);
     const { readKey } = registration.descriptor;
     expect(records).toEqual([
@@ -622,15 +618,11 @@ it.effect(
       expect(answers).toEqual([problems.authentication(), problems.unavailable()]);
       expect(runtimeCalls).toBe(0);
       const records = yield* Schema.decodeUnknownEffect(
-        Schema.Array(
-          Schema.fromJsonString(
-            Schema.Struct({
-              annotations: Schema.Record(Schema.String, Schema.Unknown),
-              level: Schema.String,
-              message: Schema.Unknown,
-            }),
-          ),
-        ),
+        Schema.Struct({
+          annotations: Schema.Record(Schema.String, Schema.Unknown),
+          level: Schema.String,
+          message: Schema.Unknown,
+        }).pipe(Schema.fromJsonString, Schema.Array),
       )(logEntries);
       const { owningModuleKey, readKey } = registration.descriptor;
       const annotations = { correlationId: 'correlation-refused', traceId: 'trace-refused' };
@@ -986,12 +978,12 @@ const loggedRead = (runRead: ReadRuntimeService['runRead'], success: typeof serv
     const logEntries: string[] = [];
     const server = yield* Effect.acquireRelease(
       Effect.sync(() =>
-        HttpRouter.toWebHandler(
-          HttpApiBuilder.layer(api).pipe(
-            Layer.provide(handlers),
-            Layer.provide(HttpServer.layerServices),
-            Layer.provideMerge(capturedLoggerLayer(logEntries)),
-          ),
+        api.pipe(
+          HttpApiBuilder.layer,
+          Layer.provide(handlers),
+          Layer.provide(HttpServer.layerServices),
+          Layer.provideMerge(capturedLoggerLayer(logEntries)),
+          HttpRouter.toWebHandler,
         ),
       ),
       (handler) => Effect.promise(() => handler.dispose()),

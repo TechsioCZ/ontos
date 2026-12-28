@@ -14,7 +14,7 @@ export const servedResponse = <E>(
 ) =>
   Effect.scoped(
     Effect.gen(function* serveOnce() {
-      const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('http').createServer(), {
+      const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('node:http').createServer(), {
         host: '127.0.0.1',
         port: 0,
       });

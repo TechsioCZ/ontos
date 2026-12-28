@@ -147,8 +147,10 @@ export const createOperation = Effect.fn('storefront.createOperation')(function*
   const controller = new AbortController();
   const scope = yield* Scope.make();
   const closeRequested = yield* Deferred.make<boolean>();
-  const closing = Effect.runForkWith(services)(
-    Deferred.await(closeRequested).pipe(Effect.andThen(Scope.close(scope, Exit.void))),
+  const closing = closeRequested.pipe(
+    Deferred.await,
+    Effect.andThen(Scope.close(scope, Exit.void)),
+    Effect.runForkWith(services),
   );
   const abort = (kind: OperationFailure) => {
     controller.abort(new OperationError(kind));
@@ -204,7 +206,7 @@ export const createOperation = Effect.fn('storefront.createOperation')(function*
     run,
     scope,
     signal: controller.signal,
-    wait: (milliseconds) => run(Effect.sleep(Duration.millis(milliseconds))),
+    wait: (milliseconds) => Duration.millis(milliseconds).pipe(Effect.sleep, run),
     workBudgets: yield* Ref.make(HashMap.empty<symbol, WorkBudget>()),
   };
   return operation;

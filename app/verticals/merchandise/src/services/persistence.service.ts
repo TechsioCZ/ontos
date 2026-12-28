@@ -2474,7 +2474,11 @@ const orderStockDebits = (state: MerchandiseState, order: Order) => {
 };
 
 const orderStockBalanceAfter = (initial: number, delta: BigDecimal.BigDecimal) =>
-  exactQuantityNumber(BigDecimal.sum(quantityDecimal(initial), delta)).pipe(Option.filter((balance) => balance >= 0));
+  quantityDecimal(initial).pipe(
+    BigDecimal.sum(delta),
+    exactQuantityNumber,
+    Option.filter((balance) => balance >= 0),
+  );
 
 const feasibleOrderStockStep = (levels: StockLevels, target: OrderStockTarget, exact: BigDecimal.BigDecimal) => {
   const native = exactQuantityNumber(exact);
@@ -2684,7 +2688,7 @@ const parentOrderStockChangesFit = (initial: number, pending: PendingOrderStock)
     if (entry === null) {
       return true;
     }
-    const delta = BigDecimal.normalize(BigDecimal.abs(entry.delta));
+    const delta = entry.delta.pipe(BigDecimal.abs, BigDecimal.normalize);
     if (delta.scale > quantum.scale || BigDecimal.isLessThan(delta, minimumStep)) {
       return false;
     }
@@ -6086,7 +6090,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         const now = yield* DateTime.now;
         // The head revision advances (for a sync) only after the market write succeeded, under the same head lock.
         const { outcome, revision } = yield* applyMarketCommand(transaction, store, command, now).pipe(
-          Effect.catchTag('MerchandiseStoreFailure', (failure) => Effect.fail(unavailable(failure))),
+          Effect.catchTag('MerchandiseStoreFailure', (failure) => failure.pipe(unavailable, Effect.fail)),
           Effect.flatMap((applied) =>
             revisionAfterSync().pipe(Effect.map((advanced) => ({ outcome: applied, revision: advanced }))),
           ),

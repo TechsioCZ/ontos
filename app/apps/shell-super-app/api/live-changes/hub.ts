@@ -266,7 +266,7 @@ export const LiveChangeHubLive = Layer.effect(
         return Option.none<Stream.Stream<string>>();
       }
       const retryMillis = RETRY_MIN_MILLIS + (yield* Random.nextIntBetween(0, RETRY_SPREAD_MILLIS));
-      return Option.some(Stream.unwrap(open(scope, lastEventId, retryMillis)));
+      return open(scope, lastEventId, retryMillis).pipe(Stream.unwrap, Option.some);
     });
 
     const follow = (sink: LiveChangeSink) =>

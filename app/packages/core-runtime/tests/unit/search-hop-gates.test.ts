@@ -377,7 +377,9 @@ const ownerHop = (target: string) =>
     const answer = transactions.open(calleeRequest(gatewayScope), allowingOwner, () =>
       executor.execute(OWNER_BODY).pipe(Effect.asVoid),
     );
-    return yield* recorder.ownerCall(target)(Effect.andThen(recorder.mint(Effect.void), recorder.redemption(answer)));
+    return yield* recorder
+      .mint(Effect.void)
+      .pipe(Effect.andThen(recorder.redemption(answer)), recorder.ownerCall(target));
   });
 
 /** The storefront fast path's one fence statement (owner functions and the serving lane, one snapshot). */
@@ -651,7 +653,7 @@ const settleAtBoundary = (endsAt: DateTime.Utc, digest = FENCE_DIGEST) =>
 it.effect('warm settlement writes once one millisecond before expiry and never at expiry', () =>
   Effect.gen(function* strictMemoEnd() {
     const atEnd = yield* settleAtBoundary(DateTime.makeUnsafe(operationAt));
-    const refusal = Option.getOrThrow(Exit.findErrorOption(atEnd.exit));
+    const refusal = atEnd.exit.pipe(Exit.findErrorOption, Option.getOrThrow);
     expect(refusal).toBeInstanceOf(StaffAccessFenceRefused);
     expect(refusal).toMatchObject({ reason: 'ended' });
     expect(atEnd.writes).toHaveLength(0);
@@ -666,7 +668,7 @@ it.effect('warm settlement writes once one millisecond before expiry and never a
 it.effect('a warm discovery whose fence moved writes no evidence and releases nothing', () =>
   Effect.gen(function* staleWarmDiscovery() {
     const settled = yield* settleAtBoundary(memoEnd, 'moved');
-    const refusal = Option.getOrThrow(Exit.findErrorOption(settled.exit));
+    const refusal = settled.exit.pipe(Exit.findErrorOption, Option.getOrThrow);
     expect(refusal).toBeInstanceOf(StaffAccessFenceRefused);
     expect(refusal).toMatchObject({ reason: 'moved' });
     expect(settled.writes).toHaveLength(0);

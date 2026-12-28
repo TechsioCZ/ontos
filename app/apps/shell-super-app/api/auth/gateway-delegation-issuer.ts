@@ -239,7 +239,9 @@ const nativeRouteReadFingerprintFields = Struct.assign(
     audience: Schema.String,
     compositionRevision: Schema.String,
     principal: GatewayTrustedPrincipalContextSchema,
-    routeScope: RegisteredGatewayRouteScopeSchema.check(Schema.makeFilter(Schema.is(SymmyGatewayRouteScopeSchema))),
+    routeScope: SymmyGatewayRouteScopeSchema.pipe(Schema.is, Schema.makeFilter, (input) =>
+      RegisteredGatewayRouteScopeSchema.check(input),
+    ),
   },
   { requirementKey: Schema.String },
 );

@@ -1781,7 +1781,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('isolated live fixtu
       Effect.gen(function* rejectInvalidFixtureRelease() {
         // The child has no SpiceDB or database environment; invalid pins must fail before either is read.
         // Import the actual public fixture, with no module replacement or worker environment mutation.
-        const revisions = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)))([
+        const revisions = yield* Schema.encodeEffect(Schema.String.pipe(Schema.Array, Schema.fromJsonString))([
           '',
           'latest',
           'a'.repeat(63),

@@ -3311,7 +3311,9 @@ class DataFactoryProof {
       for (const argument of args) {
         if (
           argument.kind === 'native' &&
-          ['effect:Schema.toEncoded', 'effect:Schema.toType'].includes(argument.native ?? '')
+          (['effect:Schema.toEncoded', 'effect:Schema.toType'].includes(argument.native ?? '') ||
+            (name === 'schema:pipe' &&
+              ['effect:Schema.Array', 'effect:Schema.optionalKey', 'effect:Schema.OptionFromNullOr'].includes(argument.native ?? '')))
         ) {
           result = this.nativeCall(argument, [result]);
           continue;

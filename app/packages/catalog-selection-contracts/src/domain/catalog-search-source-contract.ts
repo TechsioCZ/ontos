@@ -239,7 +239,7 @@ export type CatalogSearchSourceResponse = typeof CatalogSearchSourceResponseSche
 type CatalogSearchSourceParts = typeof CatalogSearchSourcePartsSchema.Type;
 
 const decodeCandidateText = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.toCodecJson(CatalogSearchCandidateSchema)),
+  CatalogSearchCandidateSchema.pipe(Schema.toCodecJson, Schema.fromJsonString),
   CATALOG_SEARCH_PARSE_OPTIONS,
 );
 

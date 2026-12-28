@@ -97,8 +97,8 @@ export const SymmyOrderQuantityTextSchema = Schema.String.check(
 export const SymmyVariantSalesTermsSchema = Schema.Struct({
   discountsExcluded: Schema.optionalKey(Schema.Boolean),
   // An external codec on purpose: `null` (the ERP holds none) and a left-out key (not stated) mean different things.
-  orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SymmyOrderQuantityTextSchema))),
-  packageQuantity: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SymmyOrderQuantityTextSchema))),
+  orderMultiple: SymmyOrderQuantityTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
+  packageQuantity: SymmyOrderQuantityTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
 });
 export type SymmyVariantSalesTerms = typeof SymmyVariantSalesTermsSchema.Type;
 
@@ -120,7 +120,7 @@ export type SymmyKeptPriceTier = typeof SymmyKeptPriceTierSchema.Type;
  */
 export const SymmyKeptVariantSalesTermsSchema = Schema.Struct({
   ...SymmyVariantSalesTermsSchema.fields,
-  priceTiers: Schema.optionalKey(Schema.Array(SymmyKeptPriceTierSchema)),
+  priceTiers: SymmyKeptPriceTierSchema.pipe(Schema.Array, Schema.optionalKey),
   unit: Schema.optionalKey(SymmyShopUnitSchema),
 });
 export type SymmyKeptVariantSalesTerms = typeof SymmyKeptVariantSalesTermsSchema.Type;
@@ -162,7 +162,7 @@ export const SymmyProductRowSchema = Schema.Struct({
   identifier: Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'erpId']), value: identifierValue }),
   lifecycle: Schema.optionalKey(ProductLifecycleSchema),
   /** The Product's own texts, one per locale, written as Catalog's localized Product facts. */
-  localized: Schema.optionalKey(Schema.Array(SymmyProductLocalizedSchema)),
+  localized: SymmyProductLocalizedSchema.pipe(Schema.Array, Schema.optionalKey),
   name: ProductNameSchema,
   unsupported: Schema.Array(SymmyProductHintKindSchema).check(
     Schema.makeFilter(

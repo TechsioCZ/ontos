@@ -292,8 +292,7 @@ it.effect('binds deferred organization names to the exact Party assertion pinned
     const lifecyclePolicy = { policyId: 'customer-retention', revision: 'v1' };
     const inventory = symmyRouteInventoryOf(route.routeKey);
     if (!Option.isOption(inventory) || Option.isNone(inventory)) {
-      yield* Effect.die('Missing customers inventory');
-      return;
+      return yield* Effect.die('Missing customers inventory');
     }
     const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
       items: [
@@ -357,8 +356,7 @@ it.effect('binds deferred organization names to the exact Party assertion pinned
       !Predicate.isTagged(create.intent, 'PartyCreate') ||
       !Predicate.isTagged(names.intent, 'UpdateOrganizationNameFromParty')
     ) {
-      yield* Effect.die('Expected the public Party create and deferred name update');
-      return;
+      return yield* Effect.die('Expected the public Party create and deferred name update');
     }
     const project = (parent: typeof create, child: typeof names) =>
       projectSymmyCustomerIntake(scope, {
@@ -390,5 +388,6 @@ it.effect('binds deferred organization names to the exact Party assertion pinned
       );
       expect(rejected).toMatchObject({ code: 'route_denied' });
     }
+    return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
 );

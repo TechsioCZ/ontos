@@ -25,7 +25,7 @@ import { executeRecords } from '../../../api/records-client.ts';
 import { browserRuntime } from '../../../runtime/browser-effect-runtime.ts';
 
 const keyOf = (parts: readonly string[]) =>
-  Result.getOrThrow(Schema.encodeResult(Schema.fromJsonString(Schema.Array(Schema.String)))(parts));
+  Result.getOrThrow(Schema.encodeResult(Schema.String.pipe(Schema.Array, Schema.fromJsonString))(parts));
 const moduleId = 'property.leasing';
 /** Deployment app ids of this vertical and of the customer registry, for the stores' `changesFrom`. */
 const ownApp = 'property-leasing';

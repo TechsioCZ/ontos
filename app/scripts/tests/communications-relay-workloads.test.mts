@@ -6,6 +6,7 @@ import {
   invitationRelayDecisions,
   portalAuthRelayDecisions,
 } from '../../packages/core-runtime/src/access/workloads/storefront-client-enrollment.ts';
+import { catalogDocumentDisclosureRead } from '../../verticals/catalog/src/api/catalog-document-disclosure.read.ts';
 import { commerceCustomerContextManifest } from '../../verticals/commerce-customer-context/vertical.manifest.ts';
 import { relayPortalAuthCommunicationRequestAction } from '../../verticals/commerce-customer-context/src/actions/relay-portal-auth-communication-request.action.ts';
 import { relayCounterpartyInvitationCommunicationAction } from '../../verticals/commerce-customer-context/src/actions/relay-counterparty-invitation-communication.action.ts';
@@ -28,6 +29,7 @@ const calls: readonly {
   readonly workloadKey: string;
 }[] = [...communicationsRegisteredWorkloadCalls, ...commerceCustomerContextRegisteredWorkloadCalls];
 
+const DOCUMENT_DISCLOSURE = 'commerce.catalog.communications-document-disclosure';
 const INVITATION_ASSESSMENT = 'commerce.customer-context.communications-invitation-assessment';
 const AUTH_ASSESSMENT = 'commerce.customer-context.communications-source-assessment';
 
@@ -41,6 +43,10 @@ const reachedFrom = (workers: readonly string[], foreignSource?: string): readon
       workerKey !== undefined && workers.includes(workerKey) ? [workloadKey] : [],
     ),
   );
+  // Catalog binds document disclosure to this worker at the receiver, outside the sender's call list.
+  if (workers.includes('communications.core.prepare-message-handoff')) {
+    reached.add(DOCUMENT_DISCLOSURE);
+  }
   // A Set is walked in insertion order, so a workload added on the way is walked too.
   for (const source of reached) {
     for (const { jobKey, sourceWorkloadKey, workloadKey } of calls) {
@@ -56,6 +62,10 @@ const reachedFrom = (workers: readonly string[], foreignSource?: string): readon
   return [...reached];
 };
 const sorted = (keys: readonly string[]) => EffectArray.sort(keys, Order.String);
+
+it('binds the handoff disclosure workload to the Catalog read', () => {
+  expect(catalogDocumentDisclosureRead.descriptor.accessWorkload?.workloads).toEqual([DOCUMENT_DISCLOSURE]);
+});
 
 it.each([
   {

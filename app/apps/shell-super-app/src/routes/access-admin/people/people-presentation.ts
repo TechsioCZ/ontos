@@ -15,11 +15,11 @@ export const peopleScopeKey = (scope: Scope): string => (scope.kind === 'tenant'
 const scopeMatches = (left: Scope, right: Scope) => peopleScopeKey(left) === peopleScopeKey(right);
 
 const ordered = (earlier: string, later: string, strict: boolean): boolean =>
-  Option.getOrElse(
-    Option.zipWith(DateTime.make(earlier), DateTime.make(later), (left, right) =>
+  DateTime.make(earlier).pipe(
+    Option.zipWith(DateTime.make(later), (left, right) =>
       strict ? DateTime.isLessThan(left, right) : DateTime.isLessThanOrEqualTo(left, right),
     ),
-    () => false,
+    Option.getOrElse(() => false),
   );
 
 /**

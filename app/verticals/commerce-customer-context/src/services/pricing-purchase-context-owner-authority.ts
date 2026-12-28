@@ -168,22 +168,22 @@ const ownerFailure = (
   request: PricingPurchaseContextVerificationRequest,
   failure: PricingPurchaseContextOwnerUnavailableError | PricingPurchaseContextOwnerUnverifiableError,
 ) =>
-  checkedResponse(
-    Match.value(failure).pipe(
-      Match.tag('PricingPurchaseContextOwnerUnavailable', ({ reason }) => ({
-        outcome: 'PURCHASE_CONTEXT_UNAVAILABLE' as const,
-        reason,
-        request,
-        retryable: true as const,
-      })),
-      Match.tag('PricingPurchaseContextOwnerUnverifiable', ({ reason }) => ({
-        outcome: 'PURCHASE_CONTEXT_UNVERIFIABLE' as const,
-        reason,
-        request,
-        retryable: true as const,
-      })),
-      Match.exhaustive,
-    ),
+  failure.pipe(
+    Match.value,
+    Match.tag('PricingPurchaseContextOwnerUnavailable', ({ reason }) => ({
+      outcome: 'PURCHASE_CONTEXT_UNAVAILABLE' as const,
+      reason,
+      request,
+      retryable: true as const,
+    })),
+    Match.tag('PricingPurchaseContextOwnerUnverifiable', ({ reason }) => ({
+      outcome: 'PURCHASE_CONTEXT_UNVERIFIABLE' as const,
+      reason,
+      request,
+      retryable: true as const,
+    })),
+    Match.exhaustive,
+    checkedResponse,
   );
 
 export const classifyPricingPurchaseContextOwnerObservation = (
@@ -305,7 +305,8 @@ export const makePricingPurchaseContextVerificationServices = (
   },
 });
 
-export const pricingPurchaseContextVerificationLive = Layer.effect(
-  PricingPurchaseContextVerification,
-  Effect.service(PricingPurchaseContextOwnerAuthority).pipe(Effect.map(makePricingPurchaseContextVerificationServices)),
+export const pricingPurchaseContextVerificationLive = PricingPurchaseContextOwnerAuthority.pipe(
+  Effect.service,
+  Effect.map(makePricingPurchaseContextVerificationServices),
+  Layer.effect(PricingPurchaseContextVerification),
 );

@@ -8,14 +8,10 @@ export const EmployeeIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema
 /** One-off migration input only. Runtime records and commands never decode employee assignments. */
 export const EmployeeAssignmentMigrationInputSchema = Schema.Struct({
   ...WorkStateSchema.fields,
-  projects: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        ...ProjectSchema.fields,
-        responsibleEmployeeId: Schema.optionalKey(EmployeeIdSchema),
-      }),
-    ),
-  ),
+  projects: Schema.Struct({
+    ...ProjectSchema.fields,
+    responsibleEmployeeId: Schema.optionalKey(EmployeeIdSchema),
+  }).pipe(Schema.Array, Schema.optionalKey),
   tasks: Schema.Array(
     Schema.Struct({
       ...TaskSchema.fields,

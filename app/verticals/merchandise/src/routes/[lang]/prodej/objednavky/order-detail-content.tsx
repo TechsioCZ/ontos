@@ -176,7 +176,7 @@ const OrderHistory = ({
           <div className="flex flex-wrap items-baseline gap-x-150 gap-y-50">
             <span className="font-semibold text-sm">{t(historyKindKeys[entry.kind])}</span>
             <span className="text-fg-secondary text-xs">
-              {formatDateTime(DateTime.formatIso(entry.at))} · {historyActorLabel(entry, currentPrincipalId, t)}
+              {entry.at.pipe(DateTime.formatIso, formatDateTime)} · {historyActorLabel(entry, currentPrincipalId, t)}
             </span>
           </div>
           {entry.before !== undefined && entry.kind !== 'CREATED' ? (
@@ -382,7 +382,7 @@ const renderOrderSummary = ({ order, t }: { readonly order: Order; readonly t: T
     items={[
       {
         label: t('merchandise.pages.orders.detail.createdAt'),
-        value: formatDateTime(DateTime.formatIso(order.createdAt)),
+        value: order.createdAt.pipe(DateTime.formatIso, formatDateTime),
       },
       {
         label: t('merchandise.pages.orders.detail.grossTotal'),
@@ -394,7 +394,7 @@ const renderOrderSummary = ({ order, t }: { readonly order: Order; readonly t: T
 
 const isImportedByErp = Schema.is(OrderErpImportedSchema);
 
-const formatInstant = (value: DateTime.Utc) => formatDateTime(DateTime.formatIso(value));
+const formatInstant = (value: DateTime.Utc) => value.pipe(DateTime.formatIso, formatDateTime);
 
 const paymentValue = (order: Order, t: Translate) => {
   if (order.payment === undefined) {
@@ -641,11 +641,11 @@ const renderOrderFields = ({
       },
       {
         label: t('merchandise.pages.orders.detail.createdAt'),
-        value: formatDateTime(DateTime.formatIso(order.createdAt)),
+        value: order.createdAt.pipe(DateTime.formatIso, formatDateTime),
       },
       {
         label: t('merchandise.pages.orders.detail.updatedAt'),
-        value: formatDateTime(DateTime.formatIso(order.updatedAt)),
+        value: order.updatedAt.pipe(DateTime.formatIso, formatDateTime),
       },
     ]}
   />

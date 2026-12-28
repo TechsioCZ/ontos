@@ -470,7 +470,10 @@ const command = Command.make(
   },
   ({ force, legalEntity }) => seed(legalEntity, force),
 );
-const runtimeLive = Layer.effectDiscard(Command.run(command, { version: '1.0.0' })).pipe(
+const runtimeLive = command.pipe(
+  Command.run({ version: '1.0.0' }),
+  Layer.effectDiscard,
   Layer.provide(Layer.mergeAll(AdminSql, NodeServices.layer, NodeCrypto.layerSecureRandom)),
 );
-NodeRuntime.runMain(Effect.scoped(Layer.build(runtimeLive)));
+const scopedProgram = runtimeLive.pipe(Layer.build, Effect.scoped);
+NodeRuntime.runMain(scopedProgram);

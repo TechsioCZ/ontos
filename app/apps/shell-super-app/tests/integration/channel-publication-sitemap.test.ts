@@ -346,7 +346,7 @@ const heldAcrossDisable = Effect.fn('Sitemap.heldAcrossDisable')(function* heldA
   // No address moved: the address revision and the inventory are the ones the build read.
   expect(yield* profile).toMatchObject({ ...germanDisabled, profileRevision: 3 });
   expect(yield* inventory).toEqual(reserved);
-  return Effect.gen(function* releaseAndCheckServing() {
+  const release = Effect.gen(function* releaseAndCheckServing() {
     const result = yield* held.release;
     for (const response of [yield* download(path), yield* download(path, conditional)]) {
       expect([response.status, response.headers['cache-control']]).toEqual([503, 'no-store']);
@@ -354,6 +354,7 @@ const heldAcrossDisable = Effect.fn('Sitemap.heldAcrossDisable')(function* heldA
     }
     return result;
   });
+  return { release };
 });
 
 it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
@@ -427,7 +428,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 se
       () =>
         scenario((fixture) =>
           Effect.gen(function* disableLanguage() {
-            const release = yield* heldAcrossDisable(fixture);
+            const { release } = yield* heldAcrossDisable(fixture);
             // The site is still public, so only the changed profile can keep the build from being switched.
             expect(Predicate.isTagged(yield* fixture.audience, 'Usable')).toBe(true);
             const { outcome } = yield* release;
@@ -445,7 +446,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 se
           Effect.gen(function* disableLanguageOnly() {
             const { audience, grantAgain, inventory, issue, profile } = fixture;
             const reserved = yield* inventory;
-            const release = yield* heldAcrossDisable(fixture);
+            const { release } = yield* heldAcrossDisable(fixture);
             yield* grantAgain;
             expect(yield* profile).toMatchObject({ ...germanDisabled, profileRevision: 4 });
             expect(yield* inventory).toEqual(reserved);

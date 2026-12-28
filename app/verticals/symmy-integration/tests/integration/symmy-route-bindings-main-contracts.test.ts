@@ -311,8 +311,7 @@ it.effect(
       // The relayed requirement is shared by admission and CURRENT. Registered live/worker calls are separate.
       const customer = symmyRouteInventoryOf('customersBatch');
       if (!Option.isOption(customer) || Option.isNone(customer)) {
-        yield* Effect.die('Missing customers inventory');
-        return;
+        return yield* Effect.die('Missing customers inventory');
       }
       const relayed = deriveSymmyRouteBindings({
         companyScoped: true,
@@ -386,6 +385,7 @@ it.effect(
       ]);
       // import-source-assertion takes an optional company since 392ade5d25, so the company-scoped stock route is admissible.
       expect(requiredOnly('inventoryStockBatch', contracts)).toEqual([]);
+      return yield* Effect.void;
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   60_000,
 );

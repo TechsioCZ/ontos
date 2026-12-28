@@ -121,7 +121,7 @@ export const ClientEventSchema = Schema.Struct({
   by: PrincipalIdSchema,
   clientId: EntityIdSchema,
   /** Changed field keys (client_updated / contact_updated). */
-  fields: Schema.optionalKey(Schema.Array(ShortTextSchema)),
+  fields: ShortTextSchema.pipe(Schema.Array, Schema.optionalKey),
   id: EntityIdSchema,
   kind: ClientEventKindSchema,
   /** Short subject, e.g. the contact person's name. */
@@ -132,7 +132,7 @@ export type ClientEvent = typeof ClientEventSchema.Type;
 export const ClientsSliceSchema = Schema.Struct({
   assignmentHistory: Schema.Array(AssignmentChangeSchema),
   contacts: Schema.Array(ContactPersonSchema),
-  events: Schema.optionalKey(Schema.Array(ClientEventSchema)),
+  events: ClientEventSchema.pipe(Schema.Array, Schema.optionalKey),
   items: Schema.Array(ClientSchema),
 });
 export type ClientsSlice = typeof ClientsSliceSchema.Type;

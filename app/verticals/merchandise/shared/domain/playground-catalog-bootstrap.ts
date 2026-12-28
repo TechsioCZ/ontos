@@ -21,19 +21,21 @@ export const BootstrapProductSchema = Schema.Struct({
   stock: Schema.Array(
     Schema.Struct({
       quantity: Schema.Finite,
-      variantId: Schema.optionalKey(Schema.toEncoded(VariantIdReferenceSchema)),
+      variantId: VariantIdReferenceSchema.pipe(Schema.toEncoded, Schema.optionalKey),
     }),
   ).check(Schema.isMaxLength(2000)),
 });
 export const BootstrapBatchSchema = Schema.Struct({
-  categories: Schema.Array(Schema.toEncoded(CatalogCategorySchema)).check(Schema.isMaxLength(50)),
+  categories: CatalogCategorySchema.pipe(Schema.toEncoded, Schema.Array).check(Schema.isMaxLength(50)),
   products: Schema.Array(BootstrapProductSchema).check(Schema.isMaxLength(20)),
 });
 export type BootstrapBatch = typeof BootstrapBatchSchema.Type;
 export const BootstrapManifestSchema = Schema.Struct({
   batchDigests: Schema.Array(Sha256Hex).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
   categories: Count,
-  homepageFeaturedProductIds: Schema.Array(Schema.toEncoded(ProductIdReferenceSchema)).check(Schema.isMaxLength(20)),
+  homepageFeaturedProductIds: ProductIdReferenceSchema.pipe(Schema.toEncoded, Schema.Array).check(
+    Schema.isMaxLength(20),
+  ),
   products: Count,
   sourceFingerprint: Schema.Literal(PLAYGROUND_SOURCE_FINGERPRINT),
   variants: Count,

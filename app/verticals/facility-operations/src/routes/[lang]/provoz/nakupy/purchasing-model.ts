@@ -60,7 +60,7 @@ export const principalLabel = (ref: PrincipalRef, me: PrincipalRef | undefined, 
 
 export const dateTimeIso = (value: DateTime.Utc) => DateTime.formatIso(value);
 /** `13. 10. 2026 14:05` of a stored audit timestamp. */
-export const formatStamp = (value: DateTime.Utc) => formatDateTime(DateTime.formatIso(value));
+export const formatStamp = (value: DateTime.Utc) => value.pipe(DateTime.formatIso, formatDateTime);
 
 export interface Lookup {
   readonly item: (id: string | undefined) => StockItem | undefined;

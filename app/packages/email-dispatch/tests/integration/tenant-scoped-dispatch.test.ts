@@ -514,7 +514,7 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })(
           const since = activation?.value ?? '';
           const served = DateTime.makeUnsafe(since);
           expect(DateTime.isGreaterThan(served, DateTime.makeUnsafe('2026-10-22T06:00:00.000Z'))).toBe(true);
-          const later = DateTime.formatIso(DateTime.add(served, { seconds: 1 }));
+          const later = served.pipe(DateTime.add({ seconds: 1 }), DateTime.formatIso);
           yield* insertOrder(storefrontOrder('later', 'OBJ-LATER', later));
           yield* dispatchEmailBatchWith(transport, environment);
           // A later tick never moves the instant the company was first served.

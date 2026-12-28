@@ -26,8 +26,7 @@ import type {
 } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { StorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontGuestContinuity } from '@app/commerce-storefront-api-contracts/carts';
-import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
-import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
+import { computeCanonicalValueHash, sha256Bytes } from '@app/core-runtime/crypto/sha256';
 import { DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 

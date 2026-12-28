@@ -35,8 +35,8 @@ export const useEmailProvider = (): EmailProviderState => {
       }),
       Effect.map(setState),
     );
-    const fiber = financeBrowserRuntime.runFork(
-      Effect.scoped(Effect.repeat(Effect.forkScoped(load), Schedule.fixed('10 seconds'))),
+    const fiber = Effect.forkScoped(load).pipe(Effect.repeat(Schedule.fixed('10 seconds')), Effect.scoped, (input) =>
+      financeBrowserRuntime.runFork(input),
     );
     return () => {
       fiber.interruptUnsafe();
@@ -75,8 +75,8 @@ export const useReminderEmailReceipts = (reminderIds: readonly string[]): Remind
     const fiber =
       key === ''
         ? undefined
-        : financeBrowserRuntime.runFork(
-            Effect.scoped(Effect.repeat(Effect.forkScoped(load), Schedule.fixed('4 seconds'))),
+        : Effect.forkScoped(load).pipe(Effect.repeat(Schedule.fixed('4 seconds')), Effect.scoped, (input) =>
+            financeBrowserRuntime.runFork(input),
           );
     return () => {
       fiber?.interruptUnsafe();

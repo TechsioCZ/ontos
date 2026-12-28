@@ -110,7 +110,10 @@ const reset = Effect.fn('Finance.resetDemo')(function* resetDemo(fixturePath: st
       reason: 'Fixture identities, observation references or plan periods are inconsistent',
     });
   }
-  return yield* Layer.build(Layer.effectDiscard(writeState(input)).pipe(Layer.provide(AdminDatabaseLive))).pipe(
+  return yield* writeState(input).pipe(
+    Layer.effectDiscard,
+    Layer.provide(AdminDatabaseLive),
+    Layer.build,
     Effect.scoped,
   );
 });
@@ -246,11 +249,12 @@ const seedSalesDemo = Effect.fn('ResetDemo.seedSalesDemo')(function* seedSalesDe
   if (validateOnly) {
     return yield* Console.log(`finance-billing sales-demo validated: ${summary}; no data changed.`);
   }
-  yield* Layer.build(
-    Layer.effectDiscard(writeState({ legalEntityId: demoLegalEntityId, state, tenantId: demoTenantId })).pipe(
-      Layer.provide(AdminDatabaseLive),
-    ),
-  ).pipe(Effect.scoped);
+  yield* writeState({ legalEntityId: demoLegalEntityId, state, tenantId: demoTenantId }).pipe(
+    Layer.effectDiscard,
+    Layer.provide(AdminDatabaseLive),
+    Layer.build,
+    Effect.scoped,
+  );
   return yield* Console.log(`finance-billing sales-demo seeded: ${summary}`);
 });
 

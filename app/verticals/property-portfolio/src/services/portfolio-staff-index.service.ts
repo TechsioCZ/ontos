@@ -181,7 +181,7 @@ const unavailable = (cause: unknown) =>
 const refused = (failure: StaffWriteFailure) =>
   Effect.logWarning('A Property Portfolio staff search write failed').pipe(
     Effect.annotateLogs({ staffSearchFailure: failure._tag }),
-    Effect.andThen(Effect.fail(unavailable(failure))),
+    Effect.andThen(failure.pipe(unavailable, Effect.fail)),
   );
 
 /**

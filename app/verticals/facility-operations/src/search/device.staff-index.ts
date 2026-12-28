@@ -162,10 +162,7 @@ const staffIndexCodes = (
 const deviceStaffIndexUpsert = (entry: DeviceStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
   return Effect.map(
-    Effect.map(
-      Effect.all([staffIndexCodes('device-serial-number', fields.deviceSerialNumber, entry.resourceId, version)]),
-      (kinds) => kinds.flat(),
-    ),
+    Effect.all([staffIndexCodes('device-serial-number', fields.deviceSerialNumber, entry.resourceId, version)]),
     (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
@@ -179,7 +176,7 @@ const deviceStaffIndexUpsert = (entry: DeviceStaffIndexEntry) => {
         kind: 'upsert',
         resourceId: entry.resourceId,
         structured: {
-          codes,
+          codes: codes.flat(),
           facets: [],
           fields: [
             ...staffIndexTexts('title', [['device-name', staffIndexField(fields, 'deviceName')]], version),

@@ -47,7 +47,7 @@ export const decodeApiKeyGatewayReadRequest = Effect.fn('ApiKeyGatewayReadTransp
       ownerBody: Effect.suspend(() =>
         SchemaGetter.run(stringifyJson, Option.some(query), {}).pipe(
           Effect.mapError((issue) => new Schema.SchemaError(issue)),
-          Effect.flatMap((encoded) => Schema.decodeUnknownEffect(Schema.String)(Option.getOrUndefined(encoded))),
+          Effect.flatMap((encoded) => encoded.pipe(Option.getOrUndefined, Schema.decodeUnknownEffect(Schema.String))),
         ),
       ),
     };

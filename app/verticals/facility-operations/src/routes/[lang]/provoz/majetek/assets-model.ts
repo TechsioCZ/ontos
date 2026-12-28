@@ -20,11 +20,11 @@ export const todayIsoDate = (): string => todayFormat.format(DateTime.toDateUtc(
 
 export const addDays = (iso: string, days: number): string => {
   const base = DateTime.makeUnsafe(`${iso}T12:00:00Z`);
-  return DateTime.formatIso(DateTime.add(base, { days })).slice(0, 10);
+  return base.pipe(DateTime.add({ days }), DateTime.formatIso).slice(0, 10);
 };
 
 export const isoDateLabel = (iso: string | undefined): string => (iso === undefined ? '—' : formatDate(iso));
-export const instantLabel = (value: DateTime.Utc): string => formatDateTime(DateTime.formatIso(value));
+export const instantLabel = (value: DateTime.Utc): string => value.pipe(DateTime.formatIso, formatDateTime);
 export const money = (minor: number | undefined, missing: string): string =>
   minor === undefined ? missing : formatMoney(minor);
 

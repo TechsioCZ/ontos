@@ -705,9 +705,9 @@ export const TenantDirectory = ({
 }) => {
   const { t } = useModernI18n();
   const [ready, setReady] = useState(false);
-  const filter = Option.getOrElse(
-    Option.filter(useAtomValue(directoryFilterForm.values), () => ready),
-    () => noDirectoryFilter,
+  const filter = useAtomValue(directoryFilterForm.values).pipe(
+    Option.filter(() => ready),
+    Option.getOrElse(() => noDirectoryFilter),
   );
   const { archived, query } = filter;
   const leasesOf = (counterpartyId: string): readonly Occupancy[] =>

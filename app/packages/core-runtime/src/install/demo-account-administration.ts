@@ -26,7 +26,7 @@ const unavailable = (cause: unknown) =>
     { configurable: true, value: cause },
   );
 
-const ObjectIdParts = Schema.fromJsonString(Schema.Array(Schema.String));
+const ObjectIdParts = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 /** Context-access object IDs are `ctx_` + base64url(JSON array of parts); hashed IDs decode to nothing. */
 export const demoAccountObjectIdParts = (objectId: string): readonly string[] => {
   if (!objectId.startsWith('ctx_')) {

@@ -376,7 +376,7 @@ it.layer(NodeCrypto.layer.pipe(Layer.provideMerge(NodeServices.layer)), { exclud
               // Read's post-commit evidence can re-take its fence, so that phase finds the revision drained: a
               // retired composition is never served, even to a Read whose owner work already ran.
               yield* Fiber.join(drain);
-              expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(Fiber.join(read)))).toBe(true);
+              expect(Schema.is(ReadHandlerUnavailable)(yield* read.pipe(Fiber.join, Effect.flip))).toBe(true);
               expect(handlerCalls).toBe(1);
             }).pipe(Effect.ensuring(Deferred.succeed(ownerRelease, null))),
           );
@@ -388,7 +388,7 @@ it.layer(NodeCrypto.layer.pipe(Layer.provideMerge(NodeServices.layer)), { exclud
             {
               phase: 'active' as const,
               revision,
-              validUntil: DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 })),
+              validUntil: now.pipe(DateTime.subtract({ seconds: 1 }), DateTime.toDateUtc),
             },
           ];
           for (const values of authorityCases) {

@@ -29,7 +29,7 @@ const inputAt = (now: DateTime.Utc): SalesDemoSeedInput =>
       segmentCode: customerSegmentDefinitions[0].businessCode,
       street: 'Test',
     })),
-    expiresAt: DateTime.formatIso(DateTime.add(now, { minutes: 15 })),
+    expiresAt: now.pipe(DateTime.add({ minutes: 15 }), DateTime.formatIso),
     format: 'sales-demo-customers/1',
     groups: customerSegmentDefinitions.map(({ businessCode }, index) => ({
       businessCode,
@@ -61,7 +61,7 @@ const rolesAt = (input: SalesDemoSeedInput, now: DateTime.Utc): SalesDemoCustome
 it.layer(NodeServices.layer)('committed demo role publication', (suite) => {
   suite.effect('publishes actual supplied observations only after successful commit', () =>
     Effect.gen(function* committedPublication() {
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-11-07T12:00:00.000Z')));
+      yield* DateTime.makeUnsafe('2026-11-07T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'party-handoff-unit-' });
@@ -91,7 +91,7 @@ it.layer(NodeServices.layer)('committed demo role publication', (suite) => {
   );
   suite.effect('a failed or rolled-back commit cannot observe or emit role evidence', () =>
     Effect.gen(function* failedCommit() {
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-11-07T12:00:00.000Z')));
+      yield* DateTime.makeUnsafe('2026-11-07T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'party-handoff-unit-' });
@@ -117,7 +117,7 @@ it.layer(NodeServices.layer)('committed demo role publication', (suite) => {
   );
   suite.effect('an unavailable or invalid post-commit observation emits no handoff', () =>
     Effect.gen(function* unavailableObservation() {
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-11-07T12:00:00.000Z')));
+      yield* DateTime.makeUnsafe('2026-11-07T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'party-handoff-unit-' });

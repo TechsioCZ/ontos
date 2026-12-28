@@ -105,7 +105,10 @@ const authenticateClient = Effect.fn('StorefrontClientToken.authenticate')(funct
 });
 
 const failedAuthentication = <A>(exit: Exit.Exit<A, StorefrontClientTokenRefusal>) =>
-  Option.exists(Exit.findErrorOption(exit), (refusal) => refusal.error === 'invalid_client');
+  exit.pipe(
+    Exit.findErrorOption,
+    Option.exists((refusal) => refusal.error === 'invalid_client'),
+  );
 
 const clientRefusal = ({ reason }: StorefrontClientRefused) =>
   Effect.fail(

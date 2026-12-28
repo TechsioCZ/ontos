@@ -138,7 +138,7 @@ const installsWithIssue = (moduleId: string, installsWith: readonly string[] | u
 export const OntosActionContractSchema = Schema.Struct({
   accessActor: Schema.optionalKey(AccessActorSchema),
   accessDeclaration: Schema.optionalKey(AccessDeclarationSchema),
-  accessFieldGroups: Schema.optionalKey(Schema.Array(AccessFieldGroupSchema)),
+  accessFieldGroups: AccessFieldGroupSchema.pipe(Schema.Array, Schema.optionalKey),
   accessWorkload: Schema.optionalKey(AccessWorkloadSchema),
   actionKey: OntosModuleIdSchema,
   auditProfile: Schema.Literals(['minimal', 'sensitive', 'standard']),
@@ -201,7 +201,7 @@ export const OntosSearchDescriptorSchema = Schema.Struct({
    */
   legalEntityScope: Schema.optionalKey(Schema.Literals(LEGAL_ENTITY_SCOPES)),
   owningModuleId: OntosModuleIdSchema,
-  requestFilters: Schema.optionalKey(Schema.Array(Schema.Literals(['includeArchived', 'role']))),
+  requestFilters: Schema.Literals(['includeArchived', 'role']).pipe(Schema.Array, Schema.optionalKey),
   resourceType: OntosModuleIdSchema,
   tenantPermission: Schema.optionalKey(Schema.Literals(TENANT_PERMISSION_KEYS)),
 });
@@ -379,7 +379,7 @@ export const OntosStaffSearchRegistrationSchema = Schema.Struct({
    * The units of other owners whose entries this unit's entries may be related to: an entry also matches what an
    * admitted related entry matches, under that unit's own authorization and field grants.
    */
-  relations: Schema.optionalKey(Schema.Array(CoreSearchStaffUnitSchema)),
+  relations: CoreSearchStaffUnitSchema.pipe(Schema.Array, Schema.optionalKey),
   unit: CoreSearchStaffUnitSchema,
 });
 
@@ -615,12 +615,12 @@ const staffSearchRegistrationsIssue = (
 export const OntosSerializedPublicSurfaceSchema = Schema.Struct({
   actions: Schema.Array(OntosActionContractSchema),
   api: Schema.Array(OntosApiContractSchema),
-  apiCookieTransport: Schema.optionalKey(Schema.Array(OntosApiCookieTransportSchema)),
-  businessPermissions: Schema.optionalKey(Schema.Array(BusinessPermissionDescriptorSchema)),
+  apiCookieTransport: OntosApiCookieTransportSchema.pipe(Schema.Array, Schema.optionalKey),
+  businessPermissions: BusinessPermissionDescriptorSchema.pipe(Schema.Array, Schema.optionalKey),
   components: Schema.Array(OntosComponentContractSchema),
   events: Schema.Array(OntosPublicEventContractSchema),
   /** External identity providers the module's own sign-in offers (absent: none). */
-  externalIdentityProviders: Schema.optionalKey(Schema.Array(OntosExternalIdentityProviderSchema)),
+  externalIdentityProviders: OntosExternalIdentityProviderSchema.pipe(Schema.Array, Schema.optionalKey),
   /** MCP tools the module offers to agents (absent: none). */
   mcp: Schema.optionalKey(OntosMcpContributionSchema),
   operationContracts: Schema.optionalKey(Schema.Array(OntosOperationContractSchema).check(Schema.isMaxLength(4096))),
@@ -629,7 +629,7 @@ export const OntosSerializedPublicSurfaceSchema = Schema.Struct({
   search: Schema.Array(OntosSearchDescriptorSchema),
   shellContributions: OntosShellContributionsSchema,
   /** Staff search registrations (absent: the module declares no staff search participation). */
-  staffSearch: Schema.optionalKey(Schema.Array(OntosStaffSearchRegistrationSchema)),
+  staffSearch: OntosStaffSearchRegistrationSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 
 const integrationWorkloadIssue = (
@@ -662,7 +662,7 @@ export const OntosSerializedModuleManifestSchema = Schema.Struct({
    * The Action keys whose recorded invocations this module may act for when it delegates an Originator
    * subject. Absent means none: the Shell refuses every Originator delegation this module makes.
    */
-  originatorActions: Schema.optionalKey(Schema.Array(OntosModuleIdSchema)),
+  originatorActions: OntosModuleIdSchema.pipe(Schema.Array, Schema.optionalKey),
   publicSurface: OntosSerializedPublicSurfaceSchema,
   /**
    * The registered-workload calls this module's credential makes (absent: none, so the Shell refuses every one with
@@ -737,7 +737,7 @@ export const OntosModuleDeploymentContractSchema = Schema.Struct({
   manifest: OntosSerializedModuleManifestSchema,
   runtime: Schema.Struct({
     /** Absent in contracts built before delivery contracts existed; such a module's work never carries over. */
-    outboxDeliveryContracts: Schema.optionalKey(Schema.Array(OutboxDeliveryContractSchema)),
+    outboxDeliveryContracts: OutboxDeliveryContractSchema.pipe(Schema.Array, Schema.optionalKey),
     outboxSubscriptions: Schema.Array(OntosOutboxSubscriptionContractSchema),
   }),
   schemaVersion: Schema.Literal(ONTOS_MODULE_CONTRACT_SCHEMA_VERSION),

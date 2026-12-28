@@ -71,4 +71,5 @@ const program = Effect.gen(function* repair() {
   );
 });
 const runtimeLive = Layer.effectDiscard(program).pipe(Layer.provide(admin));
-NodeRuntime.runMain(Effect.scoped(Layer.build(runtimeLive)));
+const scopedProgram = runtimeLive.pipe(Layer.build, Effect.scoped);
+NodeRuntime.runMain(scopedProgram);

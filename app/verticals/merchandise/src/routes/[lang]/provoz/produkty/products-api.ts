@@ -42,7 +42,7 @@ const RELOAD_REQUIRED = 'reload-required';
 const STOCK_CHECKPOINT_FAILED = 'stock-checkpoint-failed';
 const STOCK_RECONCILIATION_REQUIRED = 'stock-reconciliation-required';
 const PRODUCT_MODULE = 'demo.merchandise';
-const ProductCacheKey = Schema.fromJsonString(Schema.Array(Schema.String));
+const ProductCacheKey = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 const cacheKey = (parts: readonly string[]): string => Result.getOrThrow(Schema.encodeResult(ProductCacheKey)(parts));
 
 /**
@@ -684,13 +684,9 @@ export const detailInput = (
   return Option.some<ProductDetailInput>(revision === undefined ? scoped : { ...scoped, revision });
 };
 
-const ProductRouteSearch = Schema.toCodecJson(
-  Schema.fromURLSearchParams(
-    Schema.Struct({
-      productRevision: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/u))),
-    }),
-  ),
-);
+const ProductRouteSearch = Schema.Struct({
+  productRevision: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^(?:0|[1-9]\d*)$/u))),
+}).pipe(Schema.fromURLSearchParams, Schema.toCodecJson);
 
 /** A navigation cache hint, not authorization or the revision submitted by a mutation. Invalid hints read cold. */
 const ProductRevision = Schema.NumberFromString.check(

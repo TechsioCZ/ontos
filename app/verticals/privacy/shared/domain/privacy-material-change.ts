@@ -20,8 +20,11 @@ export type PrivacyMaterialChangeDimension = typeof Dimension.Type;
 export const PrivacyChangeSnapshotSchema = Schema.Struct({
   applicabilityKey: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyApplicabilityKey'))),
   consentRequired: Schema.Boolean,
-  consentScopeKey: Schema.toEncoded(
-    Schema.toEncoded(Schema.OptionFromNullOr(Ref)).pipe(Schema.brand('PrivacyConsentScopeKey')),
+  consentScopeKey: Ref.pipe(
+    Schema.OptionFromNullOr,
+    Schema.toEncoded,
+    Schema.brand('PrivacyConsentScopeKey'),
+    Schema.toEncoded,
   ),
   controllerRef: Ref,
   dataCategoryRefs: Schema.Array(Ref),

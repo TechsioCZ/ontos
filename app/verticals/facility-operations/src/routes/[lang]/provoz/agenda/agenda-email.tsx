@@ -30,8 +30,8 @@ export const useEmailProvider = (): EmailProviderState => {
       }),
       Effect.map(setState),
     );
-    const fiber = browserRuntime.runFork(
-      Effect.scoped(Effect.repeat(Effect.forkScoped(load), Schedule.fixed('15 seconds'))),
+    const fiber = Effect.forkScoped(load).pipe(Effect.repeat(Schedule.fixed('15 seconds')), Effect.scoped, (input) =>
+      browserRuntime.runFork(input),
     );
     return () => {
       fiber.interruptUnsafe();
@@ -75,7 +75,7 @@ export const useAgendaEmailReceipts = (keys: readonly string[]): AgendaEmailRece
     const program =
       key === ''
         ? Effect.sync(() => setReceiptState({ receipts: NO_RECEIPTS }))
-        : Effect.scoped(Effect.repeat(Effect.forkScoped(load), Schedule.fixed('5 seconds'))).pipe(Effect.asVoid);
+        : Effect.forkScoped(load).pipe(Effect.repeat(Schedule.fixed('5 seconds')), Effect.scoped, Effect.asVoid);
     const fiber = browserRuntime.runFork(program);
     return () => {
       fiber.interruptUnsafe();

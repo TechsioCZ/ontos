@@ -116,7 +116,7 @@ export const ExternalGatewayContextRequestSchema = Schema.Struct({
    * The storefront access token of the channel client the customer context is requested through. With it, `x-api-key`
    * is the Commerce Storefront API module credential and `legalEntityId` is the token's Selling Legal Entity.
    */
-  channelClient: Schema.optionalKey(Schema.Redacted(Schema.String.check(Schema.isPattern(/^[!-~]{1,8192}$/u)))),
+  channelClient: Schema.String.check(Schema.isPattern(/^[!-~]{1,8192}$/u)).pipe(Schema.Redacted, Schema.optionalKey),
   legalEntityId: Schema.optionalKey(LegalEntityIdSchema),
   /**
    * The one owner operation the customer context is asked for. Only a channel client may name it, only for the

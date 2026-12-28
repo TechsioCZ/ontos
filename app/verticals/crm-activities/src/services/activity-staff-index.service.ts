@@ -107,7 +107,7 @@ const unavailable = (cause: unknown) =>
 const refused = (failure: CoreSearchStaffWriteFailure) =>
   Effect.logWarning('An Activity staff search write failed').pipe(
     Effect.annotateLogs({ staffSearchFailure: failure._tag }),
-    Effect.andThen(Effect.fail(unavailable(failure))),
+    Effect.andThen(failure.pipe(unavailable, Effect.fail)),
   );
 
 /**

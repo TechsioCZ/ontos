@@ -17,20 +17,20 @@ import type { DeliveryScope } from './scope.ts';
 
 const StoredOrderSchema = Schema.Union([
   Schema.toEncoded(AkrosOrderInputSchema),
-  Schema.fromJsonString(Schema.toEncoded(AkrosOrderInputSchema)),
+  AkrosOrderInputSchema.pipe(Schema.toEncoded, Schema.fromJsonString),
 ]);
 const StoredReminderSchema = Schema.Union([
   Schema.toEncoded(RentReminderInputSchema.fields.reminder),
-  Schema.fromJsonString(Schema.toEncoded(RentReminderInputSchema.fields.reminder)),
+  RentReminderInputSchema.fields.reminder.pipe(Schema.toEncoded, Schema.fromJsonString),
 ]);
 const StoredInvoiceDirectionSchema = Schema.toEncoded(RentReminderInputSchema.fields.invoiceDirection);
 const StoredNotificationsSchema = Schema.Union([
-  Schema.Array(Schema.toEncoded(AgendaNotificationInputSchema)),
-  Schema.fromJsonString(Schema.Array(Schema.toEncoded(AgendaNotificationInputSchema))),
+  AgendaNotificationInputSchema.pipe(Schema.toEncoded, Schema.Array),
+  AgendaNotificationInputSchema.pipe(Schema.toEncoded, Schema.Array, Schema.fromJsonString),
 ]);
 const StoredPreferenceSchema = Schema.Union([
   Schema.toEncoded(AgendaPreferenceInputSchema),
-  Schema.fromJsonString(Schema.toEncoded(AgendaPreferenceInputSchema)),
+  AgendaPreferenceInputSchema.pipe(Schema.toEncoded, Schema.fromJsonString),
 ]);
 /** Per source and tick; the function caps it at 100. */
 export const PENDING_PAGE_SIZE = 10;

@@ -87,7 +87,7 @@ const observationOf = (headers: Headers.Headers): Observed =>
   withOptional(
     withOptional({}, 'ownerCorrelation', Option.getOrUndefined(Headers.get(headers, 'x-correlation-id'))),
     'retryAfterSeconds',
-    retryAfterOf(Option.getOrUndefined(Headers.get(headers, 'retry-after'))),
+    Headers.get(headers, 'retry-after').pipe(Option.getOrUndefined, retryAfterOf),
   );
 
 const refusalFrom = (failure: ClientFailure, observed: Observed): ApiRefusal | undefined => {
@@ -158,12 +158,13 @@ interface Position {
 }
 
 /** One call of the page's budget; a read outside any page is refused. */
-const spend: Effect.Effect<void, OwnerConfigurationError | OwnerUnavailableError> = Effect.flatMap(
-  Effect.service(D24PageScope),
-  (page): Effect.Effect<void, OwnerConfigurationError | OwnerUnavailableError> =>
+const spend: Effect.Effect<void, OwnerConfigurationError | OwnerUnavailableError> = D24PageScope.pipe(
+  Effect.service,
+  Effect.flatMap((page): Effect.Effect<void, OwnerConfigurationError | OwnerUnavailableError> =>
     Option.isNone(page)
       ? Effect.fail(new OwnerConfigurationError({ reason: 'A read of the Storefront API was made outside a page' }))
       : spendFrom(page.value),
+  ),
 );
 
 /** The issuer's answers about the client itself; any other refusal is about the request the deployment sent. */
@@ -296,7 +297,7 @@ export class D24Reader extends Context.Service<D24Reader, D24ReaderService>()(
             if (!worthRepeating) {
               return yield* failureOf(disposition.failure, refusal);
             }
-            yield* Effect.sleep(Option.getOrElse(pause, noPause));
+            yield* pause.pipe(Option.getOrElse(noPause), Effect.sleep);
             return yield* step({ attempts: position.attempts + 1, renewed: position.renewed });
           });
           return step({ attempts: 1, renewed: false });

@@ -109,10 +109,11 @@ const harness = (responses: readonly (readonly DriverRow[] | 'fail')[]) =>
         // Drizzle's actual selected columns, including missing fields, rather than bypassing its decoder.
         return Effect.succeed(driverRows(table, response ?? []));
       });
-    const database = Layer.effect(
-      CoreDatabase,
-      Effect.map(makeWithDefaults({ relations: coreRelations }), (executor) => ({ executor })),
-    ).pipe(Layer.provide(scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute)))));
+    const database = makeWithDefaults({ relations: coreRelations }).pipe(
+      Effect.map((executor) => ({ executor })),
+      Layer.effect(CoreDatabase),
+      Layer.provide(scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute)))),
+    );
     // it.effect owns this scope. Keep the native client alive through every assertion and transaction.
     const context = yield* Layer.build(OAuthGrantRegistryLive.pipe(Layer.provide(database)));
     return { context, driverCause, events, failure, queries };

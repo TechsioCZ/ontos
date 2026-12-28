@@ -180,7 +180,7 @@ export const RecordsViewSchema = Schema.Struct({
    * may read every order or product of the company, so a caller names only those it shows and `[]` when it shows none.
    * A read that does not say gets all four.
    */
-  totals: Schema.optionalKey(Schema.Array(RecordsTotalSchema)),
+  totals: RecordsTotalSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Staff catalog administration: also return the per-storefront listing settings. */
   storefrontCatalogSettings: Schema.optionalKey(Schema.Boolean),
   /** Trusted storefront server supplies the verified portal subject, never a browser-supplied identity. */
@@ -284,8 +284,8 @@ export type StoredOrder = typeof StoredOrderSchema.Type;
 
 export const MerchandiseStateSchema = Schema.Struct({
   aiChanges: Schema.optionalKey(MerchandiseAiSliceSchema),
-  categories: Schema.optionalKey(Schema.Array(CatalogCategorySchema)),
-  homepageFeaturedProductIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema)),
+  categories: CatalogCategorySchema.pipe(Schema.Array, Schema.optionalKey),
+  homepageFeaturedProductIds: ProductIdReferenceSchema.pipe(Schema.Array, Schema.optionalKey),
   movements: Schema.Array(StockMovementSchema),
   orders: Schema.Array(StoredOrderSchema),
   products: Schema.Array(ProductSchema),
@@ -297,7 +297,7 @@ export const MerchandiseStateSchema = Schema.Struct({
   lastOrderNumber: Schema.optionalKey(Schema.String),
   sourceCatalog: Schema.optionalKey(Schema.Boolean),
   /** Storefront submission ids settled without an order (loaded for the one submission a command names). */
-  abandonedSubmissions: Schema.optionalKey(Schema.Array(Schema.String)),
+  abandonedSubmissions: Schema.String.pipe(Schema.Array, Schema.optionalKey),
 });
 /** A company's merchandise data, or the slice of it one command works on (only the affected rows). */
 export type MerchandiseState = typeof MerchandiseStateSchema.Type;
@@ -321,7 +321,7 @@ export const RecordsResponseSchema = Schema.Struct({
     Schema.Struct({
       carrierTrackingAvailable: Schema.Boolean,
       paymentAvailable: Schema.Boolean,
-      paymentMethods: Schema.optionalKey(Schema.Array(StorefrontPaymentMethodOptionSchema)),
+      paymentMethods: StorefrontPaymentMethodOptionSchema.pipe(Schema.Array, Schema.optionalKey),
       shippingMethods: Schema.Array(
         Schema.Struct({
           id: ShippingMethodSchema,
@@ -333,8 +333,8 @@ export const RecordsResponseSchema = Schema.Struct({
   ),
   /** AI proposals for this company's orders; present for staff principals admitted to the registered records read. */
   aiChanges: Schema.optionalKey(MerchandiseAiSliceSchema),
-  categories: Schema.optionalKey(Schema.Array(CategoryNodeSchema)),
-  productCategories: Schema.optionalKey(Schema.Array(ProductCategoryCountSchema)),
+  categories: CategoryNodeSchema.pipe(Schema.Array, Schema.optionalKey),
+  productCategories: ProductCategoryCountSchema.pipe(Schema.Array, Schema.optionalKey),
   /** With `includeProductCategories`: whether the company has a storefront category tree. */
   actorPrincipalRef: PrincipalRefSchema,
   canCleanupDemo: Schema.optionalKey(Schema.Boolean),
@@ -346,16 +346,16 @@ export const RecordsResponseSchema = Schema.Struct({
   /** Staff: may configure market offers and price lists (AKROS: administrators and the company administrator). */
   canManageMarkets: Schema.optionalKey(Schema.Boolean),
   canWrite: Schema.Boolean,
-  categoryMatches: Schema.optionalKey(Schema.Array(CategoryTrailSchema)),
+  categoryMatches: CategoryTrailSchema.pipe(Schema.Array, Schema.optionalKey),
   categoryMatchTotal: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  categoryTrails: Schema.optionalKey(Schema.Array(CategoryTrailSchema)),
+  categoryTrails: CategoryTrailSchema.pipe(Schema.Array, Schema.optionalKey),
   customerCarts: Schema.optionalKey(CartSnapshotSchema),
   hasCategoryTree: Schema.optionalKey(Schema.Boolean),
-  homepageFeaturedProductIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema)),
-  orderStatus: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontOrderStatusSchema)),
+  homepageFeaturedProductIds: ProductIdReferenceSchema.pipe(Schema.Array, Schema.optionalKey),
+  orderStatus: StorefrontOrderStatusSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   page: Schema.optionalKey(Schema.Int),
   pageSize: Schema.optionalKey(Schema.Int),
-  paymentOrder: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontPaymentOrderSchema)),
+  paymentOrder: StorefrontPaymentOrderSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   storefrontOrigin: Schema.optionalKey(Schema.String),
   total: Schema.optionalKey(Schema.Int),
   totalOrders: Schema.optionalKey(Schema.Int),
@@ -391,16 +391,16 @@ export const RecordsResponseSchema = Schema.Struct({
   market: Schema.optionalKey(StorefrontMarketSchema),
   warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
   /** Staff `markets: true`: the company's configured markets. */
-  markets: Schema.optionalKey(Schema.Array(MarketSettingsSchema)),
+  markets: MarketSettingsSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Staff `marketExceptions`: one page of the market's product exceptions. */
   marketExceptions: Schema.optionalKey(MarketExceptionPageSchema),
   /** Staff product detail (`productId`): the product's offer and price in every configured market. */
-  productMarkets: Schema.optionalKey(Schema.Array(ProductMarketSchema)),
+  productMarkets: ProductMarketSchema.pipe(Schema.Array, Schema.optionalKey),
   /**
    * Staff reads: the selected company's VAT rates from Tax, current and scheduled, per classification (oldest first).
    * A classification without an entry has no rate: its products cannot be sold. A non-payer has no entries.
    */
-  taxRates: Schema.optionalKey(Schema.Array(TaxRateViewSchema)),
+  taxRates: TaxRateViewSchema.pipe(Schema.Array, Schema.optionalKey),
   /**
    * Staff reads: the selling company's VAT regime in Tax; null when none is declared (or Tax does not know the
    * company). A non-payer sells every classification without VAT; with no regime nothing can be sold.
@@ -409,12 +409,12 @@ export const RecordsResponseSchema = Schema.Struct({
   /**
    * Staff reads: when Tax last confirmed the rates above; null unless they come from Tax (see `taxRatesSource`).
    */
-  taxRatesConfirmedAt: Schema.optionalKey(Schema.OptionFromNullOr(Schema.DateTimeUtcFromString)),
+  taxRatesConfirmedAt: Schema.DateTimeUtcFromString.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   /**
    * Staff reads: where the rates above come from. `TAX`: Tax's answer. `MIGRATION`: the rates the classification
    * migration took over from the stored prices, not yet confirmed by Tax. null: the company has no rates at all.
    */
-  taxRatesSource: Schema.optionalKey(Schema.OptionFromNullOr(Schema.Literals(['MIGRATION', 'TAX']))),
+  taxRatesSource: Schema.Literals(['MIGRATION', 'TAX']).pipe(Schema.OptionFromNullOr, Schema.optionalKey),
 });
 export type RecordsResponse = typeof RecordsResponseSchema.Type;
 

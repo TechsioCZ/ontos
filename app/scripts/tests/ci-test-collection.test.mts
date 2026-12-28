@@ -199,7 +199,7 @@ const gateConfig = '$PWD/scripts/ci/gate.mts';
 const absoluteWeightedShardScript = `$PWD/${weightedShardScript}`;
 
 const contractGenerators = new Set(
-  ['pricing', 'promotion', 'communications', 'privacy', 'content', 'channel-publication'].map(
+  ['pricing', 'promotion', 'communications', 'privacy', 'content', 'channel-publication', 'commerce-cart'].map(
     (vertical) => `../../scripts/generate-ontos-module-contract.mts --vertical ${vertical} --target dist`,
   ),
 );
@@ -742,6 +742,7 @@ const unwrapCommand = (input: readonly string[]) => {
 // These exact package scripts are the only AND lists in the credited call graph today. They have a known
 // generator/typecheck prerequisite and a required-success RHS; a successful CI job therefore executed both.
 const understoodAndLists = new Set([
+  'node ../../scripts/generate-ontos-module-contract.mts --vertical commerce-cart --target dist && rstest --project integration',
   'node ../../scripts/generate-ontos-module-contract.mts --vertical communications --target dist && node ../../scripts/generate-ontos-module-contract.mts --vertical privacy --target dist && rstest --project integration',
   'node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && node ../../scripts/generate-ontos-module-contract.mts --vertical pricing --target dist && rstest --project integration',
   'node ../../scripts/generate-ontos-module-contract.mts --vertical content --target dist && rstest --project integration',

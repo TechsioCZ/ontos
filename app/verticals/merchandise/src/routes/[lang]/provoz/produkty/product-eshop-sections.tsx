@@ -231,7 +231,7 @@ export const RestoreSection = ({
       <p className="text-fg-secondary text-sm">
         {archive === undefined
           ? 'Produkt je archivovaný.'
-          : `Archivováno ${formatDateTime(DateTime.formatIso(archive.at))}. Důvod: ${archive.reason}`}
+          : `Archivováno ${archive.at.pipe(DateTime.formatIso, formatDateTime)}. Důvod: ${archive.reason}`}
       </p>
       <p className="text-fg-secondary text-sm">
         Obnovený produkt se vrátí do seznamu produktů jako neaktivní a skrytý v e-shopu.

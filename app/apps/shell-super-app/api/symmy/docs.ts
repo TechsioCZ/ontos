@@ -1406,7 +1406,7 @@ const SymmyRoutesApi = HttpApi.make('symmyRoutesApi')
  * The public Symmy API as Symmy's developers read it: the routes that work on the Akros stage, each with a plain
  * description and schema-valid examples. Native writes require the current revision and the caller's own entity IDs.
  */
-export const symmyOpenApiDocument = describeDocument(OpenApi.fromApi(SymmyRoutesApi));
+export const symmyOpenApiDocument = SymmyRoutesApi.pipe(OpenApi.fromApi, describeDocument);
 
 // Scalar renders the document of the API it is given; this API's document is the described one.
 const SymmyDocsApi = HttpApi.make('symmyDocsApi').annotate(OpenApi.Transform, () => symmyOpenApiDocument);

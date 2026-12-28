@@ -158,7 +158,7 @@ const infrastructureMatchesExpectedContract = (row: InfrastructureRow | undefine
     row.gateway_scope_column_count === 0,
     row.journal_count === 1,
     row.legacy_runtime_privilege_count === 0,
-    row.policy_count === 282,
+    row.policy_count === 286,
     row.price_exclusion_count === 1,
     row.price_function_count === 5,
     row.price_function_public_execute_count === 0,

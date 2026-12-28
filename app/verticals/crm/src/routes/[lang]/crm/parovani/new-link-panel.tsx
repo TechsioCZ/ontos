@@ -107,9 +107,9 @@ export const NewLinkPanel = ({
   // The values the panel opens with; the form reads them once, when it starts.
   const opened: LinkDraft = { clientId: '', externalCustomerId: '', source: sources[0] ?? 'E-shop' };
   const [ready, setReady] = useState(false);
-  const draft = Option.getOrElse(
-    Option.filter(useAtomValue(linkForm.values), () => ready),
-    () => opened,
+  const draft = useAtomValue(linkForm.values).pipe(
+    Option.filter(() => ready),
+    Option.getOrElse(() => opened),
   );
   const { externalCustomerId, source } = draft;
   const setCustomer = useAtomSet(customerField.setValue);

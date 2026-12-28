@@ -9,6 +9,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { withModuleOperationExecution } from '../../../../packages/core-runtime/src/modules/module-operation-execution.ts';
 import { makeInstalledCatalogFixture } from '../../../../packages/core-runtime/tests/support/installed-catalog.ts';
+import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import { PaymentFailedCommitmentCompensationBasisSchema } from '../../shared/domain/payment-refund-basis.ts';
 import { requestPaymentRefundAction } from '../../src/actions/request-payment-refund.action.ts';
 import { verifyCompensationEvidence } from '../../src/domain/refund-admission.ts';
@@ -87,7 +88,6 @@ const execution = {
 const governed = governedCommitmentOutcomeLive.pipe(Layer.provide(NodeCrypto.layer));
 const configuration = ConfigProvider.layer(
   ConfigProvider.fromUnknown({
-    ONTOS_GATEWAY_MODULE_API_KEY: 'payment-unit-module-key',
     ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.unit.invalid/shell-super-app-api',
   }),
 );
@@ -108,6 +108,7 @@ const ask = (
   response: typeof closed | { readonly _tag: string; readonly attemptId: string; readonly reason: string },
 ) =>
   Effect.gen(function* askOrder() {
+    yield* holdTestModuleCredentials({ payment: 'payment-unit-module-key' });
     const requests: Request[] = [];
     const port = yield* CommitmentOutcomePort;
     const result = yield* withModuleOperationExecution(
@@ -138,6 +139,7 @@ const ask = (
       'https://shell.unit.invalid/commerce-order-api/reads/order-commitment-state',
     ]);
     if (gateway && read) {
+      expect(gateway.headers.get('x-api-key')).toBe('payment-unit-module-key');
       expect(yield* Effect.promise(() => gateway.json())).toMatchObject({
         audience: 'commerce-order',
         compositionRevision: revision,

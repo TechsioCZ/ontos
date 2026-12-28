@@ -623,7 +623,7 @@ export const VariantPriceHistory = ({ product }: { readonly product: ProductReco
           <Table.Body>
             {sorted.map((row) => (
               <Table.Row key={row.key}>
-                <Table.Cell>{formatDateTime(DateTime.formatIso(row.at))}</Table.Cell>
+                <Table.Cell>{row.at.pipe(DateTime.formatIso, formatDateTime)}</Table.Cell>
                 <Table.Cell>{row.name}</Table.Cell>
                 <Table.Cell align="end" className="tabular-nums">
                   {row.previous === undefined ? 'počáteční cena' : formatMoney(row.previous)}

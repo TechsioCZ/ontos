@@ -116,7 +116,7 @@ it.effect('fails a step that does not answer within the configured guard as a re
     yield* TestClock.adjust(Duration.millis(40));
     const exit = yield* Fiber.await(added);
     expect(Exit.hasDies(exit)).toBe(false);
-    expect(Exit.isFailure(exit) && Option.getOrUndefined(Cause.findErrorOption(exit.cause))?.code).toBe(
+    expect(Exit.isFailure(exit) && exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined)?.code).toBe(
       'media_unavailable',
     );
   }).pipe(Effect.provideService(DigestStepTimeout, Duration.millis(40))),

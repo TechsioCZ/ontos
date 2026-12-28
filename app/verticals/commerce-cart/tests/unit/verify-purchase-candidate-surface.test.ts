@@ -74,10 +74,14 @@ it.effect('relays the storefront workload of the request, and never calls as a r
   Effect.gen(function* relayedCaller() {
     const callers = [{ kind: 'person' as const, legalEntityScope: 'subject' as const }];
     const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-      authContextRef: 'cart-candidate-test',
-      authMethod: 'system',
+      authBindingId: '30000000-0000-4000-8000-000000000001',
+      authContextRef: 'storefront-key',
+      authMethod: 'api_key',
+      legalEntityId: '70000000-0000-4000-8000-000000000001',
       principalId: '20000000-0000-4000-8000-0000000000a1',
       tenantId: '10000000-0000-4000-8000-000000000001',
+      trustedStorefrontId: 'shop-a',
+      trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
     });
     const facts = { principal, recoveryRequestHash: 'not-a-recovery' };
     const relayed = yield* selectCaller({ _tag: 'Request', via: 'person' }, callers, facts);

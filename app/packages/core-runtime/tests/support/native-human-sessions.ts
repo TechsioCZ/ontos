@@ -11,7 +11,7 @@ import type { ContextAccessService } from '../../src/permissions/context-access.
 
 /** Structural TEST-only protocol. Core never imports Shell or its private authentication implementation. */
 const NativeHumanSessionFixtureErrorValue = Schema.TaggedError<unknown>()('NativeHumanSessionFixtureError', {
-  cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())),
+  cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey),
   reason: Schema.String,
 });
 export type NativeHumanSessionFixtureError = InstanceType<typeof NativeHumanSessionFixtureErrorValue>;

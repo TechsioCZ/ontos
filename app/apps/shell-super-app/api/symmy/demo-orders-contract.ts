@@ -214,15 +214,11 @@ export const SymmyDemoOrderSchema = Schema.Struct({
    * Gen computes a document with net prices. Σ net = `totalNetMinor`, Σ VAT = `totalVatMinor`,
    * Σ (net + VAT) = `totalMinor`.
    */
-  vatSummary: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        netMinor: amount,
-        vatMinor: amount,
-        vatRate: line.fields.vatRate,
-      }),
-    ),
-  ),
+  vatSummary: Schema.Struct({
+    netMinor: amount,
+    vatMinor: amount,
+    vatRate: line.fields.vatRate,
+  }).pipe(Schema.Array, Schema.optionalKey),
 });
 export const SymmyDemoOrdersResponseSchema = Schema.Struct({
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),

@@ -17,8 +17,11 @@ const PROOF_URL = 'https://owner.test/proof';
 const evidence = declaredEvidenceCallInsideTransaction({ evidence: 'test.owner-proof', owner: 'test.owner' });
 class ProofFetchFailed extends Data.TaggedError('ProofFetchFailed')<{ readonly cause: unknown }> {}
 const callFetch = (url: string) =>
-  Effect.flatMap(Effect.service(FetchHttpClient.Fetch), (fetch) =>
-    Effect.tryPromise({ catch: (cause) => new ProofFetchFailed({ cause }), try: () => fetch(url) }),
+  FetchHttpClient.Fetch.pipe(
+    Effect.service,
+    Effect.flatMap((fetch) =>
+      Effect.tryPromise({ catch: (cause) => new ProofFetchFailed({ cause }), try: () => fetch(url) }),
+    ),
   );
 const isRequest = Schema.is(Schema.instanceOf(Request));
 const requestedUrl = (input: Request | URL | string): string => {
@@ -38,7 +41,7 @@ const withStubFetch = <Value, Failure, Requirements>(
   return effect(calls).pipe(Effect.provideService(FetchHttpClient.Fetch, stub));
 };
 const defectOf = <Value, Failure>(exit: Exit.Exit<Value, Failure>) =>
-  Exit.isFailure(exit) ? Result.getOrUndefined(Cause.findDefect(exit.cause)) : undefined;
+  Exit.isFailure(exit) ? exit.cause.pipe(Cause.findDefect, Result.getOrUndefined) : undefined;
 
 it.effect('still refuses an undeclared fetch inside a marked transaction', () =>
   withStubFetch((calls) =>

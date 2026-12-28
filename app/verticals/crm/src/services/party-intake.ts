@@ -146,7 +146,12 @@ export const matchingRegistryCustomer = (
       return false;
     }
     if (ico !== '') {
-      return normalizedIco(Option.getOrElse(customer.companyId, () => '')) === ico;
+      return (
+        customer.companyId.pipe(
+          Option.getOrElse(() => ''),
+          normalizedIco,
+        ) === ico
+      );
     }
     return (
       !taken.has(customer.counterpartyId) &&

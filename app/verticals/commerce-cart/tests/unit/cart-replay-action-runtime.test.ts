@@ -5,8 +5,13 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { ActionCoreError, OwnerAuthorizationInput } from '@app/core-runtime';
 import { makeScriptedBoundAccessGate } from '@app/core-runtime/testing/access-gate';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
+import { makeOwnerApplicationCompositionFixture } from '@app/core-runtime/testing/module-contract';
 import { CartScopeSchema } from '@app/commerce-cart-contracts/domain/cart-scope';
-import { ActionRuntime, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import {
+  ActionRuntime,
+  makeActiveApplicationCompositionService,
+  TrustedPrincipalContextSchema,
+} from '@app/core-runtime';
 import { runGovernedActionHttp } from '@app/core-runtime/http/action-runner';
 import { Effect, Predicate, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -143,9 +148,21 @@ it.effect(
             return { cartRef, outcome: 'CREATED', revision: 1 } as const;
           }),
       };
+      // Reobserve the owner on each load: the default one-hour lease expires before the replay boundary.
+      const observeComposition = makeOwnerApplicationCompositionFixture({
+        ownerRegistration: commerceCartRegistration,
+      });
+      const { expectedDeployment } = yield* observeComposition;
       const harness = yield* makeActionTestHarness({
         accessDecision: makeScriptedBoundAccessGate('allowed').bound,
         actionPermission: 'allowed',
+        applicationComposition: makeActiveApplicationCompositionService(
+          observeComposition.pipe(
+            Effect.map(({ snapshot }) => snapshot),
+            Effect.orDie,
+          ),
+        ),
+        expectedDeployment,
         onOwnerAuthorization: () => 'allowed',
         onOwnerReplayAuthorization: () => 'allowed',
         ownerRegistration: commerceCartRegistration,
@@ -167,13 +184,13 @@ it.effect(
           transport: { correlationId: 'cart-replay-test', idempotencyKey: 'add-at-boundary' },
         });
       const first = yield* send();
-      // Seven days less a minute after completion the original answer is still returned, without a second effect.
-      yield* TestClock.setTime(committedAt + 7 * day - 60_000);
+      // Exactly seven days after completion the original answer is still returned, without a second effect.
+      yield* TestClock.setTime(committedAt + 7 * day);
       expect(yield* send()).toEqual(first);
       expect(submits).toBe(1);
-      // A minute past the window Core no longer returns the answer: the recorded invocation is confirmed without a
+      // One millisecond past the window Core no longer returns the answer: the recorded invocation is confirmed without a
       // body (ACTION_ALREADY_COMMITTED), which proves no change of the Cart by itself, and the handler never runs again.
-      yield* TestClock.setTime(committedAt + 7 * day + 60_000);
+      yield* TestClock.setTime(committedAt + 7 * day + 1);
       const stopped = yield* send().pipe(Effect.flip);
       expect(Predicate.isTagged(stopped, 'ActionAlreadyCommitted')).toBe(true);
       expect(submits).toBe(1);

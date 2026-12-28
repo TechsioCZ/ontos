@@ -29,7 +29,7 @@ import { FinanceTaxRatesBaseline } from '../support/finance-tax-rates.ts';
 const unused = () => Effect.die('Unexpected production reference transport');
 const nativeBoundary = Layer.mergeAll(
   NodeCrypto.layer,
-  Layer.succeed(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(unused())),
+  unused().pipe(makeActiveApplicationCompositionService, Layer.succeed(ActiveApplicationCompositionService)),
   Layer.succeed(GatewayPrincipalVerifierConfiguration, { configuration: unused() }),
   Layer.succeed(
     HttpServerRequest.HttpServerRequest,

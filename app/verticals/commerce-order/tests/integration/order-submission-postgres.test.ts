@@ -281,8 +281,7 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
         const [line] = intent.lines;
         const { buyer, invoice, market } = intent;
         if (buyer.kind !== 'GUEST') {
-          yield* Effect.fail('Expected a Guest purchase');
-          return;
+          return yield* Effect.fail('Expected a Guest purchase');
         }
         const changes = {
           buyer: {
@@ -305,6 +304,7 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
           code: 'order_commitment_conflict',
         });
       }
+      return yield* Effect.void;
     }),
   );
 

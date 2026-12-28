@@ -226,8 +226,9 @@ export const toProductRecord = (
   }
   // Subtract the exact variant sum before converting; the intermediate sum is not a native balance.
   const variantStock = BigDecimal.sumAll(variants.map((variant) => BigDecimal.fromNumberUnsafe(variant.stockOnHand)));
-  const unassignedStock = BigDecimal.toNumberUnsafe(
-    BigDecimal.subtract(BigDecimal.fromNumberUnsafe(stockOnHand), variantStock),
+  const unassignedStock = BigDecimal.fromNumberUnsafe(stockOnHand).pipe(
+    BigDecimal.subtract(variantStock),
+    BigDecimal.toNumberUnsafe,
   );
   const grossPrices = (sellable.length > 0 ? sellable : variants).flatMap((variant) =>
     variant.grossPriceMinor === undefined ? [] : [variant.grossPriceMinor],

@@ -53,7 +53,7 @@ const SymmyRouteEnrollmentRefusalSchema = Schema.Struct({
    * them; the route change is then repeated. On `executor_binding_missing`: the executor workload no system principal
    * holds; for `integration.symmy.execute-symmy-job`, `core.identity.change-system-workload-enrollment` enrolls it.
    */
-  workloads: Schema.optionalKey(Schema.NonEmptyArray(Schema.String)),
+  workloads: Schema.String.pipe(Schema.NonEmptyArray, Schema.optionalKey),
 });
 export type SymmyRouteEnrollmentRefusal = typeof SymmyRouteEnrollmentRefusalSchema.Type;
 

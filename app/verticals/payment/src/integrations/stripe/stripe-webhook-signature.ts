@@ -115,7 +115,7 @@ export const verifyStripeSignature = (
     return Effect.fail(rejected('MALFORMED'));
   }
 
-  const expected = expectedSignature(parsed.timestamp, input.rawBody, utf8ToBytes(Redacted.value(input.secret)));
+  const expected = expectedSignature(parsed.timestamp, input.rawBody, input.secret.pipe(Redacted.value, utf8ToBytes));
   let matched = false;
   for (const candidate of parsed.v1Signatures) {
     if (sameBytes(candidate, expected)) {

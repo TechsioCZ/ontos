@@ -31,7 +31,7 @@ export const ChangeRetailPaymentTermPreferenceActionForbiddenProblemSchema = mak
       'operation_context_invalid',
       'SCOPE_MISMATCH',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const ChangeRetailPaymentTermPreferenceActionNotFoundProblemSchema = makeProblemDetailsSchema(

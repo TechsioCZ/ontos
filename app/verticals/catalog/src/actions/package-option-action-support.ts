@@ -37,13 +37,14 @@ const unproven = () =>
 /** The role is the operator's stated evidence; an activation that states none has no role. */
 const attestedRole: PackageOptionRoleBasis = {
   verify: ({ attestation }) =>
-    Effect.succeed(
-      Option.map(Option.fromUndefinedOr(attestation), ({ evidenceRefs, reason }) => ({
+    Option.fromUndefinedOr(attestation).pipe(
+      Option.map(({ evidenceRefs, reason }) => ({
         evidenceRefs,
         independentlyRequested: true,
         looseUnitsSubstitutable: false,
         validationReason: reason,
       })),
+      Effect.succeed,
     ),
 };
 

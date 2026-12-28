@@ -57,16 +57,13 @@ export const readTargetOf = (
   channel: Channel,
 ): Result.Result<{ readonly context: RequestContext; readonly publication: ContentPublication }, ContextRefusal> =>
   Result.flatMap(requestContextOf(scope, application, channel), (context) =>
-    Result.mapError(
-      Result.map(
-        asPublication({
-          channel,
-          storefrontAppId: application.storefrontAppId,
-          storefrontApplicationId: application.storefrontApplicationId,
-        }),
-        (publication) => ({ context, publication }),
-      ),
-      () => 'CONTEXT_REFUSED' as const,
+    asPublication({
+      channel,
+      storefrontAppId: application.storefrontAppId,
+      storefrontApplicationId: application.storefrontApplicationId,
+    }).pipe(
+      Result.map((publication) => ({ context, publication })),
+      Result.mapError(() => 'CONTEXT_REFUSED' as const),
     ),
   );
 

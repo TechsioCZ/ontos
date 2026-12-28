@@ -59,7 +59,7 @@ const unavailable = (cause?: unknown) => {
 /** A Product the page matched in this transaction must still answer every owner read of it. */
 const asUnavailable = <Value, Requirements>(
   read: Effect.Effect<Value, ReadHandlerNotFound | ReadHandlerUnavailable, Requirements>,
-) => read.pipe(Effect.catchTag('ReadHandlerNotFound', (missing) => Effect.fail(unavailable(missing))));
+) => read.pipe(Effect.catchTag('ReadHandlerNotFound', (missing) => missing.pipe(unavailable, Effect.fail)));
 
 type LocalizedFactRead = Effect.Success<ReturnType<LocalizedFactsReads['currentProduct']>>;
 

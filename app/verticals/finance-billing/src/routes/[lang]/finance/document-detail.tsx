@@ -44,7 +44,7 @@ interface Preview {
   readonly url: string;
 }
 
-const at = (value: DateTime.Utc) => formatDateTime(DateTime.formatIso(value));
+const at = (value: DateTime.Utc) => value.pipe(DateTime.formatIso, formatDateTime);
 
 const previewable = (mimeType: string) => mimeType === 'application/pdf' || mimeType.startsWith('image/');
 

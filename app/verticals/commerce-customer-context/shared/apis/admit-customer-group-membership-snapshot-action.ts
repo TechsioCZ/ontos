@@ -34,7 +34,7 @@ export const AdmitCustomerGroupMembershipSnapshotActionForbiddenProblemSchema = 
       'operation_context_invalid',
       'SOURCE_SCOPE_MISMATCH',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const AdmitCustomerGroupMembershipSnapshotActionNotFoundProblemSchema = makeProblemDetailsSchema(

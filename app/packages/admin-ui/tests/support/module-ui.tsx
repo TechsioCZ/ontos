@@ -129,7 +129,7 @@ export const passFakeTime = (
           Effect.andThen(settleOnFakeTimers),
           Effect.andThen(Effect.suspend(() => pass(left - stepMillis))),
         );
-  return pass(Duration.toMillis(Duration.fromInputUnsafe(duration)));
+  return Duration.fromInputUnsafe(duration).pipe(Duration.toMillis, pass);
 };
 
 const unmounts: (() => void)[] = [];

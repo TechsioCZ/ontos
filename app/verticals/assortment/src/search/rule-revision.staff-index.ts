@@ -155,9 +155,7 @@ const staffIndexCodes = (
 const ruleRevisionStaffIndexUpsert = (entry: RuleRevisionStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
   return Effect.map(
-    Effect.map(Effect.all([staffIndexCodes('rule-code', fields.ruleCode, entry.resourceId, version)]), (kinds) =>
-      kinds.flat(),
-    ),
+    Effect.all([staffIndexCodes('rule-code', fields.ruleCode, entry.resourceId, version)]),
     (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
@@ -170,7 +168,7 @@ const ruleRevisionStaffIndexUpsert = (entry: RuleRevisionStaffIndexEntry) => {
         kind: 'upsert',
         resourceId: entry.resourceId,
         structured: {
-          codes,
+          codes: codes.flat(),
           facets: [],
           fields: [
             ...staffIndexTexts('title', [['revision', staffIndexField(fields, 'revision')]], version),

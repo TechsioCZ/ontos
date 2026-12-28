@@ -42,8 +42,8 @@ const useOrderEmailDeliveries = (orderId: string): OrderEmailState => {
     );
     // Fork each read at the existing four-second cadence; a slow read does not delay the next tick.
     // The enclosing scope interrupts all pending reads when the order changes or this panel unmounts.
-    const fiber = browserRuntime.runFork(
-      Effect.scoped(Effect.repeat(Effect.forkScoped(load), Schedule.fixed('4 seconds'))),
+    const fiber = Effect.forkScoped(load).pipe(Effect.repeat(Schedule.fixed('4 seconds')), Effect.scoped, (input) =>
+      browserRuntime.runFork(input),
     );
     return () => {
       fiber.interruptUnsafe();

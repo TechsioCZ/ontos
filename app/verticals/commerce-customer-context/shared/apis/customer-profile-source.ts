@@ -51,7 +51,7 @@ export const CustomerProfileSourceRequestSchema = Schema.Union([
   }),
   Schema.Struct({
     ...CustomerProfileSourceAuthoritySchema.fields,
-    cursor: Schema.toEncoded(Schema.OptionFromNullOr(CustomerProfileSourceAssertionSchema.fields.recordId)),
+    cursor: CustomerProfileSourceAssertionSchema.fields.recordId.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
     limit: Schema.Int.check(Schema.isBetween({ maximum: 100, minimum: 1 })),
     mode: Schema.Literal('LIST'),
   }),
@@ -69,7 +69,7 @@ export const CustomerProfileSourceItemSchema = Schema.Struct({
     subject: CommerceCustomerProfileSubjectSchema,
   }),
   source: CustomerProfileSourceAssertionSchema,
-  sourceAddresses: Schema.optionalKey(Schema.Array(ActiveSavedAddressSchema)),
+  sourceAddresses: ActiveSavedAddressSchema.pipe(Schema.Array, Schema.optionalKey),
   sourceProcessingMode: Schema.optionalKey(Schema.Literal('SOURCE_SYNC')),
 });
 export type CustomerProfileSourceItem = typeof CustomerProfileSourceItemSchema.Type;
@@ -104,13 +104,13 @@ export const CustomerProfileSourceFurtherResultSchema = Schema.Union([
 ]);
 export type CustomerProfileSourceFurtherResult = typeof CustomerProfileSourceFurtherResultSchema.Type;
 /** One answer per `furtherRecordIds` entry, in their order; absent when the request had none. */
-const furtherResults = Schema.optionalKey(Schema.Array(CustomerProfileSourceFurtherResultSchema));
+const furtherResults = CustomerProfileSourceFurtherResultSchema.pipe(Schema.Array, Schema.optionalKey);
 export const CustomerProfileSourceResponseSchema = Schema.Union([
   Schema.TaggedStruct('ABSENT', { furtherResults }),
   Schema.TaggedStruct('CURRENT', { furtherResults, item: CustomerProfileSourceItemSchema }),
   Schema.TaggedStruct('PAGE', {
     items: Schema.Array(CustomerProfileSourceItemSchema),
-    nextCursor: Schema.toEncoded(Schema.OptionFromNullOr(CustomerProfileSourceAssertionSchema.fields.recordId)),
+    nextCursor: CustomerProfileSourceAssertionSchema.fields.recordId.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   }),
   Schema.TaggedStruct('RECEIPT', {
     current: CustomerProfileSourceItemSchema,

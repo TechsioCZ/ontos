@@ -191,7 +191,7 @@ export const ChangeHistory = ({
             <li className={`${surfaceTileClassName} p-150`} key={`${DateTime.formatIso(entry.at)}-${index}`}>
               <div className="flex flex-wrap items-baseline gap-x-150 gap-y-50 text-xs">
                 <span className="font-semibold text-fg-primary">{t(`${k}.${entry.kind}`)}</span>
-                <span className="text-fg-secondary">{formatDateTime(DateTime.formatIso(entry.at))}</span>
+                <span className="text-fg-secondary">{entry.at.pipe(DateTime.formatIso, formatDateTime)}</span>
               </div>
               {entry.changes.length > 0 && (
                 <ul className="mt-100 flex flex-col gap-50">{entry.changes.map(renderChange)}</ul>

@@ -45,7 +45,7 @@ const OAuthLoginSearchSchema = Schema.RecordFromUrlParams.pipe(
 const firstSearchValue = (value: typeof SearchValueSchema.Type | undefined): string | undefined =>
   Schema.is(Schema.String)(value) ? value : value?.[0];
 const loginSearch = (url: URL) =>
-  Option.getOrUndefined(Schema.decodeOption(OAuthLoginSearchSchema)(Url.urlParams(url)));
+  Url.urlParams(url).pipe(Schema.decodeOption(OAuthLoginSearchSchema), Option.getOrUndefined);
 
 /** The OAuth authorization request carried by the login page URL, or undefined for an ordinary sign-in. */
 export const readOAuthLoginRequest = (href: string): OAuthLoginRequest | undefined => {

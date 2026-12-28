@@ -140,9 +140,9 @@ const FormReady = ({ onReady }: { readonly onReady: (ready: boolean) => void }) 
 
 const useConnectionFilter = () => {
   const searchStr = useRouterState({ select: (routerState) => routerState.location.searchStr });
-  const search = Option.getOrElse(
-    Schema.decodeOption(ConnectionDetailQuerySchema)(Url.urlParams(new URL(searchStr, 'https://shell.invalid/'))),
-    (): typeof ConnectionDetailQuerySchema.Type => ({}),
+  const search = Url.urlParams(new URL(searchStr, 'https://shell.invalid/')).pipe(
+    Schema.decodeOption(ConnectionDetailQuerySchema),
+    Option.getOrElse((): typeof ConnectionDetailQuerySchema.Type => ({})),
   );
   const targetGrantId = firstDetailValue(search.grant);
   const targetAgentId = firstDetailValue(search.agent);

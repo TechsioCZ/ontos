@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from "node:fs";
 import nodePath from "node:path";
-import { parseSync } from "oxc-parser";
+import { type ImportDeclaration, type ImportSpecifier, type Program as ParsedProgram, parseSync } from "oxc-parser";
 
 import { defineRule } from "@oxlint/plugins";
 
@@ -31,7 +31,7 @@ const RUNTIME_TS_WRAPPERS = new Set([
 ]);
 
 // Cross-file Oxc nodes carry parser-specific fields, so this narrow view is kept private to the rule.
-type Syntax = ESTree.Node & Record<string, any>;
+type Syntax = (ESTree.Node | ParsedProgram) & Record<string, any>;
 
 interface Model {
   readonly exports: Map<string, Syntax>;
@@ -163,7 +163,7 @@ function addImport(model: Model, declaration: Syntax): boolean {
   return true;
 }
 
-function buildModel(program: ESTree.Program): Model | null {
+function buildModel(program: ParsedProgram): Model | null {
   const model: Model = { exports: new Map(), imports: new Map(), aliases: new Map(), values: new Map() };
   for (const statement of program.body) {
     const node = statement as Syntax;
@@ -583,7 +583,7 @@ function prove(node: Syntax, model: Model, state: ProofState): boolean {
 
 interface ImportedModule {
   readonly resolved: string;
-  readonly program: ESTree.Program;
+  readonly program: ParsedProgram;
   readonly model: Model | null;
 }
 
@@ -593,7 +593,7 @@ function loadImport(filename: string, source: string): ImportedModule | null {
   try {
     const parsed = parseSync(target.resolved, target.text, { sourceType: "module" });
     if (parsed.errors.length !== 0) return null;
-    const program = parsed.program as ESTree.Program;
+    const { program } = parsed;
     return { resolved: target.resolved, program, model: buildModel(program) };
   } catch {
     return null;
@@ -649,7 +649,7 @@ function processChildren(node: Syntax): Syntax[] {
     return (Array.isArray(value) ? value : [value]).map(asNode).filter((child): child is Syntax => child !== null);
   });
 }
-function processSource(program: ESTree.Program): ProcessSource {
+function processSource(program: ESTree.Program | ParsedProgram): ProcessSource {
   const parents = new Map<Syntax, Syntax>();
   const declarations = new Set<Syntax>();
   const scopes = new Map<Syntax, ProcessLexicalScope>();
@@ -733,11 +733,11 @@ function processSource(program: ESTree.Program): ProcessSource {
 }
 
 /** Default syntax and named-default syntax acquire the same export slot. Null is an unsupported namespace origin. */
-function processExportSlot(specifier: ESTree.ImportDeclaration["specifiers"][number]): string | null {
+function processExportSlot(specifier: (ESTree.ImportDeclaration | ImportDeclaration)["specifiers"][number]): string | null {
   if (specifier.type === "ImportDefaultSpecifier") return "default";
   return specifier.type === "ImportSpecifier" ? getImportedName(specifier) : null;
 }
-function processCapabilities(program: ESTree.Program): ProcessCapabilities {
+function processCapabilities(program: ESTree.Program | ParsedProgram): ProcessCapabilities {
   const bindings = new Map<Syntax, ProcessCapability>();
   let valid = true;
   for (const statement of program.body) {
@@ -1024,7 +1024,7 @@ function processModuleBoolean(node: Syntax, source: ProcessSource): boolean {
 }
 
 /** Close acquisitions and every capability reference before deriving any root/declaration fact. */
-function closedProcessSource(program: ESTree.Program, source: ProcessSource, capabilities: ProcessCapabilities): boolean {
+function closedProcessSource(program: ESTree.Program | ParsedProgram, source: ProcessSource, capabilities: ProcessCapabilities): boolean {
   if (!source.valid || !capabilities.valid) return false;
   const inspect = (node: Syntax): boolean => {
     if (ERASED_PROCESS_SYNTAX.has(node.type) || node.declare === true || node.type === "ImportDeclaration" ||
@@ -1080,7 +1080,7 @@ function genuineEffectFunction(node: Syntax, source: ProcessSource, capabilities
     stringOf(asNode(factory.arguments[0])) !== null && staticProcessMember(callee ?? undefined) === "fn" && callee?.computed === false &&
     binding !== null && binding !== undefined && capabilities.bindings.get(binding) === "effect";
 }
-function ownsConstructor(program: ESTree.Program, importedName: string): boolean {
+function ownsConstructor(program: ParsedProgram, importedName: string): boolean {
   const source = processSource(program);
   const capabilities = processCapabilities(program);
   if (!closedProcessSource(program, source, capabilities)) return false;
@@ -1206,7 +1206,7 @@ interface BffImport {
   readonly source: string;
   readonly typeOnly: boolean;
 }
-function bffImports(program: ESTree.Program): BffImport[] {
+function bffImports(program: ParsedProgram): BffImport[] {
   return program.body.flatMap((statement) => statement.type === "ImportDeclaration" ?
     statement.specifiers.map((specifier) => ({
       binding: specifier.local as Syntax,
@@ -1332,7 +1332,7 @@ function bffKnownFunction(node: Syntax, source: ProcessSource, seen = new Set<Sy
   const initializer = bffConst(binding, source);
   return initializer !== null && bffKnownFunction(initializer, source, new Set(seen).add(binding));
 }
-function bffOriginClosed(program: ESTree.Program, source: ProcessSource, capabilities: ProcessCapabilities): boolean {
+function bffOriginClosed(program: ParsedProgram, source: ProcessSource, capabilities: ProcessCapabilities): boolean {
   if (!source.valid || !capabilities.valid) return false;
   const inspect = (node: Syntax): boolean => {
     if (ERASED_PROCESS_SYNTAX.has(node.type) || node.declare === true || node.type === "ImportDeclaration" ||
@@ -1386,7 +1386,7 @@ function bffOriginClosed(program: ESTree.Program, source: ProcessSource, capabil
   }
   return true;
 }
-function bffImportedType(node: Syntax, imported: string, imports: readonly BffImport[], api: Syntax, program: ESTree.Program): boolean {
+function bffImportedType(node: Syntax, imported: string, imports: readonly BffImport[], api: Syntax, program: ParsedProgram): boolean {
   if (node.type !== "TSTypeReference" || node.typeName.type !== "Identifier") return false;
   const origin = imports.find((entry) => entry.binding.name === node.typeName.name && entry.imported === imported &&
     entry.source === "@modern-js/bff-effect/effect-edge");
@@ -1568,7 +1568,7 @@ function bffLayerValueUse(node: Syntax, source: ProcessSource, layers: ReadonlyS
     ["mergeAll", "provide", "provideMerge"].includes(callee.property.name) && layers.has(bffBinding(callee.object, source)!);
 }
 
-function ownsGovernedBff(program: ESTree.Program, importedName: string, filename: string, owner: string): boolean {
+function ownsGovernedBff(program: ParsedProgram, importedName: string, filename: string, owner: string): boolean {
   if (nodePath.resolve(filename) !== nodePath.join(owner, "api/index.ts")) return false;
   const source = processSource(program);
   const capabilities = processCapabilities(program);
@@ -1739,6 +1739,6 @@ export const noServiceConstructorImportsRule = defineRule({
   },
 });
 
-function getImportedName(specifier: ESTree.ImportSpecifier): string {
+function getImportedName(specifier: ESTree.ImportSpecifier | ImportSpecifier): string {
   return specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value;
 }

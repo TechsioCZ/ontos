@@ -63,12 +63,12 @@ export const captureCatalogSearchReadInstant = Effect.fn('Catalog.captureCatalog
     if (row === undefined || rows.length !== 1) {
       return yield* invalidSnapshot();
     }
-    return yield* Option.match(
-      Option.filter(DateTime.make(row.instant), (instant) => DateTime.formatIso(instant) === row.instant),
-      {
+    return yield* DateTime.make(row.instant).pipe(
+      Option.filter((instant) => DateTime.formatIso(instant) === row.instant),
+      Option.match({
         onNone: () => Effect.fail(invalidSnapshot()),
-        onSome: (instant) => Effect.succeed(DateTime.toUtc(instant)),
-      },
+        onSome: (instant) => instant.pipe(DateTime.toUtc, Effect.succeed),
+      }),
     );
   },
 );

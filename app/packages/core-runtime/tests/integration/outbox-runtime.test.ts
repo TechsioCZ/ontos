@@ -1088,7 +1088,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
             .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
         }),
       );
-      expect(Schema.is(ApplicationCompositionAuthorityError)(yield* Effect.flip(Fiber.join(matcher)))).toBe(true);
+      expect(Schema.is(ApplicationCompositionAuthorityError)(yield* matcher.pipe(Fiber.join, Effect.flip))).toBe(true);
       const [message] = yield* database
         .select({ matchedAt: outboxMessages.matchedAt })
         .from(outboxMessages)
@@ -1418,7 +1418,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       const behindOne = yield* whileDueWorkIsHeld(adminDatabase, tenantId, 1, claim);
       const behindTen = yield* whileDueWorkIsHeld(adminDatabase, tenantId, 10, claim);
       const messageOf = (exit: typeof behindOne.exit) =>
-        Option.getOrThrow(Exit.getSuccess(exit).pipe(Option.flatten)).messageId;
+        exit.pipe(Exit.getSuccess, Option.flatten, Option.getOrThrow).messageId;
       expect(messageOf(behindOne.exit)).toBe(messages[1]?.messageId);
       expect(messageOf(behindTen.exit)).toBe(messages[11]?.messageId);
       expect(behindTen.statements).toHaveLength(behindOne.statements.length);

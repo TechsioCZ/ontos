@@ -49,7 +49,7 @@ const Submission = Schema.Struct({
     message_id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
     permanent_bounces: Schema.Array(Schema.String),
     queued: Schema.Array(Schema.String),
-    suppressed_recipients: Schema.optionalKey(Schema.Array(Schema.String)),
+    suppressed_recipients: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   }),
   success: Schema.Literal(true),
 });

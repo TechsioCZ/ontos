@@ -25,7 +25,7 @@ const loadMcpRuntime = Effect.suspend(() =>
     Fn.constant(Promise.all([import('@modelcontextprotocol/server'), import('../../api/mcp/server-factory.ts')])),
   ).pipe(Effect.timeout(MCP_RUNTIME_LOAD_TIMEOUT), Effect.orDie),
 );
-registerBootWarmUpImport(Effect.asVoid(loadMcpRuntime));
+loadMcpRuntime.pipe(Effect.asVoid, registerBootWarmUpImport);
 
 export const OAUTH_SCOPE = 'ontos';
 

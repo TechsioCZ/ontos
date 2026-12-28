@@ -64,7 +64,7 @@
 import { defineRule } from '@oxlint/plugins';
 import type { Context, ESTree } from '@oxlint/plugins';
 
-import { skipWrappers, staticString, unwrapNode, memberName as staticMemberName } from '../shared/ast.ts';
+import { keyName, skipWrappers, staticString, unwrapNode, memberName as staticMemberName } from '../shared/ast.ts';
 import { bindingPath } from '../shared/effect-identity.ts';
 import { collectEffectBindings, type EffectBindings } from '../shared/effect-imports.ts';
 import {
@@ -252,12 +252,6 @@ function literalLength(node: ESTree.Node | undefined): number | null {
   return null;
 }
 
-function propertyName(property: ESTree.ObjectProperty): string | null {
-  const key = property.key;
-  if (!property.computed && key.type === 'Identifier') return key.name;
-  return staticString(key);
-}
-
 type Verdict =
   | { readonly kind: 'ok' }
   | { readonly kind: 'unknown' }
@@ -279,7 +273,7 @@ function inspectOptions(argument: ESTree.Node | undefined, options: RuleOptions)
       sawSpread = true;
       continue;
     }
-    if (propertyName(property) !== CONCURRENCY_KEY) continue;
+    if (keyName(property.key, property.computed) !== CONCURRENCY_KEY) continue;
     return inspectConcurrency(property.value, options.allowUnbounded);
   }
   if (sawSpread && !options.strictSpread) return UNKNOWN;

@@ -69,7 +69,7 @@ export const OAuthFlowLive = Layer.effect(
           try: verifyOAuthQueryParams.bind(undefined, oauthQuery, configuration.secret),
         }).pipe(
           Effect.timeout('5 seconds'),
-          Effect.catchTag('TimeoutError', (cause) => Effect.fail(unavailable(cause))),
+          Effect.catchTag('TimeoutError', (cause) => cause.pipe(unavailable, Effect.fail)),
           Effect.flatMap((valid) => {
             const parsed = valid ? parseVerifiedOAuthQuery(oauthQuery) : undefined;
             return parsed === undefined

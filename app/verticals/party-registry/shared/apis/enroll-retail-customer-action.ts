@@ -32,7 +32,7 @@ export const EnrollRetailCustomerActionForbiddenProblemSchema = makeProblemDetai
       'operation_context_invalid',
       'counterparty_scope_mismatch',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const EnrollRetailCustomerActionNotFoundProblemSchema = makeProblemDetailsSchema(

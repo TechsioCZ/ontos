@@ -754,8 +754,14 @@ const refusalOr = (
   refused: Ref.Ref<Option.Option<PeopleCommandError>>,
   conflict: AccessIntentError,
 ): Effect.Effect<never, AccessIntentError | PeopleCommandError> =>
-  Effect.flatMap(Ref.get(refused), (refusal) =>
-    Effect.fail(Option.getOrElse(refusal, (): AccessIntentError | PeopleCommandError => conflict)),
+  refused.pipe(
+    Ref.get,
+    Effect.flatMap((refusal) =>
+      refusal.pipe(
+        Option.getOrElse((): AccessIntentError | PeopleCommandError => conflict),
+        Effect.fail,
+      ),
+    ),
   );
 
 const applyWrite = (

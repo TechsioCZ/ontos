@@ -14,6 +14,8 @@ export const SpiceDbKey = Config.Redacted('SPICEDB_PRESHARED_KEY');
 export const CredentialSchema = Schema.Struct({
   clientSecret: Schema.Redacted(Schema.String),
   password: Schema.Redacted(Schema.NonEmptyString),
+  refreshToken: Schema.String.pipe(Schema.RedactedFromValue, Schema.optionalKey),
+  signingSecrets: Schema.String.pipe(Schema.RedactedFromValue, Schema.NonEmptyArray),
 });
 
 export const sign = (signingKey: Redacted.Redacted<string>): string => Redacted.value(signingKey);

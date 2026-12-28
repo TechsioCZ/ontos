@@ -22,7 +22,7 @@ const nativeServices = NodeChildProcessSpawner.layer.pipe(Layer.provideMerge(Nod
 const migrationPath = new URL('../../drizzle/20261103011231_search-evidence-shortlist/migration.sql', import.meta.url)
   .pathname;
 const evidenceColumns = ['search_format_version', 'search_source_version', 'search_text_v1'] as const;
-const code = (failure: SqlError) => Option.getOrUndefined(findPostgresFailure(failure))?.code;
+const code = (failure: SqlError) => failure.pipe(findPostgresFailure, Option.getOrUndefined)?.code;
 const quoted = (identifier: string) => `"${identifier}"`;
 const randomIdentifier = Effect.fn('SearchEvidenceSchema.randomIdentifier')(function* randomIdentifier(prefix: string) {
   const crypto = yield* SecureRandom.SecureRandom;

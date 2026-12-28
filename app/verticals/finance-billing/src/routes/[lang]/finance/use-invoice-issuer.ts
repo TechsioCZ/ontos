@@ -13,8 +13,8 @@ import { financeBrowserRuntime } from '../../../runtime/browser.ts';
 export const InvoiceIssuerSessionSchema = Schema.Union([
   Schema.Struct({
     identity: Schema.Struct({
-      displayName: Schema.optionalKey(Schema.OptionFromNullOr(Schema.String)),
-      email: Schema.optionalKey(Schema.OptionFromNullOr(Schema.String)),
+      displayName: Schema.String.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
+      email: Schema.String.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
       legalEntityId: Schema.String.pipe(Schema.brand('InvoiceIssuerLegalEntityId')),
       legalName: Schema.Trim.check(Schema.isMinLength(1)),
     }),

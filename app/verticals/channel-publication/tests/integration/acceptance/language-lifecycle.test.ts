@@ -188,7 +188,7 @@ const watchDocument = Effect.fnUntraced(function* watchDocument(
   const first = yield* download(path);
   const conditional = { 'if-none-match': first.headers['etag'] ?? '' };
   expect([first.status, (yield* download(path, conditional)).status]).toEqual([200, 304]);
-  return Effect.gen(function* readAgain() {
+  const read = Effect.gen(function* readAgain() {
     const responses = [yield* download(path), yield* download(path, conditional)];
     for (const response of responses) {
       if (response.status === 503) {
@@ -198,6 +198,7 @@ const watchDocument = Effect.fnUntraced(function* watchDocument(
     }
     return responses.map(({ status }) => status);
   });
+  return { read };
 });
 
 it.layer(acceptanceServices, { excludeTestServices: true })(
@@ -243,10 +244,11 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
               );
               expect((yield* refresh(world, target, both, { owners })).outcome).toBe('CANDIDATE_KEPT');
               const stopped = change === 'retirement' ? 404 : 503;
-              expect([yield* index, ...(yield* Effect.all(partReads))]).toEqual(
-                [index, ...partReads].map(() => [stopped, stopped]),
-              );
-              expect(yield* feed).toEqual([200, 304]);
+              expect([
+                yield* index.read,
+                ...(yield* Effect.forEach(partReads, (part) => part.read, { concurrency: 1 })),
+              ]).toEqual([index, ...partReads].map(() => [stopped, stopped]));
+              expect(yield* feed.read).toEqual([200, 304]);
               const after = yield* standingOf(world, target);
               expect(after.issuances).toBe(1);
               if (change === 'retirement') {
@@ -257,7 +259,7 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
               expect((yield* admit(world, target)).result.outcome).toBe('ADMITTED');
               const builders = buildersOver(world, ownerInputs(siteOf([czech])));
               expect((yield* workerRun(world, target, builders)).outcome).toBe('ISSUED');
-              expect(yield* index).toEqual([200, 200]);
+              expect(yield* index.read).toEqual([200, 200]);
               const recovered = yield* sitemapOf(download, target);
               expect(recovered.parts.flatMap(({ text }) => locationsOf(text))).toEqual([czech.url]);
             }),
@@ -510,7 +512,7 @@ it.layer(acceptanceServices, { excludeTestServices: true })(
               const { target } = yield* shop(world, yield* uuid, { output: 'GOOGLE_MERCHANT' });
               expect((yield* refresh(world, target, priced('120.00'))).outcome).toBe('ISSUED');
               const { download } = yield* serve(world);
-              const read = yield* watchDocument(download, documentPath(target));
+              const { read } = yield* watchDocument(download, documentPath(target));
               const reached = yield* Deferred.make<boolean>();
               const release = yield* Deferred.make<boolean>();
               let confirmations = 0;

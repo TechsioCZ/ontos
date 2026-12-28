@@ -277,7 +277,10 @@ export const productShownGross = (record: ProductRecord): Option.Option<number> 
   for (const variant of record.variantRecords ?? []) {
     const price = variant.grossPriceMinor;
     if (variant.active && price !== undefined) {
-      lowest = Option.some(Option.match(lowest, { onNone: () => price, onSome: (other) => Math.min(other, price) }));
+      lowest = lowest.pipe(
+        Option.match({ onNone: () => price, onSome: (other) => Math.min(other, price) }),
+        Option.some,
+      );
     }
   }
   return lowest;

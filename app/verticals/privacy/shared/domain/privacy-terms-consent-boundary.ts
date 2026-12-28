@@ -10,9 +10,9 @@ const Timestamp = PrivacyIsoTimestampSchema;
 export const TermsAcceptanceSchema = Schema.Struct({
   acceptanceId: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyAcceptanceId'))),
   acceptedAt: Timestamp,
-  anonymousContextRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
-  evidenceRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
-  privacySubjectRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  anonymousContextRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  evidenceRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  privacySubjectRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   recordedAt: Timestamp,
   termsVersionRef: Ref,
 });
@@ -24,7 +24,7 @@ export const ExplicitConsentDecisionSchema = Schema.Struct({
   decidedAt: Timestamp,
   decision: Schema.Literals(['GRANTED', 'REFUSED', 'WITHDRAWN']),
   decisionId: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyDecisionId'))),
-  evidenceRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  evidenceRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   privacySubjectRef: Ref,
   processingPurposeRef: Ref,
   processingScopeRef: Ref,
@@ -37,10 +37,10 @@ export type ExplicitConsentDecision = typeof ExplicitConsentDecisionSchema.Type;
  * no member is derived from either of the other two.
  */
 export const CombinedPrivacySubmissionSchema = Schema.Struct({
-  consentDecision: Schema.toEncoded(Schema.OptionFromNullOr(ExplicitConsentDecisionSchema)),
-  noticeProvision: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyNoticeProvisionSchema)),
+  consentDecision: ExplicitConsentDecisionSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  noticeProvision: PrivacyNoticeProvisionSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   submissionId: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacySubmissionId'))),
-  termsAcceptance: Schema.toEncoded(Schema.OptionFromNullOr(TermsAcceptanceSchema)),
+  termsAcceptance: TermsAcceptanceSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export type CombinedPrivacySubmission = typeof CombinedPrivacySubmissionSchema.Type;
 

@@ -628,9 +628,6 @@ export const rule = defineRule({
       return bags;
     };
 
-    const propertyKey = (property: ESTree.ObjectProperty): string | null =>
-      keyName(property.key, property.computed, { templates: false });
-
     const signatureKey = (signature: ESTree.TSPropertySignature): string | null =>
       keyName(signature.key, signature.computed, { templates: false });
 
@@ -910,7 +907,7 @@ export const rule = defineRule({
     const reportField = (property: ESTree.ObjectExpression['properties'][number]): void => {
       if (property.type !== 'Property') return;
       if (property.kind !== 'init' || property.method) return;
-      const key = propertyKey(property);
+      const key = keyName(property.key, property.computed, { templates: false });
       if (key === null || !isTemporalKey(key)) return;
       // A value that is, or resolves to, an in-file codec this rule already reports is the
       // same defect; fixing the shared codec fixes every field that references it.

@@ -39,7 +39,7 @@ import { guestPurchaseRefOf } from '@app/tax-contracts/domain/guest-purchase-bin
 import { PurchasePurposeTaxInputSchema } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
 import type { PurchasePurposeTaxVerificationRequest } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
 import { executePurchasePurposeTaxWithAuthorization } from '@app/tax-contracts/purchase-purpose-tax/client';
-import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { computeCanonicalValueHash } from '@app/core-runtime/crypto/sha256';
 import { DateTime, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
 import type { Types } from 'effect';
 

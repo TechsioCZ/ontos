@@ -243,8 +243,9 @@ export const calculateRetentionEvaluationDueAt = (
   if (rule.retentionWindow.kind === 'END_AT') {
     return rule.retentionWindow.endAt;
   }
-  return DateTime.formatIso(
-    DateTime.add(DateTime.makeUnsafe(rule.businessStartAt), { days: rule.retentionWindow.durationDays }),
+  return DateTime.makeUnsafe(rule.businessStartAt).pipe(
+    DateTime.add({ days: rule.retentionWindow.durationDays }),
+    DateTime.formatIso,
   );
 };
 

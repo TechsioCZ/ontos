@@ -189,8 +189,14 @@ it.live('allows private scoped service factories but rejects executor exposure t
     const files = {
       'verticals/stock/src/actions/leaky.action.ts':
         "import type { OperationalScope, ScopedTransactionExecutor as Executor } from '@app/core-runtime';\ninterface LeakyHandlerServices { readonly transaction: Executor; }\nconst handle = (transaction: Executor) => transaction;\n",
+      'verticals/stock/src/actions/mixed.action.ts': `import type { OperationalScope, ScopedTransactionExecutor, ReadOwnerTransaction } from '@app/core-runtime';
+const resolve = (transaction: ScopedTransactionExecutor | ReadOwnerTransaction | unknown, scope: OperationalScope) => scope;
+`,
       'verticals/stock/src/actions/safe.action.ts':
         "import type { OperationalScope, ScopedTransactionExecutor as Executor } from '@app/core-runtime';\ninterface ScopedAuthority { readonly forScope: (transaction: Executor, scope: OperationalScope) => unknown; }\nconst actionServicesForScope = function* actionServicesForScope(transaction: Executor, scope: OperationalScope) { yield scope; return {}; };\n",
+      'verticals/stock/src/actions/scoped.action.ts': `import type { OperationalScope, ScopedTransactionExecutor, ReadOwnerTransaction } from '@app/core-runtime';
+export const resolve = (transaction: ScopedTransactionExecutor | ReadOwnerTransaction, scope: OperationalScope) => scope;
+`,
     } as const;
     yield* Effect.all(
       Object.entries(files).map(([relative, source]) =>
@@ -206,6 +212,7 @@ it.live('allows private scoped service factories but rejects executor exposure t
     expect(violations.map(({ file, line }) => `${file}:${line}`)).toEqual([
       'verticals/stock/src/actions/leaky.action.ts:2',
       'verticals/stock/src/actions/leaky.action.ts:3',
+      'verticals/stock/src/actions/mixed.action.ts:2',
     ]);
   }),
 );

@@ -483,7 +483,7 @@ const RunCard = ({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 grow basis-64">
             <p className="text-fg-secondary text-xs">
-              {formatDateTime(DateTime.formatIso(group.createdAt))} · {group.agentLabel} ·{' '}
+              {group.createdAt.pipe(DateTime.formatIso, formatDateTime)} · {group.agentLabel} ·{' '}
               {group.parts.map((part) => moduleLabel[part.module]).join(' + ')}
             </p>
             <h2 className="mt-1.5 max-w-[75ch] text-base font-semibold leading-normal wrap-anywhere sm:text-[1.1rem]">
@@ -582,7 +582,7 @@ const RunCard = ({
         )}
         {reverted?.revertedAt !== undefined && (
           <p className="text-fg-secondary text-xs">
-            Vráceno {formatDateTime(DateTime.formatIso(reverted.revertedAt))} · {nameOf(reverted.revertedBy)}
+            Vráceno {reverted.revertedAt.pipe(DateTime.formatIso, formatDateTime)} · {nameOf(reverted.revertedBy)}
           </p>
         )}
       </header>
@@ -651,7 +651,7 @@ const AiApprovalLog = ({
               key={`${module}:${entry.id}`}
             >
               <div className="text-fg-secondary text-xs">
-                {formatDateTime(DateTime.formatIso(entry.at))} · {moduleLabel[module]} ·{' '}
+                {entry.at.pipe(DateTime.formatIso, formatDateTime)} · {moduleLabel[module]} ·{' '}
                 {nameOf(entry.actorPrincipalId)} · {entry.actorKind === 'agent' ? 'AI návrh' : 'Rozhodnutí člověka'}
               </div>
               <p className="text-sm">{entry.message}</p>

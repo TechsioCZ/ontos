@@ -167,7 +167,7 @@ const FixtureSchema = Schema.Struct({
       principalId: FixturePrincipalIdSchema,
     }),
   ),
-  companyMemberships: Schema.optionalKey(Schema.Array(CompanyMembershipSchema)),
+  companyMemberships: CompanyMembershipSchema.pipe(Schema.Array, Schema.optionalKey),
   legalEntity: Schema.Struct({
     legalEntityId: FixtureLegalEntityIdSchema,
     legalName: Text,
@@ -175,7 +175,7 @@ const FixtureSchema = Schema.Struct({
     registrationNumber: Text,
   }),
   modules: Schema.Array(Schema.Struct({ moduleId: ModuleIdSchema, stateId: StateIdSchema })),
-  searchDocuments: Schema.optionalKey(Schema.Array(CoreSearchProjectionDocumentSchema)),
+  searchDocuments: CoreSearchProjectionDocumentSchema.pipe(Schema.Array, Schema.optionalKey),
   tenant: Schema.Struct({ defaultLocale: Text, displayName: Text, slug: Text, tenantId: FixtureTenantIdSchema }),
 });
 class DevelopmentBootstrapError extends Schema.TaggedError<DevelopmentBootstrapError>()('DevelopmentBootstrapError', {
@@ -854,15 +854,15 @@ const runDevelopmentFixture = (input: typeof FixtureSchema.Type) =>
             // A root memo map prevents the nested build from inheriting the admin pool's entry.
             const accessMemoMap = yield* Layer.makeMemoMap;
             const accessScope = yield* Effect.scope;
-            yield* Layer.buildWithMemoMap(
-              Layer.effectDiscard(seed).pipe(Layer.provide(access)),
-              accessMemoMap,
-              accessScope,
+            yield* seed.pipe(
+              Layer.effectDiscard,
+              Layer.provide(access),
+              Layer.buildWithMemoMap(accessMemoMap, accessScope),
             );
           }),
         ).pipe(Effect.mapError(developmentAccessFailure));
       });
-      yield* Layer.build(Layer.effectDiscard(program).pipe(Layer.provide(admin)));
+      yield* program.pipe(Layer.effectDiscard, Layer.provide(admin), Layer.build);
     }),
   );
 
@@ -885,7 +885,9 @@ const command = Command.make(
       ),
     ),
 );
-const runtimeLive = Layer.effectDiscard(Command.run(command, { version: '1.0.0' })).pipe(
+const runtimeLive = command.pipe(
+  Command.run({ version: '1.0.0' }),
+  Layer.effectDiscard,
   Layer.provide(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto)),
 );
-await Effect.runPromise(Effect.scoped(Layer.build(runtimeLive)));
+await runtimeLive.pipe(Layer.build, Effect.scoped, Effect.runPromise);

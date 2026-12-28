@@ -205,9 +205,9 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     Layer.provide(
       Layer.mergeAll(
         makeDatabaseIdentityEnrollmentLive(FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
-        Layer.succeed(
-          ActiveApplicationCompositionService,
-          makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+        Effect.succeed(snapshot).pipe(
+          makeActiveApplicationCompositionService,
+          Layer.succeed(ActiveApplicationCompositionService),
         ),
         Layer.succeed(CoreDatabase, database),
         Layer.succeed(ActionRepository, repository),
@@ -222,7 +222,7 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
       ),
     ),
   );
-  const runtime = Context.get(yield* Effect.scoped(Layer.build(actionRuntimeLive)), ActionRuntime);
+  const runtime = Context.get(yield* actionRuntimeLive.pipe(Layer.build, Effect.scoped), ActionRuntime);
   return {
     accessDecisions: access.decisions,
     askedLegalEntities: () => access.kindQueries.map((one) => one.scope.legalEntityId ?? '<tenant>'),

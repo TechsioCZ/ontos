@@ -61,7 +61,7 @@ const request = {
 // the registered Action's canonical gate still run before its owner write.
 const unused = () => Effect.die('Unexpected production-factory dependency');
 const unusedProductionServices = Layer.mergeAll(
-  Layer.succeed(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(unused())),
+  unused().pipe(makeActiveApplicationCompositionService, Layer.succeed(ActiveApplicationCompositionService)),
   Layer.succeed(ContextAccess, {
     legalEntities: unused,
     modules: unused,

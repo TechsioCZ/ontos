@@ -45,7 +45,7 @@ import type { PaymentTermsDraft } from './payment-terms-draft.ts';
 import { financeSaveOutcome } from './price-list-draft.ts';
 import type { CommandOutcome } from './use-finance-records.ts';
 
-const at = (value: DateTime.Utc) => formatDateTime(DateTime.formatIso(value));
+const at = (value: DateTime.Utc) => value.pipe(DateTime.formatIso, formatDateTime);
 const numberOf = (invoice: Invoice) => invoice.number ?? invoice.documentNumber;
 
 const STEPS = [

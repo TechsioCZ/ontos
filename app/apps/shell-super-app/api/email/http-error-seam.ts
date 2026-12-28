@@ -24,7 +24,7 @@ export const recoverEmailReceiptFailure = (cause: Cause.Cause<unknown>): Effect.
   if (Cause.hasInterrupts(cause)) {
     return Effect.interrupt;
   }
-  const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
+  const failure = cause.pipe(Cause.findErrorOption, Option.getOrUndefined);
   if (Schema.is(EmailReceiptsProblemSchema)(failure)) {
     return Effect.fail(failure);
   }

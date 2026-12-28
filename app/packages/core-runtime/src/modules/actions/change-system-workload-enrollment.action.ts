@@ -71,11 +71,11 @@ const ChangeSystemWorkloadEnrollmentResultSchema = Schema.Union([
      * The owner operations the module's published registered-workload calls perform as this enrollment. Absent when the
      * module's installed catalog is unavailable: the end never needs it, it only lists what the module declares.
      */
-    stoppedCalls: Schema.optionalKey(
-      Schema.Array(
-        Schema.Struct({ audience: Schema.String, entrypointKey: EntrypointKeySchema, schemaVersion: Schema.String }),
-      ),
-    ),
+    stoppedCalls: Schema.Struct({
+      audience: Schema.String,
+      entrypointKey: EntrypointKeySchema,
+      schemaVersion: Schema.String,
+    }).pipe(Schema.Array, Schema.optionalKey),
   }),
   /** Nothing held the workload; nothing changed. */
   Schema.TaggedStruct('NOT_ENROLLED', { moduleKey, workloadKey }),
@@ -88,11 +88,11 @@ const ChangeSystemWorkloadEnrollmentAuditEvidenceSchema = Schema.Struct({
   moduleKey,
   reason,
   /** The system Principals not enrolled for this workload whose binding of its key this change revoked. */
-  reclaimedFrom: Schema.optionalKey(Schema.Array(PrincipalIdSchema)),
+  reclaimedFrom: PrincipalIdSchema.pipe(Schema.Array, Schema.optionalKey),
   systemPrincipalId: Schema.optionalKey(PrincipalIdSchema),
   workloadKey,
   /** On END: every workload whose binding of the ended Principal this change revoked. */
-  workloads: Schema.optionalKey(Schema.Array(workloadKey)),
+  workloads: workloadKey.pipe(Schema.Array, Schema.optionalKey),
 });
 
 interface ChangeSystemWorkloadEnrollmentServices {

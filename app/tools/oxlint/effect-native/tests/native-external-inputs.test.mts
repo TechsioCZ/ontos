@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { expect, it } from 'effect-rstest';
 
+import { validateNativeScriptRegistration } from '../shared/native-script-test-registration.ts';
 import { appRoot, runOxlint } from './oxlint.mts';
 import { withTemporaryWorkspace } from './temporary-workspace.mts';
 
@@ -108,9 +109,10 @@ it('removing only a native test matrix invocation invalidates its untouched nati
     }
     // The registration checks every registered file's existence, not its contents.
     const native = "import { test } from 'node:test'; import assert from 'node:assert/strict';\n";
-    const registration = readFileSync(path.join(root, 'rstest.config.ts'), 'utf-8');
-    for (const match of registration.matchAll(/'scripts\/[^']+\.test\.[cm]?[jt]s'/gu)) {
-      write(root, match[0].slice(1, -1), native);
+    const registration = validateNativeScriptRegistration(appRoot);
+    expect(registration.errors).toEqual([]);
+    for (const file of registration.files) {
+      write(root, file, native);
     }
     const source = readFileSync(path.join(appRoot, target), 'utf-8');
     write(root, target, source);

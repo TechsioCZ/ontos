@@ -443,14 +443,31 @@ const analyzeApiRoot = (root: string, project: Project, file: string): readonly 
     if (member !== 'pipe') {
       return declared;
     }
-    const merged = layer.arguments.flatMap((step) => {
+    // An Effect-to-Layer pipe declares its services on the result, not on the input Effect.
+    // Only merges after conversion can contribute additional Layer outputs.
+    const receiver = calleeObject(layer);
+    const input = checker.getTypeAtLocation(receiver);
+    const conversion =
+      input !== undefined && isTypeReference(input) && input.getSymbol()?.name === 'Effect'
+        ? layer.arguments.findIndex((step) => {
+            const operation = unwrap(step);
+            const memberAccess = isCall(operation) ? unwrap(operation.expression) : operation;
+            return (
+              isPropertyAccessExpression(memberAccess) &&
+              isIdentifier(memberAccess.expression) &&
+              memberAccess.expression.text === 'Layer' &&
+              memberAccess.name.text === (isCall(operation) ? 'effect' : 'unwrap')
+            );
+          })
+        : -1;
+    const merged = layer.arguments.slice(conversion + 1).flatMap((step) => {
       const operation = unwrap(step);
       const operationMember = calledMember(operation);
       return isCall(operation) && operationMember !== undefined && OUTPUT_MERGING_COMBINATORS.has(operationMember)
         ? operation.arguments.map((argument) => outputsOf(argument, seen))
         : [];
     });
-    return union(declared, outputsOf(calleeObject(layer), seen), ...merged);
+    return conversion < 0 ? union(declared, outputsOf(receiver, seen), ...merged) : union(declared, ...merged);
   };
 
   const checkLeaf = (node: Node, provided: Services) => {

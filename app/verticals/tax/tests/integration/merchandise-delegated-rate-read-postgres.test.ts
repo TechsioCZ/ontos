@@ -160,7 +160,7 @@ const installCompositionAuthority = Effect.fn('TaxMerchandiseDelegation.authorit
     revision,
     'active',
     'open',
-    DateTime.formatIso(DateTime.add(now, { hours: 1 })),
+    now.pipe(DateTime.add({ hours: 1 }), DateTime.formatIso),
     '[]',
     DateTime.formatIso(now),
   ]);
@@ -346,11 +346,9 @@ const serveTaxRoot = (snapshot: ActiveApplicationCompositionSnapshot) =>
         handlers: governedReadApiHandlersLive.pipe(
           Layer.provide(
             Layer.mergeAll(
-              ConfigProvider.layer(
-                ConfigProvider.orElse(
-                  ConfigProvider.fromUnknown({ ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: COMPOSITION_URL }),
-                  ConfigProvider.fromEnv(),
-                ),
+              ConfigProvider.fromUnknown({ ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: COMPOSITION_URL }).pipe(
+                ConfigProvider.orElse(ConfigProvider.fromEnv()),
+                ConfigProvider.layer,
               ),
               Layer.succeed(FetchHttpClient.Fetch, (input, init) => {
                 const request = new Request(input, init);

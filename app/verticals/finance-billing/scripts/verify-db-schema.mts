@@ -262,20 +262,23 @@ export const databaseVerification = Layer.effectDiscard(main(false)).pipe(
   Layer.provide(runtimePgLive),
   Layer.provide(NodeServices.layer),
 );
-const mainLive = Layer.effectDiscard(Command.run(cli, { version: '1.0.0' })).pipe(
+const mainLive = cli.pipe(
+  Command.run({ version: '1.0.0' }),
+  Layer.effectDiscard,
   Layer.provide(runtimePgLive),
   Layer.provide(NodeServices.layer),
 );
 if (import.meta.main) {
-  const result = await Effect.runPromiseExit(
-    Effect.scoped(Layer.build(mainLive)).pipe(
-      Effect.tapCause((cause) =>
-        Console.error(
-          'Finance database verification failed',
-          cause.reasons.map((reason) => reason._tag),
-        ),
+  const result = await mainLive.pipe(
+    Layer.build,
+    Effect.scoped,
+    Effect.tapCause((cause) =>
+      Console.error(
+        'Finance database verification failed',
+        cause.reasons.map((reason) => reason._tag),
       ),
     ),
+    Effect.runPromiseExit,
   );
   if (Exit.isFailure(result)) {
     process.exitCode = 1;

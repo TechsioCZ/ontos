@@ -182,7 +182,7 @@ const ScopedRoutineDefinitionInvariantError = Schema.TaggedError<Error>()('Scope
   message: Schema.String,
 });
 
-const failRoutineDefinition = (message: string): never => {
+const failRoutineDefinition: (message: string) => never = (message) => {
   throw new ScopedRoutineDefinitionInvariantError({ message });
 };
 
@@ -220,20 +220,20 @@ const countRoutineContextParameters = (parameters: readonly ScopedRoutineParamet
 
 const assertRoutineDefinition = (definition: ScopedRoutineDefinitionInput): void => {
   if (!moduleKey.test(definition.ownerModuleKey)) {
-    return failRoutineDefinition('Scoped routine ownerModuleKey is invalid');
+    failRoutineDefinition('Scoped routine ownerModuleKey is invalid');
   }
   if (!evidenceKey.test(definition.routineKey)) {
-    return failRoutineDefinition('Scoped routine routineKey is invalid');
+    failRoutineDefinition('Scoped routine routineKey is invalid');
   }
   if (!postgresIdentifier.test(definition.schema) || !postgresIdentifier.test(definition.name)) {
-    return failRoutineDefinition('Scoped routine schema or name is not a safe PostgreSQL identifier');
+    failRoutineDefinition('Scoped routine schema or name is not a safe PostgreSQL identifier');
   }
   if (definition.parameters.length === 0 || definition.parameters[0]?.source !== 'tenantId') {
-    return failRoutineDefinition('Scoped routines must receive the verified tenantId as their first argument');
+    failRoutineDefinition('Scoped routines must receive the verified tenantId as their first argument');
   }
   const { legalEntityParameters, tenantParameters } = countRoutineContextParameters(definition.parameters);
   if (tenantParameters !== 1 || legalEntityParameters > 1) {
-    return failRoutineDefinition('Scoped routine context parameters must be unique');
+    failRoutineDefinition('Scoped routine context parameters must be unique');
   }
 };
 

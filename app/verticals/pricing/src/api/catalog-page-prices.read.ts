@@ -93,7 +93,7 @@ const oncePerPage = <Input, Success, Failure>(
   };
   const known = (input: Input) => asked.find((entry) => same(entry.input, input))?.answer;
   return (input: Input): Effect.Effect<Success, Failure> =>
-    Effect.suspend(() => known(input) ?? Effect.flatten(Effect.map(Effect.cached(ask(input)), remember(input))));
+    Effect.suspend(() => known(input) ?? Effect.cached(ask(input)).pipe(Effect.flatMap(remember(input))));
 };
 const sameCurrencySupportRequest = Schema.toEquivalence(CurrentSupportedCurrenciesRequestSchema);
 

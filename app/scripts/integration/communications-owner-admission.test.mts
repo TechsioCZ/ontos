@@ -814,8 +814,7 @@ const world = Effect.gen(function* admissionWorld() {
     OperationalScopeResolverLive.pipe(Layer.provide(Layer.mergeAll(persistence, ContextAccessLive, access))),
     ContextAccessLive,
     access,
-    NodeCrypto.layer,
-  );
+  ).pipe(Layer.provideMerge(NodeCrypto.layer));
   const customerContext = yield* Layer.build(
     Layer.mergeAll(
       makeReadRuntimeLive(
@@ -827,8 +826,7 @@ const world = Effect.gen(function* admissionWorld() {
         Layer.provide(shared),
       ),
       CommerceAuthenticationNamespaceRegistryLive,
-      NodeCrypto.layer,
-    ),
+    ).pipe(Layer.provideMerge(NodeCrypto.layer)),
   );
   const privacyDeployment = { appId: PRIVACY_APP, buildMarker: markerOf(PRIVACY_APP) } as const;
   const privacy = yield* Layer.build(
@@ -848,8 +846,7 @@ const world = Effect.gen(function* admissionWorld() {
         Layer.provide(shared),
       ),
       PrivacyAuthenticationNamespaceRegistryLive,
-      NodeCrypto.layer,
-    ),
+    ).pipe(Layer.provideMerge(NodeCrypto.layer)),
   );
   const policies = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(PreVerificationBindingPolicySchema)))(
     yield* Schema.decodeUnknownEffect(Schema.Array(PreVerificationBindingPolicySchema))([
@@ -1043,13 +1040,11 @@ const world = Effect.gen(function* admissionWorld() {
             ),
             ContextAccessLive,
             partyAccess,
-            NodeCrypto.layer,
-          ),
+          ).pipe(Layer.provideMerge(NodeCrypto.layer)),
         ),
       ),
       PartyRegistryAuthenticationNamespaceRegistryLive,
-      NodeCrypto.layer,
-    ),
+    ).pipe(Layer.provideMerge(NodeCrypto.layer)),
   );
 
   return {

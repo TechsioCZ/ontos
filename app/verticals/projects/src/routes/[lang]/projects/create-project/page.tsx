@@ -47,13 +47,13 @@ const ProjectSearchQuerySchema = Schema.RecordFromUrlParams.pipe(
 
 /** The native query selection of the page (`?projectId=`); an invalid value is explicit, never a fallback. */
 export const projectSearchTargetFromSearchStr = (searchStr: string): ProjectSearchTarget =>
-  Option.match(
-    Schema.decodeOption(ProjectSearchQuerySchema)(Url.urlParams(new URL(searchStr, 'https://projects.invalid/'))),
-    {
+  Url.urlParams(new URL(searchStr, 'https://projects.invalid/')).pipe(
+    Schema.decodeOption(ProjectSearchQuerySchema),
+    Option.match({
       onNone: (): ProjectSearchTarget => ({ kind: 'invalid' }),
       onSome: ({ projectId }): ProjectSearchTarget =>
         projectId === undefined ? { kind: 'absent' } : { kind: 'id', projectId },
-    },
+    }),
   );
 
 /** The ordinary create form is the page only when the URL names no target at all. */

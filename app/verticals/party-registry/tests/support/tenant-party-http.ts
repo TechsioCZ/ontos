@@ -212,7 +212,7 @@ const serve = Effect.scoped(
       application.pipe(
         Effect.tapCause((cause) =>
           Effect.sync(() =>
-            process.stderr.write(`request-cause: ${redactCredentials(Cause.pretty(cause)).slice(0, 4096)}\n`),
+            process.stderr.write(`request-cause: ${cause.pipe(Cause.pretty, redactCredentials).slice(0, 4096)}\n`),
           ),
         ),
       ),

@@ -611,12 +611,9 @@ const renderCodes = (identifiers: readonly string[]): string =>
   identifiers.length === 0
     ? 'Effect.succeed([])'
     : [
-        'Effect.map(',
-        '    Effect.all([',
+        'Effect.all([',
         ...identifiers.map(codeKind),
-        identifiers.length > 1 ? '    ], { concurrency: 1 }),' : '    ]),',
-        '    (kinds) => kinds.flat(),',
-        '  )',
+        identifiers.length > 1 ? '    ], { concurrency: 1 })' : '    ])',
       ].join('\n');
 
 const renderCodeHelper = (identifiers: readonly string[], valueType: string, refusalType: string): string =>
@@ -1019,7 +1016,7 @@ ${columns.statements}      const upsert: StaffIndexUpsert = {
         kind: 'upsert',
         resourceId: entry.resourceId,
         structured: {
-          codes,
+          ${fields.identifiers.length === 0 ? 'codes' : 'codes: codes.flat()'},
           facets: [],
           fields: [
 ${renderTextFields(fields)}

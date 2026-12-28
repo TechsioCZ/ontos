@@ -28,7 +28,7 @@ const PortalSetCookieSchema = Schema.String.check(
 export const PortalSetCookiesSchema = Schema.Array(PortalSetCookieSchema).check(Schema.isMaxLength(16));
 
 const portalCookieHeaders = {
-  [PORTAL_SET_COOKIES_HEADER]: Schema.optionalKey(Schema.fromJsonString(PortalSetCookiesSchema)),
+  [PORTAL_SET_COOKIES_HEADER]: PortalSetCookiesSchema.pipe(Schema.fromJsonString, Schema.optionalKey),
 };
 
 /** A realm answer of `200` with the cookies the realm set. */

@@ -56,7 +56,7 @@ const readExecution = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
   ],
   resultSchema: Schema.Struct({
-    job: Schema.toEncoded(Schema.OptionFromNullOr(SymmyExecutionJobSchema)),
+    job: SymmyExecutionJobSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
     state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-execution',
@@ -70,7 +70,7 @@ const readEffectState = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
   ],
   resultSchema: Schema.Struct({
-    effect_state: Schema.toEncoded(Schema.OptionFromNullOr(SymmyExecutionEffectStateSchema)),
+    effect_state: SymmyExecutionEffectStateSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
     state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-effect-state',
@@ -83,7 +83,7 @@ const readStaffFacts = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
   ],
   resultSchema: Schema.Struct({
-    facts: Schema.toEncoded(Schema.OptionFromNullOr(SymmyJobStaffFactsSchema)),
+    facts: SymmyJobStaffFactsSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
     state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-staff-facts',
@@ -97,7 +97,7 @@ const readEffectStates = defineScopedRoutine({
     { source: 'input', type: 'jsonb' },
   ],
   resultSchema: Schema.Struct({
-    effects: Schema.toEncoded(Schema.OptionFromNullOr(Schema.Array(SymmyExecutionEffectStateUpdateSchema))),
+    effects: SymmyExecutionEffectStateUpdateSchema.pipe(Schema.Array, Schema.OptionFromNullOr, Schema.toEncoded),
     state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-effect-states',
@@ -139,9 +139,9 @@ const readOutcomes = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
   ],
   resultSchema: Schema.Struct({
-    job: Schema.toEncoded(Schema.OptionFromNullOr(SymmyExecutionJobSchema)),
-    refusal: Schema.toEncoded(Schema.OptionFromNullOr(SymmyPartRefusalSchema)),
-    refused_items: Schema.toEncoded(Schema.OptionFromNullOr(Schema.Int)),
+    job: SymmyExecutionJobSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    refusal: SymmyPartRefusalSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    refused_items: Schema.Int.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   }),
   routineKey: 'symmy-job.read-outcomes',
 });
@@ -600,7 +600,7 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       return yield* unavailable();
     }
     return yield* Schema.decodeUnknownEffect(
-      Schema.OptionFromNullOr(Schema.Array(SymmyExecutionEffectStateUpdateSchema)),
+      SymmyExecutionEffectStateUpdateSchema.pipe(Schema.Array, Schema.OptionFromNullOr),
     )(row.effects).pipe(Effect.mapError(unavailable));
   }),
   readOutcomes: Effect.fn('SymmyJobExecution.readOutcomes')(function* readOutcomesOf(

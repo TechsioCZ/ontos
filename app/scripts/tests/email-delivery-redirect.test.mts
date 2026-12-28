@@ -24,7 +24,7 @@ const ACCEPTED_PATH = '/accepted';
 /** Every path but the redirect target redirects, so a client that follows reaches an accepting answer. */
 const redirectingProvider = Effect.fn('redirectingProvider')(function* serve(status: number) {
   const requests: string[] = [];
-  const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('http').createServer(), {
+  const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('node:http').createServer(), {
     host: '127.0.0.1',
     port: 0,
   });

@@ -49,7 +49,7 @@ const ownerPositionSchema = Schema.Struct({
 });
 const ownerItemSchema = Schema.Struct({
   outcome: Schema.String,
-  positions: Schema.optionalKey(Schema.Array(ownerPositionSchema)),
+  positions: ownerPositionSchema.pipe(Schema.Array, Schema.optionalKey),
   variantRef: Schema.Struct({
     resourceId: Schema.String.pipe(Schema.brand('CatalogVariantId')),
   }),

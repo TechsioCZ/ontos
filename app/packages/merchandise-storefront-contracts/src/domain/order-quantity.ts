@@ -15,7 +15,7 @@ export const normalizeQuantity = (quantity: number): number => {
     return quantity;
   }
   // Repeated native record materialization must not move a balance that already has six decimal places.
-  return BigDecimal.toNumberUnsafe(roundQuantity(BigDecimal.fromNumberUnsafe(quantity)));
+  return BigDecimal.fromNumberUnsafe(quantity).pipe(roundQuantity, BigDecimal.toNumberUnsafe);
 };
 
 const stockSum = (onHand: number, delta: number) =>
@@ -24,7 +24,7 @@ const stockSum = (onHand: number, delta: number) =>
 /** Fold one posted movement into a native Merchandise ledger balance. */
 export const applyStockDelta = (onHand: number, delta: number): number =>
   Number.isFinite(onHand) && Number.isFinite(delta)
-    ? BigDecimal.toNumberUnsafe(roundQuantity(stockSum(onHand, delta)))
+    ? stockSum(onHand, delta).pipe(roundQuantity, BigDecimal.toNumberUnsafe)
     : onHand + delta;
 
 /** The public native number must retain the exact six-place balance, not an adjacent representable number. */

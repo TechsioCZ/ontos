@@ -103,10 +103,11 @@ const activeBan = (record: CommercePortalAuthAuthoritativeSession, now: number):
 const absoluteExpiry = (record: Pick<CommercePortalAuthAuthoritativeSession, 'createdAt'>): number => {
   const createdAt = DateTime.make(record.createdAt);
   return Option.isSome(createdAt)
-    ? DateTime.toEpochMillis(
-        DateTime.add(createdAt.value, {
+    ? createdAt.value.pipe(
+        DateTime.add({
           seconds: COMMERCE_PORTAL_AUTH_POLICY.session.absoluteLifetimeSeconds,
         }),
+        DateTime.toEpochMillis,
       )
     : Number.NaN;
 };

@@ -60,7 +60,7 @@ export const formatDay = (value: string | null | undefined) =>
     : dayFormat.format(DateTime.toEpochMillis(DateTime.makeUnsafe(`${value}T00:00:00Z`)));
 
 export const addDays = (isoDate: string, days: number) =>
-  DateTime.formatIsoDate(DateTime.add(DateTime.makeUnsafe(`${isoDate}T00:00:00Z`), { days }));
+  DateTime.makeUnsafe(`${isoDate}T00:00:00Z`).pipe(DateTime.add({ days }), DateTime.formatIsoDate);
 export const daysBetween = (from: string, to: string) =>
   Math.round(
     (DateTime.toEpochMillis(DateTime.makeUnsafe(`${to}T00:00:00Z`)) -

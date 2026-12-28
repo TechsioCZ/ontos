@@ -206,7 +206,7 @@ export const MovementsTable = ({
         <Table.Body>
           {rows.map((movement) => (
             <Table.Row key={movement.id}>
-              <Table.Cell>{formatDateTime(DateTime.formatIso(movement.at))}</Table.Cell>
+              <Table.Cell>{movement.at.pipe(DateTime.formatIso, formatDateTime)}</Table.Cell>
               <Table.Cell>
                 <Badge severity={movementVariant[movement.reason]} size="sm">
                   {k(`movementType.${movement.reason}`)}

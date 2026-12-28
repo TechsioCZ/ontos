@@ -79,9 +79,9 @@ const attemptInSavepoint = <Value, Failure, Requirements>(
  * The preflight database is the Action runtime's own Core database: inside the Action it joins the open transaction, and
  * Core's pool guard ends a call that would take a second connection instead.
  */
-export const sourceProfileItemSavepointsLive = Layer.effect(
-  SourceProfileItemSavepoints,
-  Effect.map(Effect.service(ActionAuthorizationPreflightDatabase), (database) => ({
+export const sourceProfileItemSavepointsLive = ActionAuthorizationPreflightDatabase.pipe(
+  Effect.service,
+  Effect.map((database) => ({
     attemptEach: Effect.fn('SourceProfileItemSavepoints.attemptEach')(function* attemptEach<
       Item,
       Value,
@@ -107,4 +107,5 @@ export const sourceProfileItemSavepointsLive = Layer.effect(
         .pipe(Effect.mapError(unavailable));
     }),
   })),
+  Layer.effect(SourceProfileItemSavepoints),
 );

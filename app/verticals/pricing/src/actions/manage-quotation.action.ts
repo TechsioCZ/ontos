@@ -483,6 +483,18 @@ export const pricingPreparationTransaction =
         ),
       ),
     );
+const makeQuotationResolver =
+  (
+    installation: FreshCurrentAuthorityInstallation,
+    externalValidation: PricingExternalOwnerEvidenceValidation['Service'],
+    crypto: SecureRandom.SecureRandom['Service'],
+  ) =>
+  (transaction: ScopedTransactionExecutor | ReadOwnerTransaction, scope: OperationalScope, revision: string) =>
+    freshCurrentResolverForScope(installation, manageQuotationRequirements, transaction, scope, revision).pipe(
+      Effect.provideService(PricingExternalOwnerEvidenceValidation, externalValidation),
+      Effect.provideService(SecureRandom.SecureRandom, crypto),
+    );
+
 /** Production adapter: each preparation releases SQL before calling another owner. */
 export const manageQuotationFreshCurrentAuthorityLive = Layer.effect(
   ManageQuotationFreshCurrentAuthority,
@@ -490,15 +502,7 @@ export const manageQuotationFreshCurrentAuthorityLive = Layer.effect(
     const crypto = yield* SecureRandom.SecureRandom;
     const externalValidation = yield* PricingExternalOwnerEvidenceValidation;
     const installation = yield* captureFreshCurrentAuthorityInstallation;
-    const resolve = (
-      transaction: ScopedTransactionExecutor | ReadOwnerTransaction,
-      scope: OperationalScope,
-      revision: string,
-    ) =>
-      freshCurrentResolverForScope(installation, manageQuotationRequirements, transaction, scope, revision).pipe(
-        Effect.provideService(PricingExternalOwnerEvidenceValidation, externalValidation),
-        Effect.provideService(SecureRandom.SecureRandom, crypto),
-      );
+    const resolve = makeQuotationResolver(installation, externalValidation, crypto);
     return {
       forPreparation: (context) =>
         resolve(pricingPreparationTransaction(context), context.scope, context.compositionRevision),

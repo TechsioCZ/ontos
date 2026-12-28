@@ -296,7 +296,7 @@ const requestFor = (input: {
 }) =>
   DateTime.now.pipe(
     Effect.map((now): MarketAffectedUseAssessmentRequest => ({
-      evaluatedAt: DateTime.formatIso(DateTime.min(DateTime.makeUnsafe(input.effectiveAt), now)),
+      evaluatedAt: DateTime.makeUnsafe(input.effectiveAt).pipe(DateTime.min(now), DateTime.formatIso),
       marketRef: input.marketRef,
       marketRevision: input.expectedMarketRevision,
       tenantId: input.marketRef.tenantId,

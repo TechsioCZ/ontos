@@ -499,8 +499,9 @@ const makeAdapterInput = Effect.fn('SymmyJobWorker.makeAdapterInput')(function* 
   // The owner request and the invocation of an effect are stored once and only under its claim, so what this claim
   // read or wrote is what the ledger holds.
   const ownRequest = yield* Ref.make(ownerRequestOf(originalState));
-  const ownInvocation = yield* Ref.make(
-    Option.getOrUndefined<string>(originalState.ownerInvocationId ?? Option.none()),
+  const ownInvocation = yield* (originalState.ownerInvocationId ?? Option.none()).pipe(
+    Option.getOrUndefined<string>,
+    Ref.make,
   );
   const recordInvocation = (store: SymmyJobExecutionStore, invocationId: string) =>
     requireApplied(store.recordInvocation(job.jobId, effectId, claimToken, version, invocationId));

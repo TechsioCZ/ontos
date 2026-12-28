@@ -782,7 +782,7 @@ export const writeSnapshotHead = Effect.fn('MerchandiseStore.writeSnapshotHead')
 /** The stored `tax_rates` document, decoded; null before the company's first sync. */
 const decodeTaxRates = (scope: StoreScope, value: (typeof catalogHeads.$inferSelect)['taxRates']) =>
   value === null
-    ? Effect.succeed(Option.getOrUndefined(Option.none<CompanyTaxRates>()))
+    ? Option.none<CompanyTaxRates>().pipe(Option.getOrUndefined, Effect.succeed)
     : Schema.decodeUnknownEffect(CompanyTaxRatesSchema)(value).pipe(
         Effect.tapError(storedDocumentUndecodable(scope, 'catalog_heads.tax_rates')),
         Effect.mapError((cause) => new MerchandiseStoreFailure({ cause, reason: 'Company tax rates do not decode' })),
@@ -1394,7 +1394,7 @@ export const loadHead = Effect.fn('MerchandiseStore.loadHead')(function* loadHea
   const rows = yield* query(options.lock === true ? base.for('update') : base, 'Merchandise head could not be read');
   const [row] = rows;
   if (row === undefined) {
-    return yield* Effect.succeed(Option.getOrUndefined(Option.none<CatalogHead>()));
+    return yield* Option.none<CatalogHead>().pipe(Option.getOrUndefined, Effect.succeed);
   }
   if (
     row.bootstrapCheckpoint !== null &&

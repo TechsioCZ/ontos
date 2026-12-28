@@ -135,7 +135,7 @@ const receipts = Effect.fn('EmailTransport.receipts')(function* receiptsEffect(r
     const auth = yield* AuthenticationService;
     const session = yield* auth.resolveShellContext(request.headers);
     yield* HttpEffect.appendPreResponseHandler((_request, response) =>
-      Effect.succeed(HttpServerResponse.mergeCookies(response, Cookies.fromSetCookie(session.setCookieHeaders))),
+      response.pipe(HttpServerResponse.mergeCookies(Cookies.fromSetCookie(session.setCookieHeaders)), Effect.succeed),
     );
     if (session.state !== 'authenticated') {
       return yield* Effect.fail(receiptAuthenticationRequired);
@@ -163,13 +163,13 @@ const receipts = Effect.fn('EmailTransport.receipts')(function* receiptsEffect(r
 
 const listReceipts = Effect.fn('EmailTransport.listReceipts')((request: HttpServerRequest.HttpServerRequest) =>
   HttpEffect.appendPreResponseHandler((_request, response) =>
-    Effect.succeed(HttpServerResponse.setHeader(response, 'cache-control', 'no-store')),
+    response.pipe(HttpServerResponse.setHeader('cache-control', 'no-store'), Effect.succeed),
   ).pipe(Effect.andThen(HttpServerRequest.toWeb(request)), Effect.flatMap(receipts), withEmailReceiptFailure),
 );
 
 const readProvider = Effect.fn('EmailTransport.readProvider')(() =>
   HttpEffect.appendPreResponseHandler((_request, response) =>
-    Effect.succeed(HttpServerResponse.setHeader(response, 'cache-control', 'no-store')),
+    response.pipe(HttpServerResponse.setHeader('cache-control', 'no-store'), Effect.succeed),
   ).pipe(
     Effect.andThen(emailTransport),
     Effect.flatMap((transport) => Schema.decodeEffect(EmailProviderViewSchema)(transport.provider)),

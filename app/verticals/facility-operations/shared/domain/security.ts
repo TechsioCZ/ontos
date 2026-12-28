@@ -61,9 +61,9 @@ export type SecurityHistoryEntry = typeof SecurityHistoryEntrySchema.Type;
 export const SecurityDeviceSchema = Schema.Struct({
   ...AuditFieldsSchema.fields,
   administrator: Schema.optionalKey(TextSchema(200)),
-  attachments: Schema.optionalKey(Schema.Array(SecurityAttachmentSchema)),
+  attachments: SecurityAttachmentSchema.pipe(Schema.Array, Schema.optionalKey),
   deviceType: SecurityDeviceTypeSchema,
-  history: Schema.optionalKey(Schema.Array(SecurityHistoryEntrySchema)),
+  history: SecurityHistoryEntrySchema.pipe(Schema.Array, Schema.optionalKey),
   id: SecurityDeviceIdSchema,
   lastInspectionDate: Schema.optionalKey(IsoDateSchema),
   location: Schema.optionalKey(PropertyRefSchema),
@@ -104,7 +104,7 @@ export type SecurityIncident = typeof SecurityIncidentSchema.Type;
 
 export const SecurityStateSchema = Schema.Struct({
   devices: Schema.Array(SecurityDeviceSchema),
-  incidents: Schema.optionalKey(Schema.Array(SecurityIncidentSchema)),
+  incidents: SecurityIncidentSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 export type SecurityState = typeof SecurityStateSchema.Type;
 export type SecurityStateEncoded = typeof SecurityStateSchema.Encoded;

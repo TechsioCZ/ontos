@@ -45,8 +45,9 @@ export const CatalogSourceProductPageResponseSchema = Schema.Struct({
       variantId: ProductUuidSchema,
       variantSources: Schema.Array(
         Schema.Struct({
-          localizedNames: Schema.optionalKey(
-            Schema.Array(Schema.Struct({ locale: Schema.String, name: Schema.String })),
+          localizedNames: Schema.Struct({ locale: Schema.String, name: Schema.String }).pipe(
+            Schema.Array,
+            Schema.optionalKey,
           ),
           sku: Schema.optionalKey(SkuCodeSchema),
           source: CatalogSourceCorrelationSchema,

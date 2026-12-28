@@ -92,16 +92,12 @@ export const NativeProductViewSchema = Schema.Struct({
   taxClassificationCode: product.taxClassificationCode,
   unit: product.unit,
   updatedAt: product.updatedAt,
-  variants: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        ...variantContent,
-        attributes: variant.attributes,
-        id: variant.id,
-        name: variant.name,
-        priceMinor: variant.priceMinor,
-        sku: variant.sku,
-      }),
-    ),
-  ),
+  variants: Schema.Struct({
+    ...variantContent,
+    attributes: variant.attributes,
+    id: variant.id,
+    name: variant.name,
+    priceMinor: variant.priceMinor,
+    sku: variant.sku,
+  }).pipe(Schema.Array, Schema.optionalKey),
 });

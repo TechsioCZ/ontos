@@ -68,7 +68,7 @@ export const SourceStockPositionRowResolutionSchema = Schema.Union([
 export type SourceStockPositionRowResolution = typeof SourceStockPositionRowResolutionSchema.Type;
 
 /** One answer per `furtherRows` entry, in their order; absent when the request had none. */
-const furtherResolutions = Schema.optionalKey(Schema.Array(SourceStockPositionRowResolutionSchema));
+const furtherResolutions = SourceStockPositionRowResolutionSchema.pipe(Schema.Array, Schema.optionalKey);
 export const SourceStockPositionResolutionResponseSchema = Schema.Union([
   Schema.TaggedStruct('RESOLVED', { ...resolvedRow, furtherResolutions }),
   Schema.TaggedStruct('UNRESOLVED', { ...unresolvedRow, furtherResolutions }),

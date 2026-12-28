@@ -161,10 +161,7 @@ const staffIndexCodes = (
 const applicabilityBindingStaffIndexUpsert = (entry: ApplicabilityBindingStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
   return Effect.map(
-    Effect.map(
-      Effect.all([staffIndexCodes('bound-rule-code', fields.boundRuleCode, entry.resourceId, version)]),
-      (kinds) => kinds.flat(),
-    ),
+    Effect.all([staffIndexCodes('bound-rule-code', fields.boundRuleCode, entry.resourceId, version)]),
     (codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
@@ -178,7 +175,7 @@ const applicabilityBindingStaffIndexUpsert = (entry: ApplicabilityBindingStaffIn
         kind: 'upsert',
         resourceId: entry.resourceId,
         structured: {
-          codes,
+          codes: codes.flat(),
           facets: [],
           fields: [
             ...staffIndexTexts('title', [['rule', staffIndexField(fields, 'rule')]], version),

@@ -32,18 +32,20 @@ export const makeCommercePortalAuthVerificationSendStore = (
         Effect.flatMap(([account]) =>
           account === undefined
             ? Effect.succeedNone
-            : Effect.map(
-                Option.match(Option.fromNullishOr(account.emailRoute), {
-                  onNone: () => Effect.succeedNone,
+            : Option.fromNullishOr(account.emailRoute).pipe(
+                Option.match({
+                  onNone: (): Effect.Effect<Option.Option<typeof PortalAuthEmailRouteSchema.Type>> =>
+                    Effect.succeedNone,
                   onSome: (stored) =>
                     Schema.decodeUnknownEffect(PortalAuthEmailRouteSchema)(stored).pipe(Effect.map(Option.some)),
                 }),
-                (pinnedRoute) =>
+                Effect.map((pinnedRoute) =>
                   Option.some({
                     emailVerified: account.emailVerified,
                     enrollmentOwnerInvocationId: Option.fromNullishOr(account.enrollmentOwnerInvocationId),
                     pinnedRoute,
                   }),
+                ),
               ),
         ),
         Effect.mapError(unavailable('read-account')),

@@ -451,7 +451,11 @@ export const OrganizationSourceNameOwnershipSchema = Schema.Union([
     sourceRecord: OrganizationSourceRecordSchema,
   }),
   Schema.Struct({
-    currentAssertion: Schema.toEncoded(Schema.OptionFromNullOr(Schema.toType(PartySourceNameAssertionSelectorSchema))),
+    currentAssertion: PartySourceNameAssertionSelectorSchema.pipe(
+      Schema.toType,
+      Schema.OptionFromNullOr,
+      Schema.toEncoded,
+    ),
     outcome: Schema.Literal('NOT_SOURCE_OWNED'),
   }),
 ]);
@@ -467,7 +471,7 @@ const organizationFacts = {
   typeAssertionId: Schema.String.check(Schema.isUUID()),
   typeAssertionRevision: revision,
   typeValidFrom: instant,
-  typeValidTo: Schema.toEncoded(Schema.OptionFromNullOr(instant)),
+  typeValidTo: instant.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   typeRecordedAt: instant,
 };
 
@@ -496,7 +500,7 @@ export type OrganizationRecordFactsRequest = typeof OrganizationRecordFactsReque
 export const CurrentOrganizationRecordFactsSchema = Schema.Struct({
   outcome: Schema.Literal('CURRENT_ORGANIZATION'),
   ...organizationFacts,
-  sourceCitation: Schema.toEncoded(Schema.OptionFromNullOr(sourceCitation)),
+  sourceCitation: sourceCitation.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   sourceNameOwnership: Schema.optionalKey(OrganizationSourceNameOwnershipSchema),
 });
 export const CurrentOrganizationCustomerRecordFactsSchema = Schema.Struct({

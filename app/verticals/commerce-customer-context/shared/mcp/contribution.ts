@@ -443,6 +443,24 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
     en: 'Commerce customer context',
   },
   reads: {
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'inventory-qualified-context': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'issue-purchase-purpose-context': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'purchase-customer-group-membership-set': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'purchase-price-group-resolution': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'purchase-purpose-purchasing-context': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'verify-currency-evidence': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'verify-payment-terms-evidence': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'verify-purchase-purpose-context': OntosMcpHidden,
+    // Introduced by main #2442; hidden until its agent tool text is designed.
+    'verify-quantity-evidence': OntosMcpHidden,
     // Introduced by main #2289; hidden until its agent tool text is designed.
     'customer-profile-source-facts': OntosMcpHidden,
     // Introduced by main #2289; hidden until its agent tool text is designed.

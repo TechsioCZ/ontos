@@ -34,7 +34,7 @@ export const SourceProfileExportContactSchema = Schema.Struct({
   contactPointRef: PartyContactPointRefSchema,
   type: Schema.Literals(['EMAIL', 'PHONE']),
   normalizedValue: Schema.String,
-  displayValue: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+  displayValue: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   purposes: Schema.Array(Schema.String).check(Schema.isMaxLength(256)),
 });
 /** A current company identifier of an organization Party: its IČO or its DIČ, as Party accepted it. */
@@ -48,9 +48,9 @@ const SourceProfileExportAvailableSchema = Schema.Struct({
   partyRef: PartyRefSchema,
   revision: Schema.Int.check(Schema.isGreaterThan(0)),
   partyType: Schema.Literals(['PERSON', 'ORGANIZATION', 'UNRESOLVED']),
-  firstName: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
-  lastName: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
-  businessName: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+  firstName: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  lastName: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  businessName: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   contactPoints: Schema.Array(SourceProfileExportContactSchema).check(Schema.isMaxLength(256)),
   /** An organization's current IČO and DIČ; a person's are never exported, so a person's list is empty. */
   officialIdentifiers: Schema.Array(SourceProfileExportOfficialIdentifierSchema).check(

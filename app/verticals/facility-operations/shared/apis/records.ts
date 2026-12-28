@@ -67,8 +67,8 @@ export const RecordsResponseSchema = Schema.Struct({
   actorPrincipalRef: PrincipalRefSchema,
   agendas: Schema.Struct({
     agenda: Schema.optionalKey(AgendaEnvelopeSchema),
-    assets: Schema.optionalKey(envelope(AssetsStateSchema)),
-    documents: Schema.optionalKey(envelope(DocumentsStateSchema)),
+    assets: AssetsStateSchema.pipe(envelope, Schema.optionalKey),
+    documents: DocumentsStateSchema.pipe(envelope, Schema.optionalKey),
     meters: Schema.optionalKey(
       Schema.Struct({
         ...envelope(MetersStateSchema).fields,
@@ -76,13 +76,13 @@ export const RecordsResponseSchema = Schema.Struct({
         canReadFinancial: Schema.Boolean,
       }),
     ),
-    purchasing: Schema.optionalKey(envelope(PurchasingStateSchema)),
-    security: Schema.optionalKey(envelope(SecurityStateSchema)),
+    purchasing: PurchasingStateSchema.pipe(envelope, Schema.optionalKey),
+    security: SecurityStateSchema.pipe(envelope, Schema.optionalKey),
   }),
   /** Present when `fileId` was requested, exists and is readable. */
   file: Schema.optionalKey(StoredFileSchema),
   /** Present when `historyFor` was requested: newest first. */
-  history: Schema.optionalKey(Schema.Array(ChangeEntrySchema)),
+  history: ChangeEntrySchema.pipe(Schema.Array, Schema.optionalKey),
 });
 export type RecordsResponse = typeof RecordsResponseSchema.Type;
 export type RecordsAgendas = RecordsResponse['agendas'];
