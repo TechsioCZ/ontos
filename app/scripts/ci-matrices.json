@@ -152,7 +152,8 @@
         "root:35/55",
         "./apps/shell-super-app#36/44",
         "./apps/shell-super-app#38/44",
-        "./apps/shell-super-app#16/44"
+        "./apps/shell-super-app#16/44",
+        "./apps/shell-super-app#39/44"
       ]
     },
     {
@@ -242,9 +243,7 @@
         "./verticals/commerce-customer-context#48/56",
         "root:44/55",
         "./verticals/commerce-customer-context#52/56",
-        "root:39/55",
-        "./apps/shell-super-app#39/44",
-        "./apps/shell-super-app#43/44"
+        "root:39/55"
       ]
     },
     {
@@ -321,7 +320,8 @@
         "./verticals/payment-term-catalog#1/3",
         "root:21/55",
         "./verticals/price-group-catalog#2/4",
-        "./apps/shell-super-app#21/44"
+        "./apps/shell-super-app#21/44",
+        "./apps/shell-super-app#14/44"
       ]
     },
     {
@@ -359,7 +359,6 @@
         "./verticals/payment-term-catalog#3/3",
         "./apps/shell-super-app#42/44",
         "./apps/shell-super-app#1/44",
-        "./apps/shell-super-app#14/44",
         "./apps/shell-super-app#17/44"
       ]
     },
@@ -469,7 +468,8 @@
         "./verticals/price-group-catalog#1/4",
         "./verticals/sales-insights",
         "whole:shell-commerce-storefront-cart-browser",
-        "./apps/shell-super-app#33/44"
+        "./apps/shell-super-app#33/44",
+        "./apps/shell-super-app#43/44"
       ],
       "proof-packages": [
         "@app/shell-super-app",
